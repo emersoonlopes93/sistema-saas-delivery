@@ -1,0 +1,102 @@
+'use client';
+
+import * as React from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import { Building2, ChevronDown, ChevronLeft, ChevronRight, LayoutDashboard, LogOut, Menu, Package, Settings2, ShoppingBag, Tags, UtensilsCrossed, X } from 'lucide-react';
+import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
+import type { RoleCode } from '@saas/contracts';
+import { apiClient } from '@/lib/api-client';
+import { getSupabaseBrowserClient } from '@/lib/supabase';
+import { ThemeToggle } from './theme-provider';
+
+type Store = { id: string; name: string; status: string };
+type Membership = { tenantId: string; tenantName: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string }[] };
+type AdminContext = { tenantName: string; tenantId: string; storeId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; loading: boolean; error: string; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
+const Context = React.createContext<AdminContext | null>(null);
+export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
+
+export function MerchantAdminShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname(); const router = useRouter();
+  const [memberships, setMemberships] = React.useState<Membership[]>([]);
+  const [tenantId, setTenantId] = React.useState(''); const [tenantName, setTenantName] = React.useState('');
+  const [storeId, setStoreId] = React.useState(''); const [stores, setStores] = React.useState<Store[]>([]);
+  const [role, setRole] = React.useState<RoleCode | null>(null); const [catalogEnabled, setCatalogEnabled] = React.useState(false);
+  const [loading, setLoading] = React.useState(true); const [error, setError] = React.useState('');
+  const [collapsed, setCollapsed] = React.useState(false); const [drawer, setDrawer] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false); const [catalogOpen, setCatalogOpen] = React.useState(true);
+  const dialogRef = React.useRef<HTMLDialogElement>(null);
+  const reload = React.useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const list = await apiClient<Membership[]>('/onboarding/user-tenants');
+      const wanted = localStorage.getItem('saas_tenant_id');
+      const membership = list.find(item => item.tenantId === wanted && item.tenantStatus === 'active') ?? list.find(item => item.tenantStatus === 'active');
+      if (!membership) { router.replace('/onboarding'); return; }
+      localStorage.setItem('saas_tenant_id', membership.tenantId); localStorage.setItem('saas_tenant_name', membership.tenantName);
+      const entitlements = await apiClient<{ activeModules: string[] }>('/entitlements', { tenantId: membership.tenantId });
+      const activeStores = membership.stores.map(store => ({ id: store.storeId, name: store.storeName, status: 'active' }));
+      const wantedStore = localStorage.getItem('saas_store_id');
+      const current = activeStores.find(store => store.id === wantedStore) ?? activeStores[0];
+      if (current) { localStorage.setItem('saas_store_id', current.id); localStorage.setItem('saas_store_name', current.name); }
+      else { localStorage.removeItem('saas_store_id'); localStorage.removeItem('saas_store_name'); }
+      setMemberships(list); setTenantId(membership.tenantId); setTenantName(membership.tenantName); setRole(membership.role);
+      setStores(activeStores); setStoreId(current?.id ?? ''); setCatalogEnabled(entitlements.activeModules.includes('catalog'));
+    } catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível carregar sua empresa.'); }
+    finally { setLoading(false); }
+  }, [router]);
+  React.useEffect(() => { void reload(); }, [reload]);
+  React.useEffect(() => { setDrawer(false); setMenuOpen(false); }, [pathname]);
+  React.useEffect(() => { const dialog = dialogRef.current; if (!dialog) return; if (drawer && !dialog.open) dialog.showModal(); if (!drawer && dialog.open) dialog.close(); }, [drawer]);
+  React.useEffect(() => { if (!menuOpen) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); }; document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close); }, [menuOpen]);
+  const can = React.useCallback((permission: PermissionCode) => !!role && hasPermission(role, permission), [role]);
+  const changeStore = React.useCallback((id: string) => {
+    const store = stores.find(item => item.id === id); if (!store) return;
+    localStorage.setItem('saas_store_id', store.id); localStorage.setItem('saas_store_name', store.name); setStoreId(store.id);
+    window.dispatchEvent(new Event('saas:store-change'));
+  }, [stores]);
+  async function changeTenant(id: string) {
+    const membership = memberships.find(item => item.tenantId === id && item.tenantStatus === 'active'); if (!membership) return;
+    localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
+    await reload(); router.push('/dashboard');
+  }
+  async function logout() { await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
+  const nav = [
+    { href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: true },
+    { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+    { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+    { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+    { href: '/catalog/maintenance', label: 'Manutenção', icon: Settings2, show: catalogEnabled && can(Permissions.CATALOG_STORAGE_MAINTAIN) },
+  ];
+  const current = nav.find(item => pathname === item.href || pathname.startsWith(`${item.href}/`));
+  const sidebar = (compact: boolean) => <div className="flex h-full flex-col bg-card">
+    <div className={`flex h-20 items-center border-b border-border px-5 ${compact ? 'justify-center' : 'gap-3'}`}><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground"><UtensilsCrossed className="h-5 w-5" /></span>{!compact && <div className="min-w-0"><p className="text-sm font-bold tracking-tight">Gestão Delivery</p><p className="text-xs text-muted-foreground">Painel do estabelecimento</p></div>}</div>
+    <nav aria-label="Navegação principal" className="flex-1 overflow-y-auto px-3 py-6">
+      {!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Visão geral</p>}
+      {nav.filter(item => item.show && item.href === '/dashboard').map(item => <NavLink key={item.href} {...item} active={pathname === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}
+      {catalogEnabled && can(Permissions.CATALOG_VIEW) && <><button type="button" className={`mt-7 flex w-full items-center justify-between px-3 text-left text-[11px] font-semibold uppercase tracking-widest text-muted-foreground ${compact ? 'justify-center' : ''}`} onClick={() => setCatalogOpen(v => !v)} aria-expanded={catalogOpen} aria-label="Alternar navegação do cardápio">{compact ? '•••' : <>Cardápio <ChevronDown className={`h-4 w-4 transition-transform ${catalogOpen ? '' : '-rotate-90'}`} /></>}</button>{catalogOpen && <div className="mt-2 space-y-1">{nav.filter(item => item.show && item.href.startsWith('/catalog/') && item.href !== '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={pathname === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}</>}
+      {nav.find(item => item.href === '/catalog/maintenance')?.show && <div className="mt-7 border-t border-border pt-4">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Administração</p>}{nav.filter(item => item.show && item.href === '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={pathname === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
+    </nav>
+    <div className="hidden border-t border-border p-3 lg:block"><button type="button" onClick={() => setCollapsed(v => !v)} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm text-muted-foreground hover:bg-muted" aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <ChevronRight className="h-4 w-4" /> : <><ChevronLeft className="h-4 w-4" /> Recolher menu</>}</button></div>
+  </div>;
+  return <Context.Provider value={{ tenantName, tenantId, storeId, stores, role, catalogEnabled, loading, error, can, changeStore, reload }}>
+    <div className="min-h-screen bg-muted/30 text-foreground">
+      <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
+      <dialog ref={dialogRef} onClose={() => setDrawer(false)} onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }} className="m-0 h-full max-h-none w-72 max-w-[85vw] border-0 bg-transparent p-0 shadow-2xl backdrop:bg-black/50 md:hidden"><div className="relative h-full">{sidebar(false)}<button aria-label="Fechar navegação" onClick={() => setDrawer(false)} className="absolute right-4 top-7 rounded-md p-1 text-muted-foreground"><X className="h-5 w-5" /></button></div></dialog>
+      <div className={`min-w-0 md:pl-20 ${collapsed ? '' : 'lg:pl-64'} transition-[padding]`}>
+        <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-3 border-b border-border bg-background/95 px-4 backdrop-blur sm:px-7">
+          <div className="flex min-w-0 items-center gap-3"><button type="button" className="rounded-lg p-2 hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="font-medium text-foreground">{current?.label ?? 'Catálogo'}</span></div></div>
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="max-w-28 rounded-lg border border-border bg-card px-2 py-2 text-sm sm:max-w-40" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
+            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="max-w-32 rounded-lg border border-border bg-card px-2 py-2 text-sm sm:max-w-44" disabled={!stores.length}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select><ThemeToggle />
+            <div className="relative"><button type="button" aria-label="Menu do usuário" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)} className="grid h-9 w-9 place-items-center rounded-full border border-border bg-card text-primary"><Building2 className="h-4 w-4" /></button>{menuOpen && <div className="absolute right-0 top-11 w-48 rounded-xl border border-border bg-popover p-1 shadow-lg"><button type="button" title="Sair do sistema" onClick={() => void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da conta</button></div>}</div>
+          </div>
+        </header>
+        <main className="mx-auto w-full max-w-[1440px] px-4 py-7 sm:px-7 lg:px-10 lg:py-9">{children}</main>
+      </div>
+    </div>
+  </Context.Provider>;
+}
+
+function NavLink({ href, label, icon: Icon, active, compact, onNavigate }: { href: string; label: string; icon: typeof Package; active: boolean; compact: boolean; onNavigate: () => void }) {
+  return <Link href={href} onClick={onNavigate} title={compact ? label : undefined} aria-current={active ? 'page' : undefined} className={`flex min-h-11 items-center rounded-lg px-3 text-sm font-medium transition-colors ${compact ? 'justify-center' : 'gap-3'} ${active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}><Icon className="h-[18px] w-[18px] shrink-0" />{!compact && <span>{label}</span>}</Link>;
+}

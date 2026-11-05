@@ -23,11 +23,11 @@ const uuid = new ParseUUIDPipe();
 export class CatalogController {
   constructor(private readonly catalog: CatalogService) {}
 
-  @Get('image-cleanup') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  @Get('image-cleanup') @RequirePermissions(Permissions.CATALOG_STORAGE_MAINTAIN)
   cleanupStatus(@Req() req: any) { return this.catalog.cleanupStatus(req.tenant.id); }
-  @Post('image-cleanup/discover') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  @Post('image-cleanup/discover') @RequirePermissions(Permissions.CATALOG_STORAGE_MAINTAIN)
   discoverOrphans(@Req() req: any, @Body() body: unknown) { const input = parse(z.object({ cursor: z.object({ folderOffset: z.number().int().min(0).max(1000000), fileOffset: z.number().int().min(0).max(1000000) }).optional() }).default({}), body ?? {}); return this.catalog.discoverOrphanImages(req.tenant.id, input.cursor); }
-  @Post('image-cleanup/:id/retry') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  @Post('image-cleanup/:id/retry') @RequirePermissions(Permissions.CATALOG_STORAGE_MAINTAIN)
   retryCleanup(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.cleanupImage(req.tenant.id, id); }
 
   @Get('categories') @RequirePermissions(Permissions.CATALOG_VIEW)

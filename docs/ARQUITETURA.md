@@ -133,3 +133,7 @@ Cada módulo encapsula:
 O `merchant-web` usa `@supabase/ssr`: o cliente do browser mantém a sessão em cookies, `middleware.ts` atualiza tokens e protege `/dashboard`, `/onboarding` e a redefinição de senha. A autorização definitiva continua no NestJS e no PostgreSQL.
 
 O onboarding não distribui uma transação entre chamadas HTTP. A API valida o contrato e chama `complete_onboarding` através de um client Supabase autenticado com o JWT do solicitante. A função SQL cria os relacionamentos críticos de forma atômica e determina o `owner` internamente.
+
+## Navega??o administrativa 02A.2
+
+O shell compartilhado envolve dashboard e cat?logo, obt?m empresa, lojas e entitlements a partir do contexto autenticado e valida sele??es armazenadas no navegador contra os v?nculos retornados pela API. As rotas `/catalog/products`, `/catalog/categories` e `/catalog/modifiers` reutilizam servi?os existentes; `/catalog` redireciona para produtos. `/catalog/maintenance` concentra opera??es de Storage e exige permiss?o espec?fica na API, al?m dos guards existentes. O middleware Next.js reside em `src/middleware.ts`, localiza??o necess?ria quando a aplica??o utiliza `src`, para proteger as rotas no build. N?o houve altera??o no esquema ou nas migrations.

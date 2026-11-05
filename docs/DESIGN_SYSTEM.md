@@ -86,3 +86,9 @@ O Design System baseia-se na convenção shadcn/ui + Tailwind CSS:
 
 - **Controles de Formulário e Dados:**
   - `Button`, `Input`, `Label`, `Select`, `Textarea`, `Switch`, `Badge`.
+
+## Padr?es do painel administrativo (02A.2)
+
+O `MerchantAdminShell` re?ne navega??o, sele??o de empresa e loja, tema e sess?o. A sidebar ? recolh?vel em desktop, compacta em tablet e abre como drawer em celular; o item atual ? identificado e a navega??o respeita permiss?es e m?dulos ativos. Listagens usam cabe?alho, busca e filtros compactos, estados de carregamento/erro/vazio e a??es contextuais. Cadastros e edi??es usam `ModalForm`; tamanhos, imagens e complementos partem do produto correspondente. Os componentes reutilizam tokens sem?nticos e os controles compartilhados existentes.
+
+A troca de loja invalida a visualiza??o anterior at? a nova consulta terminar. A manuten??o t?cnica fica em ?rea pr?pria e depende de permiss?o no servidor. Evitar indicadores fict?cios e p?ginas de m?dulos ainda n?o dispon?veis.

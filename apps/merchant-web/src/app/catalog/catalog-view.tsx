@@ -1,0 +1,226 @@
+'use client';
+
+import * as React from 'react';
+import { Button, Card, CardContent, Input, Label, ModalForm } from '@saas/ui';
+import { Permissions } from '@saas/permissions';
+import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { apiClient } from '@/lib/api-client';
+import { slugify } from '@saas/utils';
+import { CatalogManagement } from './management';
+import { RemoteSelector } from './remote-selector';
+import { CategoriesList, GroupsList, PageHeading, ProductsList, type Category, type Product, type Group } from './catalog-lists';
+
+type List<T> = { items: T[]; total: number };
+type Variant = { id: string; name: string; availability: { available: boolean; price_override_cents: number | null } | null };
+type FormKind = 'category' | 'product' | 'variant' | 'group' | 'option' | 'association' | 'availability' | 'image';
+const selectClass = 'w-full rounded-md border border-input bg-background px-3 py-2 text-foreground';
+export function CatalogView({ section }: { section: 'products' | 'categories' | 'modifiers' }) {
+  const { storeId, catalogEnabled, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
+  const [managedProduct, setManagedProduct] = React.useState<Product | null>(null);
+  const [managedGroup, setManagedGroup] = React.useState<Group | null>(null);
+  const [categoryResults, setCategoryResults] = React.useState<Category[]>([]);
+  const [categoryTotal, setCategoryTotal] = React.useState(0);
+  const [categorySearch, setCategorySearch] = React.useState('');
+  const [categoryActive, setCategoryActive] = React.useState('');
+  const [categoryOffset, setCategoryOffset] = React.useState(0);
+  const [products, setProducts] = React.useState<Product[]>([]);
+  const [groups, setGroups] = React.useState<Group[]>([]);
+  const [groupOffset, setGroupOffset] = React.useState(0);
+  const [groupTotal, setGroupTotal] = React.useState(0);
+  const [kind, setKind] = React.useState<FormKind | null>(null);
+  const [modalStore, setModalStore] = React.useState('');
+  const [modalProductName, setModalProductName] = React.useState('');
+  const [modalGroupName, setModalGroupName] = React.useState('');
+  const [editId, setEditId] = React.useState<string | null>(null);
+  const [name, setName] = React.useState('');
+  const [categoryId, setCategoryId] = React.useState('');
+  const [productId, setProductId] = React.useState('');
+  const [groupId, setGroupId] = React.useState('');
+  const [variantId, setVariantId] = React.useState('');
+  const [variants, setVariants] = React.useState<Variant[]>([]);
+  const [variantOffset, setVariantOffset] = React.useState(0);
+  const [variantTotal, setVariantTotal] = React.useState(0);
+  const [available, setAvailable] = React.useState(true);
+  const [file, setFile] = React.useState<File | null>(null);
+  const [preview, setPreview] = React.useState('');
+  const [currentImage, setCurrentImage] = React.useState('');
+  const [imageRevision, setImageRevision] = React.useState(0);
+  const [price, setPrice] = React.useState('');
+  const [min, setMin] = React.useState('0');
+  const [max, setMax] = React.useState('1');
+  const [free, setFree] = React.useState('0');
+  const [perOption, setPerOption] = React.useState('1');
+  const [status, setStatus] = React.useState<Product['status']>('draft');
+  const [active, setActive] = React.useState(true);
+  const [description, setDescription] = React.useState('');
+  const [position, setPosition] = React.useState(0);
+  const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+  const savingRef = React.useRef(false);
+  const [error, setError] = React.useState('');
+  const [notice, setNotice] = React.useState('');
+  const [search, setSearch] = React.useState('');
+  const [filterStatus, setFilterStatus] = React.useState('');
+  const [filterCategory, setFilterCategory] = React.useState('');
+  const [filterAvailability, setFilterAvailability] = React.useState('');
+  const [offset, setOffset] = React.useState(0);
+  const [productTotal, setProductTotal] = React.useState(0);
+  const [dataRevision, setDataRevision] = React.useState(0);
+  const [loadedStoreId, setLoadedStoreId] = React.useState('');
+  const requestId = React.useRef(0);
+  React.useEffect(() => { const id = managedProduct ? 'product-management' : managedGroup ? 'group-management' : ''; if (id) document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [managedProduct, managedGroup]);
+
+  const load = React.useCallback(async () => {
+    const current = ++requestId.current; setError('');
+    try {
+      if (section === 'categories') {
+        const result = await apiClient<List<Category>>(`/catalog/categories?${new URLSearchParams({ limit: '20', offset: String(categoryOffset), ...(categorySearch ? { search: categorySearch } : {}), ...(categoryActive ? { active: categoryActive } : {}) })}`);
+        if (current === requestId.current) { setCategoryResults(result.items); setCategoryTotal(result.total); }
+      } else if (section === 'products') {
+        const result = await apiClient<List<Product>>(`/catalog/products?${new URLSearchParams({ limit: '20', offset: String(offset), ...(search ? { search } : {}), ...(filterStatus ? { status: filterStatus } : {}), ...(filterCategory ? { categoryId: filterCategory } : {}), ...(filterAvailability ? { availability: filterAvailability } : {}) })}`);
+        if (current === requestId.current) { setProducts(result.items); setProductTotal(result.total); }
+      } else {
+        const result = await apiClient<List<Group>>(`/catalog/modifier-groups?limit=20&offset=${groupOffset}`);
+        if (current === requestId.current) { setGroups(result.items); setGroupTotal(result.total); }
+      }
+      if (current === requestId.current) { setLoadedStoreId(storeId); setDataRevision(value => value + 1); }
+    } catch (err) { if (current === requestId.current) setError(err instanceof Error ? err.message : 'Falha ao carregar catálogo'); }
+    finally { if (current === requestId.current) setLoading(false); }
+  }, [section, search, filterStatus, filterCategory, filterAvailability, offset, categorySearch, categoryActive, categoryOffset, groupOffset, storeId]);
+  React.useEffect(() => { setLoading(true); setProducts([]); setCategoryResults([]); setGroups([]); setManagedProduct(null); setManagedGroup(null); }, [storeId]);
+  React.useEffect(() => { if (!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && storeId) void load(); }, [catalogEnabled, contextLoading, can, load, storeId]);
+  React.useEffect(() => {
+    if (kind !== 'availability' || !productId) { setVariants([]); return; }
+    let current = true;
+    apiClient<List<Variant>>(`/catalog/products/${productId}/variants?limit=20&offset=${variantOffset}`).then(result => { if (current) { setVariants(result.items); setVariantTotal(result.total); } }).catch(err => { if (current) setError(err instanceof Error ? err.message : 'Falha ao carregar variações'); });
+    return () => { current = false; };
+  }, [kind, productId, variantOffset]);
+  React.useEffect(() => {
+    if (!file) { setPreview(''); return; }
+    const url = URL.createObjectURL(file); setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  React.useEffect(() => {
+    setCurrentImage('');
+    if (kind !== 'image' || !productId) return;
+    let current = true;
+    apiClient<{ url: string | null }>(`/catalog/products/${productId}/image`).then(result => { if (current) setCurrentImage(result.url ?? ''); }).catch(err => { if (current) setError(err instanceof Error ? err.message : 'Falha ao carregar imagem'); });
+    return () => { current = false; };
+  }, [kind, productId]);
+  async function removeImage() {
+    if (!productId || saving || !window.confirm('Remover a imagem deste produto?')) return;
+    setSaving(true); setError('');
+    try {
+      if (modalStore !== storeId) throw new Error('A loja ativa mudou. Feche o formulário e abra novamente para continuar.');
+      const result = await apiClient<{ cleanupPending: boolean }>(`/catalog/products/${productId}/image`, { method: 'DELETE' });
+      setCurrentImage(''); setFile(null); setImageRevision(value => value + 1); setNotice(result.cleanupPending ? 'Imagem removida; limpeza do arquivo pendente.' : 'Imagem removida.'); setKind(null);
+    } catch (err) { setError(err instanceof Error ? err.message : 'Falha ao remover imagem'); }
+    finally { setSaving(false); }
+  }
+
+  function open(type: FormKind, existing?: Category | Product | Group) {
+    const editing = (type === 'category' && !!existing && 'slug' in existing) || (type === 'product' && !!existing && 'category_id' in existing);
+    setKind(type); setModalStore(storeId); setEditId(editing ? existing!.id : null); setName(editing ? existing!.name : '');
+    setDescription(editing ? existing!.description ?? '' : ''); setPosition(editing ? existing!.position : 0);
+    setCategoryId(editing && existing && 'category_id' in existing ? existing.category_id : '');
+    setStatus(editing && existing && 'status' in existing ? existing.status : 'draft');
+    setActive(editing && existing && 'active' in existing ? existing.active : true);
+    setProductId(!editing && existing && 'category_id' in existing ? existing.id : '');
+    setModalProductName(!editing && existing && 'category_id' in existing ? existing.name : '');
+    setGroupId(!editing && existing && 'min_quantity' in existing ? existing.id : ''); setModalGroupName(!editing && existing && 'min_quantity' in existing ? existing.name : ''); setPrice(''); setMin('0'); setMax('1'); setFree('0'); setPerOption('1'); setError(''); setNotice('');
+    setVariantId(''); setVariantOffset(0); setAvailable(true); setFile(null);
+  }
+  function close() {
+    if (savingRef.current || saving) return;
+    if ((name || productId || groupId || file) && !window.confirm('Descartar as alterações não salvas?')) return;
+    setKind(null); setError('');
+  }
+  async function save(event: React.FormEvent) {
+    event.preventDefault(); if (savingRef.current || !kind) return;
+    savingRef.current = true;
+    setSaving(true); setError('');
+    try {
+      if (modalStore !== storeId) throw new Error('A loja ativa mudou. Feche o formulário e abra novamente para continuar.');
+      const cents = () => {
+        if (!/^\d+(?:[.,]\d{1,2})?$/.test(price)) throw new Error('Informe um preço válido com até duas casas decimais.');
+        const [whole, decimal = ''] = price.replace(',', '.').split('.');
+        const value = Number(whole) * 100 + Number(decimal.padEnd(2, '0'));
+        if (!Number.isSafeInteger(value) || value > 100_000_000) throw new Error('Preço fora do limite permitido.');
+        return value;
+      };
+      let endpoint = ''; let payload: Record<string, unknown> = {}; let method = 'POST';
+      if (kind === 'category') { endpoint = editId ? `/catalog/categories/${editId}` : '/catalog/categories'; payload = { name: name.trim(), slug: slugify(name), description: description || null, position, active }; }
+      if (kind === 'product') { endpoint = editId ? `/catalog/products/${editId}` : '/catalog/products'; payload = { name: name.trim(), category_id: categoryId, description: description || null, status, position }; }
+      if (kind === 'variant') { endpoint = `/catalog/products/${productId}/variants`; payload = { name: name.trim(), price_cents: cents(), active: true, position: 0 }; }
+      if (kind === 'group') { endpoint = '/catalog/modifier-groups'; payload = { name: name.trim(), min_quantity: Number(min), max_quantity: Number(max), free_quantity: Number(free), max_per_option: Number(perOption), active: true, position: 0 }; }
+      if (kind === 'option') { endpoint = `/catalog/modifier-groups/${groupId}/options`; payload = { name: name.trim(), price_cents: cents(), active: true, position: 0 }; }
+      if (kind === 'association') { endpoint = `/catalog/products/${productId}/modifier-groups/${groupId}`; }
+      if (kind === 'availability') { endpoint = `/catalog/products/${productId}/variants/${variantId}/availability`; method = 'PUT'; payload = { available, price_override_cents: price ? cents() : null }; }
+      if (kind === 'image') {
+        if (!file) throw new Error('Escolha uma imagem.');
+        const body = new FormData(); body.append('image', file);
+        const result = await apiClient<{ cleanupPending: boolean }>(`/catalog/products/${productId}/image`, { method: 'POST', body });
+        setKind(null); setImageRevision(value => value + 1); setNotice(result.cleanupPending ? 'Imagem salva; a limpeza da imagem anterior está pendente.' : 'Imagem salva.'); await load(); return;
+      }
+      if (editId) method = 'PUT';
+      await apiClient(endpoint, { method, body: JSON.stringify(payload) });
+      setKind(null); setNotice('Alteração salva.'); await load();
+    } catch (err) { setError(err instanceof Error ? err.message : 'Falha ao salvar'); }
+    finally { savingRef.current = false; setSaving(false); }
+  }
+  const titles: Record<FormKind, string> = { category: 'Categoria', product: 'Produto', variant: 'Variação', group: 'Grupo de complementos', option: 'Complemento', association: 'Associar grupo ao produto', availability: 'Disponibilidade na loja', image: 'Imagem do produto' };
+  async function toggleCategory(item: Category) {
+    setError('');
+    try { await apiClient(`/catalog/categories/${item.id}`, { method: 'PUT', body: JSON.stringify({ name: item.name, slug: item.slug, description: item.description, position: item.position, active: !item.active }) }); setNotice('Categoria atualizada.'); await load(); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível atualizar a categoria.'); }
+  }
+  async function toggleProduct(item: Product) {
+    setError('');
+    try { await apiClient(`/catalog/products/${item.id}`, { method: 'PUT', body: JSON.stringify({ name: item.name, category_id: item.category_id, description: item.description, position: item.position, status: item.status === 'active' ? 'inactive' : 'active' }) }); setNotice('Produto atualizado.'); await load(); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível atualizar o produto.'); }
+  }
+  const canCreate = can(Permissions.CATALOG_CREATE);
+  const canUpdate = can(Permissions.CATALOG_UPDATE);
+  const canModifiers = can(Permissions.CATALOG_MANAGE_MODIFIERS);
+  const labels = { products: ['Produtos', 'Gerencie os itens e preços disponíveis para suas lojas.'], categories: ['Categorias', 'Organize os produtos para facilitar a navegação no cardápio.'], modifiers: ['Complementos', 'Configure grupos de escolhas para seus produtos.'] } as const;
+  const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => open('product') : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => open('group') : undefined)) : undefined;
+  return <div className="space-y-6">
+    <PageHeading eyebrow="Cardápio" title={labels[section][0]} description={labels[section][1]} action={primary} actionLabel={section === 'products' ? 'Novo produto' : section === 'categories' ? 'Nova categoria' : 'Novo grupo'} />
+    {(error || contextError) && !kind && <p role="alert" className="rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error || contextError}</p>}
+    {notice && <p role="status" className="text-sm text-primary">{notice}</p>}
+    {contextLoading && <p className="text-sm text-muted-foreground">Carregando catálogo...</p>}
+    {!contextLoading && !catalogEnabled && <p role="status" className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground">O módulo de catálogo não está disponível para esta empresa.</p>}
+    {!contextLoading && catalogEnabled && !can(Permissions.CATALOG_VIEW) && <p role="alert" className="rounded-xl border border-border bg-card p-6 text-sm">Você não tem permissão para consultar o catálogo.</p>}
+    {!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !storeId && <p role="alert" className="rounded-xl border border-border bg-card p-6 text-sm">Selecione uma loja para continuar.</p>}
+    {!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId && (loading || (!error && loadedStoreId !== storeId)) && <p className="text-sm text-muted-foreground">Carregando catálogo...</p>}
+    {!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId && !loading && loadedStoreId === storeId && <>
+      {section === 'categories' && <CategoriesList items={categoryResults} total={categoryTotal} offset={categoryOffset} onOffset={setCategoryOffset} search={categorySearch} onSearch={value => { setCategoryOffset(0); setCategorySearch(value); }} active={categoryActive} onActive={value => { setCategoryOffset(0); setCategoryActive(value); }} actions={item => canUpdate ? [{ label: 'Editar categoria', run: () => open('category', item) }, { label: item.active ? 'Desativar categoria' : 'Ativar categoria', run: () => void toggleCategory(item) }] : []} />}
+      {section === 'products' && <ProductsList items={products} total={productTotal} offset={offset} onOffset={setOffset} search={search} onSearch={value => { setOffset(0); setSearch(value); }} status={filterStatus} onStatus={value => { setOffset(0); setFilterStatus(value); }} category={filterCategory} onCategory={value => { setOffset(0); setFilterCategory(value); }} availability={filterAvailability} onAvailability={value => { setOffset(0); setFilterAvailability(value); }} revision={dataRevision} storeId={storeId} imageRevision={imageRevision} actions={item => [
+        ...(canUpdate ? [{ label: 'Editar produto', run: () => open('product', item) }] : []),
+        { label: 'Tamanhos e complementos', run: () => { setManagedProduct(item); setManagedGroup(null); } },
+        ...(canCreate ? [{ label: 'Adicionar tamanho', run: () => open('variant', item) }] : []),
+        ...(canModifiers ? [{ label: 'Associar complementos', run: () => open('association', item) }] : []),
+        ...(canUpdate ? [{ label: 'Gerenciar imagem', run: () => open('image', item) }, { label: 'Disponibilidade na loja', run: () => open('availability', item) }, { label: item.status === 'active' ? 'Desativar produto' : 'Ativar produto', run: () => void toggleProduct(item) }] : []),
+      ]} />}
+      {section === 'modifiers' && <GroupsList items={groups} total={groupTotal} offset={groupOffset} onOffset={setGroupOffset} revision={dataRevision} actions={item => [{ label: 'Ver opções', run: () => { setManagedGroup(item); setManagedProduct(null); } }, ...(canModifiers ? [{ label: 'Adicionar complemento', run: () => open('option', item) }] : [])]} />}
+      {section === 'products' && managedProduct && <Card id="product-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Produto</p><h2 className="mt-1 text-xl font-semibold">{managedProduct.name}</h2><p className="mt-1 text-sm text-muted-foreground">Configure tamanhos e grupos para este produto.</p></div><div className="flex flex-wrap gap-2">{canCreate && <Button variant="outline" size="sm" onClick={() => open('variant', managedProduct)}>Adicionar tamanho</Button>}{canModifiers && <Button variant="outline" size="sm" onClick={() => open('association', managedProduct)}>Associar grupo</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedProduct(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedProduct.id} mode="product" productId={managedProduct.id} canEdit={canUpdate} canManageLinks={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
+      {section === 'modifiers' && managedGroup && <Card id="group-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Grupo de complementos</p><h2 className="mt-1 text-xl font-semibold">{managedGroup.name}</h2><p className="mt-1 text-sm text-muted-foreground">Organize as opções disponíveis neste grupo.</p></div><div className="flex gap-2">{canModifiers && <Button variant="outline" size="sm" onClick={() => open('option', managedGroup)}>Adicionar complemento</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedGroup(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedGroup.id} mode="group" groupId={managedGroup.id} canEdit={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
+    </>}
+    <ModalForm open={kind !== null} onOpenChange={openState => { if (!openState) close(); }} title={kind ? `${editId ? 'Editar' : 'Adicionar'} ${titles[kind]}` : ''} description={kind === 'product' ? 'Preencha as informações básicas. Depois de salvar, configure tamanhos, complementos e imagem nas ações do produto.' : undefined} maxWidth={kind === 'product' ? 'xl' : 'md'} isLoading={saving} onSubmit={save}>
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {kind === 'product' && <div><p className="text-sm font-semibold">Informações básicas</p><p className="mt-1 text-xs text-muted-foreground">Identifique o produto para sua equipe e seus clientes.</p></div>}
+      {kind !== 'association' && kind !== 'availability' && kind !== 'image' && <div><Label htmlFor="catalog-name" required>Nome</Label><Input id="catalog-name" value={name} onChange={e => setName(e.target.value)} required minLength={2} maxLength={120} /></div>}
+      {(kind === 'category' || kind === 'product') && <div><Label htmlFor="catalog-description">Descrição</Label><Input id="catalog-description" value={description} onChange={e => setDescription(e.target.value)} /></div>}
+      {(kind === 'category' || kind === 'product') && <div><Label htmlFor="catalog-position">Ordem</Label><Input id="catalog-position" type="number" min="0" max="1000000" value={position} onChange={e => setPosition(Number(e.target.value))} /></div>}
+      {kind === 'category' && <label className="flex gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} /> Categoria ativa</label>}
+      {kind === 'product' && <><div className="border-t border-border pt-4"><p className="text-sm font-semibold">Organização e publicação</p><p className="mt-1 text-xs text-muted-foreground">Escolha a categoria e a situação inicial do produto.</p></div><RemoteSelector id="category" label="Categoria" endpoint="categories" value={categoryId} onChange={setCategoryId} required /><Label htmlFor="status">Situação</Label><select id="status" className={selectClass} value={status} onChange={e => setStatus(e.target.value as Product['status'])}><option value="draft">Rascunho</option><option value="active">Ativo</option><option value="inactive">Inativo</option><option value="archived">Arquivado</option></select></>}
+      {(kind === 'variant' || kind === 'association' || kind === 'availability' || kind === 'image') && (modalProductName ? <p className="rounded-lg bg-muted p-3 text-sm">Produto: <strong>{modalProductName}</strong></p> : <RemoteSelector id="product" label="Produto" endpoint="products" value={productId} onChange={id => { setProductId(id); setVariantId(''); setVariantOffset(0); }} required />)}
+      {kind === 'availability' && <><Label htmlFor="variant">Variação</Label><select id="variant" className={selectClass} value={variantId} onChange={e => { const selected = variants.find(v => v.id === e.target.value); setVariantId(e.target.value); setAvailable(selected?.availability?.available ?? true); const override = selected?.availability?.price_override_cents; setPrice(override == null ? '' : (override / 100).toFixed(2).replace('.', ',')); }} required><option value="">Selecione</option>{variants.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={available} onChange={e => setAvailable(e.target.checked)} /> Disponível nesta loja</label><Label htmlFor="override">Preço específico em reais (opcional)</Label><Input id="override" inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} placeholder="Usar preço da variação" /></>}
+      {kind === 'image' && <>{currentImage && <><p>Imagem atual</p><img src={currentImage} alt="Imagem atual do produto" className="max-h-48 rounded-md object-contain" /><Button type="button" variant="outline" onClick={removeImage} disabled={saving}>Remover imagem</Button></>}<Label htmlFor="image">Imagem PNG, JPEG ou WebP (até 5 MB)</Label><Input id="image" type="file" accept="image/png,image/jpeg,image/webp" onChange={e => setFile(e.target.files?.[0] ?? null)} required />{preview && <img src={preview} alt="Prévia da imagem selecionada" className="max-h-48 rounded-md object-contain" />}</>}
+      {kind === 'availability' && productId && <div className="flex flex-wrap gap-2 items-center"><Button type="button" variant="outline" size="sm" disabled={variantOffset === 0} onClick={() => { setVariantId(''); setVariantOffset(Math.max(0, variantOffset - 20)); }}>Variações anteriores</Button><span>{variantTotal ? variantOffset + 1 : 0}–{Math.min(variantOffset + 20, variantTotal)} de {variantTotal}</span><Button type="button" variant="outline" size="sm" disabled={variantOffset + 20 >= variantTotal} onClick={() => { setVariantId(''); setVariantOffset(variantOffset + 20); }}>Próximas variações</Button></div>}
+      {(kind === 'option' || kind === 'association') && (modalGroupName ? <p className="rounded-lg bg-muted p-3 text-sm">Grupo: <strong>{modalGroupName}</strong></p> : <RemoteSelector id="group" label="Grupo" endpoint="modifier-groups" value={groupId} onChange={setGroupId} required />)}
+      {(kind === 'variant' || kind === 'option') && <div><Label htmlFor="price" required>Preço em reais</Label><Input id="price" inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} placeholder="0,00" required /></div>}
+      {kind === 'group' && <div className="grid grid-cols-2 gap-3">{[['Mínimo', min, setMin], ['Máximo', max, setMax], ['Unidades grátis', free, setFree], ['Máximo por opção', perOption, setPerOption]].map(([label, value, setter]) => <div key={label as string}><Label htmlFor={`group-${label}`}>{label as string}</Label><Input id={`group-${label}`} type="number" min="0" max="100" value={value as string} onChange={e => (setter as (value: string) => void)(e.target.value)} required /></div>)}</div>}
+    </ModalForm>
+  </div>;
+}

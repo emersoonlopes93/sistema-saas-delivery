@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 import { ThemeProvider } from '@/components/theme-provider';
+import { AdminLayoutBoundary } from '@/components/admin-layout-boundary';
 
 export const metadata: Metadata = {
   title: 'Gestão Delivery SaaS — Painel do Restaurante',
@@ -21,7 +22,7 @@ export default function RootLayout({
           enableSystem
           disableTransitionOnChange
         >
-          {children}
+          <AdminLayoutBoundary>{children}</AdminLayoutBoundary>
         </ThemeProvider>
       </body>
     </html>

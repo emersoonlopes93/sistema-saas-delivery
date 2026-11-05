@@ -33,6 +33,13 @@ export function ModalForm({
   maxWidth = 'md',
   trigger,
 }: ModalFormProps) {
+  const dirty = React.useRef(false);
+  React.useEffect(() => { if (!open) dirty.current = false; }, [open]);
+
+  const requestOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && (isLoading || (dirty.current && !window.confirm('Descartar as alterações não salvas?')))) return;
+    onOpenChange(nextOpen);
+  };
   const maxWidthClasses = {
     sm: 'max-w-sm',
     md: 'max-w-md',
@@ -50,7 +57,7 @@ export function ModalForm({
   };
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+    <DialogPrimitive.Root open={open} onOpenChange={requestOpenChange}>
       {trigger && <DialogPrimitive.Trigger asChild>{trigger}</DialogPrimitive.Trigger>}
       <DialogPrimitive.Portal>
         {/* Overlay backdrop */}
@@ -88,7 +95,7 @@ export function ModalForm({
             </div>
 
             {/* Form Body & Footer */}
-            <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+            <form onSubmit={handleSubmit} onChangeCapture={() => { dirty.current = true; }} className="mt-4 space-y-4">
               <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
                 {children}
               </div>
@@ -97,7 +104,7 @@ export function ModalForm({
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => onOpenChange(false)}
+                  onClick={() => requestOpenChange(false)}
                   disabled={isLoading}
                 >
                   {cancelLabel}

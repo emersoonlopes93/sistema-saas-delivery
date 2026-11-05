@@ -118,3 +118,12 @@
 - **Status:** adotado; processamento periódico na API e reprocessamento manual disponíveis.
 - **Decisão:** registrar caminhos novos antes do upload e caminhos substituídos por trigger transacional. A API consulta referências antes de usar a Storage API e registra falha, próxima tentativa e limite de cinco tentativas. Caminhos e estado só são acessíveis pela API autorizada.
 - **Limitações:** o processamento ocorre apenas enquanto a API estiver ativa e tarefas que falham cinco vezes exigem investigação administrativa. A descoberta de objetos antigos oferece cursor de continuação, validado em teste unitário com 5.100 objetos simulados. A falha simulada foi exercitada com banco e Storage reais; duas instâncias do processador foram testadas simultaneamente em desenvolvimento.
+
+---
+
+## ADR 012: Shell administrativo e a??es t?cnicas segregadas
+
+- **Status:** Aprovado para a Fase 02A.2.
+- **Contexto:** A p?gina ?nica do cat?logo misturava tarefas comerciais com rotinas de manuten??o e dificultava opera??es multi-loja.
+- **Decis?o:** Compartilhar shell e contexto autenticado, dividir apresenta??o por produtos, categorias e complementos e manter tamanhos e associa??es no contexto do produto. Mostrar apenas navega??o autorizada e m?dulos ativos. Reservar a manuten??o de Storage a uma permiss?o espec?fica, verificada no backend para owner, admin e super_admin.
+- **Consequ?ncias:** Menor carga operacional e separa??o entre com?rcio e manuten??o, mantendo API e banco. O estado da sele??o no navegador ? apenas conveni?ncia e n?o substitui a autoriza??o do servidor. A contagem de op??es e tamanhos requer consultas adicionais por p?gina e deve ser monitorada conforme o volume crescer.

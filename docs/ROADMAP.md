@@ -81,3 +81,5 @@
 ## FASE 08 — SUPER ADMIN SAAS AVANÇADO
 - Motor de faturamento e cobrança recorrente por faixa de faturamento ou planos fixos.
 - Gestão de inadimplência e licenciamento dinâmico de módulos.
+
+> Atualiza??o 02A.2: navega??o administrativa e cat?logo separados por responsabilidade; o resultado efetivo das valida??es est? em `STATUS_DO_PROJETO.md`. A Fase 02B e o card?pio p?blico n?o foram iniciados.

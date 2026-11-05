@@ -1,5 +1,11 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Fase 02A.2 — refatoração administrativa (05/11/2026)
+
+**Estado: em validação.** O painel recebeu shell compartilhado, navegação responsiva e páginas separadas de produtos, categorias e complementos; `/catalog` redireciona para produtos. As ações de catálogo foram colocadas no contexto dos itens, com formulários em modal, e o dashboard passou a mostrar apenas dados e acessos disponíveis. A empresa e a loja ativa são obtidas do contexto autenticado; a troca de loja atualiza as consultas. Módulos futuros não são apresentados como operacionais.
+
+As rotinas técnicas de imagens foram movidas para `/catalog/maintenance`. Uma permissão específica no pacote RBAC reserva os endpoints de manutenção a administradores autorizados; o backend continua aplicando os guards existentes. Não houve alterações em migrations ou na modelagem. Build e 28 testes automatizados passaram; a regressão conectada e os testes de navegador estão em andamento.
+
 ## Fase 02A.1 — validação final (05/11/2026)
 
 **Fase 02A concluída e validada no ambiente de desenvolvimento**, dentro do escopo administrativo solicitado. As migrations `20261105162150_catalog_storage_cleanup`, `20261105163356_catalog_product_search` e `20261105204613_catalog_product_summaries` foram aplicadas após dry-run. Elas registram descartes de imagens em fila com RLS e acesso direto negado, adicionam pesquisa paginada por disponibilidade e incluem categoria, faixa de preços e disponibilidade da loja na listagem. A API oferece diagnóstico, descoberta paginada de órfãos por tenant, processamento periódico enquanto está ativa e nova tentativa manual, até cinco tentativas, com verificação de referências antes da exclusão pelo Storage. Arquivos de upload são registrados antes do envio; a troca de imagem enfileira o arquivo anterior na transação. A continuação de varreduras grandes foi validada em teste unitário com 5.100 objetos simulados.

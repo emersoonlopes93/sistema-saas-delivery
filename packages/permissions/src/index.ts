@@ -20,6 +20,7 @@ export const Permissions = {
   CATALOG_CREATE: 'catalog:create',
   CATALOG_UPDATE: 'catalog:update',
   CATALOG_MANAGE_MODIFIERS: 'catalog:manage_modifiers',
+  CATALOG_STORAGE_MAINTAIN: 'catalog:storage_maintain',
 
   // Pedidos
   ORDERS_VIEW: 'orders:view',
@@ -66,6 +67,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.CATALOG_CREATE,
     Permissions.CATALOG_UPDATE,
     Permissions.CATALOG_MANAGE_MODIFIERS,
+    Permissions.CATALOG_STORAGE_MAINTAIN,
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
@@ -91,6 +93,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.CATALOG_CREATE,
     Permissions.CATALOG_UPDATE,
     Permissions.CATALOG_MANAGE_MODIFIERS,
+    Permissions.CATALOG_STORAGE_MAINTAIN,
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,

@@ -217,6 +217,14 @@ async function api(path, accessToken, tenantId, options = {}) {
   assert.equal((await cashierRequest(organizations[0].store.id, 'POST', { name: 'Não autorizado', slug: 'nao-autorizado' })).status, 403);
   ok('catalog read-only role cannot create categories');
   ok('store membership is enforced for a non-owner across two stores');
+  const managerRole = await admin.from('roles').select('id').eq('code', 'manager').single(); assert.ifError(managerRole.error);
+  const promoteManager = await admin.from('tenant_memberships').update({ role_id: managerRole.data.id }).eq('tenant_id', organizations[0].tenant.id).eq('user_id', users[1].id); assert.ifError(promoteManager.error);
+  assert.equal((await cashierRequest(organizations[0].store.id)).status, 200);
+  for (const [path, method] of [['/catalog/image-cleanup', 'GET'], ['/catalog/image-cleanup/discover', 'POST'], [`/catalog/image-cleanup/${orphanTask.data.id}/retry`, 'POST']]) {
+    const denied = await api(path, users[1].token, organizations[0].tenant.id, { method, headers: { 'x-store-id': organizations[0].store.id } });
+    assert.equal(denied.status, 403);
+  }
+  ok('manager can use catalog but cannot invoke technical storage maintenance');
   const renewed = await users[0].client.auth.refreshSession(); assert.ifError(renewed.error); assert.ok(renewed.data.session?.access_token);
   ok('session refresh');
   const logout = await users[0].client.auth.signOut(); assert.ifError(logout.error);

@@ -39,3 +39,11 @@ test('RBAC - Driver permissions isolation', () => {
   assert.equal(hasPermission('driver', Permissions.CATALOG_MANAGE), false);
   assert.equal(hasPermission('driver', Permissions.FINANCE_MANAGE), false);
 });
+
+test('RBAC - technical image maintenance is restricted to administrators', () => {
+  assert.equal(hasPermission('owner', Permissions.CATALOG_STORAGE_MAINTAIN), true);
+  assert.equal(hasPermission('admin', Permissions.CATALOG_STORAGE_MAINTAIN), true);
+  assert.equal(hasPermission('manager', Permissions.CATALOG_UPDATE), true);
+  assert.equal(hasPermission('manager', Permissions.CATALOG_STORAGE_MAINTAIN), false);
+  assert.equal(hasPermission('cashier', Permissions.CATALOG_STORAGE_MAINTAIN), false);
+});
