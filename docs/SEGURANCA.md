@@ -82,6 +82,8 @@ Todas as alterações em entidades críticas geram registros imutáveis na tabel
 
 ### Revisão de 05/11/2026
 
+Atualização: as três funções auxiliares de RLS foram movidas ao schema `private` pela migration `20261105043933` e a regressão conectada posterior passou com sessões comuns. O Security Advisor mantém o alerta da RPC pública de onboarding e o de proteção contra senhas vazadas; o fluxo geral de cadastro até onboarding foi validado manualmente pelo proprietário, enquanto a validação específica do callback PKCE permanece pendente e não bloqueante para a evolução por sua decisão.
+
 O Security Advisor sinalizou a RPC `complete_onboarding` e três auxiliares RLS porque são `SECURITY DEFINER` executáveis por usuários autenticados. A RPC precisa continuar exposta para o onboarding; sua aceitação depende de revisão contínua das checagens de identidade, validação do payload, bloqueio transacional e permissões. A implementação interna permanece sem EXECUTE para `anon` e `authenticated`.
 
 Uma migration foi preparada para mover as auxiliares ao schema não exposto `private`, mantendo execução para as policies; seu estado de aplicação e regressão deve ser conferido em `STATUS_DO_PROJETO.md`. O Supabase também reportou a proteção contra senhas vazadas desativada; verificar disponibilidade e habilitá-la nas configurações de Auth antes de produção.

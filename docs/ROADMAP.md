@@ -1,5 +1,7 @@
 # ROADMAP DE DESENVOLVIMENTO DO PRODUTO
 
+> Estado atual (05/11/2026): o proprietário validou manualmente cadastro, recebimento de confirmação, login e onboarding. A validação específica do callback PKCE continua pendente e não bloqueia o início da Fase 02 por decisão do proprietário. A Fase 02 — Motor de Catálogo e Cardápio Digital — está somente planejada em `PLANEJAMENTO_FASE_02.md`; sua implementação ainda não foi autorizada. Os rótulos de fase abaixo são históricos.
+
 > Nota de execução (2026-11-04): a implementação de autenticação, SSR e onboarding multi-tenant foi iniciada como Fase 01 de infraestrutura. A validação conectada permanece bloqueada até a configuração de um projeto Supabase de desenvolvimento; os módulos comerciais abaixo não foram antecipados.
 
 > Atualização (2026-11-05): banco e isolamento foram validados em desenvolvimento; o encerramento da Fase 01 aguarda confirmação do callback de e-mail na mesma sessão e o primeiro commit. A Fase 02 permanece somente planejada em `docs/PLANEJAMENTO_FASE_02.md`.

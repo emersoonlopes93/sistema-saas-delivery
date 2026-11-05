@@ -1,5 +1,17 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Estado atual — atualização do proprietário (05/11/2026)
+
+**Fase 01: fluxo geral validado manualmente; apta para iniciar o planejamento e a execução da Fase 02 quando autorizada.** O proprietário informou que realizou cadastro, recebeu o e-mail de confirmação, fez login e concluiu o onboarding. A recuperação de senha também foi aprovada manualmente em etapa anterior. Essas validações são relatos do proprietário e não uma nova execução automatizada nesta sessão.
+
+O teste específico da troca do código PKCE por sessão no mesmo contexto do navegador permanece **não comprovado e não bloqueante para a evolução**, conforme orientação do proprietário. O erro `email rate limit exceeded` permanece registrado como limitação conhecida do serviço de e-mail do Supabase Free em desenvolvimento. Não foram realizados novos cadastros nesta atualização.
+
+Na confirmação de segurança em 05/11/2026, o histórico remoto apresentou sete migrations e as 13 tabelas públicas estavam com RLS habilitada. A última regressão conectada documentada passou em oito grupos com sessões comuns, incluindo isolamento entre tenants, alteração de papel, concorrência no onboarding e entitlements; ela não foi reexecutada nesta atualização. A última validação local registrou build aprovado, 21 testes unitários e cinco testes no Edge.
+
+O Security Advisor ainda sinaliza a RPC pública `complete_onboarding` como `SECURITY DEFINER` executável por usuários autenticados, e a proteção contra senhas vazadas está desativada no plano Free. Permanecem recomendações de validar o PKCE especificamente, avaliar rate limiting para a RPC e tratar senhas vazadas antes de produção. As tabelas `permissions` e `role_permissions` estão vazias no banco; a matriz RBAC atual do backend usa o pacote de código, e a integração dessas tabelas permanece a verificar.
+
+As seções abaixo são registros históricos de cada etapa; suas marcações refletem o conhecimento disponível na ocasião e não substituem este estado atual.
+
 ## Fase 01.5 — confirmação PKCE (05/11/2026)
 
 ### Tentativa após autorização do proprietário
