@@ -1,7 +1,7 @@
 import { createServerClient, type SetAllCookies } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
-const protectedPaths = ['/dashboard', '/onboarding'];
+const protectedPaths = ['/dashboard', '/onboarding', '/catalog'];
 const guestOnlyPaths = ['/login', '/signup'];
 
 export async function middleware(request: NextRequest) {

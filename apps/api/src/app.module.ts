@@ -5,6 +5,7 @@ import { OnboardingModule } from './modules/onboarding/onboarding.module.js';
 import { TenantsModule } from './modules/tenants/tenants.module.js';
 import { StoresModule } from './modules/stores/stores.module.js';
 import { EntitlementsModule } from './modules/entitlements/entitlements.module.js';
+import { CatalogModule } from './modules/catalog/catalog.module.js';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { EntitlementsModule } from './modules/entitlements/entitlements.module.j
     TenantsModule,
     StoresModule,
     EntitlementsModule,
+    CatalogModule,
   ],
 })
 export class AppModule {}

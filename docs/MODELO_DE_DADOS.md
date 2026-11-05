@@ -1,5 +1,9 @@
 # MODELO DE DADOS — PLATAFORMA SAAS DE GESTÃO PARA DELIVERY
 
+## Catálogo 02A (implementação parcial)
+
+`catalog_categories` e `catalog_products` pertencem ao tenant; produtos referenciam categoria por chave composta. `catalog_variants` pertence ao produto; `catalog_modifier_groups` e `catalog_modifier_options` modelam limites e adicionais, com associação reutilizável em `catalog_product_groups`. `catalog_store_variants` combina tenant, loja, produto e variação e registra disponibilidade e preço substituto. Chaves compostas impedem relações entre tenants. Dinheiro usa centavos inteiros em BRL; não há exclusão física na API. Imagens residem em bucket privado, com caminho por tenant/produto e nome aleatório.
+
 ---
 
 ## 1. VISÃO GERAL E CONVENÇÕES

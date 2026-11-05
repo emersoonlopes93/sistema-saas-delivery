@@ -17,7 +17,7 @@ const password = `${crypto.randomBytes(24).toString('base64url')}aA1!`;
 const results = [];
 function ok(name) { results.push(name); console.log(`PASS ${name}`); }
 async function api(path, accessToken, tenantId, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...(tenantId ? { 'x-tenant-id': tenantId } : {}) };
+  const headers = { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}), ...(tenantId ? { 'x-tenant-id': tenantId } : {}), ...(options.headers || {}) };
   const res = await fetch(`http://localhost:3001/api${path}`, { ...options, headers });
   return { status: res.status, data: await res.json().catch(() => null) };
 }
@@ -74,6 +74,56 @@ async function api(path, accessToken, tenantId, options = {}) {
   }
   ok('cross-tenant reads/writes, unauthorized store and privilege escalation blocked');
   ok('starter entitlements are scoped to the authenticated tenant');
+  const catalog = (index, path, method = 'GET', body, store = organizations[index].store.id) => api(`/catalog${path}`, users[index].token, organizations[index].tenant.id, { method, headers: { 'x-store-id': store }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const categoryBody = { name: 'Categoria Teste', slug: `catalogo-${token}` };
+  const categories = [];
+  for (const i of [0, 1]) {
+    const created = await catalog(i, '/categories', 'POST', categoryBody);
+    assert.equal(created.status, 201); categories.push(created.data);
+  }
+  const product = await catalog(0, '/products', 'POST', { name: 'Produto Teste', category_id: categories[0].id, status: 'active' });
+  assert.equal(product.status, 201);
+  assert.equal((await catalog(0, '/products', 'POST', { name: 'Produto Cruzado', category_id: categories[1].id })).status, 400);
+  assert.equal((await catalog(1, `/products/${product.data.id}`)).status, 404);
+  assert.equal((await catalog(1, `/products/${product.data.id}`, 'PUT', { name: 'Tentativa Indevida', category_id: categories[1].id })).status, 404);
+  assert.equal((await catalog(0, '/categories', 'GET', undefined, organizations[1].store.id)).status, 403);
+  const direct = await users[1].client.from('catalog_products').select('*').eq('id', product.data.id);
+  assert.ok(direct.error); // Data API access is deliberately denied for ordinary roles.
+  ok('catalog tenant and store isolation through API and direct Data API');
+  const variant = await catalog(0, `/products/${product.data.id}/variants`, 'POST', { name: 'Grande', price_cents: 1000 });
+  assert.equal(variant.status, 201);
+  const group = await catalog(0, '/modifier-groups', 'POST', { name: 'Adicionais', min_quantity: 1, max_quantity: 3, free_quantity: 1, max_per_option: 3 });
+  assert.equal(group.status, 201);
+  const foreignGroup = await catalog(1, '/modifier-groups', 'POST', { name: 'Outro Grupo', min_quantity: 0, max_quantity: 2, free_quantity: 0, max_per_option: 2 });
+  assert.equal(foreignGroup.status, 201);
+  assert.equal((await catalog(0, `/products/${product.data.id}/modifier-groups/${foreignGroup.data.id}`, 'POST')).status, 400);
+  assert.equal((await catalog(0, `/products/${product.data.id}/modifier-groups/${group.data.id}`, 'POST')).status, 201);
+  const option = await catalog(0, `/modifier-groups/${group.data.id}/options`, 'POST', { name: 'Extra', price_cents: 250 });
+  assert.equal(option.status, 201);
+  assert.equal((await catalog(0, `/products/${product.data.id}/variants/${variant.data.id}/availability`, 'PUT', { available: true, price_override_cents: 1200 })).status, 200);
+  const price = await catalog(0, `/products/${product.data.id}/price`, 'POST', { variantId: variant.data.id, selections: [{ optionId: option.data.id, quantity: 2 }] });
+  assert.equal(price.status, 201); assert.equal(price.data.totalCents, 1450);
+  assert.equal((await catalog(0, `/products/${product.data.id}/price`, 'POST', { variantId: variant.data.id, selections: [] })).status, 400);
+  assert.equal((await catalog(0, `/products/${product.data.id}/price`, 'POST', { variantId: variant.data.id, selections: [{ optionId: option.data.id, quantity: 4 }] })).status, 400);
+  ok('catalog persisted variants, group limits, free unit and store price');
+  const form = new FormData();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=', 'base64');
+  form.append('image', new Blob([png], { type: 'image/png' }), 'teste.png');
+  const upload = await fetch(`http://localhost:3001/api/catalog/products/${product.data.id}/image`, { method: 'POST', headers: { Authorization: `Bearer ${users[0].token}`, 'x-tenant-id': organizations[0].tenant.id, 'x-store-id': organizations[0].store.id }, body: form });
+  assert.equal(upload.status, 201);
+  const image = await catalog(0, `/products/${product.data.id}/image`); assert.equal(image.status, 200); assert.ok(image.data.url);
+  assert.equal((await catalog(1, `/products/${product.data.id}/image`)).status, 404);
+  const badForm = new FormData(); badForm.append('image', new Blob(['not an image'], { type: 'image/png' }), 'teste.png');
+  const badUpload = await fetch(`http://localhost:3001/api/catalog/products/${product.data.id}/image`, { method: 'POST', headers: { Authorization: `Bearer ${users[0].token}`, 'x-tenant-id': organizations[0].tenant.id, 'x-store-id': organizations[0].store.id }, body: badForm });
+  assert.equal(badUpload.status, 400);
+  const removed = await catalog(0, `/products/${product.data.id}/image`, 'DELETE'); assert.equal(removed.status, 200); assert.equal(removed.data.cleanupPending, false);
+  assert.equal((await catalog(0, `/products/${product.data.id}/image`)).data.url, null);
+  ok('private image upload, foreign access rejection, content validation and removal');
+  const cashierRole = await admin.from('roles').select('id').eq('code', 'cashier').single(); assert.ifError(cashierRole.error);
+  const changeRole = await admin.from('tenant_memberships').update({ role_id: cashierRole.data.id }).eq('tenant_id', organizations[1].tenant.id).eq('user_id', users[1].id); assert.ifError(changeRole.error);
+  assert.equal((await catalog(1, '/categories')).status, 200);
+  assert.equal((await catalog(1, '/categories', 'POST', { name: 'Não autorizado', slug: 'nao-autorizado' })).status, 403);
+  ok('catalog read-only role cannot create categories');
   const renewed = await users[0].client.auth.refreshSession(); assert.ifError(renewed.error); assert.ok(renewed.data.session?.access_token);
   ok('session refresh');
   const logout = await users[0].client.auth.signOut(); assert.ifError(logout.error);

@@ -1,6 +1,8 @@
 # Planejamento técnico — Fase 02: Cardápio Digital
 
-Status: planejado; implementação condicionada à conclusão dos fluxos críticos da Fase 01.
+Status (05/11/2026): Fase 02A iniciada e parcialmente implementada; ver `STATUS_DO_PROJETO.md` para validações e pendências. A Fase 02B não foi iniciada.
+
+O catálogo pertence ao tenant; disponibilidade e preço substituto pertencem à loja e variação. Combos, meio a meio, canal, horários, estoque, etiquetas, upsell e cross-sell exigirão regras e relações próprias em etapas futuras, sem antecipar tabelas não utilizadas.
 
 ## Domínio e isolamento
 

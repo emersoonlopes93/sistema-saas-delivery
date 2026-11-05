@@ -103,3 +103,12 @@
 - **Consequências:**
   - *Positivas:* Build e testes funcionam sem erros; sem dependência de binário nativo problemático.
   - *Negativas:* Perde-se o cache inteligente do Turborepo e a execução paralela otimizada por grafo de dependências. Pode ser revisado quando uma versão compatível do Turbo estiver disponível.
+
+---
+
+## ADR 011: Catálogo compartilhado por tenant e acesso mediado pela API
+
+- **Status:** adotado na Fase 02A, com interface e testes ainda parciais.
+- **Decisão:** produtos e grupos pertencem ao tenant; preço substituto e disponibilidade são definidos por loja/variação. Chaves compostas preservam o tenant em cada relação. Valores financeiros são centavos inteiros BRL. O RBAC continua em `@saas/permissions` e o entitlement é `catalog`.
+- **Acesso:** as sete tabelas de catálogo têm RLS sem policies e nenhum privilégio para `anon`/`authenticated`. O aviso do Advisor é aceito deliberadamente porque essas tabelas não são destinadas à Data API; a API privilegiada deve sempre aplicar guards e escopo do tenant. Imagens ficam em bucket privado e usam URLs assinadas de curta duração.
+- **Consequências:** o catálogo não pode ser consultado diretamente pelo cardápio público; uma futura interface pública exigirá autorização e publicação próprias. O uso de service role torna obrigatórios testes de isolamento em cada novo endpoint. Limpeza de objetos após falha no Storage deve ser operacionalizada antes de produção.

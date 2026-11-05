@@ -15,9 +15,10 @@ export async function apiClient<T>(
 ): Promise<T> {
   const { token, tenantId, storeId, headers, ...rest } = options;
 
-  const defaultHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
+  const defaultHeaders: Record<string, string> = {};
+  if (!(typeof FormData !== 'undefined' && rest.body instanceof FormData)) {
+    defaultHeaders['Content-Type'] = 'application/json';
+  }
 
   const sessionToken = token || (typeof window !== 'undefined' ? await getAccessToken() : null);
   const storedTenantId =

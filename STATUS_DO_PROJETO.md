@@ -1,5 +1,15 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Fase 02A — em implementação (05/11/2026)
+
+**Estado: parcial; critérios de aceite ainda não atendidos.** No projeto de desenvolvimento autorizado foram aplicadas, após dry-run, `20261105061526_catalog_foundation` e `20261105152619_catalog_images`. O histórico remoto contém nove migrations; as sete tabelas novas têm RLS habilitada. As tabelas não têm policies para clientes comuns e seus privilégios foram revogados: o acesso administrativo passa pela API com autenticação, tenant, loja, RBAC e entitlement `catalog`. O Advisor informa sete tabelas com RLS sem policy, escolha deliberada de negar acesso direto, além dos avisos anteriores sobre `complete_onboarding` e proteção de senhas vazadas.
+
+Implementados: categorias, produtos, variações, grupos e opções, associação de grupos, configuração de disponibilidade/preço por loja, cálculo no servidor em centavos, bucket privado e envio/consulta temporária/remoção de imagem. A página `/catalog` oferece cadastros em modal e edição básica de categorias e produtos. A matriz RBAC continua em `@saas/permissions`; as tabelas de permissões do banco continuam vazias.
+
+Validação real: build completo aprovado; 24 testes automatizados aprovados, incluindo rejeição de módulo ausente em teste unitário; regressão conectada passou em 12 grupos, com contas comuns em dois tenants, incluindo acesso cruzado pela API e Data API, papel sem permissão de criação, preço, limites, upload privado e remoção. No Edge, passou o fluxo com criação de categoria, produto, variação, disponibilidade, grupo e complemento em modais, edição de produto, alternância de tema e viewport móvel. Contas foram criadas administrativamente apenas para testes, sem envio de e-mail; isso não valida confirmação nem PKCE. O teste específico do callback PKCE segue pendente não bloqueante conforme decisão do proprietário.
+
+Pendências: ampliar gestão e visualização de variações, opções e imagens na listagem, filtros/paginação e validações de formulário; comprovar módulo desabilitado em ambiente conectado, preços e disponibilidade em duas lojas do mesmo tenant e os demais fluxos e estados de interface. A validação de imagem verifica extensão, MIME e assinatura inicial, sem decodificação completa. Avaliar limpeza de objetos quando o Storage informa `cleanupPending`, e evolução para servir imagens no cardápio público sem expor operações administrativas. A Fase 02B não foi iniciada.
+
 ## Estado atual — atualização do proprietário (05/11/2026)
 
 **Fase 01: fluxo geral validado manualmente; apta para iniciar o planejamento e a execução da Fase 02 quando autorizada.** O proprietário informou que realizou cadastro, recebeu o e-mail de confirmação, fez login e concluiu o onboarding. A recuperação de senha também foi aprovada manualmente em etapa anterior. Essas validações são relatos do proprietário e não uma nova execução automatizada nesta sessão.

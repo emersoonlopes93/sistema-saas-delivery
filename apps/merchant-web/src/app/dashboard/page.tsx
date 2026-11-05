@@ -31,6 +31,7 @@ import {
 import { slugify } from '@saas/utils';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import Link from 'next/link';
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -211,6 +212,7 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex items-center gap-3">
+            <Link href="/catalog" className="text-sm font-medium text-primary hover:underline">Catálogo</Link>
             {/* Modal Trigger for New Store */}
             <Button
               variant="outline"

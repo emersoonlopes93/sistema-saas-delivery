@@ -11,9 +11,16 @@ const { AuthGuard } = require('./core/guards/auth.guard.js');
 const { TenantGuard } = require('./core/guards/tenant.guard.js');
 const { StoreGuard } = require('./core/guards/store.guard.js');
 const { PERMISSIONS_KEY, RequirePermissions } = require('./core/guards/permissions.guard.js');
-const { MODULE_KEY, RequireModule } = require('./core/guards/entitlements.guard.js');
+const { MODULE_KEY, RequireModule, EntitlementsGuard } = require('./core/guards/entitlements.guard.js');
 // Use an alias to avoid collision with DOM's global Permissions interface
 const { Permissions: AppPermissions } = require('@saas/permissions');
+
+test('EntitlementsGuard rejects catalog when the active plan lacks the module', async () => {
+  const admin = { from: () => ({ select() { return this; }, eq() { return this; }, single: async () => ({ data: { plans: { plan_entitlements: [{ modules: { key: 'core_saas' } }] } }, error: null }) }) };
+  const guard = new EntitlementsGuard({ getAllAndOverride: () => 'catalog' }, { getAdminClient: () => admin });
+  const context = { getHandler: () => null, getClass: () => null, switchToHttp: () => ({ getRequest: () => ({ tenant: { id: 'tenant-1' } }) }) };
+  await assert.rejects(() => guard.canActivate(context), (error: any) => error.status === 403);
+});
 
 test('AuthGuard - rejects missing Authorization header', async () => {
   const mockSupabase = { validateUserToken: async () => null };

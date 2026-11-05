@@ -1,5 +1,9 @@
 # ARQUITETURA DO SISTEMA — PLATAFORMA SAAS DE GESTÃO PARA DELIVERY
 
+## Catálogo 02A
+
+O módulo NestJS media as operações usando os guards existentes. O cliente não acessa diretamente tabelas de catálogo: RLS sem policies e privilégios revogados negam esse caminho, enquanto a API usa credencial administrativa após validação de contexto e relações. O bucket `catalog-images` é privado; somente a API autorizada envia/remove e fornece URL assinada de curta duração. O cliente nunca recebe credencial administrativa. A entrega pública de imagens ainda precisa de desenho específico. Ver ADR 011.
+
 ---
 
 ## 1. VISÃO GERAL DA ARQUITETURA

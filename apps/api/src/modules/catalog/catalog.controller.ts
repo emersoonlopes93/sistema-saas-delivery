@@ -1,0 +1,79 @@
+import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { z } from 'zod';
+import { categoryInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, storeVariantInputSchema, variantInputSchema } from '@saas/contracts';
+import { Permissions } from '@saas/permissions';
+import { AuthGuard } from '../../core/guards/auth.guard.js';
+import { TenantGuard } from '../../core/guards/tenant.guard.js';
+import { StoreGuard } from '../../core/guards/store.guard.js';
+import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
+import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
+import { CatalogService } from './catalog.service.js';
+
+function parse(schema: z.ZodTypeAny, value: unknown): any {
+  const result = schema.safeParse(value);
+  if (!result.success) throw new BadRequestException('Dados de catálogo inválidos');
+  return result.data;
+}
+const uuid = new ParseUUIDPipe();
+
+@Controller('catalog')
+@UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard)
+@RequireModule('catalog')
+export class CatalogController {
+  constructor(private readonly catalog: CatalogService) {}
+
+  @Get('categories') @RequirePermissions(Permissions.CATALOG_VIEW)
+  categories(@Req() req: any) { return this.catalog.list('catalog_categories', req.tenant.id); }
+  @Get('categories/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
+  category(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.get('catalog_categories', req.tenant.id, id); }
+  @Post('categories') @RequirePermissions(Permissions.CATALOG_CREATE)
+  createCategory(@Req() req: any, @Body() body: unknown) { return this.catalog.create('catalog_categories', req.tenant.id, parse(categoryInputSchema, body)); }
+  @Put('categories/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  updateCategory(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_categories', req.tenant.id, id, parse(categoryInputSchema, body)); }
+
+  @Get('products') @RequirePermissions(Permissions.CATALOG_VIEW)
+  products(@Req() req: any, @Query('limit') limit = '50', @Query('offset') offset = '0', @Query('status') status?: string, @Query('categoryId') categoryId?: string) {
+    const pagination = parse(z.object({ limit: z.coerce.number().int().min(1).max(100), offset: z.coerce.number().int().min(0).max(100000), status: z.enum(['draft','active','inactive','archived']).optional(), categoryId: z.string().uuid().optional() }), { limit, offset, status, categoryId });
+    return this.catalog.list('catalog_products', req.tenant.id, { ...(pagination.status ? { status: pagination.status } : {}), ...(pagination.categoryId ? { category_id: pagination.categoryId } : {}) }, pagination.limit, pagination.offset);
+  }
+  @Get('products/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
+  product(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.get('catalog_products', req.tenant.id, id); }
+  @Post('products') @RequirePermissions(Permissions.CATALOG_CREATE)
+  createProduct(@Req() req: any, @Body() body: unknown) { return this.catalog.create('catalog_products', req.tenant.id, parse(productInputSchema, body)); }
+  @Put('products/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  updateProduct(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_products', req.tenant.id, id, parse(productInputSchema, body)); }
+  @Get('products/:id/image') @RequirePermissions(Permissions.CATALOG_VIEW)
+  image(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.image(req.tenant.id, id); }
+  @Post('products/:id/image') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
+  uploadImage(@Req() req: any, @Param('id', uuid) id: string, @UploadedFile() file: { buffer: Buffer; originalname: string; mimetype: string } | undefined) { return this.catalog.uploadImage(req.tenant.id, id, file); }
+  @Delete('products/:id/image') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  removeImage(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.removeImage(req.tenant.id, id); }
+
+  @Get('products/:id/variants') @RequirePermissions(Permissions.CATALOG_VIEW)
+  variants(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.list('catalog_variants', req.tenant.id, { product_id: id }); }
+  @Post('products/:id/variants') @RequirePermissions(Permissions.CATALOG_CREATE)
+  createVariant(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.create('catalog_variants', req.tenant.id, { ...parse(variantInputSchema, body), product_id: id }); }
+  @Put('variants/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  updateVariant(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_variants', req.tenant.id, id, parse(variantInputSchema, body)); }
+  @Put('products/:id/variants/:variantId/availability') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  availability(@Req() req: any, @Param('id', uuid) id: string, @Param('variantId', uuid) variantId: string, @Body() body: unknown) { return this.catalog.availability(req.tenant.id, req.store.id, id, variantId, parse(storeVariantInputSchema, body)); }
+
+  @Get('modifier-groups') @RequirePermissions(Permissions.CATALOG_VIEW)
+  groups(@Req() req: any) { return this.catalog.list('catalog_modifier_groups', req.tenant.id); }
+  @Post('modifier-groups') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
+  createGroup(@Req() req: any, @Body() body: unknown) { return this.catalog.create('catalog_modifier_groups', req.tenant.id, parse(groupInputSchema, body)); }
+  @Put('modifier-groups/:id') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
+  updateGroup(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_modifier_groups', req.tenant.id, id, parse(groupInputSchema, body)); }
+  @Get('modifier-groups/:id/options') @RequirePermissions(Permissions.CATALOG_VIEW)
+  options(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.list('catalog_modifier_options', req.tenant.id, { group_id: id }); }
+  @Post('modifier-groups/:id/options') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
+  createOption(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.create('catalog_modifier_options', req.tenant.id, { ...parse(optionInputSchema, body), group_id: id }); }
+  @Put('modifier-options/:id') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
+  updateOption(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_modifier_options', req.tenant.id, id, parse(optionInputSchema, body)); }
+  @Post('products/:id/modifier-groups/:groupId') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
+  associate(@Req() req: any, @Param('id', uuid) id: string, @Param('groupId', uuid) groupId: string) { return this.catalog.associate(req.tenant.id, id, groupId); }
+  @Post('products/:id/price') @RequirePermissions(Permissions.CATALOG_VIEW)
+  price(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { const input = parse(pricingRequestSchema, body); return this.catalog.price(req.tenant.id, req.store.id, id, input.variantId, input.selections); }
+}

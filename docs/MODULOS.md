@@ -1,5 +1,9 @@
 # SISTEMA DE MÓDULOS E LICENCIAMENTO (ENTITLEMENTS)
 
+## Catálogo 02A
+
+As rotas de catálogo exigem o entitlement existente `catalog`, além de autenticação, tenant e loja ativos e permissões da matriz de código `@saas/permissions`. Leitura, criação, atualização e gestão de complementos têm permissões distintas. As tabelas de permissões do banco ainda não constituem fonte de autorização.
+
 ---
 
 ## 1. CONCEITO DE MÓDULOS & LICENCIAMENTO
