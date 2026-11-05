@@ -1,5 +1,9 @@
 # MODELO DE DADOS — PLATAFORMA SAAS DE GESTÃO PARA DELIVERY
 
+`catalog_image_cleanup` é uma fila administrativa de caminhos privados, status, tentativas e agendamento. Um trigger registra a imagem anterior ao mudar `catalog_products.image_path`; o aplicativo também registra cada caminho antes do upload. A exclusão física é feita pela API do Storage, após verificar referências, e nunca via SQL.
+
+A função `catalog_search_products` é executada apenas pela service role após os guards da API; filtra e pagina no banco usando tenant e loja validados. Disponibilidade significa que existe ao menos uma variação ativa com configuração disponível na loja.
+
 ## Catálogo 02A (implementação parcial)
 
 `catalog_categories` e `catalog_products` pertencem ao tenant; produtos referenciam categoria por chave composta. `catalog_variants` pertence ao produto; `catalog_modifier_groups` e `catalog_modifier_options` modelam limites e adicionais, com associação reutilizável em `catalog_product_groups`. `catalog_store_variants` combina tenant, loja, produto e variação e registra disponibilidade e preço substituto. Chaves compostas impedem relações entre tenants. Dinheiro usa centavos inteiros em BRL; não há exclusão física na API. Imagens residem em bucket privado, com caminho por tenant/produto e nome aleatório.

@@ -1,5 +1,7 @@
 # SISTEMA DE MÓDULOS E LICENCIAMENTO (ENTITLEMENTS)
 
+O teste conectado 02A.1 confirmou bloqueio da API com plano temporário sem `catalog`, seguido de restauração do plano original. O identificador implementado é `catalog`; `digital_menu` não é o identificador do módulo nesta base.
+
 ## Catálogo 02A
 
 As rotas de catálogo exigem o entitlement existente `catalog`, além de autenticação, tenant e loja ativos e permissões da matriz de código `@saas/permissions`. Leitura, criação, atualização e gestão de complementos têm permissões distintas. As tabelas de permissões do banco ainda não constituem fonte de autorização.

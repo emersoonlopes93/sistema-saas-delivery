@@ -4,8 +4,17 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
+async function retryRestore(action) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await action();
+    if (!result.error) return;
+    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  throw new Error('Temporary test plan could not be restored; inspect the test tenant and plan');
+}
+
 test('login, onboarding, dashboard, persisted session and logout', async ({ page }) => {
-  test.setTimeout(120000);
+  test.setTimeout(300000);
   const settings = {};
   for (const line of fs.readFileSync(path.join(__dirname, '../../api/.env'), 'utf8').split(/\r?\n/)) {
     const i = line.indexOf('=');
@@ -20,7 +29,7 @@ test('login, onboarding, dashboard, persisted session and logout', async ({ page
   expect(error?.status || 200).toBe(200);
 
   const browserErrors = [];
-  page.on('pageerror', (err) => browserErrors.push(err.message));
+  page.on('pageerror', (err) => browserErrors.push(`${new URL(page.url()).pathname}: ${err.message}`));
   await page.goto('http://localhost:3000/login');
   await page.locator('#email').fill(email);
   await page.locator('#password').fill(password);
@@ -51,17 +60,26 @@ test('login, onboarding, dashboard, persisted session and logout', async ({ page
   await expect.poll(() => page.locator('html').getAttribute('class')).not.toBe(themeBefore);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('heading', { name: 'Catálogo' })).toBeVisible();
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(page.getByRole('heading', { name: 'Catálogo' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Adicionar categoria' }).click();
   await page.locator('#catalog-name').fill('Bebidas Teste');
-  await page.getByRole('button', { name: 'Salvar' }).click();
+  await page.getByRole('button', { name: 'Salvar' }).dblclick();
   await expect(page.getByText('Bebidas Teste · Ativa')).toBeVisible();
+  await page.getByRole('heading', { name: 'Categorias' }).locator('../..').getByRole('button', { name: 'Editar' }).click();
+  await page.locator('#catalog-description').fill('Categoria atualizada');
+  await page.locator('#catalog-position').fill('2');
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText('Bebidas Teste · Ativa · ordem 2')).toBeVisible();
   await page.getByRole('button', { name: 'Adicionar produto' }).click();
   await page.locator('#catalog-name').fill('Suco Teste');
   await page.locator('#category').selectOption({ label: 'Bebidas Teste' });
   await page.locator('#status').selectOption('active');
   await page.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByText('Suco Teste · active')).toBeVisible();
-  await page.locator('div').filter({ hasText: /^Suco Teste · activeEditar$/ }).getByRole('button', { name: 'Editar' }).click();
+  await page.getByText('Suco Teste · active').locator('../..').getByRole('button', { name: 'Editar' }).click();
   await page.locator('#catalog-name').fill('Suco Editado');
   await page.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByText('Suco Editado · active')).toBeVisible();
@@ -77,16 +95,100 @@ test('login, onboarding, dashboard, persisted session and logout', async ({ page
   await page.locator('#variant').selectOption({ label: 'Grande' });
   await page.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByRole('status')).toContainText('Alteração salva');
+  const productSummary = page.getByText('Suco Editado · active').locator('..');
+  await expect(productSummary).toContainText('Bebidas Teste');
+  await expect(productSummary).toContainText('R$ 12,50');
+  await expect(productSummary).toContainText('Disponível nesta loja');
   await page.getByRole('button', { name: 'Adicionar grupo' }).click();
   await page.locator('#catalog-name').fill('Extras Teste');
   await page.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByText(/Extras Teste: escolha/)).toBeVisible();
+  await page.locator('#manage-group').selectOption({ label: 'Extras Teste' });
+  await page.getByRole('button', { name: 'Editar grupo' }).click();
+  await page.locator('[id="edit-Mínimo"]').fill('1');
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText(/Extras Teste: escolha de 1/)).toBeVisible();
   await page.getByRole('button', { name: 'Adicionar complemento' }).click();
   await page.locator('#catalog-name').fill('Gelo Teste');
   await page.locator('#group').selectOption({ label: 'Extras Teste' });
   await page.locator('#price').fill('1,50');
   await page.getByRole('button', { name: 'Salvar' }).click();
   await expect(page.getByRole('status')).toContainText('Alteração salva');
+  await page.locator('#manage-product').selectOption({ label: 'Suco Editado' });
+  await page.getByRole('button', { name: 'Editar variação' }).click();
+  await page.locator('#manage-name').fill('Grande Editado');
+  await page.locator('#manage-price').fill('13,00');
+  await page.locator('#manage-position').fill('2');
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText(/Grande Editado · R\$ 13,00/)).toBeVisible();
+  await page.locator('#manage-group').selectOption({ label: 'Extras Teste' });
+  await page.getByRole('button', { name: 'Editar complemento' }).click();
+  await page.locator('#manage-name').fill('Gelo Editado');
+  await page.locator('#manage-option-limit').fill('1');
+  await page.locator('#manage-position').fill('3');
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByText(/Gelo Editado · R\$ 1,50/)).toBeVisible();
+  for (const width of [390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#search').fill('Suco Editado');
+  await expect(page.getByText('Suco Editado · active')).toBeVisible();
+  await page.locator('#catalog-store').selectOption({ label: 'Filial Teste' });
+  await page.locator('#manage-product').selectOption({ label: 'Suco Editado' });
+  await expect(page.getByText(/Grande Editado.*Indisponível/)).toBeVisible();
+  await page.locator('#catalog-store').selectOption({ label: 'Matriz Teste' });
+  await page.getByRole('button', { name: 'Imagem', exact: true }).click();
+  await page.locator('#product').selectOption({ label: 'Suco Editado' });
+  await page.locator('#image').setInputFiles({ name: 'teste.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=', 'base64') });
+  await expect(page.getByAltText('Prévia da imagem selecionada')).toBeVisible();
+  await page.getByRole('button', { name: 'Salvar' }).click();
+  await expect(page.getByRole('status')).toContainText('Imagem salva');
+  const sessionClient = createClient(settings.SUPABASE_URL, settings.SUPABASE_PUBLISHABLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+  const session = await sessionClient.auth.signInWithPassword({ email, password });
+  expect(session.error).toBeNull();
+  const context = await page.evaluate(() => ({ tenant: localStorage.getItem('saas_tenant_id'), store: localStorage.getItem('saas_store_id') }));
+  const created = await Promise.all(Array.from({ length: 21 }, (_, i) => fetch('http://localhost:3001/api/catalog/categories', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.data.session.access_token}`, 'x-tenant-id': context.tenant, 'x-store-id': context.store }, body: JSON.stringify({ name: `Categoria Paginação ${i}`, slug: `paginacao-${unique}-${i}` }) })));
+  expect(created.every(response => response.status === 201)).toBe(true);
+  await page.reload();
+  const categoryCard = page.getByRole('heading', { name: 'Categorias' }).locator('../..');
+  await expect(categoryCard.getByText('1–20 de 22')).toBeVisible();
+  await categoryCard.getByRole('button', { name: 'Próxima', exact: true }).click();
+  await expect(categoryCard.getByText('21–22 de 22')).toBeVisible();
+  await page.locator('#category-search').fill('Bebidas Teste');
+  await expect(page.getByText('Bebidas Teste · Ativa')).toBeVisible();
+  await page.getByRole('button', { name: 'Adicionar produto' }).click();
+  await page.locator('#category-lookup').fill('Bebidas Teste');
+  await expect(page.locator('#category option')).toHaveCount(2);
+  await page.locator('#category').selectOption({ label: 'Bebidas Teste' });
+  const paginationCategoryId = await page.locator('#category').inputValue();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  for (let start = 0; start < 21; start += 5) {
+    const batch = await Promise.all(Array.from({ length: Math.min(5, 21 - start) }, (_, i) => fetch('http://localhost:3001/api/catalog/products', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.data.session.access_token}`, 'x-tenant-id': context.tenant, 'x-store-id': context.store }, body: JSON.stringify({ name: `Produto Paginação ${start + i}`, category_id: paginationCategoryId, status: 'draft' }) })));
+    expect(batch.every(response => response.status === 201)).toBe(true);
+  }
+  await page.reload();
+  const productCard = page.getByRole('heading', { name: 'Produtos' }).locator('../..');
+  await expect(productCard.getByText('1–20 de 22').last()).toBeVisible();
+  await productCard.getByRole('button', { name: 'Próxima', exact: true }).last().click();
+  await expect(productCard.getByText('21–22 de 22')).toBeVisible();
+  const subscription = await admin.from('subscriptions').select('id,plan_id').eq('tenant_id', context.tenant).eq('status', 'active').single(); expect(subscription.error).toBeNull();
+  const core = await admin.from('modules').select('id').eq('key', 'core_saas').single(); expect(core.error).toBeNull();
+  const tempPlan = await admin.from('plans').insert({ code: `browser-no-catalog-${unique}`, name: 'Plano temporário de teste' }).select('id').single(); expect(tempPlan.error).toBeNull();
+  try {
+    expect((await admin.from('plan_entitlements').insert({ plan_id: tempPlan.data.id, module_id: core.data.id })).error).toBeNull();
+    expect((await admin.from('subscriptions').update({ plan_id: tempPlan.data.id }).eq('id', subscription.data.id)).error).toBeNull();
+    await page.reload();
+    await expect(page.getByText('O módulo de catálogo não está disponível para esta empresa.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Adicionar produto' })).toHaveCount(0);
+  } finally {
+    await retryRestore(() => admin.from('subscriptions').update({ plan_id: subscription.data.plan_id }).eq('id', subscription.data.id));
+    await retryRestore(() => admin.from('plans').delete().eq('id', tempPlan.data.id));
+  }
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Adicionar produto' })).toBeVisible();
   await page.getByRole('link', { name: 'Voltar ao painel' }).click();
   await expect(page).toHaveURL(/\/dashboard/);
   await page.getByTitle('Sair do sistema').click();

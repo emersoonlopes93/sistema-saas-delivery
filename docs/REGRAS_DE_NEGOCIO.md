@@ -1,5 +1,7 @@
 # REGRAS DE NEGÓCIO — PLATAFORMA SAAS DE GESTÃO PARA DELIVERY
 
+Na cota `free_quantity`, cada unidade selecionada consome uma unidade gratuita, inclusive múltiplas unidades da mesma opção; o limite não representa quantidade de opções distintas.
+
 ## Precificação do catálogo 02A
 
 O servidor lê preço e regras persistidos, exige categoria/produto/variação ativos e disponibilidade da variação na loja, e não aceita total do cliente. Limites mínimos, máximos e por opção são validados; opções ausentes, repetidas, inativas ou alheias ao produto são rejeitadas. As unidades gratuitas de cada grupo são aplicadas primeiro às opções de menor preço, com desempate por ID, independentemente da ordem da requisição. Valores e soma são centavos inteiros de BRL; o preço específico da loja substitui o da variação quando presente.

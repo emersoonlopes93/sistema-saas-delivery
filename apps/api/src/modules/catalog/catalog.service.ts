@@ -1,22 +1,50 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { calculateCatalogPrice, InvalidCatalogSelection, PricedGroup, Selection } from './catalog-pricing.js';
 import { randomUUID } from 'node:crypto';
 
 type Table = 'catalog_categories' | 'catalog_products' | 'catalog_variants' | 'catalog_modifier_groups' | 'catalog_modifier_options';
 @Injectable()
-export class CatalogService {
+export class CatalogService implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly supabase: SupabaseService) {}
+  private readonly logger = new Logger(CatalogService.name);
+  private cleanupTimer?: NodeJS.Timeout;
+  private cleanupRunning = false;
+  onModuleInit() {
+    this.cleanupTimer = setInterval(() => { void this.processCleanupQueue(); }, 60_000);
+    this.cleanupTimer.unref();
+  }
+  onModuleDestroy() { if (this.cleanupTimer) clearInterval(this.cleanupTimer); }
+  async processCleanupQueue(tenantId?: string) {
+    if (this.cleanupRunning) return;
+    this.cleanupRunning = true;
+    try {
+      let query = this.db.from('catalog_image_cleanup').select('id,tenant_id,attempts,next_attempt_at').eq('state', 'pending').lte('next_attempt_at', new Date().toISOString()).lt('attempts', 5);
+      if (tenantId) query = query.eq('tenant_id', tenantId);
+      const { data, error } = await query.order('next_attempt_at').limit(20);
+      if (error) throw error;
+      for (const task of data ?? []) {
+        try { await this.cleanupImage(task.tenant_id, task.id); }
+        catch {
+          const attempts = task.attempts + 1;
+          await this.db.from('catalog_image_cleanup').update({ attempts, state: attempts >= 5 ? 'failed' : 'pending', last_error: 'Falha ao processar limpeza', next_attempt_at: new Date(Date.now() + Math.min(60, 2 ** attempts) * 60_000).toISOString(), updated_at: new Date().toISOString() }).eq('id', task.id).eq('state', 'pending').eq('next_attempt_at', task.next_attempt_at);
+          this.logger.warn('Não foi possível processar uma limpeza de imagem.');
+        }
+      }
+    } catch { this.logger.warn('Não foi possível consultar a fila de limpeza de imagens.'); }
+    finally { this.cleanupRunning = false; }
+  }
   private get db() { return this.supabase.getAdminClient(); }
   private fail(error: any): never {
     if (error?.code === '23505') throw new ConflictException('Já existe um registro com este identificador');
     if (error?.code === '23503' || error?.code === '23514') throw new BadRequestException('Relacionamento ou dados de catálogo inválidos');
     throw new InternalServerErrorException('Não foi possível acessar o catálogo');
   }
-  async list(table: Table, tenantId: string, filters: Record<string, string> = {}, limit = 50, offset = 0) {
+  async list(table: Table, tenantId: string, filters: Record<string, string | boolean> = {}, limit = 50, offset = 0, search = '') {
     let query = this.db.from(table).select('*', { count: 'exact' }).eq('tenant_id', tenantId);
     for (const [key, value] of Object.entries(filters)) query = query.eq(key, value);
-    const { data, error, count } = await query.order('position').range(offset, offset + limit - 1);
+    if (search) query = query.ilike('name', `%${search.replace(/[\\%_]/g, '\\$&')}%`);
+    const { data, error, count } = await query.order('position').order('id').range(offset, offset + limit - 1);
     if (error) this.fail(error);
     return { items: data ?? [], total: count ?? 0, limit, offset };
   }
@@ -24,6 +52,11 @@ export class CatalogService {
     const { data, error } = await this.db.from(table).select('*').eq('tenant_id', tenantId).eq('id', id).maybeSingle();
     if (error) this.fail(error);
     if (!data) throw new NotFoundException('Registro não encontrado');
+    return data;
+  }
+  async searchProducts(tenantId: string, storeId: string, input: { status?: string; categoryId?: string; search: string; availability?: string; limit: number; offset: number }) {
+    const { data, error } = await this.db.rpc('catalog_search_products', { p_tenant_id: tenantId, p_store_id: storeId, p_status: input.status ?? null, p_category_id: input.categoryId ?? null, p_search: input.search, p_availability: input.availability ?? null, p_limit: input.limit, p_offset: input.offset });
+    if (error) this.fail(error);
     return data;
   }
   async create(table: Table, tenantId: string, value: Record<string, unknown>) {
@@ -51,6 +84,80 @@ export class CatalogService {
     if (error) this.fail(error);
     if (!data) throw new ConflictException('A imagem foi alterada; atualize e tente novamente');
   }
+  async cleanupStatus(tenantId: string) {
+    const { data, error } = await this.db.from('catalog_image_cleanup').select('id,state,attempts,next_attempt_at,last_error,created_at').eq('tenant_id', tenantId).in('state', ['pending', 'failed']).order('created_at', { ascending: false }).limit(100);
+    if (error) this.fail(error);
+    return { items: data ?? [] };
+  }
+  async discoverOrphanImages(tenantId: string, cursor: { folderOffset: number; fileOffset: number } = { folderOffset: 0, fileOffset: 0 }) {
+    const bucket = this.db.storage.from('catalog-images');
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const filePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpg|webp)$/i;
+    let foldersOffset = cursor.folderOffset; let inspected = 0; let visitedFolders = 0; let queued = 0;
+    let nextCursor: { folderOffset: number; fileOffset: number } | null = null;
+    outer: while (true) {
+      const folders = await bucket.list(tenantId, { limit: 100, offset: foldersOffset });
+      if (folders.error) throw new InternalServerErrorException('Não foi possível consultar imagens');
+      for (const [index, folder] of (folders.data ?? []).entries()) {
+        if (folder.id || !uuidPattern.test(folder.name)) continue;
+        if (++visitedFolders > 5000) { nextCursor = { folderOffset: foldersOffset + index, fileOffset: 0 }; break outer; }
+        let fileOffset = foldersOffset === cursor.folderOffset && index === 0 ? cursor.fileOffset : 0;
+        while (true) {
+          const files = await bucket.list(`${tenantId}/${folder.name}`, { limit: 100, offset: fileOffset });
+          if (files.error) throw new InternalServerErrorException('Não foi possível consultar imagens');
+          const paths = (files.data ?? []).filter(file => file.id && filePattern.test(file.name)).map(file => `${tenantId}/${folder.name}/${file.name}`);
+          inspected += paths.length;
+          if (paths.length) {
+            const refs = await this.db.from('catalog_products').select('image_path').in('image_path', paths);
+            if (refs.error) this.fail(refs.error);
+            const referenced = new Set((refs.data ?? []).map(row => row.image_path));
+            const orphans = paths.filter(path => !referenced.has(path)).map(path => ({ tenant_id: tenantId, object_path: path, next_attempt_at: new Date(Date.now() + 60 * 60_000).toISOString() }));
+            if (orphans.length) {
+              const result = await this.db.from('catalog_image_cleanup').upsert(orphans, { onConflict: 'object_path', ignoreDuplicates: true }).select('id');
+              if (result.error) this.fail(result.error);
+              queued += result.data?.length ?? 0;
+            }
+          }
+          if (inspected >= 5000) {
+            nextCursor = (files.data?.length ?? 0) === 100 ? { folderOffset: foldersOffset + index, fileOffset: fileOffset + 100 } : { folderOffset: foldersOffset + index + 1, fileOffset: 0 };
+            break outer;
+          }
+          if ((files.data?.length ?? 0) < 100) break;
+          fileOffset += 100;
+        }
+      }
+      if ((folders.data?.length ?? 0) < 100) break;
+      foldersOffset += 100;
+    }
+    return { inspected, queued, truncated: nextCursor !== null, nextCursor };
+  }
+  async cleanupImage(tenantId: string, id: string, ignoreSchedule = false) {
+    const { data: task, error } = await this.db.from('catalog_image_cleanup').select('*').eq('tenant_id', tenantId).eq('id', id).maybeSingle();
+    if (error) this.fail(error);
+    if (!task) throw new NotFoundException('Limpeza não encontrada');
+    if (task.state !== 'pending' || task.attempts >= 5) return { state: task.state };
+    if (!ignoreSchedule && new Date(task.next_attempt_at).getTime() > Date.now()) throw new ConflictException('Limpeza ainda não está disponível para nova tentativa');
+    if (!task.object_path.startsWith(`${tenantId}/`) || !/^[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(png|jpg|webp)$/i.test(task.object_path)) throw new BadRequestException('Caminho de imagem inválido');
+    const refs = await this.db.from('catalog_products').select('id').eq('image_path', task.object_path).limit(1);
+    if (refs.error) this.fail(refs.error);
+    if (refs.data?.length) {
+      const done = await this.db.from('catalog_image_cleanup').update({ state: 'completed', updated_at: new Date().toISOString() }).eq('id', task.id).eq('tenant_id', tenantId).eq('state', 'pending').eq('next_attempt_at', task.next_attempt_at);
+      if (done.error) this.fail(done.error);
+      return { state: 'referenced' };
+    }
+    let failed = false;
+    try { const result = await this.db.storage.from('catalog-images').remove([task.object_path]); failed = !!result.error; } catch { failed = true; }
+    const attempts = task.attempts + 1;
+    const state = failed ? (attempts >= 5 ? 'failed' : 'pending') : 'completed';
+    const update = await this.db.from('catalog_image_cleanup').update({ state, attempts, last_error: failed ? 'Falha ao excluir objeto no Storage' : null, next_attempt_at: new Date(Date.now() + Math.min(60, 2 ** attempts) * 60_000).toISOString(), updated_at: new Date().toISOString() }).eq('id', task.id).eq('tenant_id', tenantId).eq('state', 'pending').eq('next_attempt_at', task.next_attempt_at);
+    if (update.error) this.fail(update.error);
+    return { state };
+  }
+  private async cleanupPath(tenantId: string, path: string) {
+    const { data, error } = await this.db.from('catalog_image_cleanup').select('id').eq('tenant_id', tenantId).eq('object_path', path).maybeSingle();
+    if (error || !data) throw new InternalServerErrorException('A imagem foi alterada; limpeza pendente');
+    return this.cleanupImage(tenantId, data.id, true);
+  }
   async uploadImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (!file || !file.buffer?.length || file.buffer.length > 5 * 1024 * 1024) throw new BadRequestException('Imagem inválida ou maior que 5 MB');
@@ -61,24 +168,54 @@ export class CatalogService {
     if (!png && !jpeg && !webp) throw new BadRequestException('Use uma imagem PNG, JPEG ou WebP válida');
     const path = `${tenantId}/${productId}/${randomUUID()}.${png ? 'png' : jpeg ? 'jpg' : 'webp'}`;
     const bucket = this.db.storage.from('catalog-images');
+    const scheduledAt = new Date(Date.now() + 60 * 60_000).toISOString();
+    const queued = await this.db.from('catalog_image_cleanup').insert({ tenant_id: tenantId, object_path: path, next_attempt_at: scheduledAt });
+    if (queued.error) this.fail(queued.error);
     const { error } = await bucket.upload(path, file.buffer, { contentType: file.mimetype, upsert: false });
     if (error) throw new InternalServerErrorException('Não foi possível enviar a imagem');
     try { await this.swapImage(tenantId, productId, product.image_path, path); }
-    catch (failure) { await bucket.remove([path]); throw failure; }
-    const cleanup = product.image_path ? await bucket.remove([product.image_path]) : null;
-    return { uploaded: true, cleanupPending: !!cleanup?.error };
+    catch (failure) { await this.cleanupPath(tenantId, path); throw failure; }
+    const completed = await this.db.from('catalog_image_cleanup').update({ state: 'completed', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('object_path', path).eq('next_attempt_at', scheduledAt).eq('state', 'pending');
+    if (completed.error) this.fail(completed.error);
+    const cleanup = product.image_path ? await this.cleanupPath(tenantId, product.image_path) : null;
+    return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed' };
   }
   async removeImage(tenantId: string, productId: string) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (!product.image_path) return { removed: true, cleanupPending: false };
     await this.swapImage(tenantId, productId, product.image_path, null);
-    const { error } = await this.db.storage.from('catalog-images').remove([product.image_path]);
-    return { removed: true, cleanupPending: !!error };
+    const cleanup = await this.cleanupPath(tenantId, product.image_path);
+    return { removed: true, cleanupPending: cleanup.state !== 'completed' };
   }
   async associate(tenantId: string, productId: string, groupId: string) {
     const { data, error } = await this.db.from('catalog_product_groups').insert({ tenant_id: tenantId, product_id: productId, group_id: groupId }).select().single();
     if (error || !data) this.fail(error);
     return data;
+  }
+  async productGroups(tenantId: string, productId: string) {
+    await this.get('catalog_products', tenantId, productId);
+    const { data, error } = await this.db.from('catalog_product_groups').select('group_id,position').eq('tenant_id', tenantId).eq('product_id', productId).order('position');
+    if (error) this.fail(error);
+    if (!data?.length) return { items: [] };
+    const groups = await this.db.from('catalog_modifier_groups').select('id,name').eq('tenant_id', tenantId).in('id', data.map(row => row.group_id));
+    if (groups.error) this.fail(groups.error);
+    const names = new Map((groups.data ?? []).map(group => [group.id, group.name]));
+    return { items: data.map(row => ({ ...row, name: names.get(row.group_id) ?? '' })) };
+  }
+  async disassociate(tenantId: string, productId: string, groupId: string) {
+    const { data, error } = await this.db.from('catalog_product_groups').delete().eq('tenant_id', tenantId).eq('product_id', productId).eq('group_id', groupId).select('group_id').maybeSingle();
+    if (error) this.fail(error);
+    if (!data) throw new NotFoundException('Associação não encontrada');
+    return { removed: true };
+  }
+  async variantsForStore(tenantId: string, storeId: string, productId: string, limit = 50, offset = 0) {
+    await this.get('catalog_products', tenantId, productId);
+    const variants = await this.list('catalog_variants', tenantId, { product_id: productId }, limit, offset);
+    if (!variants.items.length) return variants;
+    const { data, error } = await this.db.from('catalog_store_variants').select('variant_id,available,price_override_cents').eq('tenant_id', tenantId).eq('store_id', storeId).eq('product_id', productId).in('variant_id', variants.items.map(variant => variant.id));
+    if (error) this.fail(error);
+    const availability = new Map((data ?? []).map(row => [row.variant_id, row]));
+    return { ...variants, items: variants.items.map(variant => ({ ...variant, availability: availability.get(variant.id) ?? null })) };
   }
   async availability(tenantId: string, storeId: string, productId: string, variantId: string, value: Record<string, unknown>) {
     const { data, error } = await this.db.from('catalog_store_variants').upsert({ ...value, tenant_id: tenantId, store_id: storeId, product_id: productId, variant_id: variantId }, { onConflict: 'tenant_id,store_id,variant_id' }).select().single();

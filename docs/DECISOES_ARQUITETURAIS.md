@@ -112,3 +112,9 @@
 - **Decisão:** produtos e grupos pertencem ao tenant; preço substituto e disponibilidade são definidos por loja/variação. Chaves compostas preservam o tenant em cada relação. Valores financeiros são centavos inteiros BRL. O RBAC continua em `@saas/permissions` e o entitlement é `catalog`.
 - **Acesso:** as sete tabelas de catálogo têm RLS sem policies e nenhum privilégio para `anon`/`authenticated`. O aviso do Advisor é aceito deliberadamente porque essas tabelas não são destinadas à Data API; a API privilegiada deve sempre aplicar guards e escopo do tenant. Imagens ficam em bucket privado e usam URLs assinadas de curta duração.
 - **Consequências:** o catálogo não pode ser consultado diretamente pelo cardápio público; uma futura interface pública exigirá autorização e publicação próprias. O uso de service role torna obrigatórios testes de isolamento em cada novo endpoint. Limpeza de objetos após falha no Storage deve ser operacionalizada antes de produção.
+
+## ADR 012: Fila persistida para limpeza de imagens do catálogo
+
+- **Status:** adotado; processamento periódico na API e reprocessamento manual disponíveis.
+- **Decisão:** registrar caminhos novos antes do upload e caminhos substituídos por trigger transacional. A API consulta referências antes de usar a Storage API e registra falha, próxima tentativa e limite de cinco tentativas. Caminhos e estado só são acessíveis pela API autorizada.
+- **Limitações:** o processamento ocorre apenas enquanto a API estiver ativa e tarefas que falham cinco vezes exigem investigação administrativa. A descoberta de objetos antigos oferece cursor de continuação, validado em teste unitário com 5.100 objetos simulados. A falha simulada foi exercitada com banco e Storage reais; duas instâncias do processador foram testadas simultaneamente em desenvolvimento.

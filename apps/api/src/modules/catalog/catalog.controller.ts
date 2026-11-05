@@ -23,8 +23,15 @@ const uuid = new ParseUUIDPipe();
 export class CatalogController {
   constructor(private readonly catalog: CatalogService) {}
 
+  @Get('image-cleanup') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  cleanupStatus(@Req() req: any) { return this.catalog.cleanupStatus(req.tenant.id); }
+  @Post('image-cleanup/discover') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  discoverOrphans(@Req() req: any, @Body() body: unknown) { const input = parse(z.object({ cursor: z.object({ folderOffset: z.number().int().min(0).max(1000000), fileOffset: z.number().int().min(0).max(1000000) }).optional() }).default({}), body ?? {}); return this.catalog.discoverOrphanImages(req.tenant.id, input.cursor); }
+  @Post('image-cleanup/:id/retry') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  retryCleanup(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.cleanupImage(req.tenant.id, id); }
+
   @Get('categories') @RequirePermissions(Permissions.CATALOG_VIEW)
-  categories(@Req() req: any) { return this.catalog.list('catalog_categories', req.tenant.id); }
+  categories(@Req() req: any, @Query() query: any) { const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0), search: z.string().trim().max(100).default(''), active: z.enum(['true','false']).optional() }), query); return this.catalog.list('catalog_categories', req.tenant.id, input.active === undefined ? {} : { active: input.active === 'true' }, input.limit, input.offset, input.search); }
   @Get('categories/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
   category(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.get('catalog_categories', req.tenant.id, id); }
   @Post('categories') @RequirePermissions(Permissions.CATALOG_CREATE)
@@ -33,9 +40,9 @@ export class CatalogController {
   updateCategory(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_categories', req.tenant.id, id, parse(categoryInputSchema, body)); }
 
   @Get('products') @RequirePermissions(Permissions.CATALOG_VIEW)
-  products(@Req() req: any, @Query('limit') limit = '50', @Query('offset') offset = '0', @Query('status') status?: string, @Query('categoryId') categoryId?: string) {
-    const pagination = parse(z.object({ limit: z.coerce.number().int().min(1).max(100), offset: z.coerce.number().int().min(0).max(100000), status: z.enum(['draft','active','inactive','archived']).optional(), categoryId: z.string().uuid().optional() }), { limit, offset, status, categoryId });
-    return this.catalog.list('catalog_products', req.tenant.id, { ...(pagination.status ? { status: pagination.status } : {}), ...(pagination.categoryId ? { category_id: pagination.categoryId } : {}) }, pagination.limit, pagination.offset);
+  products(@Req() req: any, @Query('limit') limit = '50', @Query('offset') offset = '0', @Query('status') status?: string, @Query('categoryId') categoryId?: string, @Query('search') search = '', @Query('availability') availability?: string) {
+    const pagination = parse(z.object({ limit: z.coerce.number().int().min(1).max(100), offset: z.coerce.number().int().min(0).max(100000), status: z.enum(['draft','active','inactive','archived']).optional(), categoryId: z.string().uuid().optional(), search: z.string().trim().max(100), availability: z.enum(['available','unavailable']).optional() }), { limit, offset, status, categoryId, search, availability });
+    return this.catalog.searchProducts(req.tenant.id, req.store.id, pagination);
   }
   @Get('products/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
   product(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.get('catalog_products', req.tenant.id, id); }
@@ -52,7 +59,7 @@ export class CatalogController {
   removeImage(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.removeImage(req.tenant.id, id); }
 
   @Get('products/:id/variants') @RequirePermissions(Permissions.CATALOG_VIEW)
-  variants(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.list('catalog_variants', req.tenant.id, { product_id: id }); }
+  variants(@Req() req: any, @Param('id', uuid) id: string, @Query() query: any) { const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0) }), query); return this.catalog.variantsForStore(req.tenant.id, req.store.id, id, input.limit, input.offset); }
   @Post('products/:id/variants') @RequirePermissions(Permissions.CATALOG_CREATE)
   createVariant(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.create('catalog_variants', req.tenant.id, { ...parse(variantInputSchema, body), product_id: id }); }
   @Put('variants/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
@@ -61,19 +68,25 @@ export class CatalogController {
   availability(@Req() req: any, @Param('id', uuid) id: string, @Param('variantId', uuid) variantId: string, @Body() body: unknown) { return this.catalog.availability(req.tenant.id, req.store.id, id, variantId, parse(storeVariantInputSchema, body)); }
 
   @Get('modifier-groups') @RequirePermissions(Permissions.CATALOG_VIEW)
-  groups(@Req() req: any) { return this.catalog.list('catalog_modifier_groups', req.tenant.id); }
+  groups(@Req() req: any, @Query() query: any) { const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0), search: z.string().trim().max(100).default('') }), query); return this.catalog.list('catalog_modifier_groups', req.tenant.id, {}, input.limit, input.offset, input.search); }
+  @Get('modifier-groups/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
+  group(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.get('catalog_modifier_groups', req.tenant.id, id); }
   @Post('modifier-groups') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
   createGroup(@Req() req: any, @Body() body: unknown) { return this.catalog.create('catalog_modifier_groups', req.tenant.id, parse(groupInputSchema, body)); }
   @Put('modifier-groups/:id') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
   updateGroup(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_modifier_groups', req.tenant.id, id, parse(groupInputSchema, body)); }
   @Get('modifier-groups/:id/options') @RequirePermissions(Permissions.CATALOG_VIEW)
-  options(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.list('catalog_modifier_options', req.tenant.id, { group_id: id }); }
+  options(@Req() req: any, @Param('id', uuid) id: string, @Query() query: any) { const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0) }), query); return this.catalog.list('catalog_modifier_options', req.tenant.id, { group_id: id }, input.limit, input.offset); }
   @Post('modifier-groups/:id/options') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
   createOption(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.create('catalog_modifier_options', req.tenant.id, { ...parse(optionInputSchema, body), group_id: id }); }
   @Put('modifier-options/:id') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
   updateOption(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_modifier_options', req.tenant.id, id, parse(optionInputSchema, body)); }
   @Post('products/:id/modifier-groups/:groupId') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
   associate(@Req() req: any, @Param('id', uuid) id: string, @Param('groupId', uuid) groupId: string) { return this.catalog.associate(req.tenant.id, id, groupId); }
+  @Get('products/:id/modifier-groups') @RequirePermissions(Permissions.CATALOG_VIEW)
+  productGroups(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.productGroups(req.tenant.id, id); }
+  @Delete('products/:id/modifier-groups/:groupId') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
+  disassociate(@Req() req: any, @Param('id', uuid) id: string, @Param('groupId', uuid) groupId: string) { return this.catalog.disassociate(req.tenant.id, id, groupId); }
   @Post('products/:id/price') @RequirePermissions(Permissions.CATALOG_VIEW)
   price(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { const input = parse(pricingRequestSchema, body); return this.catalog.price(req.tenant.id, req.store.id, id, input.variantId, input.selections); }
 }

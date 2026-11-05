@@ -1,6 +1,8 @@
 # ROADMAP DE DESENVOLVIMENTO DO PRODUTO
 
-> Estado atual (05/11/2026): o proprietário validou manualmente cadastro, confirmação, login e onboarding; a validação específica do callback PKCE permanece não bloqueante. A Fase 02A foi autorizada e está parcialmente implementada; consultar `STATUS_DO_PROJETO.md`. A Fase 02B não foi iniciada. Os rótulos de fase abaixo são históricos.
+> Atualização 02A.1: catálogo administrativo e validações multi-loja concluídos em desenvolvimento; evidências e limites em `STATUS_DO_PROJETO.md`. A Fase 02B não foi iniciada.
+
+> Estado atual (05/11/2026): o proprietário validou manualmente cadastro, confirmação, login e onboarding; a validação específica do callback PKCE permanece não bloqueante. A Fase 02A foi validada em desenvolvimento; consultar `STATUS_DO_PROJETO.md`. A Fase 02B não foi iniciada. Os rótulos de fase abaixo são históricos.
 
 > Nota de execução (2026-11-04): a implementação de autenticação, SSR e onboarding multi-tenant foi iniciada como Fase 01 de infraestrutura. A validação conectada permanece bloqueada até a configuração de um projeto Supabase de desenvolvimento; os módulos comerciais abaixo não foram antecipados.
 

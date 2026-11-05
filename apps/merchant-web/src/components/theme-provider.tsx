@@ -18,7 +18,7 @@ export function ThemeToggle() {
   const { resolvedTheme, setTheme } = useTheme();
   const [mounted, setMounted] = React.useState(false);
   React.useEffect(() => setMounted(true), []);
-  const dark = resolvedTheme === 'dark';
+  const dark = mounted && resolvedTheme === 'dark';
   return (
     <Button variant="ghost" size="icon" className="h-9 w-9" disabled={!mounted}
       aria-label="Alternar tema claro/escuro" title={`Alternar para tema ${dark ? 'claro' : 'escuro'}`}

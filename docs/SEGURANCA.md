@@ -1,5 +1,7 @@
 # DIRETRIZES DE SEGURANÇA E CONFIABILIDADE
 
+No catálogo 02A.1, tabelas e fila de limpeza têm RLS habilitada e privilégios diretos negados a `anon`/`authenticated`. A API usa credencial administrativa depois dos guards de sessão, tenant, loja, permissão e entitlement `catalog`, e filtra registros por tenant. Não há policy genérica criada para suprimir avisos. A futura vitrine pública precisará de acesso próprio, limitado a itens publicados e disponíveis. A fila só remove via Storage API depois de conferir referências e tem limite de cinco tentativas; a API a processa periodicamente enquanto estiver ativa, com opção de reprocessamento manual.
+
 ---
 
 ## 1. PRINCÍPIOS FUNDAMENTAIS DE SEGURANÇA
