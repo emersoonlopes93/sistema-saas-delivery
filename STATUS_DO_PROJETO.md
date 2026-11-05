@@ -1,13 +1,23 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Fase 01.5 — confirmação PKCE (05/11/2026)
+
+**Estado: parcialmente validada.** O frontend local respondeu em `localhost:3000`. A configuração hospedada tinha Site URL local, template de confirmação com `ConfirmationURL` e lista de Redirect URLs vazia. Foram adicionados apenas `http://localhost:3000/auth/callback` e `http://localhost:3000/reset-password`; a Site URL e o template não foram alterados.
+
+O cliente e o servidor `@supabase/ssr` utilizam PKCE. O cadastro de uma nova conta de teste no Edge foi aceito, o cookie do verificador estava presente e o e-mail foi entregue. A automação de teste encerrou seu canal de entrada antes de abrir o link no mesmo contexto, e a conta passou a constar como confirmada sem sessão no navegador de teste. Assim, o processamento do callback e o estabelecimento da sessão **não foram comprovados**. Uma tentativa de reenvio para essa conta já confirmada retornou resposta genérica, sem um novo e-mail; não se considerou a resposta como prova de envio.
+
+A conta em questão não possui vínculos de tenant ou loja. Foi solicitada autorização específica para removê-la e recriá-la uma vez, ou alternativamente outro endereço autorizado. Nenhuma conta foi removida nesta etapa. Após a validação, remover dados de teste somente mediante autorização apropriada.
+
 ## Fase 01.4 — revisão Git e callback (05/11/2026)
+
+Primeiro commit criado: `3d289eba65e96f5bb7f8b68afadc8d509ee702d7` — `chore: establish multi-tenant SaaS foundation and authentication`. Este registro foi adicionado depois do commit e permanece como alteração local até ser versionado em um próximo commit.
 
 **Estado: parcial.** O usuário autorizou a identidade local do Git e a criação do primeiro commit. Foram corrigidos avisos de formatação nos arquivos não publicados. `git diff --cached --check` mantém apenas três avisos de linha em branco final nas migrations já aplicadas `00001`, `00002` e `00003`, preservadas sem alteração conforme solicitado.
 
 - O endereço de teste informado anteriormente recebeu um e-mail deste projeto, comprovando que era aceito pelo serviço naquele envio. O último novo cadastro atingiu o limite de e-mail; não foram feitas novas tentativas nesta etapa. A configuração de SMTP customizado não foi alterada.
 - Docker CLI não foi encontrado no PATH; não foi possível iniciar Supabase local com Mailpit. A máquina informa aproximadamente 7,4 GiB de RAM e espaço em disco disponível, mas isso não comprova disponibilidade dos recursos necessários para o stack local.
 - A implementação usa `createBrowserClient` para PKCE e a rota `/auth/callback` usa `exchangeCodeForSession()`, grava cookies na resposta e restringe o destino. Middleware verifica claims e protege onboarding/dashboard. O fluxo completo de e-mail com o mesmo navegador ainda precisa ser comprovado; confirmação por administrador não é evidência desse fluxo.
-- O build completo, 21 testes unitários, 8 grupos de regressão conectada e 5 testes de navegador passaram na etapa anterior; as alterações atuais são de formatação e documentação. A recuperação foi aprovada manualmente pelo proprietário. A Fase 01 não está concluída.
+- Após a normalização de formatação, o build completo e os 21 testes unitários passaram novamente. Na etapa anterior, passaram 8 grupos de regressão conectada e 5 testes de navegador. A recuperação foi aprovada manualmente pelo proprietário. A Fase 01 não está concluída.
 
 ## Fase 01.3 — callback de confirmação (05/11/2026)
 
