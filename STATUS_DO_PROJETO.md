@@ -2,11 +2,17 @@
 
 ## Fase 01.5 — confirmação PKCE (05/11/2026)
 
+### Tentativa após autorização do proprietário
+
+O proprietário autorizou a remoção da conta criada exclusivamente para este teste. Antes da exclusão, foram confirmados ausência de perfil, sessões de login, vínculos de tenant e vínculos de loja. A conta de teste foi removida pela API administrativa; a consulta posterior confirmou que não há conta para esse endereço. A operação não é reversível, mas a conta pode ser recriada pelo cadastro.
+
+Uma única tentativa de recriação no Edge, às 03h05 de 05/11/2026 (São Paulo), recebeu HTTP 429 (`over_email_send_rate_limit`). Não houve nova tentativa após esse resultado. O teste de callback e sessão na mesma instância do navegador permanece bloqueado; a fase continua parcial. Nenhum link, código, senha ou segredo foi registrado.
+
 **Estado: parcialmente validada.** O frontend local respondeu em `localhost:3000`. A configuração hospedada tinha Site URL local, template de confirmação com `ConfirmationURL` e lista de Redirect URLs vazia. Foram adicionados apenas `http://localhost:3000/auth/callback` e `http://localhost:3000/reset-password`; a Site URL e o template não foram alterados.
 
 O cliente e o servidor `@supabase/ssr` utilizam PKCE. O cadastro de uma nova conta de teste no Edge foi aceito, o cookie do verificador estava presente e o e-mail foi entregue. A automação de teste encerrou seu canal de entrada antes de abrir o link no mesmo contexto, e a conta passou a constar como confirmada sem sessão no navegador de teste. Assim, o processamento do callback e o estabelecimento da sessão **não foram comprovados**. Uma tentativa de reenvio para essa conta já confirmada retornou resposta genérica, sem um novo e-mail; não se considerou a resposta como prova de envio.
 
-A conta em questão não possui vínculos de tenant ou loja. Foi solicitada autorização específica para removê-la e recriá-la uma vez, ou alternativamente outro endereço autorizado. Nenhuma conta foi removida nesta etapa. Após a validação, remover dados de teste somente mediante autorização apropriada.
+A conta em questão não possuía vínculos de tenant ou loja. Sua remoção posterior foi explicitamente autorizada pelo proprietário, conforme atualização acima. Outros dados de teste não foram removidos.
 
 ## Fase 01.4 — revisão Git e callback (05/11/2026)
 
