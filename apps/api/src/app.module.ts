@@ -1,0 +1,22 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { SupabaseModule } from './core/supabase/supabase.module.js';
+import { OnboardingModule } from './modules/onboarding/onboarding.module.js';
+import { TenantsModule } from './modules/tenants/tenants.module.js';
+import { StoresModule } from './modules/stores/stores.module.js';
+import { EntitlementsModule } from './modules/entitlements/entitlements.module.js';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      envFilePath: ['.env.local', '.env'],
+    }),
+    SupabaseModule,
+    OnboardingModule,
+    TenantsModule,
+    StoresModule,
+    EntitlementsModule,
+  ],
+})
+export class AppModule {}

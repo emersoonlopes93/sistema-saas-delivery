@@ -1,0 +1,300 @@
+# STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
+
+## Fase 01.4 — revisão Git e callback (05/11/2026)
+
+**Estado: parcial.** O usuário autorizou a identidade local do Git e a criação do primeiro commit. Foram corrigidos avisos de formatação nos arquivos não publicados. `git diff --cached --check` mantém apenas três avisos de linha em branco final nas migrations já aplicadas `00001`, `00002` e `00003`, preservadas sem alteração conforme solicitado.
+
+- O endereço de teste informado anteriormente recebeu um e-mail deste projeto, comprovando que era aceito pelo serviço naquele envio. O último novo cadastro atingiu o limite de e-mail; não foram feitas novas tentativas nesta etapa. A configuração de SMTP customizado não foi alterada.
+- Docker CLI não foi encontrado no PATH; não foi possível iniciar Supabase local com Mailpit. A máquina informa aproximadamente 7,4 GiB de RAM e espaço em disco disponível, mas isso não comprova disponibilidade dos recursos necessários para o stack local.
+- A implementação usa `createBrowserClient` para PKCE e a rota `/auth/callback` usa `exchangeCodeForSession()`, grava cookies na resposta e restringe o destino. Middleware verifica claims e protege onboarding/dashboard. O fluxo completo de e-mail com o mesmo navegador ainda precisa ser comprovado; confirmação por administrador não é evidência desse fluxo.
+- O build completo, 21 testes unitários, 8 grupos de regressão conectada e 5 testes de navegador passaram na etapa anterior; as alterações atuais são de formatação e documentação. A recuperação foi aprovada manualmente pelo proprietário. A Fase 01 não está concluída.
+
+## Fase 01.3 — callback de confirmação (05/11/2026)
+
+**Estado: parcial.** O fluxo existente usa PKCE: o navegador inicia o cadastro e a rota `/auth/callback` troca o código por sessão. O link deve ser aberto no mesmo navegador e dispositivo para preservar o verificador PKCE. A entrega e a confirmação de e-mail foram observadas na etapa anterior, mas o retorno completo na mesma sessão ainda não foi comprovado.
+
+- No novo teste real, o proprietário informou `email rate limit exceeded`; o limite de envio impediu receber outro link. Não se deve confundir a confirmação administrativa dos usuários de teste com a validação desse fluxo.
+- O callback agora restringe `next` aos caminhos internos `/dashboard` e `/onboarding`. Para link inválido ou expirado, o login apresenta erro e permite solicitar outro e-mail de confirmação; o cadastro também explica o limite de envio.
+- A regressão conectada executada nesta etapa passou em 8 grupos, incluindo onboarding, concorrência, leitura e escrita cruzadas, papéis, lojas e entitlements. O build completo, 21 testes unitários e 5 testes no Edge passaram após as alterações. O E2E usa confirmação administrativa para a conta de navegação e, portanto, não comprova o callback real.
+- O Security Advisor mantém o alerta intencional da RPC `public.complete_onboarding`, que exige usuário autenticado e usa trava transacional. A organização está no plano Free; segundo a documentação oficial, a proteção contra senhas vazadas está disponível apenas no Pro ou superior e permanece desativada.
+- O proprietário informou que revogou e substituiu a chave anteriormente exposta. O autor Git foi configurado localmente com os dados fornecidos pelo proprietário. O primeiro commit ainda não foi criado: o teste real do callback está bloqueado pelo limite de envio e `git diff --cached --check` identificou espaços e linhas em branco de arquivos já existentes, inclusive migrations aplicadas, que foram preservadas. A inspeção automatizada dos 132 arquivos preparados não encontrou chaves secretas conhecidas.
+
+## Fase 01.2 — trabalho em andamento (05/11/2026)
+
+### Atualização após rotação e testes conectados
+
+- O proprietário informou que a secret key exposta foi revogada e substituída; a nova chave autenticou a API administrativa com o cliente oficial. Os valores não foram registrados.
+- Após novo dry-run, a migration `20261105043933_private_rls_helpers` foi aplicada e confirmada no histórico. O Security Advisor deixou de apontar as três funções auxiliares: resta o alerta intencional da RPC pública `complete_onboarding` e o alerta de proteção contra senhas vazadas desativada.
+- A regressão conectada após a migration passou nos 8 grupos do script de isolamento, concorrência, login, renovação, logout e consulta de entitlements starter restrita ao tenant; foram criados usuários e tenants exclusivos de teste, com confirmação administrativa. Não existe ainda endpoint comercial protegido por módulo para testar sua execução ponta a ponta.
+- No Edge headless passaram 5 testes: rota protegida, recuperação acessível a usuário deslogado, callback inválido, formulário móvel, Light/Dark, e login/onboarding/dashboard, recarga de sessão, cadastro de segunda loja em modal, troca de loja e logout. A conta para o teste completo de navegador foi confirmada administrativamente; isto não substitui a confirmação por e-mail.
+- Um cadastro separado, solicitado pelo formulário e com o endereço de teste informado pelo proprietário, enviou um e-mail recebido e confirmado pelo proprietário. O banco confirmou `email_confirmed_at` e o login com a conta funcionou; o proprietário relatou que a página de retorno não pôde ser acessada. A confirmação de entrega foi validada, mas o callback completo permanece não validado. O proprietário informou posteriormente que testou e aprovou a recuperação por e-mail no navegador; o detalhamento das etapas e o login após a troca não foram observados pela automação.
+- Uma senha aleatória para esse teste foi gerada em `.env.test.local` ignorado pelo Git; não foi impressa em logs.
+
+**Parcial — não declarar a Fase 01 concluída.** O banco de desenvolvimento possui sete migrations e 13 tabelas com RLS. A migration `20261105043933_private_rls_helpers.sql` moveu as três funções auxiliares de RLS para o schema `private`, preservando os vínculos das policies e a permissão de execução por `authenticated`; a regressão conectada passou após sua aplicação.
+
+- Uma secret key foi exposta no contexto enviado pelo editor; o proprietário informou que a revogou e substituiu. Não reproduzir chaves em logs ou documentação.
+- A RPC pública `complete_onboarding` permanece `SECURITY DEFINER` e executável por `authenticated`, intencionalmente: confere `auth.uid()`, valida slug e serializa reenvios antes de chamar a função interna sem permissão direta para usuários comuns. Seu alerta no Security Advisor deve continuar acompanhado; RLS não protege diretamente a RPC.
+- As funções auxiliares checam a identidade a partir de `auth.uid()` e existem para evitar recursão nas policies de memberships. O movimento para `private` não altera o modelo de autorização e requer regressão real após aplicação.
+- O Security Advisor também apontou proteção contra senhas vazadas desativada. Habilitar no Supabase Auth se disponível no plano do projeto; não foi alterada nesta sessão.
+- Foram corrigidos: acesso deslogado à recuperação de senha; erro explícito para callback inválido; preservação de cookies em redirecionamentos; falha de consulta de tenants deixando de ser tratada como ausência de tenant; e o botão Light/Dark usando o contexto local, conforme ADR 007.
+- O build do monorepo passou. Os resultados de navegador e confirmação por e-mail estão detalhados acima; a recuperação foi aprovada pelo proprietário, e o retorno completo do link de confirmação continua pendente.
+- O `.gitignore` protege variantes de `.env`, resultados de testes e artefatos; a inspeção dos arquivos candidatos não encontrou valores reais conhecidos de credenciais. O commit inicial está em preparação; `main` ainda não tem commits e nenhum histórico foi reescrito.
+- O planejamento sem implementação do catálogo está em `docs/PLANEJAMENTO_FASE_02.md`.
+
+## Fase 01.1 — diagnóstico em 05/11/2026
+
+### Atualização após conexão real
+
+O proprietário confirmou o projeto `Sistema-SaaS-PRO` como desenvolvimento. Em 05/11/2026 a CLI autenticada executou o `db push --dry-run` pelo Session Pooler IPv4 e aplicou `00001`, `00002`, `00003`, `00004`, `20261105040129` e `20261105042903`. O histórico remoto confirmou as primeiras cinco; a última corrige o `search_path` da função `handle_updated_at`. Foram encontradas 13 tabelas públicas, todas com RLS ativada; isso não comprova isolamento. A configuração pública do frontend foi criada localmente em `.env.local` ignorado pelo Git.
+
+O Supabase Security Advisor apontou quatro funções `SECURITY DEFINER` executáveis por `authenticated` (RPC de onboarding e três funções auxiliares de RLS) e proteção contra senhas vazadas desativada. A execução das funções é prevista pelo desenho atual, mas sua exposição deve ser acompanhada. A secret key foi validada com o cliente oficial (`auth.admin.listUsers`, HTTP 200); o diagnóstico anterior de HTTP 401 foi um falso negativo da forma de teste.
+
+O teste conectado `apps/api/scripts/validate-supabase-dev.cjs` passou em sete grupos: duas contas exclusivas criadas administrativamente e login com sessão comum; login inválido; API sem autenticação; onboarding de duas empresas com quatro requisições simultâneas e reenvio; bloqueio de leitura/escrita cruzada, de loja externa e de alteração de papel; renovação de sessão; e logout local. Uma consulta ao banco confirmou dois tenants, duas lojas e dois vínculos de cada tipo. As contas foram marcadas como confirmadas pela API administrativa: confirmação por e-mail, recuperação por e-mail e E2E do navegador permanecem não validados.
+
+**Estado: parcialmente validada; e-mails e E2E do navegador ainda pendentes.** O proprietário confirmou `Sistema-SaaS-PRO` (`zuysaglsyixtxszmrlex`) como ambiente de desenvolvimento. Antes da aplicação, o conector confirmou schema `public` sem tabelas e histórico de migrations vazio.
+
+- Git 2.56.0 foi localizado em `C:\Program Files\Git\cmd` e adicionado ao PATH do usuário. A branch `main` não possui commits e os arquivos existentes estão não rastreados; nenhum commit foi criado.
+- As migrations históricas foram movidas, sem alterar seu conteúdo, de `packages/database/migrations` para a fonte única `supabase/migrations`. A migration adicional `20261105040129_harden_onboarding_and_rls.sql` prepara correções de concorrência e autorização, ainda não testadas em PostgreSQL.
+- A análise identificou que a RPC anterior pode retornar `owner` a um membro não proprietário e que retries concorrentes não são serializados. Também foi identificada exposição de lojas para membros sem vínculo. A migration adicional e as mudanças na API procuram corrigir esses casos; não são evidência de isolamento até serem testadas com usuários comuns.
+- O dry-run e a aplicação foram executados pelo Session Pooler IPv4 depois da autenticação da CLI. Nenhum `db reset` foi executado.
+- As chaves e URL foram validadas; `apps/merchant-web/.env.local` foi criado localmente e está ignorado pelo Git.
+- `pnpm.cmd -r run build` passou e `pnpm.cmd -r run test` passou com 21/21 testes unitários, incluindo a rejeição de acesso a loja sem vínculo. A validação conectada é detalhada acima.
+
+Para continuar: validar confirmação e recuperação usando uma caixa de e-mail de teste acessível, executar o fluxo no navegador e avaliar os alertas remanescentes do Security Advisor.
+
+> **Última atualização:** 2026-11-04
+> **Fase atual:** Fase 00 — Fundação
+> **Status geral:** ✅ FASE 00 CONCLUÍDA E VALIDADA
+
+---
+
+## Resumo Executivo
+
+A Fase 00 da plataforma foi concluída com validação completa de build e testes automatizados. O monorepo está estruturado, todas as aplicações compilam sem erros, 18 testes automatizados passam e a documentação de arquitetura está publicada.
+
+A integração com Supabase está **implementada mas aguarda credenciais reais** para ser testada em ambiente conectado.
+
+---
+
+## Resultados de Validação — 2026-11-04
+
+### Build do Monorepo
+
+```
+pnpm -r run build → EXIT 0 ✅
+```
+
+| Pacote/App          | Ferramenta    | Status         |
+|---------------------|---------------|----------------|
+| `packages/config`   | `tsc`         | ✅ OK          |
+| `packages/utils`    | `tsc`         | ✅ OK          |
+| `packages/contracts`| `tsc`         | ✅ OK          |
+| `packages/permissions`| `tsc`       | ✅ OK          |
+| `packages/tenant`   | `tsc`         | ✅ OK          |
+| `packages/auth`     | `tsc`         | ✅ OK          |
+| `packages/database` | `tsc`         | ✅ OK          |
+| `packages/ui`       | `tsc`         | ✅ OK          |
+| `apps/api`          | `nest build`  | ✅ OK          |
+| `apps/merchant-web` | `next build`  | ✅ OK (8 rotas)|
+
+### Testes Automatizados
+
+```
+pnpm -r run test → EXIT 0 ✅ — 18/18 testes passando
+```
+
+| Pacote              | Testes | Passou | Falhou |
+|---------------------|--------|--------|--------|
+| `packages/utils`    | 4      | ✅ 4   | 0      |
+| `packages/contracts`| 4      | ✅ 4   | 0      |
+| `packages/permissions`| 4    | ✅ 4   | 0      |
+| `apps/api`          | 6      | ✅ 6   | 0      |
+| **Total**           | **18** | **18** | **0**  |
+
+**Cobertura dos testes da API:**
+- `AuthGuard` — rejeita header Authorization ausente (401)
+- `AuthGuard` — rejeita token Bearer inválido (401)
+- `TenantGuard` — rejeita requisição sem `x-tenant-id` (400)
+- `TenantGuard` — rejeita usuário não-membro do tenant (403)
+- `RequirePermissions` — define metadata corretamente no handler
+- `RequireModule` — define metadata de módulo corretamente no handler
+
+---
+
+## Checklist Fase 00
+
+### Infraestrutura e Monorepo
+
+- [x] **Monorepo estruturado** — Turborepo + pnpm workspaces, `pnpm-workspace.yaml`, `turbo.json`
+- [x] **Estrutura de diretórios** — `apps/`, `packages/`, `docs/` conforme especificação
+- [x] **TypeScript configurado** — `tsconfig.base.json` compartilhado, configs específicos por pacote
+- [x] **Scripts padronizados** — `build`, `test`, `dev`, `clean` em todos os pacotes
+- [x] **`.env.example`** — disponível na raiz e em cada app
+
+### Banco de Dados
+
+- [x] **Modelagem completa** — 13 tabelas (users, tenants, stores, roles, memberships, plans, subscriptions, modules, entitlements, invites, audit_logs, feature_flags, store_settings)
+- [x] **Migration 00001** — Schema inicial com todos os tipos, tabelas, índices e foreign keys
+- [x] **Migration 00002** — RLS policies com funções `SECURITY DEFINER` para evitar recursão
+- [x] **Migration 00003** — Seed inicial: roles, módulos, planos e entitlements de plano
+- [x] **Funções auxiliares RLS** — `is_tenant_member`, `is_tenant_owner_or_admin`, `is_store_member`
+- [ ] **Migrations executadas no Supabase** — ⚠️ **BLOQUEADO** (aguarda credenciais reais)
+
+### Autenticação e Segurança
+
+- [x] **Supabase Auth integrado** — cliente browser e admin client no pacote `@saas/auth`
+- [x] **`AuthGuard`** — valida token JWT Bearer via Supabase, popula `request.user`
+- [x] **`TenantGuard`** — valida `x-tenant-id`, verifica membership via admin client
+- [x] **`StoreGuard`** — valida `x-store-id`, verifica vínculo usuário ↔ loja
+- [x] **`PermissionsGuard`** + `@RequirePermissions()` — RBAC granular via decorator
+- [x] **`EntitlementsGuard`** + `@RequireModule()` — controle de módulos por tenant
+- [x] **RLS implementada** — policies definidas, nunca confia em `tenant_id` do frontend
+- [x] **Service role isolado** — apenas no backend, nunca exposto ao frontend
+- [ ] **Autenticação real validada** — ⚠️ **BLOQUEADO** (aguarda credenciais Supabase)
+
+### Multi-Tenant
+
+- [x] **Isolamento por tenant** — `tenant_id` em todas as tabelas comerciais
+- [x] **Isolamento por loja** — `store_id` onde aplicável
+- [x] **Contexto de tenant** — `@saas/tenant` com tipos `ActiveTenantContext`, `UserTenantsSummary`
+- [x] **Headers padronizados** — `X-Tenant-ID`, `X-Store-ID` como constantes compartilhadas
+- [x] **Verificação server-side** — nunca confia em dados do cliente para definir tenant
+
+### Permissões e RBAC
+
+- [x] **Papéis definidos** — `super_admin`, `owner`, `admin`, `manager`, `cashier`, `attendant`, `kitchen`, `driver`
+- [x] **Matriz de permissões** — 20+ permissões granulares mapeadas por papel
+- [x] **`hasPermission()`** — função utilitária testada e validada
+- [x] **Decorators NestJS** — `@RequirePermissions()` e `@RequireModule()` funcionais
+
+### Sistema de Módulos
+
+- [x] **Módulos catalogados** no banco — `digital_menu`, `orders`, `pdv`, `kds`, `cash_management`, `inventory`, `finance`, `drivers`, `loyalty`, `crm`, `reports`
+- [x] **EntitlementsService** — verifica módulos habilitados por tenant/plano
+- [x] **EntitlementsGuard** — bloqueia endpoints no backend se módulo desabilitado
+- [x] **Planos seed** — `starter`, `professional`, `enterprise` com entitlements
+
+### Design System e Frontend
+
+- [x] **`@saas/ui`** — pacote de componentes compilado
+- [x] **Componentes base** — `Button`, `Input`, `Label`, `Badge`, `Card`
+- [x] **Componentes compostos** — `ModalForm`, `EmptyState`, `LoadingState`, `ErrorState`
+- [x] **`ThemeProvider`** — suporte a Light/Dark mode via `next-themes`
+- [x] **Tokens CSS** — HSL custom properties para Light e Dark mode
+- [x] **Tailwind CSS** — configurado com tema customizado
+- [x] **Ícones Lucide** — disponíveis via dependência
+
+### Aplicação merchant-web
+
+- [x] **Next.js 15 App Router** — configurado com `transpilePackages`
+- [x] **Rotas implementadas** — `/`, `/login`, `/signup`, `/onboarding`, `/dashboard`
+- [x] **8 páginas estáticas** geradas no build (incluindo `/_not-found`)
+- [x] **`ThemeProvider` local** — wrapper que evita SSR issues com CJS bundling
+- [x] **`api-client.ts`** — cliente HTTP configurado para consumir a API
+- [x] **`supabase.ts`** — cliente Supabase browser configurado
+- [ ] **`middleware.ts`** — redirecionamento auth (não implementado na Fase 00)
+- [ ] **Fluxo real de onboarding testado** — ⚠️ **BLOQUEADO** (aguarda Supabase)
+
+### API (NestJS)
+
+- [x] **Bootstrap completo** — `AppModule`, `main.ts` com CORS e validation pipe
+- [x] **`SupabaseModule`** — serviço com `validateUserToken()` e `getAdminClient()`
+- [x] **`OnboardingModule`** — endpoint `POST /onboarding` com guards encadeados
+- [x] **`TenantsModule`** — CRUD básico de tenants com guards
+- [x] **`StoresModule`** — CRUD básico de lojas com guards
+- [x] **`EntitlementsModule`** — verificação de módulos por tenant
+- [x] **`esModuleInterop: true`** — configurado para compatibilidade com imports de módulos Node
+
+### Documentação
+
+- [x] **`README.md`** — visão geral, quick start, estrutura
+- [x] **`STATUS_DO_PROJETO.md`** — este arquivo, refletindo estado real
+- [x] **`docs/ARQUITETURA.md`** — decisões arquiteturais, monorepo, monólito modular
+- [x] **`docs/VISAO_PRODUTO.md`** — visão de produto, personas, proposta de valor
+- [x] **`docs/REQUISITOS.md`** — requisitos funcionais e não-funcionais
+- [x] **`docs/MODULOS.md`** — catálogo de módulos com identificadores e dependências
+- [x] **`docs/REGRAS_DE_NEGOCIO.md`** — regras de negócio por domínio
+- [x] **`docs/DESIGN_SYSTEM.md`** — tokens, componentes, padrões visuais
+- [x] **`docs/MODELO_DE_DADOS.md`** — ERD, tabelas, relacionamentos, RLS
+- [x] **`docs/SEGURANCA.md`** — threat model, políticas RLS, autenticação
+- [x] **`docs/ROADMAP.md`** — fases e entregas planejadas
+- [x] **`docs/DECISOES_ARQUITETURAIS.md`** — ADRs documentados
+
+---
+
+## Itens Bloqueados (aguardam credenciais Supabase)
+
+| Item | Motivo | Desbloqueio |
+|------|--------|-------------|
+| Migrations no banco | Sem URL e service key do Supabase | Configurar `.env` com credenciais reais |
+| Autenticação end-to-end | Sem Supabase Auth configurado | Idem |
+| Fluxo de onboarding real | Depende de auth + banco | Idem |
+| Envio de e-mail de convite | Depende do Supabase Auth SMTP | Idem |
+
+**Instrução para desbloqueio:**
+1. Criar projeto no [supabase.com](https://supabase.com)
+2. Copiar `Project URL` e `service_role key`
+3. Preencher `apps/api/.env` e `apps/merchant-web/.env.local`
+4. Executar as migrations via Supabase SQL editor ou `supabase db push`
+
+---
+
+## Decisões Técnicas Registradas
+
+| Decisão | Justificativa |
+|---------|---------------|
+| `pnpm -r run build` ao invés de `turbo run build` | Binário Turbo Win32 crasha com exit code `-1073741515` nesta máquina |
+| `ThemeProvider` local no merchant-web | CJS bundling de `next-themes` via `@saas/ui` resulta em `undefined` default export no SSR do Next.js |
+| `"lib": ["ES2022"]` na API | Excluir `dom` lib evita colisão com `Permissions` interface global do browser |
+| `"esModuleInterop": true` na API | Necessário para `import assert from 'node:assert/strict'` funcionar com `module: commonjs` |
+| Funções `SECURITY DEFINER` no RLS | Evita recursão nas policies ao verificar membership de usuários |
+| Backend usa admin client para verificar tenant | Service role bypassa RLS; verificação explícita de membership é feita pelo `TenantGuard` |
+
+---
+
+## Próxima Fase
+
+**Fase 01 — Autenticação e Onboarding Real**
+
+Pré-requisito: credenciais Supabase configuradas.
+
+Entregas planejadas:
+- Executar migrations no banco Supabase
+- Testar fluxo completo: signup → verificação de e-mail → login → onboarding → dashboard
+- Implementar `middleware.ts` no merchant-web para redirecionamentos auth
+- Adicionar páginas `not-found.tsx` e `error.tsx`
+- Implementar convite de membros
+- Testes E2E do fluxo de autenticação
+
+---
+
+*Este arquivo é atualizado ao final de cada fase ou etapa significativa. Nunca declara funcionalidades como concluídas sem validação real.*
+
+---
+
+## Fase 01 — implementação parcial (2026-11-04)
+
+### Implementado e validado localmente
+
+- `merchant-web` usa `@supabase/ssr`, com cliente de navegador, atualização de sessão em `middleware.ts` e callback seguro de confirmação de e-mail.
+- Cadastro, login, logout e recuperação de senha foram conectados aos fluxos do Supabase Auth. Tokens de acesso não são mais gravados no `localStorage`.
+- Onboarding passou a usar a migration `00004_secure_onboarding.sql`: uma única RPC transacional cria perfil, tenant, papel `owner`, loja, vínculo de loja, assinatura e auditoria.
+- A RPC é idempotente para reenvio do mesmo onboarding e é executada no contexto do JWT do usuário. As policies novas bloqueiam criação direta de tenant, loja, memberships e auditoria por clientes comuns.
+- As variáveis novas `*_PUBLISHABLE_KEY` e `SUPABASE_SECRET_KEY` são preferidas; os nomes legados seguem como fallback documentado.
+- O dashboard não mostra mais métricas comerciais fictícias.
+- Build local: API e pacotes compilaram; `merchant-web` compilou e gerou 10 rotas. Testes locais: 20/20 passaram (incluindo dois testes novos da RPC de onboarding). Integração conectada e RLS continuam bloqueados pela ausência de ambiente Supabase.
+
+### Bloqueios de validação externa
+
+- A URL e a publishable key em `apps/api/.env` alcançam o Supabase Auth (HTTP 200), mas `public.roles` ainda não existe no Data API (HTTP 404): migrations 00001–00004 ainda não foram aplicadas.
+- `SUPABASE_SECRET_KEY` atualmente é rejeitada pelo Data API (HTTP 401). Ela deve ser substituída pela secret key correta do projeto antes de iniciar a API ou executar validações administrativas.
+- Falta `apps/merchant-web/.env.local` com `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` e `NEXT_PUBLIC_API_URL`; a aplicação web não pode autenticar sem esse arquivo.
+- Não há credencial de banco ou token de acesso Supabase CLI configurado. Por isso, não foi possível executar `supabase db push --dry-run`, listar o histórico remoto ou aplicar as migrations.
+- Git não está disponível no `PATH`; o estado do repositório não pôde ser inspecionado por `git status`.
+
+### Para concluir a Fase 01
+
+1. Configure `apps/api/.env` com `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` e `SUPABASE_SECRET_KEY`, e `apps/merchant-web/.env.local` com a URL, a publishable key e `NEXT_PUBLIC_API_URL`.
+2. No Supabase, cadastre `http://localhost:3000/auth/callback` e `http://localhost:3000/reset-password` nas Redirect URLs e configure o provedor de e-mail.
+3. Revise `supabase db push --dry-run` e aplique as migrations em ambiente de desenvolvimento autorizado.
+4. Execute os testes de isolamento descritos em `docs/SEGURANCA.md` com duas contas normais e dois tenants, sem usar a secret key.

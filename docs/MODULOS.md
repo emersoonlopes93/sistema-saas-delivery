@@ -1,0 +1,59 @@
+# SISTEMA DE MÓDULOS E LICENCIAMENTO (ENTITLEMENTS)
+
+---
+
+## 1. CONCEITO DE MÓDULOS & LICENCIAMENTO
+
+O sistema adota uma arquitetura orientada a **Entitlements (Direitos de Uso)**.
+Cada funcionalidade de alto nível do sistema é governada por um identificador de módulo (`module_key`).
+
+### Regras Centrais:
+1. **Bloqueio em Duas Camadas:** A desativação de um módulo não apenas oculta botões no frontend, mas **bloqueia sumariamente as rotas de backend** através de Guards NestJS (`@RequireModule('kds')` ou `@RequireModule('pos')`).
+2. **Resolução de Licenças:** O acesso é concedido por:
+   - **Plano Contratado:** O plano do Tenant já embute um conjunto padrão de módulos habilitados.
+   - **Add-ons / Complementos:** Módulos avulsos contratados pelo cliente.
+   - **Overrides Manuais:** Concessões temporárias ou de cortesia atribuídas pelo Super Admin SaaS (`tenant_entitlement_overrides`).
+
+---
+
+## 2. CATÁLOGO COMPLETO DE MÓDULOS
+
+| Identificador (`key`) | Nome do Módulo | Descrição | Nível | Dependências |
+|---|---|---|---|---|
+| `core_saas` | Núcleo Básico | Gestão de Tenant, Lojas, Usuários e Perfis | Essencial | Nenhuma |
+| `catalog` | Cardápio & Produtos | Categorias, produtos, variações, complementos | Essencial | `core_saas` |
+| `orders` | Gestão de Pedidos | Painel Kanban, alteração de status e notificações | Essencial | `catalog` |
+| `storefront` | Cardápio Público | Vitrine web para pedidos diretos do cliente | Essencial | `catalog`, `orders` |
+| `pos` | PDV de Balcão | Operação rápida de venda presencial e balcão | Avançado | `orders` |
+| `kds` | Sistema de Cozinha | Monitor de pedidos em tempo real na cozinha | Avançado | `orders` |
+| `tables` | Mesas e Comandas | Gestão de consumo local e QR Code na mesa | Avançado | `orders` |
+| `cash_control` | Frente de Caixa | Abertura, fechamento, sangrias e suprimentos | Operacional | `orders` |
+| `delivery_fleet` | Gestão de Entregadores | Roteirização, despacho e taxas por entregador | Operacional | `orders` |
+| `inventory` | Controle de Estoque | Fichas técnicas, insumos, CMV e alertas | Gestão | `catalog` |
+| `finance` | Gestão Financeira | Contas a pagar/receber, conciliação e DRE | Gestão | `orders` |
+| `crm_loyalty` | CRM & Fidelidade | Cupons, cashback, histórico e campanhas | Marketing | `orders` |
+| `integrations` | Hub de Integrações | iFood, WhatsApp, Impressoras e Webhooks | Conectividade | `orders` |
+| `ai_agents` | Agentes de IA | Atendente virtual WhatsApp e assistente gerencial | Inovação | `integrations` |
+
+---
+
+## 3. ARQUITETURA TÉCNICA DE ENTITLEMENTS
+
+```mermaid
+flowchart LR
+    REQ["Requisição do Usuário"] --> AUTH["AuthGuard (JWT)"]
+    AUTH --> TENANT["TenantGuard (Valida Tenant & Store)"]
+    TENANT --> ENTITLEMENT["EntitlementsGuard (Verifica Módulos Ativos)"]
+    ENTITLEMENT -->|Permitido| HANDLER["Controller Handler"]
+    ENTITLEMENT -->|Bloqueado| ERR["403 Forbidden: Módulo Não Licenciado"]
+```
+
+### Interface de Validação no Backend:
+```typescript
+@Controller('kds')
+@UseGuards(JwtAuthGuard, TenantGuard, EntitlementsGuard)
+@RequireModule('kds')
+export class KdsController {
+  // Rotas restritas para quem possui o módulo 'kds' ativo
+}
+```

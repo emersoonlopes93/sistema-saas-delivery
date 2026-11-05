@@ -1,0 +1,21 @@
+{
+  "name": "@saas/tenant",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "clean": "rimraf dist"
+  },
+  "dependencies": {
+    "@saas/contracts": "workspace:*",
+    "@saas/permissions": "workspace:*"
+  },
+  "devDependencies": {
+    "@saas/config": "workspace:*",
+    "rimraf": "^6.0.1",
+    "typescript": "^5.8.2"
+  }
+}

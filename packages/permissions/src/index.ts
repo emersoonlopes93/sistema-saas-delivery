@@ -1,0 +1,144 @@
+import type { RoleCode } from '@saas/contracts';
+
+export const Permissions = {
+  // Tenant & Organização
+  TENANT_VIEW: 'tenant:view',
+  TENANT_UPDATE: 'tenant:update',
+  TENANT_DELETE: 'tenant:delete',
+  TENANT_MEMBERS_MANAGE: 'tenant:members_manage',
+
+  // Lojas
+  STORE_VIEW: 'store:view',
+  STORE_CREATE: 'store:create',
+  STORE_UPDATE: 'store:update',
+  STORE_DELETE: 'store:delete',
+  STORE_SETTINGS_MANAGE: 'store:settings_manage',
+
+  // Cardápio & Produtos
+  CATALOG_VIEW: 'catalog:view',
+  CATALOG_MANAGE: 'catalog:manage',
+
+  // Pedidos
+  ORDERS_VIEW: 'orders:view',
+  ORDERS_CREATE: 'orders:create',
+  ORDERS_UPDATE_STATUS: 'orders:update_status',
+  ORDERS_CANCEL: 'orders:cancel',
+
+  // Caixa & Operações
+  CASH_VIEW: 'cash:view',
+  CASH_MANAGE: 'cash:manage',
+
+  // Financeiro
+  FINANCE_VIEW: 'finance:view',
+  FINANCE_MANAGE: 'finance:manage',
+
+  // Entregas
+  DELIVERIES_VIEW: 'deliveries:view',
+  DELIVERIES_DISPATCH: 'deliveries:dispatch',
+  DELIVERIES_COMPLETE: 'deliveries:complete',
+
+  // Auditoria
+  AUDIT_VIEW: 'audit:view',
+} as const;
+
+export type PermissionCode = (typeof Permissions)[keyof typeof Permissions];
+
+/**
+ * Matriz de Permissões por Papel
+ */
+export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
+  super_admin: Object.values(Permissions),
+  owner: [
+    Permissions.TENANT_VIEW,
+    Permissions.TENANT_UPDATE,
+    Permissions.TENANT_DELETE,
+    Permissions.TENANT_MEMBERS_MANAGE,
+    Permissions.STORE_VIEW,
+    Permissions.STORE_CREATE,
+    Permissions.STORE_UPDATE,
+    Permissions.STORE_DELETE,
+    Permissions.STORE_SETTINGS_MANAGE,
+    Permissions.CATALOG_VIEW,
+    Permissions.CATALOG_MANAGE,
+    Permissions.ORDERS_VIEW,
+    Permissions.ORDERS_CREATE,
+    Permissions.ORDERS_UPDATE_STATUS,
+    Permissions.ORDERS_CANCEL,
+    Permissions.CASH_VIEW,
+    Permissions.CASH_MANAGE,
+    Permissions.FINANCE_VIEW,
+    Permissions.FINANCE_MANAGE,
+    Permissions.DELIVERIES_VIEW,
+    Permissions.DELIVERIES_DISPATCH,
+    Permissions.DELIVERIES_COMPLETE,
+    Permissions.AUDIT_VIEW,
+  ],
+  admin: [
+    Permissions.TENANT_VIEW,
+    Permissions.TENANT_MEMBERS_MANAGE,
+    Permissions.STORE_VIEW,
+    Permissions.STORE_CREATE,
+    Permissions.STORE_UPDATE,
+    Permissions.STORE_SETTINGS_MANAGE,
+    Permissions.CATALOG_VIEW,
+    Permissions.CATALOG_MANAGE,
+    Permissions.ORDERS_VIEW,
+    Permissions.ORDERS_CREATE,
+    Permissions.ORDERS_UPDATE_STATUS,
+    Permissions.ORDERS_CANCEL,
+    Permissions.CASH_VIEW,
+    Permissions.CASH_MANAGE,
+    Permissions.FINANCE_VIEW,
+    Permissions.DELIVERIES_VIEW,
+    Permissions.DELIVERIES_DISPATCH,
+    Permissions.AUDIT_VIEW,
+  ],
+  manager: [
+    Permissions.STORE_VIEW,
+    Permissions.STORE_SETTINGS_MANAGE,
+    Permissions.CATALOG_VIEW,
+    Permissions.CATALOG_MANAGE,
+    Permissions.ORDERS_VIEW,
+    Permissions.ORDERS_CREATE,
+    Permissions.ORDERS_UPDATE_STATUS,
+    Permissions.ORDERS_CANCEL,
+    Permissions.CASH_VIEW,
+    Permissions.CASH_MANAGE,
+    Permissions.DELIVERIES_VIEW,
+    Permissions.DELIVERIES_DISPATCH,
+  ],
+  cashier: [
+    Permissions.STORE_VIEW,
+    Permissions.CATALOG_VIEW,
+    Permissions.ORDERS_VIEW,
+    Permissions.ORDERS_CREATE,
+    Permissions.ORDERS_UPDATE_STATUS,
+    Permissions.CASH_VIEW,
+    Permissions.CASH_MANAGE,
+  ],
+  attendant: [
+    Permissions.STORE_VIEW,
+    Permissions.CATALOG_VIEW,
+    Permissions.ORDERS_VIEW,
+    Permissions.ORDERS_CREATE,
+    Permissions.ORDERS_UPDATE_STATUS,
+  ],
+  kitchen: [
+    Permissions.ORDERS_VIEW,
+    Permissions.ORDERS_UPDATE_STATUS,
+  ],
+  driver: [
+    Permissions.ORDERS_VIEW,
+    Permissions.DELIVERIES_VIEW,
+    Permissions.DELIVERIES_COMPLETE,
+  ],
+};
+
+/**
+ * Valida se um papel possui determinada permissão
+ */
+export function hasPermission(role: RoleCode, permission: PermissionCode): boolean {
+  const allowed = ROLE_PERMISSIONS[role];
+  if (!allowed) return false;
+  return allowed.includes(permission);
+}
