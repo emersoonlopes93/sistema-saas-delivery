@@ -63,3 +63,7 @@ export class KdsController {
   // Rotas restritas para quem possui o módulo 'kds' ativo
 }
 ```
+
+## Storefront público 02B
+
+Aplicação independente para descoberta de produtos, personalização e carrinho local. Consome exclusivamente a API pública e não possui chaves administrativas. Pagamento e pedidos permanecem fora do escopo.

@@ -69,3 +69,7 @@ O servidor lê preço e regras persistidos, exige categoria/produto/variação a
   ```
 - **[RN-031] Auditoria de Status:**
   - Toda transição de status gera um registro imutável em `order_status_history` contendo o status anterior, novo status, timestamp e o usuário responsável (ou indicação de sistema/cliente).
+
+## Cardápio público 02B
+
+A vitrine resolve o par de slugs no backend e só apresenta categorias ativas e produtos ativos. A disponibilidade e o preço de cada variação dependem da loja; complementos e totais são validados pelo motor de preços. O carrinho é revalidado ao ser aberto e não cria pedidos.

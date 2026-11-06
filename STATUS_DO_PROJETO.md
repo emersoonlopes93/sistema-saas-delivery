@@ -2,9 +2,9 @@
 
 ## Fase 02A.2 — refatoração administrativa (05/11/2026)
 
-**Estado: em validação.** O painel recebeu shell compartilhado, navegação responsiva e páginas separadas de produtos, categorias e complementos; `/catalog` redireciona para produtos. As ações de catálogo foram colocadas no contexto dos itens, com formulários em modal, e o dashboard passou a mostrar apenas dados e acessos disponíveis. A empresa e a loja ativa são obtidas do contexto autenticado; a troca de loja atualiza as consultas. Módulos futuros não são apresentados como operacionais.
+**Estado: concluída e validada no ambiente de desenvolvimento.** O painel recebeu shell compartilhado, navegação responsiva e páginas separadas de produtos, categorias e complementos; `/catalog` redireciona para produtos. As ações de catálogo foram colocadas no contexto dos itens, com formulários em modal, e o dashboard passou a mostrar apenas dados e acessos disponíveis. A empresa e a loja ativa são obtidas do contexto autenticado; a troca de loja atualiza as consultas. Módulos futuros não são apresentados como operacionais.
 
-As rotinas técnicas de imagens foram movidas para `/catalog/maintenance`. Uma permissão específica no pacote RBAC reserva os endpoints de manutenção a administradores autorizados; o backend continua aplicando os guards existentes. Não houve alterações em migrations ou na modelagem. Build e 28 testes automatizados passaram; a regressão conectada e os testes de navegador estão em andamento.
+As rotinas técnicas de imagens foram movidas para `/catalog/maintenance`. Uma permissão específica no pacote RBAC reserva os endpoints de manutenção a administradores autorizados; o backend continua aplicando os guards existentes. Não houve alterações em migrations ou na modelagem. Build e 28 testes automatizados passaram; a regressão conectada passou em 18 grupos e cinco testes no Edge passaram. O middleware foi movido para `src/middleware.ts`, restaurando a proteção de rotas após logout.
 
 ## Fase 02A.1 — validação final (05/11/2026)
 
@@ -354,3 +354,11 @@ Entregas planejadas:
 2. No Supabase, cadastre `http://localhost:3000/auth/callback` e `http://localhost:3000/reset-password` nas Redirect URLs e configure o provedor de e-mail.
 3. Revise `supabase db push --dry-run` e aplique as migrations em ambiente de desenvolvimento autorizado.
 4. Execute os testes de isolamento descritos em `docs/SEGURANCA.md` com duas contas normais e dois tenants, sem usar a secret key.
+
+## Fase 02B — cardápio público e carrinho (06/11/2026)
+
+**Estado: concluída e validada no ambiente de desenvolvimento.** A aplicação `apps/storefront` apresenta catálogo por `/menu/[tenantSlug]/[storeSlug]`. A API resolve empresa e loja ativas, verifica o módulo `catalog`, seleciona campos públicos e calcula preços novamente no servidor. O carrinho é local e separado por endereço de loja; não há checkout ou criação de pedido. Imagens de produtos ativos e disponíveis usam URLs temporárias do bucket privado. Não houve migrations nesta etapa.
+
+Validações reais: build completo aprovado; 29 testes automatizados aprovados; regressão conectada aprovada em 19 grupos, incluindo projeção anônima, loja inexistente, isolamento entre tenants e lojas, disponibilidade, preços por loja e rejeição de seleções inválidas. O Edge validou a vitrine em celular, tablet e desktop, imagem privada assinada, complemento obrigatório, mudança de preço com revalidação ao abrir o carrinho, remoção, limpeza e separação do carrinho por loja. As cinco verificações E2E existentes do painel também passaram após a entrada de acesso ao cardápio.
+
+Pendências não bloqueantes: o rate limit atual é local ao processo; uma proteção distribuída na borda e configuração de proxy confiável são necessárias antes de múltiplas instâncias. A identidade usa nome comercial e unidade existentes; logotipo, capa e cores configuráveis ainda não foram implementados. Checkout, pedidos e pagamentos continuam fora do escopo. O callback PKCE específico segue pendente não bloqueante conforme decisão anterior.

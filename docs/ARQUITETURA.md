@@ -134,6 +134,9 @@ O `merchant-web` usa `@supabase/ssr`: o cliente do browser mantém a sessão em 
 
 O onboarding não distribui uma transação entre chamadas HTTP. A API valida o contrato e chama `complete_onboarding` através de um client Supabase autenticado com o JWT do solicitante. A função SQL cria os relacionamentos críticos de forma atômica e determina o `owner` internamente.
 
-## Navega??o administrativa 02A.2
+## Navegação administrativa 02A.2
 
-O shell compartilhado envolve dashboard e cat?logo, obt?m empresa, lojas e entitlements a partir do contexto autenticado e valida sele??es armazenadas no navegador contra os v?nculos retornados pela API. As rotas `/catalog/products`, `/catalog/categories` e `/catalog/modifiers` reutilizam servi?os existentes; `/catalog` redireciona para produtos. `/catalog/maintenance` concentra opera??es de Storage e exige permiss?o espec?fica na API, al?m dos guards existentes. O middleware Next.js reside em `src/middleware.ts`, localiza??o necess?ria quando a aplica??o utiliza `src`, para proteger as rotas no build. N?o houve altera??o no esquema ou nas migrations.
+O shell compartilhado envolve dashboard e catálogo, obtém empresa, lojas e entitlements do contexto autenticado e valida seleções armazenadas no navegador contra os vínculos retornados pela API. As rotas de produtos, categorias e complementos reutilizam serviços existentes; `/catalog` redireciona para produtos. A manutenção de Storage exige permissão específica na API. O middleware reside em `src/middleware.ts`, como esperado pelo Next.js para a aplicação com `src`.
+## Vitrine pública 02B
+
+`apps/storefront` consulta endpoints anônimos específicos da API; o backend resolve slugs e filtra explicitamente tenant, unidade e publicação. O cálculo usa o serviço de catálogo existente. As respostas não incluem campos internos e usam `no-store`; imagens elegíveis recebem URL temporária de bucket privado. O limite em memória é por processo e exige limitador distribuído na borda em produção.

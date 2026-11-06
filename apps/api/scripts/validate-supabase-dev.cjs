@@ -156,6 +156,18 @@ async function api(path, accessToken, tenantId, options = {}) {
   assert.equal((await catalog(0, `/products/${product.data.id}/price`, 'POST', choice)).data.totalCents, 1450);
   assert.equal((await catalog(0, `/products/${product.data.id}/variants`, 'GET', undefined, secondStore.data.id)).data.items[0].availability.price_override_cents, 1600);
   ok('same-tenant stores have independent availability and effective prices');
+  const publicPath = `/public/menu/fase011-${token}-1/matriz`;
+  const publicMenu = await api(publicPath); assert.equal(publicMenu.status, 200);
+  const publicProduct = publicMenu.data.products.find(item => item.id === product.data.id); assert.equal(publicProduct.minPriceCents, 1200); assert.equal(publicProduct.available, true);
+  assert.equal(JSON.stringify(publicMenu.data).includes('internal_code'), false); assert.equal(JSON.stringify(publicMenu.data).includes('image_path'), false);
+  assert.equal((await api('/public/menu/inexistente/matriz')).status, 404);
+  assert.equal((await api(`/public/menu/fase011-${token}-2/matriz/products/${product.data.id}`)).status, 404);
+  const publicDetail = await api(`${publicPath}/products/${product.data.id}`); assert.equal(publicDetail.status, 200); assert.equal(publicDetail.data.groups[0].options[0].id, option.data.id);
+  const publicPrice = await api(`${publicPath}/products/${product.data.id}/price`, undefined, undefined, { method: 'POST', body: JSON.stringify(choice) }); assert.equal(publicPrice.status, 201); assert.equal(publicPrice.data.totalCents, 1450);
+  assert.equal((await api(`${publicPath}/products/${product.data.id}/price`, undefined, undefined, { method: 'POST', body: JSON.stringify({variantId:variant.data.id,selections:[]}) })).status, 400);
+  assert.equal((await api(`/public/menu/fase011-${token}-1/filial-teste/products/${product.data.id}/price`, undefined, undefined, { method:'POST', body:JSON.stringify(choice) })).data.totalCents, 1850);
+  ok('anonymous menu projection, tenant isolation, choice validation and per-store pricing');
+
   const subscription = await admin.from('subscriptions').select('id,plan_id').eq('tenant_id', organizations[0].tenant.id).eq('status', 'active').single(); assert.ifError(subscription.error);
   const core = await admin.from('modules').select('id').eq('key', 'core_saas').single(); assert.ifError(core.error);
   const tempPlan = await admin.from('plans').insert({ code: `test-no-catalog-${token}`, name: 'Plano temporário de teste' }).select('id').single(); assert.ifError(tempPlan.error);

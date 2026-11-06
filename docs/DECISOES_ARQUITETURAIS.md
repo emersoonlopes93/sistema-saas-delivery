@@ -113,17 +113,16 @@
 - **Acesso:** as sete tabelas de catálogo têm RLS sem policies e nenhum privilégio para `anon`/`authenticated`. O aviso do Advisor é aceito deliberadamente porque essas tabelas não são destinadas à Data API; a API privilegiada deve sempre aplicar guards e escopo do tenant. Imagens ficam em bucket privado e usam URLs assinadas de curta duração.
 - **Consequências:** o catálogo não pode ser consultado diretamente pelo cardápio público; uma futura interface pública exigirá autorização e publicação próprias. O uso de service role torna obrigatórios testes de isolamento em cada novo endpoint. Limpeza de objetos após falha no Storage deve ser operacionalizada antes de produção.
 
-## ADR 012: Fila persistida para limpeza de imagens do catálogo
-
-- **Status:** adotado; processamento periódico na API e reprocessamento manual disponíveis.
-- **Decisão:** registrar caminhos novos antes do upload e caminhos substituídos por trigger transacional. A API consulta referências antes de usar a Storage API e registra falha, próxima tentativa e limite de cinco tentativas. Caminhos e estado só são acessíveis pela API autorizada.
-- **Limitações:** o processamento ocorre apenas enquanto a API estiver ativa e tarefas que falham cinco vezes exigem investigação administrativa. A descoberta de objetos antigos oferece cursor de continuação, validado em teste unitário com 5.100 objetos simulados. A falha simulada foi exercitada com banco e Storage reais; duas instâncias do processador foram testadas simultaneamente em desenvolvimento.
-
----
-
-## ADR 012: Shell administrativo e a??es t?cnicas segregadas
+## ADR 012: Shell administrativo e ações técnicas segregadas
 
 - **Status:** Aprovado para a Fase 02A.2.
-- **Contexto:** A p?gina ?nica do cat?logo misturava tarefas comerciais com rotinas de manuten??o e dificultava opera??es multi-loja.
-- **Decis?o:** Compartilhar shell e contexto autenticado, dividir apresenta??o por produtos, categorias e complementos e manter tamanhos e associa??es no contexto do produto. Mostrar apenas navega??o autorizada e m?dulos ativos. Reservar a manuten??o de Storage a uma permiss?o espec?fica, verificada no backend para owner, admin e super_admin.
-- **Consequ?ncias:** Menor carga operacional e separa??o entre com?rcio e manuten??o, mantendo API e banco. O estado da sele??o no navegador ? apenas conveni?ncia e n?o substitui a autoriza??o do servidor. A contagem de op??es e tamanhos requer consultas adicionais por p?gina e deve ser monitorada conforme o volume crescer.
+- **Contexto:** A página única do catálogo misturava tarefas comerciais com manutenção e dificultava operações multi-loja.
+- **Decisão:** Compartilhar shell e contexto autenticado, dividir apresentação por produtos, categorias e complementos e manter tamanhos e associações no contexto do produto. A manutenção de Storage exige permissão específica verificada no backend para owner, admin e super_admin.
+- **Consequências:** Separação entre comércio e manutenção, mantendo API e banco. A seleção no navegador não substitui autorização do servidor. As contagens de opções e tamanhos requerem consultas adicionais por página.
+
+---
+## ADR 013 — Projeção pública mediada pela API
+
+- **Estado:** implementação em validação.
+- **Decisão:** resolver empresa e unidade por slugs no backend, retornar somente campos públicos e reutilizar o cálculo administrativo após validar publicação e disponibilidade. Imagens disponíveis usam URLs de curta duração; tabelas e bucket permanecem privados. Carrinhos são separados por par de slugs e seus preços são recalculados ao abrir.
+- **Consequências:** preserva isolamento e o motor de preços existente. A resposta não usa cache compartilhado. O rate limit em memória não coordena instâncias e precisa de proteção distribuída antes da implantação escalada.

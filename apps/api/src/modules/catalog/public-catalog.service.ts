@@ -1,0 +1,57 @@
+import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { CatalogService } from './catalog.service.js';
+
+/** Public responses deliberately enumerate fields; no administrative rows or object paths escape. */
+@Injectable()
+export class PublicCatalogService {
+  constructor(private readonly supabase: SupabaseService, private readonly entitlements: EntitlementsService, private readonly catalog: CatalogService) {}
+  private get db() { return this.supabase.getAdminClient(); }
+  private check(error: unknown) { if (error) throw new InternalServerErrorException('Não foi possível carregar o cardápio'); }
+  async resolve(tenantSlug: string, storeSlug: string) {
+    const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+    if (tenantSlug.length > 120 || storeSlug.length > 120 || !slug.test(tenantSlug) || !slug.test(storeSlug)) throw new NotFoundException('Loja indisponível');
+    const tenant = await this.db.from('tenants').select('id,name').eq('slug', tenantSlug).eq('status', 'active').maybeSingle(); this.check(tenant.error);
+    if (!tenant.data) throw new NotFoundException('Loja indisponível');
+    const store = await this.db.from('stores').select('id,name').eq('tenant_id', tenant.data.id).eq('slug', storeSlug).eq('status', 'active').maybeSingle(); this.check(store.error);
+    if (!store.data || !(await this.entitlements.getEntitlements(tenant.data.id)).activeModules.includes('catalog')) throw new NotFoundException('Loja indisponível');
+    return { tenant: tenant.data, store: store.data };
+  }
+  async menu(tenantSlug: string, storeSlug: string, offset: number) {
+    const { tenant, store } = await this.resolve(tenantSlug, storeSlug);
+    const categories = await this.db.from('catalog_categories').select('id,name,description').eq('tenant_id', tenant.id).eq('active', true).order('position').order('id').limit(100); this.check(categories.error);
+    const ids = (categories.data ?? []).map(c => c.id);
+    if (!ids.length) return { store: { name: store.name, businessName: tenant.name }, categories: [], products: [], nextOffset: null };
+    const products = await this.db.from('catalog_products').select('id,name,description,category_id,image_path').eq('tenant_id', tenant.id).eq('status', 'active').in('category_id', ids).order('position').order('id').range(offset, offset + 49); this.check(products.error);
+    const rows = products.data ?? []; const productIds = rows.map(p => p.id);
+    const availability = productIds.length ? await this.db.from('catalog_store_variants').select('product_id,variant_id,price_override_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('available', true).in('product_id', productIds) : { data: [], error: null }; this.check(availability.error);
+    const variants = (availability.data ?? []).length ? await this.db.from('catalog_variants').select('id,product_id,price_cents').eq('tenant_id', tenant.id).eq('active', true).in('id', (availability.data ?? []).map(v => v.variant_id)) : { data: [], error: null }; this.check(variants.error);
+    const result = await Promise.all(rows.map(async p => {
+      const prices = (availability.data ?? []).filter(a => a.product_id === p.id).flatMap(a => { const v = (variants.data ?? []).find(x => x.id === a.variant_id && x.product_id === p.id); return v ? [a.price_override_cents ?? v.price_cents] : []; });
+      let imageUrl: string | null = null;
+      if (p.image_path?.startsWith(`${tenant.id}/${p.id}/`) && prices.length) { const image = await this.db.storage.from('catalog-images').createSignedUrl(p.image_path, 600); if (!image.error) imageUrl = image.data?.signedUrl ?? null; }
+      return { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, available: prices.length > 0, minPriceCents: prices.length ? Math.min(...prices) : null, imageUrl };
+    }));
+    return { store: { name: store.name, businessName: tenant.name }, categories: categories.data ?? [], products: result, nextOffset: rows.length === 50 ? offset + 50 : null };
+  }
+  async product(tenantSlug: string, storeSlug: string, productId: string) {
+    const { tenant, store } = await this.resolve(tenantSlug, storeSlug);
+    const product = await this.db.from('catalog_products').select('id,name,description,category_id,image_path').eq('tenant_id', tenant.id).eq('id', productId).eq('status', 'active').maybeSingle(); this.check(product.error);
+    if (!product.data) throw new NotFoundException('Produto indisponível');
+    const category = await this.db.from('catalog_categories').select('id').eq('tenant_id', tenant.id).eq('id', product.data.category_id).eq('active', true).maybeSingle(); this.check(category.error); if (!category.data) throw new NotFoundException('Produto indisponível');
+    const variants = await this.catalog.variantsForStore(tenant.id, store.id, productId, 100, 0);
+    const available = variants.items.filter(v => v.active && v.availability?.available).map(v => ({ id: v.id, name: v.name, priceCents: v.availability.price_override_cents ?? v.price_cents }));
+    if (!available.length) throw new NotFoundException('Produto indisponível');
+    const links = await this.db.from('catalog_product_groups').select('group_id').eq('tenant_id', tenant.id).eq('product_id', productId).order('position').limit(100); this.check(links.error);
+    const ids = (links.data ?? []).map(x => x.group_id);
+    const groups = ids.length ? await this.db.from('catalog_modifier_groups').select('id,name,description,min_quantity,max_quantity,free_quantity,max_per_option').eq('tenant_id', tenant.id).eq('active', true).in('id', ids).order('position').limit(100) : { data: [], error: null }; this.check(groups.error);
+    const options = ids.length ? await this.db.from('catalog_modifier_options').select('id,group_id,name,description,price_cents,max_quantity').eq('tenant_id', tenant.id).eq('active', true).in('group_id', ids).order('position').limit(1000) : { data: [], error: null }; this.check(options.error);
+    let imageUrl: string | null = null; if (product.data.image_path?.startsWith(`${tenant.id}/${product.data.id}/`)) { const image = await this.db.storage.from('catalog-images').createSignedUrl(product.data.image_path, 600); if (!image.error) imageUrl = image.data?.signedUrl ?? null; }
+    return { id: product.data.id, name: product.data.name, description: product.data.description, imageUrl, variants: available, groups: (groups.data ?? []).map(g => ({ id: g.id, name: g.name, description: g.description, min: g.min_quantity, max: g.max_quantity, free: g.free_quantity, maxPerOption: g.max_per_option, options: (options.data ?? []).filter(o => o.group_id === g.id).map(o => ({ id: o.id, name: o.name, description: o.description, priceCents: o.price_cents, max: o.max_quantity })) })) };
+  }
+  async price(tenantSlug: string, storeSlug: string, productId: string, variantId: string, selections: { optionId: string; quantity: number }[]) {
+    const { tenant, store } = await this.resolve(tenantSlug, storeSlug);
+    return this.catalog.price(tenant.id, store.id, productId, variantId, selections);
+  }
+}

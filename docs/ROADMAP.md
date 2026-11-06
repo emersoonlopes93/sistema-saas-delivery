@@ -1,8 +1,8 @@
 # ROADMAP DE DESENVOLVIMENTO DO PRODUTO
 
-> Atualização 02A.1: catálogo administrativo e validações multi-loja concluídos em desenvolvimento; evidências e limites em `STATUS_DO_PROJETO.md`. A Fase 02B não foi iniciada.
+> Atualização 02B: a vitrine pública e o carrinho foram validados em desenvolvimento; resultados e limites estão em `STATUS_DO_PROJETO.md`. Checkout, pedidos e pagamentos não foram iniciados.
 
-> Estado atual (05/11/2026): o proprietário validou manualmente cadastro, confirmação, login e onboarding; a validação específica do callback PKCE permanece não bloqueante. A Fase 02A foi validada em desenvolvimento; consultar `STATUS_DO_PROJETO.md`. A Fase 02B não foi iniciada. Os rótulos de fase abaixo são históricos.
+> Estado atual (06/11/2026): o proprietário validou manualmente cadastro, confirmação, login e onboarding; a validação específica do callback PKCE permanece não bloqueante. As Fases 02A e 02B foram validadas em desenvolvimento; consultar `STATUS_DO_PROJETO.md`. Os rótulos de fase abaixo são históricos.
 
 > Nota de execução (2026-11-04): a implementação de autenticação, SSR e onboarding multi-tenant foi iniciada como Fase 01 de infraestrutura. A validação conectada permanece bloqueada até a configuração de um projeto Supabase de desenvolvimento; os módulos comerciais abaixo não foram antecipados.
 
@@ -82,4 +82,6 @@
 - Motor de faturamento e cobrança recorrente por faixa de faturamento ou planos fixos.
 - Gestão de inadimplência e licenciamento dinâmico de módulos.
 
-> Atualiza??o 02A.2: navega??o administrativa e cat?logo separados por responsabilidade; o resultado efetivo das valida??es est? em `STATUS_DO_PROJETO.md`. A Fase 02B e o card?pio p?blico n?o foram iniciados.
+> Atualização 02A.2: navegação administrativa e catálogo separados por responsabilidade; os resultados estão em `STATUS_DO_PROJETO.md`.
+
+> Fase 02B: vitrine e carrinho validados em desenvolvimento; consultar `STATUS_DO_PROJETO.md` para os resultados reais e limitações. Checkout e pedidos não foram iniciados.

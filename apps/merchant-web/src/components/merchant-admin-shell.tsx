@@ -10,9 +10,9 @@ import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { ThemeToggle } from './theme-provider';
 
-type Store = { id: string; name: string; status: string };
-type Membership = { tenantId: string; tenantName: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string }[] };
-type AdminContext = { tenantName: string; tenantId: string; storeId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; loading: boolean; error: string; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
+type Store = { id: string; name: string; slug: string; status: string };
+type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string }[] };
+type AdminContext = { tenantName: string; tenantSlug: string; tenantId: string; storeId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; loading: boolean; error: string; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
 const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
@@ -20,6 +20,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const pathname = usePathname(); const router = useRouter();
   const [memberships, setMemberships] = React.useState<Membership[]>([]);
   const [tenantId, setTenantId] = React.useState(''); const [tenantName, setTenantName] = React.useState('');
+  const [tenantSlug, setTenantSlug] = React.useState('');
   const [storeId, setStoreId] = React.useState(''); const [stores, setStores] = React.useState<Store[]>([]);
   const [role, setRole] = React.useState<RoleCode | null>(null); const [catalogEnabled, setCatalogEnabled] = React.useState(false);
   const [loading, setLoading] = React.useState(true); const [error, setError] = React.useState('');
@@ -35,12 +36,12 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       if (!membership) { router.replace('/onboarding'); return; }
       localStorage.setItem('saas_tenant_id', membership.tenantId); localStorage.setItem('saas_tenant_name', membership.tenantName);
       const entitlements = await apiClient<{ activeModules: string[] }>('/entitlements', { tenantId: membership.tenantId });
-      const activeStores = membership.stores.map(store => ({ id: store.storeId, name: store.storeName, status: 'active' }));
+      const activeStores = membership.stores.map(store => ({ id: store.storeId, name: store.storeName, slug: store.storeSlug, status: 'active' }));
       const wantedStore = localStorage.getItem('saas_store_id');
       const current = activeStores.find(store => store.id === wantedStore) ?? activeStores[0];
       if (current) { localStorage.setItem('saas_store_id', current.id); localStorage.setItem('saas_store_name', current.name); }
       else { localStorage.removeItem('saas_store_id'); localStorage.removeItem('saas_store_name'); }
-      setMemberships(list); setTenantId(membership.tenantId); setTenantName(membership.tenantName); setRole(membership.role);
+      setMemberships(list); setTenantSlug(membership.tenantSlug); setTenantId(membership.tenantId); setTenantName(membership.tenantName); setRole(membership.role);
       setStores(activeStores); setStoreId(current?.id ?? ''); setCatalogEnabled(entitlements.activeModules.includes('catalog'));
     } catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível carregar sua empresa.'); }
     finally { setLoading(false); }
@@ -79,7 +80,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     </nav>
     <div className="hidden border-t border-border p-3 lg:block"><button type="button" onClick={() => setCollapsed(v => !v)} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm text-muted-foreground hover:bg-muted" aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <ChevronRight className="h-4 w-4" /> : <><ChevronLeft className="h-4 w-4" /> Recolher menu</>}</button></div>
   </div>;
-  return <Context.Provider value={{ tenantName, tenantId, storeId, stores, role, catalogEnabled, loading, error, can, changeStore, reload }}>
+  return <Context.Provider value={{ tenantName, tenantSlug, tenantId, storeId, stores, role, catalogEnabled, loading, error, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
       <dialog ref={dialogRef} onClose={() => setDrawer(false)} onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }} className="m-0 h-full max-h-none w-72 max-w-[85vw] border-0 bg-transparent p-0 shadow-2xl backdrop:bg-black/50 md:hidden"><div className="relative h-full">{sidebar(false)}<button aria-label="Fechar navegação" onClick={() => setDrawer(false)} className="absolute right-4 top-7 rounded-md p-1 text-muted-foreground"><X className="h-5 w-5" /></button></div></dialog>

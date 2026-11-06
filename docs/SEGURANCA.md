@@ -93,3 +93,7 @@ Uma migration foi preparada para mover as auxiliares ao schema não exposto `pri
 O callback de confirmação utiliza PKCE e troca um código de uso único por sessão. A confirmação deve ocorrer no mesmo navegador que iniciou o fluxo, pois ele guarda o verificador; o destino de `next` é restrito a rotas internas conhecidas. O endpoint público `complete_onboarding` é uma exceção intencional ao alerta de `SECURITY DEFINER`: ele valida a identidade fornecida por Auth, escolhe o papel proprietário no servidor e serializa repetições. Isso não substitui limites contra abuso; aplicar rate limiting e observabilidade antes de produção.
 
 A organização de desenvolvimento está no plano Free. A proteção nativa contra senhas vazadas é disponibilizada pelo Supabase nos planos Pro e superiores e, por isso, não foi ativada. Avaliar a ativação antes de produção conforme plano e política de segurança escolhidos.
+
+## Acesso anônimo da vitrine 02B
+
+A API pública resolve slugs e aplica filtros de publicação e disponibilidade antes de projetar campos de consumo. A precificação revalida a seleção contra o catálogo e a unidade; caminhos de imagens só são assinados se pertencerem ao tenant e ao produto. As tabelas permanecem protegidas e o bucket continua privado. O limitador de 120 requisições por minuto por endereço é local a cada processo e não substitui proteção distribuída de borda nem configuração adequada de proxy confiável em implantação escalada.
