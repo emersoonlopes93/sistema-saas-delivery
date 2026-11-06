@@ -73,3 +73,6 @@ O servidor lê preço e regras persistidos, exige categoria/produto/variação a
 ## Cardápio público 02B
 
 A vitrine resolve o par de slugs no backend e só apresenta categorias ativas e produtos ativos. A disponibilidade e o preço de cada variação dependem da loja; complementos e totais são validados pelo motor de preços. O carrinho é revalidado ao ser aberto e não cria pedidos.
+# Atualização 03A
+
+O carrinho só é limpo após confirmação de pedido bem-sucedida. Valores são recalculados no servidor, reenvios usam idempotência por loja e o pedido preserva snapshots de itens, variações e complementos.

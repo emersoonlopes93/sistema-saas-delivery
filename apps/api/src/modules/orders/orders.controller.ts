@@ -1,0 +1,30 @@
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { checkoutInputSchema } from '@saas/contracts';
+import { Permissions } from '@saas/permissions';
+import { AuthGuard } from '../../core/guards/auth.guard.js';
+import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
+import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
+import { StoreGuard } from '../../core/guards/store.guard.js';
+import { TenantGuard } from '../../core/guards/tenant.guard.js';
+import { PublicRateGuard } from '../catalog/public-catalog.controller.js';
+import { OrdersService } from './orders.service.js';
+
+@Controller('public/menu/:tenantSlug/:storeSlug') @UseGuards(PublicRateGuard)
+export class PublicOrdersController {
+  constructor(private readonly orders: OrdersService) {}
+  @Get('checkout') checkout(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string) { return this.orders.checkoutConfig(tenant, store); }
+  @Post('orders') create(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = checkoutInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Dados de checkout inválidos'); return this.orders.createPublicOrder(tenant, store, parsed.data); }
+}
+@Controller('public/orders') @UseGuards(PublicRateGuard)
+export class PublicOrderTrackingController { constructor(private readonly orders: OrdersService) {} @Get(':token') track(@Param('token', ParseUUIDPipe) token: string) { return this.orders.publicTracking(token); } }
+@Controller('orders') @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard) @RequireModule('catalog')
+export class OrdersController {
+  constructor(private readonly orders: OrdersService) {}
+  @Get() @RequirePermissions(Permissions.ORDERS_VIEW) list(@Req() req: any, @Query('limit') limit = '20', @Query('offset') offset = '0', @Query('status') status?: string, @Query('fulfillment') fulfillment?: string, @Query('search') search?: string) { const take = Number(limit); const skip = Number(offset); if (!Number.isInteger(take) || take < 1 || take > 100 || !Number.isInteger(skip) || skip < 0) throw new BadRequestException('Paginação inválida'); if (status && !['pending','accepted','preparing','ready','dispatched','delivered','canceled'].includes(status)) throw new BadRequestException('Status inválido'); if (fulfillment && !['delivery','pickup'].includes(fulfillment)) throw new BadRequestException('Modalidade inválida'); return this.orders.listAdmin(req.tenant.id, req.store.id, { limit: take, offset: skip, status, fulfillment, search: search?.trim().slice(0, 160) }); }
+  @Get('settings') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) settingsGet(@Req() req: any) { return this.orders.checkoutConfigByAdmin(req.tenant.id, req.store.id); }
+  @Get('delivery-zones') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) zones(@Req() req: any) { return this.orders.zones(req.tenant.id, req.store.id); }
+  @Put('settings') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) settings(@Req() req: any, @Body() body: Record<string, unknown>) { return this.orders.updateSettings(req.tenant.id, req.store.id, body); }
+  @Post('delivery-zones') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) zone(@Req() req: any, @Body() body: Record<string, unknown>) { return this.orders.addZone(req.tenant.id, req.store.id, body); }
+  @Put('delivery-zones/:id') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) updateZone(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>) { return this.orders.updateZone(req.tenant.id, req.store.id, id, body); }
+  @Get(':id') @RequirePermissions(Permissions.ORDERS_VIEW) detail(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.orders.adminDetail(req.tenant.id, req.store.id, id); }
+}

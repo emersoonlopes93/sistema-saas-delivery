@@ -97,3 +97,6 @@ A organização de desenvolvimento está no plano Free. A proteção nativa cont
 ## Acesso anônimo da vitrine 02B
 
 A API pública resolve slugs e aplica filtros de publicação e disponibilidade antes de projetar campos de consumo. A precificação revalida a seleção contra o catálogo e a unidade; caminhos de imagens só são assinados se pertencerem ao tenant e ao produto. As tabelas permanecem protegidas e o bucket continua privado. O limitador de 120 requisições por minuto por endereço é local a cada processo e não substitui proteção distribuída de borda nem configuração adequada de proxy confiável em implantação escalada.
+# Atualização 03A
+
+As tabelas de pedidos permanecem sob RLS, sem acesso direto de usuários comuns. A API pública divulga somente o resumo necessário para rastreio; consultas administrativas exigem contexto autorizado de tenant e loja.

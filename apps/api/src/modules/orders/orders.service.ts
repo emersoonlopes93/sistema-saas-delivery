@@ -1,0 +1,120 @@
+import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { CheckoutInput } from '@saas/contracts';
+import { createHash } from 'node:crypto';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { CatalogService } from '../catalog/catalog.service.js';
+import { PublicCatalogService } from '../catalog/public-catalog.service.js';
+
+function fingerprint(value: unknown) {
+  const normalize = (input: any): any => Array.isArray(input) ? input.map(normalize) : input && typeof input === 'object' ? Object.keys(input).sort().reduce((out: Record<string, unknown>, key) => ({ ...out, [key]: normalize(input[key]) }), {}) : input;
+  return createHash('sha256').update(JSON.stringify(normalize(value))).digest('hex');
+}
+
+@Injectable()
+export class OrdersService {
+  constructor(private readonly supabase: SupabaseService, private readonly catalog: CatalogService, private readonly publicCatalog: PublicCatalogService) {}
+  private get db() { return this.supabase.getAdminClient(); }
+
+  async checkoutConfig(tenantSlug: string, storeSlug: string) {
+    const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const [settings, zones] = await Promise.all([
+      this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
+      this.db.from('delivery_zones').select('id,name,fee_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).order('position').order('name'),
+    ]);
+    if (settings.error || zones.error || !settings.data) throw new InternalServerErrorException('Checkout indisponível');
+    return { deliveryEnabled: settings.data.delivery_enabled, pickupEnabled: settings.data.pickup_enabled, payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled }, zones: zones.data ?? [] };
+  }
+
+  async createPublicOrder(tenantSlug: string, storeSlug: string, input: CheckoutInput) {
+    const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const snapshots = [] as any[];
+    for (const item of input.items) {
+      const product = await this.catalog.get('catalog_products', tenant.id, item.productId);
+      const variants = await this.catalog.variantsForStore(tenant.id, store.id, item.productId, 100, 0);
+      const variant = variants.items.find((row: any) => row.id === item.variantId && row.active && row.availability?.available);
+      if (!variant) throw new BadRequestException('Uma variação do carrinho não está disponível');
+      const quote = await this.catalog.price(tenant.id, store.id, item.productId, item.variantId, item.selections);
+      const links = await this.db.from('catalog_product_groups').select('group_id').eq('tenant_id', tenant.id).eq('product_id', item.productId);
+      if (links.error) throw new InternalServerErrorException('Não foi possível validar complementos');
+      const groupIds = (links.data ?? []).map(row => row.group_id);
+      const groups = groupIds.length ? await this.db.from('catalog_modifier_groups').select('id,name').eq('tenant_id', tenant.id).in('id', groupIds) : { data: [], error: null };
+      const options = groupIds.length ? await this.db.from('catalog_modifier_options').select('id,group_id,name,price_cents').eq('tenant_id', tenant.id).in('group_id', groupIds) : { data: [], error: null };
+      if (groups.error || options.error) throw new InternalServerErrorException('Não foi possível validar complementos');
+      const groupNames = new Map((groups.data ?? []).map(group => [group.id, group.name]));
+      const optionRows = new Map((options.data ?? []).map(option => [option.id, option]));
+      snapshots.push({ productId: product.id, productName: product.name, variantId: variant.id, variantName: variant.name, quantity: item.quantity, unitPriceCents: quote.baseCents, extrasCents: quote.extrasCents, totalCents: quote.totalCents * item.quantity, modifiers: item.selections.map(selection => { const option = optionRows.get(selection.optionId); if (!option) throw new BadRequestException('Complemento inválido'); return { groupId: option.group_id, groupName: groupNames.get(option.group_id) ?? '', optionId: option.id, optionName: option.name, quantity: selection.quantity, unitPriceCents: option.price_cents, totalCents: option.price_cents * selection.quantity }; }) });
+    }
+    const calculatedSubtotal = snapshots.reduce((total, item) => total + item.totalCents, 0);
+    if (calculatedSubtotal !== input.expectedSubtotalCents) {
+      throw new ConflictException('Os preços mudaram. Atualize o carrinho e confirme o novo total.');
+    }
+    const payload = { customerName: input.customer.name, customerPhone: input.customer.phone.replace(/\D/g, ''), fulfillmentType: input.fulfillmentType, deliveryZoneId: input.deliveryZoneId, deliveryAddress: input.deliveryAddress, paymentMethod: input.paymentMethod, changeForCents: input.changeForCents, notes: input.notes, items: snapshots };
+    const { data, error } = await this.db.rpc('create_public_order', { p_tenant_id: tenant.id, p_store_id: store.id, p_idempotency_key: input.idempotencyKey, p_request_hash: fingerprint(input), p_payload: payload });
+    if (error?.message?.includes('idempotency_key_reused')) throw new ConflictException('Esta confirmação já foi usada com outro carrinho');
+    if (error) throw new BadRequestException('Não foi possível confirmar o pedido. Revise o carrinho e tente novamente.');
+    return data;
+  }
+
+  async publicTracking(token: string) {
+    const { data, error } = await this.db.from('orders').select('public_token,order_number,fulfillment_type,total_cents,payment_method,payment_status,operational_status,created_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents)').eq('public_token', token).maybeSingle();
+    if (error) throw new InternalServerErrorException('Não foi possível consultar o pedido');
+    if (!data) throw new NotFoundException('Pedido não encontrado');
+    return { publicToken: data.public_token, orderNumber: data.order_number, fulfillmentType: data.fulfillment_type, totalCents: data.total_cents, paymentMethod: data.payment_method, paymentStatus: data.payment_status, operationalStatus: data.operational_status, createdAt: data.created_at, storeName: (data.stores as any).name, items: data.order_items };
+  }
+
+  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string }) {
+    let query = this.db.from('orders').select('id,order_number,customer_name,customer_phone,fulfillment_type,total_cents,payment_method,payment_status,operational_status,created_at', { count: 'exact' }).eq('tenant_id', tenantId).eq('store_id', storeId);
+    if (input.status) query = query.eq('operational_status', input.status);
+    if (input.fulfillment) query = query.eq('fulfillment_type', input.fulfillment);
+    if (input.search && /^\d+$/.test(input.search)) query = query.eq('order_number', Number(input.search));
+    else if (input.search) query = query.ilike('customer_name', `%${input.search.replace(/[%_]/g, '')}%`);
+    const { data, error, count } = await query.order('created_at', { ascending: false }).range(input.offset, input.offset + input.limit - 1);
+    if (error) throw new InternalServerErrorException('Não foi possível listar pedidos'); return { items: data ?? [], total: count ?? 0 };
+  }
+  async updateSettings(tenantId: string, storeId: string, input: Record<string, unknown>) {
+    const allowed = ['deliveryEnabled', 'pickupEnabled', 'cashEnabled', 'cardEnabled', 'pixEnabled'];
+    if (!allowed.some(key => typeof input[key] === 'boolean')) throw new BadRequestException('Informe ao menos uma configuração');
+    const current = await this.checkoutConfigByIds(tenantId, storeId);
+    const next = {
+      delivery_enabled: typeof input.deliveryEnabled === 'boolean' ? input.deliveryEnabled : current.delivery_enabled,
+      pickup_enabled: typeof input.pickupEnabled === 'boolean' ? input.pickupEnabled : current.pickup_enabled,
+      cash_enabled: typeof input.cashEnabled === 'boolean' ? input.cashEnabled : current.cash_enabled,
+      card_enabled: typeof input.cardEnabled === 'boolean' ? input.cardEnabled : current.card_enabled,
+      pix_enabled: typeof input.pixEnabled === 'boolean' ? input.pixEnabled : current.pix_enabled,
+      updated_at: new Date().toISOString(),
+    };
+    if (!next.delivery_enabled && !next.pickup_enabled) throw new BadRequestException('Habilite entrega ou retirada');
+    if (!next.cash_enabled && !next.card_enabled && !next.pix_enabled) throw new BadRequestException('Habilite uma forma de pagamento');
+    const { error } = await this.db.from('store_order_settings').update(next).eq('tenant_id', tenantId).eq('store_id', storeId);
+    if (error) throw new InternalServerErrorException('Não foi possível salvar as configurações');
+    return this.checkoutConfigByIds(tenantId, storeId);
+  }
+  async addZone(tenantId: string, storeId: string, input: Record<string, unknown>) {
+    const name = typeof input.name === 'string' ? input.name.trim() : ''; const fee = input.feeCents;
+    if (name.length < 2 || name.length > 100 || !Number.isInteger(fee) || (fee as number) < 0 || (fee as number) > 100000000) throw new BadRequestException('Zona de entrega inválida');
+    const { data, error } = await this.db.from('delivery_zones').insert({ tenant_id: tenantId, store_id: storeId, name, fee_cents: fee, position: Number.isInteger(input.position) ? input.position : 0 }).select('id,name,fee_cents,active,position').single();
+    if (error?.code === '23505') throw new ConflictException('Já existe uma zona com este nome');
+    if (error) throw new InternalServerErrorException('Não foi possível criar a zona'); return data;
+  }
+  async zones(tenantId: string, storeId: string) {
+    const { data, error } = await this.db.from('delivery_zones').select('id,name,fee_cents,active,position').eq('tenant_id', tenantId).eq('store_id', storeId).order('position').order('name');
+    if (error) throw new InternalServerErrorException('Não foi possível listar as zonas'); return { items: data ?? [] };
+  }
+  async updateZone(tenantId: string, storeId: string, id: string, input: Record<string, unknown>) {
+    const existing = await this.db.from('delivery_zones').select('id,name,fee_cents,active,position').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
+    if (existing.error) throw new InternalServerErrorException('Não foi possível consultar a zona'); if (!existing.data) throw new NotFoundException('Zona não encontrada');
+    const name = typeof input.name === 'string' ? input.name.trim() : existing.data.name; const fee = input.feeCents === undefined ? existing.data.fee_cents : input.feeCents; const active = input.active === undefined ? existing.data.active : input.active; const position = input.position === undefined ? existing.data.position : input.position;
+    if (name.length < 2 || name.length > 100 || !Number.isInteger(fee) || (fee as number) < 0 || (fee as number) > 100000000 || typeof active !== 'boolean' || !Number.isInteger(position) || (position as number) < 0) throw new BadRequestException('Zona de entrega inválida');
+    const { data, error } = await this.db.from('delivery_zones').update({ name, fee_cents: fee, active, position, updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).select('id,name,fee_cents,active,position').single();
+    if (error?.code === '23505') throw new ConflictException('Já existe uma zona com este nome'); if (error) throw new InternalServerErrorException('Não foi possível atualizar a zona'); return data;
+  }
+  async checkoutConfigByAdmin(tenantId: string, storeId: string) { return this.checkoutConfigByIds(tenantId, storeId); }
+  private async checkoutConfigByIds(tenantId: string, storeId: string) {
+    const { data, error } = await this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenantId).eq('store_id', storeId).single();
+    if (error || !data) throw new InternalServerErrorException('Checkout indisponível'); return data;
+  }
+  async adminDetail(tenantId: string, storeId: string, id: string) {
+    const { data, error } = await this.db.from('orders').select('*,order_items(*,order_item_modifiers(*)),payment_records(*),order_status_history(*)').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
+    if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado'); return data;
+  }
+}

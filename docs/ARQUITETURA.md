@@ -140,3 +140,6 @@ O shell compartilhado envolve dashboard e catálogo, obtém empresa, lojas e ent
 ## Vitrine pública 02B
 
 `apps/storefront` consulta endpoints anônimos específicos da API; o backend resolve slugs e filtra explicitamente tenant, unidade e publicação. O cálculo usa o serviço de catálogo existente. As respostas não incluem campos internos e usam `no-store`; imagens elegíveis recebem URL temporária de bucket privado. O limite em memória é por processo e exige limitador distribuído na borda em produção.
+# Atualização 03A
+
+Pedidos públicos passam exclusivamente pela API NestJS, que recalcula catálogo e preços e chama a RPC transacional; acesso administrativo é protegido por tenant, loja, RBAC e entitlements. Tokens de acompanhamento não retornam dados pessoais.

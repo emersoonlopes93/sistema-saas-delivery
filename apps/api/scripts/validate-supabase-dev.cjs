@@ -237,6 +237,17 @@ async function api(path, accessToken, tenantId, options = {}) {
     assert.equal(denied.status, 403);
   }
   ok('manager can use catalog but cannot invoke technical storage maintenance');
+  const checkoutPath = `/public/menu/${organizations[0].tenant.slug}/${organizations[0].store.slug}`;
+  const zone = await admin.from('delivery_zones').insert({ tenant_id: organizations[0].tenant.id, store_id: organizations[0].store.id, name: `Zona ${token}`, fee_cents: 500 }).select('id').single(); assert.ifError(zone.error);
+  const checkoutPayload = { idempotencyKey: crypto.randomUUID(), expectedSubtotalCents: 1200, customer: { name: 'Cliente Checkout', phone: '11999999999' }, fulfillmentType: 'delivery', deliveryZoneId: zone.data.id, deliveryAddress: { zipCode: '01001-000', street: 'Rua Teste', number: '10', neighborhood: 'Centro', city: 'São Paulo' }, paymentMethod: 'cash', changeForCents: 3000, items: [{ productId: product.data.id, variantId: variant.data.id, quantity: 1, selections: [{ optionId: option.data.id, quantity: 1 }] }] };
+  const placed = await api(`${checkoutPath}/orders`, undefined, undefined, { method: 'POST', body: JSON.stringify(checkoutPayload) }); assert.equal(placed.status, 201); assert.equal(placed.data.totalCents, 1700);
+  const replay = await api(`${checkoutPath}/orders`, undefined, undefined, { method: 'POST', body: JSON.stringify(checkoutPayload) }); assert.equal(replay.status, 201); assert.equal(replay.data.replayed, true); assert.equal(replay.data.id, placed.data.id);
+  const changed = await api(`${checkoutPath}/orders`, undefined, undefined, { method: 'POST', body: JSON.stringify({ ...checkoutPayload, expectedSubtotalCents: 1 }) }); assert.equal(changed.status, 409);
+  const tracking = await api(`/public/orders/${placed.data.publicToken}`); assert.equal(tracking.status, 200); assert.equal(tracking.data.orderNumber, placed.data.orderNumber);
+  assert.equal((await api('/orders', users[1].token, organizations[1].tenant.id, { headers: { 'x-store-id': organizations[1].store.id } })).data.items.length, 0);
+  assert.equal((await api('/orders', users[0].token, organizations[1].tenant.id, { headers: { 'x-store-id': organizations[1].store.id } })).status, 403);
+  const directOrders = await users[1].client.from('orders').select('*'); assert.ok(directOrders.error || (directOrders.data ?? []).length === 0);
+  ok('public checkout recalculates price, is idempotent, tracks safely and denies cross-tenant Data API access');
   const renewed = await users[0].client.auth.refreshSession(); assert.ifError(renewed.error); assert.ok(renewed.data.session?.access_token);
   ok('session refresh');
   const logout = await users[0].client.auth.signOut(); assert.ifError(logout.error);

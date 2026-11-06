@@ -85,3 +85,6 @@
 > Atualização 02A.2: navegação administrativa e catálogo separados por responsabilidade; os resultados estão em `STATUS_DO_PROJETO.md`.
 
 > Fase 02B: vitrine e carrinho validados em desenvolvimento; consultar `STATUS_DO_PROJETO.md` para os resultados reais e limitações. Checkout e pedidos não foram iniciados.
+# Atualização 03A
+
+A Fase 03A foi concluída em desenvolvimento: checkout público, pedido transacional idempotente, rastreio por token e consulta administrativa com configurações de entrega. A próxima fase permanece fora desta entrega.
