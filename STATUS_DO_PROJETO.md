@@ -426,3 +426,13 @@ Validação final da revisão (07/11/2026): build da API e 16 testes unitários 
 ## Fase 03C.0 — planejamento UX/UI (07/11/2026)
 
 Planejamento documental preparado em `docs/03c/` e roadmap consolidado em `docs/ROADMAP.md`. Nenhuma implementação da 03C foi iniciada; não houve mudança de código comercial, migration, dados, configuração remota ou merge. As subfases 03C.1–03C.6 aguardam revisão e aprovação explícita do plano.
+
+## Fase 03C.1 — design system, navegação e experiência administrativa (07/11/2026)
+
+**Estado: concluída e validada no ambiente de desenvolvimento.** A navegação administrativa foi organizada por intenção de uso: Visão geral, Operação, Cardápio, Configurações e Ferramentas avançadas. Os links continuam condicionados aos entitlements e às permissões já existentes; nenhuma regra de RBAC, contrato de API, migration, RLS ou fluxo comercial foi alterado. A nova entrada `/settings` expõe somente Atendimento e entrega, uma capacidade já implementada, e não cria formulários ou configurações fictícias.
+
+Foi criada a composição reutilizável `PageHeader` e aplicada ao dashboard e às configurações de pedidos, preservando os componentes de `@saas/ui`, modais existentes e os temas Light/Dark. O shell conserva sidebar expansível no desktop, rail no tablet e drawer acessível no mobile; os testes exercitam abertura, Escape, colapso/expansão, navegação para Configurações e retorno à rota de atendimento. Foco visível e seleção de texto passaram a usar os tokens do design system.
+
+Validação efetiva: build completo aprovado; regressão conectada aprovada em 22 grupos com `CONNECTED_EXIT_CODE=0`; suíte E2E comercial/operacional aprovada após a espera explícita do modal assíncrono; e E2E autenticado do merchant-web aprovado usando servidores supervisionados pelo Playwright. As jornadas cobriram login, onboarding, navegação, troca de loja, catálogo, modais, tema, larguras 390/768/1280, logout e ausência de erros de navegador/servidor. A falha anterior no detalhe do histórico era uma corrida do teste: o clique iniciava a busca assíncrona e a asserção ocorria antes da montagem do diálogo. O teste agora espera o modal visível por até 30 segundos, sem reduzir as asserções de conteúdo.
+
+Não houve migration, alteração remota, mudança de dados comerciais ou início da Fase 03C.2. O runner raiz do Playwright agora sobe API e merchant-web a partir dos artefatos de build, permitindo repetir a jornada administrativa de forma isolada. A revisão de `git diff --check` e a varredura de segredos não encontraram conteúdo sensível versionável; arquivos de ambiente continuam ignorados.

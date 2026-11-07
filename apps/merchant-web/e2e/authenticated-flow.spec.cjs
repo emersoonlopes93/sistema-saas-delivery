@@ -33,7 +33,7 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
     const mobile = page.viewportSize().width < 768;
     if (mobile) await page.getByRole('button', { name: 'Abrir navegação' }).click();
     await page.getByRole('link', { name, exact: true }).click();
-    const destination = { Produtos: '/catalog/products', Categorias: '/catalog/categories', Complementos: '/catalog/modifiers', 'Vis\u00e3o geral': '/dashboard' }[name];
+    const destination = { Produtos: '/catalog/products', Categorias: '/catalog/categories', Complementos: '/catalog/modifiers', 'Vis\u00e3o geral': '/dashboard', Configurações: '/settings', Atendimento: '/settings/orders', 'Central de pedidos': '/orders' }[name];
     if (destination) await expect(page).toHaveURL('http://localhost:3000' + destination);
     if (mobile) await expect(page.getByRole('dialog')).toHaveCount(0);
   };
@@ -49,6 +49,13 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   await expect(page).toHaveURL(/\/dashboard/, { timeout: 30000 });
   await expect(page.getByRole('heading', { name: 'Matriz Teste' })).toBeVisible();
   await expect(page.getByRole('link', { name: /Visualizar card/ })).toHaveAttribute('href', /localhost:3002\/menu\//);
+  await expect(page.getByRole('link', { name: 'Central de pedidos', exact: true })).toHaveAttribute('aria-current', null);
+  await navigate('Configurações'); await expect(page.getByRole('heading', { name: 'Configurações da loja' })).toBeVisible();
+  await page.getByRole('link', { name: 'Atendimento e entrega' }).click(); await expect(page).toHaveURL(/\/settings\/orders/);
+  await expect(page.getByRole('heading', { name: 'Atendimento e entrega' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 }); await page.getByRole('button', { name: 'Abrir navegação' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible(); await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.setViewportSize({ width: 1280, height: 900 }); await page.getByRole('button', { name: 'Recolher menu' }).click(); await expect(page.getByRole('button', { name: 'Expandir menu' })).toBeVisible(); await page.getByRole('button', { name: 'Expandir menu' }).click();
   await page.reload(); await expect(page.getByRole('heading', { name: 'Matriz Teste' })).toBeVisible();
   await page.getByRole('button', { name: 'Nova Loja' }).click();
   await page.locator('#modalStoreName').fill('Filial Teste'); await page.locator('#modalStorePhone').fill('11999999999');
