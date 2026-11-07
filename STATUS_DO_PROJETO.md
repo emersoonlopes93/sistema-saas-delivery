@@ -375,3 +375,7 @@ Validação conectada real aprovada: 20 grupos, incluindo dois usuários e tenan
 **Estado: concluída e validada no ambiente de desenvolvimento.** O E2E no Edge aprovou cardápio, complemento obrigatório, revalidação de preço, isolamento por loja, carrinho, checkout (HTTP 201), confirmação, rastreio público com recarga e consulta do mesmo pedido no painel `/orders` em sessão administrativa separada. O modal confirmou produto, variação, complemento, total de R$ 23,00, retirada e pagamento pendente. Configurações comerciais e criação/edição de zona por modal também foram aprovadas.
 
 Os cenários de preço e isolamento ocorreram antes da compra; o carrinho foi limpo apenas após a confirmação bem-sucedida. A instabilidade anterior decorreu de artefatos `.next` de desenvolvimento e de processo API desatualizado. A execução final usou builds e processos de produção separados. Pendências não bloqueantes: proteção contra senhas vazadas permanece desabilitada no painel Supabase; limitação de e-mail Free já documentada na Fase 01.
+
+## Fase 03C.0 — planejamento UX/UI (07/11/2026)
+
+Planejamento documental preparado em `docs/03c/` e roadmap consolidado em `docs/ROADMAP.md`. Nenhuma implementação da 03C foi iniciada; não houve mudança de código comercial, migration, dados, configuração remota ou merge. As subfases 03C.1–03C.6 aguardam revisão e aprovação explícita do plano.
