@@ -156,6 +156,20 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   await page.getByRole('button', { name: 'Editar variação' }).click(); await page.locator('#manage-name').fill('Grande Editado');
   await page.locator('#manage-price').fill('13,00'); await page.locator('#manage-position').fill('2');
   await page.getByRole('button', { name: 'Salvar' }).click(); await expect(page.getByText(/Grande Editado · R\$ 13,00/)).toBeVisible();
+  await page.getByRole('button', { name: 'Fechar' }).click();
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // Validação do grupo Cardápio recolhido e indicação de seção ativa
+  const catalogToggle = page.locator('aside').getByRole('button', { name: /cardápio/i }).first();
+  await expect(catalogToggle).toHaveAttribute('aria-expanded', 'true');
+  await catalogToggle.click();
+  await expect(catalogToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(catalogToggle).toHaveAttribute('data-active-section', 'true');
+  await expect(catalogToggle).toHaveAttribute('aria-label', /seção ativa recolhida/i);
+  await catalogToggle.click();
+  await expect(catalogToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveText('Produtos');
+
   const screensToCapture = [
     { name: '01-dashboard', path: '/dashboard', label: 'Visão geral' },
     { name: '02-products', path: '/catalog/products', label: 'Produtos' },
@@ -165,7 +179,7 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
     { name: '06-settings', path: '/settings', label: 'Configurações' },
     { name: '07-settings-orders', path: '/settings/orders', label: 'Atendimento e entrega' },
   ];
-  const evidenceDir = path.join(process.cwd(), 'test-results/03c-1/evidence');
+  const evidenceDir = path.resolve(__dirname, '../../../test-results/03c-1/evidence');
   if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
 
   await page.setViewportSize({ width: 1280, height: 900 });

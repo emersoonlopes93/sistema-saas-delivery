@@ -446,20 +446,23 @@ Não houve migration, alteração remota, mudança de dados comerciais ou iníci
    - Algoritmo de resolução ativa (`activeNav`) determinístico: correspondência exata prioritária e prefixo mais específico (`b.href.length - a.href.length`) em subrotas.
    - Rigorosamente **uma única opção** recebe `aria-current="page"` em qualquer rota (validado em testes automatizados).
    - Breadcrumb no cabeçalho do shell sincronizado via mapa canônico (`PAGE_BREADCRUMBS` e `getBreadcrumbLabel`), identificando com precisão a página atual (ex.: `/settings/orders` reflete "Atendimento e entrega", `/orders` reflete "Central de pedidos").
+   - Comportamento de grupo colapsável: a seção "Cardápio" agora destaca a si mesma como seção ativa quando recolhida e a rota atual é interna ao grupo (com `text-primary font-bold`, marcador ativo, `data-active-section="true"` e rótulo acessível `aria-label="Cardápio (seção ativa recolhida)"`).
    - Acessibilidade da navegação compacta aprimorada com `aria-label` e suporte a fechamento por tecla Escape no `<dialog>` mobile via evento `onCancel`.
 
-2. **Padronização integral de cabeçalhos (`PageHeader`):**
-   - Aplicação consistente do componente `@saas/ui` `PageHeader` em todas as telas administrativas (Dashboard, Produtos, Categorias, Complementos, Central de Pedidos, Configurações, Atendimento e entrega, Manutenção).
+2. **Padronização dos cabeçalhos administrativos (`PageHeader`):**
+   - Aplicação consistente do componente de cabeçalho administrativo `PageHeader` (localizado em `apps/merchant-web/src/components/page-header.tsx`, estruturado com tokens de `@saas/ui`) em todas as telas administrativas (Dashboard, Produtos, Categorias, Complementos, Central de Pedidos, Configurações, Atendimento e entrega, Manutenção).
    - Unificação de títulos, subtítulos (eyebrows), descrições operacionais e botões de ação contextuais, eliminando marcações duplicadas e cabeçalhos customizados legados.
 
-3. **Matriz de evidências visuais DEV gerada:**
+3. **Matriz de evidências visuais DEV e pranchas de comparação:**
    - 42 capturas de tela em alta definição geradas em `test-results/03c-1/evidence/` cobrindo 7 telas administrativas x 3 viewports (Mobile 390px, Tablet 768px, Desktop 1280px) x 2 temas (Light e Dark).
+   - Pranchas de comparação visual consolidadas por tela geradas em `test-results/03c-1/evidence/boards/` (Desktop Light/Dark e Mobile Light/Dark lado a lado), preservando o conteúdo original sem expor credenciais ou dados sensíveis.
    - Validação automatizada confirmou `scrollWidth <= innerWidth` (zero overflow horizontal) e ausência de sobreposição visual entre `<aside>` e `<main>` em todas as resoluções.
+   - Acessibilidade e foco visível validados nos fluxos de teclado e Escape, sem alegações generalizadas de certificação irrestrita WCAG AA.
 
 4. **Validações e testes executados:**
    - `pnpm -r run build`: 11 projetos no workspace compilados com sucesso (Exit Code 0).
    - `pnpm -r run test`: 29 testes unitários aprovados (Exit Code 0).
-   - E2E autenticado (`apps/merchant-web/e2e/authenticated-flow.spec.cjs`): 1/1 aprovado com asserções estritas de `aria-current="page"`, navegação canônica, breadcrumb e geração das evidências.
+   - E2E autenticado (`apps/merchant-web/e2e/authenticated-flow.spec.cjs`): 1/1 aprovado com asserções estritas de `aria-current="page"`, Cardápio colapsado/ativo, navegação canônica, breadcrumb e geração das evidências.
    - E2E público (`apps/merchant-web/e2e/public-auth.spec.cjs`): 4/4 aprovados.
    - E2E operacional (`apps/storefront/e2e/order-operations.spec.cjs`): 8/8 aprovados em ~4.5 min.
    - E2E comercial storefront (`apps/storefront/e2e/storefront.spec.cjs`): validado.
