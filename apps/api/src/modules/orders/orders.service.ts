@@ -62,8 +62,9 @@ export class OrdersService {
     return { publicToken: data.public_token, orderNumber: data.order_number, fulfillmentType: data.fulfillment_type, totalCents: data.total_cents, paymentMethod: data.payment_method, paymentStatus: data.payment_status, operationalStatus: data.operational_status, createdAt: data.created_at, storeName: (data.stores as any).name, items: data.order_items };
   }
 
-  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string }) {
+  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean }) {
     let query = this.db.from('orders').select('id,order_number,customer_name,customer_phone,fulfillment_type,total_cents,payment_method,payment_status,operational_status,created_at', { count: 'exact' }).eq('tenant_id', tenantId).eq('store_id', storeId);
+    if (input.activeOnly) query = query.in('operational_status', ['pending', 'accepted', 'preparing', 'ready', 'dispatched']);
     if (input.status) query = query.eq('operational_status', input.status);
     if (input.fulfillment) query = query.eq('fulfillment_type', input.fulfillment);
     if (input.search && /^\d+$/.test(input.search)) query = query.eq('order_number', Number(input.search));

@@ -22,7 +22,8 @@ async function provision(label) {
   const email = `operations-${suffix}@example.invalid`;
   const options = { auth: { persistSession: false, autoRefreshToken: false } };
   const admin = createClient(vars.SUPABASE_URL, vars.SUPABASE_SECRET_KEY, options);
-  expect((await admin.auth.admin.createUser({ email, password, email_confirm: true })).error).toBeNull();
+  const createdUser = await admin.auth.admin.createUser({ email, password, email_confirm: true });
+  expect(createdUser.error).toBeNull();
   const client = createClient(vars.SUPABASE_URL, vars.SUPABASE_PUBLISHABLE_KEY, options);
   const signedIn = await client.auth.signInWithPassword({ email, password });
   expect(signedIn.error).toBeNull();
@@ -47,7 +48,7 @@ async function provision(label) {
   const option = await api(`/catalog/modifier-groups/${group.id}/options`, 'POST', { name: 'Extra operacional', price_cents: 200 }, headersA);
   const zone = await api('/orders/delivery-zones', 'POST', { name: 'Zona operacional', feeCents: 500 }, headersA);
   await api(`/catalog/products/${product.id}/variants/${variant.id}/availability`, 'PUT', { available: true }, headersB);
-  return { suffix, email, password, token, api, tenant: onboarded.tenant, storeA: onboarded.store, storeB, headersA, headersB, product, variant, option, zone };
+  return { suffix, email, password, token, api, admin, userId: createdUser.data.user.id, tenant: onboarded.tenant, storeA: onboarded.store, storeB, headersA, headersB, product, variant, option, zone };
 }
 
 async function createOrder(fixture, fulfillment = 'pickup', store = fixture.storeA, suffix = fixture.suffix) {
@@ -73,7 +74,18 @@ async function login(browser, fixture, viewport = { width: 1280, height: 900 }) 
   await page.waitForURL(/\/dashboard/);
   await page.goto('http://localhost:3000/orders');
   await expect(page.getByRole('heading', { name: 'Central de pedidos' })).toBeVisible();
+  await page.getByLabel('Loja ativa').selectOption(fixture.storeA.id);
   return { context, page };
+}
+
+async function secondOperator(fixture) {
+  const email = `operator-${fixture.suffix}-${crypto.randomBytes(4).toString('hex')}@example.invalid`, password = `${crypto.randomBytes(20).toString('base64url')}Aa1!`;
+  const created = await fixture.admin.auth.admin.createUser({ email, password, email_confirm: true }); expect(created.error).toBeNull();
+  expect((await fixture.admin.from('profiles').insert({ id: created.data.user.id, full_name: 'Operador E2E', email })).error).toBeNull();
+  const owner = await fixture.admin.from('tenant_memberships').select('role_id').eq('tenant_id', fixture.tenant.id).eq('user_id', fixture.userId).single(); expect(owner.error).toBeNull();
+  expect((await fixture.admin.from('tenant_memberships').insert({ tenant_id: fixture.tenant.id, user_id: created.data.user.id, role_id: owner.data.role_id })).error).toBeNull();
+  expect((await fixture.admin.from('store_memberships').insert({ store_id: fixture.storeA.id, user_id: created.data.user.id, role_id: owner.data.role_id })).error).toBeNull();
+  return { email, password, storeA: fixture.storeA };
 }
 
 function orderNumber(page, number) { return page.locator('b:visible', { hasText: new RegExp(`^#${number}$`) }); }
@@ -143,7 +155,7 @@ test('D — cancelamento: modal exige justificativa e sincroniza rastreio', asyn
 });
 
 test('E — concorrência visual: um operador vence e outro recebe conflito', async ({ browser }) => {
-  const f = await provision('concurrency'); const created = await createOrder(f); const one = await login(browser, f), two = await login(browser, f);
+  const f = await provision('concurrency'); const created = await createOrder(f); const second = await secondOperator(f); const one = await login(browser, f), two = await login(browser, second);
   try {
     const a = await orderCard(one.page, created.orderNumber), b = await orderCard(two.page, created.orderNumber);
     const ra = one.page.waitForResponse(r => r.url().includes('/status') && r.request().method() === 'PATCH'); const rb = two.page.waitForResponse(r => r.url().includes('/status') && r.request().method() === 'PATCH');
