@@ -1,5 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
-import { checkoutInputSchema } from '@saas/contracts';
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { checkoutInputSchema, orderStatusTransitionSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
@@ -26,5 +26,7 @@ export class OrdersController {
   @Put('settings') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) settings(@Req() req: any, @Body() body: Record<string, unknown>) { return this.orders.updateSettings(req.tenant.id, req.store.id, body); }
   @Post('delivery-zones') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) zone(@Req() req: any, @Body() body: Record<string, unknown>) { return this.orders.addZone(req.tenant.id, req.store.id, body); }
   @Put('delivery-zones/:id') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) updateZone(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>) { return this.orders.updateZone(req.tenant.id, req.store.id, id, body); }
+  @Patch(':id/status') @RequirePermissions(Permissions.ORDERS_UPDATE_STATUS) transition(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { const input = orderStatusTransitionSchema.safeParse(body); if (!input.success || input.data.nextStatus === 'canceled') throw new BadRequestException('Transição de pedido inválida'); return this.orders.transition(req.tenant.id, req.store.id, id, req.user.id, input.data); }
+  @Patch(':id/cancel') @RequirePermissions(Permissions.ORDERS_CANCEL) cancel(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) { const input = orderStatusTransitionSchema.safeParse(body); if (!input.success || input.data.nextStatus !== 'canceled') throw new BadRequestException('Cancelamento inválido'); return this.orders.cancel(req.tenant.id, req.store.id, id, req.user.id, input.data); }
   @Get(':id') @RequirePermissions(Permissions.ORDERS_VIEW) detail(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) { return this.orders.adminDetail(req.tenant.id, req.store.id, id); }
 }
