@@ -13,7 +13,7 @@ MapLibre GL JS é a biblioteca de mapa recomendada: open source, funciona com pr
 | área permitida | Polygon/MultiPolygon GeoJSON | contém ponto confirmado |
 | área bloqueada | Polygon/MultiPolygon GeoJSON | sempre vence uma permitida |
 | raio | Point + metros geodésicos | nunca tratar como distância por ruas |
-| faixa | origem + limites de distância por rota | exige provedor de roteamento |
+| faixa (MVP) | origem + limites de distância geodésica em metros | cálculo geográfico no backend; não representa percurso por ruas |
 
 Modelo futuro previsto: `delivery_areas(id, tenant_id, store_id, kind, geometry, radius_meters, priority, fee_cents, active, version)` e `delivery_area_exclusions`, mais log de alterações. O pedido mantém snapshot imutável de área/regra/taxa/versão. Todas as consultas carregam tenant e store; RLS e guards repetem esses predicados. A atual `delivery_zones` nominal migra por compatibilidade para área manual pendente de geometria, sem perder taxa nem histórico.
 
@@ -42,7 +42,7 @@ Horários são intervalos por dia e exceções datadas; o backend avalia a hora 
 
 ## Política de zonas determinística
 
-Persistir GeoJSON em WGS84 (SRID 4326); para metros usar `geography`/transformação métrica no servidor. Polygon/MultiPolygon devem ser válidos, fechados, sem auto-interseção e com área mínima configurada. Círculo é centro+raio em metros, não polígono aproximado como verdade; faixa é origem+limites geodésicos. Rota por ruas é futura e exige provedor explícito.
+Persistir GeoJSON em WGS84 (SRID 4326); para metros usar `geography`/transformação métrica no servidor. Polygon/MultiPolygon devem ser válidos, fechados, sem auto-interseção e com área mínima configurada. Círculo é centro+raio em metros, não polígono aproximado como verdade; faixa é origem+limites geodésicos. Distância percorrida por ruas e faixas baseadas em rotas são futuras e exigem provedor explícito de roteamento, contrato, orçamento e novos testes. As faixas do MVP usam exclusivamente distância geodésica.
 
 Resolução: (1) normalizar/geocodificar ponto confirmado; (2) se estiver em qualquer exclusão ativa, negar; (3) selecionar áreas permitidas que cobrem o ponto; (4) maior `priority` vence; (5) empate usa menor taxa e, persistindo, menor `created_at`/UUID como desempate estável; (6) sem candidata, sem cobertura. A resposta informa área/regra/versão, nunca só o valor. Toda edição incrementa versão e entra em auditoria; pedido grava snapshot imutável de regra, geometria/versão, taxa e coordenada minimizada conforme LGPD.
 
