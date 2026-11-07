@@ -47,6 +47,11 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     finally { setLoading(false); }
   }, [router]);
   React.useEffect(() => { void reload(); }, [reload]);
+  React.useEffect(() => {
+    const onOnline = () => { void reload(); };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [reload]);
   React.useEffect(() => { setDrawer(false); setMenuOpen(false); }, [pathname]);
   React.useEffect(() => { const dialog = dialogRef.current; if (!dialog) return; if (drawer && !dialog.open) dialog.showModal(); if (!drawer && dialog.open) dialog.close(); }, [drawer]);
   React.useEffect(() => { if (!menuOpen) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); }; document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close); }, [menuOpen]);

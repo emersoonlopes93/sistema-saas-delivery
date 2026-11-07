@@ -25,3 +25,14 @@ export const checkoutInputSchema = z.object({
   if (value.paymentMethod !== 'cash' && value.changeForCents !== undefined) ctx.addIssue({ code: 'custom', message: 'Troco é exclusivo para dinheiro' });
 });
 export type CheckoutInput = z.infer<typeof checkoutInputSchema>;
+
+export const orderOperationalStatusSchema = z.enum(['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'canceled']);
+export type OrderOperationalStatus = z.infer<typeof orderOperationalStatusSchema>;
+export const orderStatusTransitionSchema = z.object({
+  expectedStatus: orderOperationalStatusSchema,
+  nextStatus: orderOperationalStatusSchema,
+  reason: z.string().trim().min(3).max(500).optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.nextStatus === 'canceled' && !value.reason) ctx.addIssue({ code: 'custom', message: 'Cancelamento exige justificativa' });
+});
+export type OrderStatusTransition = z.infer<typeof orderStatusTransitionSchema>;

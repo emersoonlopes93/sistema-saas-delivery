@@ -303,6 +303,13 @@ test("cardápio público, personalização e carrinho isolado por loja", async (
   const confirmationText = await orderSummary.textContent();
   const orderNumber = confirmationText?.match(/#(\d+)/)?.[1];
   expect(orderNumber).toBeTruthy();
+  const adminOrders = await api(`/orders?search=${orderNumber}`, "GET", undefined, headers);
+  const persistedOrder = adminOrders.items.find((item) => String(item.order_number) === orderNumber);
+  expect(persistedOrder).toBeTruthy();
+  const persistedDetail = await api(`/orders/${persistedOrder.id}`, "GET", undefined, headers);
+  expect(persistedDetail.order_items[0].order_item_modifiers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ option_name: "Banana", quantity: 1, total_cents: 200 }),
+  ]));
   const trackingResponse = page.waitForResponse((response) =>
     response.url().includes("/api/public/orders/") &&
     response.request().method() === "GET",
@@ -329,15 +336,18 @@ test("cardápio público, personalização e carrinho isolado por loja", async (
     adminStage = "abrindo pedidos";
     await adminPage.goto("http://localhost:3000/orders");
     await expect(adminPage.getByRole("heading", { name: "Pedidos" })).toBeVisible({ timeout: 30000 });
+    await adminPage.getByRole("button", { name: "Histórico" }).click();
     await adminPage.getByPlaceholder("Número ou cliente").fill(orderNumber);
     await adminPage.getByRole("button", { name: "Buscar" }).click();
     await expect(adminPage.getByText(`#${orderNumber}`)).toBeVisible({ timeout: 30000 });
     adminStage = "abrindo detalhe do pedido";
-    await adminPage.getByRole("button", { name: "Ver" }).click();
+    await adminPage.getByRole("button", { name: "Detalhes" }).click();
     await expect(adminPage.getByText(/A.*da Casa/)).toBeVisible();
-    await expect(adminPage.getByText(/1.*Banana/)).toBeVisible();
+    await expect(adminPage.getByRole("dialog").getByText(/^\+\s*1\s+Banana$/)).toBeVisible();
     await expect(adminPage.getByText(/R\$\s?23,00/).last()).toBeVisible();
-    await expect(adminPage.getByText(/^Retirada .* pending$/)).toBeVisible();
+    const orderDialog = adminPage.getByRole("dialog");
+    await expect(orderDialog.getByText(/Cliente E2E.*Retirada/)).toBeVisible();
+    await expect(orderDialog.getByText(/cash.*pending/)).toBeVisible();
     adminStage = "abrindo configurações comerciais";
     await adminPage.goto("http://localhost:3000/settings/orders");
     await expect(adminPage.getByRole("heading", { name: /Atendimento e entrega/ })).toBeVisible({ timeout: 30000 });
