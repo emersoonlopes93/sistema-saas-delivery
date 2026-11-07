@@ -2,6 +2,7 @@ const { defineConfig } = require('@playwright/test');
 const path = require('node:path');
 
 const root = __dirname;
+const reuseServer = process.env.PLAYWRIGHT_REUSE_SERVER === 'true';
 
 module.exports = defineConfig({
   testDir: './apps/merchant-web/e2e',
@@ -14,14 +15,14 @@ module.exports = defineConfig({
       cwd: path.join(root, 'apps/api'),
       url: 'http://127.0.0.1:3001/api/health',
       timeout: 30000,
-      reuseExistingServer: true,
+      reuseExistingServer: reuseServer,
     },
     {
       command: 'node node_modules/next/dist/bin/next start -p 3000',
       cwd: path.join(root, 'apps/merchant-web'),
       url: 'http://127.0.0.1:3000/login',
       timeout: 30000,
-      reuseExistingServer: true,
+      reuseExistingServer: reuseServer,
     },
   ],
 });

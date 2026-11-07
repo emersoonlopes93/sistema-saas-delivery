@@ -33,7 +33,7 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
     const mobile = page.viewportSize().width < 768;
     if (mobile) await page.getByRole('button', { name: 'Abrir navegação' }).click();
     await page.getByRole('link', { name, exact: true }).click();
-    const destination = { Produtos: '/catalog/products', Categorias: '/catalog/categories', Complementos: '/catalog/modifiers', 'Vis\u00e3o geral': '/dashboard', Configurações: '/settings', Atendimento: '/settings/orders', 'Central de pedidos': '/orders' }[name];
+    const destination = { Produtos: '/catalog/products', Categorias: '/catalog/categories', Complementos: '/catalog/modifiers', 'Vis\u00e3o geral': '/dashboard', Configurações: '/settings', 'Central de pedidos': '/orders' }[name];
     if (destination) await expect(page).toHaveURL('http://localhost:3000' + destination);
     if (mobile) await expect(page.getByRole('dialog')).toHaveCount(0);
   };
@@ -49,16 +49,66 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   await expect(page).toHaveURL(/\/dashboard/, { timeout: 30000 });
   await expect(page.getByRole('heading', { name: 'Matriz Teste' })).toBeVisible();
   await expect(page.getByRole('link', { name: /Visualizar card/ })).toHaveAttribute('href', /localhost:3002\/menu\//);
-  await expect(page.getByRole('link', { name: 'Central de pedidos', exact: true })).toHaveAttribute('aria-current', null);
-  await navigate('Configurações'); await expect(page.getByRole('heading', { name: 'Configurações da loja' })).toBeVisible();
-  await page.getByRole('link', { name: 'Atendimento e entrega' }).click(); await expect(page).toHaveURL(/\/settings\/orders/);
+  await expect(page.getByRole('link', { name: 'Central de pedidos', exact: true })).not.toHaveAttribute('aria-current', 'page');
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveCount(1);
+  await expect(page.getByRole('banner').getByText('Visão geral')).toBeVisible();
+
+  // 1 & 2 & 3: Navegação determinística e breadcrumb em Configurações e Atendimento
+  await navigate('Configurações');
+  await expect(page).toHaveURL('http://localhost:3000/settings');
+  await expect(page.getByRole('heading', { name: 'Configurações da loja' })).toBeVisible();
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveCount(1);
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveText('Configurações');
+  await expect(page.getByRole('banner').getByText('Configurações')).toBeVisible();
+
+  await page.getByRole('link', { name: 'Atendimento e entrega' }).click();
+  await expect(page).toHaveURL(/\/settings\/orders/);
   await expect(page.getByRole('heading', { name: 'Atendimento e entrega' })).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 }); await page.getByRole('button', { name: 'Abrir navegação' }).click();
-  await expect(page.getByRole('dialog')).toBeVisible(); await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.setViewportSize({ width: 1280, height: 900 }); await page.getByRole('button', { name: 'Recolher menu' }).click(); await expect(page.getByRole('button', { name: 'Expandir menu' })).toBeVisible(); await page.getByRole('button', { name: 'Expandir menu' }).click();
-  await page.reload(); await expect(page.getByRole('heading', { name: 'Matriz Teste' })).toBeVisible();
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveCount(1);
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveText('Configurações');
+  await expect(page.getByRole('banner').getByText('Atendimento e entrega')).toBeVisible();
+
+  // 8: Recarregar subrota preserva exatamente 1 opção ativa e breadcrumb
+  await page.reload();
+  await expect(page).toHaveURL(/\/settings\/orders/);
+  await expect(page.getByRole('heading', { name: 'Atendimento e entrega' })).toBeVisible();
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveCount(1);
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveText('Configurações');
+  await expect(page.getByRole('banner').getByText('Atendimento e entrega')).toBeVisible();
+
+  // Central de pedidos com breadcrumb e exatamente 1 opção ativa
+  await navigate('Central de pedidos');
+  await expect(page).toHaveURL('http://localhost:3000/orders');
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveCount(1);
+  await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveText('Central de pedidos');
+  await expect(page.getByRole('banner').getByText('Central de pedidos')).toBeVisible();
+
+  // 5 & 6: Drawer mobile com Escape e fechamento após navegação
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Abrir navegação' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Abrir navegação' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByRole('link', { name: 'Visão geral' }).click();
+  await expect(page).toHaveURL('http://localhost:3000/dashboard');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // 7: Sidebar recolhida mantém links acessíveis
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole('button', { name: 'Recolher menu' }).click();
+  await expect(page.getByRole('button', { name: 'Expandir menu' })).toBeVisible();
+  await page.locator('aside nav a[title="Central de pedidos"]:visible').click();
+  await expect(page).toHaveURL('http://localhost:3000/orders');
+  await page.getByRole('button', { name: 'Expandir menu' }).click();
+  await expect(page.getByRole('button', { name: 'Recolher menu' })).toBeVisible();
+
+  // 9: Trocar de loja atualiza o contexto visual
+  await navigate('Visão geral');
   await page.getByRole('button', { name: 'Nova Loja' }).click();
-  await page.locator('#modalStoreName').fill('Filial Teste'); await page.locator('#modalStorePhone').fill('11999999999');
+  await page.locator('#modalStoreName').fill('Filial Teste');
+  await page.locator('#modalStorePhone').fill('11999999999');
   await page.getByRole('button', { name: 'Criar Loja' }).click();
   await expect(page.getByRole('heading', { name: 'Filial Teste' })).toBeVisible();
   await page.locator('#shell-store').selectOption({ label: 'Matriz Teste' });
@@ -106,7 +156,58 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   await page.getByRole('button', { name: 'Editar variação' }).click(); await page.locator('#manage-name').fill('Grande Editado');
   await page.locator('#manage-price').fill('13,00'); await page.locator('#manage-position').fill('2');
   await page.getByRole('button', { name: 'Salvar' }).click(); await expect(page.getByText(/Grande Editado · R\$ 13,00/)).toBeVisible();
-  for (const width of [390, 768, 1280]) { await page.setViewportSize({ width, height: 900 }); await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); if (width >= 768) await expect.poll(() => page.evaluate(() => document.querySelector('main').getBoundingClientRect().left >= document.querySelector('aside').getBoundingClientRect().right)).toBe(true); await page.screenshot({ path: testInfo.outputPath(`catalog-${width}.png`), fullPage: true, animations: 'disabled' }); }
+  const screensToCapture = [
+    { name: '01-dashboard', path: '/dashboard', label: 'Visão geral' },
+    { name: '02-products', path: '/catalog/products', label: 'Produtos' },
+    { name: '03-categories', path: '/catalog/categories', label: 'Categorias' },
+    { name: '04-modifiers', path: '/catalog/modifiers', label: 'Complementos' },
+    { name: '05-orders', path: '/orders', label: 'Central de pedidos' },
+    { name: '06-settings', path: '/settings', label: 'Configurações' },
+    { name: '07-settings-orders', path: '/settings/orders', label: 'Atendimento e entrega' },
+  ];
+  const evidenceDir = path.join(process.cwd(), 'test-results/03c-1/evidence');
+  if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  for (const screen of screensToCapture) {
+    if (new URL(page.url()).pathname !== screen.path) {
+      await page.goto('http://localhost:3000' + screen.path);
+      await page.waitForLoadState('domcontentloaded');
+    }
+    // Validar breadcrumb no banner da tela atual (visível em desktop/tablet >= sm)
+    await expect(page.getByRole('banner').getByText(screen.label)).toBeVisible();
+
+    for (const theme of ['light', 'dark']) {
+      const isDark = await page.locator('html').evaluate(el => el.classList.contains('dark'));
+      if ((theme === 'dark' && !isDark) || (theme === 'light' && isDark)) {
+        await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
+        await page.waitForTimeout(200);
+      }
+      for (const width of [390, 768, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.waitForTimeout(100);
+        // Validar ausência de overflow horizontal
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        if (width >= 768) {
+          await expect.poll(() => page.evaluate(() => {
+            const main = document.querySelector('main');
+            const aside = document.querySelector('aside');
+            if (!main || !aside) return true;
+            return main.getBoundingClientRect().left >= aside.getBoundingClientRect().right - 1;
+          })).toBe(true);
+        }
+        await page.screenshot({ path: path.join(evidenceDir, `${screen.name}-${width}px-${theme}.png`), fullPage: true, animations: 'disabled' });
+      }
+    }
+  }
+  // Restaura para light e viewport desktop padrão
+  const currentlyDark = await page.locator('html').evaluate(el => el.classList.contains('dark'));
+  if (currentlyDark) {
+    await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
+    await page.waitForTimeout(150);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('http://localhost:3000/catalog/products');
   await page.setViewportSize({ width: 390, height: 844 }); await page.locator('#search').fill('Suco Editado');
   await page.locator('#shell-store').selectOption({ label: 'Filial Teste' }); await actions('Suco Editado', 'Tamanhos e complementos');
   await expect(page.getByText(/Grande Editado.*Indisponível/)).toBeVisible();

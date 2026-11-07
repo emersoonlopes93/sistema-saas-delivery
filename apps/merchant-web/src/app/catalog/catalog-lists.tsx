@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { MoreHorizontal, Package, Plus, Search } from 'lucide-react';
 import { Button, Input } from '@saas/ui';
+import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
 import { RemoteSelector } from './remote-selector';
 
@@ -15,7 +16,7 @@ const formatPrice = (cents: number) => new Intl.NumberFormat('pt-BR', { style: '
 const statuses: Record<Product['status'], string> = { draft: 'Rascunho', active: 'Ativo', inactive: 'Inativo', archived: 'Arquivado' };
 
 export function PageHeading({ eyebrow, title, description, action, actionLabel }: { eyebrow: string; title: string; description: string; action?: () => void; actionLabel?: string }) {
-  return <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-primary">{eyebrow}</p><h1 className="text-3xl font-semibold tracking-tight">{title}</h1><p className="mt-2 text-sm text-muted-foreground">{description}</p></div>{action && <Button onClick={action} className="gap-2"><Plus className="h-4 w-4" />{actionLabel}</Button>}</div>;
+  return <PageHeader eyebrow={eyebrow} title={title} description={description} action={action ? <Button onClick={action} className="gap-2"><Plus className="h-4 w-4" />{actionLabel}</Button> : undefined} />;
 }
 function SearchField({ id, value, onChange, placeholder }: { id: string; value: string; onChange: (value: string) => void; placeholder: string }) {
   return <label className="relative block min-w-0 flex-1 sm:min-w-52"><span className="sr-only">{placeholder}</span><Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><Input id={id} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} className="h-10 pl-9" /></label>;
