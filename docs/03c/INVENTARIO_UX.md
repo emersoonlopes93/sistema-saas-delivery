@@ -16,3 +16,16 @@
 ## Critérios comuns
 
 Toda tela terá título, ação primária única, loading com layout preservado, empty state acionável, mensagem de sucesso não bloqueante e erro com próximo passo. Formulários usam label persistente, erro associado ao campo, foco no primeiro erro e confirmação para ação irreversível. Contraste AA, navegação por teclado, foco visível, `aria-live` para feedback e áreas de toque de pelo menos 44px são obrigatórios.
+
+## Layouts-alvo prioritários
+
+```text
+DASHBOARD DESKTOP: [situação da loja] [fila agora] [atalhos] [indicadores reais]
+DASHBOARD MOBILE:  situação/abrir-fechar → fila → “Pedidos”/“Produto” → indicadores
+LISTA PRODUTOS:    título + criar | busca/filtros | tabela/cartões | paginação e empty CTA
+CONFIGURAÇÕES:     navegação por responsabilidades | conteúdo da loja/empresa | salvar visível
+CENTRAL:           desktop: colunas ativas; mobile: abas de etapa e contador; histórico separado
+CHECKOUT:          contato → endereço confirmado → modalidade/pagamento → resumo → confirmar
+```
+
+O editor geográfico desktop tem mapa dominante, painel de regras à esquerda e teste de endereço à direita. No celular, mapa alterna explicitamente entre navegar/desenhar, controles ficam em folha inferior e “Salvar” é fixo. Em todos os wireframes: ordem de tabulação segue leitura, seleção não é definida apenas por cor, diálogos têm título/descrição e o mapa possui alternativa por formulário (raio, endereço, coordenadas e lista de vértices).

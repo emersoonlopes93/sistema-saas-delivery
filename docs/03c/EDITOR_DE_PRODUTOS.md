@@ -27,3 +27,34 @@ Reutilizar produtos, categorias, variantes, grupos/opções, relações e dispon
 ## Aceite e testes
 
 Criar rascunho, recuperar falha de rede, criar categoria/grupo no contexto, bloquear publicação sem variante/preço/regras válidas, publicar com prévia consistente e comprovar isolamento por loja/tenant. E2E cobre 390, 768 e 1280px, teclado, leitor de tela básico, Light/Dark e duplicação acidental de submit.
+
+## Persistência definitiva e autorização
+
+O produto nasce como `draft`, mas a categoria é obrigatória no contrato atual. A primeira ação é uma criação idempotente de rascunho com nome temporário validado e categoria escolhida; se não existir categoria adequada, o modal contextual cria-a primeiro e devolve seu `id` ao formulário. A UI nunca inventa uma categoria “sem categoria”.
+
+Contratos existentes reutilizados: `POST/PUT /catalog/products`, variantes (`GET/POST /catalog/products/:id/variants`, `PUT /catalog/variants/:id`), relações de grupos, disponibilidade por loja, preço efetivo e upload privado de imagem. A implementação deve avaliar apenas dois contratos novos: `POST /catalog/products/:id/draft-save` para salvar seção/versão e `POST /catalog/products/:id/publish` para validar e publicar atomicamente. Se o `PUT` existente puder receber o agregado com versão, nenhum contrato novo é criado.
+
+| Operação | Regra no servidor | RBAC |
+| --- | --- | --- |
+| iniciar/reabrir rascunho | tenant/store do guard; produto deve pertencer ao tenant | `catalog:create` / `catalog:update` |
+| salvar seção | valida somente a seção, preserva rascunho e versão | `catalog:update` |
+| criar categoria/grupo contextual | mesma transação lógica, retorno do ID criado | `catalog:create` / `catalog:manage_modifiers` |
+| imagem | somente após existir `product_id`; valida MIME/tamanho e ownership | `catalog:update` |
+| disponibilidade | cada alteração leva `store_id` autorizado; não herda sem confirmação | `catalog:update` |
+| publicar | valida agregado inteiro, status e revisão esperada; tudo ou nada | `catalog:update` |
+
+O cliente gera uma chave de intenção por ação, desabilita o CTA enquanto há requisição e envia `revision`/`If-Match`. Timeout mantém o rascunho local e oferece “tentar novamente”/“recarregar”; resposta desconhecida consulta o recurso antes de reenviar. Mudanças não salvas são serializadas localmente por usuário+produto+loja, avisadas ao sair e removidas somente após confirmação de persistência. Publicação falha sem alterar `active`; erros retornam por seção/campo. Reabrir rascunho recupera agregado do servidor e propõe restaurar o backup local apenas se sua revisão for mais nova.
+
+### Wireframes anotados
+
+```text
+DESKTOP: [Voltar] Produto · Rascunho        [Salvar] [Publicar]
+          (1 Essencial) (2 Venda) (3 Extras) (4 Lojas) (5 Revisão)
+          ┌──────── formulário da seção ────────┐ ┌─ prévia real ─┐
+          │ + Criar categoria  + Criar grupo    │ │ preço/faixa   │
+          └─────────────────────────────────────┘ └──────────────┘
+
+MOBILE: [← Produto] [Rascunho]   progresso 2/5
+        conteúdo de uma seção; links “criar agora” em bottom sheet
+        [Salvar rascunho]                     [Continuar/Publicar]
+```

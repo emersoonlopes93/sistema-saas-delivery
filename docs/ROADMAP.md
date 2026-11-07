@@ -13,6 +13,19 @@ Os títulos históricos abaixo não representam o estado de execução. Evidênc
 
 Dependências principais: contratos tenant/store e permissões existentes; PostGIS e provedor de mapas/geocodificação somente após ADR, orçamento e autorização; sem alterações em migrations durante o planejamento 03C.0.
 
+> Integração: a Fase 03B está validada em desenvolvimento na PR #1, mas ainda não está integrada a `main`. A PR #2 é apenas documental e não altera esse estado.
+
+### Entregas verificáveis da 03C
+
+| Entrega | Dependências/módulos previstos | Aceite e testes | Risco |
+| --- | --- | --- | --- |
+| 03C.1 | shell, `@saas/ui`, permissões | navegação/responsividade/a11y sem regressão | alteração de fluxo operacional |
+| 03C.2 | catálogo, contratos Zod, Storage privado | rascunho→publicação atômica, RBAC e E2E | persistência parcial |
+| 03C.3 | tenants/stores/settings | escopo explícito e isolamento por unidade | campos exigirem schema novo |
+| 03C.4 | ADR de mapa, PostGIS futuro | zonas/exclusões/prioridade determinísticas | licença/custo/geometria |
+| 03C.5 | geocoder contratado, checkout | endereço confirmado e frete revalidado | precisão/LGPD/quota |
+| 03C.6 | pedidos/pagamentos agregados | métricas com semântica real e E2E | confundir criado/recebido |
+
 > Atualização 02B: a vitrine pública e o carrinho foram validados em desenvolvimento; resultados e limites estão em `STATUS_DO_PROJETO.md`. Checkout, pedidos e pagamentos não foram iniciados.
 
 > Estado atual (06/11/2026): o proprietário validou manualmente cadastro, confirmação, login e onboarding; a validação específica do callback PKCE permanece não bloqueante. As Fases 02A e 02B foram validadas em desenvolvimento; consultar `STATUS_DO_PROJETO.md`. Os rótulos de fase abaixo são históricos.

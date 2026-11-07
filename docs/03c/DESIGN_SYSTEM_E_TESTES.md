@@ -18,3 +18,9 @@ Light/Dark usam tokens, nunca cor literal para significado. Estados não depende
 | acessibilidade | teclado, foco, nomes acessíveis, contraste AA, leitor de tela nos fluxos críticos |
 
 Não usar dados fictícios em telas comerciais. Fixtures conectados são exclusivos, descartáveis e nunca imprimem segredo.
+
+## Aprovação visual por tela
+
+Dashboard: informação operacional acima de métricas, sem faturamento fictício. Produtos: CTA único e filtros preservados em URL/estado. Editor: não abandona jornada para criar dependência. Empresa/loja: selo visível de escopo. Central: ação de status confirma resultado/409 e não perde cartões. Geografia: alternativa sem mapa. Checkout: cada mudança de endereço invalida a cotação anterior e explica a nova decisão.
+
+Antes de liberar cada subfase, realizar revisão com teclado sem mouse, leitor de tela em campos/diálogos, zoom 200%, conexões lenta/offline e capturas 390/768/1280 em ambos os temas. A aprovação exige zero overflow horizontal funcional, foco restaurado após modal, CTA não duplicável e erros recuperáveis.

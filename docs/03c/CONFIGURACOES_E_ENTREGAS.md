@@ -26,3 +26,34 @@ Modo simples cria raio por endereço+metros; modo polígono adiciona pontos por 
 Fluxo: CEP preenche sugestão → autocomplete consulta endereço → usuário confirma número/complemento e pin → backend geocodifica/normaliza → backend aplica cobertura/taxa → checkout revalida antes de criar pedido. CEP ou geocoding aproximado nunca confirma residência; sem coordenada confiável, pedir pin ou revisão manual.
 
 Avaliação inicial: ViaCEP é gratuito para dados por CEP, mas não é geocoder/pin. Google Places oferece cobertura e autocomplete maduros, com cobrança e considerações de privacidade. Mapbox oferece geocoding e integração natural ao MapLibre, com limites/cobrança por uso. OpenStreetMap/Nominatim exige respeito estrito à política pública; produção requer provedor hospedado/contrato (por exemplo, Geoapify ou MapTiler) e cache conforme licença. A decisão deve ser baseada em amostra de endereços brasileiros, custo projetado, LGPD/DPA, limites, SLA e licença de tiles/dados.
+
+## Matriz empresa e unidade
+
+| Campo/responsabilidade | Escopo/persistência | Permissão | Validação e multi-loja | Migration |
+| --- | --- | --- | --- | --- |
+| nome comercial, identidade base, timezone padrão | tenant; parcialmente existente, demais previstos | `tenant:update` | IANA timezone; propaga só por ação explícita | provável |
+| logo/capa/cores | tenant com override store previsto | `tenant:update` / `store:update` | arquivo privado validado; override não afeta irmãs | provável |
+| endereço, telefone, WhatsApp | store; endereço atual parcial | `store:settings_manage` | formato BR; loja ativa obrigatória | provável |
+| horário, pausa, abrir/fechar | store previsto | `store:settings_manage` | intervalos sem sobreposição, timezone da loja/tenant | provável |
+| modalidades/pagamentos | `store_order_settings` existente | `store:settings_manage` | ao desativar, checkout revalida; isolado por loja | não para campos atuais |
+| zonas/taxas | `delivery_zones` atual; área futura | `store:settings_manage` | prioridade/cobertura por loja | futura autorizada |
+
+Horários são intervalos por dia e exceções datadas; o backend avalia a hora no fuso IANA da unidade e grava a decisão no pedido. “Fechada” interrompe novos pedidos, nunca oculta histórico nem cancela pedidos existentes. Um operador só recebe `store_id` da loja vinculada pelo guard/RLS; qualquer ID de outra unidade retorna 403/zero rows, inclusive em upload, área e teste de endereço.
+
+## Política de zonas determinística
+
+Persistir GeoJSON em WGS84 (SRID 4326); para metros usar `geography`/transformação métrica no servidor. Polygon/MultiPolygon devem ser válidos, fechados, sem auto-interseção e com área mínima configurada. Círculo é centro+raio em metros, não polígono aproximado como verdade; faixa é origem+limites geodésicos. Rota por ruas é futura e exige provedor explícito.
+
+Resolução: (1) normalizar/geocodificar ponto confirmado; (2) se estiver em qualquer exclusão ativa, negar; (3) selecionar áreas permitidas que cobrem o ponto; (4) maior `priority` vence; (5) empate usa menor taxa e, persistindo, menor `created_at`/UUID como desempate estável; (6) sem candidata, sem cobertura. A resposta informa área/regra/versão, nunca só o valor. Toda edição incrementa versão e entra em auditoria; pedido grava snapshot imutável de regra, geometria/versão, taxa e coordenada minimizada conforme LGPD.
+
+### Compatibilidade gradual
+
+Manter `delivery_zones` nominal como fonte ativa enquanto a geometria estiver desativada por loja. Criar rascunhos de áreas a partir de nomes/taxas, exigir revisão humana para endereço legado sem ponto confirmado, ativar por feature flag de unidade, comparar decisões em modo sombra e só então tornar geometria fonte de verdade. Rollback desativa a flag e retorna à zona nominal sem alterar snapshots já gravados.
+
+### Jornada mobile de áreas
+
+1. Escolher “raio” (endereço, metros, taxa) ou “desenhar área”. 2. Pesquisar e centralizar mapa. 3. Em desenho, tocar para pontos; desfazer/refazer e editar vértices com alças grandes; alternar para navegar antes de arrastar mapa. 4. Criar exclusão no mesmo fluxo, com cor/padrão distinto e confirmação. 5. Testar endereço, revisar regra vencedora e salvar. Falha de rede mantém rascunho local e oferece retry; erro de geometria aponta o ponto/segmento inválido. Nenhuma ação essencial depende de hover ou mouse.
+
+## CEP/autocomplete, abuso e privacidade
+
+Campos: CEP, logradouro, número obrigatório, complemento, bairro, cidade/UF, referência opcional e pin confirmado. CEP preenche sugestão, autocomplete é atrasado/debounced e exige mínimo de caracteres; resultado ambíguo pede número/pin. Indisponibilidade permite preenchimento manual, marca endereço para confirmação e não inventa coordenada. Backend limita por IP/sessão/loja, deduplica requisições, observa quota e usa cache somente pelo prazo/licença do fornecedor. Minimizar dados enviados, ter DPA/base LGPD, não registrar endereço completo em telemetria e revalidar cobertura/taxa no checkout imediatamente antes da criação.
