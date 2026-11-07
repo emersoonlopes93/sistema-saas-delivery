@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
-import { CheckoutInput } from '@saas/contracts';
+import { CheckoutInput, OrderStatusTransition } from '@saas/contracts';
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
@@ -62,8 +62,9 @@ export class OrdersService {
     return { publicToken: data.public_token, orderNumber: data.order_number, fulfillmentType: data.fulfillment_type, totalCents: data.total_cents, paymentMethod: data.payment_method, paymentStatus: data.payment_status, operationalStatus: data.operational_status, createdAt: data.created_at, storeName: (data.stores as any).name, items: data.order_items };
   }
 
-  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string }) {
+  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean }) {
     let query = this.db.from('orders').select('id,order_number,customer_name,customer_phone,fulfillment_type,total_cents,payment_method,payment_status,operational_status,created_at', { count: 'exact' }).eq('tenant_id', tenantId).eq('store_id', storeId);
+    if (input.activeOnly) query = query.in('operational_status', ['pending', 'accepted', 'preparing', 'ready', 'dispatched']);
     if (input.status) query = query.eq('operational_status', input.status);
     if (input.fulfillment) query = query.eq('fulfillment_type', input.fulfillment);
     if (input.search && /^\d+$/.test(input.search)) query = query.eq('order_number', Number(input.search));
@@ -114,7 +115,22 @@ export class OrdersService {
     if (error || !data) throw new InternalServerErrorException('Checkout indisponível'); return data;
   }
   async adminDetail(tenantId: string, storeId: string, id: string) {
-    const { data, error } = await this.db.from('orders').select('*,order_items(*,order_item_modifiers(*)),payment_records(*),order_status_history(*)').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
+    const { data, error } = await this.db.from('orders').select('*,order_items(*,order_item_modifiers(*,modifier_name:option_name)),payment_records(*),order_status_history(*)').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
     if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado'); return data;
+  }
+  async transition(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
+    if (input.nextStatus === 'canceled') throw new BadRequestException('Use a operação de cancelamento');
+    return this.applyTransition(tenantId, storeId, id, actorId, input);
+  }
+  async cancel(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
+    if (input.nextStatus !== 'canceled') throw new BadRequestException('Cancelamento inválido');
+    return this.applyTransition(tenantId, storeId, id, actorId, input);
+  }
+  private async applyTransition(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
+    const { data, error } = await this.db.rpc('transition_order_status', { p_tenant_id: tenantId, p_store_id: storeId, p_order_id: id, p_expected_status: input.expectedStatus, p_next_status: input.nextStatus, p_actor_id: actorId, p_reason: input.reason ?? null });
+    if (error?.code === 'PT409' || error?.message?.includes('stale_order_status')) throw new ConflictException('O pedido foi atualizado por outro operador. Atualize a central.');
+    if (error?.message?.includes('order_not_found')) throw new NotFoundException('Pedido não encontrado');
+    if (error) throw new BadRequestException('Transição de status não permitida');
+    return data;
   }
 }
