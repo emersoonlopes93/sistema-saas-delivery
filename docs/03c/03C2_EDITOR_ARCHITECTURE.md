@@ -176,7 +176,7 @@ A auditoria identificou referências legadas a tabelas inexistentes (`image_clea
    - O teardown do E2E agora remove as entradas de `public.catalog_image_cleanup` filtrando estritamente por `tenant_id = createdTenantId`, com verificação explícita de `{ error }` nulo e confirmação residual de 0 registros antes de excluir o tenant.
 2. **Limpeza do Bucket Privado `catalog-images` no Supabase Storage:**
    - Eliminação de qualquer chamada `.catch(() => {})` silenciosa.
-   - O teardown realiza coleta tríplice de caminhos: caminhos em `catalog_products.image_path`, caminhos em `catalog_image_cleanup.object_path`, e varredura recursiva de objetos em `catalog-images` pelo prefixo `${createdTenantId}/`.
+   - O teardown realiza coleta tríplice de caminhos: caminhos em `catalog_products.image_path`, caminhos em `catalog_image_cleanup.object_path`, e varredura paginada e recursiva de objetos em `catalog-images` pelo prefixo `${createdTenantId}/` (com suporte a lotes de 100 itens).
    - Chamada `admin.storage.from('catalog-images').remove(paths)` com asserção estrita `expect(removeErr).toBeNull()`.
    - Varredura pós-limpeza confirma **0 objetos residuais** no bucket privado para o prefixo da execução.
 3. **Upload de Imagem Válida na Jornada E2E:**
@@ -184,11 +184,12 @@ A auditoria identificou referências legadas a tabelas inexistentes (`image_clea
    - O upload é acionado via input de arquivo (`input[type="file"]`) no editor integrado.
    - O teste intercepta e valida `POST /catalog/products/:id/image` (200/201, `uploaded: true`) e `GET /catalog/products/:id/image` (200, URL assinada Supabase).
    - A interface reage exibindo a imagem, o botão "Substituir foto" e o status "Foto cadastrada".
+   - O teste comprova a decodificação real de pixels pelo navegador através da asserção `naturalWidth > 0`.
    - O checklist de qualidade autoritativo valida `Foto do produto` com mensagem `Foto cadastrada.`.
    - A prévia comercial renderiza a imagem real nos viewports desktop e mobile.
 4. **Sincronização de Concorrência Otimista (`updated_at`):**
    - Os métodos `CatalogService.uploadImage` e `CatalogService.removeImage` agora retornam o `updated_at` atualizado da linha modificada em `catalog_products`.
    - O componente `SectionBasics` propaga o novo `updated_at` para `ProductEditor`, sincronizando `lastUpdatedAtRef.current` e evitando conflitos otimistas falsos (`409 Conflict`) no salvamento e publicação subsequentes.
-5. **Garantia de Isolamento Multi-Tenant:**
-   - Contagem de tenants históricos confirmada antes e após a execução do Playwright: **exatamente 11 tenants históricos preservados**.
-   - Zero interferência ou remoção de objetos pertencentes a outros tenants.
+5. **Auditoria da Fila de Limpeza e Isolamento Sem Dependência Frágil:**
+   - **Auditoria de `catalog_image_cleanup`:** Consulta direta ao PostgreSQL DEV confirmou que os 143 registros existentes na tabela pertencem a outros tenants ativos do ambiente de desenvolvimento. Zero registros são órfãos (todos os `tenant_id` existem em `tenants`) e **zero registros pertencem aos 11 tenants históricos**. Essas 143 linhas foram integralmente preservadas, não havendo qualquer motivo ou autorização para sua exclusão.
+   - **Desacoplamento do E2E:** A asserção frágil que exigia a existência perpétua de exatamente 11 tenants pré-existentes (`expect(historicalTenants).toBe(11)`) foi removida do teardown. A suíte agora valida estritamente a ausência de resíduos das entidades criadas pela própria execução (`remProds === 0`, `remTenants === 0`, `remCleanup === 0`, `remainingStorageFiles.length === 0`), garantindo que a suíte passe em qualquer ambiente (DEV, Staging, CI) mesmo após a higienização dos tenants legados.

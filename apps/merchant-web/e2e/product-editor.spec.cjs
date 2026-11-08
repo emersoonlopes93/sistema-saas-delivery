@@ -131,6 +131,7 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     const uploadedImg = page.locator('img[alt="Foto do produto"]');
     await expect(uploadedImg).toBeVisible();
     expect(await uploadedImg.getAttribute('src')).toBe(imageSignedData.url);
+    await expect.poll(async () => uploadedImg.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
 
     // Move to Section 2: Tamanhos e Preços
     await page.getByRole('button', { name: 'Próxima etapa' }).click();
@@ -334,7 +335,9 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     await expect(page.locator('#product-code')).toHaveValue('SMB-160');
     await expect(page.getByText('Ativo', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('Foto cadastrada')).toBeVisible();
-    await expect(page.locator('img[alt="Foto do produto"]')).toBeVisible();
+    const reloadedImg = page.locator('img[alt="Foto do produto"]');
+    await expect(reloadedImg).toBeVisible();
+    await expect.poll(async () => reloadedImg.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
 
     // Verify editing active product preserves active status upon save
     await page.locator('#product-description').fill('Descrição atualizada do produto ativo.');
@@ -360,12 +363,32 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     // Zero wildcard/pattern deletes. Verify error on every delete.
     const userId = createdUser?.data?.user?.id;
     if (userId) {
+      const withNetworkRetry = async (fn, retries = 3) => {
+        for (let attempt = 1; attempt <= retries; attempt++) {
+          try {
+            const res = await fn();
+            if (res && res.error && (res.error.message?.includes('fetch failed') || res.error.message?.includes('ENOTFOUND'))) {
+              if (attempt < retries) {
+                await new Promise(r => setTimeout(r, 1000 * attempt));
+                continue;
+              }
+            }
+            return res;
+          } catch (e) {
+            if (attempt < retries) {
+              await new Promise(r => setTimeout(r, 1000 * attempt));
+              continue;
+            }
+            throw e;
+          }
+        }
+      };
+
       // 1. Discover the exact tenant ID created for this user (if onboarding completed or was started)
       let createdTenantId = null;
-      const { data: memberships, error: memErr } = await admin
-        .from('tenant_memberships')
-        .select('tenant_id')
-        .eq('user_id', userId);
+      const { data: memberships, error: memErr } = await withNetworkRetry(() =>
+        admin.from('tenant_memberships').select('tenant_id').eq('user_id', userId)
+      );
       expect(memErr).toBeNull();
 
       if (memberships && memberships.length > 0) {
@@ -423,25 +446,33 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
         expect(cleanupFetchErr).toBeNull();
         const cleanupPaths = (cleanupRows || []).map(r => r.object_path).filter(Boolean);
 
-        // 3) Dynamically list storage objects with prefix of this tenant
-        const discoveredStoragePaths = [];
-        const { data: tenantFolders, error: tListErr } = await admin.storage
-          .from('catalog-images')
-          .list(createdTenantId);
-        expect(tListErr).toBeNull();
-        for (const item of tenantFolders || []) {
-          if (item.id) {
-            discoveredStoragePaths.push(`${createdTenantId}/${item.name}`);
-          } else {
-            const { data: subFiles, error: subListErr } = await admin.storage
+        // 3) Dynamically list storage objects with prefix of this tenant (with pagination support)
+        async function listTenantStorageFiles(prefix) {
+          const collected = [];
+          let offset = 0;
+          const limit = 100;
+          while (true) {
+            const { data, error } = await admin.storage
               .from('catalog-images')
-              .list(`${createdTenantId}/${item.name}`);
-            expect(subListErr).toBeNull();
-            for (const sub of subFiles || []) {
-              discoveredStoragePaths.push(`${createdTenantId}/${item.name}/${sub.name}`);
+              .list(prefix, { limit, offset, sortBy: { column: 'name', order: 'asc' } });
+            expect(error).toBeNull();
+            if (!data || data.length === 0) break;
+            for (const item of data) {
+              const itemPath = prefix ? `${prefix}/${item.name}` : item.name;
+              if (item.id) {
+                collected.push(itemPath);
+              } else {
+                const subItems = await listTenantStorageFiles(itemPath);
+                collected.push(...subItems);
+              }
             }
+            if (data.length < limit) break;
+            offset += limit;
           }
+          return collected;
         }
+
+        const discoveredStoragePaths = await listTenantStorageFiles(createdTenantId);
 
         const allStoragePathsToDelete = Array.from(
           new Set([...productPaths, ...cleanupPaths, ...discoveredStoragePaths])
@@ -455,21 +486,8 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
         }
 
         // Assert Storage has 0 residual files for this tenant
-        const { data: verifyStorageList, error: vStorageErr } = await admin.storage
-          .from('catalog-images')
-          .list(createdTenantId);
-        expect(vStorageErr).toBeNull();
-        let residualStorageFiles = 0;
-        for (const item of verifyStorageList || []) {
-          if (item.id) residualStorageFiles++;
-          else {
-            const { data: sub } = await admin.storage
-              .from('catalog-images')
-              .list(`${createdTenantId}/${item.name}`);
-            residualStorageFiles += (sub || []).length;
-          }
-        }
-        expect(residualStorageFiles).toBe(0);
+        const remainingStorageFiles = await listTenantStorageFiles(createdTenantId);
+        expect(remainingStorageFiles.length).toBe(0);
 
         // Delete rows from public.catalog_image_cleanup (must be done before deleting tenants due to RESTRICT FK)
         const { error: cicDelErr } = await admin
@@ -564,14 +582,6 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
           .eq('id', createdTenantId);
         expect(remTenantsErr).toBeNull();
         expect(remTenants).toBe(0);
-
-        // M. Confirm historical tenants count is exactly 11 (zero collateral damage)
-        const { count: historicalTenants, error: histErr } = await admin
-          .from('tenants')
-          .select('*', { count: 'exact', head: true })
-          .ilike('name', 'Hamburgueria Premium%');
-        expect(histErr).toBeNull();
-        expect(historicalTenants).toBe(11);
       }
 
       // 2. Remove test auth user and check error property explicitly
