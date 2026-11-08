@@ -117,24 +117,28 @@ Além disso, auditorias subsequentes identificaram:
 
 ### 3.2. Resultados da Matriz de Homologação (17 Cenários ADR 011 em DEV)
 
-A matriz foi executada integralmente contra o banco Supabase DEV (`zuysaglsyixtxszmrlex`) via `apps/api/src/catalog-connected.test.ts`:
+A matriz foi executada integralmente contra o banco Supabase DEV (`zuysaglsyixtxszmrlex`) via [`apps/api/src/catalog-connected.test.ts`](file:///c:/Projetos/Sistema-SaaS/apps/api/src/catalog-connected.test.ts), diferenciando os tipos de teste e documentando rigorosamente o comportamento comprovado:
 
-1. **Publicação válida:** **APROVADO** — Produto completo (categoria ativa, variação com preço $\ge 0$, loja ativa) $\rightarrow$ Retornou 200 com status `'active'` e seeding confirmado em `catalog_store_variants`.
-2. **Produto incompleto:** **APROVADO** — Produto sem variações ativas $\rightarrow$ Rejeitado com 400 (`'Produto precisa ter ao menos uma variação ativa para ser publicado'`), status permaneceu `'draft'`.
-3. **Loja inativa:** **APROVADO** — Loja com `status = 'inactive'` $\rightarrow$ Rejeitado com 400 (`'A loja informada não está ativa para publicação de produtos'`).
-4. **Tenant cruzado:** **APROVADO** — Tentativa de publicar produto informando `tenant_id` divergente $\rightarrow$ Rejeitado com 403 Forbidden / 404 Not Found.
-5. **Loja cruzada:** **APROVADO** — Loja pertencente a outro tenant $\rightarrow$ Rejeitado com 403 Forbidden (`'Acesso negado para o tenant ou loja informada'`).
-6. **Chamada direta por usuário comum:** **APROVADO** — Chamada direta à RPC via Data API usando JWT `anon` ou `authenticated` $\rightarrow$ Negado pelo PostgreSQL com código `42501` (permission denied for function).
-7. **Falha após inserção de disponibilidade:** **APROVADO** — Produto com categoria inativada e variação associada $\rightarrow$ Transação abortou e confirmou **0 registros órfãos** em `catalog_store_variants`.
-8. **Rollback completo:** **APROVADO** — Verificação formal de que falha intermediária na RPC causou rollback atômico de 100% das alterações, mantendo o produto intacto como `'draft'`.
-9. **Duas publicações simultâneas:** **APROVADO** — Duas publicações concorrentes do mesmo produto executadas via `Promise.all` $\rightarrow$ Locks exclusivos `FOR UPDATE` serializaram deterministicamente sem deadlocks e ambos retornaram sucesso.
-10. **Alteração simultânea de categoria:** **APROVADO** — Categoria desativada concorrentemente à publicação $\rightarrow$ Lock compartilhado detectou inativação e abortou com 400.
-11. **Alteração simultânea de variação:** **APROVADO** — Variação desativada concorrentemente $\rightarrow$ Lock compartilhado detectou ausência de variações válidas e abortou com 400.
-12. **Alteração simultânea de grupo de complemento:** **APROVADO** — Opções insuficientes para suprir `min_quantity` do grupo $\rightarrow$ Abortou com 400 (`'não possui opções ativas suficientes'`).
-13. **Timeout e retry transitório:** **APROVADO** — Retry automático configurado para até 3 tentativas com backoff linear para erros `40P01` e `40001`.
-14. **Repetição da publicação (Idempotência):** **APROVADO** — Segunda publicação com produto já ativo $\rightarrow$ Retornou 200 idempotente e preservou consistência.
-15. **Atualização de produto ativo:** **APROVADO** — `PUT /catalog/products/:id` em produto ativo preservou status `'active'` e validou concorrência otimista via `expectedUpdatedAt` (rejeitando 409 em timestamp defasado).
-16. **Verificação do Storefront:** **APROVADO** — Produto recém-publicado consultado no endpoint de catálogo retornou visível para a loja ativa associada.
-17. **Verificação dos preços no checkout:** **APROVADO** — Cálculo comercial em centavos (`calculateCatalogPrice`) com produto base (R$ 25,00) + variação grande (+ R$ 5,00) + complemento (+ R$ 5,00) resultou exatamente em **3500 centavos** (R$ 35,00).
+1. **Publicação válida [CONECTADO_POSTGRES]:** **APROVADO** — Produto completo (categoria ativa, variação com preço $\ge 0$, loja ativa) $\rightarrow$ Retornou 200 com status `'active'` e seeding confirmado em `catalog_store_variants`.
+2. **Produto incompleto [CONECTADO_POSTGRES]:** **APROVADO** — Produto sem variações ativas $\rightarrow$ Rejeitado com 400 (`'Produto precisa ter ao menos uma variação ativa para ser publicado'`), status permaneceu `'draft'`.
+3. **Loja inativa [CONECTADO_POSTGRES]:** **APROVADO** — Loja com `status = 'inactive'` $\rightarrow$ Rejeitado com 400 (`'A loja informada não está ativa para publicação de produtos'`).
+4. **Tenant cruzado [CONECTADO_POSTGRES]:** **APROVADO** — Tentativa de publicar produto informando `tenant_id` divergente $\rightarrow$ Rejeitado com 403 Forbidden / 404 Not Found.
+5. **Loja cruzada [CONECTADO_POSTGRES]:** **APROVADO** — Loja pertencente a outro tenant $\rightarrow$ Rejeitado com 403 Forbidden (`'Acesso negado para o tenant ou loja informada'`).
+6. **Chamada direta anon e authenticated [CONECTADO_POSTGRES]:** **APROVADO** — Chamada direta à RPC via Data API testada explicitamente tanto com papel `anon` quanto com papel `authenticated` (sessão JWT real criada para usuário descartável). Ambos rejeitados pelo PostgreSQL com código `42501` (*permission denied for function*).
+7. **Prevenção de escrita parcial na RPC [CONECTADO_POSTGRES]:** **APROVADO** — A RPC avalia a consistência relacional prévia antes de qualquer mutação. Produto associado a categoria inativa aborta antes do passo de seeding, comprovando **0 registros em `catalog_store_variants`** antes e depois da chamada.
+8. **Preservação de status draft no PostgreSQL [CONECTADO_POSTGRES]:** **APROVADO** — Rejeição de publicação por violação de regra relacional mantém o status estritamente como `'draft'` no banco, sem transições parciais ou inconsistências.
+9. **Duas publicações simultâneas [CONCORRENCIA_SESSOES]:** **APROVADO** — Duas publicações concorrentes do mesmo produto executadas via `Promise.allSettled`. **Ambas as respostas foram validadas** (ambas retornaram `status: 'active'`), com locks exclusivos `FOR UPDATE` serializando deterministicamente e verificação direta no banco confirmando **zero duplicações** em `catalog_store_variants`.
+10. **Alteração simultânea de categoria [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` inativando categoria em paralelo à chamada `publishProduct`). Lock compartilhado `FOR SHARE` na categoria garantiu avaliação determinística e consistência relacional.
+11. **Alteração simultânea de variação [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` desativando a variação em paralelo à publicação). Locks ordenados em variações preveniram publicação sem variação ativa ou estados corrompidos.
+12. **Alteração simultânea de grupo de complemento [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` inativando opção para reduzir capacidade abaixo do `min_quantity` do grupo em paralelo à publicação). Locks em grupos e opções mantiveram a avaliação consistente do agregado.
+13. **Execução da rotina de retry transitório [UNITARIO_SERVICO]:** **APROVADO** — Execução real da rotina de retry testada: falha transitória com código `40P01` na 1ª tentativa executa retentativa automática e conclui com sucesso na 2ª tentativa (2 chamadas contabilizadas); persistência de erro por 3 tentativas esgota o teto e lança `ConflictException` (HTTP 409).
+14. **Repetição da publicação (Idempotência) [CONECTADO_POSTGRES]:** **APROVADO** — Segunda publicação com produto já ativo $\rightarrow$ Retornou 200 idempotente e preservou integridade.
+15. **Atualização de produto ativo [CONECTADO_POSTGRES]:** **APROVADO** — `PUT /catalog/products/:id` em produto ativo preservou status `'active'` e validou concorrência otimista via `expectedUpdatedAt` (rejeitando com HTTP 409 em timestamp defasado).
+16. **Consulta ao endpoint público do Storefront [HTTP_STOREFRONT]:** **APROVADO** — Consulta às rotas públicas do storefront (`PublicCatalogService.menu` e `PublicCatalogService.product`). Produto recém-publicado e variações retornados com sucesso com flag `available: true` no menu público da loja.
+17. **Precificação no checkout via serviço real [CONECTADO_POSTGRES]:** **APROVADO** — Precificação calculada pelo serviço real do checkout (`CatalogService.price` e `PublicCatalogService.price`) sobre o agregado publicado: Variação de R$ 30,00 (3.000¢) + Adicional de R$ 6,00 (600¢) = **3.600 centavos** (R$ 36,00 exatos).
 
-**Limpeza de Fixtures Verificada:** Resíduo de produtos de teste = 0; resíduo de tenants de teste = 0. Limpeza completa confirmada contra DEV.
+**Limpeza Rigorosa de Fixtures por Identificadores Exatos:**
+- A limpeza pós-teste atua **estritamente sobre os UUIDs das entidades geradas pela execução atual** (`exactTenantIds`, `exactStoreIds`, `exactCategoryIds`, `createdProductIds`, `createdVariantIds`, `createdGroupIds`, `createdOptionIds`, `createdSubscriptionIds`, `createdUserIds`).
+- Eliminada qualquer consulta com wildcard/pattern (`.like('slug', ...)`).
+- Todo comando `DELETE` teve seu retorno de erro verificado.
+- Verificação final no DEV Supabase: `remProds = 0`, `remTenants = 0`. Zero resíduos.

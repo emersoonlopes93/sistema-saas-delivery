@@ -30,17 +30,18 @@
 - **Validações e Testes Automatizados:**
   - Build do monorepo: `pnpm -r run build` concluído com EXIT 0 em todos os 11 pacotes e apps (`@saas/api`, `@saas/merchant-web`, `@saas/storefront`, `@saas/ui`, `@saas/permissions`, etc.).
   - Testes da API: `pnpm --filter @saas/api test` concluído com EXIT 0 (79/79 testes passando, incluindo 62 unitários e 17 conectados contra a RPC real do PostgreSQL).
-  - Testes conectados pós-migration (`catalog-connected.test.ts`): 17/17 cenários da matriz ADR 011 executados e aprovados contra o banco DEV real com a RPC ativa.
-    - Rollback atômico verificado: 0 registros residuais em falha simulada intermediária.
-    - Concorrência validada: serialização determinística sem deadlock sob chamadas simultâneas.
-    - Segurança confirmada: chamadas diretas anon/authenticated negadas pelo PostgreSQL (`42501`); chamadas com tenant/loja cruzados bloqueadas com 403 Forbidden.
-    - Limpeza de fixtures verificada: 0 produtos residuais e 0 tenants residuais ao término da suíte.
+  - Testes conectados pós-migration (`catalog-connected.test.ts`): 17/17 cenários da matriz ADR 011 executados e aprovados contra o banco DEV real com isolamento estrito:
+    - Prevenção de escrita parcial e integridade: checagens relacionais prévias da RPC abortam antes do seeding; status 'draft' preservado no PostgreSQL com 0 registros órfãos em `catalog_store_variants`.
+    - Concorrência entre sessões independentes comprovada: publicações concorrentes serializadas com determinismo (ambas as respostas validadas com status 'active' e zero duplicações no banco); inativações simultâneas em sessões paralelas de categorias, variações e grupos de complementos avaliadas deterministicamente pelos locks PostgreSQL.
+    - Segurança e RBAC comprovados: chamadas diretas anon E authenticated negadas pelo PostgreSQL com código `42501` (sessão JWT real criada para usuário temporário); chamadas com tenant/loja cruzados bloqueadas com 403 Forbidden.
+    - Execução da rotina de retry: retentativa após erro transitório `40P01` comprovada com 2 chamadas e sucesso; persistência de 3 erros esgota tentativas com HTTP 409 Conflict.
+    - Storefront e checkout integrados: consulta bem-sucedida aos endpoints públicos do storefront (`PublicCatalogService.menu` e `product`) e cálculo do checkout via serviço real em centavos inteiros (3600¢ = R$ 36,00).
+    - Limpeza de fixtures estrita por identificadores exatos: exclusão restrita aos UUIDs criados pela execução (sem wildcards em slugs); verificação final de resíduos no banco DEV = 0 produtos e 0 tenants.
   - Testes do monorepo: `pnpm -r run test` concluído com EXIT 0 em todos os 11 pacotes do workspace.
   - Testes E2E no Playwright:
-    - `product-editor.spec.cjs`: 1 passed (1.8m) — executado contra a aplicação integrada e a RPC real do banco, sem qualquer flag de fallback não transacional (`ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH` removida).
+    - `product-editor.spec.cjs`: 1 passed (1.8m) — executado contra a aplicação integrada e a RPC real do banco com `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'false'` forçado, `reuseExistingServer: false`, conexão exclusiva ao Supabase DEV, interceptação da resposta de publicação e verificação de integridade no banco.
     - `authenticated-flow.spec.cjs`: 1 passed (2.6m) — regressão completa de onboarding, autenticação, catálogo, pedidos e configurações administrativas.
     - `public-auth.spec.cjs`: 4 passed (2.5s) — rotas públicas, recuperação de senha e alternância de temas.
-  - Cálculo de checkout e precificação: validado em centavos inteiros (`calculateCatalogPrice`), conferindo precisão monetária sem arredondamentos de ponto flutuante.
 
 ## Fase 02A.2 — refatoração administrativa (05/11/2026)
 

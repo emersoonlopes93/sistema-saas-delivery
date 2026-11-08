@@ -15,6 +15,10 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     if (i > 0) settings[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^["']|["']$/g, '');
   }
 
+  // Ensure connection is strictly to Supabase DEV and fallback flag is completely disabled
+  expect(settings.SUPABASE_URL).toContain('zuysaglsyixtxszmrlex.supabase.co');
+  expect(process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH).not.toBe('true');
+
   const unique = crypto.randomBytes(6).toString('hex');
   const email = `test-03c2-editor-${unique}@example.invalid`;
   const password = crypto.randomBytes(24).toString('base64url') + 'Aa1!';
@@ -228,11 +232,39 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
 
     const publishButton = page.getByRole('button', { name: 'Publicar produto' }).first();
     await expect(publishButton).toBeEnabled();
+
+    // Intercept publish request to verify atomic RPC execution response
+    const publishResponsePromise = page.waitForResponse(
+      res => res.url().includes('/publish') && res.request().method() === 'POST',
+      { timeout: 15000 }
+    );
     await publishButton.click();
+    const publishResponse = await publishResponsePromise;
+    expect([200, 201]).toContain(publishResponse.status());
+    const publishData = await publishResponse.json();
+    expect(publishData.status).toBe('active');
+    expect(publishData.message).toContain('publicado com sucesso');
 
     // Verify notification and redirection to /catalog/products
     await expect(page).toHaveURL('http://localhost:3000/catalog/products', { timeout: 15000 });
     await expect(page.locator('p').filter({ hasText: /^Smash Burger Artesanal$/ })).toBeVisible();
+
+    // Verify in DEV Supabase that product status is 'active' and store variant was seeded by RPC
+    const { data: verifiedProd, error: prodErr } = await admin
+      .from('catalog_products')
+      .select('id, status, tenant_id')
+      .eq('id', publishData.id)
+      .single();
+    expect(prodErr).toBeNull();
+    expect(verifiedProd.status).toBe('active');
+
+    const { data: verifiedStoreVariants, error: svErr } = await admin
+      .from('catalog_store_variants')
+      .select('*')
+      .eq('product_id', publishData.id);
+    expect(svErr).toBeNull();
+    expect(verifiedStoreVariants.length).toBeGreaterThanOrEqual(1);
+    expect(verifiedStoreVariants.every(sv => sv.available === true)).toBe(true);
 
     // Capture list evidence
     await page.screenshot({
