@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
-import { categoryInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, storeVariantInputSchema, variantInputSchema } from '@saas/contracts';
+import { categoryInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, publishProductInputSchema, storeVariantInputSchema, variantInputSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
@@ -47,13 +47,13 @@ export class CatalogController {
   @Get('products/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
   product(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.get('catalog_products', req.tenant.id, id); }
   @Post('products') @RequirePermissions(Permissions.CATALOG_CREATE)
-  createProduct(@Req() req: any, @Body() body: unknown) { return this.catalog.create('catalog_products', req.tenant.id, parse(productInputSchema, body)); }
+  createProduct(@Req() req: any, @Body() body: unknown) { return this.catalog.createProduct(req.tenant.id, parse(productInputSchema, body)); }
   @Put('products/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
-  updateProduct(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_products', req.tenant.id, id, parse(productInputSchema, body)); }
+  updateProduct(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.updateProduct(req.tenant.id, req.store.id, id, parse(productInputSchema, body)); }
   @Get('products/:id/readiness') @RequirePermissions(Permissions.CATALOG_VIEW)
   readiness(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.evaluateReadiness(req.tenant.id, req.store.id, id); }
   @Post('products/:id/publish') @RequirePermissions(Permissions.CATALOG_UPDATE)
-  publish(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.publishProduct(req.tenant.id, req.store.id, id); }
+  publish(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { const input = parse(publishProductInputSchema, body); return this.catalog.publishProduct(req.tenant.id, req.store.id, id, input); }
   @Get('products/:id/image') @RequirePermissions(Permissions.CATALOG_VIEW)
   image(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.image(req.tenant.id, id); }
   @Post('products/:id/image') @RequirePermissions(Permissions.CATALOG_UPDATE)

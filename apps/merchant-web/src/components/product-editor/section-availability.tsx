@@ -35,6 +35,7 @@ export function SectionAvailability({
   disabled,
 }: SectionAvailabilityProps) {
   const activeVariants = variants.filter(v => v.active);
+  const [error, setError] = React.useState('');
 
   async function handleToggleAvailable(variantId: string) {
     const current = availability[variantId] ?? {
@@ -44,6 +45,7 @@ export function SectionAvailability({
     };
     const nextAvailable = !current.available;
 
+    const prevState = { ...availability };
     const nextState = {
       ...availability,
       [variantId]: {
@@ -52,6 +54,7 @@ export function SectionAvailability({
       },
     };
     onAvailabilityChange(nextState);
+    setError('');
 
     if (productId && !variantId.startsWith('temp-')) {
       try {
@@ -63,7 +66,8 @@ export function SectionAvailability({
           }),
         });
       } catch (err) {
-        alert(err instanceof Error ? err.message : 'Falha ao atualizar disponibilidade');
+        onAvailabilityChange(prevState);
+        setError(err instanceof Error ? err.message : 'Falha ao atualizar disponibilidade');
       }
     }
   }
@@ -76,6 +80,7 @@ export function SectionAvailability({
     };
 
     const cents = rawValue.trim() ? parseBrlToCents(rawValue) : null;
+    const prevState = { ...availability };
     const nextState = {
       ...availability,
       [variantId]: {
@@ -84,6 +89,7 @@ export function SectionAvailability({
       },
     };
     onAvailabilityChange(nextState);
+    setError('');
 
     if (productId && !variantId.startsWith('temp-')) {
       try {
@@ -95,7 +101,8 @@ export function SectionAvailability({
           }),
         });
       } catch (err) {
-        alert(err instanceof Error ? err.message : 'Falha ao salvar sobreposição de preço');
+        onAvailabilityChange(prevState);
+        setError(err instanceof Error ? err.message : 'Falha ao salvar sobreposição de preço');
       }
     }
   }
@@ -109,6 +116,12 @@ export function SectionAvailability({
           Controle se este produto está disponível para venda na loja ativa e configure sobreposição de preços se necessário.
         </p>
       </div>
+
+      {error && (
+        <p role="alert" className="rounded-xl border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive font-medium">
+          {error}
+        </p>
+      )}
 
       {/* Store Banner */}
       <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">

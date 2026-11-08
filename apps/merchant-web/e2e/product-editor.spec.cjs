@@ -217,9 +217,14 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
       await expect.poll(() => page.locator('html').evaluate(el => el.classList.contains('dark'))).toBe(false);
     }
 
-    // Go to review step and publish
+    // Go to review step
     await page.locator('ol[aria-label="Etapas do cadastro"] button').nth(4).click();
     await page.waitForTimeout(300);
+
+    // If there are unsaved changes, save them to get authoritative server validation
+    const saveChangesBtn = page.getByRole('button', { name: /Salvar (alterações|como rascunho)/ }).first();
+    await saveChangesBtn.click();
+    await expect(page.getByText('Validado pelo Servidor')).toBeVisible();
 
     const publishButton = page.getByRole('button', { name: 'Publicar produto' }).first();
     await expect(publishButton).toBeEnabled();
@@ -235,7 +240,7 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
       fullPage: true,
     });
 
-    // 9. Reopen product for editing to verify full aggregate rehydration
+    // 9. Reopen product for editing to verify full aggregate rehydration & status preservation
     await page.getByLabel('Ações de Smash Burger Artesanal').click();
     await page.getByRole('button', { name: 'Editar produto' }).click();
     await expect(page).toHaveURL(/\/catalog\/products\/[0-9a-f-]+\/edit/);
@@ -243,6 +248,15 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     // Verify fields were rehydrated from server
     await expect(page.locator('#product-name')).toHaveValue('Smash Burger Artesanal');
     await expect(page.locator('#product-code')).toHaveValue('SMB-160');
+    await expect(page.getByText('Ativo', { exact: true }).first()).toBeVisible();
+
+    // Verify editing active product preserves active status upon save
+    await page.locator('#product-description').fill('Descrição atualizada do produto ativo.');
+    await page.getByRole('button', { name: 'Salvar rascunho' }).first().click();
+    await expect(page.getByText('Alterações salvas com sucesso no servidor.')).toBeVisible();
+    await page.reload();
+    await expect(page.getByText('Ativo', { exact: true }).first()).toBeVisible();
+    await expect(page.locator('#product-description')).toHaveValue('Descrição atualizada do produto ativo.');
 
     await page.screenshot({
       path: path.join(evidenceDir, '07-editor-reaberto-edicao-1280px-light.png'),

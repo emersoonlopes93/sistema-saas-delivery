@@ -60,11 +60,27 @@ export function ProductEditor({
   const [notice, setNotice] = React.useState('');
 
   // Local draft autosave hook
-  const { isDirty, setIsDirty, saveDraftLocally, clearDraft, getSavedDraft } = useProductDraft(
-    tenantId,
-    storeId,
-    currentProductId || 'new'
+  const {
+    isDirty,
+    hasCrossTabConflict,
+    getSavedDraft,
+    scheduleLocalBackup,
+    markServerSynced,
+    markServerSaving,
+    markServerFailed,
+  } = useProductDraft(tenantId, storeId, currentProductId || 'new');
+
+  const clientDraftIdRef = React.useRef<string>(
+    initialProductId && initialProductId !== 'new'
+      ? initialProductId
+      : typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : ''
   );
+  const lastUpdatedAtRef = React.useRef<string | null>(null);
+
+  const [serverReadiness, setServerReadiness] = React.useState<ReadinessCheckItem[] | null>(null);
+  const [serverIsPublishable, setServerIsPublishable] = React.useState<boolean>(false);
 
   // Load initial catalog data (categories, existing modifier groups)
   const loadInitialData = React.useCallback(async () => {
@@ -89,6 +105,7 @@ export function ProductEditor({
           internal_code?: string;
           category_id: string;
           status: 'draft' | 'active' | 'inactive' | 'archived';
+          updated_at?: string;
         }>(`/catalog/products/${currentProductId}`);
 
         setName(prod.name);
@@ -96,6 +113,7 @@ export function ProductEditor({
         setInternalCode(prod.internal_code || '');
         setCategoryId(prod.category_id);
         setStatus(prod.status);
+        if (prod.updated_at) lastUpdatedAtRef.current = prod.updated_at;
 
         // Image
         try {
@@ -179,16 +197,37 @@ export function ProductEditor({
     void loadInitialData();
   }, [loadInitialData]);
 
-  // Track dirty changes to trigger autosave
-  const markDirty = React.useCallback(() => {
-    setIsDirty(true);
-    saveDraftLocally({
-      name,
-      description,
-      categoryId,
-      internalCode,
-    });
-  }, [name, description, categoryId, internalCode, setIsDirty, saveDraftLocally]);
+  // Track dirty changes to trigger autosave without stale closures
+  const scheduleDraftBackup = React.useCallback(
+    (overrides?: Partial<{ name: string; description: string; categoryId: string; internalCode: string }>) => {
+      scheduleLocalBackup({
+        name: overrides?.name !== undefined ? overrides.name : name,
+        description: overrides?.description !== undefined ? overrides.description : description,
+        categoryId: overrides?.categoryId !== undefined ? overrides.categoryId : categoryId,
+        internalCode: overrides?.internalCode !== undefined ? overrides.internalCode : internalCode,
+      });
+    },
+    [name, description, categoryId, internalCode, scheduleLocalBackup]
+  );
+
+  // Authoritative server readiness fetcher
+  const fetchServerReadiness = React.useCallback(async (pid: string) => {
+    try {
+      const res = await apiClient<{ isPublishable: boolean; checks: ReadinessCheckItem[] }>(
+        `/catalog/products/${pid}/readiness`
+      );
+      setServerReadiness(res.checks);
+      setServerIsPublishable(res.isPublishable);
+    } catch {
+      setServerReadiness(null);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (activeStep === 'review' && currentProductId && !isDirty) {
+      void fetchServerReadiness(currentProductId);
+    }
+  }, [activeStep, currentProductId, isDirty, fetchServerReadiness]);
 
   // Ensure product is created in DB before navigating past Basics
   async function ensureProductPersisted(): Promise<string | null> {
@@ -207,22 +246,25 @@ export function ProductEditor({
     }
 
     setSavingDraft(true);
+    markServerSaving();
     setGlobalError('');
 
     try {
-      const created = await apiClient<{ id: string }>('/catalog/products', {
+      const created = await apiClient<{ id: string; updated_at?: string }>('/catalog/products', {
         method: 'POST',
         body: JSON.stringify({
+          id: clientDraftIdRef.current || undefined,
           name: name.trim(),
           category_id: categoryId,
           description: description.trim() || null,
           internal_code: internalCode.trim() || null,
-          status: 'draft',
+          status: status === 'active' ? 'active' : 'draft',
           position: 0,
         }),
       });
 
       setCurrentProductId(created.id);
+      if (created.updated_at) lastUpdatedAtRef.current = created.updated_at;
 
       // If user had local variants, persist them now
       if (variants.length > 0) {
@@ -247,20 +289,19 @@ export function ProductEditor({
       // If user had associated groups locally, persist them
       if (associatedGroups.length > 0) {
         for (const g of associatedGroups) {
-          try {
-            await apiClient(`/catalog/products/${created.id}/modifier-groups/${g.id}`, {
-              method: 'POST',
-            });
-          } catch {
-            // ignore
-          }
+          await apiClient(`/catalog/products/${created.id}/modifier-groups/${g.id}`, {
+            method: 'POST',
+          });
         }
       }
 
-      setNotice('Rascunho criado com sucesso.');
+      markServerSynced();
+      setNotice('Rascunho criado e salvo no servidor.');
       return created.id;
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'Falha ao iniciar rascunho do produto');
+      const msg = err instanceof Error ? err.message : 'Falha ao iniciar rascunho do produto';
+      markServerFailed(msg);
+      setGlobalError(msg);
       return null;
     } finally {
       setSavingDraft(false);
@@ -292,14 +333,16 @@ export function ProductEditor({
     }
 
     setSavingDraft(true);
+    markServerSaving();
     setGlobalError('');
 
     try {
-      if (!currentProductId) {
-        const id = await ensureProductPersisted();
-        if (!id) return;
+      let savedId = currentProductId;
+      if (!savedId) {
+        savedId = (await ensureProductPersisted()) ?? undefined;
+        if (!savedId) return;
       } else {
-        await apiClient(`/catalog/products/${currentProductId}`, {
+        const updated = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${savedId}`, {
           method: 'PUT',
           body: JSON.stringify({
             name: name.trim(),
@@ -310,13 +353,17 @@ export function ProductEditor({
             position: 0,
           }),
         });
+        if (updated.updated_at) lastUpdatedAtRef.current = updated.updated_at;
       }
 
-      clearDraft();
-      setNotice('Rascunho salvo com sucesso.');
+      markServerSynced();
+      setNotice('Alterações salvas com sucesso no servidor.');
+      if (savedId) void fetchServerReadiness(savedId);
       setTimeout(() => setNotice(''), 4000);
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'Falha ao salvar rascunho');
+      const msg = err instanceof Error ? err.message : 'Falha ao salvar rascunho';
+      markServerFailed(msg);
+      setGlobalError(msg);
     } finally {
       setSavingDraft(false);
     }
@@ -331,30 +378,37 @@ export function ProductEditor({
     }
 
     setPublishing(true);
+    markServerSaving();
     setGlobalError('');
 
     try {
-      // First save latest basics
-      await apiClient(`/catalog/products/${pid}`, {
+      // 1. Save latest basics, PRESERVING current status (never demote active product to draft!)
+      const saved = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${pid}`, {
         method: 'PUT',
         body: JSON.stringify({
           name: name.trim(),
           category_id: categoryId,
           description: description.trim() || null,
           internal_code: internalCode.trim() || null,
-          status: 'draft',
+          status: status, // Preserves active or draft status
           position: 0,
         }),
       });
+      if (saved.updated_at) lastUpdatedAtRef.current = saved.updated_at;
 
-      // Call backend atomic publish endpoint
-      await apiClient<{ status: string; message: string }>(
+      // 2. Call backend atomic publish endpoint with expectedUpdatedAt
+      await apiClient<{ status: string; message: string; updated_at?: string }>(
         `/catalog/products/${pid}/publish`,
-        { method: 'POST' }
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
+          }),
+        }
       );
 
       setStatus('active');
-      clearDraft();
+      markServerSynced();
       setNotice('Produto publicado com sucesso no cardápio!');
       setTimeout(() => {
         router.push('/catalog/products');
@@ -515,7 +569,9 @@ export function ProductEditor({
     return list;
   }, [name, categoryId, selectedCategory, imageUrl, activeVariants, associatedGroups, availability]);
 
-  const isPublishable = checks.every(c => c.status !== 'error');
+  const localIsPublishable = checks.every(c => c.status !== 'error');
+  const effectiveChecks = !isDirty && serverReadiness ? serverReadiness : checks;
+  const effectiveIsPublishable = !isDirty && serverReadiness ? serverIsPublishable : localIsPublishable;
 
   const steps: { id: StepId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'basics', label: 'Básicos', icon: Utensils },
@@ -561,9 +617,18 @@ export function ProductEditor({
               >
                 {status === 'active' ? 'Ativo' : 'Rascunho'}
               </span>
-              {isDirty && (
+              {hasCrossTabConflict && (
+                <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive">
+                  Modificado em outra aba
+                </span>
+              )}
+              {isDirty ? (
                 <span className="hidden sm:inline-block rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
                   Alterações não salvas
+                </span>
+              ) : (
+                <span className="hidden sm:inline-block rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  Sincronizado
                 </span>
               )}
             </div>
@@ -590,7 +655,7 @@ export function ProductEditor({
             type="button"
             size="sm"
             onClick={handlePublish}
-            disabled={!isPublishable || publishing || savingDraft}
+            disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
             className="gap-1.5"
           >
             <Globe className="h-4 w-4" />
@@ -691,28 +756,28 @@ export function ProductEditor({
                 name={name}
                 onNameChange={val => {
                   setName(val);
-                  markDirty();
+                  scheduleDraftBackup({ name: val });
                 }}
                 description={description}
                 onDescriptionChange={val => {
                   setDescription(val);
-                  markDirty();
+                  scheduleDraftBackup({ description: val });
                 }}
                 internalCode={internalCode}
                 onInternalCodeChange={val => {
                   setInternalCode(val);
-                  markDirty();
+                  scheduleDraftBackup({ internalCode: val });
                 }}
                 categoryId={categoryId}
                 onCategoryChange={id => {
                   setCategoryId(id);
-                  markDirty();
+                  scheduleDraftBackup({ categoryId: id });
                 }}
                 categories={categories}
                 onCategoryCreated={cat => {
                   setCategories(prev => [...prev, { id: cat.id, name: cat.name, active: true }]);
                   setCategoryId(cat.id);
-                  markDirty();
+                  scheduleDraftBackup({ categoryId: cat.id });
                 }}
                 imageUrl={imageUrl}
                 onImageUploaded={url => setImageUrl(url)}
@@ -726,7 +791,6 @@ export function ProductEditor({
                 variants={variants}
                 onVariantsChange={newVariants => {
                   setVariants(newVariants);
-                  markDirty();
                 }}
               />
             )}
@@ -738,7 +802,6 @@ export function ProductEditor({
                 allTenantGroups={allTenantGroups}
                 onAssociatedChange={newGroups => {
                   setAssociatedGroups(newGroups);
-                  markDirty();
                 }}
                 onGroupCreated={group => {
                   setAllTenantGroups(prev => [...prev, group]);
@@ -754,20 +817,21 @@ export function ProductEditor({
                 availability={availability}
                 onAvailabilityChange={newAvail => {
                   setAvailability(newAvail);
-                  markDirty();
                 }}
               />
             )}
 
             {activeStep === 'review' && (
               <SectionReview
-                checks={checks}
-                isPublishable={isPublishable}
+                checks={effectiveChecks}
+                isPublishable={effectiveIsPublishable}
                 status={status}
                 onSaveDraft={handleSaveDraft}
                 onPublish={handlePublish}
                 savingDraft={savingDraft}
                 publishing={publishing}
+                isDirty={isDirty}
+                isServerAuthoritative={!isDirty && !!serverReadiness}
               />
             )}
 
@@ -809,7 +873,7 @@ export function ProductEditor({
                     type="button"
                     size="sm"
                     onClick={handlePublish}
-                    disabled={!isPublishable || publishing || savingDraft}
+                    disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
                     className="gap-1.5"
                   >
                     <Globe className="h-4 w-4" />
