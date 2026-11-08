@@ -150,9 +150,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private async swapImage(tenantId: string, productId: string, previous: string | null, next: string | null) {
     let query = this.db.from('catalog_products').update({ image_path: next }).eq('tenant_id', tenantId).eq('id', productId);
     query = previous === null ? query.is('image_path', null) : query.eq('image_path', previous);
-    const { data, error } = await query.select('id').maybeSingle();
+    const { data, error } = await query.select('id, updated_at').maybeSingle();
     if (error) this.fail(error);
     if (!data) throw new ConflictException('A imagem foi alterada; atualize e tente novamente');
+    return data;
   }
   async cleanupStatus(tenantId: string) {
     const { data, error } = await this.db.from('catalog_image_cleanup').select('id,state,attempts,next_attempt_at,last_error,created_at').eq('tenant_id', tenantId).in('state', ['pending', 'failed']).order('created_at', { ascending: false }).limit(100);
@@ -243,19 +244,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (queued.error) this.fail(queued.error);
     const { error } = await bucket.upload(path, file.buffer, { contentType: file.mimetype, upsert: false });
     if (error) throw new InternalServerErrorException('Não foi possível enviar a imagem');
-    try { await this.swapImage(tenantId, productId, product.image_path, path); }
+    let swapped: { id: string; updated_at?: string } | undefined;
+    try { swapped = await this.swapImage(tenantId, productId, product.image_path, path); }
     catch (failure) { await this.cleanupPath(tenantId, path); throw failure; }
     const completed = await this.db.from('catalog_image_cleanup').update({ state: 'completed', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('object_path', path).eq('next_attempt_at', scheduledAt).eq('state', 'pending');
     if (completed.error) this.fail(completed.error);
     const cleanup = product.image_path ? await this.cleanupPath(tenantId, product.image_path) : null;
-    return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed' };
+    return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
   async removeImage(tenantId: string, productId: string) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (!product.image_path) return { removed: true, cleanupPending: false };
-    await this.swapImage(tenantId, productId, product.image_path, null);
+    const swapped = await this.swapImage(tenantId, productId, product.image_path, null);
     const cleanup = await this.cleanupPath(tenantId, product.image_path);
-    return { removed: true, cleanupPending: cleanup.state !== 'completed' };
+    return { removed: true, cleanupPending: cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
   async associate(tenantId: string, productId: string, groupId: string) {
     const { data, error } = await this.db.from('catalog_product_groups').insert({ tenant_id: tenantId, product_id: productId, group_id: groupId }).select().single();

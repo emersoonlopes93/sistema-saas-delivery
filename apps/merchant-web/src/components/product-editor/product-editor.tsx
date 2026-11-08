@@ -786,8 +786,14 @@ export function ProductEditor({
                   scheduleDraftBackup({ categoryId: cat.id });
                 }}
                 imageUrl={imageUrl}
-                onImageUploaded={url => setImageUrl(url)}
-                onImageRemoved={() => setImageUrl(null)}
+                onImageUploaded={(url, newUpdatedAt) => {
+                  setImageUrl(url);
+                  if (newUpdatedAt) lastUpdatedAtRef.current = newUpdatedAt;
+                }}
+                onImageRemoved={newUpdatedAt => {
+                  setImageUrl(null);
+                  if (newUpdatedAt) lastUpdatedAtRef.current = newUpdatedAt;
+                }}
               />
             )}
 

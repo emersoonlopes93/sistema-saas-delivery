@@ -3,6 +3,7 @@ const expect = baseExpect.configure({ timeout: 20000 });
 const { createClient } = require('../../api/node_modules/@supabase/supabase-js');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, preview e publicacao atomica', async ({ page }) => {
@@ -22,6 +23,15 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
   const unique = crypto.randomBytes(6).toString('hex');
   const email = `test-03c2-editor-${unique}@example.invalid`;
   const password = crypto.randomBytes(24).toString('base64url') + 'Aa1!';
+
+  // Create disposable valid 1x1 PNG image for upload testing
+  const tempImagePath = path.join(os.tmpdir(), `test-product-${unique}.png`);
+  const validPngBuffer = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex'
+  );
+  fs.writeFileSync(tempImagePath, validPngBuffer);
+
   const admin = createClient(settings.SUPABASE_URL, settings.SUPABASE_SECRET_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
@@ -82,6 +92,45 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     await expect(page.getByRole('dialog')).toHaveCount(0);
     const selectedCategoryText = await page.locator('#product-category option:checked').textContent();
     expect(selectedCategoryText).toContain('Burgers Especiais');
+
+    // Persist draft to enable server-side image upload binding
+    const draftSavePromise = page.waitForResponse(
+      res => res.url().includes('/catalog/products') && res.request().method() === 'POST'
+    );
+    await page.getByRole('button', { name: 'Salvar rascunho' }).first().click();
+    const draftSaveRes = await draftSavePromise;
+    expect([200, 201]).toContain(draftSaveRes.status());
+    const draftSaveData = await draftSaveRes.json();
+    const createdDraftProductId = draftSaveData.id;
+    expect(createdDraftProductId).toBeTruthy();
+    await expect(page.getByText('Sincronizado')).toBeVisible();
+
+    // Upload real disposable image via UI file input
+    const imageUploadPromise = page.waitForResponse(
+      res => res.url().includes(`/catalog/products/${createdDraftProductId}/image`) && res.request().method() === 'POST'
+    );
+    const imageSignedPromise = page.waitForResponse(
+      res => res.url().includes(`/catalog/products/${createdDraftProductId}/image`) && res.request().method() === 'GET'
+    );
+    await page.locator('input[type="file"]').setInputFiles(tempImagePath);
+
+    const imageUploadRes = await imageUploadPromise;
+    expect([200, 201]).toContain(imageUploadRes.status());
+    const imageUploadData = await imageUploadRes.json();
+    expect(imageUploadData.uploaded).toBe(true);
+
+    const imageSignedRes = await imageSignedPromise;
+    expect(imageSignedRes.status()).toBe(200);
+    const imageSignedData = await imageSignedRes.json();
+    expect(imageSignedData.url).toBeTruthy();
+    expect(imageSignedData.url).toContain('zuysaglsyixtxszmrlex.supabase.co');
+
+    // Verify UI updates and authorized image display
+    await expect(page.getByText('Foto cadastrada')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Substituir foto' })).toBeVisible();
+    const uploadedImg = page.locator('img[alt="Foto do produto"]');
+    await expect(uploadedImg).toBeVisible();
+    expect(await uploadedImg.getAttribute('src')).toBe(imageSignedData.url);
 
     // Move to Section 2: Tamanhos e Preços
     await page.getByRole('button', { name: 'Próxima etapa' }).click();
@@ -157,9 +206,10 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
 
     // Verify readiness checklist
     await expect(page.getByText('Produto pronto para publicação!')).toBeVisible();
-    await expect(page.getByText('Categoria vinculada')).toBeVisible();
+    await expect(page.getByText('Categoria ativa')).toBeVisible();
     await expect(page.getByText('Nome do produto')).toBeVisible();
     await expect(page.getByText('Tamanhos e preços')).toBeVisible();
+    await expect(page.getByText('Foto cadastrada.')).toBeVisible();
 
     // CAPTURE EVIDENCE IN LIGHT AND DARK THEMES ACROSS VIEWPORTS
     const sections = [
@@ -226,7 +276,7 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     await page.waitForTimeout(300);
 
     // If there are unsaved changes, save them to get authoritative server validation
-    const saveChangesBtn = page.getByRole('button', { name: /Salvar (alterações|como rascunho)/ }).first();
+    const saveChangesBtn = page.getByRole('button', { name: /Salvar (alterações|rascunho|como rascunho)/ }).first();
     await saveChangesBtn.click();
     await expect(page.getByText('Validado pelo Servidor')).toBeVisible();
 
@@ -249,14 +299,16 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     await expect(page).toHaveURL('http://localhost:3000/catalog/products', { timeout: 15000 });
     await expect(page.locator('p').filter({ hasText: /^Smash Burger Artesanal$/ })).toBeVisible();
 
-    // Verify in DEV Supabase that product status is 'active' and store variant was seeded by RPC
+    // Verify in DEV Supabase that product status is 'active', image_path is persisted, and store variant was seeded by RPC
     const { data: verifiedProd, error: prodErr } = await admin
       .from('catalog_products')
-      .select('id, status, tenant_id')
+      .select('id, status, tenant_id, image_path')
       .eq('id', publishData.id)
       .single();
     expect(prodErr).toBeNull();
     expect(verifiedProd.status).toBe('active');
+    expect(verifiedProd.image_path).toBeTruthy();
+    expect(verifiedProd.image_path).toContain(`${verifiedProd.tenant_id}/${verifiedProd.id}/`);
 
     const { data: verifiedStoreVariants, error: svErr } = await admin
       .from('catalog_store_variants')
@@ -272,7 +324,7 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
       fullPage: true,
     });
 
-    // 9. Reopen product for editing to verify full aggregate rehydration & status preservation
+    // 9. Reopen product for editing to verify full aggregate rehydration, image signed URL & status preservation
     await page.getByLabel('Ações de Smash Burger Artesanal').click();
     await page.getByRole('button', { name: 'Editar produto' }).click();
     await expect(page).toHaveURL(/\/catalog\/products\/[0-9a-f-]+\/edit/);
@@ -281,14 +333,17 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     await expect(page.locator('#product-name')).toHaveValue('Smash Burger Artesanal');
     await expect(page.locator('#product-code')).toHaveValue('SMB-160');
     await expect(page.getByText('Ativo', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Foto cadastrada')).toBeVisible();
+    await expect(page.locator('img[alt="Foto do produto"]')).toBeVisible();
 
     // Verify editing active product preserves active status upon save
     await page.locator('#product-description').fill('Descrição atualizada do produto ativo.');
     await page.getByRole('button', { name: 'Salvar rascunho' }).first().click();
-    await expect(page.getByText('Alterações salvas com sucesso no servidor.')).toBeVisible();
+    await expect(page.getByText('Sincronizado')).toBeVisible();
     await page.reload();
     await expect(page.getByText('Ativo', { exact: true }).first()).toBeVisible();
     await expect(page.locator('#product-description')).toHaveValue('Descrição atualizada do produto ativo.');
+    await expect(page.getByText('Foto cadastrada')).toBeVisible();
 
     await page.screenshot({
       path: path.join(evidenceDir, '07-editor-reaberto-edicao-1280px-light.png'),
@@ -296,6 +351,11 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     });
 
   } finally {
+    // 0. Clean up local disposable file
+    if (fs.existsSync(tempImagePath)) {
+      fs.unlinkSync(tempImagePath);
+    }
+
     // RIGOROUS TEARDOWN: Clean up ALL dependencies created by THIS execution using exact UUIDs.
     // Zero wildcard/pattern deletes. Verify error on every delete.
     const userId = createdUser?.data?.user?.id;
@@ -306,33 +366,124 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
         .from('tenant_memberships')
         .select('tenant_id')
         .eq('user_id', userId);
+      expect(memErr).toBeNull();
 
-      if (!memErr && memberships && memberships.length > 0) {
+      if (memberships && memberships.length > 0) {
         createdTenantId = memberships[0].tenant_id;
+      } else {
+        const { data: tenantByName, error: tNameErr } = await admin
+          .from('tenants')
+          .select('id')
+          .eq('name', `Hamburgueria Premium ${unique}`)
+          .maybeSingle();
+        expect(tNameErr).toBeNull();
+        if (tenantByName) createdTenantId = tenantByName.id;
       }
 
       if (createdTenantId) {
         // Collect exact UUIDs for this tenant's entities
-        const { data: stores } = await admin.from('stores').select('id').eq('tenant_id', createdTenantId);
+        const { data: stores, error: storesErr } = await admin
+          .from('stores')
+          .select('id')
+          .eq('tenant_id', createdTenantId);
+        expect(storesErr).toBeNull();
         const storeIds = (stores || []).map(s => s.id);
 
-        const { data: products } = await admin.from('catalog_products').select('id, image_path').eq('tenant_id', createdTenantId);
+        const { data: products, error: prodsErr } = await admin
+          .from('catalog_products')
+          .select('id, image_path')
+          .eq('tenant_id', createdTenantId);
+        expect(prodsErr).toBeNull();
         const productIds = (products || []).map(p => p.id);
 
-        const { data: categories } = await admin.from('catalog_categories').select('id').eq('tenant_id', createdTenantId);
+        const { data: categories, error: catsErr } = await admin
+          .from('catalog_categories')
+          .select('id')
+          .eq('tenant_id', createdTenantId);
+        expect(catsErr).toBeNull();
         const categoryIds = (categories || []).map(c => c.id);
 
-        const { data: groups } = await admin.from('catalog_modifier_groups').select('id').eq('tenant_id', createdTenantId);
+        const { data: groups, error: groupsErr } = await admin
+          .from('catalog_modifier_groups')
+          .select('id')
+          .eq('tenant_id', createdTenantId);
+        expect(groupsErr).toBeNull();
         const groupIds = (groups || []).map(g => g.id);
 
-        // A. Clean up Storage images and image tables if any exist for this tenant
-        for (const p of products || []) {
-          if (p.image_path) {
-            await admin.storage.from('catalog-images').remove([p.image_path]).catch(() => {});
+        // A. Clean up Storage images and public.catalog_image_cleanup
+        // Collect all paths belonging to this tenant:
+        // 1) From catalog_products
+        const productPaths = (products || []).map(p => p.image_path).filter(Boolean);
+
+        // 2) From public.catalog_image_cleanup
+        const { data: cleanupRows, error: cleanupFetchErr } = await admin
+          .from('catalog_image_cleanup')
+          .select('object_path')
+          .eq('tenant_id', createdTenantId);
+        expect(cleanupFetchErr).toBeNull();
+        const cleanupPaths = (cleanupRows || []).map(r => r.object_path).filter(Boolean);
+
+        // 3) Dynamically list storage objects with prefix of this tenant
+        const discoveredStoragePaths = [];
+        const { data: tenantFolders, error: tListErr } = await admin.storage
+          .from('catalog-images')
+          .list(createdTenantId);
+        expect(tListErr).toBeNull();
+        for (const item of tenantFolders || []) {
+          if (item.id) {
+            discoveredStoragePaths.push(`${createdTenantId}/${item.name}`);
+          } else {
+            const { data: subFiles, error: subListErr } = await admin.storage
+              .from('catalog-images')
+              .list(`${createdTenantId}/${item.name}`);
+            expect(subListErr).toBeNull();
+            for (const sub of subFiles || []) {
+              discoveredStoragePaths.push(`${createdTenantId}/${item.name}/${sub.name}`);
+            }
           }
         }
-        await admin.from('image_cleanup_queue').delete().eq('tenant_id', createdTenantId);
-        await admin.from('catalog_images').delete().eq('tenant_id', createdTenantId);
+
+        const allStoragePathsToDelete = Array.from(
+          new Set([...productPaths, ...cleanupPaths, ...discoveredStoragePaths])
+        );
+
+        if (allStoragePathsToDelete.length > 0) {
+          const { error: removeErr } = await admin.storage
+            .from('catalog-images')
+            .remove(allStoragePathsToDelete);
+          expect(removeErr).toBeNull();
+        }
+
+        // Assert Storage has 0 residual files for this tenant
+        const { data: verifyStorageList, error: vStorageErr } = await admin.storage
+          .from('catalog-images')
+          .list(createdTenantId);
+        expect(vStorageErr).toBeNull();
+        let residualStorageFiles = 0;
+        for (const item of verifyStorageList || []) {
+          if (item.id) residualStorageFiles++;
+          else {
+            const { data: sub } = await admin.storage
+              .from('catalog-images')
+              .list(`${createdTenantId}/${item.name}`);
+            residualStorageFiles += (sub || []).length;
+          }
+        }
+        expect(residualStorageFiles).toBe(0);
+
+        // Delete rows from public.catalog_image_cleanup (must be done before deleting tenants due to RESTRICT FK)
+        const { error: cicDelErr } = await admin
+          .from('catalog_image_cleanup')
+          .delete()
+          .eq('tenant_id', createdTenantId);
+        expect(cicDelErr).toBeNull();
+
+        const { count: remCleanup, error: remCleanupErr } = await admin
+          .from('catalog_image_cleanup')
+          .select('*', { count: 'exact', head: true })
+          .eq('tenant_id', createdTenantId);
+        expect(remCleanupErr).toBeNull();
+        expect(remCleanup).toBe(0);
 
         // B. Store variants
         if (productIds.length > 0) {
@@ -399,18 +550,28 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
 
         // L. Confirm zero residual records for exact UUIDs
         if (productIds.length > 0) {
-          const { count: remProds } = await admin
+          const { count: remProds, error: remProdsErr } = await admin
             .from('catalog_products')
             .select('*', { count: 'exact', head: true })
             .in('id', productIds);
+          expect(remProdsErr).toBeNull();
           expect(remProds).toBe(0);
         }
 
-        const { count: remTenants } = await admin
+        const { count: remTenants, error: remTenantsErr } = await admin
           .from('tenants')
           .select('*', { count: 'exact', head: true })
           .eq('id', createdTenantId);
+        expect(remTenantsErr).toBeNull();
         expect(remTenants).toBe(0);
+
+        // M. Confirm historical tenants count is exactly 11 (zero collateral damage)
+        const { count: historicalTenants, error: histErr } = await admin
+          .from('tenants')
+          .select('*', { count: 'exact', head: true })
+          .ilike('name', 'Hamburgueria Premium%');
+        expect(histErr).toBeNull();
+        expect(historicalTenants).toBe(11);
       }
 
       // 2. Remove test auth user and check error property explicitly
@@ -419,4 +580,3 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     }
   }
 });
-

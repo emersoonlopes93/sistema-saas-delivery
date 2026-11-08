@@ -165,3 +165,30 @@ Uma auditoria somente-leitura identificou **11 tenants históricos** gerados por
 
 **Garantia de Não-Interferência:** Nenhum destes 11 registros foi alterado ou excluído.
 **Proposta de Limpeza Separada para Autorização:** Criar script administrativo isolado de deleção referencial restrito a esta lista exata de 11 UUIDs, mediante aprovação prévia do proprietário.
+
+### 3.4. Teardown Rigoroso de Imagens e Validação de Upload Ponta a Ponta
+
+A auditoria identificou referências legadas a tabelas inexistentes (`image_cleanup_queue` e `catalog_images`) no teardown do Playwright. A correção foi implementada em conformidade com o schema real do Supabase DEV:
+
+1. **Contrato Real da Tabela `public.catalog_image_cleanup`:**
+   - Criada na migration `20261105162150_catalog_storage_cleanup.sql`.
+   - Colunas: `tenant_id` (com FK `REFERENCES public.tenants(id) ON DELETE RESTRICT`), `object_path` (`UNIQUE`), `state` (`'pending' | 'completed' | 'failed'`), `attempts`, `next_attempt_at`, `last_error`.
+   - O teardown do E2E agora remove as entradas de `public.catalog_image_cleanup` filtrando estritamente por `tenant_id = createdTenantId`, com verificação explícita de `{ error }` nulo e confirmação residual de 0 registros antes de excluir o tenant.
+2. **Limpeza do Bucket Privado `catalog-images` no Supabase Storage:**
+   - Eliminação de qualquer chamada `.catch(() => {})` silenciosa.
+   - O teardown realiza coleta tríplice de caminhos: caminhos em `catalog_products.image_path`, caminhos em `catalog_image_cleanup.object_path`, e varredura recursiva de objetos em `catalog-images` pelo prefixo `${createdTenantId}/`.
+   - Chamada `admin.storage.from('catalog-images').remove(paths)` com asserção estrita `expect(removeErr).toBeNull()`.
+   - Varredura pós-limpeza confirma **0 objetos residuais** no bucket privado para o prefixo da execução.
+3. **Upload de Imagem Válida na Jornada E2E:**
+   - O teste gera dinamicamente uma imagem PNG descartável de 1x1 pixel (`test-product-<unique>.png`) no diretório temporário do sistema operacional, com magic bytes válidos (`[137, 80, 78, 71, 13, 10, 26, 10]`).
+   - O upload é acionado via input de arquivo (`input[type="file"]`) no editor integrado.
+   - O teste intercepta e valida `POST /catalog/products/:id/image` (200/201, `uploaded: true`) e `GET /catalog/products/:id/image` (200, URL assinada Supabase).
+   - A interface reage exibindo a imagem, o botão "Substituir foto" e o status "Foto cadastrada".
+   - O checklist de qualidade autoritativo valida `Foto do produto` com mensagem `Foto cadastrada.`.
+   - A prévia comercial renderiza a imagem real nos viewports desktop e mobile.
+4. **Sincronização de Concorrência Otimista (`updated_at`):**
+   - Os métodos `CatalogService.uploadImage` e `CatalogService.removeImage` agora retornam o `updated_at` atualizado da linha modificada em `catalog_products`.
+   - O componente `SectionBasics` propaga o novo `updated_at` para `ProductEditor`, sincronizando `lastUpdatedAtRef.current` e evitando conflitos otimistas falsos (`409 Conflict`) no salvamento e publicação subsequentes.
+5. **Garantia de Isolamento Multi-Tenant:**
+   - Contagem de tenants históricos confirmada antes e após a execução do Playwright: **exatamente 11 tenants históricos preservados**.
+   - Zero interferência ou remoção de objetos pertencentes a outros tenants.

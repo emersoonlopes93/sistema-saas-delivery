@@ -25,8 +25,8 @@ export interface SectionBasicsProps {
   categories: CategoryOption[];
   onCategoryCreated: (category: { id: string; name: string }) => void;
   imageUrl: string | null;
-  onImageUploaded: (url: string) => void;
-  onImageRemoved: () => void;
+  onImageUploaded: (url: string, newUpdatedAt?: string) => void;
+  onImageRemoved: (newUpdatedAt?: string) => void;
   disabled?: boolean;
 }
 
@@ -70,7 +70,7 @@ export function SectionBasics({
       const formData = new FormData();
       formData.append('image', file);
 
-      await apiClient<{ cleanupPending: boolean }>(`/catalog/products/${productId}/image`, {
+      const uploadRes = await apiClient<{ cleanupPending: boolean; updated_at?: string }>(`/catalog/products/${productId}/image`, {
         method: 'POST',
         body: formData,
       });
@@ -78,7 +78,7 @@ export function SectionBasics({
       // Refresh signed URL
       const signed = await apiClient<{ url: string | null }>(`/catalog/products/${productId}/image`);
       if (signed.url) {
-        onImageUploaded(signed.url);
+        onImageUploaded(signed.url, uploadRes.updated_at);
       }
     } catch (err) {
       setImageError(err instanceof Error ? err.message : 'Falha ao enviar imagem');
@@ -98,10 +98,10 @@ export function SectionBasics({
     setImageError('');
 
     try {
-      await apiClient(`/catalog/products/${productId}/image`, {
+      const removeRes = await apiClient<{ removed: boolean; cleanupPending: boolean; updated_at?: string }>(`/catalog/products/${productId}/image`, {
         method: 'DELETE',
       });
-      onImageRemoved();
+      onImageRemoved(removeRes.updated_at);
     } catch (err) {
       setImageError(err instanceof Error ? err.message : 'Falha ao remover imagem');
     } finally {
