@@ -16,9 +16,9 @@ module.exports = defineConfig({
       command: 'node dist/main.js',
       cwd: path.join(root, 'apps/api'),
       url: 'http://127.0.0.1:3001/api/health',
-      // Isolated E2E run only: validates the visual/functional journey, NOT transactional publication.
-      // The API accepts this fallback only when NODE_ENV=test and never in production.
-      env: { NODE_ENV: 'test', ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true', ...process.env },
+      // E2E run with REAL database transactional RPC (publish_catalog_product).
+      // Fallback is disabled: publication runs 100% atomically against DEV PostgreSQL.
+      env: { NODE_ENV: 'test', ...process.env },
       timeout: 60000,
       reuseExistingServer: reuseServer,
       stdout: 'pipe',

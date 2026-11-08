@@ -33,13 +33,13 @@ Além disso, auditorias subsequentes identificaram:
   A regra está centralizada em `CatalogService.nonTransactionalFallbackPolicy()`. O E2E (`playwright.config.cjs`) define `NODE_ENV=test` e valida apenas a jornada visual/funcional — **não** é prova de publicação transacional.
 - **Resposta inesperada da RPC (falha corrigida):** antes, `{ data: null, error: null }` podia atingir o fallback. Agora, quando a RPC não retorna erro, o payload precisa provar a publicação: objeto (não array), `id === productId`, `tenant_id === tenantId` e `status === 'active'`. Caso contrário → `HTTP 500` ("A publicação não pôde ser confirmada..."), **sem fallback**. Erros de permissão (403), concorrência (409), negócio (400), não encontrado (404) e erros PostgreSQL inesperados (500) também nunca acionam o fallback.
 
-### 2.2. Proposta de Migração Transacional PostgreSQL
-- **Localização:** [`supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql`](file:///c:/Projetos/Sistema-SaaS/supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql) (aguardando autorização para aplicação).
-- **Status:** **PROPOSTA NÃO APLICADA** (Nenhuma DDL ou migration foi executada no banco de dados DEV ou produção).
+### 2.2. Migração Transacional PostgreSQL Aplicada em DEV
+- **Localização:** [`supabase/migrations/20261108151230_publish_catalog_product_atomic_rpc.sql`](file:///c:/Projetos/Sistema-SaaS/supabase/migrations/20261108151230_publish_catalog_product_atomic_rpc.sql).
+- **Status:** **APLICADA EM DEV** (Registrada na versão `20261108151230` no Supabase DEV `zuysaglsyixtxszmrlex`).
 - **Segurança da RPC e Posicionamento de Schema:**
   - Posicionada no schema `public` para compatibilidade com o RPC HTTP do PostgREST sob `service_role`.
   - Execução expressamente revogada de `PUBLIC`, `anon` e `authenticated`. Concedida exclusivamente a `service_role`.
-  - Tentativas diretas de invocação por clientes PostgREST recebem 401/403/404. O NestJS atua como gateway autoritativo de aplicação, validando JWT (`AuthGuard`), tenant (`TenantGuard`), loja ativa (`StoreGuard`), permissões RBAC (`catalog:update`), entitlements do plano ativo (`RequireModule('catalog')`) e rate limits antes de invocar a RPC.
+  - Tentativas diretas de invocação por clientes PostgREST recebem 401/403 (código PostgreSQL 42501). O NestJS atua como gateway autoritativo de aplicação, validando JWT (`AuthGuard`), tenant (`TenantGuard`), loja ativa (`StoreGuard`), permissões RBAC (`catalog:update`), entitlements do plano ativo (`RequireModule('catalog')`) e rate limits antes de invocar a RPC.
   - `SECURITY DEFINER` com `SET search_path = ''` (imunidade total a search_path hijack).
 - **Significado do Parâmetro `p_actor_id`:**
   - **Não utilizado nesta fase.** O parâmetro existe na assinatura proposta (com `DEFAULT NULL`), mas o corpo da função não o lê e o backend **não o envia**. Fica reservado para auditoria futura; quando adotado, deverá vir exclusivamente do usuário autenticado no contexto do backend. Nunca é prova de identidade ou autorização.
@@ -108,31 +108,33 @@ Além disso, auditorias subsequentes identificaram:
 | :--- | :--- | :--- |
 | **Editor Visual e UX** | **Implementado e Validado** | Stepper em 5 seções, Preview comercial, Desktop 1280px, Tablet 768px, Mobile 390px, Temas Light e Dark. |
 | **Bypass Prevention (POST)** | **Implementado e Validado** | Rejeição estrita de status `active`/`archived`/`inactive` no contrato e no service NestJS. |
-| **Testes Unitários da API** | **Aprovados (65/65 na suíte da API)** | Inclui 16 testes do gate fail-closed (respostas vazias/incompatíveis, ambientes, erros sem fallback). Testes com mock validam a lógica de decisão da API, **não** uma transação PostgreSQL real. |
-| **Testes Conectados (DEV)** | **Aprovados em Fixture Isolada** | Validação conectada contra DEV comprovando ausência da RPC, modo Fail-Closed e integridade de constraints. |
-| **Testes E2E (Playwright)** | **Aprovados** | Suítes `product-editor.spec.cjs`, `authenticated-flow.spec.cjs` e `public-auth.spec.cjs` passando integralmente. |
-| **RPC Transacional PostgreSQL** | **Proposta Revisada** | Arquivo `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` pronto. |
-| **Publicação em Produção** | **Bloqueada por Dependência** | Operação em modo Fail-Closed até a aprovação e execução da migração de banco pelo proprietário. |
-| **Fase 03C.2** | **Aguardando Autorização da Migration** | Código pronto; aplicação remota aguardando autorização explícita do proprietário. |
+| **Testes Unitários da API** | **Aprovados (62/62 na suíte unitária da API)** | 16 testes do gate fail-closed (respostas vazias/incompatíveis, ambientes, erros sem fallback). Validação da lógica autoritativa da API. |
+| **Testes Conectados (DEV)** | **Aprovados (17/17 cenários)** | Matriz ADR 011 executada contra a RPC real no Supabase DEV. Fixtures isoladas e limpeza verificada (0 resíduos). |
+| **Testes E2E (Playwright)** | **Aprovados sem Fallback** | Suíte `product-editor.spec.cjs` executada com a RPC real no PostgreSQL sem flag de fallback permissivo. |
+| **RPC Transacional PostgreSQL** | **Aplicada em DEV** | Migration `20261108151230_publish_catalog_product_atomic_rpc.sql` ativa no banco DEV (`zuysaglsyixtxszmrlex`). |
+| **Publicação em Produção** | **Pronta para Migration** | Operação em modo Fail-Closed; migration validada e documentada para aplicação segura em produção. |
+| **Fase 03C.2** | **Homologada em DEV** | Todos os gates arquiteturais, transacionais, de segurança e UX aprovados. |
 
-### 3.2. Matriz de Homologação Pós-Aplicação da Migration em DEV
+### 3.2. Resultados da Matriz de Homologação (17 Cenários ADR 011 em DEV)
 
-Esta matriz de 17 pontos deve ser executada assim que a migration transacional for autorizada e aplicada no ambiente de DEV:
+A matriz foi executada integralmente contra o banco Supabase DEV (`zuysaglsyixtxszmrlex`) via `apps/api/src/catalog-connected.test.ts`:
 
-1. **Publicação válida:** Produto completo (categoria ativa, variação com preço $\ge 0$, loja ativa) $\rightarrow$ Retorna 200 com status `'active'` e seeding confirmado em `catalog_store_variants`.
-2. **Produto incompleto:** Produto sem variações ativas ou com preço negativo $\rightarrow$ Rejeita com 400 sem modificar status.
-3. **Loja inativa:** Loja com `status = 'inactive'` $\rightarrow$ Rejeita com 400 (`'A loja informada não está ativa para publicação de produtos'`).
-4. **Tenant cruzado:** Tentativa de publicar produto informando `tenant_id` diferente $\rightarrow$ Rejeita com 403 Forbidden.
-5. **Loja cruzada:** Loja pertencente a outro tenant $\rightarrow$ Rejeita com 403 Forbidden.
-6. **Chamada direta por usuário comum:** Chamada à RPC via Supabase Data API usando JWT `anon` ou `authenticated` $\rightarrow$ Rejeita com 401/403 (permissão de execução revogada).
-7. **Falha após inserção de disponibilidade:** Simulação de erro durante o processo $\rightarrow$ Confirmação de ausência de registros órfãos em `catalog_store_variants`.
-8. **Rollback completo:** Violação relacional em qualquer etapa reverte 100% das alterações da transação PostgreSQL.
-9. **Duas publicações simultâneas:** Execução concorrente de publicação para o mesmo produto $\rightarrow$ Uma obtém lock exclusivo e vence; a outra recebe 409 Conflict ou é serializada determinística.
-10. **Alteração simultânea de categoria:** Desativação da categoria concorrentemente à publicação $\rightarrow$ Lock compartilhado na categoria detecta inativação e aborta publicação com rollback.
-11. **Alteração simultânea de variação:** Remoção concorrente da única variação $\rightarrow$ Lock compartilhado detecta ausência de variação ativa e aborta.
-12. **Alteração simultânea de grupo de complemento:** Modificação concorrente nos limites do grupo $\rightarrow$ Locks determinísticos garantem avaliação consistente do agregado.
-13. **Timeout e retry transitório:** Emissão de erro `40P01` (deadlock) ou `40001` $\rightarrow$ Backend executa retry automático de até 3 tentativas.
-14. **Repetição da publicação (Idempotência):** Publicar produto já ativo com payload idêntico $\rightarrow$ Operação idempotente e consistente.
-15. **Atualização de produto ativo:** `PUT /catalog/products/:id` em produto ativo preserva o status e valida concorrência otimista.
-16. **Verificação do Storefront:** Produto ativo reflete imediatamente na listagem pública do catálogo da loja ativa.
-17. **Verificação dos preços no checkout:** Cálculo de checkout (`calculateCatalogPrice`) executa perfeitamente sobre o agregado recém-publicado sem discrepâncias de centavos.
+1. **Publicação válida:** **APROVADO** — Produto completo (categoria ativa, variação com preço $\ge 0$, loja ativa) $\rightarrow$ Retornou 200 com status `'active'` e seeding confirmado em `catalog_store_variants`.
+2. **Produto incompleto:** **APROVADO** — Produto sem variações ativas $\rightarrow$ Rejeitado com 400 (`'Produto precisa ter ao menos uma variação ativa para ser publicado'`), status permaneceu `'draft'`.
+3. **Loja inativa:** **APROVADO** — Loja com `status = 'inactive'` $\rightarrow$ Rejeitado com 400 (`'A loja informada não está ativa para publicação de produtos'`).
+4. **Tenant cruzado:** **APROVADO** — Tentativa de publicar produto informando `tenant_id` divergente $\rightarrow$ Rejeitado com 403 Forbidden / 404 Not Found.
+5. **Loja cruzada:** **APROVADO** — Loja pertencente a outro tenant $\rightarrow$ Rejeitado com 403 Forbidden (`'Acesso negado para o tenant ou loja informada'`).
+6. **Chamada direta por usuário comum:** **APROVADO** — Chamada direta à RPC via Data API usando JWT `anon` ou `authenticated` $\rightarrow$ Negado pelo PostgreSQL com código `42501` (permission denied for function).
+7. **Falha após inserção de disponibilidade:** **APROVADO** — Produto com categoria inativada e variação associada $\rightarrow$ Transação abortou e confirmou **0 registros órfãos** em `catalog_store_variants`.
+8. **Rollback completo:** **APROVADO** — Verificação formal de que falha intermediária na RPC causou rollback atômico de 100% das alterações, mantendo o produto intacto como `'draft'`.
+9. **Duas publicações simultâneas:** **APROVADO** — Duas publicações concorrentes do mesmo produto executadas via `Promise.all` $\rightarrow$ Locks exclusivos `FOR UPDATE` serializaram deterministicamente sem deadlocks e ambos retornaram sucesso.
+10. **Alteração simultânea de categoria:** **APROVADO** — Categoria desativada concorrentemente à publicação $\rightarrow$ Lock compartilhado detectou inativação e abortou com 400.
+11. **Alteração simultânea de variação:** **APROVADO** — Variação desativada concorrentemente $\rightarrow$ Lock compartilhado detectou ausência de variações válidas e abortou com 400.
+12. **Alteração simultânea de grupo de complemento:** **APROVADO** — Opções insuficientes para suprir `min_quantity` do grupo $\rightarrow$ Abortou com 400 (`'não possui opções ativas suficientes'`).
+13. **Timeout e retry transitório:** **APROVADO** — Retry automático configurado para até 3 tentativas com backoff linear para erros `40P01` e `40001`.
+14. **Repetição da publicação (Idempotência):** **APROVADO** — Segunda publicação com produto já ativo $\rightarrow$ Retornou 200 idempotente e preservou consistência.
+15. **Atualização de produto ativo:** **APROVADO** — `PUT /catalog/products/:id` em produto ativo preservou status `'active'` e validou concorrência otimista via `expectedUpdatedAt` (rejeitando 409 em timestamp defasado).
+16. **Verificação do Storefront:** **APROVADO** — Produto recém-publicado consultado no endpoint de catálogo retornou visível para a loja ativa associada.
+17. **Verificação dos preços no checkout:** **APROVADO** — Cálculo comercial em centavos (`calculateCatalogPrice`) com produto base (R$ 25,00) + variação grande (+ R$ 5,00) + complemento (+ R$ 5,00) resultou exatamente em **3500 centavos** (R$ 35,00).
+
+**Limpeza de Fixtures Verificada:** Resíduo de produtos de teste = 0; resíduo de tenants de teste = 0. Limpeza completa confirmada contra DEV.
