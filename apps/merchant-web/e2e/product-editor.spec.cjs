@@ -296,9 +296,126 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
     });
 
   } finally {
-    // Cleanup created test user
-    if (createdUser?.data?.user?.id) {
-      await admin.auth.admin.deleteUser(createdUser.data.user.id).catch(() => {});
+    // RIGOROUS TEARDOWN: Clean up ALL dependencies created by THIS execution using exact UUIDs.
+    // Zero wildcard/pattern deletes. Verify error on every delete.
+    const userId = createdUser?.data?.user?.id;
+    if (userId) {
+      // 1. Discover the exact tenant ID created for this user (if onboarding completed or was started)
+      let createdTenantId = null;
+      const { data: memberships, error: memErr } = await admin
+        .from('tenant_memberships')
+        .select('tenant_id')
+        .eq('user_id', userId);
+
+      if (!memErr && memberships && memberships.length > 0) {
+        createdTenantId = memberships[0].tenant_id;
+      }
+
+      if (createdTenantId) {
+        // Collect exact UUIDs for this tenant's entities
+        const { data: stores } = await admin.from('stores').select('id').eq('tenant_id', createdTenantId);
+        const storeIds = (stores || []).map(s => s.id);
+
+        const { data: products } = await admin.from('catalog_products').select('id, image_path').eq('tenant_id', createdTenantId);
+        const productIds = (products || []).map(p => p.id);
+
+        const { data: categories } = await admin.from('catalog_categories').select('id').eq('tenant_id', createdTenantId);
+        const categoryIds = (categories || []).map(c => c.id);
+
+        const { data: groups } = await admin.from('catalog_modifier_groups').select('id').eq('tenant_id', createdTenantId);
+        const groupIds = (groups || []).map(g => g.id);
+
+        // A. Clean up Storage images and image tables if any exist for this tenant
+        for (const p of products || []) {
+          if (p.image_path) {
+            await admin.storage.from('catalog-images').remove([p.image_path]).catch(() => {});
+          }
+        }
+        await admin.from('image_cleanup_queue').delete().eq('tenant_id', createdTenantId);
+        await admin.from('catalog_images').delete().eq('tenant_id', createdTenantId);
+
+        // B. Store variants
+        if (productIds.length > 0) {
+          const { error: svErr } = await admin.from('catalog_store_variants').delete().in('product_id', productIds);
+          expect(svErr).toBeNull();
+        }
+
+        // C. Product groups associations
+        if (productIds.length > 0) {
+          const { error: pgErr } = await admin.from('catalog_product_groups').delete().in('product_id', productIds);
+          expect(pgErr).toBeNull();
+        }
+
+        // D. Modifier options & groups
+        if (groupIds.length > 0) {
+          const { error: moErr } = await admin.from('catalog_modifier_options').delete().in('group_id', groupIds);
+          expect(moErr).toBeNull();
+
+          const { error: mgErr } = await admin.from('catalog_modifier_groups').delete().in('id', groupIds);
+          expect(mgErr).toBeNull();
+        }
+
+        // E. Variants
+        if (productIds.length > 0) {
+          const { error: vErr } = await admin.from('catalog_variants').delete().in('product_id', productIds);
+          expect(vErr).toBeNull();
+        }
+
+        // F. Products
+        if (productIds.length > 0) {
+          const { error: pErr } = await admin.from('catalog_products').delete().in('id', productIds);
+          expect(pErr).toBeNull();
+        }
+
+        // G. Categories
+        if (categoryIds.length > 0) {
+          const { error: cErr } = await admin.from('catalog_categories').delete().in('id', categoryIds);
+          expect(cErr).toBeNull();
+        }
+
+        // H. Store order settings, store memberships, and stores
+        if (storeIds.length > 0) {
+          const { error: soErr } = await admin.from('store_order_settings').delete().in('store_id', storeIds);
+          expect(soErr).toBeNull();
+
+          const { error: smErr } = await admin.from('store_memberships').delete().in('store_id', storeIds);
+          expect(smErr).toBeNull();
+
+          const { error: sErr } = await admin.from('stores').delete().in('id', storeIds);
+          expect(sErr).toBeNull();
+        }
+
+        // I. Tenant memberships
+        const { error: tmErr } = await admin.from('tenant_memberships').delete().eq('tenant_id', createdTenantId);
+        expect(tmErr).toBeNull();
+
+        // J. Subscriptions
+        const { error: subErr } = await admin.from('subscriptions').delete().eq('tenant_id', createdTenantId);
+        expect(subErr).toBeNull();
+
+        // K. Tenant
+        const { error: tErr } = await admin.from('tenants').delete().eq('id', createdTenantId);
+        expect(tErr).toBeNull();
+
+        // L. Confirm zero residual records for exact UUIDs
+        if (productIds.length > 0) {
+          const { count: remProds } = await admin
+            .from('catalog_products')
+            .select('*', { count: 'exact', head: true })
+            .in('id', productIds);
+          expect(remProds).toBe(0);
+        }
+
+        const { count: remTenants } = await admin
+          .from('tenants')
+          .select('*', { count: 'exact', head: true })
+          .eq('id', createdTenantId);
+        expect(remTenants).toBe(0);
+      }
+
+      // 2. Remove test auth user and check error property explicitly
+      const { error: userDelErr } = await admin.auth.admin.deleteUser(userId);
+      expect(userDelErr).toBeNull();
     }
   }
 });

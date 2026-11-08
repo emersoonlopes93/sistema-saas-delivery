@@ -19,7 +19,7 @@
     - Estratégia de retry transitório na API para `40P01` (deadlock) e `40001` (serialization failure): até 3 tentativas, backoff linear sem jitter, com mapeamento para `HTTP 409 Conflict`.
   - Centralização de transições de status: `PUT /catalog/products/:id` utiliza `updateProductInputSchema` (onde `status` é opcional e não possui valor padrão), preservando o status ativo de produtos editados e delegando tentativas de ativação direta ao mesmo gate autoritativo de publicação.
   - Bloqueio otimista de concorrência ponta a ponta via `expectedUpdatedAt` (retornando `HTTP 409 Conflict` em caso de concorrência tanto na edição quanto na publicação).
-  - Documentação da fronteira arquitetural: alterações em sub-entidades (variações/complementos) de produtos já ativos persistem diretamente nas tabelas de catálogo por ausência de schema de staging de agregado.
+  - Documentação da fronteira arquitetural: os locks pessimistas no PostgreSQL (`FOR UPDATE`, `FOR SHARE`) atuam como barreira estrita de isolamento ACID durante o ciclo de vida da transação da RPC; após o commit, os locks são liberados. Alterações imediatas em sub-entidades (variações/complementos) de produtos já ativos persistem diretamente nas tabelas de catálogo por ausência de schema de staging de agregado (`catalog_product_drafts`), sendo filtradas dinamicamente no momento da leitura pelo Storefront (`PublicCatalogService.menu`).
 
 - **Rotas e Shell Administrativo:**
   - `/catalog/products/new`: criação com 5 etapas guiadas (Informações básicas, Tamanhos e preços, Complementos, Disponibilidade na loja e Revisão/Publicação).
@@ -32,16 +32,17 @@
   - Testes da API: `pnpm --filter @saas/api test` concluído com EXIT 0 (79/79 testes passando, incluindo 62 unitários e 17 conectados contra a RPC real do PostgreSQL).
   - Testes conectados pós-migration (`catalog-connected.test.ts`): 17/17 cenários da matriz ADR 011 executados e aprovados contra o banco DEV real com isolamento estrito:
     - Prevenção de escrita parcial e integridade: checagens relacionais prévias da RPC abortam antes do seeding; status 'draft' preservado no PostgreSQL com 0 registros órfãos em `catalog_store_variants`.
-    - Concorrência entre sessões independentes comprovada: publicações concorrentes serializadas com determinismo (ambas as respostas validadas com status 'active' e zero duplicações no banco); inativações simultâneas em sessões paralelas de categorias, variações e grupos de complementos avaliadas deterministicamente pelos locks PostgreSQL.
+    - Concorrência entre sessões independentes comprovada: publicações concorrentes serializadas com determinismo (ambas as respostas validadas com status 'active' e zero duplicações no banco); inativações simultâneas em sessões paralelas de categorias, variações e grupos de complementos avaliadas deterministicamente pelos locks PostgreSQL com checagem de erro nulo (`deactResult.value.error === null`), confirmação no PostgreSQL e validação do comportamento do Storefront.
     - Segurança e RBAC comprovados: chamadas diretas anon E authenticated negadas pelo PostgreSQL com código `42501` (sessão JWT real criada para usuário temporário); chamadas com tenant/loja cruzados bloqueadas com 403 Forbidden.
     - Execução da rotina de retry: retentativa após erro transitório `40P01` comprovada com 2 chamadas e sucesso; persistência de 3 erros esgota tentativas com HTTP 409 Conflict.
     - Storefront e checkout integrados: consulta bem-sucedida aos endpoints públicos do storefront (`PublicCatalogService.menu` e `product`) e cálculo do checkout via serviço real em centavos inteiros (3600¢ = R$ 36,00).
-    - Limpeza de fixtures estrita por identificadores exatos: exclusão restrita aos UUIDs criados pela execução (sem wildcards em slugs); verificação final de resíduos no banco DEV = 0 produtos e 0 tenants.
+    - Limpeza de fixtures estrita por identificadores exatos: exclusão restrita aos UUIDs criados pela execução (sem wildcards em slugs); verificação do resultado de `deleteUser`; contagem residual no banco DEV = 0 produtos e 0 tenants.
   - Testes do monorepo: `pnpm -r run test` concluído com EXIT 0 em todos os 11 pacotes do workspace.
   - Testes E2E no Playwright:
-    - `product-editor.spec.cjs`: 1 passed (1.8m) — executado contra a aplicação integrada e a RPC real do banco com `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'false'` forçado, `reuseExistingServer: false`, conexão exclusiva ao Supabase DEV, interceptação da resposta de publicação e verificação de integridade no banco.
+    - `product-editor.spec.cjs`: 1 passed (1.8m) — executado contra a aplicação integrada e a RPC real do banco com `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'false'` forçado, `reuseExistingServer: false`, conexão exclusiva ao Supabase DEV, interceptação da resposta de publicação, verificação de integridade no banco e teardown referencial completo (limpando tenant, loja, categoria, produto, variantes, complementos, storage e auth user por UUID exato). Resíduos da execução atual = 0.
     - `authenticated-flow.spec.cjs`: 1 passed (2.6m) — regressão completa de onboarding, autenticação, catálogo, pedidos e configurações administrativas.
     - `public-auth.spec.cjs`: 4 passed (2.5s) — rotas públicas, recuperação de senha e alternância de temas.
+  - Preservação de registros históricos: identificados 11 tenants legados pré-existentes (`Hamburgueria Premium <id>`), preservados sem alterações; plano de limpeza separado documentado na ADR 011 para aprovação.
 
 ## Fase 02A.2 — refatoração administrativa (05/11/2026)
 

@@ -456,7 +456,7 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
     await t.test('Cenário 10: Concorrência real entre sessões - inativação simultânea de categoria', async () => {
       const dynamicCatId = randomUUID();
       exactCategoryIds.push(dynamicCatId);
-      await adminClient.from('catalog_categories').insert({
+      const { error: insCatErr } = await adminClient.from('catalog_categories').insert({
         id: dynamicCatId,
         tenant_id: primaryTenantId,
         name: `Cat Dinâmica Concorrente ${nonce}`,
@@ -464,6 +464,7 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
         active: true, // starts active
         position: 10,
       });
+      assert.equal(insCatErr, null);
 
       const prod = await createTestProduct(primaryTenantId, dynamicCatId, 'Burger Concorrente Cat Cenário 10');
       await createTestVariant(primaryTenantId, prod.id, 'Padrão', 2500, true);
@@ -474,23 +475,61 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
         catalogService.publishProduct(primaryTenantId, activeStoreId, prod.id),
       ]);
 
-      assert.equal(deactResult.status, 'fulfilled', 'Desativação da categoria deve ser processada');
+      // 1. Confirm that Session A update succeeded without database error
+      assert.equal(deactResult.status, 'fulfilled', 'Sessão A deve resolver');
+      const deactValue = (deactResult as PromiseFulfilledResult<any>).value;
+      assert.equal(deactValue.error, null, `Desativação da categoria falhou no banco: ${deactValue.error?.message}`);
 
-      // The outcome is deterministic:
-      // If publish acquired FOR SHARE lock on category before deactivation, publish succeeded (status active).
-      // If deactivation committed before publish checked category, publish failed with 400.
+      // 2. Direct PostgreSQL confirmation: category active state is strictly false
+      const { data: catInDb, error: catFetchErr } = await adminClient
+        .from('catalog_categories')
+        .select('active')
+        .eq('id', dynamicCatId)
+        .single();
+      assert.equal(catFetchErr, null);
+      assert.equal(catInDb?.active, false, 'A categoria deve estar estritamente inativa no PostgreSQL');
+
+      // 3. Inspect publication result and product final state
+      const { data: prodInDb, error: prodFetchErr } = await adminClient
+        .from('catalog_products')
+        .select('status')
+        .eq('id', prod.id)
+        .single();
+      assert.equal(prodFetchErr, null);
+
       if (pubResult.status === 'fulfilled') {
-        const pub = pubResult.value;
-        assert.equal(pub.status, 'active');
+        // Publish acquired FOR SHARE lock on category BEFORE Session A committed deactivation.
+        // During the RPC transaction, the category was active, so the publish succeeded.
+        // NOTE ON ARCHITECTURAL BOUNDARY:
+        // The PostgreSQL lock protects atomicity during transaction execution.
+        // Once committed, subsequent transactions can mutate dependencies (e.g. deactivate the category)
+        // because there is no staging engine or trigger freezing dependencies of active products.
+        assert.equal(pubResult.value.status, 'active');
+        assert.equal(prodInDb?.status, 'active', 'Produto foi ativado antes da desativação da categoria ser efetivada');
+
+        // Storefront query at runtime dynamically filters out products whose category is inactive:
+        const menuAfter = await publicCatalogService.menu(primaryTenantSlug, activeStoreSlug, 0);
+        const inMenu = menuAfter.products.some(p => p.id === prod.id && p.available === true);
+        assert.equal(inMenu, false, 'Runtime do Storefront oculta produtos cuja categoria está inativa, mesmo que o produto esteja marcado como active');
       } else {
-        const err = pubResult.reason;
+        // Session A committed deactivation BEFORE publish locked the category.
+        // The RPC detected v_category.active = false and aborted with HTTP 400.
+        const err = (pubResult as PromiseRejectedResult).reason;
         assert.ok(
           err instanceof BadRequestException && err.message.includes('está inativa'),
           `Esperado erro de categoria inativa, recebido: ${err?.message}`
         );
+        assert.equal(prodInDb?.status, 'draft', 'Status deve permanecer draft quando a publicação é rejeitada');
+
+        // Verify no orphaned store_variants
+        const { count: svCount } = await adminClient
+          .from('catalog_store_variants')
+          .select('*', { count: 'exact', head: true })
+          .eq('product_id', prod.id);
+        assert.equal(svCount, 0, 'Zero store_variants em caso de rejeição prévia');
       }
 
-      recordScenario(10, 'Alteração simultânea de categoria', 'CONCORRENCIA_SESSOES', 'APROVADO', 'Sessões independentes executadas simultaneamente; lock compartilhado garantiu consistência');
+      recordScenario(10, 'Alteração simultânea de categoria', 'CONCORRENCIA_SESSOES', 'APROVADO', 'Sessões independentes verificadas no banco; distinção temporal pré/pós publicação comprovada');
     });
 
     // ===================================================================================
@@ -506,20 +545,52 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
         catalogService.publishProduct(primaryTenantId, activeStoreId, prod.id),
       ]);
 
-      assert.equal(deactResult.status, 'fulfilled', 'Desativação da variação deve ser processada');
+      // 1. Confirm that Session A update succeeded without database error
+      assert.equal(deactResult.status, 'fulfilled', 'Sessão A deve resolver');
+      const deactValue = (deactResult as PromiseFulfilledResult<any>).value;
+      assert.equal(deactValue.error, null, `Desativação da variação falhou no banco: ${deactValue.error?.message}`);
 
-      // Deterministic outcome governed by PostgreSQL lock on variants
+      // 2. Direct PostgreSQL confirmation: variant active state is strictly false
+      const { data: varInDb, error: varFetchErr } = await adminClient
+        .from('catalog_variants')
+        .select('active')
+        .eq('id', var1.id)
+        .single();
+      assert.equal(varFetchErr, null);
+      assert.equal(varInDb?.active, false, 'A variação deve estar estritamente inativa no PostgreSQL');
+
+      // 3. Inspect publication result and product final state
+      const { data: prodInDb, error: prodFetchErr } = await adminClient
+        .from('catalog_products')
+        .select('status')
+        .eq('id', prod.id)
+        .single();
+      assert.equal(prodFetchErr, null);
+
       if (pubResult.status === 'fulfilled') {
         assert.equal(pubResult.value.status, 'active');
+        assert.equal(prodInDb?.status, 'active');
+
+        // Storefront runtime check: with variant now inactive, storefront price / product details should reflect unavailability
+        const menuData = await publicCatalogService.menu(primaryTenantSlug, activeStoreSlug, 0);
+        const item = menuData.products.find(p => p.id === prod.id);
+        assert.equal(item?.available, false, 'Storefront marca produto como indisponível quando todas as variações estão inativas');
       } else {
-        const err = pubResult.reason;
+        const err = (pubResult as PromiseRejectedResult).reason;
         assert.ok(
           err instanceof BadRequestException && err.message.includes('ao menos uma variação'),
           `Esperado erro de variação inativa, recebido: ${err?.message}`
         );
+        assert.equal(prodInDb?.status, 'draft', 'Status deve permanecer draft');
+
+        const { count: svCount } = await adminClient
+          .from('catalog_store_variants')
+          .select('*', { count: 'exact', head: true })
+          .eq('product_id', prod.id);
+        assert.equal(svCount, 0, 'Zero store_variants em caso de rejeição prévia');
       }
 
-      recordScenario(11, 'Alteração simultânea de variação', 'CONCORRENCIA_SESSOES', 'APROVADO', 'Sessões independentes executadas simultaneamente; lock nas variações preveniu corrupção');
+      recordScenario(11, 'Alteração simultânea de variação', 'CONCORRENCIA_SESSOES', 'APROVADO', 'Sessões independentes verificadas no banco; lock nas variações e reflexo no storefront validados');
     });
 
     // ===================================================================================
@@ -531,7 +602,7 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
 
       const groupId = randomUUID();
       createdGroupIds.push(groupId);
-      await adminClient.from('catalog_modifier_groups').insert({
+      const { error: insGErr } = await adminClient.from('catalog_modifier_groups').insert({
         id: groupId,
         tenant_id: primaryTenantId,
         name: `Molhos Obrigatórios ${nonce}`,
@@ -541,22 +612,25 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
         max_per_option: 1,
         active: true,
       });
+      assert.equal(insGErr, null);
 
-      await adminClient.from('catalog_product_groups').insert({
+      const { error: insPGErr } = await adminClient.from('catalog_product_groups').insert({
         tenant_id: primaryTenantId,
         product_id: prod.id,
         group_id: groupId,
         position: 0,
       });
+      assert.equal(insPGErr, null);
 
       // Insert 2 active options (capacity = 2, meeting min_quantity = 2)
       const opt1Id = randomUUID();
       const opt2Id = randomUUID();
       createdOptionIds.push(opt1Id, opt2Id);
-      await adminClient.from('catalog_modifier_options').insert([
+      const { error: insOptErr } = await adminClient.from('catalog_modifier_options').insert([
         { id: opt1Id, tenant_id: primaryTenantId, group_id: groupId, name: 'Molho Barbecue', price_cents: 300, active: true },
         { id: opt2Id, tenant_id: primaryTenantId, group_id: groupId, name: 'Molho Alho', price_cents: 300, active: true },
       ]);
+      assert.equal(insOptErr, null);
 
       // Concurrently execute: Session A inactives option 2 (reducing capacity to 1 < min_quantity 2), Session B publishes
       const [deactResult, pubResult] = await Promise.allSettled([
@@ -564,16 +638,38 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
         catalogService.publishProduct(primaryTenantId, activeStoreId, prod.id),
       ]);
 
-      assert.equal(deactResult.status, 'fulfilled', 'Desativação da opção deve ser processada');
+      // 1. Confirm that Session A update succeeded without database error
+      assert.equal(deactResult.status, 'fulfilled', 'Sessão A deve resolver');
+      const deactValue = (deactResult as PromiseFulfilledResult<any>).value;
+      assert.equal(deactValue.error, null, `Desativação da opção falhou no banco: ${deactValue.error?.message}`);
+
+      // 2. Direct PostgreSQL confirmation: option 2 active state is strictly false
+      const { data: optInDb, error: optFetchErr } = await adminClient
+        .from('catalog_modifier_options')
+        .select('active')
+        .eq('id', opt2Id)
+        .single();
+      assert.equal(optFetchErr, null);
+      assert.equal(optInDb?.active, false, 'A opção de complemento deve estar estritamente inativa no PostgreSQL');
+
+      // 3. Inspect publication result and product final state
+      const { data: prodInDb, error: prodFetchErr } = await adminClient
+        .from('catalog_products')
+        .select('status')
+        .eq('id', prod.id)
+        .single();
+      assert.equal(prodFetchErr, null);
 
       if (pubResult.status === 'fulfilled') {
         assert.equal(pubResult.value.status, 'active');
+        assert.equal(prodInDb?.status, 'active');
       } else {
-        const err = pubResult.reason;
+        const err = (pubResult as PromiseRejectedResult).reason;
         assert.ok(
           err instanceof BadRequestException && err.message.includes('opções ativas suficientes'),
           `Esperado erro de opções insuficientes, recebido: ${err?.message}`
         );
+        assert.equal(prodInDb?.status, 'draft', 'Status deve permanecer draft');
       }
 
       recordScenario(12, 'Alteração simultânea de grupo', 'CONCORRENCIA_SESSOES', 'APROVADO', 'Locks determinísticos de grupos/opções mantiveram avaliação consistente do agregado');
@@ -817,11 +913,13 @@ test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supaba
       if (tDelErr) console.error(`[TEARDOWN ERRO] tenants: ${tDelErr.message}`);
     }
 
-    // 6. Remove test auth users
+    // 6. Remove test auth users and check error property explicitly
     for (const userId of createdUserIds) {
-      await adminClient.auth.admin.deleteUser(userId).catch(err => {
-        console.error(`[TEARDOWN ERRO] auth user ${userId}: ${err.message}`);
-      });
+      const { error: userDelErr } = await adminClient.auth.admin.deleteUser(userId);
+      if (userDelErr) {
+        console.error(`[TEARDOWN ERRO] auth user ${userId}: ${userDelErr.message}`);
+      }
+      assert.equal(userDelErr, null, `Exclusão do usuário Auth de teste ${userId} deve suceder sem erro`);
     }
 
     // 7. Verify residual fixture count strictly for the exact UUIDs created

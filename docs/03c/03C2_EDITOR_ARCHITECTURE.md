@@ -88,7 +88,11 @@ Além disso, auditorias subsequentes identificaram:
 
 ### 2.6. Isolamento e Limitações na Edição de Produtos Ativos
 - **Status Ativo Preservado:** Edições de produtos ativos nunca rebaixam o produto para rascunho.
-- **Fronteira Arquitetural de Staging:** O schema de banco de dados atual não possui tabelas de staging de agregado (`catalog_product_drafts`). Portanto, alterações imediatas em variações ou complementos de um produto ativo aplicam-se diretamente ao catálogo persistido. Essa limitação está documentada e não é simulada como transacional. Uma fase futura (Fase 03D / versionamento de catálogo) poderá introduzir ramificações completas de rascunho.
+- **Fronteira Arquitetural de Staging e Limites dos Locks:**
+  - Os locks pessimistas (`catalog_products FOR UPDATE`, `catalog_categories FOR SHARE`, `catalog_variants FOR SHARE`, etc.) atuam como barreira estrita de isolamento ACID **durante a execução da transação da RPC**.
+  - Uma vez concluída e commitada a transação, os locks são liberados pelo PostgreSQL. Portanto, um lock transacional **não** garante a validade perpétua do agregado caso transações independentes subsequentes alterem suas entidades dependentes (ex.: inativação posterior de uma categoria ou variação).
+  - O runtime do sistema compensa essa fronteira através de filtros dinâmicos nas consultas do Storefront (`PublicCatalogService.menu` e `product`), que filtram categorias e variações inativas em tempo de leitura, impedindo a exibição ou compra de produtos cujas dependências foram inativadas.
+  - O schema atual não possui tabelas de staging de agregado (`catalog_product_drafts`). Uma fase futura (Fase 03D / versionamento de catálogo) poderá introduzir ramificações completas de rascunho e regras de bloqueio relacional de dependências ativas.
 
 ### 2.7. Modelo de Três Camadas de Rascunho
 1. **Camada 1 — Em memória (`isDirty`):** Indica alterações no formulário ainda não salvas no servidor.
@@ -128,9 +132,9 @@ A matriz foi executada integralmente contra o banco Supabase DEV (`zuysaglsyixtx
 7. **Prevenção de escrita parcial na RPC [CONECTADO_POSTGRES]:** **APROVADO** — A RPC avalia a consistência relacional prévia antes de qualquer mutação. Produto associado a categoria inativa aborta antes do passo de seeding, comprovando **0 registros em `catalog_store_variants`** antes e depois da chamada.
 8. **Preservação de status draft no PostgreSQL [CONECTADO_POSTGRES]:** **APROVADO** — Rejeição de publicação por violação de regra relacional mantém o status estritamente como `'draft'` no banco, sem transições parciais ou inconsistências.
 9. **Duas publicações simultâneas [CONCORRENCIA_SESSOES]:** **APROVADO** — Duas publicações concorrentes do mesmo produto executadas via `Promise.allSettled`. **Ambas as respostas foram validadas** (ambas retornaram `status: 'active'`), com locks exclusivos `FOR UPDATE` serializando deterministicamente e verificação direta no banco confirmando **zero duplicações** em `catalog_store_variants`.
-10. **Alteração simultânea de categoria [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` inativando categoria em paralelo à chamada `publishProduct`). Lock compartilhado `FOR SHARE` na categoria garantiu avaliação determinística e consistência relacional.
-11. **Alteração simultânea de variação [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` desativando a variação em paralelo à publicação). Locks ordenados em variações preveniram publicação sem variação ativa ou estados corrompidos.
-12. **Alteração simultânea de grupo de complemento [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` inativando opção para reduzir capacidade abaixo do `min_quantity` do grupo em paralelo à publicação). Locks em grupos e opções mantiveram a avaliação consistente do agregado.
+10. **Alteração simultânea de categoria [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` inativando categoria em paralelo à chamada `publishProduct`). Verificado erro nulo da atualização (`deactResult.value.error === null`), confirmação direta no PostgreSQL de que a categoria ficou `active = false`, inspeção do produto no banco e verificação do runtime do Storefront (produtos com categoria inativa são omitidos da exibição).
+11. **Alteração simultânea de variação [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` desativando a variação em paralelo à publicação). Verificado `deactResult.value.error === null`, confirmação no PostgreSQL de `varInDb.active === false`, e confirmação de que o Storefront marca o produto como indisponível quando todas as variações estão inativas.
+12. **Alteração simultânea de grupo de complemento [CONCORRENCIA_SESSOES]:** **APROVADO** — Concorrência real entre sessões independentes (`adminClient` inativando opção para reduzir capacidade abaixo do `min_quantity` do grupo em paralelo à publicação). Verificado `deactResult.value.error === null`, confirmação no banco de `optInDb.active === false` e avaliação consistente do agregado pelos locks PostgreSQL.
 13. **Execução da rotina de retry transitório [UNITARIO_SERVICO]:** **APROVADO** — Execução real da rotina de retry testada: falha transitória com código `40P01` na 1ª tentativa executa retentativa automática e conclui com sucesso na 2ª tentativa (2 chamadas contabilizadas); persistência de erro por 3 tentativas esgota o teto e lança `ConflictException` (HTTP 409).
 14. **Repetição da publicação (Idempotência) [CONECTADO_POSTGRES]:** **APROVADO** — Segunda publicação com produto já ativo $\rightarrow$ Retornou 200 idempotente e preservou integridade.
 15. **Atualização de produto ativo [CONECTADO_POSTGRES]:** **APROVADO** — `PUT /catalog/products/:id` em produto ativo preservou status `'active'` e validou concorrência otimista via `expectedUpdatedAt` (rejeitando com HTTP 409 em timestamp defasado).
@@ -138,7 +142,26 @@ A matriz foi executada integralmente contra o banco Supabase DEV (`zuysaglsyixtx
 17. **Precificação no checkout via serviço real [CONECTADO_POSTGRES]:** **APROVADO** — Precificação calculada pelo serviço real do checkout (`CatalogService.price` e `PublicCatalogService.price`) sobre o agregado publicado: Variação de R$ 30,00 (3.000¢) + Adicional de R$ 6,00 (600¢) = **3.600 centavos** (R$ 36,00 exatos).
 
 **Limpeza Rigorosa de Fixtures por Identificadores Exatos:**
-- A limpeza pós-teste atua **estritamente sobre os UUIDs das entidades geradas pela execução atual** (`exactTenantIds`, `exactStoreIds`, `exactCategoryIds`, `createdProductIds`, `createdVariantIds`, `createdGroupIds`, `createdOptionIds`, `createdSubscriptionIds`, `createdUserIds`).
-- Eliminada qualquer consulta com wildcard/pattern (`.like('slug', ...)`).
-- Todo comando `DELETE` teve seu retorno de erro verificado.
-- Verificação final no DEV Supabase: `remProds = 0`, `remTenants = 0`. Zero resíduos.
+- **Suíte Conectada (`catalog-connected.test.ts`):** Exclusão baseada estritamente nos UUIDs gerados na execução (`exactTenantIds`, `exactStoreIds`, `exactCategoryIds`, `createdProductIds`, `createdVariantIds`, `createdGroupIds`, `createdOptionIds`, `createdSubscriptionIds`, `createdUserIds`). Verificação explícita do `error` em cada `DELETE` e em `adminClient.auth.admin.deleteUser`. Verificação residual no banco DEV = 0 produtos e 0 tenants desta execução.
+- **Suíte E2E Playwright (`product-editor.spec.cjs`):** Teardown completo implementado no bloco `finally`, identificando o tenant criado para o usuário da execução e removendo ordenadamente `catalog_store_variants`, `catalog_product_groups`, `catalog_modifier_options`, `catalog_modifier_groups`, `catalog_variants`, `catalog_products`, `catalog_categories`, `store_order_settings`, `store_memberships`, `stores`, `tenant_memberships`, `subscriptions`, `tenants` e o usuário Auth com `expect(userDelErr).toBeNull()`. Resíduos no banco DEV após execução = 0.
+
+### 3.3. Inventário de Tenants Históricos de E2E e Proposta de Limpeza
+
+Uma auditoria somente-leitura identificou **11 tenants históricos** gerados por execuções anteriores do Playwright que não dispunham de teardown completo de dependências:
+
+| UUID do Tenant | Nome do Tenant | Data de Criação |
+| :--- | :--- | :--- |
+| `3516554e-4156-4f38-896f-ad28f79b988f` | `Hamburgueria Premium 4d0482748eff` | 08/11/2026 06:16:43 UTC |
+| `a8555101-dc85-4647-b281-ae8b33597c73` | `Hamburgueria Premium 87a832b691b7` | 08/11/2026 06:18:08 UTC |
+| `fe58ad74-29cf-4aa0-916e-af87d3c9a338` | `Hamburgueria Premium 51666ee86988` | 08/11/2026 06:19:58 UTC |
+| `0bdcb5d3-806d-429b-b3e8-7416c7ee43f9` | `Hamburgueria Premium 167e3306bff5` | 08/11/2026 06:25:18 UTC |
+| `eceb281d-f226-40c2-a0df-e07dcfd468c5` | `Hamburgueria Premium b25771705524` | 08/11/2026 06:51:42 UTC |
+| `50b16b79-1e12-42a9-8b69-0dd3123f4373` | `Hamburgueria Premium ffa1dcf35181` | 08/11/2026 07:25:33 UTC |
+| `7b0c4cf4-59e9-4276-8889-c98f35f23e84` | `Hamburgueria Premium f82bd408198e` | 08/11/2026 07:32:34 UTC |
+| `a43ab165-ba69-4996-80a8-00132ac602ae` | `Hamburgueria Premium 7537a3d8b5d1` | 08/11/2026 07:57:48 UTC |
+| `9c3f7024-0aa0-41dc-ae07-3761a3a709fc` | `Hamburgueria Premium 58de933661ef` | 08/11/2026 14:47:53 UTC |
+| `3dba3651-5ab1-4bb6-bd8f-8bc22f80281a` | `Hamburgueria Premium 55a680dcb313` | 08/11/2026 15:29:55 UTC |
+| `6ea37609-38c1-4f5e-af53-89ccc496d06f` | `Hamburgueria Premium 27f7f6c3d45e` | 08/11/2026 15:51:49 UTC |
+
+**Garantia de Não-Interferência:** Nenhum destes 11 registros foi alterado ou excluído.
+**Proposta de Limpeza Separada para Autorização:** Criar script administrativo isolado de deleção referencial restrito a esta lista exata de 11 UUIDs, mediante aprovação prévia do proprietário.
