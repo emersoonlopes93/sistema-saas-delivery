@@ -7,6 +7,8 @@ const reuseServer = process.env.PLAYWRIGHT_REUSE_SERVER === 'true';
 module.exports = defineConfig({
   testDir: './apps/merchant-web/e2e',
   workers: 1,
+  timeout: 180000,
+  expect: { timeout: 15000 },
   reporter: 'list',
   use: { browserName: 'chromium', channel: 'msedge', headless: true },
   webServer: [

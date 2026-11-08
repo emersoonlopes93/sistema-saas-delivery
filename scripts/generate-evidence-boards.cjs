@@ -3,8 +3,9 @@ const path = require('node:path');
 const { chromium } = require('@playwright/test');
 
 const root = path.resolve(__dirname, '..');
-const evidenceDir = path.join(root, 'test-results', '03c-1', 'evidence');
-const boardsDir = path.join(evidenceDir, 'boards');
+const evidenceRoot = process.env.EVIDENCE_DIR || path.resolve(root, '..', 'Evidencias-03C1');
+const evidenceDir = path.join(evidenceRoot, 'capturas');
+const boardsDir = path.join(evidenceRoot, 'boards');
 
 const screens = [
   { id: '01-dashboard', name: 'Dashboard (Visão Geral)', route: '/dashboard', desc: 'Resumo operacional, status do estabelecimento e atalhos rápidos' },
@@ -40,6 +41,7 @@ async function main() {
   // Largura confortável para prancha lado a lado: Desktop 1280px + Mobile 390px + paddings
   await page.setViewportSize({ width: 1800, height: 1200 });
 
+  const generatedBoards = [];
   for (const screen of screens) {
     console.log(`Gerando prancha para: ${screen.name}...`);
 
@@ -49,10 +51,7 @@ async function main() {
     const mobDarkPath = path.join(evidenceDir, `${screen.id}-390px-dark.png`);
 
     const hasAll = [deskLightPath, deskDarkPath, mobLightPath, mobDarkPath].every(fs.existsSync);
-    if (!hasAll) {
-      console.warn(`Aviso: arquivos incompletos para ${screen.id}`);
-      continue;
-    }
+    if (!hasAll) throw new Error(`Capturas obrigatórias ausentes para ${screen.id}`);
 
     const deskLightUri = toDataUri(deskLightPath);
     const deskDarkUri = toDataUri(deskDarkPath);
@@ -227,10 +226,12 @@ async function main() {
     await page.setContent(htmlContent, { waitUntil: 'load' });
     const boardPath = path.join(boardsDir, `board-${screen.id}.png`);
     await page.screenshot({ path: boardPath, fullPage: true });
+    generatedBoards.push(boardPath);
     console.log(`Prancha gerada com sucesso: ${boardPath}`);
   }
 
   await browser.close();
+  if (generatedBoards.length !== screens.length) throw new Error(`Foram geradas ${generatedBoards.length} pranchas; esperado: ${screens.length}`);
   console.log('Todas as pranchas foram geradas com sucesso!');
 }
 

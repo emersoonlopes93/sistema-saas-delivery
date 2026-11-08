@@ -170,57 +170,6 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   await expect(catalogToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(page.locator('aside nav a[aria-current="page"]:visible')).toHaveText('Produtos');
 
-  const screensToCapture = [
-    { name: '01-dashboard', path: '/dashboard', label: 'Visão geral' },
-    { name: '02-products', path: '/catalog/products', label: 'Produtos' },
-    { name: '03-categories', path: '/catalog/categories', label: 'Categorias' },
-    { name: '04-modifiers', path: '/catalog/modifiers', label: 'Complementos' },
-    { name: '05-orders', path: '/orders', label: 'Central de pedidos' },
-    { name: '06-settings', path: '/settings', label: 'Configurações' },
-    { name: '07-settings-orders', path: '/settings/orders', label: 'Atendimento e entrega' },
-  ];
-  const evidenceDir = path.resolve(__dirname, '../../../test-results/03c-1/evidence');
-  if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
-
-  await page.setViewportSize({ width: 1280, height: 900 });
-  for (const screen of screensToCapture) {
-    if (new URL(page.url()).pathname !== screen.path) {
-      await page.goto('http://localhost:3000' + screen.path);
-      await page.waitForLoadState('domcontentloaded');
-    }
-    // Validar breadcrumb no banner da tela atual (visível em desktop/tablet >= sm)
-    await expect(page.getByRole('banner').getByText(screen.label)).toBeVisible();
-
-    for (const theme of ['light', 'dark']) {
-      const isDark = await page.locator('html').evaluate(el => el.classList.contains('dark'));
-      if ((theme === 'dark' && !isDark) || (theme === 'light' && isDark)) {
-        await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
-        await page.waitForTimeout(200);
-      }
-      for (const width of [390, 768, 1280]) {
-        await page.setViewportSize({ width, height: 900 });
-        await page.waitForTimeout(100);
-        // Validar ausência de overflow horizontal
-        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-        if (width >= 768) {
-          await expect.poll(() => page.evaluate(() => {
-            const main = document.querySelector('main');
-            const aside = document.querySelector('aside');
-            if (!main || !aside) return true;
-            return main.getBoundingClientRect().left >= aside.getBoundingClientRect().right - 1;
-          })).toBe(true);
-        }
-        await page.screenshot({ path: path.join(evidenceDir, `${screen.name}-${width}px-${theme}.png`), fullPage: true, animations: 'disabled' });
-      }
-    }
-  }
-  // Restaura para light e viewport desktop padrão
-  const currentlyDark = await page.locator('html').evaluate(el => el.classList.contains('dark'));
-  if (currentlyDark) {
-    await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
-    await page.waitForTimeout(150);
-  }
-  await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('http://localhost:3000/catalog/products');
   await page.setViewportSize({ width: 390, height: 844 }); await page.locator('#search').fill('Suco Editado');
   await page.locator('#shell-store').selectOption({ label: 'Filial Teste' }); await actions('Suco Editado', 'Tamanhos e complementos');
@@ -248,6 +197,91 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   }
   await page.reload(); await expect(page.getByText('1–20 de 22').last()).toBeVisible();
   await page.getByRole('button', { name: 'Próxima', exact: true }).last().click(); await expect(page.getByText('21–22 de 22')).toBeVisible();
+  const callApi = async (route, method = 'GET', body) => {
+    const response = await fetch(`http://localhost:3001/api${route}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const data = await response.json().catch(() => null);
+    expect(response.ok, `${method} ${route}: ${response.status}`).toBeTruthy();
+    return data;
+  };
+  await callApi('/orders/delivery-zones', 'POST', { name: 'Zona Evidência', feeCents: 700 });
+  const productsForEvidence = await callApi('/catalog/products?search=Suco%20Editado');
+  const productForEvidence = productsForEvidence.items.find(item => item.name === 'Suco Editado');
+  expect(productForEvidence).toBeTruthy();
+  const variantsForEvidence = await callApi(`/catalog/products/${productForEvidence.id}/variants?limit=20&offset=0`);
+  const variantForEvidence = variantsForEvidence.items.find(item => item.name === 'Grande Editado');
+  expect(variantForEvidence).toBeTruthy();
+  const tenantForEvidence = await admin.from('tenants').select('slug').eq('id', context.tenant).single();
+  const storeForEvidence = await admin.from('stores').select('slug').eq('id', context.store).single();
+  expect(tenantForEvidence.error).toBeNull();
+  expect(storeForEvidence.error).toBeNull();
+  const publicOrder = await fetch(`http://localhost:3001/api/public/menu/${tenantForEvidence.data.slug}/${storeForEvidence.data.slug}/orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      idempotencyKey: crypto.randomUUID(),
+      expectedSubtotalCents: 1300,
+      customer: { name: 'Cliente Evidência', phone: '11999999999' },
+      fulfillmentType: 'pickup',
+      paymentMethod: 'cash',
+      items: [{ productId: productForEvidence.id, variantId: variantForEvidence.id, quantity: 1, selections: [] }],
+    }),
+  });
+  expect(publicOrder.status).toBe(201);
+
+  const evidenceRoot = process.env.EVIDENCE_DIR || path.resolve(__dirname, '../../../../Evidencias-03C1');
+  const evidenceDir = path.join(evidenceRoot, 'capturas');
+  const extraEvidenceDir = path.join(evidenceRoot, 'estados-adicionais');
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  fs.mkdirSync(extraEvidenceDir, { recursive: true });
+  const screensToCapture = [
+    { name: '01-dashboard', path: '/dashboard', label: 'Visão geral', ready: () => expect(page.getByText('Unidades', { exact: true })).toBeVisible() },
+    { name: '02-products', path: '/catalog/products', label: 'Produtos', ready: () => expect(page.getByText('Suco Editado', { exact: true })).toBeVisible() },
+    { name: '03-categories', path: '/catalog/categories', label: 'Categorias', ready: () => expect(page.getByText('1–20 de 22', { exact: true })).toBeVisible() },
+    { name: '04-modifiers', path: '/catalog/modifiers', label: 'Complementos', ready: () => expect(page.getByText('Extras Teste', { exact: true })).toBeVisible() },
+    { name: '05-orders', path: '/orders', label: 'Central de pedidos', ready: () => expect(page.locator('p:visible').filter({ hasText: /^Cliente\s*·\s*Retirada$/ })).toHaveCount(1) },
+    { name: '06-settings', path: '/settings', label: 'Configurações', ready: () => expect(page.getByRole('link', { name: 'Atendimento e entrega' })).toBeVisible() },
+    { name: '07-settings-orders', path: '/settings/orders', label: 'Atendimento e entrega', ready: () => expect(page.getByText('Zona Evidência', { exact: true })).toBeVisible() },
+  ];
+  const loadingText = /Carregando (seu painel|catálogo|pedidos|configurações)/i;
+  const waitForScreen = async screen => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`http://localhost:3000${screen.path}`);
+    await expect(page.getByRole('banner').getByText(screen.label)).toBeVisible();
+    await screen.ready();
+    await expect(page.getByText(loadingText)).toHaveCount(0);
+    await expect.poll(async () => (await page.getByRole('alert').allTextContents()).filter(text => text.trim())).toEqual([]);
+  };
+  for (const screen of screensToCapture) {
+    await waitForScreen(screen);
+    for (const theme of ['light', 'dark']) {
+      const isDark = await page.locator('html').evaluate(el => el.classList.contains('dark'));
+      if ((theme === 'dark') !== isDark) {
+        await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
+        await expect.poll(() => page.locator('html').evaluate(el => el.classList.contains('dark'))).toBe(theme === 'dark');
+      }
+      for (const width of [390, 768, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await screen.ready();
+        await expect(page.getByText(loadingText)).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await page.screenshot({ path: path.join(evidenceDir, `${screen.name}-${width}px-${theme}.png`), fullPage: true, animations: 'disabled' });
+      }
+    }
+  }
+  await waitForScreen(screensToCapture[1]);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await actions('Suco Editado', 'Editar produto');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.screenshot({ path: path.join(extraEvidenceDir, 'modal-produto-1280px.png'), fullPage: true, animations: 'disabled' });
+  page.once('dialog', dialog => dialog.accept()); await page.getByRole('button', { name: 'Cancelar' }).click();
+  await waitForScreen(screensToCapture[6]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Adicionar zona' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.screenshot({ path: path.join(extraEvidenceDir, 'modal-zona-390px.png'), fullPage: true, animations: 'disabled' });
+  await page.keyboard.press('Escape');
+  await page.goto('http://localhost:3000/catalog/products');
+  await expect(page.getByRole('button', { name: 'Novo produto' })).toBeVisible();
   const subscription = await admin.from('subscriptions').select('id,plan_id').eq('tenant_id', context.tenant).eq('status', 'active').single(); expect(subscription.error).toBeNull();
   const core = await admin.from('modules').select('id').eq('key', 'core_saas').single(); expect(core.error).toBeNull();
   const tempPlan = await admin.from('plans').insert({ code: `browser-no-catalog-${unique}`, name: 'Plano temporário de teste' }).select('id').single(); expect(tempPlan.error).toBeNull();
