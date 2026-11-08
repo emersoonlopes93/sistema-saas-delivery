@@ -9,13 +9,14 @@
   - Blindagem de criação (`POST /catalog/products`): contrato `productInputSchema` e `CatalogService.createProduct` exigem estritamente `status: 'draft'`, rejeitando tentativas de criação com status `active`, `archived` ou `inactive` com `HTTP 400 BadRequestException`.
   - Idempotência verificável na criação de produtos via UUID do cliente (`clientDraftId`), com detecção de retentativas idênticas e rejeição com `HTTP 409 Conflict` para reutilização com dados divergentes ou IDs de outros tenants.
   - Publicação com fail-closed estrito: ausência da RPC no banco resulta em `HTTP 503 ServiceUnavailableException` controlado, eliminando fallback silencioso para operações não-transacionais.
-  - Bloqueio incondicional em produção: inicialização do módulo (`onModuleInit`) e método `publishProduct` abortam com erro fatal de segurança caso `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true` seja configurado em ambiente de produção.
+  - Bloqueio incondicional em produção: inicialização do módulo (`onModuleInit`) aborta com erro fatal de segurança caso `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true` seja configurado em ambiente de produção.
+  - Fechamento do gate fail-closed (pós-`d9f193c`): resposta da RPC sem erro só é aceita se o payload provar a publicação (`id`, `tenant_id` e `status: 'active'`); `{ data: null, error: null }`, `{}` ou payload incompatível resultam em HTTP 500 sem fallback. O fallback não transacional ficou isolado em método privado com um único caminho de acesso, exigindo RPC comprovadamente ausente + `NODE_ENV=test` + flag exata + ambiente não produtivo (`CatalogService.nonTransactionalFallbackPolicy`). Retry documentado conforme implementação: linear (50/100 ms), sem jitter, apenas `40P01`/`40001`. `p_actor_id` não é utilizado nem enviado nesta fase.
   - Proposta de RPC transacional revisada em `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql`:
     - Validação de loja ativa (`stores.status = 'active'`).
     - Locks determinísticos anti-deadlock (`catalog_products FOR UPDATE`, `catalog_categories FOR SHARE`, `catalog_variants FOR SHARE ORDER BY id ASC`, `catalog_product_groups FOR SHARE ORDER BY group_id ASC`, `catalog_modifier_groups FOR SHARE ORDER BY id ASC`, `catalog_modifier_options FOR SHARE ORDER BY id ASC`).
     - Validação de coerência comercial com o checkout (ao menos 1 variação ativa com preço $\ge 0$, grupos ativos com limites consistentes, verificação de capacidade suficiente de opções para atender a `min_quantity`, opções ativas com preços válidos e seeding de disponibilidade por loja).
-    - Restrição de execução exclusiva para `service_role`, search_path blindado (`SET search_path = ''`) e esclarecimento semântico do parâmetro `p_actor_id` (metadados de auditoria não confiados como prova de identidade pelo banco).
-    - Estratégia de retry transitório na API para `40P01` (deadlock) e `40001` (serialization failure) de até 3 tentativas, com mapeamento para `HTTP 409 Conflict`.
+    - Restrição de execução exclusiva para `service_role`, search_path blindado (`SET search_path = ''`); `p_actor_id` não utilizado nesta fase (não enviado pelo backend; nunca prova de identidade).
+    - Estratégia de retry transitório na API para `40P01` (deadlock) e `40001` (serialization failure): até 3 tentativas, backoff linear sem jitter, com mapeamento para `HTTP 409 Conflict`.
     - A migração **NÃO FOI APLICADA** ao banco, aguardando aprovação explícita.
   - Centralização de transições de status: `PUT /catalog/products/:id` utiliza `updateProductInputSchema` (onde `status` é opcional e não possui valor padrão), preservando o status ativo de produtos editados e delegando tentativas de ativação direta ao mesmo gate autoritativo de publicação.
   - Bloqueio otimista de concorrência ponta a ponta via `expectedUpdatedAt` (retornando `HTTP 409 Conflict` em caso de concorrência tanto na edição quanto na publicação).
@@ -29,7 +30,7 @@
 
 - **Validações e Testes Automatizados:**
   - Build do monorepo: `pnpm -r run build` concluído com EXIT 0 em todos os 11 pacotes e apps (`@saas/api`, `@saas/merchant-web`, `@saas/storefront`, `@saas/ui`, `@saas/permissions`, etc.).
-  - Testes da API: `pnpm --filter @saas/api test` concluído com EXIT 0 (49/49 testes passando, incluindo suíte unitária completa e testes conectados contra o Supabase DEV).
+  - Testes da API: `pnpm --filter @saas/api test` concluído com EXIT 0 (65/65 testes passando, incluindo 16 testes do gate fail-closed e os testes conectados contra o Supabase DEV). Testes com mock validam a lógica de decisão da API, não uma transação PostgreSQL real.
   - Testes conectados com fixture descartável: execução isolada sem modificar tenants comerciais, validação de fail-closed, integridade de constraints do PostgreSQL e limpeza completa ao final.
   - Testes do monorepo: `pnpm -r run test` concluído com EXIT 0 em todos os pacotes.
   - Testes E2E no Playwright:

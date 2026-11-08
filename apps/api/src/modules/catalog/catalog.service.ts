@@ -15,6 +15,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (isProduction && process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true') {
       throw new Error('CONFIGURAÇÃO INVÁLIDA DE SEGURANÇA: ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH não pode ser ativado em ambiente de produção.');
     }
+    if (process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true' && !CatalogService.nonTransactionalFallbackPolicy().allowed) {
+      this.logger.warn('ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true ignorada: o fallback exige NODE_ENV=test (teste isolado).');
+    }
     this.cleanupTimer = setInterval(() => { void this.processCleanupQueue(); }, 60_000);
     this.cleanupTimer.unref();
   }
@@ -415,101 +418,104 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  /** Linear backoff (50ms, 100ms) between attempts; no jitter. Only 40P01/40001 are retried. */
+  static readonly PUBLISH_RPC_MAX_ATTEMPTS = 3;
+  static readonly PUBLISH_RPC_BACKOFF_MS = 50;
+
+  /**
+   * Single source of truth for the non-transactional test fallback.
+   * ALL conditions must hold: not production (NODE_ENV/APP_ENV), NODE_ENV === 'test'
+   * (isolated test run) and ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true'.
+   * The caller must additionally have proven that the RPC is missing.
+   */
+  static nonTransactionalFallbackPolicy(env: NodeJS.ProcessEnv = process.env): { allowed: boolean; reason: string } {
+    const isProduction = env.NODE_ENV === 'production' || env.APP_ENV === 'production';
+    if (isProduction) return { allowed: false, reason: 'production' };
+    if (env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH !== 'true') return { allowed: false, reason: 'flag_disabled' };
+    if (env.NODE_ENV !== 'test') return { allowed: false, reason: 'not_isolated_test_env' };
+    return { allowed: true, reason: 'isolated_test_env_with_flag' };
+  }
+
+  private static isMissingPublishRpc(error: any): boolean {
+    if (!error) return false;
+    if (error.code === 'PGRST202') return true;
+    // 42883 may also be raised by a *nested* missing function inside an installed RPC;
+    // only treat it as "RPC missing" when the message explicitly names our function.
+    return error.code === '42883' && typeof error.message === 'string' && /publish_catalog_product/i.test(error.message);
+  }
+
+  private static isValidPublishPayload(data: unknown, tenantId: string, productId: string): boolean {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    const payload = data as Record<string, unknown>;
+    return payload.id === productId && payload.tenant_id === tenantId && payload.status === 'active';
+  }
+
   async publishProduct(tenantId: string, storeId: string, productId: string, options?: { expectedUpdatedAt?: string }) {
-    // 1. Attempt database transactional RPC with retry for transient deadlocks/serialization failures
-    let rpcData: any = null;
+    const maxAttempts = CatalogService.PUBLISH_RPC_MAX_ATTEMPTS;
+    let rpcData: unknown = null;
     let rpcError: any = null;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const res = await this.db.rpc('publish_catalog_product', {
         p_tenant_id: tenantId,
         p_store_id: storeId,
         p_product_id: productId,
         p_expected_updated_at: options?.expectedUpdatedAt ?? null,
+        // p_actor_id is intentionally NOT sent in this phase (reserved for future audit; never an authorization proof).
       });
       rpcData = res.data;
       rpcError = res.error;
-
-      if (!rpcError && rpcData) {
-        return rpcData;
-      }
-
-      if (rpcError && (rpcError.code === '40P01' || rpcError.code === '40001') && attempt < 3) {
-        this.logger.warn(`Concorrência transitória na publicação (código ${rpcError.code}), tentativa ${attempt} de 3...`);
-        await new Promise(res => setTimeout(res, 50 * attempt));
+      if (rpcError && (rpcError.code === '40P01' || rpcError.code === '40001') && attempt < maxAttempts) {
+        this.logger.warn(`Concorrência transitória na publicação (código ${rpcError.code}), tentativa ${attempt} de ${maxAttempts}.`);
+        await new Promise(resolve => setTimeout(resolve, CatalogService.PUBLISH_RPC_BACKOFF_MS * attempt));
         continue;
       }
       break;
     }
 
-    if (!rpcError && rpcData) {
-      return rpcData;
+    // 1. No error reported: the payload MUST prove the publication. Never fall back.
+    if (!rpcError) {
+      if (CatalogService.isValidPublishPayload(rpcData, tenantId, productId)) return rpcData;
+      this.logger.error('Resposta inesperada da função publish_catalog_product (payload ausente ou incompatível). Publicação não confirmada.');
+      throw new InternalServerErrorException('A publicação não pôde ser confirmada pelo banco de dados. Atualize o produto e verifique o status antes de tentar novamente.');
     }
 
-    if (rpcError) {
-      // Differentiate errors strictly:
-      // A. Concurrency conflict or Deadlock (409)
-      if (
-        rpcError.code === '40001' ||
-        rpcError.code === '40P01' ||
-        rpcError.code === 'PT409' ||
-        rpcError.message?.toLowerCase().includes('concorrência') ||
-        rpcError.message?.toLowerCase().includes('concurrency') ||
-        rpcError.message?.toLowerCase().includes('deadlock')
-      ) {
-        throw new ConflictException('Conflito de concorrência: o produto foi modificado ou bloqueado por outro processo simultâneo. Atualize e tente novamente.');
-      }
-
-      // B. Not found (404)
-      if (rpcError.code === 'P0002' || rpcError.message?.toLowerCase().includes('não encontrado')) {
-        throw new NotFoundException('Produto não encontrado');
-      }
-
-      // C. Forbidden (403)
-      if (
-        rpcError.code === '42501' ||
-        rpcError.message?.toLowerCase().includes('negado') ||
-        rpcError.message?.toLowerCase().includes('permission denied')
-      ) {
-        throw new ForbiddenException('Acesso negado para o tenant ou loja informada');
-      }
-
-      // D. Business validation errors (400)
-      if (rpcError.code === '22000' || rpcError.code === '23503' || rpcError.code === 'P0001') {
-        throw new BadRequestException(`Não é possível publicar o produto: ${rpcError.message}`);
-      }
-
-      // E. Missing RPC function in database (PGRST202 / 42883)
-      const isMissingRpc =
-        rpcError.code === 'PGRST202' ||
-        rpcError.code === '42883' ||
-        (rpcError.message && /function .*publish_catalog_product.* does not exist/i.test(rpcError.message));
-
-      if (isMissingRpc) {
-        const isProduction = process.env.NODE_ENV === 'production' || process.env.APP_ENV === 'production';
-        if (isProduction) {
-          this.logger.error('Tentativa de publicação bloqueada: função transacional publish_catalog_product não implantada no banco (bloqueio incondicional em produção).');
-          throw new ServiceUnavailableException(
-            'Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. ' +
-            'A publicação em ambiente de produção é estritamente bloqueada para evitar gravações parciais não atômicas.'
-          );
-        }
-
-        const allowLegacyFallback = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true';
-        if (!allowLegacyFallback) {
-          this.logger.error('Tentativa de publicação bloqueada: função transacional publish_catalog_product não implantada no banco.');
-          throw new ServiceUnavailableException(
-            'Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. ' +
-            'A publicação foi bloqueada para evitar gravações parciais não atômicas.'
-          );
-        }
-        this.logger.warn('[ALERTA DE SEGURANÇA - AMBIENTE DE TESTE/DEV] Executando publicação não-transacional legada porque ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true. Esta operação NÃO possui rollback atômico.');
-      } else {
-        // Unexpected database error
-        this.fail(rpcError);
-      }
+    // 2. Concurrency (after retries) → 409
+    const message = String(rpcError.message ?? '').toLowerCase();
+    if (rpcError.code === '40001' || rpcError.code === '40P01' || rpcError.code === 'PT409') {
+      throw new ConflictException('Conflito de concorrência: o produto foi modificado ou bloqueado por outro processo simultâneo. Atualize e tente novamente.');
+    }
+    // 3. Not found → 404
+    if (rpcError.code === 'P0002') throw new NotFoundException('Produto não encontrado');
+    // 4. Permission → 403
+    if (rpcError.code === '42501' || message.includes('permission denied')) {
+      throw new ForbiddenException('Acesso negado para o tenant ou loja informada');
+    }
+    // 5. Business validation → 400
+    if (rpcError.code === '22000' || rpcError.code === '23503' || rpcError.code === 'P0001') {
+      throw new BadRequestException(`Não é possível publicar o produto: ${rpcError.message}`);
     }
 
-    // 2. Controlled non-transactional fallback ONLY when ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true
+    // 6. RPC proven missing → 503, except the single explicit isolated-test exception.
+    if (CatalogService.isMissingPublishRpc(rpcError)) {
+      const policy = CatalogService.nonTransactionalFallbackPolicy();
+      if (!policy.allowed) {
+        this.logger.error(`Publicação bloqueada: função transacional publish_catalog_product não implantada (motivo: ${policy.reason}).`);
+        throw new ServiceUnavailableException(
+          'Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. ' +
+          'A publicação foi bloqueada para evitar gravações parciais não atômicas.'
+        );
+      }
+      this.logger.warn(`[TESTE ISOLADO] Publicação NÃO transacional executada (motivo: ${policy.reason}). Sem rollback atômico; não usar como prova de transação.`);
+      return this.legacyNonTransactionalPublish(tenantId, storeId, productId, options);
+    }
+
+    // 7. Any other database error → fail without fallback.
+    this.fail(rpcError);
+  }
+
+  /** Reachable ONLY from publishProduct step 6 when nonTransactionalFallbackPolicy().allowed is true. */
+  private async legacyNonTransactionalPublish(tenantId: string, storeId: string, productId: string, options?: { expectedUpdatedAt?: string }) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (product.status === 'archived') {
       throw new BadRequestException('Produto arquivado não pode ser publicado.');

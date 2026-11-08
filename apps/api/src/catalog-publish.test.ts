@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, InternalServerErrorException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { CatalogService } from './modules/catalog/catalog.service.js';
+
+// This file runs in its own `node --test` process: declare it an isolated test environment.
+// Tests that need other environments set and restore NODE_ENV/APP_ENV explicitly.
+process.env.NODE_ENV = 'test';
 
 const tenant = '00000000-0000-4000-8000-000000000001';
 const store = '00000000-0000-4000-8000-000000000002';
@@ -506,7 +510,7 @@ test('publishProduct: blocks fallback in production even when ALLOW_NON_TRANSACT
     const service = new CatalogService({ getAdminClient: () => db } as any);
     await assert.rejects(
       () => service.publishProduct(tenant, store, productId),
-      (err: any) => err instanceof ServiceUnavailableException && err.message.includes('ambiente de produção é estritamente bloqueada'),
+      (err: any) => err instanceof ServiceUnavailableException && err.message.includes('Publicação atômica indisponível'),
     );
   } finally {
     if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
@@ -535,4 +539,189 @@ test('onModuleInit: throws fatal error on startup if non-transactional flag is s
     if (prevFlag !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevFlag;
     else delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Gate fail-closed: unexpected RPC responses must NEVER reach the non-transactional fallback.
+// NOTE: these are mock-based unit tests of the API decision logic; they are NOT proof of a real
+// PostgreSQL transaction (that requires the post-migration DEV homologation matrix).
+// ---------------------------------------------------------------------------------------------
+
+type EnvPatch = Partial<Record<'NODE_ENV' | 'APP_ENV' | 'ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH', string | undefined>>;
+async function withEnv<T>(patch: EnvPatch, fn: () => Promise<T> | T): Promise<T> {
+  const previous: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    previous[key] = process.env[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try { return await fn(); }
+  finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+/** Wraps a mock DB to record every write attempt and RPC call. */
+function instrument(db: any) {
+  const writes: string[] = [];
+  let rpcCalls = 0;
+  const originalFrom = db.from;
+  db.from = (table: string) => {
+    const query = originalFrom(table);
+    for (const method of ['update', 'upsert', 'insert']) {
+      const original = query[method].bind(query);
+      query[method] = (...args: any[]) => { writes.push(`${method}:${table}`); return original(...args); };
+    }
+    return query;
+  };
+  const originalRpc = db.rpc;
+  db.rpc = (...args: any[]) => { rpcCalls++; return originalRpc(...args); };
+  return { db, writes, get rpcCalls() { return rpcCalls; } };
+}
+
+const TEST_FALLBACK_ENABLED: EnvPatch = { NODE_ENV: 'test', APP_ENV: undefined, ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true' };
+const missingRpc = { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.publish_catalog_product in the schema cache' } };
+
+async function expectNoFallback(rpcResult: { data: any; error: any }, isExpected: (err: any) => boolean) {
+  await withEnv(TEST_FALLBACK_ENABLED, async () => {
+    const probe = instrument(createMockDb({ rpcResult }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    await assert.rejects(() => service.publishProduct(tenant, store, productId), isExpected);
+    assert.deepEqual(probe.writes, [], 'nenhuma escrita não transacional pode ocorrer');
+  });
+}
+
+// 30
+test('gate: { data: null, error: null } fails safely without fallback (even with test flag enabled)', async () => {
+  await expectNoFallback({ data: null, error: null }, err => err instanceof InternalServerErrorException && err.message.includes('não pôde ser confirmada'));
+});
+
+// 31
+test('gate: { data: {}, error: null } fails safely without fallback', async () => {
+  await expectNoFallback({ data: {}, error: null }, err => err instanceof InternalServerErrorException);
+});
+
+// 32
+test('gate: payload with unexpected status is rejected', async () => {
+  await expectNoFallback({ data: { id: productId, tenant_id: tenant, status: 'draft' }, error: null }, err => err instanceof InternalServerErrorException);
+});
+
+// 33
+test('gate: payload for a different product or tenant is rejected', async () => {
+  await expectNoFallback({ data: { id: '00000000-0000-4000-8000-0000000000ff', tenant_id: tenant, status: 'active' }, error: null }, err => err instanceof InternalServerErrorException);
+  await expectNoFallback({ data: { id: productId, tenant_id: '00000000-0000-4000-8000-0000000000ee', status: 'active' }, error: null }, err => err instanceof InternalServerErrorException);
+});
+
+// 34
+test('gate: non-object payloads (array, string, true) are rejected', async () => {
+  for (const data of [[{ id: productId, tenant_id: tenant, status: 'active' }], 'ok', true]) {
+    await expectNoFallback({ data, error: null }, err => err instanceof InternalServerErrorException);
+  }
+});
+
+// 35
+test('gate: valid RPC payload returns success with zero application-side writes', async () => {
+  await withEnv(TEST_FALLBACK_ENABLED, async () => {
+    const payload = { id: productId, tenant_id: tenant, status: 'active', message: 'Produto publicado com sucesso.' };
+    const probe = instrument(createMockDb({ rpcResult: { data: payload, error: null } }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    const result: any = await service.publishProduct(tenant, store, productId);
+    assert.equal(result.status, 'active');
+    assert.equal(probe.writes.length, 0);
+    assert.equal(probe.rpcCalls, 1);
+  });
+});
+
+// 36
+test('gate: missing RPC with APP_ENV=production returns 503 even when NODE_ENV=test and flag enabled', async () => {
+  await withEnv({ ...TEST_FALLBACK_ENABLED, APP_ENV: 'production' }, async () => {
+    const probe = instrument(createMockDb({ rpcResult: missingRpc }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    await assert.rejects(() => service.publishProduct(tenant, store, productId), (err: any) => err instanceof ServiceUnavailableException);
+    assert.deepEqual(probe.writes, []);
+  });
+});
+
+// 37
+test('gate: missing RPC in development without flag returns 503', async () => {
+  await withEnv({ NODE_ENV: 'development', APP_ENV: undefined, ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: undefined }, async () => {
+    const probe = instrument(createMockDb({ rpcResult: missingRpc }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    await assert.rejects(() => service.publishProduct(tenant, store, productId), (err: any) => err instanceof ServiceUnavailableException);
+    assert.deepEqual(probe.writes, []);
+  });
+});
+
+// 38
+test('gate: missing RPC in development WITH flag still returns 503 (fallback requires NODE_ENV=test)', async () => {
+  await withEnv({ NODE_ENV: 'development', APP_ENV: undefined, ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true' }, async () => {
+    const probe = instrument(createMockDb({ rpcResult: missingRpc }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    await assert.rejects(() => service.publishProduct(tenant, store, productId), (err: any) => err instanceof ServiceUnavailableException);
+    assert.deepEqual(probe.writes, []);
+  });
+});
+
+// 39
+test('gate: missing RPC in isolated test env with flag follows the exceptional fallback policy', async () => {
+  await withEnv(TEST_FALLBACK_ENABLED, async () => {
+    const probe = instrument(createMockDb({ rpcResult: missingRpc }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    const result: any = await service.publishProduct(tenant, store, productId);
+    assert.equal(result.status, 'active');
+    assert.ok(probe.writes.includes('update:catalog_products'), 'fallback de teste executado explicitamente');
+  });
+});
+
+// 40
+test('gate: permission error (42501) never triggers fallback', async () => {
+  await expectNoFallback({ data: null, error: { code: '42501', message: 'permission denied for function publish_catalog_product' } }, err => err instanceof ForbiddenException);
+});
+
+// 41
+test('gate: concurrency errors never trigger fallback; 40001 is retried exactly 3 times with linear backoff', async () => {
+  await expectNoFallback({ data: null, error: { code: 'PT409', message: 'Conflito de concorrência' } }, err => err instanceof ConflictException);
+  await withEnv(TEST_FALLBACK_ENABLED, async () => {
+    const probe = instrument(createMockDb({ rpcResult: { data: null, error: { code: '40001', message: 'could not serialize access' } } }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    await assert.rejects(() => service.publishProduct(tenant, store, productId), (err: any) => err instanceof ConflictException);
+    assert.equal(probe.rpcCalls, CatalogService.PUBLISH_RPC_MAX_ATTEMPTS);
+    assert.deepEqual(probe.writes, []);
+  });
+});
+
+// 42
+test('gate: PT409 optimistic conflict is NOT retried', async () => {
+  await withEnv(TEST_FALLBACK_ENABLED, async () => {
+    const probe = instrument(createMockDb({ rpcResult: { data: null, error: { code: 'PT409', message: 'Conflito' } } }));
+    const service = new CatalogService({ getAdminClient: () => probe.db } as any);
+    await assert.rejects(() => service.publishProduct(tenant, store, productId), (err: any) => err instanceof ConflictException);
+    assert.equal(probe.rpcCalls, 1);
+  });
+});
+
+// 43
+test('gate: unexpected PostgreSQL error never triggers fallback', async () => {
+  await expectNoFallback({ data: null, error: { code: '42P01', message: 'relation does not exist' } }, err => err instanceof InternalServerErrorException);
+  await expectNoFallback({ data: null, error: { code: 'XX000', message: 'internal error' } }, err => err instanceof InternalServerErrorException);
+});
+
+// 44
+test('gate: 42883 raised by a nested function is not treated as "RPC missing"', async () => {
+  await expectNoFallback({ data: null, error: { code: '42883', message: 'function public.some_helper(uuid) does not exist' } }, err => err instanceof InternalServerErrorException);
+});
+
+// 45
+test('gate: nonTransactionalFallbackPolicy requires ALL conditions', () => {
+  const policy = CatalogService.nonTransactionalFallbackPolicy;
+  assert.equal(policy({ NODE_ENV: 'test', ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true' }).allowed, true);
+  assert.equal(policy({ NODE_ENV: 'test' }).allowed, false);
+  assert.equal(policy({ NODE_ENV: 'development', ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true' }).allowed, false);
+  assert.equal(policy({ ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true' }).allowed, false);
+  assert.equal(policy({ NODE_ENV: 'production', ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true' }).allowed, false);
+  assert.equal(policy({ NODE_ENV: 'test', APP_ENV: 'production', ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true' }).allowed, false);
+  assert.equal(policy({ NODE_ENV: 'test', ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'TRUE' }).allowed, false);
 });

@@ -23,8 +23,15 @@ Além disso, auditorias subsequentes identificaram:
 
 ### 2.1. Eliminação da Falsa Atomicidade (Princípio Fail-Closed e Bloqueio em Produção)
 - **Eliminação de Fallback Silencioso:** Se a função transacional PostgreSQL `publish_catalog_product` não estiver implantada no banco de dados, o backend **não** tenta simular atomicidade com queries independentes. Ele falha de forma controlada e segura (`HTTP 503 ServiceUnavailableException` com a mensagem: *"Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. A publicação foi bloqueada para evitar gravações parciais não atômicas."*).
-- **Bloqueio Incondicional em Produção:** Se `NODE_ENV === 'production'` ou `APP_ENV === 'production'`, o fallback não-transacional é **estritamente proibido** no runtime e falha na inicialização do módulo (`onModuleInit`), mesmo se a flag de override estiver presente.
-- **Rollout Restrito a Testes Isolados:** A execução do fluxo sequencial legado fica estritamente restrita a ambientes onde `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true` seja explicitamente configurado em desenvolvimento/testes locais, emitindo alerta de segurança em log.
+- **Bloqueio Incondicional em Produção:** Se `NODE_ENV === 'production'` ou `APP_ENV === 'production'`, o fallback não-transacional é **estritamente proibido**; a inicialização do módulo (`onModuleInit`) falha se a flag estiver presente nesse ambiente.
+- **Fallback Excepcional de Teste (gate fechado em 03C.2, commit posterior a `d9f193c`):** a execução não transacional fica isolada no método privado `legacyNonTransactionalPublish`, alcançável por **um único caminho**, que exige TODAS as condições:
+  1. A RPC está comprovadamente ausente (`PGRST202`, ou `42883` cuja mensagem cite `publish_catalog_product`; um `42883` de função aninhada não conta);
+  2. `NODE_ENV === 'test'` (execução de teste isolada; `development` não basta);
+  3. `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true'` (comparação exata);
+  4. Nem `NODE_ENV` nem `APP_ENV` valem `production`;
+  5. O motivo é registrado em log (`isolated_test_env_with_flag`), sem dados sensíveis.
+  A regra está centralizada em `CatalogService.nonTransactionalFallbackPolicy()`. O E2E (`playwright.config.cjs`) define `NODE_ENV=test` e valida apenas a jornada visual/funcional — **não** é prova de publicação transacional.
+- **Resposta inesperada da RPC (falha corrigida):** antes, `{ data: null, error: null }` podia atingir o fallback. Agora, quando a RPC não retorna erro, o payload precisa provar a publicação: objeto (não array), `id === productId`, `tenant_id === tenantId` e `status === 'active'`. Caso contrário → `HTTP 500` ("A publicação não pôde ser confirmada..."), **sem fallback**. Erros de permissão (403), concorrência (409), negócio (400), não encontrado (404) e erros PostgreSQL inesperados (500) também nunca acionam o fallback.
 
 ### 2.2. Proposta de Migração Transacional PostgreSQL
 - **Localização:** [`supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql`](file:///c:/Projetos/Sistema-SaaS/supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql) (aguardando autorização para aplicação).
@@ -35,7 +42,7 @@ Além disso, auditorias subsequentes identificaram:
   - Tentativas diretas de invocação por clientes PostgREST recebem 401/403/404. O NestJS atua como gateway autoritativo de aplicação, validando JWT (`AuthGuard`), tenant (`TenantGuard`), loja ativa (`StoreGuard`), permissões RBAC (`catalog:update`), entitlements do plano ativo (`RequireModule('catalog')`) e rate limits antes de invocar a RPC.
   - `SECURITY DEFINER` com `SET search_path = ''` (imunidade total a search_path hijack).
 - **Significado do Parâmetro `p_actor_id`:**
-  - Identificador opcional de metadados de auditoria repassado pelo gateway autenticado. Não é utilizado pelo banco de dados como prova de autorização para RLS, evitando vulnerabilidade de personificação.
+  - **Não utilizado nesta fase.** O parâmetro existe na assinatura proposta (com `DEFAULT NULL`), mas o corpo da função não o lê e o backend **não o envia**. Fica reservado para auditoria futura; quando adotado, deverá vir exclusivamente do usuário autenticado no contexto do backend. Nunca é prova de identidade ou autorização.
 - **Validação de Loja Ativa:**
   - A RPC valida `stores.status = 'active'`, impedindo a publicação vinculada a lojas suspensas ou inativas.
 - **Ordem Hierárquica de Locks:**
@@ -49,7 +56,7 @@ Além disso, auditorias subsequentes identificaram:
   8. `UPDATE catalog_products SET status = 'active', updated_at = now()` (transição atômica final)
 - **Análise de Deadlocks e Concorrência:**
   - A ordenação acima previne deadlocks entre publicações simultâneas.
-  - Para concorrência com outros endpoints de escrita direta (ex.: atualização isolada de variantes), o backend NestJS implementa estratégia de retentativa transitória com jitter (até 3 tentativas para `40P01` e `40001`), mapeando falhas persistentes para `HTTP 409 ConflictException`.
+  - Para concorrência com outros endpoints de escrita direta (ex.: atualização isolada de variantes), a ordem de locks **não** previne deadlocks, pois esses fluxos não seguem a mesma ordem. O backend repete a chamada apenas para `40P01` e `40001`: até 3 tentativas no total, com **backoff linear sem jitter** (50 ms após a 1ª, 100 ms após a 2ª). `PT409` (conflito otimista) não é repetido. Falhas persistentes → `HTTP 409 ConflictException`.
 - **Coerência de Regras Comerciais com Storefront e Checkout:**
   - A categoria vinculada deve estar ativa (`active = true`).
   - Ao menos 1 variação ativa com preço válido (`price_cents >= 0`). Nenhuma variação com preço nulo ou negativo.
@@ -101,7 +108,7 @@ Além disso, auditorias subsequentes identificaram:
 | :--- | :--- | :--- |
 | **Editor Visual e UX** | **Implementado e Validado** | Stepper em 5 seções, Preview comercial, Desktop 1280px, Tablet 768px, Mobile 390px, Temas Light e Dark. |
 | **Bypass Prevention (POST)** | **Implementado e Validado** | Rejeição estrita de status `active`/`archived`/`inactive` no contrato e no service NestJS. |
-| **Testes Unitários da API** | **Aprovados (49/49)** | Cobertura total de validações, concorrência, deadlocks, idempotência, segurança e blindagem de produção. |
+| **Testes Unitários da API** | **Aprovados (65/65 na suíte da API)** | Inclui 16 testes do gate fail-closed (respostas vazias/incompatíveis, ambientes, erros sem fallback). Testes com mock validam a lógica de decisão da API, **não** uma transação PostgreSQL real. |
 | **Testes Conectados (DEV)** | **Aprovados em Fixture Isolada** | Validação conectada contra DEV comprovando ausência da RPC, modo Fail-Closed e integridade de constraints. |
 | **Testes E2E (Playwright)** | **Aprovados** | Suítes `product-editor.spec.cjs`, `authenticated-flow.spec.cjs` e `public-auth.spec.cjs` passando integralmente. |
 | **RPC Transacional PostgreSQL** | **Proposta Revisada** | Arquivo `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` pronto. |

@@ -24,11 +24,11 @@
 --   com o schema (ex.: `public.catalog_products`).
 --
 -- 3. SIGNIFICADO DO PARÂMETRO p_actor_id:
--- - O parâmetro `p_actor_id` representa um identificador de metadados de auditoria (UUID do operador),
---   fornecido pelo gateway backend após autenticação do JWT de sessão.
--- - A função no banco de dados NÃO utiliza `p_actor_id` como prova de identidade ou autorização para RLS,
---   uma vez que a execução ocorre sob privilégio de sistema (`service_role`). Toda autorização RBAC
---   é garantida pelo NestJS antes da chamada da RPC.
+-- - NÃO UTILIZADO NESTA FASE: o corpo da função não lê `p_actor_id` e o backend NÃO o envia
+--   (permanece NULL pelo DEFAULT). Reservado para auditoria futura; quando adotado, deverá ser
+--   preenchido exclusivamente a partir do usuário autenticado no backend.
+-- - Jamais é prova de identidade ou autorização: a execução ocorre sob `service_role` e toda
+--   autorização RBAC/tenant/loja é garantida pelo NestJS antes da chamada.
 --
 -- 4. CONTRATO DA RPC:
 -- Parâmetros:
@@ -55,8 +55,10 @@
 -- No entanto, como outros fluxos de escrita do catálogo (ex.: PUT /catalog/variants/:id) não adquirem
 -- bloqueios nessa ordem global coordenada, concorrência simultânea entre uma publicação e a edição
 -- direta de variantes pode resultar em deadlock transitório (`40P01`) ou falha de serialização (`40001`).
--- Para mitigar isso, o backend NestJS implementa estratégia de retry transitório com jitter exponencial
--- e tradução segura desses códigos para HTTP 409 ConflictException.
+-- Para mitigar isso, o backend NestJS repete a chamada somente para `40P01`/`40001` (até 3 tentativas,
+-- backoff linear de 50 ms e 100 ms, sem jitter) e traduz falhas persistentes para HTTP 409 ConflictException.
+-- O backend também exige que o retorno contenha id/tenant_id do produto e status = 'active'; qualquer
+-- resposta vazia ou incompatível é tratada como publicação NÃO confirmada (sem fallback).
 --
 -- 6. REGRAS COMERCIAIS E COERÊNCIA COM STOREFRONT / CHECKOUT:
 -- A função valida rigorosamente o agregado antes de marcar como ativo:
