@@ -12,7 +12,10 @@ import { CatalogService } from './catalog.service.js';
 
 function parse(schema: z.ZodTypeAny, value: unknown): any {
   const result = schema.safeParse(value);
-  if (!result.success) throw new BadRequestException('Dados de catálogo inválidos');
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    throw new BadRequestException(issue?.message || 'Dados de catálogo inválidos');
+  }
   return result.data;
 }
 const uuid = new ParseUUIDPipe();

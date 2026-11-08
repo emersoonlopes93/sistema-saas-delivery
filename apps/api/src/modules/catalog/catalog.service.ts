@@ -11,6 +11,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private cleanupTimer?: NodeJS.Timeout;
   private cleanupRunning = false;
   onModuleInit() {
+    const isProduction = process.env.NODE_ENV === 'production' || process.env.APP_ENV === 'production';
+    if (isProduction && process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true') {
+      throw new Error('CONFIGURAÇÃO INVÁLIDA DE SEGURANÇA: ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH não pode ser ativado em ambiente de produção.');
+    }
     this.cleanupTimer = setInterval(() => { void this.processCleanupQueue(); }, 60_000);
     this.cleanupTimer.unref();
   }
@@ -65,6 +69,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return data;
   }
   async createProduct(tenantId: string, value: { id?: string; name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number }) {
+    if (value.status && value.status !== 'draft') {
+      throw new BadRequestException('Novo produto deve ser criado exclusivamente como rascunho (draft). Para ativá-lo, utilize a rota de publicação.');
+    }
     if (value.id) {
       const { data: existing, error } = await this.db.from('catalog_products').select('*').eq('id', value.id).maybeSingle();
       if (error) this.fail(error);
@@ -81,7 +88,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }
     }
     await this.get('catalog_categories', tenantId, value.category_id);
-    return this.create('catalog_products', tenantId, value as Record<string, unknown>);
+    const createPayload = { ...value, status: 'draft' as const };
+    return this.create('catalog_products', tenantId, createPayload as Record<string, unknown>);
   }
   async update(table: Table, tenantId: string, id: string, value: Record<string, unknown>) {
     const { data, error } = await this.db.from(table).update(value).eq('tenant_id', tenantId).eq('id', id).select().maybeSingle();
@@ -408,13 +416,30 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async publishProduct(tenantId: string, storeId: string, productId: string, options?: { expectedUpdatedAt?: string }) {
-    // 1. Attempt database transactional RPC
-    const { data: rpcData, error: rpcError } = await this.db.rpc('publish_catalog_product', {
-      p_tenant_id: tenantId,
-      p_store_id: storeId,
-      p_product_id: productId,
-      p_expected_updated_at: options?.expectedUpdatedAt ?? null,
-    });
+    // 1. Attempt database transactional RPC with retry for transient deadlocks/serialization failures
+    let rpcData: any = null;
+    let rpcError: any = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const res = await this.db.rpc('publish_catalog_product', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_product_id: productId,
+        p_expected_updated_at: options?.expectedUpdatedAt ?? null,
+      });
+      rpcData = res.data;
+      rpcError = res.error;
+
+      if (!rpcError && rpcData) {
+        return rpcData;
+      }
+
+      if (rpcError && (rpcError.code === '40P01' || rpcError.code === '40001') && attempt < 3) {
+        this.logger.warn(`Concorrência transitória na publicação (código ${rpcError.code}), tentativa ${attempt} de 3...`);
+        await new Promise(res => setTimeout(res, 50 * attempt));
+        continue;
+      }
+      break;
+    }
 
     if (!rpcError && rpcData) {
       return rpcData;
@@ -422,14 +447,16 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
 
     if (rpcError) {
       // Differentiate errors strictly:
-      // A. Concurrency conflict (409)
+      // A. Concurrency conflict or Deadlock (409)
       if (
         rpcError.code === '40001' ||
+        rpcError.code === '40P01' ||
         rpcError.code === 'PT409' ||
         rpcError.message?.toLowerCase().includes('concorrência') ||
-        rpcError.message?.toLowerCase().includes('concurrency')
+        rpcError.message?.toLowerCase().includes('concurrency') ||
+        rpcError.message?.toLowerCase().includes('deadlock')
       ) {
-        throw new ConflictException('Conflito de concorrência: o produto foi modificado por outro processo. Atualize e tente novamente.');
+        throw new ConflictException('Conflito de concorrência: o produto foi modificado ou bloqueado por outro processo simultâneo. Atualize e tente novamente.');
       }
 
       // B. Not found (404)
@@ -458,6 +485,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         (rpcError.message && /function .*publish_catalog_product.* does not exist/i.test(rpcError.message));
 
       if (isMissingRpc) {
+        const isProduction = process.env.NODE_ENV === 'production' || process.env.APP_ENV === 'production';
+        if (isProduction) {
+          this.logger.error('Tentativa de publicação bloqueada: função transacional publish_catalog_product não implantada no banco (bloqueio incondicional em produção).');
+          throw new ServiceUnavailableException(
+            'Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. ' +
+            'A publicação em ambiente de produção é estritamente bloqueada para evitar gravações parciais não atômicas.'
+          );
+        }
+
         const allowLegacyFallback = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true';
         if (!allowLegacyFallback) {
           this.logger.error('Tentativa de publicação bloqueada: função transacional publish_catalog_product não implantada no banco.');
@@ -466,7 +502,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
             'A publicação foi bloqueada para evitar gravações parciais não atômicas.'
           );
         }
-        this.logger.warn('[ALERTA DE SEGURANÇA] Executando publicação não-transacional legada porque ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true. Esta operação NÃO possui rollback atômico.');
+        this.logger.warn('[ALERTA DE SEGURANÇA - AMBIENTE DE TESTE/DEV] Executando publicação não-transacional legada porque ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true. Esta operação NÃO possui rollback atômico.');
       } else {
         // Unexpected database error
         this.fail(rpcError);

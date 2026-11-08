@@ -437,3 +437,102 @@ test('createProduct: throws ConflictException when ID belongs to another tenant'
     (err: any) => err instanceof ConflictException && err.message.includes('indisponível'),
   );
 });
+
+// 24. createProduct: rejects creating product directly as 'active' (bypass prevention)
+test('createProduct: rejects creating new product directly as active', async () => {
+  const db = createMockDb({ product: null });
+  const service = new CatalogService({ getAdminClient: () => db } as any);
+  await assert.rejects(
+    () => service.createProduct(tenant, {
+      name: 'Burger Ativo Direto',
+      category_id: categoryId,
+      status: 'active' as any,
+    }),
+    (err: any) => err instanceof BadRequestException && err.message.includes('exclusivamente como rascunho'),
+  );
+});
+
+// 25. createProduct: rejects creating product directly as 'archived'
+test('createProduct: rejects creating new product with archived status', async () => {
+  const db = createMockDb({ product: null });
+  const service = new CatalogService({ getAdminClient: () => db } as any);
+  await assert.rejects(
+    () => service.createProduct(tenant, {
+      name: 'Burger Arquivado Direto',
+      category_id: categoryId,
+      status: 'archived' as any,
+    }),
+    (err: any) => err instanceof BadRequestException && err.message.includes('exclusivamente como rascunho'),
+  );
+});
+
+// 26. createProduct: rejects creating product directly as 'inactive'
+test('createProduct: rejects creating new product with inactive status', async () => {
+  const db = createMockDb({ product: null });
+  const service = new CatalogService({ getAdminClient: () => db } as any);
+  await assert.rejects(
+    () => service.createProduct(tenant, {
+      name: 'Burger Inativo Direto',
+      category_id: categoryId,
+      status: 'inactive' as any,
+    }),
+    (err: any) => err instanceof BadRequestException && err.message.includes('exclusivamente como rascunho'),
+  );
+});
+
+// 27. publishProduct: handles 40P01 deadlock and translates to ConflictException
+test('publishProduct: handles 40P01 deadlock error from RPC and returns ConflictException', async () => {
+  const db = createMockDb({
+    rpcResult: { data: null, error: { code: '40P01', message: 'deadlock detected' } },
+  });
+  const service = new CatalogService({ getAdminClient: () => db } as any);
+  await assert.rejects(
+    () => service.publishProduct(tenant, store, productId),
+    (err: any) => err instanceof ConflictException && err.message.includes('bloqueado por outro processo simultâneo'),
+  );
+});
+
+// 28. publishProduct: strictly blocks non-transactional fallback when NODE_ENV is production
+test('publishProduct: blocks fallback in production even when ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true', async () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevFlag = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  process.env.NODE_ENV = 'production';
+  process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = 'true';
+
+  try {
+    const db = createMockDb({
+      rpcResult: { data: null, error: { code: 'PGRST202', message: 'function publish_catalog_product does not exist' } },
+    });
+    const service = new CatalogService({ getAdminClient: () => db } as any);
+    await assert.rejects(
+      () => service.publishProduct(tenant, store, productId),
+      (err: any) => err instanceof ServiceUnavailableException && err.message.includes('ambiente de produção é estritamente bloqueada'),
+    );
+  } finally {
+    if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
+    else delete process.env.NODE_ENV;
+    if (prevFlag !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevFlag;
+    else delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  }
+});
+
+// 29. onModuleInit: fails-safe on startup if ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH is enabled in production
+test('onModuleInit: throws fatal error on startup if non-transactional flag is set in production', () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevFlag = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  process.env.NODE_ENV = 'production';
+  process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = 'true';
+
+  try {
+    const service = new CatalogService({ getAdminClient: () => ({}) } as any);
+    assert.throws(
+      () => service.onModuleInit(),
+      (err: any) => err instanceof Error && err.message.includes('CONFIGURAÇÃO INVÁLIDA DE SEGURANÇA'),
+    );
+  } finally {
+    if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
+    else delete process.env.NODE_ENV;
+    if (prevFlag !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevFlag;
+    else delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  }
+});

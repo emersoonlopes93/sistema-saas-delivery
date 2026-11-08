@@ -8,24 +8,27 @@
 -- Esta proposta define a função transacional `public.publish_catalog_product`, responsável por
 -- executar a transição de produtos para 'active' com integridade ACID, controle pessimista
 -- e otimista de concorrência, e seeding de disponibilidade por loja em uma única transação PostgreSQL.
--- A aplicação no banco de dados de produção/desenvolvimento está CONDICIONADA à aprovação prévia.
+-- A aplicação no banco de dados de produção/desenvolvimento está ESTRITAMENTE CONDICIONADA à aprovação prévia.
 --
 -- 2. ANÁLISE DE SEGURANÇA E SECURITY DEFINER:
--- - A função é declarada como `SECURITY DEFINER` para permitir leitura e escrita coordenada nas tabelas
---   do catálogo (`catalog_products`, `catalog_categories`, `catalog_variants`, `catalog_product_groups`,
---   `catalog_modifier_groups`, `catalog_modifier_options`, `catalog_store_variants`), que possuem
---   RLS habilitada com negação de acesso direto a clientes anônimos e autenticados padrão.
+-- - Posicionamento de Schema (public vs schema privado):
+--   No ecossistema Supabase, funções acessíveis via RPC HTTP através do PostgREST precisam residir
+--   em schemas expostos (por padrão, 'public'). O controle de acesso é realizado via permissões SQL (GRANT/REVOKE).
+-- - Para blindagem rigorosa contra chamadas não autorizadas:
+--   Execução REVOGADA de `PUBLIC`, `anon` e `authenticated`.
+--   Execução CONCEDIDA EXCLUSIVAMENTE à role `service_role`.
+--   Desta forma, usuários anônimos e clientes autenticados comuns recebem 401/403/404 se tentarem
+--   invocar a RPC diretamente pela Data API do Supabase. Apenas a API backend NestJS pode executá-la.
 -- - Para blindagem contra ataques de injeção de search_path (`CVE-search_path`), a função define
---   explicitamente `SET search_path = ''`. Todos os tipos e tabelas são estritamente qualificados
+--   explicitamente `SET search_path = ''`. Todos os tipos, tabelas e funções são estritamente qualificados
 --   com o schema (ex.: `public.catalog_products`).
 --
--- 3. PERMISSÕES, GRANTS E CONTEXTO DE CHAMADA:
--- - Execução REVOGADA de `PUBLIC`, `anon` e `authenticated`.
--- - Execução CONCEDIDA EXCLUSIVAMENTE à role `service_role`.
--- - Justificativa: O NestJS API atua como gateway autoritativo de aplicação, validando JWT (`AuthGuard`),
---   pertencimento de tenant (`TenantGuard`), loja ativa (`StoreGuard`), permissões RBAC (`catalog:update`),
---   entitlements de plano ativo (`RequireModule('catalog')`) e rate-limits antes de invocar a RPC.
--- - Acesso direto via PostgREST Data API por usuários finais é bloqueado, evitando bypass de regras comerciais.
+-- 3. SIGNIFICADO DO PARÂMETRO p_actor_id:
+-- - O parâmetro `p_actor_id` representa um identificador de metadados de auditoria (UUID do operador),
+--   fornecido pelo gateway backend após autenticação do JWT de sessão.
+-- - A função no banco de dados NÃO utiliza `p_actor_id` como prova de identidade ou autorização para RLS,
+--   uma vez que a execução ocorre sob privilégio de sistema (`service_role`). Toda autorização RBAC
+--   é garantida pelo NestJS antes da chamada da RPC.
 --
 -- 4. CONTRATO DA RPC:
 -- Parâmetros:
@@ -36,26 +39,41 @@
 --   - p_actor_id uuid DEFAULT NULL: identificador do usuário que solicitou a publicação (para auditoria).
 -- Retorno: jsonb representando o registro atualizado do produto e mensagem de confirmação.
 --
--- 5. ORDEM DE LOCKS E CONTROLE DE CONCORRÊNCIA:
--- Para prevenir deadlocks sob cargas concorrentes, a função segue uma ordem hierárquica estrita:
+-- 5. ORDEM DE LOCKS E ANÁLISE DE CONCORRÊNCIA / DEADLOCKS:
+-- Para serialização determinística, a função segue uma ordem hierárquica estrita de aquisição de locks:
 --   1º Lock exclusivo no produto: `catalog_products FOR UPDATE`
 --   2º Lock compartilhado na categoria: `catalog_categories FOR SHARE`
---   3º Lock compartilhado nas variações: `catalog_variants FOR SHARE`
---   4º Lock compartilhado nos grupos de complementos: `catalog_product_groups FOR SHARE`
---   5º Inserção não-bloqueante de disponibilidade: `catalog_store_variants ON CONFLICT DO NOTHING`
---   6º Atualização final com novo timestamp: `UPDATE catalog_products SET status = 'active', updated_at = now()`
+--   3º Locks compartilhados nas variações: `catalog_variants FOR SHARE ORDER BY id ASC`
+--   4º Locks compartilhados nas associações de grupos: `catalog_product_groups FOR SHARE ORDER BY group_id ASC`
+--   5º Locks compartilhados nos grupos de complementos vinculados: `catalog_modifier_groups FOR SHARE ORDER BY id ASC`
+--   6º Locks compartilhados nas opções de complementos ativas: `catalog_modifier_options FOR SHARE ORDER BY id ASC`
+--   7º Inserção não-bloqueante de disponibilidade: `catalog_store_variants ON CONFLICT DO NOTHING`
+--   8º Atualização atômica final: `UPDATE catalog_products SET status = 'active', updated_at = now()`
 --
--- 6. GARANTIA DE ROLLBACK TRANSACIONAL:
--- Qualquer violação de integridade (produto arquivado, categoria inativa, ausência de variantes ativas,
--- preços negativos, grupos obrigatórios sem opções ativas ou conflito de concorrência) dispara
--- `RAISE EXCEPTION`, que aborta imediatamente o bloco PL/pgSQL e reverte automaticamente qualquer
--- gravação no banco de dados, assegurando ausência total de publicações parciais.
+-- NOTA ARQUITETURAL SOBRE DEADLOCKS:
+-- A ordenação acima previne deadlocks entre múltiplas execuções concorrentes desta própria RPC.
+-- No entanto, como outros fluxos de escrita do catálogo (ex.: PUT /catalog/variants/:id) não adquirem
+-- bloqueios nessa ordem global coordenada, concorrência simultânea entre uma publicação e a edição
+-- direta de variantes pode resultar em deadlock transitório (`40P01`) ou falha de serialização (`40001`).
+-- Para mitigar isso, o backend NestJS implementa estratégia de retry transitório com jitter exponencial
+-- e tradução segura desses códigos para HTTP 409 ConflictException.
 --
--- 7. TESTES CONECTADOS PLANEJADOS:
--- - Concorrência entre duas publicações simultâneas (uma vence, outra recebe PT409/409 Conflict).
--- - Tentativa de publicação com categoria desativada concorrentemente (rollback completo).
--- - Tentativa de publicação com variação com preço negativo (rollback e rejeição).
--- - Idempotência e integridade de seeding de `catalog_store_variants`.
+-- 6. REGRAS COMERCIAIS E COERÊNCIA COM STOREFRONT / CHECKOUT:
+-- A função valida rigorosamente o agregado antes de marcar como ativo:
+--   - Loja vinculada deve pertencer ao tenant e possuir status = 'active'.
+--   - Categoria vinculada deve pertencer ao tenant e possuir active = true.
+--   - Ao menos uma variação ou tamanho ativo com preço válido (price_cents >= 0).
+--   - Nenhuma variação ativa com preço negativo ou nulo.
+--   - Grupos de complementos associados devem estar ativos (active = true).
+--   - Limites de quantidade consistentes (min_quantity <= max_quantity, free_quantity <= max_quantity, max_per_option <= max_quantity).
+--   - Se min_quantity > 0, o grupo deve possuir opções ativas suficientes cuja capacidade máxima
+--     de seleção somada seja >= min_quantity (evitando bloqueio insuperável no checkout).
+--   - Opções ativas devem possuir preços válidos (price_cents >= 0).
+--   - Seeding de disponibilidade na loja ativa garantido via catalog_store_variants.
+--
+-- 7. GARANTIA DE ROLLBACK TRANSACIONAL:
+-- Qualquer violação das regras comerciais ou conflito de concorrência dispara `RAISE EXCEPTION`,
+-- que aborta imediatamente o bloco PL/pgSQL e reverte de forma atômica toda modificação relacional.
 -- =====================================================================================
 
 CREATE OR REPLACE FUNCTION public.publish_catalog_product(
@@ -97,6 +115,10 @@ BEGIN
     RAISE EXCEPTION 'Loja informada não pertence ao tenant autenticado' USING ERRCODE = '42501';
   END IF;
 
+  IF v_store.status != 'active' THEN
+    RAISE EXCEPTION 'A loja informada não está ativa para publicação de produtos' USING ERRCODE = '22000';
+  END IF;
+
   -- 3. Lock pessimista no produto para serialização determinística
   SELECT * INTO v_product
   FROM public.catalog_products
@@ -130,53 +152,127 @@ BEGIN
     RAISE EXCEPTION 'A categoria vinculada "%" está inativa', v_category.name USING ERRCODE = '22000';
   END IF;
 
-  -- 6. Lock compartilhado e validação das Variações / Tamanhos
+  -- 6. Lock compartilhado determinístico nas Variações / Tamanhos (ORDER BY id ASC)
   PERFORM 1
-  FROM public.catalog_variants
-  WHERE product_id = p_product_id AND tenant_id = p_tenant_id
-  FOR SHARE;
+  FROM (
+    SELECT id
+    FROM public.catalog_variants
+    WHERE product_id = p_product_id AND tenant_id = p_tenant_id
+    ORDER BY id ASC
+    FOR SHARE
+  ) v;
+
+  -- Validação de Variações ativas e preços válidos
+  IF EXISTS (
+    SELECT 1 FROM public.catalog_variants
+    WHERE product_id = p_product_id AND tenant_id = p_tenant_id AND active = true AND (price_cents IS NULL OR price_cents < 0)
+  ) THEN
+    RAISE EXCEPTION 'Existem variações ativas sem preço válido ou com preço negativo' USING ERRCODE = '22000';
+  END IF;
 
   SELECT count(*) INTO v_active_variants_count
   FROM public.catalog_variants
   WHERE tenant_id = p_tenant_id
     AND product_id = p_product_id
-    AND active = true
-    AND price_cents >= 0;
+    AND active = true;
 
   IF v_active_variants_count = 0 THEN
-    RAISE EXCEPTION 'O produto precisa possuir ao menos uma variação ou tamanho ativo com preço válido' USING ERRCODE = '22000';
+    RAISE EXCEPTION 'O produto precisa possuir ao menos uma variação ou tamanho ativo para venda' USING ERRCODE = '22000';
   END IF;
 
-  -- 7. Lock compartilhado e validação de Grupos de Complementos Obrigatórios
+  -- 7. Locks compartilhados determinísticos nas Associações de Grupos (ORDER BY group_id ASC)
   PERFORM 1
-  FROM public.catalog_product_groups
-  WHERE product_id = p_product_id AND tenant_id = p_tenant_id
-  FOR SHARE;
+  FROM (
+    SELECT group_id
+    FROM public.catalog_product_groups
+    WHERE product_id = p_product_id AND tenant_id = p_tenant_id
+    ORDER BY group_id ASC
+    FOR SHARE
+  ) pg;
 
+  -- Locks compartilhados nos grupos de complementos vinculados (ORDER BY id ASC)
+  PERFORM 1
+  FROM (
+    SELECT g.id
+    FROM public.catalog_modifier_groups g
+    JOIN public.catalog_product_groups pg ON pg.group_id = g.id AND pg.tenant_id = p_tenant_id
+    WHERE pg.product_id = p_product_id AND g.tenant_id = p_tenant_id
+    ORDER BY g.id ASC
+    FOR SHARE
+  ) mg;
+
+  -- Locks compartilhados nas opções dos complementos vinculados (ORDER BY id ASC)
+  PERFORM 1
+  FROM (
+    SELECT o.id
+    FROM public.catalog_modifier_options o
+    JOIN public.catalog_product_groups pg ON pg.group_id = o.group_id AND pg.tenant_id = p_tenant_id
+    WHERE pg.product_id = p_product_id AND o.tenant_id = p_tenant_id
+    ORDER BY o.id ASC
+    FOR SHARE
+  ) mo;
+
+  -- 8. Validação de Regras Comerciais dos Grupos de Complementos
+  -- 8A. Grupos inativos
   SELECT g.name INTO v_invalid_group_name
   FROM public.catalog_product_groups pg
   JOIN public.catalog_modifier_groups g ON g.id = pg.group_id AND g.tenant_id = p_tenant_id
   WHERE pg.tenant_id = p_tenant_id
     AND pg.product_id = p_product_id
-    AND (
-      g.active = false
-      OR (
-        g.min_quantity > 0
-        AND NOT EXISTS (
-          SELECT 1 FROM public.catalog_modifier_options o
-          WHERE o.tenant_id = p_tenant_id
-            AND o.group_id = g.id
-            AND o.active = true
-        )
-      )
-    )
+    AND g.active = false
   LIMIT 1;
 
   IF v_invalid_group_name IS NOT NULL THEN
-    RAISE EXCEPTION 'O grupo de complementos "%" associado está inativo ou não possui opções ativas', v_invalid_group_name USING ERRCODE = '22000';
+    RAISE EXCEPTION 'O grupo de complementos "%" associado está inativo', v_invalid_group_name USING ERRCODE = '22000';
   END IF;
 
-  -- 8. Seeding transacional de disponibilidade na loja ativa para variações ativas (ON CONFLICT DO NOTHING)
+  -- 8B. Consistência de limites do grupo
+  SELECT g.name INTO v_invalid_group_name
+  FROM public.catalog_product_groups pg
+  JOIN public.catalog_modifier_groups g ON g.id = pg.group_id AND g.tenant_id = p_tenant_id
+  WHERE pg.tenant_id = p_tenant_id
+    AND pg.product_id = p_product_id
+    AND (g.min_quantity > g.max_quantity OR g.free_quantity > g.max_quantity OR g.max_per_option > g.max_quantity)
+  LIMIT 1;
+
+  IF v_invalid_group_name IS NOT NULL THEN
+    RAISE EXCEPTION 'O grupo de complementos "%" possui limites de quantidade inconsistentes', v_invalid_group_name USING ERRCODE = '22000';
+  END IF;
+
+  -- 8C. Grupos obrigatórios (min_quantity > 0) com capacidade de seleção insuficiente
+  SELECT g.name INTO v_invalid_group_name
+  FROM public.catalog_product_groups pg
+  JOIN public.catalog_modifier_groups g ON g.id = pg.group_id AND g.tenant_id = p_tenant_id
+  WHERE pg.tenant_id = p_tenant_id
+    AND pg.product_id = p_product_id
+    AND g.min_quantity > 0
+    AND (
+      SELECT COALESCE(SUM(LEAST(g.max_per_option, COALESCE(o.max_quantity, g.max_per_option))), 0)
+      FROM public.catalog_modifier_options o
+      WHERE o.tenant_id = p_tenant_id AND o.group_id = g.id AND o.active = true AND o.price_cents >= 0
+    ) < g.min_quantity
+  LIMIT 1;
+
+  IF v_invalid_group_name IS NOT NULL THEN
+    RAISE EXCEPTION 'O grupo obrigatório "%" não possui opções ativas suficientes para atender à quantidade mínima exigida no checkout', v_invalid_group_name USING ERRCODE = '22000';
+  END IF;
+
+  -- 8D. Opções ativas com preços negativos ou inválidos
+  SELECT g.name INTO v_invalid_group_name
+  FROM public.catalog_product_groups pg
+  JOIN public.catalog_modifier_groups g ON g.id = pg.group_id AND g.tenant_id = p_tenant_id
+  JOIN public.catalog_modifier_options o ON o.group_id = g.id AND o.tenant_id = p_tenant_id
+  WHERE pg.tenant_id = p_tenant_id
+    AND pg.product_id = p_product_id
+    AND o.active = true
+    AND (o.price_cents IS NULL OR o.price_cents < 0)
+  LIMIT 1;
+
+  IF v_invalid_group_name IS NOT NULL THEN
+    RAISE EXCEPTION 'O grupo de complementos "%" possui opções ativas com preço inválido', v_invalid_group_name USING ERRCODE = '22000';
+  END IF;
+
+  -- 9. Seeding transacional de disponibilidade na loja ativa para variações ativas (ON CONFLICT DO NOTHING)
   INSERT INTO public.catalog_store_variants (
     tenant_id,
     store_id,
@@ -198,7 +294,7 @@ BEGIN
     AND v.active = true
   ON CONFLICT (tenant_id, store_id, variant_id) DO NOTHING;
 
-  -- 9. Transição atômica de status do produto para 'active'
+  -- 10. Transição atômica de status do produto para 'active'
   UPDATE public.catalog_products
   SET status = 'active',
       updated_at = now()
@@ -206,7 +302,7 @@ BEGIN
     AND id = p_product_id
   RETURNING * INTO v_updated_product;
 
-  -- 10. Retorno estruturado do agregado publicado
+  -- 11. Retorno estruturado do agregado publicado
   RETURN jsonb_build_object(
     'id', v_updated_product.id,
     'tenant_id', v_updated_product.tenant_id,

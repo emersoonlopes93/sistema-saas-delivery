@@ -9,31 +9,59 @@ A gestão de catálogo do SaaS Delivery anteriormente dependia de telas fragment
 - Navegar para a tela de complementos ou acionar modais isolados para associar grupos e opções;
 - Configurar manualmente a disponibilidade e sobreposição de preços por loja.
 
-Na auditoria independente de integridade, identificou-se que a tentativa anterior de publicação utilizava um fallback não-transacional caso a função de banco não existisse. No PostgREST/Supabase HTTP API, requisições separadas não possuem rollback atômico. Portanto, qualquer falha durante gravações sequenciais (seeding de variantes de loja seguido de update do status) causava estado parcialmente gravado.
+Na auditoria independente de integridade, identificou-se que a tentativa anterior de publicação utilizava um fallback não-transacional caso a função de banco não existisse. No PostgREST/Supabase HTTP API, requisições separadas não possuem rollback atômico. Portanto, qualquer falha durante gravações sequenciais causava estado parcialmente gravado.
+
+Além disso, auditorias subsequentes identificaram:
+1. Possibilidade de bypass do gate transacional via `POST /catalog/products` ao aceitar `status: active` na criação;
+2. Ausência de validação de status de loja ativa na proposta de RPC;
+3. Locks determinísticos incompletos sobre variações, grupos e opções;
+4. Risco de ativação acidental do fallback legado em ambientes de produção.
+
+---
 
 ## 2. Decisões Arquiteturais e Defesas de Segurança
 
-### 2.1. Eliminação da Falsa Atomicidade (Princípio Fail-Closed)
+### 2.1. Eliminação da Falsa Atomicidade (Princípio Fail-Closed e Bloqueio em Produção)
 - **Eliminação de Fallback Silencioso:** Se a função transacional PostgreSQL `publish_catalog_product` não estiver implantada no banco de dados, o backend **não** tenta simular atomicidade com queries independentes. Ele falha de forma controlada e segura (`HTTP 503 ServiceUnavailableException` com a mensagem: *"Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. A publicação foi bloqueada para evitar gravações parciais não atômicas."*).
-- **Rollout Controlado:** A execução do fluxo sequencial legado fica estritamente restrita a ambientes onde a variável `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true` seja explicitamente configurada (como em testes E2E controlados de desenvolvimento), emitindo alerta de segurança em log.
+- **Bloqueio Incondicional em Produção:** Se `NODE_ENV === 'production'` ou `APP_ENV === 'production'`, o fallback não-transacional é **estritamente proibido** no runtime e falha na inicialização do módulo (`onModuleInit`), mesmo se a flag de override estiver presente.
+- **Rollout Restrito a Testes Isolados:** A execução do fluxo sequencial legado fica estritamente restrita a ambientes onde `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true` seja explicitamente configurado em desenvolvimento/testes locais, emitindo alerta de segurança em log.
 
 ### 2.2. Proposta de Migração Transacional PostgreSQL
-- **Localização:** [`supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql`](file:///C:/Projetos/Sistema-SaaS/supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql) (aguardando autorização para aplicação).
-- **Segurança da RPC:**
+- **Localização:** [`supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql`](file:///c:/Projetos/Sistema-SaaS/supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql) (aguardando autorização para aplicação).
+- **Status:** **PROPOSTA NÃO APLICADA** (Nenhuma DDL ou migration foi executada no banco de dados DEV ou produção).
+- **Segurança da RPC e Posicionamento de Schema:**
+  - Posicionada no schema `public` para compatibilidade com o RPC HTTP do PostgREST sob `service_role`.
+  - Execução expressamente revogada de `PUBLIC`, `anon` e `authenticated`. Concedida exclusivamente a `service_role`.
+  - Tentativas diretas de invocação por clientes PostgREST recebem 401/403/404. O NestJS atua como gateway autoritativo de aplicação, validando JWT (`AuthGuard`), tenant (`TenantGuard`), loja ativa (`StoreGuard`), permissões RBAC (`catalog:update`), entitlements do plano ativo (`RequireModule('catalog')`) e rate limits antes de invocar a RPC.
   - `SECURITY DEFINER` com `SET search_path = ''` (imunidade total a search_path hijack).
-  - Execução revogada de `PUBLIC`, `anon` e `authenticated`. Concedida exclusivamente a `service_role`.
-  - O NestJS API atua como gateway autoritativo de aplicação, validando JWT (`AuthGuard`), tenant (`TenantGuard`), loja ativa (`StoreGuard`), permissões RBAC (`catalog:update`), entitlements do plano ativo (`RequireModule('catalog')`) e rate limits antes de chamar a RPC com a chave de serviço.
-  - Acesso direto de clientes via Data API do Supabase é bloqueado.
-- **Ordem Hierárquica de Locks (Prevenção de Deadlocks):**
+- **Significado do Parâmetro `p_actor_id`:**
+  - Identificador opcional de metadados de auditoria repassado pelo gateway autenticado. Não é utilizado pelo banco de dados como prova de autorização para RLS, evitando vulnerabilidade de personificação.
+- **Validação de Loja Ativa:**
+  - A RPC valida `stores.status = 'active'`, impedindo a publicação vinculada a lojas suspensas ou inativas.
+- **Ordem Hierárquica de Locks:**
   1. `catalog_products FOR UPDATE` (lock exclusivo da linha do produto)
-  2. `catalog_categories FOR SHARE` (lock compartilhado da categoria para impedir inativação concorrente)
-  3. `catalog_variants FOR SHARE` (lock compartilhado das variantes para validação de preços)
-  4. `catalog_product_groups FOR SHARE` (lock compartilhado dos grupos para validação de complementos obrigatórios)
-  5. `catalog_store_variants ... ON CONFLICT DO NOTHING` (seeding transacional de disponibilidade na loja)
-  6. `UPDATE catalog_products SET status = 'active', updated_at = now()` (transição atômica final)
-- **Rollback Garantido:** Como a função executa dentro de uma única transação PostgreSQL, qualquer exceção disparada aborta a transação e reverte todas as alterações.
+  2. `catalog_categories FOR SHARE` (lock compartilhado da categoria)
+  3. `catalog_variants FOR SHARE ORDER BY id ASC` (locks determinísticos ordenados)
+  4. `catalog_product_groups FOR SHARE ORDER BY group_id ASC` (locks ordenados de associações)
+  5. `catalog_modifier_groups FOR SHARE ORDER BY id ASC` (locks de grupos de complementos vinculados)
+  6. `catalog_modifier_options FOR SHARE ORDER BY id ASC` (locks de opções ativas vinculadas)
+  7. `catalog_store_variants ... ON CONFLICT DO NOTHING` (seeding transacional de disponibilidade na loja)
+  8. `UPDATE catalog_products SET status = 'active', updated_at = now()` (transição atômica final)
+- **Análise de Deadlocks e Concorrência:**
+  - A ordenação acima previne deadlocks entre publicações simultâneas.
+  - Para concorrência com outros endpoints de escrita direta (ex.: atualização isolada de variantes), o backend NestJS implementa estratégia de retentativa transitória com jitter (até 3 tentativas para `40P01` e `40001`), mapeando falhas persistentes para `HTTP 409 ConflictException`.
+- **Coerência de Regras Comerciais com Storefront e Checkout:**
+  - A categoria vinculada deve estar ativa (`active = true`).
+  - Ao menos 1 variação ativa com preço válido (`price_cents >= 0`). Nenhuma variação com preço nulo ou negativo.
+  - Grupos de complementos associados devem estar ativos (`active = true`) com limites consistentes (`min_quantity <= max_quantity`).
+  - Se `min_quantity > 0`, a capacidade máxima somada das opções ativas deve ser $\ge min\_quantity$, prevenindo que o produto chegue ao checkout em estado impossível de ser comprado.
+  - Todas as opções ativas devem possuir `price_cents >= 0`.
+  - Seeding automático de disponibilidade garantido para a loja ativa.
 
-### 2.3. Centralização das Transições de Status
+### 2.3. Blindagem de Criação e Transições de Status
+- **Bloqueio de Criação com Status Não-Rascunho (`POST /catalog/products`):**
+  - O contrato `productInputSchema` e o método `createProduct()` agora exigem estritamente `status: 'draft'`.
+  - Tentativas de criar produtos diretamente como `'active'`, `'archived'` ou `'inactive'` são rejeitadas com `HTTP 400 BadRequestException ('Novo produto deve ser criado exclusivamente como rascunho (draft). Para ativá-lo, utilize a rota de publicação.')`.
 - **Blindagem do Endpoint Legado (`PUT /catalog/products/:id`):**
   - Utiliza `updateProductInputSchema` onde `status` é opcional e **não** possui valor padrão (`default('draft')`). Atualizações que omitem o status preservam rigorosamente o status atual do produto (eliminando rebaixamento involuntário de produtos ativos).
   - Se um cliente tentar passar `status: 'active'`, o endpoint legado redireciona internamente para o mesmo gate autoritativo de publicação (`publishProduct`), impedindo bypass das validações.
@@ -65,14 +93,39 @@ Na auditoria independente de integridade, identificou-se que a tentativa anterio
 
 ---
 
-## 3. Estado Atual de Homologação
+## 3. Estado Atual de Homologação e Matriz Pós-Migration
+
+### 3.1. Quadro de Componentes
 
 | Componente | Estado | Detalhes |
 | :--- | :--- | :--- |
 | **Editor Visual e UX** | **Implementado e Validado** | Stepper em 5 seções, Preview comercial, Desktop 1280px, Tablet 768px, Mobile 390px, Temas Light e Dark. |
-| **Testes Unitários da API** | **Aprovados (43/43)** | Cobertura total de validações, concorrência, idempotência, segurança e blindagem de endpoints legados. |
-| **Testes Conectados (DEV)** | **Aprovados** | Validação conectada contra PostgreSQL no Supabase DEV comprovando ausência da RPC e comportamento Fail-Closed. |
+| **Bypass Prevention (POST)** | **Implementado e Validado** | Rejeição estrita de status `active`/`archived`/`inactive` no contrato e no service NestJS. |
+| **Testes Unitários da API** | **Aprovados (49/49)** | Cobertura total de validações, concorrência, deadlocks, idempotência, segurança e blindagem de produção. |
+| **Testes Conectados (DEV)** | **Aprovados em Fixture Isolada** | Validação conectada contra DEV comprovando ausência da RPC, modo Fail-Closed e integridade de constraints. |
 | **Testes E2E (Playwright)** | **Aprovados** | Suítes `product-editor.spec.cjs`, `authenticated-flow.spec.cjs` e `public-auth.spec.cjs` passando integralmente. |
-| **RPC Transacional PostgreSQL** | **Proposta Revisada** | Arquivo `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` pronto para homologação. |
+| **RPC Transacional PostgreSQL** | **Proposta Revisada** | Arquivo `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` pronto. |
 | **Publicação em Produção** | **Bloqueada por Dependência** | Operação em modo Fail-Closed até a aprovação e execução da migração de banco pelo proprietário. |
-| **Fase 03C.2** | **Aguardando Aprovação** | Código da branch pronto para PR; aplicação de migration pendente de autorização. |
+| **Fase 03C.2** | **Aguardando Autorização da Migration** | Código pronto; aplicação remota aguardando autorização explícita do proprietário. |
+
+### 3.2. Matriz de Homologação Pós-Aplicação da Migration em DEV
+
+Esta matriz de 17 pontos deve ser executada assim que a migration transacional for autorizada e aplicada no ambiente de DEV:
+
+1. **Publicação válida:** Produto completo (categoria ativa, variação com preço $\ge 0$, loja ativa) $\rightarrow$ Retorna 200 com status `'active'` e seeding confirmado em `catalog_store_variants`.
+2. **Produto incompleto:** Produto sem variações ativas ou com preço negativo $\rightarrow$ Rejeita com 400 sem modificar status.
+3. **Loja inativa:** Loja com `status = 'inactive'` $\rightarrow$ Rejeita com 400 (`'A loja informada não está ativa para publicação de produtos'`).
+4. **Tenant cruzado:** Tentativa de publicar produto informando `tenant_id` diferente $\rightarrow$ Rejeita com 403 Forbidden.
+5. **Loja cruzada:** Loja pertencente a outro tenant $\rightarrow$ Rejeita com 403 Forbidden.
+6. **Chamada direta por usuário comum:** Chamada à RPC via Supabase Data API usando JWT `anon` ou `authenticated` $\rightarrow$ Rejeita com 401/403 (permissão de execução revogada).
+7. **Falha após inserção de disponibilidade:** Simulação de erro durante o processo $\rightarrow$ Confirmação de ausência de registros órfãos em `catalog_store_variants`.
+8. **Rollback completo:** Violação relacional em qualquer etapa reverte 100% das alterações da transação PostgreSQL.
+9. **Duas publicações simultâneas:** Execução concorrente de publicação para o mesmo produto $\rightarrow$ Uma obtém lock exclusivo e vence; a outra recebe 409 Conflict ou é serializada determinística.
+10. **Alteração simultânea de categoria:** Desativação da categoria concorrentemente à publicação $\rightarrow$ Lock compartilhado na categoria detecta inativação e aborta publicação com rollback.
+11. **Alteração simultânea de variação:** Remoção concorrente da única variação $\rightarrow$ Lock compartilhado detecta ausência de variação ativa e aborta.
+12. **Alteração simultânea de grupo de complemento:** Modificação concorrente nos limites do grupo $\rightarrow$ Locks determinísticos garantem avaliação consistente do agregado.
+13. **Timeout e retry transitório:** Emissão de erro `40P01` (deadlock) ou `40001` $\rightarrow$ Backend executa retry automático de até 3 tentativas.
+14. **Repetição da publicação (Idempotência):** Publicar produto já ativo com payload idêntico $\rightarrow$ Operação idempotente e consistente.
+15. **Atualização de produto ativo:** `PUT /catalog/products/:id` em produto ativo preserva o status e valida concorrência otimista.
+16. **Verificação do Storefront:** Produto ativo reflete imediatamente na listagem pública do catálogo da loja ativa.
+17. **Verificação dos preços no checkout:** Cálculo de checkout (`calculateCatalogPrice`) executa perfeitamente sobre o agregado recém-publicado sem discrepâncias de centavos.
