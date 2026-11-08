@@ -8,6 +8,7 @@ import { Permissions } from '@saas/permissions';
 import { slugify } from '@saas/utils';
 import { apiClient } from '@/lib/api-client';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { PageHeader } from '@/components/page-header';
 
 export default function DashboardPage() {
   const { tenantName, tenantSlug, tenantId, stores, storeId, loading, error, catalogEnabled, can, changeStore, reload } = useMerchantAdmin();
@@ -27,7 +28,7 @@ export default function DashboardPage() {
     finally { busy.current = false; setSaving(false); }
   }
   return <div className="space-y-8">
-    <div className="flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-primary">Visão geral</p><h1 className="text-3xl font-semibold tracking-tight">Olá, {tenantName || 'bem-vindo'}</h1><p className="mt-2 text-sm text-muted-foreground">Tudo que você precisa para organizar seu estabelecimento em um só lugar.</p></div>{can(Permissions.STORE_CREATE) && <Button variant="outline" onClick={() => setOpen(true)} className="gap-2"><Plus className="h-4 w-4" />Nova Loja</Button>}</div>
+    <PageHeader eyebrow="Visão geral" title={`Olá, ${tenantName || 'bem-vindo'}`} description="Acompanhe o contexto da sua empresa e encontre rapidamente as tarefas disponíveis." action={can(Permissions.STORE_CREATE) ? <Button variant="outline" onClick={() => setOpen(true)} className="gap-2"><Plus className="h-4 w-4" />Nova loja</Button> : undefined} />
     {loading && <p className="text-sm text-muted-foreground">Carregando seu painel...</p>}
     {error && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">{error} <button className="underline" onClick={() => void reload()}>Tentar novamente</button></div>}
     {!loading && !error && <>

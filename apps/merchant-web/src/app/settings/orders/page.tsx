@@ -4,6 +4,7 @@ import { Button, Card, CardContent, Input, Label, ModalForm } from "@saas/ui";
 import { Permissions } from "@saas/permissions";
 import { useMerchantAdmin } from "@/components/merchant-admin-shell";
 import { apiClient } from "@/lib/api-client";
+import { PageHeader } from "@/components/page-header";
 const money = (n: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
     n / 100,
@@ -118,15 +119,7 @@ export default function OrderSettings() {
   }
   return (
     <div className="space-y-6">
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-widest text-primary">
-          Configurações da loja
-        </p>
-        <h1 className="mt-1 text-3xl font-semibold">Atendimento e entrega</h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Defina como esta unidade recebe pedidos e quais regiões atende.
-        </p>
-      </div>
+      <PageHeader eyebrow="Configurações da loja" title="Atendimento e entrega" description="Defina como esta unidade recebe pedidos e quais regiões atende." />
       {error && (
         <p
           role="alert"

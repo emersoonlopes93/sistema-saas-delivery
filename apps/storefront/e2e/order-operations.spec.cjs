@@ -91,7 +91,13 @@ async function secondOperator(fixture) {
 function orderNumber(page, number) { return page.locator('b:visible', { hasText: new RegExp(`^#${number}$`) }); }
 function customerCard(page, customer) { return page.locator('div.space-y-3.p-4:visible').filter({ hasText: customer }); }
 async function orderCard(page, number) { const result = page.locator('div.space-y-3.p-4:visible').filter({ has: orderNumber(page, number) }); await expect(result).toBeVisible({ timeout: 30000 }); return result; }
-async function details(page, number) { const c = await orderCard(page, number); await c.getByRole('button', { name: 'Detalhes' }).click(); return page.getByRole('dialog'); }
+async function details(page, number) {
+  const c = await orderCard(page, number);
+  await c.getByRole('button', { name: 'Detalhes' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible({ timeout: 30000 });
+  return dialog;
+}
 async function advance(page, number, action) { const c = await orderCard(page, number); const response = page.waitForResponse(r => r.url().includes('/status') && r.request().method() === 'PATCH'); await c.getByRole('button', { name: action }).click(); expect((await response).status()).toBe(200); }
 async function tracking(token) { const r = await fetch(`${apiBase}/public/orders/${token}`); expect(r.status).toBe(200); return r.json(); }
 
