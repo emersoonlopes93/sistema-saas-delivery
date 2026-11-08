@@ -20,6 +20,7 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/settings/orders', label: 'Atendimento e entrega' },
   { href: '/settings', label: 'Configurações' },
   { href: '/orders', label: 'Central de pedidos' },
+  { href: '/catalog/products/new', label: 'Novo produto' },
   { href: '/catalog/products', label: 'Produtos' },
   { href: '/catalog/categories', label: 'Categorias' },
   { href: '/catalog/modifiers', label: 'Complementos' },

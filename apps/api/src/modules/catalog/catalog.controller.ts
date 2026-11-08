@@ -50,6 +50,10 @@ export class CatalogController {
   createProduct(@Req() req: any, @Body() body: unknown) { return this.catalog.create('catalog_products', req.tenant.id, parse(productInputSchema, body)); }
   @Put('products/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
   updateProduct(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_products', req.tenant.id, id, parse(productInputSchema, body)); }
+  @Get('products/:id/readiness') @RequirePermissions(Permissions.CATALOG_VIEW)
+  readiness(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.evaluateReadiness(req.tenant.id, req.store.id, id); }
+  @Post('products/:id/publish') @RequirePermissions(Permissions.CATALOG_UPDATE)
+  publish(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.publishProduct(req.tenant.id, req.store.id, id); }
   @Get('products/:id/image') @RequirePermissions(Permissions.CATALOG_VIEW)
   image(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.image(req.tenant.id, id); }
   @Post('products/:id/image') @RequirePermissions(Permissions.CATALOG_UPDATE)

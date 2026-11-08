@@ -247,4 +247,127 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     try { return calculateCatalogPrice(storeVariant.price_override_cents ?? variant.price_cents, groups, selections); }
     catch (error) { if (error instanceof InvalidCatalogSelection) throw new BadRequestException(error.message); throw error; }
   }
+
+  async evaluateReadiness(tenantId: string, storeId: string, productId: string) {
+    const product = await this.get('catalog_products', tenantId, productId);
+    const checks: { id: string; label: string; section: 'basics' | 'variants' | 'modifiers' | 'availability'; status: 'ok' | 'warning' | 'error'; message: string }[] = [];
+
+    // Basics: Category check
+    if (product.category_id) {
+      try {
+        const category = await this.get('catalog_categories', tenantId, product.category_id);
+        if (category.active) {
+          checks.push({ id: 'category', label: 'Categoria ativa', section: 'basics', status: 'ok', message: `Associado à categoria "${category.name}".` });
+        } else {
+          checks.push({ id: 'category', label: 'Categoria inativa', section: 'basics', status: 'error', message: `A categoria "${category.name}" vinculada está inativa.` });
+        }
+      } catch {
+        checks.push({ id: 'category', label: 'Categoria inexistente', section: 'basics', status: 'error', message: 'A categoria vinculada não foi encontrada.' });
+      }
+    } else {
+      checks.push({ id: 'category', label: 'Categoria obrigatória', section: 'basics', status: 'error', message: 'O produto precisa estar vinculado a uma categoria.' });
+    }
+
+    // Basics: Name
+    if (product.name && product.name.trim().length >= 2) {
+      checks.push({ id: 'name', label: 'Nome do produto', section: 'basics', status: 'ok', message: 'Nome informado corretamente.' });
+    } else {
+      checks.push({ id: 'name', label: 'Nome do produto', section: 'basics', status: 'error', message: 'O nome deve ter no mínimo 2 caracteres.' });
+    }
+
+    // Basics: Image
+    if (product.image_path) {
+      checks.push({ id: 'image', label: 'Foto do produto', section: 'basics', status: 'ok', message: 'Foto cadastrada.' });
+    } else {
+      checks.push({ id: 'image', label: 'Foto do produto', section: 'basics', status: 'warning', message: 'Adicionar uma foto aumenta a atratividade do cardápio.' });
+    }
+
+    // Variants check
+    const { data: variants, error: vError } = await this.db.from('catalog_variants').select('id,name,price_cents,active').eq('tenant_id', tenantId).eq('product_id', productId);
+    if (vError) this.fail(vError);
+    const activeVariants = (variants ?? []).filter(v => v.active);
+    if (activeVariants.length > 0) {
+      const validPrices = activeVariants.filter(v => typeof v.price_cents === 'number' && v.price_cents >= 0);
+      if (validPrices.length === activeVariants.length) {
+        checks.push({ id: 'variants', label: 'Tamanhos e preços', section: 'variants', status: 'ok', message: `${activeVariants.length} tamanho(s) ativo(s) com preço definido.` });
+      } else {
+        checks.push({ id: 'variants', label: 'Preço indefinido', section: 'variants', status: 'error', message: 'Existem variações ativas sem preço válido.' });
+      }
+    } else {
+      checks.push({ id: 'variants', label: 'Tamanhos e preços', section: 'variants', status: 'error', message: 'Cadastre ao menos uma variação ou tamanho ativo para venda.' });
+    }
+
+    // Modifiers check
+    const { data: links, error: lError } = await this.db.from('catalog_product_groups').select('group_id').eq('tenant_id', tenantId).eq('product_id', productId);
+    if (lError) this.fail(lError);
+    const groupIds = (links ?? []).map(l => l.group_id);
+    let modifiersOk = true;
+    if (groupIds.length > 0) {
+      const { data: groups, error: gError } = await this.db.from('catalog_modifier_groups').select('id,name,min_quantity,active').eq('tenant_id', tenantId).in('id', groupIds);
+      if (gError) this.fail(gError);
+      const { data: options, error: oError } = await this.db.from('catalog_modifier_options').select('id,group_id,active').eq('tenant_id', tenantId).in('group_id', groupIds);
+      if (oError) this.fail(oError);
+
+      for (const group of groups ?? []) {
+        if (!group.active) {
+          modifiersOk = false;
+          checks.push({ id: `group-${group.id}`, label: `Grupo "${group.name}" inativo`, section: 'modifiers', status: 'error', message: `O grupo "${group.name}" associado está inativo.` });
+          continue;
+        }
+        const activeOptions = (options ?? []).filter(o => o.group_id === group.id && o.active);
+        if (group.min_quantity > 0 && activeOptions.length === 0) {
+          modifiersOk = false;
+          checks.push({ id: `group-${group.id}`, label: `Grupo "${group.name}" sem opções`, section: 'modifiers', status: 'error', message: `O grupo obrigatório "${group.name}" não possui opções ativas cadastradas.` });
+        }
+      }
+      if (modifiersOk) {
+        checks.push({ id: 'modifiers', label: 'Grupos de complementos', section: 'modifiers', status: 'ok', message: `${groupIds.length} grupo(s) de complementos configurado(s).` });
+      }
+    } else {
+      checks.push({ id: 'modifiers', label: 'Complementos', section: 'modifiers', status: 'ok', message: 'Nenhum grupo de complemento associado (opcional).' });
+    }
+
+    // Store availability check
+    if (activeVariants.length > 0) {
+      const { data: storeVariants, error: svError } = await this.db.from('catalog_store_variants').select('variant_id,available').eq('tenant_id', tenantId).eq('store_id', storeId).eq('product_id', productId);
+      if (svError) this.fail(svError);
+      const availableCount = (storeVariants ?? []).filter(sv => sv.available).length;
+      if (storeVariants && storeVariants.length > 0 && availableCount === 0) {
+        checks.push({ id: 'availability', label: 'Disponibilidade na loja', section: 'availability', status: 'warning', message: 'Todas as variações estão marcadas como indisponíveis nesta loja.' });
+      } else {
+        checks.push({ id: 'availability', label: 'Disponibilidade na loja', section: 'availability', status: 'ok', message: 'Disponibilidade configurada para a loja ativa.' });
+      }
+    }
+
+    const hasErrors = checks.some(c => c.status === 'error');
+    return {
+      productId,
+      status: product.status,
+      isPublishable: !hasErrors,
+      checks,
+    };
+  }
+
+  async publishProduct(tenantId: string, storeId: string, productId: string) {
+    const readiness = await this.evaluateReadiness(tenantId, storeId, productId);
+    if (!readiness.isPublishable) {
+      const errorMessages = readiness.checks.filter(c => c.status === 'error').map(c => c.message).join('; ');
+      throw new BadRequestException(`Não é possível publicar o produto: ${errorMessages}`);
+    }
+
+    const { data: variants } = await this.db.from('catalog_variants').select('id').eq('tenant_id', tenantId).eq('product_id', productId).eq('active', true);
+    if (variants?.length) {
+      const storeVariantUpserts = variants.map(v => ({
+        tenant_id: tenantId,
+        store_id: storeId,
+        product_id: productId,
+        variant_id: v.id,
+        available: true,
+      }));
+      await this.db.from('catalog_store_variants').upsert(storeVariantUpserts, { onConflict: 'tenant_id,store_id,variant_id', ignoreDuplicates: true });
+    }
+
+    const updated = await this.update('catalog_products', tenantId, productId, { status: 'active' });
+    return { ...updated, message: 'Produto publicado com sucesso.' };
+  }
 }

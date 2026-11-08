@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import { Button, Card, CardContent, Input, Label, ModalForm } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
@@ -15,6 +16,7 @@ type Variant = { id: string; name: string; availability: { available: boolean; p
 type FormKind = 'category' | 'product' | 'variant' | 'group' | 'option' | 'association' | 'availability' | 'image';
 const selectClass = 'w-full rounded-md border border-input bg-background px-3 py-2 text-foreground';
 export function CatalogView({ section }: { section: 'products' | 'categories' | 'modifiers' }) {
+  const router = useRouter();
   const { storeId, catalogEnabled, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
   const [managedProduct, setManagedProduct] = React.useState<Product | null>(null);
   const [managedGroup, setManagedGroup] = React.useState<Group | null>(null);
@@ -183,7 +185,7 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
   const canUpdate = can(Permissions.CATALOG_UPDATE);
   const canModifiers = can(Permissions.CATALOG_MANAGE_MODIFIERS);
   const labels = { products: ['Produtos', 'Gerencie os itens e preços disponíveis para suas lojas.'], categories: ['Categorias', 'Organize os produtos para facilitar a navegação no cardápio.'], modifiers: ['Complementos', 'Configure grupos de escolhas para seus produtos.'] } as const;
-  const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => open('product') : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => open('group') : undefined)) : undefined;
+  const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => router.push('/catalog/products/new') : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => open('group') : undefined)) : undefined;
   return <div className="space-y-6">
     <PageHeading eyebrow="Cardápio" title={labels[section][0]} description={labels[section][1]} action={primary} actionLabel={section === 'products' ? 'Novo produto' : section === 'categories' ? 'Nova categoria' : 'Novo grupo'} />
     {(error || contextError) && !kind && <p role="alert" className="rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error || contextError}</p>}
@@ -196,7 +198,7 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
     {!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId && !loading && loadedStoreId === storeId && <>
       {section === 'categories' && <CategoriesList items={categoryResults} total={categoryTotal} offset={categoryOffset} onOffset={setCategoryOffset} search={categorySearch} onSearch={value => { setCategoryOffset(0); setCategorySearch(value); }} active={categoryActive} onActive={value => { setCategoryOffset(0); setCategoryActive(value); }} actions={item => canUpdate ? [{ label: 'Editar categoria', run: () => open('category', item) }, { label: item.active ? 'Desativar categoria' : 'Ativar categoria', run: () => void toggleCategory(item) }] : []} />}
       {section === 'products' && <ProductsList items={products} total={productTotal} offset={offset} onOffset={setOffset} search={search} onSearch={value => { setOffset(0); setSearch(value); }} status={filterStatus} onStatus={value => { setOffset(0); setFilterStatus(value); }} category={filterCategory} onCategory={value => { setOffset(0); setFilterCategory(value); }} availability={filterAvailability} onAvailability={value => { setOffset(0); setFilterAvailability(value); }} revision={dataRevision} storeId={storeId} imageRevision={imageRevision} actions={item => [
-        ...(canUpdate ? [{ label: 'Editar produto', run: () => open('product', item) }] : []),
+        ...(canUpdate ? [{ label: 'Editar produto', run: () => router.push(`/catalog/products/${item.id}/edit`) }] : []),
         { label: 'Tamanhos e complementos', run: () => { setManagedProduct(item); setManagedGroup(null); } },
         ...(canCreate ? [{ label: 'Adicionar tamanho', run: () => open('variant', item) }] : []),
         ...(canModifiers ? [{ label: 'Associar complementos', run: () => open('association', item) }] : []),

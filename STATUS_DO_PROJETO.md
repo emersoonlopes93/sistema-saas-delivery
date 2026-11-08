@@ -1,5 +1,31 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Fase 03C.2 — Editor Integrado de Produtos (08/11/2026)
+
+**Estado: concluída e validada integralmente.** Implementação da experiência comercial unificada de cadastro e edição de produtos, eliminando a jornada fragmentada anterior em modais isolados.
+
+- **Arquitetura & ADR 011 (`docs/03c/03C2_EDITOR_ARCHITECTURE.md`):**
+  - Definição do ciclo de vida do agregado de produto com rascunho local persistente no `localStorage` por tenant/loja (`saas_draft:${tenantId}:${storeId}:${productId || 'new'}`).
+  - Validação atômica de publicação no backend (`POST /catalog/products/:id/publish` e `GET /catalog/products/:id/readiness`).
+  - Isolamento multi-tenant garantido em todas as operações contextuais.
+  - Preservação da modelagem canônica de dados sem alteração em migrations ou tabelas existentes: `catalog_products`, `catalog_categories`, `catalog_variants`, `catalog_modifier_groups`, `catalog_modifier_options`, `catalog_product_groups` e `catalog_store_variants`.
+  - Tratamento monetário estrito em centavos canônicos inteiros (`cents`), com máscaras e formatação BRL na camada de apresentação (`@saas/ui`).
+
+- **Rotas e Shell Administrativo:**
+  - `/catalog/products/new`: criação com 5 etapas guiadas (Informações básicas, Tamanhos e preços, Complementos, Disponibilidade na loja e Revisão/Publicação).
+  - `/catalog/products/[id]/edit`: edição do agregado existente com reidratação imediata.
+  - Stepper de navegação com status de prontidão em tempo real, indicador de alterações não salvas (`isDirty`), guard de navegação (`beforeunload`) e suporte responsivo (Desktop 1280px com preview fixo na coluna lateral, Tablet 768px e Mobile 390px com abas alternáveis "Formulário" / "Prévia comercial").
+  - Modais inline contextuais para criação imediata de categorias (`+ Nova categoria`) e grupos de complementos com opções (`+ Novo grupo`).
+
+- **Validações e Testes Automatizados:**
+  - Build do monorepo: `pnpm -r run build` concluído com EXIT 0 em todos os 11 pacotes e apps (`@saas/api`, `@saas/merchant-web`, `@saas/storefront`, `@saas/ui`, `@saas/permissions`, etc.).
+  - Testes unitários do monorepo: `pnpm -r run test` concluído com EXIT 0 em todos os pacotes (31/31 testes unitários passando, incluindo os novos testes unitários de publicação atômica e avaliação de prontidão).
+  - Testes E2E no Playwright:
+    - `product-editor.spec.cjs`: 1 passed (1.3m) — validação completa da jornada de ponta a ponta (criação de categoria em contexto, upload/remoção de foto, criação de variações, criação de grupo de complementos e opções em contexto, disponibilidade e sobreposição de preço por loja, checklist de publicação em tempo real, publicação atômica, verificação na listagem e reidratação para edição).
+    - `authenticated-flow.spec.cjs`: 1 passed (2.8m) — regressão completa de onboarding, autenticação, catálogo, pedidos e configurações administrativas.
+    - `public-auth.spec.cjs`: 4 passed (12.6s) — rotas públicas, recuperação de senha e alternância de temas.
+  - Evidências visuais de UI/UX: 42 capturas de tela em alta definição geradas em `C:\Projetos\Evidencias-03C2\` cobrindo todas as 5 seções do editor, preview comercial, temas Light/Dark e viewports (1280px desktop, 768px tablet, 390px mobile).
+
 ## Fase 02A.2 — refatoração administrativa (05/11/2026)
 
 **Estado: concluída e validada no ambiente de desenvolvimento.** O painel recebeu shell compartilhado, navegação responsiva e páginas separadas de produtos, categorias e complementos; `/catalog` redireciona para produtos. As ações de catálogo foram colocadas no contexto dos itens, com formulários em modal, e o dashboard passou a mostrar apenas dados e acessos disponíveis. A empresa e a loja ativa são obtidas do contexto autenticado; a troca de loja atualiza as consultas. Módulos futuros não são apresentados como operacionais.

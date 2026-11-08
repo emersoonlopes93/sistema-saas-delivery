@@ -1,0 +1,259 @@
+const { test, expect: baseExpect } = require('@playwright/test');
+const expect = baseExpect.configure({ timeout: 20000 });
+const { createClient } = require('../../api/node_modules/@supabase/supabase-js');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, preview e publicacao atomica', async ({ page }) => {
+  test.setTimeout(300000);
+
+  // Read backend settings for direct Supabase admin client
+  const settings = {};
+  for (const line of fs.readFileSync(path.join(__dirname, '../../api/.env'), 'utf8').split(/\r?\n/)) {
+    const i = line.indexOf('=');
+    if (i > 0) settings[line.slice(0, i).trim()] = line.slice(i + 1).trim().replace(/^["']|["']$/g, '');
+  }
+
+  const unique = crypto.randomBytes(6).toString('hex');
+  const email = `test-03c2-editor-${unique}@example.invalid`;
+  const password = crypto.randomBytes(24).toString('base64url') + 'Aa1!';
+  const admin = createClient(settings.SUPABASE_URL, settings.SUPABASE_SECRET_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const createdUser = await admin.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+    user_metadata: { full_name: 'Gestor de Cardápio' },
+  });
+  expect(createdUser.error).toBeNull();
+
+  const evidenceDir = 'C:\\Projetos\\Evidencias-03C2';
+  if (!fs.existsSync(evidenceDir)) fs.mkdirSync(evidenceDir, { recursive: true });
+
+  try {
+    // 1. Login and Onboarding
+    await page.goto('http://localhost:3000/login');
+    await page.locator('#email').fill(email);
+    await page.locator('#password').fill(password);
+    await page.getByRole('button', { name: 'Entrar no Sistema' }).click();
+
+    await expect(page).toHaveURL(/\/onboarding/, { timeout: 30000 });
+    await page.locator('#tenantName').fill(`Hamburgueria Premium ${unique}`);
+    await page.getByRole('button', { name: /Próximo/ }).click();
+
+    await page.locator('#storeName').fill('Loja Centro');
+    await page.locator('#storePhone').fill('11999998888');
+    await page.locator('#storeCity').fill('São Paulo');
+    await page.locator('#storeState').fill('SP');
+    await page.getByRole('button', { name: 'Concluir e Acessar Painel' }).click();
+
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 30000 });
+    await expect(page.getByRole('heading', { name: 'Loja Centro' })).toBeVisible();
+
+    // 2. Navigate to Products
+    await page.getByRole('link', { name: 'Produtos', exact: true }).click();
+    await expect(page).toHaveURL('http://localhost:3000/catalog/products');
+
+    // 3. Click "Novo produto" -> should navigate to unified editor /catalog/products/new
+    await page.getByRole('button', { name: 'Novo produto' }).click();
+    await expect(page).toHaveURL('http://localhost:3000/catalog/products/new');
+    await expect(page.getByRole('heading', { name: /Novo Produto/ })).toBeVisible();
+
+    // SECTION 1: Informações Básicas
+    await page.locator('#product-name').fill('Smash Burger Artesanal');
+    await page.locator('#product-description').fill('Pão brioche artesanal selado, blend bovino 160g com crosta smash, cheddar inglês e molho secreto.');
+    await page.locator('#product-code').fill('SMB-160');
+
+    // In-context category creation: click "Nova categoria"
+    await page.getByRole('button', { name: 'Nova categoria' }).click();
+    await expect(page.getByRole('heading', { name: 'Nova Categoria' })).toBeVisible();
+    await page.locator('#category-modal-name').fill('Burgers Especiais');
+    await page.locator('#category-modal-desc').fill('Lanches preparados na chapa alta');
+    await page.getByRole('dialog').getByRole('button', { name: 'Salvar' }).click();
+
+    // Modal closes and category is selected
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const selectedCategoryText = await page.locator('#product-category option:checked').textContent();
+    expect(selectedCategoryText).toContain('Burgers Especiais');
+
+    // Move to Section 2: Tamanhos e Preços
+    await page.getByRole('button', { name: 'Próxima etapa' }).click();
+    await expect(page.getByRole('heading', { name: 'Tamanhos e Preços' })).toBeVisible();
+
+    // Add first size: Individual
+    await page.getByRole('button', { name: 'Criar primeiro tamanho' }).click();
+    await expect(page.getByRole('heading', { name: 'Adicionar Tamanho / Variação' })).toBeVisible();
+    await page.locator('#variant-name').fill('Individual (160g)');
+    await page.locator('#variant-price').fill('32,90');
+    await page.locator('#variant-sku').fill('SMB-IND');
+    await page.getByRole('dialog').getByRole('button', { name: 'Salvar' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // Add second size: Duplo
+    await page.getByRole('button', { name: 'Adicionar tamanho' }).click();
+    await expect(page.getByRole('heading', { name: 'Adicionar Tamanho / Variação' })).toBeVisible();
+    await page.locator('#variant-name').fill('Duplo (320g)');
+    await page.locator('#variant-price').fill('44,90');
+    await page.locator('#variant-sku').fill('SMB-DUP');
+    await page.getByRole('dialog').getByRole('button', { name: 'Salvar' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // Verify variants table
+    await expect(page.getByRole('cell', { name: 'Individual (160g)', exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'Duplo (320g)', exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'R$ 32,90', exact: true })).toBeVisible();
+    await expect(page.getByRole('cell', { name: 'R$ 44,90', exact: true })).toBeVisible();
+
+    // Commercial preview should show "A partir de R$ 32,90"
+    await expect(page.getByText('A partir de')).toBeVisible();
+    await expect(page.getByText('R$ 32,90').first()).toBeVisible();
+
+    // Move to Section 3: Complementos
+    await page.getByRole('button', { name: 'Próxima etapa' }).click();
+    await expect(page.getByRole('heading', { name: 'Complementos e Opcionais' })).toBeVisible();
+
+    // Create in-context modifier group: "Molhos Especiais"
+    await page.getByRole('button', { name: 'Criar grupo de adicionais' }).click();
+    await expect(page.getByRole('heading', { name: 'Novo Grupo de Complementos' })).toBeVisible();
+    await page.locator('#group-name').fill('Molhos da Casa');
+    await page.locator('#group-min').fill('0');
+    await page.locator('#group-max').fill('2');
+    await page.locator('#group-free').fill('1');
+
+    // Fill first option
+    await page.locator('input[placeholder*="Nome da opção"]').first().fill('Maionese Verde');
+    await page.locator('input[placeholder="R$ 0,00"]').first().fill('3,50');
+
+    // Add second option
+    await page.getByRole('button', { name: 'Opção' }).click();
+    await page.locator('input[placeholder*="Nome da opção"]').nth(1).fill('Barbecue Defumado');
+    await page.locator('input[placeholder="R$ 0,00"]').nth(1).fill('4,00');
+
+    await page.getByRole('dialog').getByRole('button', { name: 'Salvar' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByText('Molhos da Casa')).toBeVisible();
+
+    // Move to Section 4: Disponibilidade
+    await page.getByRole('button', { name: 'Próxima etapa' }).click();
+    await expect(page.getByRole('heading', { name: 'Disponibilidade por Loja' })).toBeVisible();
+    await expect(page.locator('p').filter({ hasText: /^Loja Centro$/ })).toBeVisible();
+
+    // Override price for Duplo in this store to 42,00
+    const overrideInput = page.locator('input[id^="override-"]').nth(1);
+    await overrideInput.fill('42,00');
+    await overrideInput.blur();
+    await page.waitForTimeout(500);
+
+    // Move to Section 5: Revisão e Publicação
+    await page.getByRole('button', { name: 'Próxima etapa' }).click();
+    await expect(page.getByRole('heading', { name: 'Revisão e Publicação' })).toBeVisible();
+
+    // Verify readiness checklist
+    await expect(page.getByText('Produto pronto para publicação!')).toBeVisible();
+    await expect(page.getByText('Categoria vinculada')).toBeVisible();
+    await expect(page.getByText('Nome do produto')).toBeVisible();
+    await expect(page.getByText('Tamanhos e preços')).toBeVisible();
+
+    // CAPTURE EVIDENCE IN LIGHT AND DARK THEMES ACROSS VIEWPORTS
+    const sections = [
+      { stepIndex: 0, name: '01-secao-basicos' },
+      { stepIndex: 1, name: '02-secao-tamanhos-precos' },
+      { stepIndex: 2, name: '03-secao-complementos' },
+      { stepIndex: 3, name: '04-secao-disponibilidade' },
+      { stepIndex: 4, name: '05-secao-revisao-publicacao' },
+    ];
+
+    for (const theme of ['light', 'dark']) {
+      const isDark = await page.locator('html').evaluate(el => el.classList.contains('dark'));
+      if ((theme === 'dark') !== isDark) {
+        await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
+        await expect.poll(() => page.locator('html').evaluate(el => el.classList.contains('dark'))).toBe(theme === 'dark');
+      }
+
+      for (const section of sections) {
+        // Navigate via stepper
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await page.locator('ol[aria-label="Etapas do cadastro"] button').nth(section.stepIndex).click();
+        await page.waitForTimeout(300);
+
+        for (const width of [1280, 768, 390]) {
+          await page.setViewportSize({ width, height: 900 });
+          await page.waitForTimeout(200);
+
+          if (width === 390) {
+            // Form view
+            await page.getByRole('button', { name: /Editor/ }).click().catch(() => {});
+            await page.screenshot({
+              path: path.join(evidenceDir, `${section.name}-390px-${theme}-form.png`),
+              fullPage: true,
+            });
+            // Preview view
+            await page.getByRole('button', { name: 'Prévia comercial' }).click();
+            await page.waitForTimeout(150);
+            await page.screenshot({
+              path: path.join(evidenceDir, `${section.name}-390px-${theme}-preview.png`),
+              fullPage: true,
+            });
+            // Restore form view
+            await page.getByRole('button', { name: /Editor/ }).click();
+          } else {
+            await page.screenshot({
+              path: path.join(evidenceDir, `${section.name}-${width}px-${theme}.png`),
+              fullPage: true,
+            });
+          }
+        }
+      }
+    }
+
+    // Reset to Desktop Light for publication
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const isDarkAtEnd = await page.locator('html').evaluate(el => el.classList.contains('dark'));
+    if (isDarkAtEnd) {
+      await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
+      await expect.poll(() => page.locator('html').evaluate(el => el.classList.contains('dark'))).toBe(false);
+    }
+
+    // Go to review step and publish
+    await page.locator('ol[aria-label="Etapas do cadastro"] button').nth(4).click();
+    await page.waitForTimeout(300);
+
+    const publishButton = page.getByRole('button', { name: 'Publicar produto' }).first();
+    await expect(publishButton).toBeEnabled();
+    await publishButton.click();
+
+    // Verify notification and redirection to /catalog/products
+    await expect(page).toHaveURL('http://localhost:3000/catalog/products', { timeout: 15000 });
+    await expect(page.locator('p').filter({ hasText: /^Smash Burger Artesanal$/ })).toBeVisible();
+
+    // Capture list evidence
+    await page.screenshot({
+      path: path.join(evidenceDir, '06-lista-produtos-publicado-1280px-light.png'),
+      fullPage: true,
+    });
+
+    // 9. Reopen product for editing to verify full aggregate rehydration
+    await page.getByLabel('Ações de Smash Burger Artesanal').click();
+    await page.getByRole('button', { name: 'Editar produto' }).click();
+    await expect(page).toHaveURL(/\/catalog\/products\/[0-9a-f-]+\/edit/);
+
+    // Verify fields were rehydrated from server
+    await expect(page.locator('#product-name')).toHaveValue('Smash Burger Artesanal');
+    await expect(page.locator('#product-code')).toHaveValue('SMB-160');
+
+    await page.screenshot({
+      path: path.join(evidenceDir, '07-editor-reaberto-edicao-1280px-light.png'),
+      fullPage: true,
+    });
+
+  } finally {
+    // Cleanup created test user
+    if (createdUser?.data?.user?.id) {
+      await admin.auth.admin.deleteUser(createdUser.data.user.id).catch(() => {});
+    }
+  }
+});
+
