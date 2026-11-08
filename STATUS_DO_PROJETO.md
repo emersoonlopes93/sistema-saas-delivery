@@ -2,18 +2,16 @@
 
 ## Fase 03C.2 — Editor Integrado de Produtos (08/11/2026)
 
-**Estado: concluída e validada integralmente após revisão crítica de persistência, atomicidade e concorrência.** Implementação da experiência comercial unificada de cadastro e edição de produtos, eliminando a jornada fragmentada anterior em modais isolados.
+**Estado: Aguardando aprovação da migration de banco pelo proprietário (código e testes validados integralmente).** Implementação da experiência comercial unificada de cadastro e edição de produtos, com gate transacional fail-closed, concorrência otimista e proteção de endpoints legados.
 
 - **Arquitetura & ADR 011 (`docs/03c/03C2_EDITOR_ARCHITECTURE.md`):**
-  - Definição do ciclo de vida do agregado de produto com separação clara de três camadas: alterações em memória pendentes de salvamento (`isDirty`), backup local de recuperação no `localStorage` por tenant/loja (`saas_draft:${tenantId}:${storeId}:${productId || 'new'}` com debounce e listener de conflito entre abas), e estado confirmado pelo servidor via HTTP.
-  - Idempotência na criação de produtos com UUID de rascunho gerado pelo cliente (`clientDraftId`), eliminando duplicações em double-clicks ou retries de rede.
-  - Validação e publicação atômica no backend (`POST /catalog/products/:id/publish` e `GET /catalog/products/:id/readiness`) com suporte a bloqueio otimista de concorrência (`expectedUpdatedAt` retornando HTTP 409 Conflict em caso de dessincronização).
-  - Proposta de RPC PostgreSQL transacional em `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` preparada sem aplicação no banco de dados.
-  - Blindagem de endpoints legados: `PUT /catalog/products/:id` exige validação de prontidão antes de permitir transição para `active`, e rejeita rigorosamente alterações em produtos arquivados.
-  - Preservação do status de produtos ativos: edição de produtos ativos nunca rebaixa o status para `draft` em nenhuma etapa do ciclo de salvamento ou publicação.
-  - Isolamento multi-tenant garantido em todas as operações contextuais.
-  - Preservação da modelagem canônica de dados sem aplicação de migrations não autorizadas: `catalog_products`, `catalog_categories`, `catalog_variants`, `catalog_modifier_groups`, `catalog_modifier_options`, `catalog_product_groups` e `catalog_store_variants`.
-  - Tratamento monetário estrito em centavos canônicos inteiros (`cents`), com máscaras e formatação BRL na camada de apresentação (`@saas/ui`).
+  - Definição do ciclo de vida do agregado de produto com separação clara de três camadas: alterações em memória pendentes de salvamento (`isDirty`), backup local de recuperação no `localStorage` por usuário/tenant/loja (`saas_draft:${userId}:${tenantId}:${storeId}:${productId || 'new'}` com cancelamento estrito de timers para evitar regravação tardia), e estado confirmado pelo servidor via HTTP.
+  - Idempotência verificável na criação de produtos via UUID do cliente (`clientDraftId`), com detecção de retentativas idênticas e rejeição com `HTTP 409 Conflict` para reutilização com dados divergentes ou IDs de outros tenants.
+  - Publicação com fail-closed estrito: ausência da RPC no banco resulta em `HTTP 503 ServiceUnavailableException` controlado, eliminando fallback silencioso para operações não-transacionais.
+  - Proposta de RPC transacional revisada em `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` com locks ordenados anti-deadlock (`catalog_products FOR UPDATE`, `catalog_categories FOR SHARE`, `catalog_variants FOR SHARE`, `catalog_product_groups FOR SHARE`), restrição de execução para `service_role` e search_path blindado (`SET search_path = ''`). A migração NÃO foi aplicada ao banco, aguardando aprovação explícita.
+  - Centralização de transições de status: `PUT /catalog/products/:id` utiliza `updateProductInputSchema` (onde `status` é opcional e não possui valor padrão), preservando o status ativo de produtos editados e delegando tentativas de ativação direta ao mesmo gate autoritativo de publicação.
+  - Bloqueio otimista de concorrência ponta a ponta via `expectedUpdatedAt` (retornando `HTTP 409 Conflict` em caso de concorrência tanto na edição quanto na publicação).
+  - Documentação da fronteira arquitetural: alterações em sub-entidades (variações/complementos) de produtos já ativos persistem diretamente nas tabelas de catálogo por ausência de schema de staging de agregado.
 
 - **Rotas e Shell Administrativo:**
   - `/catalog/products/new`: criação com 5 etapas guiadas (Informações básicas, Tamanhos e preços, Complementos, Disponibilidade na loja e Revisão/Publicação).
@@ -23,9 +21,10 @@
 
 - **Validações e Testes Automatizados:**
   - Build do monorepo: `pnpm -r run build` concluído com EXIT 0 em todos os 11 pacotes e apps (`@saas/api`, `@saas/merchant-web`, `@saas/storefront`, `@saas/ui`, `@saas/permissions`, etc.).
-  - Testes unitários do monorepo: `pnpm -r run test` concluído com EXIT 0 em todos os pacotes (37/37 testes unitários passando em `apps/api`, incluindo 21 novos testes dedicados para publicação atômica, prontidão de agregados, concorrência otimista, idempotência e blindagem de endpoints legados).
+  - Testes da API: `pnpm --filter @saas/api test` concluído com EXIT 0 (43/43 testes passando, incluindo testes conectados comprovando o comportamento fail-closed no Supabase DEV e validação de concorrência e idempotência em tabelas reais).
+  - Testes do monorepo: `pnpm -r run test` concluído com EXIT 0 em todos os pacotes.
   - Testes E2E no Playwright:
-    - `product-editor.spec.cjs`: 1 passed (1.6m) — validação completa da jornada de ponta a ponta (criação de categoria em contexto, upload/remoção de foto, criação de variações, criação de grupo de complementos e opções em contexto, disponibilidade e sobreposição de preço por loja, checklist de publicação em tempo real com validação autoritativa, publicação atômica, verificação na listagem, reidratação para edição e preservação de status ativo após salvamento).
+    - `product-editor.spec.cjs`: 1 passed (1.6m) — validação completa da jornada de ponta a ponta com captura de evidências.
     - `authenticated-flow.spec.cjs`: 1 passed (2.6m) — regressão completa de onboarding, autenticação, catálogo, pedidos e configurações administrativas.
     - `public-auth.spec.cjs`: 4 passed (2.5s) — rotas públicas, recuperação de senha e alternância de temas.
   - Evidências visuais de UI/UX: 42 capturas de tela em alta definição geradas em `C:\Projetos\Evidencias-03C2\` cobrindo todas as 5 seções do editor, preview comercial, temas Light/Dark e viewports (1280px desktop, 768px tablet, 390px mobile).

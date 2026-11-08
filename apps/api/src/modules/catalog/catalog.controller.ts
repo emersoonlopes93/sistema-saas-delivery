@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
-import { categoryInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, publishProductInputSchema, storeVariantInputSchema, variantInputSchema } from '@saas/contracts';
+import { categoryInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, publishProductInputSchema, storeVariantInputSchema, updateProductInputSchema, variantInputSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
@@ -49,7 +49,7 @@ export class CatalogController {
   @Post('products') @RequirePermissions(Permissions.CATALOG_CREATE)
   createProduct(@Req() req: any, @Body() body: unknown) { return this.catalog.createProduct(req.tenant.id, parse(productInputSchema, body)); }
   @Put('products/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
-  updateProduct(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.updateProduct(req.tenant.id, req.store.id, id, parse(productInputSchema, body)); }
+  updateProduct(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.updateProduct(req.tenant.id, req.store.id, id, parse(updateProductInputSchema, body)); }
   @Get('products/:id/readiness') @RequirePermissions(Permissions.CATALOG_VIEW)
   readiness(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.evaluateReadiness(req.tenant.id, req.store.id, id); }
   @Post('products/:id/publish') @RequirePermissions(Permissions.CATALOG_UPDATE)

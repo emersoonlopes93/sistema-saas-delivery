@@ -8,6 +8,7 @@ export interface DraftState {
   categoryId: string;
   internalCode: string;
   updatedAt: string;
+  clientDraftId?: string;
 }
 
 export type BackupStatus = 'idle' | 'saving' | 'saved' | 'unavailable';
@@ -92,6 +93,13 @@ export function useProductDraft(
 
   // Mark server sync success - clears dirty state, clears local recovery backup
   const markServerSynced = React.useCallback(() => {
+    // Clear pending debounced timer to prevent late rewrite of synced state
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    latestDraftRef.current = null;
+
     setIsDirty(false);
     setServerSyncStatus('synced');
     setServerError(null);

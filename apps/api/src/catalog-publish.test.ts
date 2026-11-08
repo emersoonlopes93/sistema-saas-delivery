@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { CatalogService } from './modules/catalog/catalog.service.js';
 
 const tenant = '00000000-0000-4000-8000-000000000001';
@@ -20,6 +20,7 @@ function createMockDb(overrides: {
   storeVariants?: any[];
   upsertError?: any;
   updateError?: any;
+  rpcResult?: { data: any; error: any };
 } = {}) {
   const product = overrides.product !== undefined ? overrides.product : {
     id: productId,
@@ -110,8 +111,11 @@ function createMockDb(overrides: {
       };
       return query;
     },
-    rpc() {
-      // Return code indicating function does not exist to exercise guarded application fallback
+    rpc(_fn: string, _params: any) {
+      if (overrides.rpcResult) {
+        return Promise.resolve(overrides.rpcResult);
+      }
+      // By default, simulate RPC missing in PostgreSQL to test fail-closed security
       return Promise.resolve({ data: null, error: { code: 'PGRST202', message: 'function publish_catalog_product does not exist' } });
     },
   };
@@ -211,91 +215,128 @@ test('evaluateReadiness: passes with full valid aggregate', async () => {
   assert.ok(readiness.checks.every(c => c.status !== 'error'));
 });
 
-// 10. publishProduct: fails with BadRequestException when aggregate is not publishable
-test('publishProduct: fails with BadRequestException when aggregate is not publishable', async () => {
-  const db = createMockDb({ category: null });
-  const service = new CatalogService({ getAdminClient: () => db } as any);
-  await assert.rejects(
-    () => service.publishProduct(tenant, store, productId),
-    (err: any) => err instanceof BadRequestException && err.message.includes('Não é possível publicar o produto'),
-  );
+// 10. publishProduct: fails-closed with ServiceUnavailableException when RPC is missing and no fallback flag is set
+test('publishProduct: fails-closed when RPC is missing and no fallback flag is set', async () => {
+  const prevEnv = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  try {
+    const db = createMockDb();
+    const service = new CatalogService({ getAdminClient: () => db } as any);
+    await assert.rejects(
+      () => service.publishProduct(tenant, store, productId),
+      (err: any) => err instanceof ServiceUnavailableException && err.message.includes('Publicação atômica indisponível'),
+    );
+  } finally {
+    if (prevEnv !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevEnv;
+  }
 });
 
-// 11. publishProduct: succeeds and seeds store variants when publishable
-test('publishProduct: succeeds and transitions to active status', async () => {
-  const db = createMockDb();
+// 11. publishProduct: succeeds and returns data when database transactional RPC is available
+test('publishProduct: succeeds and returns data when database transactional RPC is available', async () => {
+  const rpcData = {
+    id: productId,
+    tenant_id: tenant,
+    status: 'active',
+    name: 'Burger Atômico',
+    message: 'Produto publicado com sucesso.',
+  };
+  const db = createMockDb({
+    rpcResult: { data: rpcData, error: null },
+  });
   const service = new CatalogService({ getAdminClient: () => db } as any);
   const res = await service.publishProduct(tenant, store, productId);
   assert.equal(res.status, 'active');
-  assert.equal(res.message, 'Produto publicado com sucesso.');
+  assert.equal(res.id, productId);
 });
 
-// 12. publishProduct: throws ConflictException when expectedUpdatedAt does not match (optimistic concurrency)
-test('publishProduct: throws ConflictException when expectedUpdatedAt does not match', async () => {
-  const db = createMockDb();
+// 12. publishProduct: handles RPC concurrency conflict PT409/40001
+test('publishProduct: handles RPC concurrency conflict with ConflictException', async () => {
+  const db = createMockDb({
+    rpcResult: { data: null, error: { code: 'PT409', message: 'Conflito de concorrência: o produto foi modificado por outro processo' } },
+  });
   const service = new CatalogService({ getAdminClient: () => db } as any);
   await assert.rejects(
     () => service.publishProduct(tenant, store, productId, { expectedUpdatedAt: '2026-11-01T00:00:00.000Z' }),
-    (err: any) => err instanceof ConflictException && err.message.includes('alterado por outro processo'),
+    (err: any) => err instanceof ConflictException && err.message.includes('outro processo'),
   );
 });
 
-// 13. publishProduct: throws BadRequestException when product is archived
-test('publishProduct: throws BadRequestException when product is archived', async () => {
+// 13. publishProduct: handles RPC validation error 22000
+test('publishProduct: handles RPC validation error with BadRequestException', async () => {
   const db = createMockDb({
-    product: { id: productId, tenant_id: tenant, category_id: categoryId, name: 'Burger', status: 'archived', image_path: null },
+    rpcResult: { data: null, error: { code: '22000', message: 'A categoria vinculada está inativa' } },
   });
   const service = new CatalogService({ getAdminClient: () => db } as any);
   await assert.rejects(
     () => service.publishProduct(tenant, store, productId),
-    (err: any) => err instanceof BadRequestException && err.message.includes('arquivado não pode ser publicado'),
+    (err: any) => err instanceof BadRequestException && err.message.includes('A categoria vinculada está inativa'),
   );
 });
 
-// 14. publishProduct: throws on upsert error without silent swallowing
-test('publishProduct: throws when store variant upsert fails', async () => {
-  const db = createMockDb({ upsertError: { code: '500', message: 'DB disk error' } });
-  const service = new CatalogService({ getAdminClient: () => db } as any);
-  await assert.rejects(
-    () => service.publishProduct(tenant, store, productId),
-  );
+// 14. publishProduct: executes legacy fallback only when ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true
+test('publishProduct: executes legacy fallback only when ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true', async () => {
+  const prevEnv = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = 'true';
+  try {
+    const db = createMockDb();
+    const service = new CatalogService({ getAdminClient: () => db } as any);
+    const res = await service.publishProduct(tenant, store, productId);
+    assert.equal(res.status, 'active');
+    assert.equal(res.message, 'Produto publicado com sucesso.');
+  } finally {
+    if (prevEnv !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevEnv;
+    else delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  }
 });
 
-// 15. publishProduct: throws ConflictException when concurrent modification occurs during update
-test('publishProduct: throws ConflictException when product modified during update', async () => {
-  const db = createMockDb({ updateError: { code: '40001', message: 'Serialization failure' } });
-  const service = new CatalogService({ getAdminClient: () => db } as any);
-  await assert.rejects(
-    () => service.publishProduct(tenant, store, productId),
-  );
+// 15. publishProduct (legacy mode): fails when aggregate is not publishable
+test('publishProduct (legacy mode): fails when aggregate is not publishable', async () => {
+  const prevEnv = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = 'true';
+  try {
+    const db = createMockDb({ category: null });
+    const service = new CatalogService({ getAdminClient: () => db } as any);
+    await assert.rejects(
+      () => service.publishProduct(tenant, store, productId),
+      (err: any) => err instanceof BadRequestException && err.message.includes('Não é possível publicar o produto'),
+    );
+  } finally {
+    if (prevEnv !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevEnv;
+    else delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  }
 });
 
-// 16. updateProduct: rejects activating a product that fails readiness (legacy endpoint protection)
-test('updateProduct: rejects activating a product that fails readiness', async () => {
-  const db = createMockDb({ variants: [] }); // no variants
+// 16. publishProduct (legacy mode): throws BadRequestException when product is archived
+test('publishProduct (legacy mode): throws BadRequestException when product is archived', async () => {
+  const prevEnv = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = 'true';
+  try {
+    const db = createMockDb({
+      product: { id: productId, tenant_id: tenant, category_id: categoryId, name: 'Burger', status: 'archived', image_path: null },
+    });
+    const service = new CatalogService({ getAdminClient: () => db } as any);
+    await assert.rejects(
+      () => service.publishProduct(tenant, store, productId),
+      (err: any) => err instanceof BadRequestException && err.message.includes('arquivado não pode ser publicado'),
+    );
+  } finally {
+    if (prevEnv !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevEnv;
+    else delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  }
+});
+
+// 17. updateProduct: throws ConflictException when expectedUpdatedAt does not match
+test('updateProduct: throws ConflictException when expectedUpdatedAt does not match', async () => {
+  const db = createMockDb();
   const service = new CatalogService({ getAdminClient: () => db } as any);
   await assert.rejects(
     () => service.updateProduct(tenant, store, productId, {
-      name: 'Burger Sem Tamanhos',
+      name: 'Burger Concorrente',
       category_id: categoryId,
-      status: 'active',
-      position: 0,
+      expectedUpdatedAt: '2026-11-01T00:00:00.000Z',
     }),
-    (err: any) => err instanceof BadRequestException && err.message.includes('Não é possível ativar o produto pois existem pendências'),
+    (err: any) => err instanceof ConflictException && err.message.includes('alterado por outro processo'),
   );
-});
-
-// 17. updateProduct: allows activating a valid product through readiness check
-test('updateProduct: allows activating a valid product through readiness check', async () => {
-  const db = createMockDb();
-  const service = new CatalogService({ getAdminClient: () => db } as any);
-  const updated = await service.updateProduct(tenant, store, productId, {
-    name: 'Burger Válido',
-    category_id: categoryId,
-    status: 'active',
-    position: 0,
-  });
-  assert.equal(updated.status, 'active');
 });
 
 // 18. updateProduct: rejects modifying an archived product
@@ -308,15 +349,14 @@ test('updateProduct: rejects modifying an archived product', async () => {
     () => service.updateProduct(tenant, store, productId, {
       name: 'Tentativa de alteração',
       category_id: categoryId,
-      status: 'draft',
       position: 0,
     }),
     (err: any) => err instanceof BadRequestException && err.message.includes('arquivados não podem ser alterados'),
   );
 });
 
-// 19. updateProduct: preserves active status when editing name and description of an active product
-test('updateProduct: preserves active status when editing details of active product', async () => {
+// 19. updateProduct: preserves active status when status field is omitted in update payload
+test('updateProduct: preserves active status when status field is omitted', async () => {
   const db = createMockDb({
     product: { id: productId, tenant_id: tenant, category_id: categoryId, name: 'Burger Ativo', status: 'active', image_path: 'b.png' },
   });
@@ -324,44 +364,76 @@ test('updateProduct: preserves active status when editing details of active prod
   const updated = await service.updateProduct(tenant, store, productId, {
     name: 'Burger Ativo Renomeado',
     category_id: categoryId,
-    status: 'active',
-    description: 'Nova descrição',
-    position: 0,
+    description: 'Nova descrição sem passar campo status',
   });
   assert.equal(updated.status, 'active');
 });
 
-// 20. updateProduct: rejects updating active product to an inactive category
-test('updateProduct: rejects updating active product to an inactive category', async () => {
-  const newCatId = '00000000-0000-4000-8000-000000000099';
-  const db = createMockDb({
-    product: { id: productId, tenant_id: tenant, category_id: categoryId, name: 'Burger Ativo', status: 'active', image_path: 'b.png' },
-    category: { id: newCatId, tenant_id: tenant, name: 'Categoria Inativa', active: false },
-  });
-  const service = new CatalogService({ getAdminClient: () => db } as any);
-  await assert.rejects(
-    () => service.updateProduct(tenant, store, productId, {
-      name: 'Burger Ativo',
-      category_id: newCatId,
-      status: 'active',
-      position: 0,
-    }),
-    (err: any) => err instanceof BadRequestException && err.message.includes('está inativa'),
-  );
+// 20. updateProduct: rejects activating product when activation fails publication gate
+test('updateProduct: delegates activation to publication gate and rejects on failure', async () => {
+  const prevEnv = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = 'true';
+  try {
+    const db = createMockDb({ variants: [] }); // no variants
+    const service = new CatalogService({ getAdminClient: () => db } as any);
+    await assert.rejects(
+      () => service.updateProduct(tenant, store, productId, {
+        name: 'Burger Incompleto',
+        category_id: categoryId,
+        status: 'active',
+      }),
+      (err: any) => err instanceof BadRequestException && err.message.includes('Não é possível publicar o produto'),
+    );
+  } finally {
+    if (prevEnv !== undefined) process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH = prevEnv;
+    else delete process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH;
+  }
 });
 
-// 21. createProduct: provides idempotency when client supplies pre-generated product ID
-test('createProduct: returns existing product without duplicate creation when same ID is provided', async () => {
-  const existingProduct = { id: productId, tenant_id: tenant, category_id: categoryId, name: 'Burger Existente', status: 'draft' };
+// 21. createProduct: provides idempotent retry with matching payload
+test('createProduct: returns existing product on idempotent retry with matching payload', async () => {
+  const existingProduct = { id: productId, tenant_id: tenant, category_id: categoryId, name: 'Burger Idempotente', status: 'draft' };
   const db = createMockDb({ product: existingProduct });
   const service = new CatalogService({ getAdminClient: () => db } as any);
   const created = await service.createProduct(tenant, {
     id: productId,
-    name: 'Burger Existente',
+    name: 'Burger Idempotente',
     category_id: categoryId,
     status: 'draft',
-    position: 0,
   });
   assert.equal(created.id, productId);
-  assert.equal(created.name, 'Burger Existente');
+  assert.equal(created.name, 'Burger Idempotente');
+});
+
+// 22. createProduct: rejects ID reuse with divergent payload (different name or category)
+test('createProduct: throws ConflictException when existing ID is reused with divergent payload', async () => {
+  const existingProduct = { id: productId, tenant_id: tenant, category_id: categoryId, name: 'Burger Antigo', status: 'draft' };
+  const db = createMockDb({ product: existingProduct });
+  const service = new CatalogService({ getAdminClient: () => db } as any);
+  await assert.rejects(
+    () => service.createProduct(tenant, {
+      id: productId,
+      name: 'Pizza Nova Divergente',
+      category_id: categoryId,
+      status: 'draft',
+    }),
+    (err: any) => err instanceof ConflictException && err.message.includes('dados divergentes'),
+  );
+});
+
+// 23. createProduct: rejects ID reuse from another tenant
+test('createProduct: throws ConflictException when ID belongs to another tenant', async () => {
+  const foreignTenant = '00000000-0000-4000-8000-000000000999';
+  const existingProduct = { id: productId, tenant_id: foreignTenant, category_id: categoryId, name: 'Burger Estrangeiro', status: 'draft' };
+  const db = createMockDb({ product: existingProduct });
+  const service = new CatalogService({ getAdminClient: () => db } as any);
+  await assert.rejects(
+    () => service.createProduct(tenant, {
+      id: productId,
+      name: 'Burger Tentativa',
+      category_id: categoryId,
+      status: 'draft',
+    }),
+    (err: any) => err instanceof ConflictException && err.message.includes('indisponível'),
+  );
 });

@@ -5,7 +5,7 @@ import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { ProductEditor } from '@/components/product-editor/product-editor';
 
 export default function NewProductPage() {
-  const { tenantId, storeId, stores, loading, catalogEnabled } = useMerchantAdmin();
+  const { tenantId, storeId, userId, stores, loading, catalogEnabled } = useMerchantAdmin();
   const currentStore = stores.find(s => s.id === storeId);
 
   if (loading) {
@@ -33,6 +33,7 @@ export default function NewProductPage() {
       tenantId={tenantId}
       storeId={storeId}
       storeName={currentStore?.name || 'Loja Selecionada'}
+      userId={userId}
     />
   );
 }

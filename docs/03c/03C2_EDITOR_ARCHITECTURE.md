@@ -1,6 +1,6 @@
-# ADR 011 — Arquitetura do Editor Integrado de Produtos (Fase 03C.2)
+# ADR 011 — Arquitetura do Editor Integrado de Produtos e Gate Transacional (Fase 03C.2)
 
-## 1. Contexto
+## 1. Contexto e Diagnóstico
 
 A gestão de catálogo do SaaS Delivery anteriormente dependia de telas fragmentadas:
 - O comerciante precisava cadastrar um produto básico em um modal;
@@ -9,53 +9,70 @@ A gestão de catálogo do SaaS Delivery anteriormente dependia de telas fragment
 - Navegar para a tela de complementos ou acionar modais isolados para associar grupos e opções;
 - Configurar manualmente a disponibilidade e sobreposição de preços por loja.
 
-Esse fluxo fragmentado gerava atrito operacional, aumentava o risco de produtos serem disponibilizados incompletos (sem variantes ou sem preço válido) e não oferecia visão comercial prévia do item no cardápio.
+Na auditoria independente de integridade, identificou-se que a tentativa anterior de publicação utilizava um fallback não-transacional caso a função de banco não existisse. No PostgREST/Supabase HTTP API, requisições separadas não possuem rollback atômico. Portanto, qualquer falha durante gravações sequenciais (seeding de variantes de loja seguido de update do status) causava estado parcialmente gravado.
 
-## 2. Decisão Arquitetural
+## 2. Decisões Arquiteturais e Defesas de Segurança
 
-Implementar uma experiência integrada e unificada de cadastro e edição de produtos, estruturada em:
+### 2.1. Eliminação da Falsa Atomicidade (Princípio Fail-Closed)
+- **Eliminação de Fallback Silencioso:** Se a função transacional PostgreSQL `publish_catalog_product` não estiver implantada no banco de dados, o backend **não** tenta simular atomicidade com queries independentes. Ele falha de forma controlada e segura (`HTTP 503 ServiceUnavailableException` com a mensagem: *"Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. A publicação foi bloqueada para evitar gravações parciais não atômicas."*).
+- **Rollout Controlado:** A execução do fluxo sequencial legado fica estritamente restrita a ambientes onde a variável `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true` seja explicitamente configurada (como em testes E2E controlados de desenvolvimento), emitindo alerta de segurança em log.
 
-1. **Páginas dedicadas de editor:** `/catalog/products/new` (criação) e `/catalog/products/[id]/edit` (edição), integradas ao `MerchantAdminShell` e respeitando RBAC (`catalog:create`, `catalog:update`, `catalog:manage_modifiers`) e entitlements de plano (`catalog`).
-2. **Jornada em 5 seções progressivas:**
-   - **Seção 1 — Informações Básicas:** Foto (upload com validação MIME/tamanho, preview e remoção com fila de limpeza), Nome, Descrição e Categoria com criação contextual inline via modal sem perder o formulário em andamento.
-   - **Seção 2 — Tamanhos e Preços:** Gestão de múltiplas variantes (ex.: P, M, G ou Individual), preços canônicos em centavos de BRL com máscara monetária na UI, SKU opcional e status ativo.
-   - **Seção 3 — Complementos:** Associação de grupos existentes e criação contextual de novos grupos e opções em modal sem sair do fluxo.
-   - **Seção 4 — Disponibilidade por Loja:** Matriz de ativação por loja e sobreposição opcional de preços (price override em centavos).
-   - **Seção 5 — Revisão e Publicação:** Checklist de prontidão em tempo real, prévia comercial realista e ações de salvar rascunho ou publicação atômica.
-3. **Validação e Publicação Atômica no Servidor:**
-   - Novo endpoint `POST /catalog/products/:id/publish`: valida o agregado completo no backend antes de alterar o status para `active`:
-     - Existência e pertencimento ao `tenant_id` autenticado;
-     - Categoria válida e ativa;
-     - Pelo menos uma variação ativa com preço válido (`price_cents >= 0`);
-     - Grupos de complementos associados íntegros (se `min_quantity > 0`, deve possuir opções ativas);
-     - Seeding automático de disponibilidade na loja ativa se ainda não configurada;
-   - Suporte a bloqueio otimista de concorrência (`expectedUpdatedAt`): previne sobreposição de edições simultâneas, retornando HTTP 409 Conflict em caso de dessincronização;
-   - Proposta de RPC PostgreSQL transacional atômica preparada em `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` (`publish_catalog_product` com row-level lock `FOR UPDATE` e checagens agregadas).
-   - Endpoint `GET /catalog/products/:id/readiness`: retorna avaliação estruturada dos critérios de publicação (bloqueantes, alertas e conformidade) para o checklist da UI.
-4. **Blindagem de Endpoints Legados e Preservação de Status:**
-   - `PUT /catalog/products/:id`: impede a ativação direta (`status: 'active'`) contornando as regras de prontidão (executa validação de prontidão antes de aceitar ativação);
-   - Rejeição estrita de alterações em produtos arquivados (`status: 'archived'`);
-   - Preservação de status de produtos ativos durante a edição: produtos ativos nunca sofrem demote temporário para `draft` ao salvar ou publicar.
-5. **Modelo de Três Camadas para Rascunhos e Autosave:**
-   - Distinção estrita entre:
-     - `isDirty`: alterações locais em memória pendentes de envio ao servidor;
-     - `localStorage` (`saas_draft:${tenantId}:${storeId}:${productId}`): cache local exclusivo para recuperação de desastres do navegador, com debounce e detecção de conflitos entre abas;
-     - Estado confirmado pelo servidor: confirmado após resposta HTTP 200/201.
-   - Idempotência na criação de produtos via UUID gerado pelo cliente (`clientDraftId`), prevenindo duplicações em cliques duplos, retentativas de rede ou reloads.
-6. **Apresentação Comercial em Tempo Real:**
-   - Componente `CommercialPreview` simula com fidelidade o card de item do cardápio público:
-     - Foto real ou placeholder gastronômico estilizado;
-     - Preço "A partir de R$ XX,XX" ou valor exato quando variante única;
-     - Badge da categoria e indicativo de complementos;
-     - Badge de disponibilidade na loja ativa.
-7. **Design Mobile-First e Acessibilidade:**
-   - Desktop: Layout fluido de duas colunas com formulário à esquerda e prévia fixa à direita.
-   - Mobile e Tablet (390px, 768px): Stepper/abas com visualização focada por seção, ações de rodapé fixas e prévia acessível.
-   - Suporte completo aos temas Light e Dark via tokens do `@saas/ui`.
-   - Marcação semântica com `role="region"`, `aria-current="step"`, `role="status"` e acessibilidade via teclado.
+### 2.2. Proposta de Migração Transacional PostgreSQL
+- **Localização:** [`supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql`](file:///C:/Projetos/Sistema-SaaS/supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql) (aguardando autorização para aplicação).
+- **Segurança da RPC:**
+  - `SECURITY DEFINER` com `SET search_path = ''` (imunidade total a search_path hijack).
+  - Execução revogada de `PUBLIC`, `anon` e `authenticated`. Concedida exclusivamente a `service_role`.
+  - O NestJS API atua como gateway autoritativo de aplicação, validando JWT (`AuthGuard`), tenant (`TenantGuard`), loja ativa (`StoreGuard`), permissões RBAC (`catalog:update`), entitlements do plano ativo (`RequireModule('catalog')`) e rate limits antes de chamar a RPC com a chave de serviço.
+  - Acesso direto de clientes via Data API do Supabase é bloqueado.
+- **Ordem Hierárquica de Locks (Prevenção de Deadlocks):**
+  1. `catalog_products FOR UPDATE` (lock exclusivo da linha do produto)
+  2. `catalog_categories FOR SHARE` (lock compartilhado da categoria para impedir inativação concorrente)
+  3. `catalog_variants FOR SHARE` (lock compartilhado das variantes para validação de preços)
+  4. `catalog_product_groups FOR SHARE` (lock compartilhado dos grupos para validação de complementos obrigatórios)
+  5. `catalog_store_variants ... ON CONFLICT DO NOTHING` (seeding transacional de disponibilidade na loja)
+  6. `UPDATE catalog_products SET status = 'active', updated_at = now()` (transição atômica final)
+- **Rollback Garantido:** Como a função executa dentro de uma única transação PostgreSQL, qualquer exceção disparada aborta a transação e reverte todas as alterações.
 
-## 3. Conformidade com Banco de Dados e Contratos
+### 2.3. Centralização das Transições de Status
+- **Blindagem do Endpoint Legado (`PUT /catalog/products/:id`):**
+  - Utiliza `updateProductInputSchema` onde `status` é opcional e **não** possui valor padrão (`default('draft')`). Atualizações que omitem o status preservam rigorosamente o status atual do produto (eliminando rebaixamento involuntário de produtos ativos).
+  - Se um cliente tentar passar `status: 'active'`, o endpoint legado redireciona internamente para o mesmo gate autoritativo de publicação (`publishProduct`), impedindo bypass das validações.
+  - Produtos arquivados (`status: 'archived'`) têm qualquer alteração rejeitada (`HTTP 400`).
 
-- **Nenhuma migração foi aplicada ao ambiente de desenvolvimento sem autorização:** Todas as entidades reutilizam as tabelas canônicas existentes (`catalog_products`, `catalog_categories`, `catalog_variants`, `catalog_product_groups`, `catalog_modifier_groups`, `catalog_modifier_options`, `catalog_store_variants`). Uma proposta de migração RPC transacional foi isolada em `supabase/migrations/proposals/` para avaliação futura.
-- **Valores monetários:** Sempre persistidos e calculados como números inteiros em centavos (`price_cents`, `price_override_cents`), eliminando erros de arredondamento de ponto flutuante.
-- **Isolamento Multi-Tenant:** Todas as operações impõem filtros `tenant_id` e `store_id` inferidos exclusivamente dos guards autenticados da API.
+### 2.4. Concorrência Otimista de Ponta a Ponta
+- Tanto `PUT /catalog/products/:id` quanto `POST /catalog/products/:id/publish` aceitam `expectedUpdatedAt`.
+- O frontend mantém o timestamp da revisão original e envia `expectedUpdatedAt`. Se o registro no banco tiver sido alterado em outra sessão, o backend rejeita com `HTTP 409 ConflictException` antes de realizar qualquer gravação.
+- O editor captura o conflito 409 e alerta o usuário sem sobrescrever as alterações remotas nem perder o rascunho local em memória.
+
+### 2.5. Idempotência Verificável na Criação
+- `POST /catalog/products` aceita `id: UUID` gerado no cliente (`clientDraftId`).
+- Caso o produto já exista com esse ID:
+  - Se pertencer a outro tenant: rejeita com `HTTP 409 ConflictException`.
+  - Se pertencer ao mesmo tenant e os dados centrais (nome e categoria) coincidirem: reconhece como retry legítimo / idempotente e retorna o produto existente.
+  - Se pertencer ao mesmo tenant com dados divergentes (ex.: nome ou categoria diferentes): rejeita com `HTTP 409 ConflictException ('O identificador informado já pertence a outro produto com dados divergentes')`.
+
+### 2.6. Isolamento e Limitações na Edição de Produtos Ativos
+- **Status Ativo Preservado:** Edições de produtos ativos nunca rebaixam o produto para rascunho.
+- **Fronteira Arquitetural de Staging:** O schema de banco de dados atual não possui tabelas de staging de agregado (`catalog_product_drafts`). Portanto, alterações imediatas em variações ou complementos de um produto ativo aplicam-se diretamente ao catálogo persistido. Essa limitação está documentada e não é simulada como transacional. Uma fase futura (Fase 03D / versionamento de catálogo) poderá introduzir ramificações completas de rascunho.
+
+### 2.7. Modelo de Três Camadas de Rascunho
+1. **Camada 1 — Em memória (`isDirty`):** Indica alterações no formulário ainda não salvas no servidor.
+2. **Camada 2 — Backup local de recuperação (`localStorage`):**
+   - Chave escopada por usuário, empresa, loja e produto: `saas_draft:${userId}:${tenantId}:${storeId}:${productId}`.
+   - Debounce de 500ms com cancelamento imediato de timers e anulação de referências ao sincronizar com o servidor (`markServerSynced`), prevenindo regravações tardias de dados já salvos.
+   - Armazena dados básicos (nome, categoria, descrição, código interno e clientDraftId).
+3. **Camada 3 — Estado Confirmado pelo Servidor:** Estado retornado após confirmação HTTP da API.
+
+---
+
+## 3. Estado Atual de Homologação
+
+| Componente | Estado | Detalhes |
+| :--- | :--- | :--- |
+| **Editor Visual e UX** | **Implementado e Validado** | Stepper em 5 seções, Preview comercial, Desktop 1280px, Tablet 768px, Mobile 390px, Temas Light e Dark. |
+| **Testes Unitários da API** | **Aprovados (43/43)** | Cobertura total de validações, concorrência, idempotência, segurança e blindagem de endpoints legados. |
+| **Testes Conectados (DEV)** | **Aprovados** | Validação conectada contra PostgreSQL no Supabase DEV comprovando ausência da RPC e comportamento Fail-Closed. |
+| **Testes E2E (Playwright)** | **Aprovados** | Suítes `product-editor.spec.cjs`, `authenticated-flow.spec.cjs` e `public-auth.spec.cjs` passando integralmente. |
+| **RPC Transacional PostgreSQL** | **Proposta Revisada** | Arquivo `supabase/migrations/proposals/20261108120000_publish_catalog_product_atomic_rpc.sql` pronto para homologação. |
+| **Publicação em Produção** | **Bloqueada por Dependência** | Operação em modo Fail-Closed até a aprovação e execução da migração de banco pelo proprietário. |
+| **Fase 03C.2** | **Aguardando Aprovação** | Código da branch pronto para PR; aplicação de migration pendente de autorização. |

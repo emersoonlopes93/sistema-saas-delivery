@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { calculateCatalogPrice, InvalidCatalogSelection, PricedGroup, Selection } from './catalog-pricing.js';
 import { randomUUID } from 'node:crypto';
@@ -66,9 +66,18 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
   async createProduct(tenantId: string, value: { id?: string; name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number }) {
     if (value.id) {
-      const { data: existing } = await this.db.from('catalog_products').select('*').eq('tenant_id', tenantId).eq('id', value.id).maybeSingle();
+      const { data: existing, error } = await this.db.from('catalog_products').select('*').eq('id', value.id).maybeSingle();
+      if (error) this.fail(error);
       if (existing) {
-        return existing;
+        if (existing.tenant_id !== tenantId) {
+          throw new ConflictException('Identificador de produto indisponível.');
+        }
+        const isSameName = existing.name.trim() === value.name.trim();
+        const isSameCategory = existing.category_id === value.category_id;
+        if (isSameName && isSameCategory) {
+          return existing;
+        }
+        throw new ConflictException('O identificador informado já pertence a outro produto com dados divergentes.');
       }
     }
     await this.get('catalog_categories', tenantId, value.category_id);
@@ -80,35 +89,24 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (!data) throw new NotFoundException('Registro não encontrado');
     return data;
   }
-  async updateProduct(tenantId: string, storeId: string, id: string, value: { name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number }) {
+  async updateProduct(tenantId: string, storeId: string, id: string, value: { name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number; expectedUpdatedAt?: string }) {
     const current = await this.get('catalog_products', tenantId, id);
     if (current.status === 'archived') {
       throw new BadRequestException('Produtos arquivados não podem ser alterados.');
     }
 
+    if (value.expectedUpdatedAt && current.updated_at !== value.expectedUpdatedAt) {
+      throw new ConflictException('O produto foi alterado por outro processo. Atualize e tente novamente.');
+    }
+
     const targetStatus = value.status ?? current.status;
 
-    // Activation from non-active status requires readiness validation and store variant seeding
+    // Activation from non-active status MUST go through authoritative publication gate!
     if (targetStatus === 'active' && current.status !== 'active') {
-      const readiness = await this.evaluateReadiness(tenantId, storeId, id);
-      if (!readiness.isPublishable) {
-        const errorMessages = readiness.checks.filter(c => c.status === 'error').map(c => c.message).join('; ');
-        throw new BadRequestException(`Não é possível ativar o produto pois existem pendências: ${errorMessages}`);
-      }
-      const { data: variants, error: vError } = await this.db.from('catalog_variants').select('id').eq('tenant_id', tenantId).eq('product_id', id).eq('active', true);
-      if (vError) this.fail(vError);
-      if (variants?.length) {
-        const storeVariantUpserts = variants.map(v => ({
-          tenant_id: tenantId,
-          store_id: storeId,
-          product_id: id,
-          variant_id: v.id,
-          available: true,
-        }));
-        const { error: svError } = await this.db.from('catalog_store_variants').upsert(storeVariantUpserts, { onConflict: 'tenant_id,store_id,variant_id', ignoreDuplicates: true });
-        if (svError) this.fail(svError);
-      }
-    } else if (targetStatus === 'active' && current.status === 'active') {
+      return this.publishProduct(tenantId, storeId, id, { expectedUpdatedAt: value.expectedUpdatedAt });
+    }
+
+    if (targetStatus === 'active' && current.status === 'active') {
       if (value.category_id && value.category_id !== current.category_id) {
         const cat = await this.get('catalog_categories', tenantId, value.category_id);
         if (!cat.active) {
@@ -117,7 +115,19 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    return this.update('catalog_products', tenantId, id, value as Record<string, unknown>);
+    const { expectedUpdatedAt, ...updatePayload } = value;
+    if (!updatePayload.status) {
+      updatePayload.status = current.status;
+    }
+
+    let query = this.db.from('catalog_products').update(updatePayload).eq('tenant_id', tenantId).eq('id', id);
+    if (expectedUpdatedAt) {
+      query = query.eq('updated_at', expectedUpdatedAt);
+    }
+    const { data, error } = await query.select().maybeSingle();
+    if (error) this.fail(error);
+    if (!data) throw new ConflictException('Conflito de concorrência: o produto foi modificado durante a atualização.');
+    return data;
   }
   async image(tenantId: string, productId: string) {
     const product = await this.get('catalog_products', tenantId, productId);
@@ -398,27 +408,72 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async publishProduct(tenantId: string, storeId: string, productId: string, options?: { expectedUpdatedAt?: string }) {
-    // 1. Attempt database RPC if available
-    try {
-      const { data: rpcData, error: rpcError } = await this.db.rpc('publish_catalog_product', {
-        p_tenant_id: tenantId,
-        p_store_id: storeId,
-        p_product_id: productId,
-        p_expected_updated_at: options?.expectedUpdatedAt ?? null,
-      });
-      if (!rpcError && rpcData) {
-        return rpcData;
+    // 1. Attempt database transactional RPC
+    const { data: rpcData, error: rpcError } = await this.db.rpc('publish_catalog_product', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_product_id: productId,
+      p_expected_updated_at: options?.expectedUpdatedAt ?? null,
+    });
+
+    if (!rpcError && rpcData) {
+      return rpcData;
+    }
+
+    if (rpcError) {
+      // Differentiate errors strictly:
+      // A. Concurrency conflict (409)
+      if (
+        rpcError.code === '40001' ||
+        rpcError.code === 'PT409' ||
+        rpcError.message?.toLowerCase().includes('concorrência') ||
+        rpcError.message?.toLowerCase().includes('concurrency')
+      ) {
+        throw new ConflictException('Conflito de concorrência: o produto foi modificado por outro processo. Atualize e tente novamente.');
       }
-      if (rpcError && rpcError.code !== 'PGRST202' && !rpcError.message?.includes('publish_catalog_product') && !rpcError.message?.includes('does not exist')) {
+
+      // B. Not found (404)
+      if (rpcError.code === 'P0002' || rpcError.message?.toLowerCase().includes('não encontrado')) {
+        throw new NotFoundException('Produto não encontrado');
+      }
+
+      // C. Forbidden (403)
+      if (
+        rpcError.code === '42501' ||
+        rpcError.message?.toLowerCase().includes('negado') ||
+        rpcError.message?.toLowerCase().includes('permission denied')
+      ) {
+        throw new ForbiddenException('Acesso negado para o tenant ou loja informada');
+      }
+
+      // D. Business validation errors (400)
+      if (rpcError.code === '22000' || rpcError.code === '23503' || rpcError.code === 'P0001') {
+        throw new BadRequestException(`Não é possível publicar o produto: ${rpcError.message}`);
+      }
+
+      // E. Missing RPC function in database (PGRST202 / 42883)
+      const isMissingRpc =
+        rpcError.code === 'PGRST202' ||
+        rpcError.code === '42883' ||
+        (rpcError.message && /function .*publish_catalog_product.* does not exist/i.test(rpcError.message));
+
+      if (isMissingRpc) {
+        const allowLegacyFallback = process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true';
+        if (!allowLegacyFallback) {
+          this.logger.error('Tentativa de publicação bloqueada: função transacional publish_catalog_product não implantada no banco.');
+          throw new ServiceUnavailableException(
+            'Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. ' +
+            'A publicação foi bloqueada para evitar gravações parciais não atômicas.'
+          );
+        }
+        this.logger.warn('[ALERTA DE SEGURANÇA] Executando publicação não-transacional legada porque ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true. Esta operação NÃO possui rollback atômico.');
+      } else {
+        // Unexpected database error
         this.fail(rpcError);
-      }
-    } catch (err: any) {
-      if (err?.code !== 'PGRST202' && !err?.message?.includes('publish_catalog_product')) {
-        throw err;
       }
     }
 
-    // 2. Fallback application orchestration with strict validation and optimistic concurrency
+    // 2. Controlled non-transactional fallback ONLY when ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true
     const product = await this.get('catalog_products', tenantId, productId);
     if (product.status === 'archived') {
       throw new BadRequestException('Produto arquivado não pode ser publicado.');

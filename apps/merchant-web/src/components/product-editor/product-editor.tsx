@@ -21,6 +21,7 @@ export interface ProductEditorProps {
   storeId: string;
   storeName: string;
   productId?: string; // undefined if new
+  userId?: string;
 }
 
 export function ProductEditor({
@@ -28,6 +29,7 @@ export function ProductEditor({
   storeId,
   storeName,
   productId: initialProductId,
+  userId,
 }: ProductEditorProps) {
   const router = useRouter();
   const [currentProductId, setCurrentProductId] = React.useState<string | undefined>(
@@ -68,7 +70,7 @@ export function ProductEditor({
     markServerSynced,
     markServerSaving,
     markServerFailed,
-  } = useProductDraft(tenantId, storeId, currentProductId || 'new');
+  } = useProductDraft(tenantId, storeId, currentProductId || 'new', userId);
 
   const clientDraftIdRef = React.useRef<string>(
     initialProductId && initialProductId !== 'new'
@@ -184,6 +186,7 @@ export function ProductEditor({
           setDescription(local.description || '');
           setInternalCode(local.internalCode || '');
           if (local.categoryId) setCategoryId(local.categoryId);
+          if (local.clientDraftId) clientDraftIdRef.current = local.clientDraftId;
         }
       }
     } catch (err) {
@@ -205,6 +208,7 @@ export function ProductEditor({
         description: overrides?.description !== undefined ? overrides.description : description,
         categoryId: overrides?.categoryId !== undefined ? overrides.categoryId : categoryId,
         internalCode: overrides?.internalCode !== undefined ? overrides.internalCode : internalCode,
+        clientDraftId: clientDraftIdRef.current,
       });
     },
     [name, description, categoryId, internalCode, scheduleLocalBackup]
@@ -351,6 +355,7 @@ export function ProductEditor({
             internal_code: internalCode.trim() || null,
             status: status === 'active' ? 'active' : 'draft',
             position: 0,
+            expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
           }),
         });
         if (updated.updated_at) lastUpdatedAtRef.current = updated.updated_at;
@@ -382,7 +387,7 @@ export function ProductEditor({
     setGlobalError('');
 
     try {
-      // 1. Save latest basics, PRESERVING current status (never demote active product to draft!)
+      // 1. Save latest basics with expectedUpdatedAt check
       const saved = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${pid}`, {
         method: 'PUT',
         body: JSON.stringify({
@@ -392,6 +397,7 @@ export function ProductEditor({
           internal_code: internalCode.trim() || null,
           status: status, // Preserves active or draft status
           position: 0,
+          expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
         }),
       });
       if (saved.updated_at) lastUpdatedAtRef.current = saved.updated_at;

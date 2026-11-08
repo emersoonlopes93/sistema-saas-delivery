@@ -16,6 +16,7 @@ module.exports = defineConfig({
       command: 'node dist/main.js',
       cwd: path.join(root, 'apps/api'),
       url: 'http://127.0.0.1:3001/api/health',
+      env: { ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'true', ...process.env },
       timeout: 60000,
       reuseExistingServer: reuseServer,
       stdout: 'pipe',
