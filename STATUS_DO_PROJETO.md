@@ -1,5 +1,9 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Gate de compatibilidade PostGIS 3.3.7 — 09/11/2026
+
+Em execução: o DEV foi reportado com PostGIS 3.3.7; a validação anterior usou 3.7.0. Preparada matriz GitHub Actions com imagem descartável PostgreSQL17.11/PostGIS3.3.7 compilada da versão oficial com SHA256 verificado e comparação com 3.7.0. A mesma migration e matriz são executadas em rede interna sem acesso DEV; verificação explícita das versões e 18 assinaturas. Resultado pendente da execução; nenhuma migration remota autorizada.
+
 ## Homologação isolada 03C.4 — GitHub Actions (09/11/2026)
 
 **HOMOLOGAÇÃO SQL ISOLADA APROVADA — proposta disponível para nova auditoria, sem autorização de migration DEV. A Fase 03C.4 continua parcial, com backend espacial não integrado.**

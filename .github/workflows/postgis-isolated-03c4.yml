@@ -14,9 +14,14 @@ concurrency:
 jobs:
   isolated-postgis:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        postgis: ['3.3.7', '3.7.0']
     env:
       COMPOSE_PROJECT_NAME: saas-geo-audit
+      POSTGIS_EXPECTED_VERSION: ${{ matrix.postgis }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -32,9 +37,15 @@ jobs:
           docker version | tee artifacts/postgis/docker-version.log
           docker compose version | tee artifacts/postgis/compose-version.log
           pwsh -NoProfile -Command '$PSVersionTable' | tee artifacts/postgis/powershell-version.log
+          if [ "$POSTGIS_EXPECTED_VERSION" = 3.3.7 ]; then
+            echo 'POSTGIS_TEST_IMAGE=saas-postgis:17-3.3.7' >> "$GITHUB_ENV"
+            docker build --file scripts/postgis/Dockerfile.postgis-3.3.7 --tag saas-postgis:17-3.3.7 . 2>&1 | tee artifacts/postgis/build.log
+            docker image inspect saas-postgis:17-3.3.7 --format '{{.Id}}' | tee artifacts/postgis/image-digest.log
+          else
+            docker pull postgis/postgis:17-3.7
+            docker image inspect postgis/postgis:17-3.7 --format '{{json .RepoDigests}}' | tee artifacts/postgis/image-digest.log
+          fi
           docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml config --quiet
-          docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml pull
-          docker image inspect postgis/postgis:17-3.7 --format '{{json .RepoDigests}}' | tee artifacts/postgis/image-digest.log
       - name: Apply proposal and run isolated SQL suites
         shell: bash
         run: |
@@ -58,7 +69,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: postgis-03c4-${{ github.run_id }}-${{ github.run_attempt }}
+          name: postgis-03c4-${{ matrix.postgis }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/postgis/
           retention-days: 14
           if-no-files-found: error

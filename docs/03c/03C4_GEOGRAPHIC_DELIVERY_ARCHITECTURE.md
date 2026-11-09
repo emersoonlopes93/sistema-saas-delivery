@@ -1,5 +1,7 @@
 # ADR 013 — Áreas geográficas de entrega (03C.4)
 
+**Gate 3.3.7 em execução:** o DEV reporta PostGIS 3.3.7; a validação isolada anterior usou 3.7.0. O CI compila PostGIS 3.3.7 upstream com checksum verificado sobre PostgreSQL17.11 e roda as mesmas suítes e checagem das 18 assinaturas, em paralelo com 3.7.0. Não se considera essa compatibilidade validada até examinar a execução e os logs reais. O [manual upstream 3.3.7](https://postgis.net/stuff/postgis-3.3.7.pdf) afirma suporte de compilação para PostgreSQL 11–17. Não há acesso ao DEV nem aplicação remota.
+
 Estado: componentes independentes em implementação; persistência e resolução espacial dependem de autorização. Base: main `2f46747a29ab35934d8d55ea5d247582dd46c74a`. Auditoria somente leitura em 09/11/2026, projeto `zuysaglsyixtxszmrlex`.
 
 ## Diagnóstico anterior ao schema

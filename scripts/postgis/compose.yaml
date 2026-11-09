@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgis/postgis:17-3.7
+    image: ${POSTGIS_TEST_IMAGE:-postgis/postgis:17-3.7}
     command: [postgres, -c, saas.isolated_geo_test=true]
     cpus: 2.0
     mem_limit: 1g

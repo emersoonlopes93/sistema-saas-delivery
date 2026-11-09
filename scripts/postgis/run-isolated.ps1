@@ -11,6 +11,13 @@ function Invoke-ContainerSql([string]$SqlFile) {
 if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the isolated container. No migration executed.' }
 Invoke-ContainerSql '/workspace/scripts/postgis/preflight.sql'
 Invoke-ContainerSql '/workspace/supabase/migrations/proposals/20261109055653_geographic_delivery_areas.sql'
+if ($env:POSTGIS_EXPECTED_VERSION) {
+  if ($env:POSTGIS_EXPECTED_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid expected PostGIS version.' }
+  $versions = & docker compose -p saas-geo-audit -f $composeFile exec -T postgres psql -X -U postgres -d saas_delivery_geo_test -At -c "SELECT current_setting('server_version')||'|'||extensions.postgis_lib_version()"
+  if ($LASTEXITCODE -ne 0 -or ($versions -join '').Trim() -ne "17.11|$env:POSTGIS_EXPECTED_VERSION") { throw "Unexpected isolated PostgreSQL/PostGIS versions: $versions" }
+  Write-Output "VERIFIED_VERSIONS=$versions"
+}
+Invoke-ContainerSql '/workspace/scripts/postgis/signatures.sql'
 Invoke-ContainerSql '/workspace/scripts/validate-geographic-postgis.sql'
 Invoke-ContainerSql '/workspace/scripts/postgis/security-and-geometry.sql'
 & docker compose -p saas-geo-audit -f $composeFile exec -T postgres bash /workspace/scripts/postgis/concurrency.sh
