@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { calculateCatalogPrice, InvalidCatalogSelection, PricedGroup, Selection } from './catalog-pricing.js';
 import { randomUUID } from 'node:crypto';
@@ -11,6 +11,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private cleanupTimer?: NodeJS.Timeout;
   private cleanupRunning = false;
   onModuleInit() {
+    const isProduction = process.env.NODE_ENV === 'production' || process.env.APP_ENV === 'production';
+    if (isProduction && process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true') {
+      throw new Error('CONFIGURAÇÃO INVÁLIDA DE SEGURANÇA: ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH não pode ser ativado em ambiente de produção.');
+    }
+    if (process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true' && !CatalogService.nonTransactionalFallbackPolicy().allowed) {
+      this.logger.warn('ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true ignorada: o fallback exige NODE_ENV=test (teste isolado).');
+    }
     this.cleanupTimer = setInterval(() => { void this.processCleanupQueue(); }, 60_000);
     this.cleanupTimer.unref();
   }
@@ -64,10 +71,73 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (error || !data) this.fail(error);
     return data;
   }
+  async createProduct(tenantId: string, value: { id?: string; name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number }) {
+    if (value.status && value.status !== 'draft') {
+      throw new BadRequestException('Novo produto deve ser criado exclusivamente como rascunho (draft). Para ativá-lo, utilize a rota de publicação.');
+    }
+    if (value.id) {
+      const { data: existing, error } = await this.db.from('catalog_products').select('*').eq('id', value.id).maybeSingle();
+      if (error) this.fail(error);
+      if (existing) {
+        if (existing.tenant_id !== tenantId) {
+          throw new ConflictException('Identificador de produto indisponível.');
+        }
+        const isSameName = existing.name.trim() === value.name.trim();
+        const isSameCategory = existing.category_id === value.category_id;
+        if (isSameName && isSameCategory) {
+          return existing;
+        }
+        throw new ConflictException('O identificador informado já pertence a outro produto com dados divergentes.');
+      }
+    }
+    await this.get('catalog_categories', tenantId, value.category_id);
+    const createPayload = { ...value, status: 'draft' as const };
+    return this.create('catalog_products', tenantId, createPayload as Record<string, unknown>);
+  }
   async update(table: Table, tenantId: string, id: string, value: Record<string, unknown>) {
     const { data, error } = await this.db.from(table).update(value).eq('tenant_id', tenantId).eq('id', id).select().maybeSingle();
     if (error) this.fail(error);
     if (!data) throw new NotFoundException('Registro não encontrado');
+    return data;
+  }
+  async updateProduct(tenantId: string, storeId: string, id: string, value: { name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number; expectedUpdatedAt?: string }) {
+    const current = await this.get('catalog_products', tenantId, id);
+    if (current.status === 'archived') {
+      throw new BadRequestException('Produtos arquivados não podem ser alterados.');
+    }
+
+    if (value.expectedUpdatedAt && current.updated_at !== value.expectedUpdatedAt) {
+      throw new ConflictException('O produto foi alterado por outro processo. Atualize e tente novamente.');
+    }
+
+    const targetStatus = value.status ?? current.status;
+
+    // Activation from non-active status MUST go through authoritative publication gate!
+    if (targetStatus === 'active' && current.status !== 'active') {
+      return this.publishProduct(tenantId, storeId, id, { expectedUpdatedAt: value.expectedUpdatedAt });
+    }
+
+    if (targetStatus === 'active' && current.status === 'active') {
+      if (value.category_id && value.category_id !== current.category_id) {
+        const cat = await this.get('catalog_categories', tenantId, value.category_id);
+        if (!cat.active) {
+          throw new BadRequestException(`A categoria "${cat.name}" vinculada está inativa.`);
+        }
+      }
+    }
+
+    const { expectedUpdatedAt, ...updatePayload } = value;
+    if (!updatePayload.status) {
+      updatePayload.status = current.status;
+    }
+
+    let query = this.db.from('catalog_products').update(updatePayload).eq('tenant_id', tenantId).eq('id', id);
+    if (expectedUpdatedAt) {
+      query = query.eq('updated_at', expectedUpdatedAt);
+    }
+    const { data, error } = await query.select().maybeSingle();
+    if (error) this.fail(error);
+    if (!data) throw new ConflictException('Conflito de concorrência: o produto foi modificado durante a atualização.');
     return data;
   }
   async image(tenantId: string, productId: string) {
@@ -80,9 +150,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   private async swapImage(tenantId: string, productId: string, previous: string | null, next: string | null) {
     let query = this.db.from('catalog_products').update({ image_path: next }).eq('tenant_id', tenantId).eq('id', productId);
     query = previous === null ? query.is('image_path', null) : query.eq('image_path', previous);
-    const { data, error } = await query.select('id').maybeSingle();
+    const { data, error } = await query.select('id, updated_at').maybeSingle();
     if (error) this.fail(error);
     if (!data) throw new ConflictException('A imagem foi alterada; atualize e tente novamente');
+    return data;
   }
   async cleanupStatus(tenantId: string) {
     const { data, error } = await this.db.from('catalog_image_cleanup').select('id,state,attempts,next_attempt_at,last_error,created_at').eq('tenant_id', tenantId).in('state', ['pending', 'failed']).order('created_at', { ascending: false }).limit(100);
@@ -173,19 +244,20 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (queued.error) this.fail(queued.error);
     const { error } = await bucket.upload(path, file.buffer, { contentType: file.mimetype, upsert: false });
     if (error) throw new InternalServerErrorException('Não foi possível enviar a imagem');
-    try { await this.swapImage(tenantId, productId, product.image_path, path); }
+    let swapped: { id: string; updated_at?: string } | undefined;
+    try { swapped = await this.swapImage(tenantId, productId, product.image_path, path); }
     catch (failure) { await this.cleanupPath(tenantId, path); throw failure; }
     const completed = await this.db.from('catalog_image_cleanup').update({ state: 'completed', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('object_path', path).eq('next_attempt_at', scheduledAt).eq('state', 'pending');
     if (completed.error) this.fail(completed.error);
     const cleanup = product.image_path ? await this.cleanupPath(tenantId, product.image_path) : null;
-    return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed' };
+    return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
   async removeImage(tenantId: string, productId: string) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (!product.image_path) return { removed: true, cleanupPending: false };
-    await this.swapImage(tenantId, productId, product.image_path, null);
+    const swapped = await this.swapImage(tenantId, productId, product.image_path, null);
     const cleanup = await this.cleanupPath(tenantId, product.image_path);
-    return { removed: true, cleanupPending: cleanup.state !== 'completed' };
+    return { removed: true, cleanupPending: cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
   async associate(tenantId: string, productId: string, groupId: string) {
     const { data, error } = await this.db.from('catalog_product_groups').insert({ tenant_id: tenantId, product_id: productId, group_id: groupId }).select().single();
@@ -246,5 +318,246 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     try { return calculateCatalogPrice(storeVariant.price_override_cents ?? variant.price_cents, groups, selections); }
     catch (error) { if (error instanceof InvalidCatalogSelection) throw new BadRequestException(error.message); throw error; }
+  }
+
+  async evaluateReadiness(tenantId: string, storeId: string, productId: string) {
+    const product = await this.get('catalog_products', tenantId, productId);
+    const checks: { id: string; label: string; section: 'basics' | 'variants' | 'modifiers' | 'availability'; status: 'ok' | 'warning' | 'error'; message: string }[] = [];
+
+    // Basics: Category check
+    if (product.category_id) {
+      try {
+        const category = await this.get('catalog_categories', tenantId, product.category_id);
+        if (category.active) {
+          checks.push({ id: 'category', label: 'Categoria ativa', section: 'basics', status: 'ok', message: `Associado à categoria "${category.name}".` });
+        } else {
+          checks.push({ id: 'category', label: 'Categoria inativa', section: 'basics', status: 'error', message: `A categoria "${category.name}" vinculada está inativa.` });
+        }
+      } catch {
+        checks.push({ id: 'category', label: 'Categoria inexistente', section: 'basics', status: 'error', message: 'A categoria vinculada não foi encontrada.' });
+      }
+    } else {
+      checks.push({ id: 'category', label: 'Categoria obrigatória', section: 'basics', status: 'error', message: 'O produto precisa estar vinculado a uma categoria.' });
+    }
+
+    // Basics: Name
+    if (product.name && product.name.trim().length >= 2) {
+      checks.push({ id: 'name', label: 'Nome do produto', section: 'basics', status: 'ok', message: 'Nome informado corretamente.' });
+    } else {
+      checks.push({ id: 'name', label: 'Nome do produto', section: 'basics', status: 'error', message: 'O nome deve ter no mínimo 2 caracteres.' });
+    }
+
+    // Basics: Image
+    if (product.image_path) {
+      checks.push({ id: 'image', label: 'Foto do produto', section: 'basics', status: 'ok', message: 'Foto cadastrada.' });
+    } else {
+      checks.push({ id: 'image', label: 'Foto do produto', section: 'basics', status: 'warning', message: 'Adicionar uma foto aumenta a atratividade do cardápio.' });
+    }
+
+    // Variants check
+    const { data: variants, error: vError } = await this.db.from('catalog_variants').select('id,name,price_cents,active').eq('tenant_id', tenantId).eq('product_id', productId);
+    if (vError) this.fail(vError);
+    const activeVariants = (variants ?? []).filter(v => v.active);
+    if (activeVariants.length > 0) {
+      const validPrices = activeVariants.filter(v => typeof v.price_cents === 'number' && v.price_cents >= 0);
+      if (validPrices.length === activeVariants.length) {
+        checks.push({ id: 'variants', label: 'Tamanhos e preços', section: 'variants', status: 'ok', message: `${activeVariants.length} tamanho(s) ativo(s) com preço definido.` });
+      } else {
+        checks.push({ id: 'variants', label: 'Preço indefinido', section: 'variants', status: 'error', message: 'Existem variações ativas sem preço válido.' });
+      }
+    } else {
+      checks.push({ id: 'variants', label: 'Tamanhos e preços', section: 'variants', status: 'error', message: 'Cadastre ao menos uma variação ou tamanho ativo para venda.' });
+    }
+
+    // Modifiers check
+    const { data: links, error: lError } = await this.db.from('catalog_product_groups').select('group_id').eq('tenant_id', tenantId).eq('product_id', productId);
+    if (lError) this.fail(lError);
+    const groupIds = (links ?? []).map(l => l.group_id);
+    let modifiersOk = true;
+    if (groupIds.length > 0) {
+      const { data: groups, error: gError } = await this.db.from('catalog_modifier_groups').select('id,name,min_quantity,active').eq('tenant_id', tenantId).in('id', groupIds);
+      if (gError) this.fail(gError);
+      const { data: options, error: oError } = await this.db.from('catalog_modifier_options').select('id,group_id,active').eq('tenant_id', tenantId).in('group_id', groupIds);
+      if (oError) this.fail(oError);
+
+      for (const group of groups ?? []) {
+        if (!group.active) {
+          modifiersOk = false;
+          checks.push({ id: `group-${group.id}`, label: `Grupo "${group.name}" inativo`, section: 'modifiers', status: 'error', message: `O grupo "${group.name}" associado está inativo.` });
+          continue;
+        }
+        const activeOptions = (options ?? []).filter(o => o.group_id === group.id && o.active);
+        if (group.min_quantity > 0 && activeOptions.length === 0) {
+          modifiersOk = false;
+          checks.push({ id: `group-${group.id}`, label: `Grupo "${group.name}" sem opções`, section: 'modifiers', status: 'error', message: `O grupo obrigatório "${group.name}" não possui opções ativas cadastradas.` });
+        }
+      }
+      if (modifiersOk) {
+        checks.push({ id: 'modifiers', label: 'Grupos de complementos', section: 'modifiers', status: 'ok', message: `${groupIds.length} grupo(s) de complementos configurado(s).` });
+      }
+    } else {
+      checks.push({ id: 'modifiers', label: 'Complementos', section: 'modifiers', status: 'ok', message: 'Nenhum grupo de complemento associado (opcional).' });
+    }
+
+    // Store availability check
+    if (activeVariants.length > 0) {
+      const { data: storeVariants, error: svError } = await this.db.from('catalog_store_variants').select('variant_id,available').eq('tenant_id', tenantId).eq('store_id', storeId).eq('product_id', productId);
+      if (svError) this.fail(svError);
+      const availableCount = (storeVariants ?? []).filter(sv => sv.available).length;
+      if (storeVariants && storeVariants.length > 0 && availableCount === 0) {
+        checks.push({ id: 'availability', label: 'Disponibilidade na loja', section: 'availability', status: 'warning', message: 'Todas as variações estão marcadas como indisponíveis nesta loja.' });
+      } else {
+        checks.push({ id: 'availability', label: 'Disponibilidade na loja', section: 'availability', status: 'ok', message: 'Disponibilidade configurada para a loja ativa.' });
+      }
+    }
+
+    const hasErrors = checks.some(c => c.status === 'error');
+    return {
+      productId,
+      status: product.status,
+      isPublishable: !hasErrors,
+      checks,
+    };
+  }
+
+  /** Linear backoff (50ms, 100ms) between attempts; no jitter. Only 40P01/40001 are retried. */
+  static readonly PUBLISH_RPC_MAX_ATTEMPTS = 3;
+  static readonly PUBLISH_RPC_BACKOFF_MS = 50;
+
+  /**
+   * Single source of truth for the non-transactional test fallback.
+   * ALL conditions must hold: not production (NODE_ENV/APP_ENV), NODE_ENV === 'test'
+   * (isolated test run) and ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true'.
+   * The caller must additionally have proven that the RPC is missing.
+   */
+  static nonTransactionalFallbackPolicy(env: NodeJS.ProcessEnv = process.env): { allowed: boolean; reason: string } {
+    const isProduction = env.NODE_ENV === 'production' || env.APP_ENV === 'production';
+    if (isProduction) return { allowed: false, reason: 'production' };
+    if (env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH !== 'true') return { allowed: false, reason: 'flag_disabled' };
+    if (env.NODE_ENV !== 'test') return { allowed: false, reason: 'not_isolated_test_env' };
+    return { allowed: true, reason: 'isolated_test_env_with_flag' };
+  }
+
+  private static isMissingPublishRpc(error: any): boolean {
+    if (!error) return false;
+    if (error.code === 'PGRST202') return true;
+    // 42883 may also be raised by a *nested* missing function inside an installed RPC;
+    // only treat it as "RPC missing" when the message explicitly names our function.
+    return error.code === '42883' && typeof error.message === 'string' && /publish_catalog_product/i.test(error.message);
+  }
+
+  private static isValidPublishPayload(data: unknown, tenantId: string, productId: string): boolean {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    const payload = data as Record<string, unknown>;
+    return payload.id === productId && payload.tenant_id === tenantId && payload.status === 'active';
+  }
+
+  async publishProduct(tenantId: string, storeId: string, productId: string, options?: { expectedUpdatedAt?: string }) {
+    const maxAttempts = CatalogService.PUBLISH_RPC_MAX_ATTEMPTS;
+    let rpcData: unknown = null;
+    let rpcError: any = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const res = await this.db.rpc('publish_catalog_product', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_product_id: productId,
+        p_expected_updated_at: options?.expectedUpdatedAt ?? null,
+        // p_actor_id is intentionally NOT sent in this phase (reserved for future audit; never an authorization proof).
+      });
+      rpcData = res.data;
+      rpcError = res.error;
+      if (rpcError && (rpcError.code === '40P01' || rpcError.code === '40001') && attempt < maxAttempts) {
+        this.logger.warn(`Concorrência transitória na publicação (código ${rpcError.code}), tentativa ${attempt} de ${maxAttempts}.`);
+        await new Promise(resolve => setTimeout(resolve, CatalogService.PUBLISH_RPC_BACKOFF_MS * attempt));
+        continue;
+      }
+      break;
+    }
+
+    // 1. No error reported: the payload MUST prove the publication. Never fall back.
+    if (!rpcError) {
+      if (CatalogService.isValidPublishPayload(rpcData, tenantId, productId)) return rpcData;
+      this.logger.error('Resposta inesperada da função publish_catalog_product (payload ausente ou incompatível). Publicação não confirmada.');
+      throw new InternalServerErrorException('A publicação não pôde ser confirmada pelo banco de dados. Atualize o produto e verifique o status antes de tentar novamente.');
+    }
+
+    // 2. Concurrency (after retries) → 409
+    const message = String(rpcError.message ?? '').toLowerCase();
+    if (rpcError.code === '40001' || rpcError.code === '40P01' || rpcError.code === 'PT409') {
+      throw new ConflictException('Conflito de concorrência: o produto foi modificado ou bloqueado por outro processo simultâneo. Atualize e tente novamente.');
+    }
+    // 3. Not found → 404
+    if (rpcError.code === 'P0002') throw new NotFoundException('Produto não encontrado');
+    // 4. Permission → 403
+    if (rpcError.code === '42501' || message.includes('permission denied')) {
+      throw new ForbiddenException('Acesso negado para o tenant ou loja informada');
+    }
+    // 5. Business validation → 400
+    if (rpcError.code === '22000' || rpcError.code === '23503' || rpcError.code === 'P0001') {
+      throw new BadRequestException(`Não é possível publicar o produto: ${rpcError.message}`);
+    }
+
+    // 6. RPC proven missing → 503, except the single explicit isolated-test exception.
+    if (CatalogService.isMissingPublishRpc(rpcError)) {
+      const policy = CatalogService.nonTransactionalFallbackPolicy();
+      if (!policy.allowed) {
+        this.logger.error(`Publicação bloqueada: função transacional publish_catalog_product não implantada (motivo: ${policy.reason}).`);
+        throw new ServiceUnavailableException(
+          'Publicação atômica indisponível: a função transacional de banco de dados (publish_catalog_product) não está implantada. ' +
+          'A publicação foi bloqueada para evitar gravações parciais não atômicas.'
+        );
+      }
+      this.logger.warn(`[TESTE ISOLADO] Publicação NÃO transacional executada (motivo: ${policy.reason}). Sem rollback atômico; não usar como prova de transação.`);
+      return this.legacyNonTransactionalPublish(tenantId, storeId, productId, options);
+    }
+
+    // 7. Any other database error → fail without fallback.
+    this.fail(rpcError);
+  }
+
+  /** Reachable ONLY from publishProduct step 6 when nonTransactionalFallbackPolicy().allowed is true. */
+  private async legacyNonTransactionalPublish(tenantId: string, storeId: string, productId: string, options?: { expectedUpdatedAt?: string }) {
+    const product = await this.get('catalog_products', tenantId, productId);
+    if (product.status === 'archived') {
+      throw new BadRequestException('Produto arquivado não pode ser publicado.');
+    }
+
+    if (options?.expectedUpdatedAt && product.updated_at !== options.expectedUpdatedAt) {
+      throw new ConflictException('O produto foi alterado por outro processo. Atualize e tente novamente.');
+    }
+
+    const readiness = await this.evaluateReadiness(tenantId, storeId, productId);
+    if (!readiness.isPublishable) {
+      const errorMessages = readiness.checks.filter(c => c.status === 'error').map(c => c.message).join('; ');
+      throw new BadRequestException(`Não é possível publicar o produto: ${errorMessages}`);
+    }
+
+    const { data: variants, error: vError } = await this.db.from('catalog_variants').select('id').eq('tenant_id', tenantId).eq('product_id', productId).eq('active', true);
+    if (vError) this.fail(vError);
+
+    if (variants?.length) {
+      const storeVariantUpserts = variants.map(v => ({
+        tenant_id: tenantId,
+        store_id: storeId,
+        product_id: productId,
+        variant_id: v.id,
+        available: true,
+      }));
+      const { error: svError } = await this.db.from('catalog_store_variants').upsert(storeVariantUpserts, { onConflict: 'tenant_id,store_id,variant_id', ignoreDuplicates: true });
+      if (svError) this.fail(svError);
+    }
+
+    let query = this.db.from('catalog_products').update({ status: 'active' }).eq('tenant_id', tenantId).eq('id', productId);
+    if (options?.expectedUpdatedAt) {
+      query = query.eq('updated_at', options.expectedUpdatedAt);
+    }
+    const { data: updated, error: uError } = await query.select().maybeSingle();
+    if (uError) this.fail(uError);
+    if (!updated) {
+      throw new ConflictException('Conflito de concorrência: o produto foi modificado durante a publicação.');
+    }
+
+    return { ...updated, message: 'Produto publicado com sucesso.' };
   }
 }
