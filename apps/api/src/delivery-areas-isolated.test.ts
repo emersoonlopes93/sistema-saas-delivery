@@ -13,7 +13,8 @@ import { StoreGuard } from './core/guards/store.guard.js';
 import { PermissionsGuard } from './core/guards/permissions.guard.js';
 import { EntitlementsGuard } from './core/guards/entitlements.guard.js';
 
-const scope={tenantId:'20000000-0000-4000-8000-000000000001',storeId:'30000000-0000-4000-8000-000000000001',actorId:'10000000-0000-4000-8000-000000000001'};
+const scope={tenantId:'20000000-0000-4000-8000-000000000001',storeId:'30000000-0000-4000-8000-000000000001',actorId:process.env.GEO_OWNER_ID||'10000000-0000-4000-8000-000000000001'};
+const restPort=Number(process.env.GEO_ISOLATED_REST_PORT||55440);
 const polygon={type:'Polygon',coordinates:[[[0,0],[0.02,0],[0.02,0.02],[0,0.02],[0,0]],[[0.005,0.005],[0.005,0.01],[0.01,0.01],[0.01,0.005],[0.005,0.005]]]};
 test('EWKB 4326 round trip preserves polygon holes, multipolygon and radial shapes',()=>{
   for(const geometry of [polygon,{type:'MultiPolygon',coordinates:[polygon.coordinates,[[[1,1],[1.01,1],[1.01,1.01],[1,1]]]]}]){
@@ -32,10 +33,10 @@ test('EWKB 4326 round trip preserves polygon holes, multipolygon and radial shap
 
 test('HTTP guards and PostgREST/PostGIS against isolated fixtures', {skip:process.env.GEO_ISOLATED_TEST!=='1'},async()=>{
   const jwt=process.env.GEO_ISOLATED_JWT;if(!jwt)throw Error('Missing disposable local test JWT');
-  const proxy=createServer((req,res)=>{const upstream=httpRequest({hostname:'127.0.0.1',port:55440,method:req.method,path:(req.url||'').replace(/^\/rest\/v1/,''),headers:req.headers},r=>{res.writeHead(r.statusCode||500,r.headers);r.pipe(res)});upstream.on('error',()=>{res.statusCode=502;res.end()});req.pipe(upstream)});
+  const proxy=createServer((req,res)=>{const upstream=httpRequest({hostname:'127.0.0.1',port:restPort,method:req.method,path:(req.url||'').replace(/^\/rest\/v1/,''),headers:req.headers},r=>{res.writeHead(r.statusCode||500,r.headers);r.pipe(res)});upstream.on('error',()=>{res.statusCode=502;res.end()});req.pipe(upstream)});
   await new Promise<void>(resolve=>proxy.listen(0,'127.0.0.1',resolve));const address=proxy.address();if(!address||typeof address==='string')throw Error('Proxy unavailable');
   const admin=createClient(`http://127.0.0.1:${address.port}`,jwt,{auth:{persistSession:false,autoRefreshToken:false}});
-  const mockSupabase={getAdminClient:()=>admin,validateUserToken:async(token:string)=>token==='owner'?{id:scope.actorId}:token==='attendant'?{id:'10000000-0000-4000-8000-000000000002'}:null};
+  const mockSupabase={getAdminClient:()=>admin,validateUserToken:async(token:string)=>token==='owner'?{id:scope.actorId}:token==='attendant'?{id:process.env.GEO_ATTENDANT_ID||'10000000-0000-4000-8000-000000000002'}:null};
   const module=await Test.createTestingModule({controllers:[DeliveryAreasController],providers:[DeliveryAreasService,DeliveryPointRateGuard,AuthGuard,TenantGuard,StoreGuard,PermissionsGuard,EntitlementsGuard,{provide:SupabaseService,useValue:mockSupabase}]}).compile();
   const app=module.createNestApplication();await app.listen(0,'127.0.0.1');const base=await app.getUrl();
   const call=(url:string,options:RequestInit={},tenant=scope.tenantId,store=scope.storeId,token='owner')=>fetch(base+'/delivery-areas'+url,{...options,headers:{'content-type':'application/json','x-tenant-id':tenant,'x-store-id':store,...(token?{authorization:`Bearer ${token}`}:{})}});
@@ -79,7 +80,7 @@ test('HTTP guards and PostgREST/PostGIS against isolated fixtures', {skip:proces
     assert.equal((await (await call('/test-point',{method:'POST',body:JSON.stringify({longitude:origin,latitude:0})})).json() as any).decision,'excluded');
     assert.equal((await (await call('/test-point',{method:'POST',body:JSON.stringify({longitude:-170,latitude:0})})).json() as any).decision,'outside');
     const anonJwt=process.env.GEO_ISOLATED_ANON_JWT;if(!anonJwt)throw Error('Missing local anon JWT');
-    const direct=await fetch('http://127.0.0.1:55440/delivery_areas?select=id',{headers:{Authorization:`Bearer ${anonJwt}`}});assert([401,403].includes(direct.status));
+    const direct=await fetch(`http://127.0.0.1:${restPort}/delivery_areas?select=id`,{headers:{Authorization:`Bearer ${anonJwt}`}});assert([401,403].includes(direct.status));
     let limited=false;for(let i=0;i<31;i++){const r=await call('/test-point',{method:'POST',body:JSON.stringify({longitude:origin,latitude:0})});if(r.status===429){limited=true;break;}assert.equal(r.status,201);}assert(limited);
   } finally { await app.close();await new Promise<void>(resolve=>proxy.close(()=>resolve())); }
 });

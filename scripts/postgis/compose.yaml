@@ -21,7 +21,8 @@ services:
       - ../validate-geographic-postgis.sql:/workspace/scripts/validate-geographic-postgis.sql:ro
       - ../../supabase/migrations/proposals/20261109055653_geographic_delivery_areas.sql:/workspace/supabase/migrations/proposals/20261109055653_geographic_delivery_areas.sql:ro
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U postgres -d saas_delivery_geo_test']
+      # pg_isready can succeed during initdb before the baseline is committed.
+      test: [CMD-SHELL, "psql -X -U postgres -d saas_delivery_geo_test -Atqc \"SELECT current_database()||'|'||current_setting('saas.isolated_geo_test',true)\" | grep -qx 'saas_delivery_geo_test|true'"]
       interval: 2s
       timeout: 3s
       retries: 30

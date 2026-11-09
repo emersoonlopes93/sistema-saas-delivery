@@ -1,5 +1,19 @@
 # Integração administrativa HTTP e PostGIS — 03C.4
 
+## Gate de correções — 09/11/2026
+
+O formulário registra revisões locais e captura o payload do POST/PATCH: uma resposta confirma apenas a revisão enviada; edições posteriores continuam no formulário e são indicadas como pendentes. A confirmação de recarga cancelada não mostra sucesso. Nova área redefine todos os campos e o consentimento. Durante a gravação, operações incompatíveis são bloqueadas; a troca de unidade exige confirmação explícita. Uma criação sem resposta mantém um marcador por usuário/tenant/loja no armazenamento local até confirmação ou conferência manual, inclusive após recarga. Isso evita o reenvio automático naquele navegador, mas não é uma chave de idempotência transacional compartilhada entre dispositivos ou abas simultâneas; não se promete exatamente uma criação em todas as condições.
+
+O mapa desenha áreas salvas da página corrente, ativas/inativas, exclusões, rascunhos e seleção com legenda; raios são apenas ilustrações. Selecionar ponto suspende desenho/edição, conserva o GeoJSON do formulário, permite cancelar, marca o ponto e invalida a decisão anterior.
+
+**Suíte integrada descartável:** após `pnpm.cmd -r run build`, executar `node scripts/postgis/run-http-integrated.cjs`. Requer Docker Linux, Node, pnpm e Edge, com portas locais 3000, 3001, 3002 e 55441–55444 disponíveis. O roteiro gera segredos e usuários descartáveis, inicia PostgreSQL17.11/PostGIS3.3.7, GoTrue, PostgREST, os controllers e serviços Nest reais e as aplicações Next. O banco fica na rede interna; Auth/PostgREST também usam bridge para expor apenas loopback ao navegador. Nenhum arquivo `.env` do DEV é utilizado pelo backend de teste; o frontend recebe URLs e chaves locais por ambiente. A confirmação automática de e-mail existe exclusivamente no Auth descartável. Containers, rede e segredos temporários são removidos ao final; não usar uma interrupção forçada como prova de teardown.
+
+O roteiro executou Auth real/RBAC e bloqueio de acesso direto, dois testes Edge do editor incluindo POST confirmado na loja A com resposta retida, cancelamento e confirmação da troca para B, 200 em A, 404 em B e recuperação do estado; depois executou HTTP/PostGIS com concorrência 200/409, auditoria, regras espaciais e escopo. Uma segunda base descartável com as 18 migrations originais executou checkout real, acompanhamento e painel no Edge, com repetição idempotente, zona de outra loja rejeitada, módulo desabilitado e comparação LEGACY/SHADOW. As respostas públicas e o painel foram verificados para o mesmo ID, valores, item e pagamento pendente. O Nest de teste carrega os controllers, guards e serviços reais necessários, em módulo de teste; não é uma implantação completa da aplicação. A CI espacial existente valida SQL, não essa suíte HTTP/E2E.
+
+Para regressão SQL independente: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/postgis/run-checkout-legacy.ps1`. Ela cria um container sem rede, aplica as migrations no banco descartável e verifica snapshot nominal, linhas filhas, token, idempotência, SHADOW, zona de outra loja e rollback por item inválido. O teste não substitui as verificações HTTP ou de navegador. O healthcheck espacial foi corrigido para aguardar o baseline realmente disponível, evitando a corrida observada na primeira tentativa.
+
+Pendências para aprovação de integração: auditoria independente, resultado da CI no commit publicado e eventual decisão de produto sobre idempotência compartilhada entre clientes. A execução local não comprova e-mail real, produção nem carga de produção. O Supabase DEV não foi acessado ou alterado nesta rodada; os dados e backup anteriores permaneceram intactos.
+
 ## Contrato e segurança
 
 O módulo `delivery-areas` oferece GET/POST `/delivery-areas`, GET/PATCH `/delivery-areas/:id`, GET/PUT `/delivery-areas/mode` e POST `/delivery-areas/test-point`. A lista admite `limit` (até 100), `offset`, `effect`, `kind` e `active`, e retorna total e versões. O PATCH exige `expectedVersion`; a atualização condiciona simultaneamente tenant, loja, ID e versão. Resultado ausente no escopo é 404; versão antiga, 409. O cliente conserva o rascunho e permite recarregar a versão atual.
@@ -10,7 +24,7 @@ Polygon/MultiPolygon chegam como GeoJSON `[longitude, latitude]`; círculo e fai
 
 LEGACY permite administrar áreas sem alterar o checkout nominal. SHADOW requer confirmação e permite consulta administrativa por ponto, também sem afetar pedidos. Não existe modo GEOGRAPHIC nesta etapa. O editor separa rascunhos e áreas persistidas, solicita confirmação em troca de contexto com edição pendente e cancela requisições antigas ao desmontar a tela.
 
-## Validação e limites
+## Validação e limites — registro anterior ao gate
 
 Foi usado PostgreSQL 17.11/PostGIS 3.3.7 descartável, PostgREST e Supabase Auth locais, sem conexão ao Supabase DEV. A integração HTTP exercitou geometria, buracos e SRID, quatro formatos, escopo de loja, validação de entradas, permissão, entitlement, modo, resolução, concorrência 200/409, ator e auditoria. Uma sessão Auth local real também confirmou os guards e o bloqueio de acesso direto de `authenticated`; uma sessão anon local foi bloqueada. A falha deliberada de inserção na auditoria, dentro de transação revertida, impediu a alteração. Os testes não provam entrega de e-mail ou recuperação de senha.
 
@@ -18,6 +32,8 @@ Para a medição, 5.000 áreas sintéticas sobrepostas (1.250 polígonos, 1.250 
 
 Nenhuma fixture foi criada no DEV nesta execução, nenhuma migration adicional foi aplicada e checkout, `delivery_zones` e `create_public_order` não foram alterados. A execução de checkout transacional isolado continua uma validação separada; a preservação nesta etapa é sustentada pela ausência de alterações nos respectivos arquivos e funções, não por novo E2E comercial. A futura integração com checkout, geocodificação e infraestrutura de produção depende de gate próprio na 03C.5. Rotação da credencial DEV anteriormente exposta permanece pendente de confirmação.
 
-A troca de loja foi exercitada no Edge. Um teste visual adicional reteve a resposta de listagem da loja anterior até depois da troca e confirmou que ela não substitui a loja atual; a requisição é cancelada no desmontar. Ainda falta comprovar esse cenário especificamente para salvamento em voo. A suíte com Auth real utilizou serviços locais descartáveis preparados operacionalmente; ainda é necessário empacotar sua preparação em um único harness reproduzível.
+A troca de loja foi exercitada no Edge. Um teste visual adicional reteve a resposta de listagem da loja anterior até depois da troca e confirmou que ela não substitui a loja atual. O gate posterior, descrito no início deste documento, acrescenta a prova de salvamento em voo e o roteiro reproduzível.
 
 Após os testes, os quatro containers sintéticos e sua rede foram removidos; o container isolado da restauração do backup anterior permaneceu ativo. A medição espacial usou `ROLLBACK`. Nenhum comando SQL de limpeza destrutiva foi executado no DEV.
+
+Atualização posterior: o Docker foi encerrado entre execuções e o container temporário da restauração anterior passou a estar parado. Seu tmpfs não deve ser considerado persistente; os arquivos externos do backup não foram modificados.

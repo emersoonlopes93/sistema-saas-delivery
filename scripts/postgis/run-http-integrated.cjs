@@ -1,0 +1,73 @@
+// Disposable end-to-end geographic harness. No Supabase DEV environment is read.
+const {execFileSync,spawn,spawnSync}=require('node:child_process');
+const crypto=require('node:crypto'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const root=path.resolve(__dirname,'../..'),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'saas-geo-harness-'));
+const network='saas-03c4-test-internal',db='saas-03c4-test-db',auth='saas-03c4-test-auth',rest='saas-03c4-test-rest',commercialRest='saas-03c4-test-commercial-rest';
+const secret=crypto.randomBytes(32).toString('hex'),password=crypto.randomBytes(20).toString('hex');
+const base64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+const jwt=role=>{const h=base64({alg:'HS256',typ:'JWT'}),p=base64({role,iss:'supabase',iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+7200});return `${h}.${p}.${crypto.createHmac('sha256',secret).update(`${h}.${p}`).digest('base64url')}`};
+const anon=jwt('anon'),service=jwt('service_role');let server;const created=[];let networkCreated=false;
+const run=(cmd,args,opt={})=>{try{return execFileSync(cmd,args,{cwd:root,encoding:'utf8',stdio:['pipe','pipe','pipe'],...opt})}catch{throw Error(`${cmd} command failed; inspect the isolated services`)}};
+const docker=(...args)=>run('docker',args).trim();
+const sql=(database,statement)=>run('docker',['exec','-i',db,'psql','-X','-q','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d',database],{input:statement});
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function ready(check,label){for(let i=0;i<90;i++){try{if(await check())return;}catch{}await wait(500)}throw Error(`${label} not ready`)}
+function envFile(name,vars){const file=path.join(tmp,name);fs.writeFileSync(file,Object.entries(vars).map(([k,v])=>`${k}=${v}`).join('\n')+'\n',{mode:0o600});return file;}
+function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdio:'inherit',env:{...process.env,...env},shell:false});if(r.status!==0)throw Error(`${command} failed (${r.status})`)}
+(async()=>{try{
+  if(process.env.GEO_ONLY==='1'&&process.env.GEO_CHECKOUT_ONLY==='1')throw Error('Choose only one subset');
+  for(const name of [db,auth,rest,commercialRest])if(docker('ps','-aq','--filter',`name=^/${name}$`))throw Error(`Container ${name} already exists`);
+  if(docker('network','ls','-q','--filter',`name=^${network}$`))throw Error('Harness network already exists');
+  docker('network','create','--internal',network);networkCreated=true;
+  docker('run','-d','--name',db,'--network',network,'--memory','1g','--tmpfs','/var/lib/postgresql/data:rw,size=512m','-e',`POSTGRES_PASSWORD=${password}`,'supabase/postgres:17.11.0.011');created.push(db);
+  await ready(()=>{try{return docker('exec',db,'cat','/proc/1/comm')==='.postgres-wrapp'&&docker('exec',db,'pg_isready','-U','supabase_admin','-d','postgres').includes('accepting connections')}catch{return false}},'PostgreSQL');
+  docker('exec',db,'psql','-X','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','template1','-c','CREATE DATABASE saas_delivery_geo_real TEMPLATE template0');
+  const authSchema=run('docker',['exec',db,'pg_dump','-s','-U','supabase_admin','-n','auth','postgres']);sql('saas_delivery_geo_real',authSchema);
+  sql('saas_delivery_geo_real',`ALTER ROLE supabase_auth_admin PASSWORD '${password}'; CREATE ROLE geo_harness_authenticator LOGIN NOINHERIT PASSWORD '${password}'; GRANT anon,authenticated,service_role TO geo_harness_authenticator;`);
+  const authEnv=envFile('auth.env',{GOTRUE_API_HOST:'0.0.0.0',GOTRUE_API_PORT:'9999',API_EXTERNAL_URL:'http://127.0.0.1:55441',GOTRUE_DB_DRIVER:'postgres',GOTRUE_DB_DATABASE_URL:`postgres://supabase_auth_admin:${password}@${db}:5432/saas_delivery_geo_real`,GOTRUE_SITE_URL:'http://localhost:3000',GOTRUE_JWT_SECRET:secret,GOTRUE_JWT_AUD:'authenticated',GOTRUE_JWT_DEFAULT_GROUP_NAME:'authenticated',GOTRUE_EXTERNAL_EMAIL_ENABLED:'true',GOTRUE_MAILER_AUTOCONFIRM:'true',GOTRUE_DISABLE_SIGNUP:'false'});
+  docker('run','-d','--name',auth,'--network',network,'--env-file',authEnv,'-p','127.0.0.1:55441:9999','supabase/gotrue:v2.197.0');created.push(auth);docker('network','connect','bridge',auth);
+  await ready(async()=>{const r=await fetch('http://127.0.0.1:55441/health');return r.ok},'GoTrue');
+  const users=[];for(const role of ['owner','attendant']){const email=`${role}-${crypto.randomBytes(4).toString('hex')}@example.invalid`,pw=crypto.randomBytes(20).toString('hex');const response=await fetch('http://127.0.0.1:55441/signup',{method:'POST',headers:{'content-type':'application/json',apikey:anon},body:JSON.stringify({email,password:pw})});if(!response.ok)throw Error(`Synthetic signup failed (${response.status})`);const body=await response.json();const id=body.user?.id||body.id;if(!id)throw Error('Synthetic user ID missing');users.push({email,password:pw,id});}
+  let fixture=fs.readFileSync(path.join(__dirname,'http-fixture.sql'),'utf8').replace("current_database() IS DISTINCT FROM 'saas_delivery_geo_http'","current_database() IS DISTINCT FROM 'saas_delivery_geo_real'").replace('CREATE SCHEMA auth;','').replace('CREATE TABLE auth.users(id uuid PRIMARY KEY,email text);','').replace(/INSERT INTO auth\.users VALUES[^;]*;/,'').replaceAll('10000000-0000-4000-8000-000000000001',users[0].id).replaceAll('10000000-0000-4000-8000-000000000002',users[1].id);
+  sql('saas_delivery_geo_real',fixture);
+  sql('saas_delivery_geo_real',`ALTER TABLE public.roles ADD COLUMN name text; UPDATE public.roles SET name=code; GRANT USAGE ON SCHEMA public TO authenticated; GRANT SELECT ON public.roles,public.tenants,public.stores,public.tenant_memberships TO authenticated; ALTER TABLE public.tenant_memberships ENABLE ROW LEVEL SECURITY; ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY; ALTER TABLE public.stores ENABLE ROW LEVEL SECURITY; CREATE POLICY test_membership ON public.tenant_memberships FOR SELECT TO authenticated USING(user_id=auth.uid()); CREATE POLICY test_tenants ON public.tenants FOR SELECT TO authenticated USING(EXISTS(SELECT 1 FROM public.tenant_memberships m WHERE m.tenant_id=tenants.id AND m.user_id=auth.uid())); CREATE POLICY test_stores ON public.stores FOR SELECT TO authenticated USING(EXISTS(SELECT 1 FROM public.tenant_memberships m WHERE m.tenant_id=stores.tenant_id AND m.user_id=auth.uid()));`);
+  sql('saas_delivery_geo_real',fs.readFileSync(path.join(root,'supabase/migrations/20261109055653_geographic_delivery_areas.sql'),'utf8'));
+  const restEnv=envFile('rest.env',{PGRST_DB_URI:`postgres://geo_harness_authenticator:${password}@${db}:5432/saas_delivery_geo_real`,PGRST_DB_SCHEMAS:'public',PGRST_DB_ANON_ROLE:'anon',PGRST_JWT_SECRET:secret});
+  docker('run','-d','--name',rest,'--network',network,'--env-file',restEnv,'-p','127.0.0.1:55442:3000','postgrest/postgrest:v14.18');created.push(rest);docker('network','connect','bridge',rest);
+  await ready(async()=>{const r=await fetch('http://127.0.0.1:55442/');return r.ok},'PostgREST');
+  const userFile=path.join(tmp,'users.json');fs.writeFileSync(userFile,JSON.stringify(users),{mode:0o600});
+  const env={GEO_HARNESS:'1',GEO_ANON:anon,GEO_SERVICE:service,GEO_REAL_USERS_FILE:userFile,GEO_ISOLATED_JWT:service,GEO_ISOLATED_ANON_JWT:anon,GEO_ISOLATED_TEST:'1',GEO_ISOLATED_REST_PORT:'55442',GEO_OWNER_ID:users[0].id,GEO_ATTENDANT_ID:users[1].id,NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:55443',NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:anon,NEXT_PUBLIC_API_URL:'http://127.0.0.1:3001/api'};
+  server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:{...process.env,...env},stdio:'inherit'});
+  await ready(async()=>{try{return (await fetch('http://127.0.0.1:3001/api/delivery-areas')).status===401}catch{return false}},'Nest');
+  const signed=await fetch('http://127.0.0.1:55443/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:anon,'content-type':'application/json'},body:JSON.stringify({email:users[0].email,password:users[0].password})});if(!signed.ok)throw Error('Synthetic login failed');const session=await signed.json();const membership=await fetch('http://127.0.0.1:3001/api/onboarding/user-tenants',{headers:{authorization:`Bearer ${session.access_token}`}});const membershipData=await membership.json();if(!membership.ok||!Array.isArray(membershipData)||!membershipData.some(m=>m.tenantId==='20000000-0000-4000-8000-000000000001'))throw Error(`Synthetic tenant context failed: HTTP ${membership.status}, count ${Array.isArray(membershipData)?membershipData.length:'invalid'}`);
+  if(process.env.GEO_CHECKOUT_ONLY!=='1'){
+    command(process.execPath,['--test','apps/api/dist/delivery-areas-real-auth.test.js'],env);
+    command(process.execPath,[path.join(root,'node_modules/@playwright/test/cli.js'),'test','--config','playwright.geographic-real-auth.config.cjs'],env);
+    command(process.execPath,['--test','apps/api/dist/delivery-areas-isolated.test.js'],env);
+    console.log('GEOGRAPHIC_INTEGRATION_PASS');
+  }else console.log('GEOGRAPHIC_INTEGRATION_SKIPPED=checkout-only');
+  if(process.env.GEO_ONLY==='1'){console.log('GEO_REAL_INTEGRATED_EXIT_CODE=0; COMMERCIAL_SKIPPED=geo-only');return;}
+  console.log('Preparing full commercial schema');
+  docker('exec',db,'psql','-X','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','template1','-c','CREATE DATABASE saas_03c4_commercial TEMPLATE template0');
+  // GoTrue upgrades auth.uid() to the current JWT claims format at startup.
+  const currentAuthSchema=run('docker',['exec',db,'pg_dump','-s','-U','supabase_admin','-n','auth','saas_delivery_geo_real']);
+  sql('saas_03c4_commercial',currentAuthSchema);
+  sql('saas_03c4_commercial','CREATE SCHEMA storage; CREATE TABLE storage.buckets (id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
+  for(const name of fs.readdirSync(path.join(root,'supabase/migrations')).filter(n=>n.endsWith('.sql')).sort())sql('saas_03c4_commercial',fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+  sql('saas_03c4_commercial',fs.readFileSync(path.join(__dirname,'checkout-http-fixture.sql'),'utf8').replaceAll('10000000-0000-4000-8000-000000000001',users[0].id));
+  const commercialEnv=envFile('commercial-rest.env',{PGRST_DB_URI:`postgres://geo_harness_authenticator:${password}@${db}:5432/saas_03c4_commercial`,PGRST_DB_SCHEMAS:'public',PGRST_DB_ANON_ROLE:'anon',PGRST_JWT_SECRET:secret});
+  docker('run','-d','--name',commercialRest,'--network',network,'--env-file',commercialEnv,'-p','127.0.0.1:55444:3000','postgrest/postgrest:v14.18');created.push(commercialRest);docker('network','connect','bridge',commercialRest);
+  await ready(async()=>{const r=await fetch('http://127.0.0.1:55444/');return r.ok},'Commercial PostgREST');
+  server.kill();await new Promise(resolve=>server.once('exit',resolve));
+  const commercialOptions={...env,GEO_REST_PORT:'55444',GEO_COMMERCIAL:'1'};
+  server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:{...process.env,...commercialOptions},stdio:'inherit'});
+  await ready(async()=>{try{return (await fetch('http://127.0.0.1:3001/api/delivery-areas')).status===401}catch{return false}},'Commercial Nest');
+  for(const table of ['tenants','stores','subscriptions','plans','plan_entitlements','modules','store_order_settings','delivery_zones']){const check=await fetch(`http://127.0.0.1:55444/${table}?select=*&limit=1`,{headers:{authorization:`Bearer ${service}`}});if(!check.ok){const body=await check.json().catch(()=>({}));throw Error(`Commercial table ${table}: HTTP ${check.status}, code ${body.code||'unknown'}`)}}
+  const checkoutCheck=await fetch('http://127.0.0.1:3001/api/public/menu/empresa-isolada/loja-a/checkout');if(!checkoutCheck.ok){const body=await checkoutCheck.json().catch(()=>({}));throw Error(`Commercial checkout preflight: HTTP ${checkoutCheck.status}, ${body.message||'unknown'}`)}
+  const tenantCheck=await fetch('http://127.0.0.1:3001/api/onboarding/user-tenants',{headers:{authorization:`Bearer ${session.access_token}`}});const tenantData=await tenantCheck.json();if(!tenantCheck.ok||!Array.isArray(tenantData)||tenantData.length<1)throw Error(`Commercial user context: HTTP ${tenantCheck.status}, rows ${Array.isArray(tenantData)?tenantData.length:'error'}`);
+  command(process.execPath,[path.join(root,'node_modules/@playwright/test/cli.js'),'test','--config','playwright.checkout-isolated.config.cjs'],commercialOptions);
+  console.log('CHECKOUT_COMMERCIAL_E2E_EXIT_CODE=0');
+  if(process.env.GEO_CHECKOUT_ONLY!=='1')console.log('GEO_REAL_INTEGRATED_EXIT_CODE=0');
+}catch(e){console.error('GEO_REAL_INTEGRATED_FAILED:',e.message);process.exitCode=1;}finally{
+  if(server)server.kill();for(const name of created.reverse())try{docker('rm','-f',name)}catch{console.error(`Could not remove ${name}`);process.exitCode=1}if(networkCreated)try{docker('network','rm',network)}catch{console.error('Could not remove harness network');process.exitCode=1}if(path.dirname(tmp)===path.resolve(os.tmpdir())&&path.basename(tmp).startsWith('saas-geo-harness-'))fs.rmSync(tmp,{recursive:true,force:true});else{console.error('Temporary path verification failed');process.exitCode=1;}
+}})();

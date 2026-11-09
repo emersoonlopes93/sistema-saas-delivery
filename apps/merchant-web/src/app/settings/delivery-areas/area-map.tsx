@@ -5,10 +5,10 @@ import * as maplibregl from 'maplibre-gl';
 import { TerraDraw, TerraDrawPolygonMode, TerraDrawSelectMode } from 'terra-draw';
 import { TerraDrawMapLibreGLAdapter } from 'terra-draw-maplibre-gl-adapter';
 import { Button } from '@saas/ui';
-import { deliveryAreaGeometrySchema, type DeliveryAreaShape, type DeliveryAreaInput } from '@saas/contracts';
+import { deliveryAreaGeometrySchema, type DeliveryAreaShape, type DeliveryAreaInput, type DeliveryAreaResponse } from '@saas/contracts';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
-type Props = { geometry: DeliveryAreaShape | null; areas: DeliveryAreaInput[]; onPolygon: (geometry: unknown) => void; onPoint: (longitude: number, latitude: number) => void };
+type Props = { geometry: DeliveryAreaShape | null; areas: DeliveryAreaInput[]; saved: DeliveryAreaResponse[]; selectedId?:string; previewEffect:'allow'|'exclude'; previewActive:boolean; picking:boolean; point:[number,number]|null; onPolygon: (geometry: unknown) => void; onPoint: (longitude: number, latitude: number) => void };
 
 // Approximation for display only. The resolver will use PostGIS geography.
 function circle(center: { longitude: number; latitude: number }, meters: number) {
@@ -21,7 +21,7 @@ function circle(center: { longitude: number; latitude: number }, meters: number)
   });
 }
 
-export default function AreaMap({ geometry, areas, onPolygon, onPoint }: Props) {
+export default function AreaMap({ geometry, areas, saved, selectedId, previewEffect, previewActive, picking, point, onPolygon, onPoint }: Props) {
   const container = React.useRef<HTMLDivElement>(null);
   const mapRef = React.useRef<maplibregl.Map | null>(null);
   const drawRef = React.useRef<TerraDraw | null>(null);
@@ -53,13 +53,15 @@ export default function AreaMap({ geometry, areas, onPolygon, onPoint }: Props) 
         draw.on('finish', id => { const feature = draw?.getSnapshot().find(item => item.id === id); if (feature) callbacks.current.onPolygon(feature.geometry); });
         draw.on('change', () => { const feature = draw?.getSnapshot().find(item => item.geometry.type === 'Polygon'); if (feature && draw?.getMode() === 'select') callbacks.current.onPolygon(feature.geometry); });
         map.addSource('preview', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-        map.addLayer({ id: 'preview-fill', type: 'fill', source: 'preview', paint: { 'fill-color': '#487fba', 'fill-opacity': ['case',['==',['get','effect'],'exclude'],0.3,0.12] } });
-        map.addLayer({ id: 'preview-line', type: 'line', source: 'preview', paint: { 'line-color': '#487fba', 'line-width': ['case',['==',['get','selected'],true],5,2], 'line-dasharray': ['case',['==',['get','effect'],'exclude'],['literal',[2,2]],['literal',[1,0]]] } });
+        map.addLayer({ id: 'preview-fill', type: 'fill', source: 'preview', paint: { 'fill-color': ['case',['==',['get','effect'],'exclude'],'#cc4040',['==',['get','draft'],true],'#ad7d00','#2671b9'], 'fill-opacity': ['case',['==',['get','active'],false],0.04,0.18] } });
+        map.addLayer({ id: 'preview-line', type: 'line', source: 'preview', paint: { 'line-color': ['case',['==',['get','effect'],'exclude'],'#cc4040',['==',['get','draft'],true],'#ad7d00','#2671b9'], 'line-opacity':['case',['==',['get','active'],false],0.45,1], 'line-width': ['case',['==',['get','selected'],true],5,2] } });
+        map.addLayer({id:'test-point',type:'circle',source:'preview',filter:['==',['geometry-type'],'Point'],paint:{'circle-radius':7,'circle-color':'#b42685','circle-stroke-width':2,'circle-stroke-color':'#ffffff'}});
         setReady(true);
       });
     } catch { setError('Seu navegador não disponibilizou WebGL. Use o formulário de coordenadas.'); }
     return () => { draw?.stop(); map?.remove(); mapRef.current=null; drawRef.current=null; };
   }, []);
+  React.useEffect(()=>{if(picking&&ready){drawRef.current?.setMode('static');setMode('static');}},[picking,ready]);
   React.useEffect(() => {
     if (!ready || !mapRef.current) return;
     function toGeometry(shape: DeliveryAreaShape|null): GeoJSON.Geometry|null {
@@ -69,8 +71,10 @@ export default function AreaMap({ geometry, areas, onPolygon, onPoint }: Props) 
       return null;
     }
     const geo = toGeometry(geometry);
-    const features: GeoJSON.Feature[] = areas.flatMap(area => { const g=toGeometry(area.shape);return g?[{type:'Feature' as const,properties:{effect:area.effect,selected:false},geometry:g}]:[]; });
-    if (geo) features.push({type:'Feature',properties:{selected:true},geometry:geo});
+    const features: GeoJSON.Feature[] = saved.flatMap(item=>{const g=toGeometry(item.area.shape);return g?[{type:'Feature' as const,properties:{effect:item.area.effect,active:item.area.active,selected:item.id===selectedId},geometry:g}]:[];});
+    features.push(...areas.flatMap(area => { const g=toGeometry(area.shape);return g?[{type:'Feature' as const,properties:{effect:area.effect,active:area.active,draft:true,selected:false},geometry:g}]:[]; }));
+    if (geo) features.push({type:'Feature',properties:{selected:true,effect:previewEffect,active:previewActive,draft:!selectedId},geometry:geo});
+    if(point)features.push({type:'Feature',properties:{},geometry:{type:'Point',coordinates:point}});
     (mapRef.current.getSource('preview') as maplibregl.GeoJSONSource)?.setData({ type: 'FeatureCollection', features });
     if (geo) {
       const bounds = new maplibregl.LngLatBounds();
@@ -78,7 +82,7 @@ export default function AreaMap({ geometry, areas, onPolygon, onPoint }: Props) 
       if ('coordinates' in geo) visit(geo.coordinates);
       if (!bounds.isEmpty() && mode === 'static') mapRef.current.fitBounds(bounds,{ padding: 45, maxZoom: 15, duration: 0 });
     }
-  }, [geometry,areas,ready,mode]);
+  }, [geometry,areas,saved,selectedId,previewEffect,previewActive,point,ready,mode]);
   function setDrawMode(next: string) { drawRef.current?.setMode(next); setMode(next); }
   return <div className="space-y-3">
     <div className="flex flex-wrap gap-2">
@@ -94,6 +98,6 @@ export default function AreaMap({ geometry, areas, onPolygon, onPoint }: Props) 
     <p className="text-sm text-muted-foreground">{mode === 'polygon' ? 'Toque para adicionar vértices; finalize no primeiro ponto. Escape cancela.' : mode === 'select' ? 'Selecione a área desenhada para arrastar ou remover vértices e inserir pontos intermediários.' : 'Arraste para navegar. Clique para informar o centro de um raio.'}</p>
     <div ref={container} className="h-[380px] min-w-0 rounded-xl border border-border bg-muted" aria-label="Editor de mapa sem mapa base" />
     {error && <p role="status">{error}</p>}
-    <p className="text-xs text-muted-foreground">Sem fornecedor aprovado, o mapa base permanece vazio. Traço espesso: seleção; tracejado: bloqueio; contínuo: entrega. Raios são ilustrativos; a cobertura é calculada pelo servidor.</p>
+    <p className="text-xs text-muted-foreground">Mapa: somente a página carregada de áreas salvas. Azul: entrega; vermelho: exclusão; amarelo: rascunho; traço espesso: seleção; mais claro: inativa; ponto rosa: teste. Raios são ilustrativos; a cobertura é calculada pelo servidor.</p>
   </div>;
 }

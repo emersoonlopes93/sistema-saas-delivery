@@ -2,6 +2,8 @@
 
 ## Integração administrativa — 09/11/2026
 
+O gate posterior adicionou confirmação de gravação por revisão, recuperação de resultado incerto por usuário/unidade, exibição paginada no mapa e seleção de ponto que suspende o desenho. O marcador de navegador não garante idempotência entre clientes independentes. Um roteiro descartável agora executa os serviços e a regressão comercial LEGACY/SHADOW; detalhes, resultados e limites estão no documento de integração. Nenhuma decisão altera a migration aplicada ou o checkout nominal.
+
 O módulo NestJS e o editor agora implementam consulta, criação e alteração versionada de áreas e configuração LEGACY/SHADOW. A autorização utiliza os guards existentes de autenticação, tenant, loja, permissão `STORE_SETTINGS_MANAGE` e entitlement `catalog`; o navegador não recebe `service_role`. A validação integrada e suas limitações estão descritas em [03C4_HTTP_POSTGIS_INTEGRATION.md](03C4_HTTP_POSTGIS_INTEGRATION.md). Os registros abaixo são históricos: afirmações de que a integração HTTP está pendente descrevem o estado anterior desta implantação.
 
 ## Implantação DEV — 09/11/2026
