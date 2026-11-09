@@ -54,6 +54,7 @@ export default function SettingsHubPage() {
       />
 
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        {can(Permissions.STORE_SETTINGS_MANAGE) && !!storeId && <Link href="/settings/delivery-areas" className="rounded-2xl focus-visible:ring-2 focus-visible:ring-primary"><Card className="h-full"><CardContent className="space-y-3 p-6"><h2 className="text-lg font-semibold">Áreas de entrega</h2><Badge variant="outline">Rascunhos geográficos</Badge><p className="text-sm text-muted-foreground">Prepare polígonos, raios e exclusões. As zonas atuais continuam ativas.</p></CardContent></Card></Link>}
         {/* Card: Empresa (Tenant) */}
         <Link
           href="/settings/company"

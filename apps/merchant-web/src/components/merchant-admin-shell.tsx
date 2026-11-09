@@ -17,6 +17,7 @@ const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
 const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
+  { href: '/settings/delivery-areas', label: 'Áreas de entrega' },
   { href: '/settings/company', label: 'Empresa' },
   { href: '/settings/store', label: 'Unidade' },
   { href: '/settings/orders', label: 'Atendimento e entrega' },

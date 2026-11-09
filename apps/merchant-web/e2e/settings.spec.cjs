@@ -10,7 +10,7 @@ const VALID_COMPANY_CNPJ_DIGITS = '11222333000181';
 const VALID_STORE_CNPJ = '12.345.678/0001-95';
 const VALID_STORE_CNPJ_DIGITS = '12345678000195';
 
-test('E2E: Central de Configurações - Empresa, Unidade, Concorrência de Troca de Loja e Isolamento (Fase 03C.3)', async ({ page }) => {
+test('E2E: Central de Configurações - Empresa, Unidade, Concorrência de Troca de Loja e Isolamento (Fase 03C.3)', async ({ page }, testInfo) => {
   test.setTimeout(300000);
 
   // 1. Read API environment configuration
@@ -242,6 +242,8 @@ test('E2E: Central de Configurações - Empresa, Unidade, Concorrência de Troca
     await page.getByRole('link', { name: /Atendimento e entrega/ }).click();
     await expect(page).toHaveURL('http://localhost:3000/settings/orders');
     await expect(page.getByRole('heading', { name: 'Atendimento e entrega' })).toBeVisible();
+
+    await require('./delivery-areas-journey.cjs')(page, { firstStoreId: initialStoreId, secondStoreId }, testInfo);
 
     expect(browserErrors).toEqual([]);
   } finally {
