@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgis/postgis:17-3.7
+    command: [postgres, -c, saas.isolated_geo_test=true]
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      # Disposable container credential, deliberately not a DEV credential.
+      POSTGRES_PASSWORD: isolated-geographic-test-only
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks: [isolated]
+    # No published ports. All SQL is executed inside this container.
+    volumes:
+      - ./baseline.sql:/docker-entrypoint-initdb.d/20-isolated-baseline.sql:ro
+      - ../..:/workspace:ro
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U postgres -d saas_delivery_geo_test']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+networks:
+  isolated:
+    internal: true

@@ -1,5 +1,30 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Auditoria corretiva 03C.4 — 09/11/2026
+
+**Estado: PARCIAL — BLOQUEADA POR AMBIENTE para homologação PostGIS. Proposta disponível para revisão SQL; não aplicada no DEV.** Os registros anteriores abaixo descrevem execuções anteriores e não devem ser interpretados como testes espaciais.
+
+- Corrigidas as asserções SQL com `IS DISTINCT FROM` e rejeição explícita de campos ausentes/JSON null. Helper exige todos os metadados de cobertura. Roteiro inclui quatro controles positivos e 36 mutações negativas **planejadas, não executadas**.
+- Importações não confiam em consentimento externo: exclusões entram inativas/sem confirmação, preservando propriedades e demais rascunhos. A ativação proposta exige nova confirmação local. Dois testes de contratos adicionados e round trip exercitado no Edge.
+- Compatibilidade geométrica: Zod passou a limitar os anéis totais do MultiPolygon a 20, alinhado ao SQL/ADR; mantém 500 vértices/10 polígonos.
+- Proposta SQL revisada: INVOKER/search_path vazio, RLS habilitada sem policies permissivas, tabelas/RPC bloqueadas para anon/authenticated. Revogado EXECUTE direto dos triggers para service_role, sem novo private.USAGE; runtime ainda depende de prova em PG17. Prefilter geodésico constante de 100km favorece elegibilidade GiST; EXPLAIN completo ainda pendente.
+- Criado `scripts/postgis/` com Compose PostgreSQL17/PostGIS3.7, baseline mínimo, checks de destino/versão/GUC, geometria, roles, rollback de auditoria e duas sessões concorrentes. Rede interna, sem portas, tmpfs, sem credenciais DEV. Arquivos e limites da matriz em `scripts/postgis/README.md`.
+
+| Verificação desta auditoria | Resultado efetivo |
+| --- | --- |
+| Build completo (`pnpm.cmd -r run build`) | EXIT 0, 11 pacotes/apps |
+| Testes offline | 96/96, zero falhas: API72, contratos15, permissões5, utilitários4; processos EXIT 0 |
+| Edge (`playwright.geographic-ui.config.cjs`) | 1/1, EXIT 0: import/export, consentimento atual, raio/faixa, desenho Polygon, troca de unidade, Light/Dark e 390/768/1280; zero pageerror/console.error; salvamento/test-point desabilitados |
+| Natureza da prova UI | Contexto local controlado, API não iniciada, requests externos bloqueados; não valida Auth/PostGIS |
+| SQL/PostGIS isolado | 0 executados; sem versão real disponível. Runner process EXIT 1: Docker não instalado, antes de SQL. Parser PowerShell: zero erros sintáticos |
+| Conectados/E2E com fixtures DEV | Não repetidos por restrição expressa de não modificar DEV |
+
+O teste de UI ampliado teve uma falha de seletor (`Raio (m)` em vez de `Raio em metros`), corrigida; a execução final passou. A revisão do novo roteiro SQL também corrigiu delimitadores de blocos antes da entrega. Nenhuma dessas verificações substitui execução PostgreSQL real.
+
+Consulta DEV somente leitura repetida: PostgreSQL17.11; **319 tenants, 154 zonas nominais e 597 pedidos**, 17 migrations, última `20261108151230`; PostGIS não instalado, delivery_areas ausente, service_role sem USAGE em private. Não houve mutação remota, exclusão de tenants históricos, alteração de create_public_order, migration aplicada ou checkout geográfico.
+
+Docker/Podman/PostgreSQL/psql não disponíveis; WSL não instalado. Não foi instalado software. Próximo gate: disponibilizar ambiente isolado autorizado, executar matriz real, revisar planos/roles/concorrência/auditoria e só então avaliar autorização para DEV. Isolamento HTTP e HTTP409 espaciais continuam pendentes com backend ainda não integrado. Working tree e SHA finais serão registrados no relatório Git desta entrega; sem PR nova/merge e sem 03C.5. ADR 013 atualizada com riscos e justificativas.
+
 ## Fase 03C.4 — em implementação (09/11/2026)
 
 Branch `feature/03c-4-geographic-delivery-areas`, derivada da main homologada `2f46747`. Auditoria somente leitura confirmou PostgreSQL 17.11, 17 migrations, ausência de PostGIS, RLS nas zonas e checkout nominal transacional. Nenhuma migration/extensão aplicada. Todos os 319 tenants, 154 zonas e 597 pedidos observados são preservados. ADR em `docs/03c/03C4_GEOGRAPHIC_DELIVERY_ARCHITECTURE.md`. Contratos/editor independentes em implementação; persistência/resolvedor/testes conectados espaciais dependem de gate explícito. Não homologada integralmente.

@@ -1,0 +1,19 @@
+$ErrorActionPreference = 'Stop'
+$composeFile = Join-Path $PSScriptRoot 'compose.yaml'
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Docker is not installed. No database SQL was executed.' }
+function Invoke-ContainerSql([string]$SqlFile) {
+  $identity = & docker compose -p saas-geo-audit -f $composeFile exec -T postgres psql -X -U postgres -d saas_delivery_geo_test -At -c "SELECT current_database()||'|'||current_setting('saas.isolated_geo_test',true)||'|'||(current_setting('server_version_num')::integer/10000)::text"
+  if ($LASTEXITCODE -ne 0 -or ($identity -join '').Trim() -ne 'saas_delivery_geo_test|true|17') { throw 'Isolated database identity check failed BEFORE SQL.' }
+  & docker compose -p saas-geo-audit -f $composeFile exec -T postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_delivery_geo_test -f $SqlFile
+  if ($LASTEXITCODE -ne 0) { throw "SQL validation failed: $SqlFile" }
+}
+& docker compose -p saas-geo-audit -f $composeFile up -d --wait
+if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the isolated container. No migration executed.' }
+Invoke-ContainerSql '/workspace/scripts/postgis/preflight.sql'
+Invoke-ContainerSql '/workspace/supabase/migrations/proposals/20261109055653_geographic_delivery_areas.sql'
+Invoke-ContainerSql '/workspace/scripts/validate-geographic-postgis.sql'
+Invoke-ContainerSql '/workspace/scripts/postgis/security-and-geometry.sql'
+& docker compose -p saas-geo-audit -f $composeFile exec -T postgres bash /workspace/scripts/postgis/concurrency.sh
+if ($LASTEXITCODE -ne 0) { throw 'Concurrent session validation failed.' }
+Write-Output 'POSTGIS_ISOLATED_EXIT_CODE=0'
+Write-Output 'Container retained for inspection. Use docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml stop when finished.'

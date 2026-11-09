@@ -5,7 +5,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { Badge, Button, Card, CardContent, Input, Label, LoadingState } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
-import { createDeliveryAreaInputSchema, deliveryAreaShapeSchema, type DeliveryAreaInput, type DeliveryAreaShape } from '@saas/contracts';
+import { createDeliveryAreaInputSchema, deliveryAreaShapeSchema, deliveryAreaDraftBundleSchema, type DeliveryAreaInput, type DeliveryAreaShape } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 
@@ -73,12 +73,9 @@ function Editor({ storeName }: { storeName: string }) {
     if (!file) return;
     try {
       if (file.size>512000) throw new Error('O arquivo excede 500 KB.');
-      const parsed: unknown = JSON.parse(await file.text());
-      if (!parsed || typeof parsed!=='object' || !('format' in parsed) || parsed.format!=='03c4-local-drafts-v1' || !('drafts' in parsed) || !Array.isArray(parsed.drafts) || parsed.drafts.length>50) throw new Error('Arquivo de rascunhos inválido.');
-      // Imported exclusions always require fresh confirmation before activation.
-      const imported=parsed.drafts.map(value=>createDeliveryAreaInputSchema.parse(value));
+      const imported=deliveryAreaDraftBundleSchema.parse(JSON.parse(await file.text())).drafts;
       if ((dirty || drafts.length) && !window.confirm('Substituir os rascunhos desta sessão pelo arquivo?')) return;
-      setDrafts(imported);setEditing(null);setDirty(false);setError('');setNotice('Rascunhos importados somente nesta sessão. Revise a unidade e as geometrias.');
+      setDrafts(imported);setEditing(null);setActive(false);setConfirmed(false);setDirty(false);setError('');setNotice('Rascunhos importados nesta sessão. Exclusões foram desativadas e exigem nova confirmação para ativação.');
     } catch { setError('Não foi possível importar. Verifique o formato e os limites das áreas.'); }
   }
   return <div className="space-y-6">

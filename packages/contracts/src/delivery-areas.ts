@@ -20,6 +20,10 @@ const multiGeometry = z.object({ type: z.literal('MultiPolygon'), coordinates: z
 /** Structural validation only. PostGIS is the authority for topology and geodesic area. */
 export const deliveryAreaGeometrySchema = z.discriminatedUnion('type', [polygonGeometry, multiGeometry]).superRefine((geometry, ctx) => {
   const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+  if (polygons.reduce((total,rings)=>total+rings.length,0) > DELIVERY_GEOMETRY_LIMITS.rings) {
+    ctx.addIssue({ code: 'custom', message: 'A área excede 20 anéis no total.' });
+    return;
+  }
   if (polygons.flat().reduce((sum, points) => sum + points.length, 0) > DELIVERY_GEOMETRY_LIMITS.vertices) {
     ctx.addIssue({ code: 'custom', message: 'A área excede 500 vértices.' });
     return;
@@ -76,3 +80,12 @@ export const deliveryModeSchema = z.enum(['LEGACY', 'SHADOW']);
 export type DeliveryAreaInput = z.infer<typeof createDeliveryAreaInputSchema>;
 export type DeliveryAreaShape = z.infer<typeof deliveryAreaShapeSchema>;
 export type DeliveryAreaResponse = z.infer<typeof deliveryAreaResponseSchema>;
+
+// Confirmation is local to an operator/session; it is never portable in an imported file.
+const importedDeliveryAreaSchema = deliveryAreaFieldsSchema.extend({ exclusionConfirmed: z.boolean().optional() }).strict()
+  .refine(area => area.effect !== 'exclude' || area.feeCents === 0, { message: 'Uma exclusão não cobra taxa.' })
+  .transform(area => area.effect === 'exclude' ? { ...area, active: false, exclusionConfirmed: false } : area);
+export const deliveryAreaDraftBundleSchema = z.object({
+  format: z.literal('03c4-local-drafts-v1'),
+  drafts: z.array(importedDeliveryAreaSchema).max(50),
+}).strict();

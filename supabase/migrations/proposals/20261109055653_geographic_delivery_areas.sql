@@ -104,7 +104,9 @@ BEGIN
   RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION private.version_delivery_area(),private.audit_delivery_area() FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION private.version_delivery_area(),private.audit_delivery_area() TO service_role;
+REVOKE ALL ON FUNCTION private.version_delivery_area(),private.audit_delivery_area() FROM service_role;
+-- Trigger functions are bound by OID by the migration owner. Do not grant private USAGE
+-- or direct EXECUTE to service_role. Verify runtime invocation on PostgreSQL17 in isolation.
 CREATE TRIGGER version_delivery_area BEFORE INSERT OR UPDATE ON public.delivery_areas FOR EACH ROW EXECUTE FUNCTION private.version_delivery_area();
 CREATE TRIGGER audit_delivery_area AFTER INSERT OR UPDATE ON public.delivery_areas FOR EACH ROW EXECUTE FUNCTION private.audit_delivery_area();
 
@@ -127,8 +129,9 @@ BEGIN
   SELECT a.* INTO v_row FROM public.delivery_areas a
   WHERE a.tenant_id=p_tenant_id AND a.store_id=p_store_id AND a.active AND (
     (a.geometry IS NOT NULL AND extensions.ST_Covers(a.geometry,v_point)) OR
-    (a.kind='radius' AND extensions.ST_DWithin(a.center::extensions.geography,v_point::extensions.geography,a.radius_meters)) OR
-    (a.kind='distance_band' AND extensions.ST_DWithin(a.center::extensions.geography,v_point::extensions.geography,a.max_distance_meters) AND extensions.ST_Distance(a.center::extensions.geography,v_point::extensions.geography)>=a.min_distance_meters)
+    -- Constant bound makes the geography GiST prefilter indexable; per-row radius alone cannot.
+    (a.kind='radius' AND extensions.ST_DWithin(a.center::extensions.geography,v_point::extensions.geography,100000) AND extensions.ST_DWithin(a.center::extensions.geography,v_point::extensions.geography,a.radius_meters)) OR
+    (a.kind='distance_band' AND extensions.ST_DWithin(a.center::extensions.geography,v_point::extensions.geography,100000) AND extensions.ST_DWithin(a.center::extensions.geography,v_point::extensions.geography,a.max_distance_meters) AND extensions.ST_Distance(a.center::extensions.geography,v_point::extensions.geography)>=a.min_distance_meters)
   ) ORDER BY (a.effect='exclude') DESC,a.priority DESC,a.fee_cents ASC,a.created_at ASC,a.id ASC LIMIT 1;
   IF NOT FOUND THEN RETURN jsonb_build_object('covered',false,'decision','outside'); END IF;
   IF v_row.effect='exclude' THEN RETURN jsonb_build_object('covered',false,'decision','excluded','exclusionId',v_row.id,'ruleVersion',v_row.version); END IF;

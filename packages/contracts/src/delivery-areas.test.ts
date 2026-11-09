@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDeliveryAreaInputSchema as create, updateDeliveryAreaInputSchema as update, deliveryAreaGeometrySchema as geometry, deliveryPointSchema as point, deliveryCoverageDecisionSchema as decision, deliveryModeSchema as mode } from './delivery-areas.js';
+import { deliveryAreaDraftBundleSchema as bundle } from './delivery-areas.js';
 
 const area = { name:'Centro',effect:'allow',shape:{kind:'radius',center:{longitude:-46,latitude:-23},radiusMeters:1000},feeCents:500,priority:10,active:true };
 test('point coordinates have explicit named longitude/latitude and finite bounds',()=>{
@@ -20,6 +21,8 @@ test('geometries reject unsupported dimensions, types, unknown fields and vertex
 test('multipolygon contract and aggregate geometry complexity',()=>{
   assert(geometry.safeParse({type:'MultiPolygon',coordinates:[[[[0,0],[1,0],[1,1],[0,0]]]]}).success);
   assert(!geometry.safeParse({type:'MultiPolygon',coordinates:[]}).success);
+  const triangle=[[0,0],[1,0],[1,1],[0,0]];
+  assert(!geometry.safeParse({type:'MultiPolygon',coordinates:[Array(11).fill(triangle),Array(10).fill(triangle)]}).success);
 });
 test('radius and band boundaries are bounded integers',()=>{
   assert(create.safeParse(area).success);
@@ -48,4 +51,22 @@ test('coverage decisions cannot misrepresent unavailable as covered',()=>{
   assert(!decision.safeParse({decision:'unavailable',covered:true}).success);
   assert(!decision.safeParse({decision:'allowed',covered:true,feeCents:0}).success);
   assert(mode.safeParse('LEGACY').success);assert(mode.safeParse('SHADOW').success);assert(!mode.safeParse('GEOGRAPHIC').success);
+});
+
+test('import revokes exclusion activation/confirmation while preserving all other drafts and properties',()=>{
+  const exclusion={...area,name:'Bloqueio importado',effect:'exclude',feeCents:0,exclusionConfirmed:true};
+  const result=bundle.parse({format:'03c4-local-drafts-v1',drafts:[area,exclusion]});
+  assert.equal(result.drafts.length,2);
+  assert.deepEqual(result.drafts[0],area);
+  const imported=result.drafts[1]!;
+  assert.deepEqual(imported,{...exclusion,active:false,exclusionConfirmed:false});
+  assert(create.safeParse(imported).success);
+  assert(!create.safeParse({...imported,active:true}).success);
+  assert(create.safeParse({...imported,active:true,exclusionConfirmed:true}).success);
+  assert.equal(exclusion.active,true); // Never mutate parsed caller data.
+});
+
+test('import accepts an unconfirmed exclusion safely and rejects malformed bundles atomically',()=>{
+  assert.equal(bundle.parse({format:'03c4-local-drafts-v1',drafts:[{...area,effect:'exclude',feeCents:0}]}).drafts[0]?.active,false);
+  for(const payload of [null,{}, {format:'wrong',drafts:[]},{format:'03c4-local-drafts-v1',drafts:[area,{...area,feeCents:-1}]},{format:'03c4-local-drafts-v1',drafts:Array(51).fill(area)}])assert(!bundle.safeParse(payload).success);
 });
