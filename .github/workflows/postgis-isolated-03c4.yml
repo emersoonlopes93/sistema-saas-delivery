@@ -39,7 +39,7 @@ jobs:
           pwsh -NoProfile -Command '$PSVersionTable' | tee artifacts/postgis/powershell-version.log
           if [ "$POSTGIS_EXPECTED_VERSION" = 3.3.7 ]; then
             echo 'POSTGIS_TEST_IMAGE=saas-postgis:17-3.3.7' >> "$GITHUB_ENV"
-            docker build --file scripts/postgis/Dockerfile.postgis-3.3.7 --tag saas-postgis:17-3.3.7 . 2>&1 | tee artifacts/postgis/build.log
+            docker build --file scripts/postgis/Dockerfile.postgis-3.3.7 --tag saas-postgis:17-3.3.7 scripts/postgis 2>&1 | tee artifacts/postgis/build.log
             docker image inspect saas-postgis:17-3.3.7 --format '{{.Id}}' | tee artifacts/postgis/image-digest.log
           else
             docker pull postgis/postgis:17-3.7

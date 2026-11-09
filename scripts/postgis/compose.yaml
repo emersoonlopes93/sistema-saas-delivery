@@ -16,7 +16,10 @@ services:
     # No published ports. All SQL is executed inside this container.
     volumes:
       - ./baseline.sql:/docker-entrypoint-initdb.d/20-isolated-baseline.sql:ro
-      - ../..:/workspace:ro
+      # Mount only the test harness and the exact proposal; never expose local .env files.
+      - .:/workspace/scripts/postgis:ro
+      - ../validate-geographic-postgis.sql:/workspace/scripts/validate-geographic-postgis.sql:ro
+      - ../../supabase/migrations/proposals/20261109055653_geographic_delivery_areas.sql:/workspace/supabase/migrations/proposals/20261109055653_geographic_delivery_areas.sql:ro
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U postgres -d saas_delivery_geo_test']
       interval: 2s
