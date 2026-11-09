@@ -43,7 +43,7 @@ interface TenantData {
 }
 
 export default function CompanySettingsPage() {
-  const { can, reload: reloadShell } = useMerchantAdmin();
+  const { tenantId, can, reload: reloadShell } = useMerchantAdmin();
   const canEdit = can(Permissions.TENANT_UPDATE);
 
   const [loading, setLoading] = React.useState(true);
@@ -59,25 +59,63 @@ export default function CompanySettingsPage() {
   const [name, setName] = React.useState('');
   const [document, setDocument] = React.useState('');
 
-  const loadData = React.useCallback(async () => {
+  // Concurrency & stale-response guards
+  const activeTenantIdRef = React.useRef<string>('');
+  const loadSeqRef = React.useRef(0);
+  const saveSeqRef = React.useRef(0);
+  const loadAbortRef = React.useRef<AbortController | null>(null);
+  const saveAbortRef = React.useRef<AbortController | null>(null);
+
+  activeTenantIdRef.current = tenantId;
+
+  const loadData = React.useCallback(async (targetTenantId?: string) => {
+    const expectedTenantId = targetTenantId ?? activeTenantIdRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setError(null);
     setConflictError(null);
+
     try {
-      const data = await apiClient<TenantData>('/tenants/current');
+      const data = await apiClient<TenantData>('/tenants/current', {
+        tenantId: expectedTenantId || undefined,
+        signal: controller.signal,
+      });
+      if (
+        controller.signal.aborted ||
+        seq !== loadSeqRef.current ||
+        (expectedTenantId && activeTenantIdRef.current && expectedTenantId !== activeTenantIdRef.current) ||
+        (activeTenantIdRef.current && data.id !== activeTenantIdRef.current)
+      ) {
+        return;
+      }
       setOriginalTenant(data);
       setName(data.name || '');
       setDocument(data.document || '');
-    } catch (err) {
+    } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError' || seq !== loadSeqRef.current) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Falha ao carregar dados da empresa.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    setOriginalTenant(null);
+    setSuccessMessage(null);
+    void loadData(tenantId);
+    return () => {
+      loadAbortRef.current?.abort();
+      saveAbortRef.current?.abort();
+    };
+  }, [tenantId, loadData]);
 
   // Format document as CNPJ or CPF on display
   const formattedDocument = React.useMemo(() => {
@@ -90,34 +128,63 @@ export default function CompanySettingsPage() {
   // Dirty detection
   const isDirty = React.useMemo(() => {
     if (!originalTenant) return false;
-    const origDoc = originalTenant.document || '';
-    const currDoc = document.trim();
-    return name.trim() !== originalTenant.name || currDoc !== origDoc;
+    const origDoc = (originalTenant.document || '').replace(/\D/g, '');
+    const currDoc = document.trim().replace(/\D/g, '');
+    const docChanged = document.trim() === ''
+      ? Boolean(originalTenant.document)
+      : currDoc !== origDoc || document.trim() !== (originalTenant.document || '');
+    return name.trim() !== originalTenant.name || docChanged;
   }, [originalTenant, name, document]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canEdit || !isDirty || saving) return;
+    if (!canEdit || !isDirty || saving || !originalTenant) return;
 
-    if (name.trim().length < 2) {
+    const trimmedName = name.trim();
+    if (trimmedName.length < 2) {
       setError('O nome da empresa deve ter pelo menos 2 caracteres.');
       return;
     }
+
+    const targetTenantId = originalTenant.id;
+    saveAbortRef.current?.abort();
+    const controller = new AbortController();
+    saveAbortRef.current = controller;
+    const seq = ++saveSeqRef.current;
 
     setSaving(true);
     setError(null);
     setConflictError(null);
     setSuccessMessage(null);
 
+    const payload: Record<string, unknown> = {
+      expectedUpdatedAt: originalTenant.updated_at,
+    };
+    if (trimmedName !== originalTenant.name) {
+      payload.name = trimmedName;
+    }
+    const trimmedDoc = document.trim();
+    const origDoc = originalTenant.document || '';
+    if (trimmedDoc !== origDoc) {
+      payload.document = trimmedDoc ? trimmedDoc : null;
+    }
+
     try {
       const updated = await apiClient<TenantData>('/tenants/current', {
         method: 'PATCH',
-        body: JSON.stringify({
-          name: name.trim(),
-          document: document.trim() ? document.trim() : null,
-          expectedUpdatedAt: originalTenant?.updated_at,
-        }),
+        tenantId: targetTenantId,
+        signal: controller.signal,
+        body: JSON.stringify(payload),
       });
+
+      if (
+        controller.signal.aborted ||
+        seq !== saveSeqRef.current ||
+        (activeTenantIdRef.current && activeTenantIdRef.current !== targetTenantId) ||
+        updated.id !== targetTenantId
+      ) {
+        return;
+      }
 
       setOriginalTenant(updated);
       setName(updated.name);
@@ -125,6 +192,9 @@ export default function CompanySettingsPage() {
       setSuccessMessage('Dados da empresa atualizados com sucesso!');
       await reloadShell();
     } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError' || seq !== saveSeqRef.current) {
+        return;
+      }
       if (err?.status === 409 || err?.message?.includes('outro operador') || err?.message?.includes('concorrência')) {
         setConflictError(
           'Conflito de concorrência: Os dados da empresa foram alterados por outro usuário ou sessão. Recarregue a página antes de salvar novamente.'
@@ -133,7 +203,9 @@ export default function CompanySettingsPage() {
         setError(err instanceof Error ? err.message : 'Erro ao atualizar dados da empresa.');
       }
     } finally {
-      setSaving(false);
+      if (!controller.signal.aborted && seq === saveSeqRef.current) {
+        setSaving(false);
+      }
     }
   };
 

@@ -12,6 +12,7 @@ import {
 import { StoresService } from './stores.service.js';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
+import { StoreGuard } from '../../core/guards/store.guard.js';
 import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
 import { CurrentTenant, CurrentUser } from '../../core/decorators/current-user.decorator.js';
 import { createStoreSchema, updateStoreInputSchema } from '@saas/contracts';
@@ -28,9 +29,14 @@ export class StoresController {
     return this.storesService.listByTenant(tenant.id, user.accessToken);
   }
 
-  @Get(':id')
+  @Get(':storeId')
+  @UseGuards(StoreGuard)
   @RequirePermissions(Permissions.STORE_VIEW)
-  async findById(@CurrentTenant() tenant: any, @Param('id', ParseUUIDPipe) storeId: string, @CurrentUser() user: any) {
+  async findById(
+    @CurrentTenant() tenant: any,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+    @CurrentUser() user: any
+  ) {
     return this.storesService.findById(tenant.id, storeId, user.accessToken);
   }
 
@@ -43,28 +49,33 @@ export class StoresController {
   ) {
     const parseResult = createStoreSchema.safeParse(body);
     if (!parseResult.success) {
+      const flattened = parseResult.error.flatten();
       throw new BadRequestException({
         message: 'Dados de loja inválidos',
-        errors: parseResult.error.flatten().fieldErrors,
+        errors: flattened.fieldErrors,
+        formErrors: flattened.formErrors,
       });
     }
 
     return this.storesService.create(tenant.id, user.id, parseResult.data);
   }
 
-  @Patch(':id')
+  @Patch(':storeId')
+  @UseGuards(StoreGuard)
   @RequirePermissions(Permissions.STORE_UPDATE)
   async update(
     @CurrentTenant() tenant: any,
     @CurrentUser() user: any,
-    @Param('id', ParseUUIDPipe) storeId: string,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
     @Body() body: any
   ) {
     const parseResult = updateStoreInputSchema.safeParse(body);
     if (!parseResult.success) {
+      const flattened = parseResult.error.flatten();
       throw new BadRequestException({
         message: 'Dados de loja inválidos',
-        errors: parseResult.error.flatten().fieldErrors,
+        errors: flattened.fieldErrors,
+        formErrors: flattened.formErrors,
       });
     }
 

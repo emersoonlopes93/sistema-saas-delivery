@@ -41,13 +41,13 @@ const BRAZILIAN_STATES = [
 ] as const;
 
 interface StoreAddress {
-  street?: string;
-  number?: string;
-  complement?: string;
-  neighborhood?: string;
-  city?: string;
-  state?: string;
-  zipCode?: string;
+  street?: string | null;
+  number?: string | null;
+  complement?: string | null;
+  neighborhood?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zipCode?: string | null;
 }
 
 interface StoreData {
@@ -63,8 +63,10 @@ interface StoreData {
   updated_at: string;
 }
 
+const ADDRESS_KEYS = ['street', 'number', 'complement', 'neighborhood', 'city', 'state', 'zipCode'] as const;
+
 export default function StoreSettingsPage() {
-  const { storeId, can, reload: reloadShell } = useMerchantAdmin();
+  const { tenantId, storeId, can, reload: reloadShell } = useMerchantAdmin();
   const canEdit = can(Permissions.STORE_UPDATE);
 
   const [loading, setLoading] = React.useState(true);
@@ -76,7 +78,7 @@ export default function StoreSettingsPage() {
   // Original snapshot for dirty checking and optimistic locking
   const [originalStore, setOriginalStore] = React.useState<StoreData | null>(null);
 
-  // Form fields
+  // Form fields (never invent default city or UF)
   const [name, setName] = React.useState('');
   const [phone, setPhone] = React.useState('');
   const [document, setDocument] = React.useState('');
@@ -85,52 +87,137 @@ export default function StoreSettingsPage() {
   const [complement, setComplement] = React.useState('');
   const [neighborhood, setNeighborhood] = React.useState('');
   const [city, setCity] = React.useState('');
-  const [state, setState] = React.useState('SP');
+  const [state, setState] = React.useState('');
   const [zipCode, setZipCode] = React.useState('');
 
-  const loadData = React.useCallback(async (targetStoreId: string) => {
-    if (!targetStoreId) return;
-    setLoading(true);
-    setError(null);
-    setConflictError(null);
-    try {
-      const data = await apiClient<StoreData>(`/stores/${targetStoreId}`);
-      setOriginalStore(data);
-      setName(data.name || '');
-      setPhone(data.phone || '');
-      setDocument(data.document || '');
-      setStreet(data.address?.street || '');
-      setNumber(data.address?.number || '');
-      setComplement(data.address?.complement || '');
-      setNeighborhood(data.address?.neighborhood || '');
-      setCity(data.address?.city || '');
-      setState(data.address?.state || 'SP');
-      setZipCode(data.address?.zipCode || '');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao carregar dados da unidade.');
-    } finally {
-      setLoading(false);
-    }
+  // Monotonic request counters and AbortControllers to reject out-of-order / stale responses
+  const activeTenantIdRef = React.useRef<string>('');
+  const activeStoreIdRef = React.useRef<string>('');
+  const loadSeqRef = React.useRef(0);
+  const saveSeqRef = React.useRef(0);
+  const loadAbortRef = React.useRef<AbortController | null>(null);
+  const saveAbortRef = React.useRef<AbortController | null>(null);
+
+  activeTenantIdRef.current = tenantId;
+  activeStoreIdRef.current = storeId;
+
+  const hydrateForm = React.useCallback((data: StoreData) => {
+    setOriginalStore(data);
+    setName(data.name || '');
+    setPhone(data.phone || '');
+    setDocument(data.document || '');
+    setStreet(data.address?.street || '');
+    setNumber(data.address?.number || '');
+    setComplement(data.address?.complement || '');
+    setNeighborhood(data.address?.neighborhood || '');
+    setCity(data.address?.city || '');
+    setState(data.address?.state || '');
+    setZipCode(data.address?.zipCode || '');
   }, []);
 
-  // Recarrega sempre que storeId mudar (Store Switching Resilience)
+  const resetFormFields = React.useCallback(() => {
+    setOriginalStore(null);
+    setName('');
+    setPhone('');
+    setDocument('');
+    setStreet('');
+    setNumber('');
+    setComplement('');
+    setNeighborhood('');
+    setCity('');
+    setState('');
+    setZipCode('');
+  }, []);
+
+  const loadData = React.useCallback(
+    async (targetStoreId: string, targetTenantId?: string) => {
+      if (!targetStoreId) return;
+      const expectedTenantId = targetTenantId ?? activeTenantIdRef.current;
+
+      // Cancel any in-flight load or save for a previous store/tenant
+      loadAbortRef.current?.abort();
+      saveAbortRef.current?.abort();
+      saveSeqRef.current += 1;
+      setSaving(false);
+
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+      const seq = ++loadSeqRef.current;
+
+      setLoading(true);
+      setError(null);
+      setConflictError(null);
+      setSuccessMessage(null);
+      resetFormFields();
+
+      try {
+        const data = await apiClient<StoreData>(`/stores/${targetStoreId}`, {
+          tenantId: expectedTenantId || undefined,
+          storeId: targetStoreId,
+          signal: controller.signal,
+        });
+
+        // Strict guard: only apply response if it matches the latest sequence AND active tenant/store
+        if (
+          controller.signal.aborted ||
+          seq !== loadSeqRef.current ||
+          activeStoreIdRef.current !== targetStoreId ||
+          (expectedTenantId && activeTenantIdRef.current && expectedTenantId !== activeTenantIdRef.current) ||
+          data.id !== targetStoreId ||
+          (expectedTenantId && data.tenant_id !== expectedTenantId)
+        ) {
+          return;
+        }
+
+        hydrateForm(data);
+      } catch (err: any) {
+        if (
+          controller.signal.aborted ||
+          err?.name === 'AbortError' ||
+          seq !== loadSeqRef.current ||
+          activeStoreIdRef.current !== targetStoreId
+        ) {
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Falha ao carregar dados da unidade.');
+      } finally {
+        if (!controller.signal.aborted && seq === loadSeqRef.current && activeStoreIdRef.current === targetStoreId) {
+          setLoading(false);
+        }
+      }
+    },
+    [hydrateForm, resetFormFields]
+  );
+
+  // Recarrega sempre que storeId ou tenantId mudar (Store Switching Resilience)
   React.useEffect(() => {
     if (storeId) {
-      void loadData(storeId);
+      void loadData(storeId, tenantId);
+    } else {
+      loadAbortRef.current?.abort();
+      saveAbortRef.current?.abort();
+      resetFormFields();
+      setLoading(false);
     }
-  }, [storeId, loadData]);
+    return () => {
+      loadAbortRef.current?.abort();
+      saveAbortRef.current?.abort();
+    };
+  }, [storeId, tenantId, loadData, resetFormFields]);
 
   // Listener para evento customizado de troca de loja
   React.useEffect(() => {
     const handleStoreChange = () => {
-      const newStoreId = localStorage.getItem('saas_store_id');
-      if (newStoreId && newStoreId !== originalStore?.id) {
-        void loadData(newStoreId);
+      const newStoreId = localStorage.getItem('saas_store_id') || '';
+      const newTenantId = localStorage.getItem('saas_tenant_id') || activeTenantIdRef.current;
+      if (newStoreId && newStoreId !== activeStoreIdRef.current) {
+        activeStoreIdRef.current = newStoreId;
+        void loadData(newStoreId, newTenantId);
       }
     };
     window.addEventListener('saas:store-change', handleStoreChange);
     return () => window.removeEventListener('saas:store-change', handleStoreChange);
-  }, [originalStore?.id, loadData]);
+  }, [loadData]);
 
   // Format document as CNPJ or CPF on display
   const formattedDocument = React.useMemo(() => {
@@ -154,102 +241,136 @@ export default function StoreSettingsPage() {
     return digits;
   };
 
+  // Current trimmed address values from form inputs
+  const currentAddressFields = React.useMemo(
+    () => ({
+      street: street.trim(),
+      number: number.trim(),
+      complement: complement.trim(),
+      neighborhood: neighborhood.trim(),
+      city: city.trim(),
+      state: state.trim().toUpperCase(),
+      zipCode: zipCode.trim(),
+    }),
+    [street, number, complement, neighborhood, city, state, zipCode]
+  );
+
   // Dirty detection
   const isDirty = React.useMemo(() => {
-    if (!originalStore) return false;
+    if (!originalStore || originalStore.id !== storeId) return false;
     const origDoc = originalStore.document || '';
     const origAddr = originalStore.address || {};
+    const addressChanged = ADDRESS_KEYS.some(
+      (key) => currentAddressFields[key] !== ((origAddr[key] as string | undefined) || '')
+    );
     return (
       name.trim() !== originalStore.name ||
       phone.trim() !== (originalStore.phone || '') ||
       document.trim() !== origDoc ||
-      street.trim() !== (origAddr.street || '') ||
-      number.trim() !== (origAddr.number || '') ||
-      complement.trim() !== (origAddr.complement || '') ||
-      neighborhood.trim() !== (origAddr.neighborhood || '') ||
-      city.trim() !== (origAddr.city || '') ||
-      state !== (origAddr.state || 'SP') ||
-      zipCode.trim() !== (origAddr.zipCode || '')
+      addressChanged
     );
-  }, [
-    originalStore,
-    name,
-    phone,
-    document,
-    street,
-    number,
-    complement,
-    neighborhood,
-    city,
-    state,
-    zipCode,
-  ]);
+  }, [originalStore, storeId, name, phone, document, currentAddressFields]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit || !isDirty || saving || !originalStore) return;
+    if (originalStore.id !== storeId || (tenantId && originalStore.tenant_id !== tenantId)) return;
 
-    if (name.trim().length < 2) {
+    const trimmedName = name.trim();
+    if (trimmedName.length < 2) {
       setError('O nome da loja deve ter pelo menos 2 caracteres.');
       return;
     }
 
-    if (phone.trim().replace(/\D/g, '').length < 8) {
+    const trimmedPhone = phone.trim();
+    if (trimmedPhone.replace(/\D/g, '').length < 10) {
       setError('Informe um telefone de contato válido com DDD.');
       return;
     }
+
+    const targetStoreId = originalStore.id;
+    const targetTenantId = originalStore.tenant_id;
+
+    saveAbortRef.current?.abort();
+    const controller = new AbortController();
+    saveAbortRef.current = controller;
+    const seq = ++saveSeqRef.current;
 
     setSaving(true);
     setError(null);
     setConflictError(null);
     setSuccessMessage(null);
 
-    const hasAddress =
-      street.trim() ||
-      number.trim() ||
-      complement.trim() ||
-      neighborhood.trim() ||
-      city.trim() ||
-      zipCode.trim();
+    // Partial update payload: only send modified fields, never invent city/state
+    const payload: Record<string, unknown> = {
+      expectedUpdatedAt: originalStore.updated_at,
+    };
 
-    const addressPayload: StoreAddress | null = hasAddress
-      ? {
-          street: street.trim() || undefined,
-          number: number.trim() || undefined,
-          complement: complement.trim() || undefined,
-          neighborhood: neighborhood.trim() || undefined,
-          city: city.trim() || 'São Paulo',
-          state: state,
-          zipCode: zipCode.trim() || undefined,
-        }
-      : null;
+    if (trimmedName !== originalStore.name) {
+      payload.name = trimmedName;
+    }
+    if (trimmedPhone !== (originalStore.phone || '')) {
+      payload.phone = trimmedPhone;
+    }
+    const trimmedDoc = document.trim();
+    if (trimmedDoc !== (originalStore.document || '')) {
+      payload.document = trimmedDoc ? trimmedDoc : null;
+    }
+
+    const origAddr = originalStore.address || {};
+    const addressPatch: Record<string, string | null> = {};
+    let addressTouched = false;
+    let anyRemainingField = false;
+
+    for (const key of ADDRESS_KEYS) {
+      const currVal = currentAddressFields[key];
+      const origVal = (origAddr[key] as string | undefined) || '';
+      if (currVal !== '') {
+        anyRemainingField = true;
+      }
+      if (currVal !== origVal) {
+        addressTouched = true;
+        addressPatch[key] = currVal === '' ? null : currVal;
+      }
+    }
+
+    if (addressTouched) {
+      payload.address = anyRemainingField ? addressPatch : null;
+    }
 
     try {
-      const updated = await apiClient<StoreData>(`/stores/${originalStore.id}`, {
+      const updated = await apiClient<StoreData>(`/stores/${targetStoreId}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          name: name.trim(),
-          phone: phone.trim(),
-          document: document.trim() ? document.trim() : null,
-          address: addressPayload,
-          expectedUpdatedAt: originalStore.updated_at,
-        }),
+        tenantId: targetTenantId,
+        storeId: targetStoreId,
+        signal: controller.signal,
+        body: JSON.stringify(payload),
       });
 
-      setOriginalStore(updated);
-      setName(updated.name);
-      setPhone(updated.phone || '');
-      setDocument(updated.document || '');
-      setStreet(updated.address?.street || '');
-      setNumber(updated.address?.number || '');
-      setComplement(updated.address?.complement || '');
-      setNeighborhood(updated.address?.neighborhood || '');
-      setCity(updated.address?.city || '');
-      setState(updated.address?.state || 'SP');
-      setZipCode(updated.address?.zipCode || '');
+      // Ignore late save response if the user switched store or tenant in the meantime
+      if (
+        controller.signal.aborted ||
+        seq !== saveSeqRef.current ||
+        activeStoreIdRef.current !== targetStoreId ||
+        (activeTenantIdRef.current && activeTenantIdRef.current !== targetTenantId) ||
+        updated.id !== targetStoreId ||
+        updated.tenant_id !== targetTenantId
+      ) {
+        return;
+      }
+
+      hydrateForm(updated);
       setSuccessMessage('Dados da unidade atualizados com sucesso!');
       await reloadShell();
     } catch (err: any) {
+      if (
+        controller.signal.aborted ||
+        err?.name === 'AbortError' ||
+        seq !== saveSeqRef.current ||
+        activeStoreIdRef.current !== targetStoreId
+      ) {
+        return;
+      }
       if (err?.status === 409 || err?.message?.includes('outro operador') || err?.message?.includes('concorrência')) {
         setConflictError(
           'Conflito de concorrência: Os dados desta loja foram alterados por outro usuário ou sessão. Recarregue a página antes de salvar novamente.'
@@ -258,7 +379,9 @@ export default function StoreSettingsPage() {
         setError(err instanceof Error ? err.message : 'Erro ao atualizar dados da unidade.');
       }
     } finally {
-      setSaving(false);
+      if (!controller.signal.aborted && seq === saveSeqRef.current && activeStoreIdRef.current === targetStoreId) {
+        setSaving(false);
+      }
     }
   };
 
@@ -279,7 +402,12 @@ export default function StoreSettingsPage() {
     );
   }
 
-  if (loading) {
+  const isStoreMatched =
+    originalStore !== null &&
+    originalStore.id === storeId &&
+    (!tenantId || originalStore.tenant_id === tenantId);
+
+  if (loading || (!isStoreMatched && !error)) {
     return (
       <div className="space-y-7">
         <PageHeader
@@ -608,6 +736,7 @@ export default function StoreSettingsPage() {
                   disabled={!canEdit || saving}
                   className="flex h-10 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                 >
+                  <option value="">Selecione (opcional)</option>
                   {BRAZILIAN_STATES.map((st) => (
                     <option key={st} value={st}>
                       {st}

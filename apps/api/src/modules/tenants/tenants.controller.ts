@@ -34,9 +34,11 @@ export class TenantsController {
   ) {
     const parseResult = updateTenantInputSchema.safeParse(body);
     if (!parseResult.success) {
+      const flattened = parseResult.error.flatten();
       throw new BadRequestException({
         message: 'Dados de empresa inválidos',
-        errors: parseResult.error.flatten().fieldErrors,
+        errors: flattened.fieldErrors,
+        formErrors: flattened.formErrors,
       });
     }
 

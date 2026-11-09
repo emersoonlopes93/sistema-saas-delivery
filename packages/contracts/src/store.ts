@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { BRAZILIAN_UFS, normalizeBrazilianPhone, normalizeCEP } from './br-validators.js';
+import { expectedUpdatedAtSchema, optionalBrazilianDocumentSchema } from './tenant.js';
 
 export const storeStatusEnum = z.enum(['active', 'inactive']);
 export type StoreStatus = z.infer<typeof storeStatusEnum>;
@@ -43,18 +45,102 @@ export const createStoreSchema = z.object({
 
 export type CreateStoreInput = z.infer<typeof createStoreSchema>;
 
-export const updateStoreInputSchema = z.object({
-  name: z.string().trim().min(2, 'O nome da loja deve ter pelo menos 2 caracteres').max(120, 'O nome deve ter no máximo 120 caracteres'),
-  phone: z.string().trim().min(8, 'Telefone de contato deve ter pelo menos 8 dígitos').max(20, 'Telefone inválido'),
-  document: z
+const optionalAddressText = (max: number, label: string) =>
+  z
     .string()
     .trim()
-    .transform(val => val === '' ? null : val)
+    .max(max, `${label} deve ter no máximo ${max} caracteres`)
     .nullable()
-    .optional(),
-  address: addressSchema.nullable().optional(),
-  expectedUpdatedAt: z.string().optional(),
-});
+    .optional()
+    .transform((value) => (value === '' ? null : value));
+
+/**
+ * Patch de endereço (semântica de JSON Merge Patch, RFC 7396):
+ * - chave ausente -> preserva o valor atual da chave;
+ * - chave null/'' -> remove a chave;
+ * - valor válido  -> substitui a chave.
+ * Nenhum valor é inventado pelo servidor (ex.: cidade ou UF padrão).
+ */
+export const addressPatchSchema = z
+  .object({
+    street: optionalAddressText(160, 'Logradouro'),
+    number: optionalAddressText(20, 'Número'),
+    complement: optionalAddressText(120, 'Complemento'),
+    neighborhood: optionalAddressText(120, 'Bairro'),
+    city: optionalAddressText(120, 'Cidade'),
+    state: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .nullable()
+      .optional()
+      .superRefine((value, ctx) => {
+        if (value && !(BRAZILIAN_UFS as readonly string[]).includes(value)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'UF inválida' });
+        }
+      })
+      .transform((value) => (value === '' ? null : value)),
+    zipCode: z
+      .string()
+      .trim()
+      .nullable()
+      .optional()
+      .superRefine((value, ctx) => {
+        if (value && normalizeCEP(value) === null) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'CEP deve conter 8 dígitos' });
+        }
+      })
+      .transform((value) => {
+        if (value === undefined) return undefined;
+        if (value === null || value === '') return null;
+        return normalizeCEP(value);
+      }),
+  })
+  .strict();
+
+export type StoreAddressPatch = z.infer<typeof addressPatchSchema>;
+
+/**
+ * PATCH /stores/:id — atualização parcial estrita.
+ * - `phone`: opcional; quando enviado, exige telefone BR com DDD (não pode ser limpo).
+ * - `document`: opcional; null/'' limpa; valor exige CPF/CNPJ válido.
+ * - `address`: opcional; null limpa o endereço inteiro; objeto aplica merge por chave.
+ * - Campos desconhecidos (slug, status, tenant_id, settings...) são rejeitados com HTTP 400.
+ */
+export const updateStoreInputSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'O nome da loja deve ter pelo menos 2 caracteres')
+      .max(120, 'O nome deve ter no máximo 120 caracteres')
+      .optional(),
+    phone: z
+      .string()
+      .trim()
+      .optional()
+      .superRefine((value, ctx) => {
+        if (value !== undefined && normalizeBrazilianPhone(value) === null) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Informe um telefone com DDD (10 ou 11 dígitos)',
+          });
+        }
+      })
+      .transform((value) => (value === undefined ? undefined : normalizeBrazilianPhone(value)!)),
+    document: optionalBrazilianDocumentSchema,
+    address: addressPatchSchema.nullable().optional(),
+    expectedUpdatedAt: expectedUpdatedAtSchema,
+  })
+  .strict()
+  .refine(
+    (input) =>
+      input.name !== undefined ||
+      input.phone !== undefined ||
+      input.document !== undefined ||
+      input.address !== undefined,
+    { message: 'Informe ao menos um campo para atualizar', path: ['name'] }
+  );
 
 export type UpdateStoreInput = z.infer<typeof updateStoreInputSchema>;
 
