@@ -17,6 +17,8 @@ const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
 const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
+  { href: '/settings/company', label: 'Empresa' },
+  { href: '/settings/store', label: 'Unidade' },
   { href: '/settings/orders', label: 'Atendimento e entrega' },
   { href: '/settings', label: 'Configurações' },
   { href: '/orders', label: 'Central de pedidos' },
@@ -98,7 +100,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
     { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
     { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-    { href: '/settings', label: 'Configurações', icon: Settings2, show: catalogEnabled && can(Permissions.STORE_SETTINGS_MANAGE) },
+    { href: '/settings', label: 'Configurações', icon: Settings2, show: catalogEnabled && (can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_UPDATE) || can(Permissions.TENANT_UPDATE) || can(Permissions.TENANT_VIEW) || can(Permissions.STORE_VIEW)) },
     { href: '/catalog/maintenance', label: 'Manutenção', icon: Settings2, show: catalogEnabled && can(Permissions.CATALOG_STORAGE_MAINTAIN) },
   ];
   const visibleNav = nav.filter(item => item.show);

@@ -1,5 +1,50 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Fase 03C.3 — Configurações da Empresa e das Unidades (09/11/2026)
+
+**Estado: Concluída, revisada pós-auditoria independente e homologada no ambiente de desenvolvimento (09/11/2026) — Pronta para PR.** Segregação modular das configurações do painel administrativo entre os escopos **Empresa (Tenant)**, **Unidade (Loja)** e **Atendimento e Entrega**, com semântica estrita de atualização parcial (preservação de campos omitidos e merge por chave em `address`), rejeição explícita de campos desconhecidos (`.strict()`), concorrência otimista obrigatória (`expectedUpdatedAt`) com UPDATE condicional atômico no PostgreSQL, isolamento HTTP via `AuthGuard`, `TenantGuard`, `StoreGuard` e `PermissionsGuard`, proteção contra adulteração de parâmetro de URL (`x-store-id` vs `:storeId`), auditoria verificada com minimização de PII (`audit.recorded`), blindagem de troca de loja no frontend (`AbortController` + contador monotônico de sequência) e gates de migração revisados.
+
+- **Arquitetura & Especificações (`docs/03c/03C3_SETTINGS_ARCHITECTURE.md`):**
+  - **Atualização parcial e rejeição de campos desconhecidos:**
+    - `updateTenantInputSchema` e `updateStoreInputSchema` utilizam `.strict()` do Zod, rejeitando com `HTTP 400 Bad Request` qualquer campo desconhecido ou imutável (`slug`, `status`, `id`, `tenant_id`, `settings`, `created_at`, `updated_at`).
+    - Distinção estrita entre campo ausente (`undefined` -> preservado sem sobrescrita no banco), campo explicitamente `null` (limpa quando anulável: `document`, `address` e subchaves de `address`) e campo válido informado (validado e normalizado).
+    - Em `StoresService.update`, o campo `address` utiliza semântica de JSON Merge Patch (`mergeAddress`): subchaves ausentes são preservadas, subchaves `null` são removidas e subchaves informadas são atualizadas, sem jamais inventar cidade (`"São Paulo"`) ou UF (`"SP"`). A função `assertValidMergedAddress` garante que o endereço resultante do merge, quando não nulo, preserve obrigatoriamente `city` preenchida e `state` (UF válida), rejeitando com `HTTP 400 Bad Request` patches parciais que removam cidade ou UF enquanto mantêm outras chaves de endereço.
+    - Estratégia de transição para dados legados: validações de dígitos verificadores de CPF/CNPJ (`isValidCPF`, `isValidCNPJ`), telefone com DDD (`normalizeBrazilianPhone`, 10 ou 11 dígitos) e CEP (`normalizeCEP`, 8 dígitos) incidem apenas sobre os campos efetivamente enviados no `PATCH`. Na interface `/settings/store`, o telefone só é validado e enviado quando modificado pelo operador (`phoneChanged`), permitindo que lojas com telefone legado (8 ou 9 dígitos sem DDD) atualizem livremente nome, documento ou endereço preservando o telefone legado intacto.
+  - **Concorrência otimista obrigatória (`expectedUpdatedAt`):**
+    - Como `PATCH /tenants/current` e `PATCH /stores/:storeId` são rotas novas, `expectedUpdatedAt` é obrigatório e validado como timestamp ISO 8601 com offset.
+    - O `UPDATE` no PostgreSQL inclui `WHERE updated_at = :expectedUpdatedAt` e delega a atualização de `updated_at` ao trigger `public.handle_updated_at()`. Duas gravações simultâneas com a mesma versão resultam em exatamente uma operação vencedora (`HTTP 200`) e outra rejeitada (`HTTP 409 ConflictException`).
+  - **Isolamento HTTP, RBAC e Multi-Tenant:**
+    - `PATCH /tenants/current`: protegido por `AuthGuard`, `TenantGuard` e `PermissionsGuard` (`Permissions.TENANT_UPDATE`, exclusivo para `owner`); `admin` e demais papéis recebem `HTTP 403 Forbidden`.
+    - `GET /stores/:storeId` e `PATCH /stores/:storeId`: protegidos por `AuthGuard`, `TenantGuard`, `PermissionsGuard` (`Permissions.STORE_UPDATE` para `owner`/`admin`) e `StoreGuard`.
+    - O `StoreGuard` bloqueia com `HTTP 403 Forbidden` qualquer divergência entre o cabeçalho `x-store-id` e o parâmetro `:storeId` da URL, impedindo que um operador edite outra loja apenas trocando o UUID na URL.
+  - **Auditoria verificada e minimização de PII:**
+    - Todas as inserções em `audit_logs` (`TENANT_UPDATED`, `STORE_UPDATED`) verificam `{ error }` e retornam `audit: { recorded: boolean }` na resposta HTTP (nunca afirmando auditoria quando a inserção falha, e sem abortar o `UPDATE` já confirmado no banco).
+    - Documentos e telefones são mascarados (`maskSensitive`, exibindo apenas os 2 últimos dígitos) e alterações de endereço registram apenas as chaves modificadas (`address_changed_keys`).
+    - A fronteira de não-atomicidade entre `UPDATE` e `audit_logs` e a proposta de RPC/trigger para garantia transacional futura estão documentadas no ADR 012.
+  - **Blindagem de troca de loja e respostas assíncronas (`apps/merchant-web`):**
+    - `apps/merchant-web/src/app/settings/store/page.tsx` e `company/page.tsx` utilizam `AbortController` e contadores monotônicos (`loadSeqRef`, `saveSeqRef`), validando que apenas respostas correspondentes ao `tenantId` e `storeId` atualmente selecionados podem atualizar o formulário.
+    - Barreira de renderização (`isStoreMatched`) impede que um formulário carregado para a Loja A seja exibido sob a Loja B durante trocas rápidas.
+  - **Revisão da Proposta DDL (`supabase/migrations/proposals/20261109000000_store_operating_hours_and_status.sql`):**
+    - Proposta revisada contemplando FK composta `(tenant_id, store_id) REFERENCES public.stores(tenant_id, id)`, prevenção de intervalos sobrepostos via `btree_gist` (`EXCLUDE USING gist`) tanto na linha semanal linear (`weekly_minute_range`) quanto na virada de sábado (`day_of_week = 6`, `spans_next_day = true`) para domingo (`day_of_week = 0`, `wrapped_weekly_minute_range`), exclusão mútua declarativa impedindo coexistência de marcador de dia fechado (`is_closed = true`) com turnos abertos (`is_closed = false`) no mesmo dia/data (`excl_store_operating_hours_closed_vs_open` e `excl_store_operating_exceptions_closed_vs_open`), suporte a turnos que atravessam a meia-noite (`spans_next_day`), dias fechados sem horários artificiais (`open_time`/`close_time` `NULL` quando `is_closed = true`), tabela de exceções de calendário (`store_operating_exceptions`), backfill compatível com lojas existentes (`schedule_enforced = false`), RLS + `REVOKE` para `anon`/`authenticated` e políticas controladas para o bucket `merchant-branding`.
+    - Status: **PROPOSTA DOCUMENTADA — NÃO APLICADA NO BANCO SUPABASE DEV**.
+
+- **Validações e Testes Automatizados:**
+  - Build do monorepo: `pnpm -r run build` concluído com EXIT 0 em todos os 11 pacotes e apps.
+  - Testes do monorepo: `pnpm -r run test` concluído com EXIT 0 (113/113 testes passando: 100 em `@saas/api`, 5 em `@saas/permissions`, 4 em `@saas/contracts`, 4 em `@saas/utils`).
+  - Testes Unitários e Pipeline HTTP de Settings (`apps/api/src/settings.service.test.ts`): 11/11 suítes passando, incluindo validadores BR (CPF/CNPJ/CEP/telefone), semântica parcial e `.strict()` nos contratos Zod, preservação de campos omitidos, merge de endereço com validação estrutural do resultado (`assertValidMergedAddress`), preservação de telefone legado (8 ou 9 dígitos) ao atualizar nome ou endereço, rejeição de alteração explícita do telefone para valor inválido, falha simulada de auditoria (`audit.recorded = false`) e pipeline HTTP completo atravessando os guards reais do NestJS.
+  - Testes Conectados HTTP + PostgreSQL DEV (`apps/api/src/settings-connected.test.ts`): 9/9 cenários aprovados contra instância NestJS real e Supabase DEV (`zuysaglsyixtxszmrlex`):
+    - Cenários 1–3: Consulta autenticada, atualização pelo `owner`, preservação parcial de `document`, mascaramento de PII em `audit_logs` e bloqueio de `admin` em `/tenants/current` com `HTTP 403`.
+    - Cenário 4: Duas gravações realmente concorrentes (`Promise.all`) na mesma versão em `/tenants/current` -> uma `HTTP 200` e uma `HTTP 409 Conflict`.
+    - Cenários 5–8: Atualização de loja por `admin`, merge parcial de `address` sem perda de chaves anteriores, bloqueio de `attendant` (`HTTP 403`), bloqueio de tenant cruzado (`HTTP 403`), loja de outro tenant (`HTTP 403`), adulteração de `:storeId` na URL com `x-store-id` divergente (`HTTP 403`), e rejeição de campos proibidos (`slug`, `status`) ou ausência de `expectedUpdatedAt` (`HTTP 400`).
+    - Cenário 9: Duas gravações realmente concorrentes (`Promise.all`) na mesma versão em `/stores/:storeId` -> uma `HTTP 200` e uma `HTTP 409 Conflict`.
+    - Teardown estrito por UUIDs exatos com verificação de `{ error }` nulo em todas as exclusões e contagem residual = 0 para lojas, tenants, profiles e usuários Auth.
+  - Testes E2E no Playwright:
+    - `settings.spec.cjs`: 1 passed (30.9s) — login, onboarding, hub `/settings`, edição de empresa e unidade com CNPJ válido, simulação de respostas fora de ordem (atraso de 1200ms na Loja A) e alternância rápida entre duas lojas comprovando que dados antigos nunca sobrescrevem a loja ativa e que cidade/UF não são inventadas, além de teardown estrito por UUID com exclusão incondicional do usuário Auth e verificação de `{ error }` em cada DELETE.
+    - `authenticated-flow.spec.cjs`: 1 passed (2.8m) — regressão comercial e operacional completa.
+    - `product-editor.spec.cjs`: 1 passed (1.6m) — regressão completa do editor integrado de produtos e publicação transacional.
+    - `public-auth.spec.cjs`: 4 passed (2.8s) — rotas públicas, recuperação de senha, responsividade e temas.
+  - Preservação de dados históricos: os 11 tenants históricos do ambiente DEV permanecem intactos.
+
 ## Fase 03C.2 — Editor Integrado de Produtos (08/11/2026)
 
 **Estado: Concluída e homologada no ambiente de desenvolvimento (08/11/2026).** Implementação da experiência comercial unificada de cadastro e edição de produtos, com gate transacional atômico no PostgreSQL via RPC, concorrência otimista ponta a ponta, blindagem estrita de criação e proteção de endpoints legados.

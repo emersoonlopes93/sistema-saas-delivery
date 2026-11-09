@@ -19,9 +19,16 @@ export class StoreGuard implements CanActivate {
       throw new ForbiddenException('Contexto de Tenant não inicializado antes do StoreGuard');
     }
 
-    const storeId =
-      request.headers['x-store-id'] ||
-      request.params.storeId;
+    const headerStoreId = request.headers?.['x-store-id'];
+    const paramStoreId = request.params?.storeId;
+
+    if (headerStoreId && paramStoreId && headerStoreId !== paramStoreId) {
+      throw new ForbiddenException(
+        'A loja informada na rota diverge da unidade ativa selecionada (x-store-id)'
+      );
+    }
+
+    const storeId = headerStoreId || paramStoreId;
 
     if (!storeId) {
       throw new BadRequestException('Identificador de Loja não fornecido (header x-store-id requerido)');
