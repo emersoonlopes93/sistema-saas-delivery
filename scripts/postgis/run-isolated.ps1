@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+$env:COMPOSE_DISABLE_ENV_FILE = '1'
 $composeFile = Join-Path $PSScriptRoot 'compose.yaml'
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'Docker is not installed. No database SQL was executed.' }
 function Invoke-ContainerSql([string]$SqlFile) {
