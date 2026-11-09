@@ -4,7 +4,7 @@ DO $$ BEGIN
  IF current_database() IS DISTINCT FROM 'saas_delivery_geo_test' OR current_setting('saas.isolated_geo_test',true) IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'Wrong database'; END IF;
 END $$;
 CREATE FUNCTION pg_temp.assert_true(value boolean,label text) RETURNS void LANGUAGE plpgsql AS $$
-BEGIN IF value IS DISTINCT FROM true THEN RAISE EXCEPTION 'Failed: %',label; END IF; END $$;
+BEGIN IF value IS DISTINCT FROM true THEN RAISE EXCEPTION 'Failed: %',label; END IF; RAISE NOTICE 'ASSERTION_PASS: %',label; END $$;
 CREATE FUNCTION pg_temp.expect_error(statement text, expected_state text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE rejected boolean:=false;
 BEGIN

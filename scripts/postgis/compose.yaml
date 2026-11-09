@@ -2,13 +2,16 @@ services:
   postgres:
     image: postgis/postgis:17-3.7
     command: [postgres, -c, saas.isolated_geo_test=true]
+    cpus: 2.0
+    mem_limit: 1g
+    shm_size: 128m
     environment:
       POSTGRES_DB: postgres
       POSTGRES_USER: postgres
       # Disposable container credential, deliberately not a DEV credential.
       POSTGRES_PASSWORD: isolated-geographic-test-only
     tmpfs:
-      - /var/lib/postgresql/data
+      - /var/lib/postgresql/data:size=512m
     networks: [isolated]
     # No published ports. All SQL is executed inside this container.
     volumes:

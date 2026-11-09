@@ -65,6 +65,10 @@ Coordenadas de consumidores não são coletadas nesta etapa. Não logar pontos/G
 
 ## Auditoria corretiva de 09/11/2026
 
+### Execução alternativa no GitHub Actions
+
+Workflow `.github/workflows/postgis-isolated-03c4.yml`: push apenas na branch 03C.4, `ubuntu-24.04`, `contents:read`, checkout/upload-artifact fixados por SHA estável verificado, checagem Docker Compose/pwsh, image digest e logs de homologação/versões/grants preservados por 14 dias. Cleanup `always()` remove containers/volumes; timeout15min, 2CPUs/1GiB, tmpfs512MiB. Não usa secrets, Supabase CLI, `.env` ou conexão DEV; SQL executado somente no container isolado. Ambiente local continua inalterado. Resultado desta alternativa ainda pendente de execução e registro.
+
 **Gate: BLOQUEADA POR AMBIENTE para homologação PostGIS; proposta pronta para revisão SQL, sem autorização de aplicação remota.** Esta seção atualiza o estado dos roteiros acima, sem atribuir resultados de execução ao SQL.
 
 - Asserções: comparações de payload, versão, contagens e privilégios usam `IS DISTINCT FROM` ou helper que rejeita booleano NULL. `assert_coverage` exige os campos obrigatórios de cada decisão, inclusive covered/decision/areaId/ruleVersion/feeCents/priority/exclusionId, sem aceitar ausência ou JSON null. Quatro controles positivos e 36 mutações negativas foram preparados, ainda não executados em PostgreSQL.

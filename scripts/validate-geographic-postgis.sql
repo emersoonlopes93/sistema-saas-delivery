@@ -29,6 +29,7 @@ BEGIN
   END LOOP;
   IF (actual->'covered') IS DISTINCT FROM to_jsonb((actual->>'decision')='allowed')
     THEN RAISE EXCEPTION 'Inconsistent covered flag'; END IF;
+  RAISE NOTICE 'COVERAGE_ASSERTION_PASS: %',actual->>'decision';
 END $$;
 
 -- Mutation tests: every required property must reject absence and JSON null.

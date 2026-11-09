@@ -1,5 +1,9 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Homologação isolada 03C.4 — GitHub Actions (09/11/2026)
+
+Workflow `postgis-isolated-03c4.yml` preparado para push exclusivamente da branch 03C.4, Ubuntu24.04, contents:read, actions fixadas por SHA, Docker/PowerShell verificados e container limitado a 2 CPUs/1GiB. Executa o mesmo runner PowerShell dentro do GitHub, sem secrets Supabase, portas ou conexão DEV. Logs/versões/digest/grants são preservados como artifacts por 14 dias; cleanup sempre executado, inclusive após erro. Resultado ainda aguardando execução real; os resultados históricos abaixo não representam homologação espacial.
+
 ## Auditoria corretiva 03C.4 — 09/11/2026
 
 **Estado: PARCIAL — BLOQUEADA POR AMBIENTE para homologação PostGIS. Proposta disponível para revisão SQL; não aplicada no DEV.** Os registros anteriores abaixo descrevem execuções anteriores e não devem ser interpretados como testes espaciais.
