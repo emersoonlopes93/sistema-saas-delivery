@@ -49,7 +49,13 @@ export async function apiClient<T>(
 
   if (!response.ok) {
     const message = data?.message || 'Falha na requisição';
-    throw new Error(Array.isArray(message) ? message.join(', ') : message);
+    const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & {
+      status?: number;
+      data?: unknown;
+    };
+    error.status = response.status;
+    error.data = data;
+    throw error;
   }
 
   return data as T;

@@ -43,6 +43,21 @@ export const createStoreSchema = z.object({
 
 export type CreateStoreInput = z.infer<typeof createStoreSchema>;
 
+export const updateStoreInputSchema = z.object({
+  name: z.string().trim().min(2, 'O nome da loja deve ter pelo menos 2 caracteres').max(120, 'O nome deve ter no máximo 120 caracteres'),
+  phone: z.string().trim().min(8, 'Telefone de contato deve ter pelo menos 8 dígitos').max(20, 'Telefone inválido'),
+  document: z
+    .string()
+    .trim()
+    .transform(val => val === '' ? null : val)
+    .nullable()
+    .optional(),
+  address: addressSchema.nullable().optional(),
+  expectedUpdatedAt: z.string().optional(),
+});
+
+export type UpdateStoreInput = z.infer<typeof updateStoreInputSchema>;
+
 export const storeResponseSchema = z.object({
   id: z.string().uuid(),
   tenantId: z.string().uuid(),

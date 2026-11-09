@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import { CreateStoreInput } from '@saas/contracts';
+import type { CreateStoreInput, UpdateStoreInput } from '@saas/contracts';
 
 @Injectable()
 export class StoresService {
@@ -94,5 +94,67 @@ export class StoresService {
     });
 
     return store;
+  }
+
+  async update(tenantId: string, storeId: string, userId: string, input: UpdateStoreInput) {
+    const admin = this.supabaseService.getAdminClient();
+
+    const { data: current, error: fetchError } = await admin
+      .from('stores')
+      .select('id, tenant_id, name, slug, phone, document, address, settings, status, created_at, updated_at')
+      .eq('id', storeId)
+      .eq('tenant_id', tenantId)
+      .maybeSingle();
+
+    if (fetchError || !current) {
+      throw new NotFoundException('Loja não encontrada');
+    }
+
+    if (input.expectedUpdatedAt && current.updated_at !== input.expectedUpdatedAt) {
+      throw new ConflictException('A loja foi alterada por outro operador. Atualize e tente novamente.');
+    }
+
+    const updatePayload: Record<string, any> = {
+      name: input.name,
+      phone: input.phone,
+      document: input.document ?? null,
+      address: input.address ?? null,
+      updated_at: new Date().toISOString(),
+    };
+
+    let query = admin
+      .from('stores')
+      .update(updatePayload)
+      .eq('id', storeId)
+      .eq('tenant_id', tenantId);
+
+    if (input.expectedUpdatedAt) {
+      query = query.eq('updated_at', input.expectedUpdatedAt);
+    }
+
+    const { data: updated, error: updateError } = await query
+      .select('*')
+      .maybeSingle();
+
+    if (updateError) {
+      throw new InternalServerErrorException('Erro ao atualizar loja');
+    }
+
+    if (!updated) {
+      throw new ConflictException('Conflito de concorrência: a loja foi alterada por outro operador.');
+    }
+
+    // Registra auditoria
+    await admin.from('audit_logs').insert({
+      tenant_id: tenantId,
+      user_id: userId,
+      action: 'STORE_UPDATED',
+      entity_type: 'stores',
+      entity_id: storeId,
+      old_values: { name: current.name, phone: current.phone, document: current.document, address: current.address },
+      new_values: { name: updated.name, phone: updated.phone, document: updated.document, address: updated.address },
+    });
+
+    return updated;
   }
 }

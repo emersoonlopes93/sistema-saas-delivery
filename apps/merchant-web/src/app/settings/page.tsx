@@ -1,22 +1,216 @@
 'use client';
 
+import * as React from 'react';
 import Link from 'next/link';
-import { ArrowRight, CreditCard, Settings2, Truck } from 'lucide-react';
-import { Card, CardContent, EmptyState } from '@saas/ui';
+import {
+  ArrowRight,
+  Building2,
+  Clock,
+  Palette,
+  Settings2,
+  Store,
+  Truck,
+} from 'lucide-react';
+import { Badge, Card, CardContent, EmptyState } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 
-export default function SettingsPage() {
-  const { storeId, can, catalogEnabled } = useMerchantAdmin();
-  const available = catalogEnabled && can(Permissions.STORE_SETTINGS_MANAGE) && !!storeId;
-  return <div className="space-y-7">
-    <PageHeader eyebrow="Configurações" title="Configurações da loja" description="Ajuste somente as opções já disponíveis para a unidade ativa. Configurações da empresa e novas regras de entrega serão adicionadas em fases futuras." />
-    {!available ? <EmptyState title="Configurações indisponíveis" description="Selecione uma loja e verifique sua permissão para administrar atendimento e entrega." icon={Settings2} /> : <section className="grid gap-4 lg:grid-cols-2">
-      <Link href="/settings/orders" className="group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
-        <Card className="h-full transition-colors group-hover:border-primary/50"><CardContent className="flex gap-4 p-5 sm:p-6"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><Truck className="h-5 w-5" /></span><span className="min-w-0 flex-1"><span className="block text-base font-semibold">Atendimento e entrega</span><span className="mt-1 block text-sm leading-6 text-muted-foreground">Modalidades, pagamentos e zonas de entrega da loja ativa.</span></span><ArrowRight className="mt-1 h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-primary" /></CardContent></Card>
-      </Link>
-      <Card className="border-dashed"><CardContent className="flex gap-4 p-5 sm:p-6"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground"><CreditCard className="h-5 w-5" /></span><span><span className="block text-base font-semibold">Mais configurações em breve</span><span className="mt-1 block text-sm leading-6 text-muted-foreground">Dados comerciais, identidade e horários serão liberados com persistência e permissões próprias na Fase 03C.3.</span></span></CardContent></Card>
-    </section>}
-  </div>;
+export default function SettingsHubPage() {
+  const { tenantName, storeId, stores, can, catalogEnabled } = useMerchantAdmin();
+
+  const activeStore = stores.find((s) => s.id === storeId);
+  const canAccessSettings =
+    catalogEnabled &&
+    (can(Permissions.STORE_SETTINGS_MANAGE) ||
+      can(Permissions.STORE_UPDATE) ||
+      can(Permissions.TENANT_UPDATE) ||
+      can(Permissions.TENANT_VIEW) ||
+      can(Permissions.STORE_VIEW));
+
+  if (!canAccessSettings) {
+    return (
+      <div className="space-y-7">
+        <PageHeader
+          eyebrow="Configurações"
+          title="Central de configurações"
+          description="Gerencie os dados cadastrais da empresa, informações da unidade ativa e regras de atendimento e entrega."
+        />
+        <EmptyState
+          title="Acesso não autorizado"
+          description="Você não possui permissões administrativas para gerenciar as configurações deste estabelecimento."
+          icon={Settings2}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-7">
+      <PageHeader
+        eyebrow="Configurações"
+        title="Configurações da loja"
+        description="Gerencie os dados cadastrais da empresa, informações da unidade ativa e regras operacionais de atendimento e entrega."
+      />
+
+      <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+        {/* Card: Empresa (Tenant) */}
+        <Link
+          href="/settings/company"
+          className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+        >
+          <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+            <CardContent className="flex flex-col justify-between p-6">
+              <div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
+                    <Building2 className="h-6 w-6" />
+                  </span>
+                  <Badge variant="outline" className="border-primary/30 text-xs font-semibold text-primary">
+                    Escopo Empresa
+                  </Badge>
+                </div>
+                <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                  Dados da empresa
+                </h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                  Razão social, CNPJ matriz, fuso horário e dados globais da organização.
+                </p>
+              </div>
+
+              <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground">
+                <span className="truncate max-w-[180px] font-semibold text-foreground">
+                  {tenantName || 'Empresa ativa'}
+                </span>
+                <span className="flex items-center gap-1 text-primary group-hover:underline">
+                  Gerenciar
+                  <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+        </Link>
+
+        {/* Card: Unidade (Store) */}
+        <Link
+          href="/settings/store"
+          className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+        >
+          <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+            <CardContent className="flex flex-col justify-between p-6">
+              <div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                    <Store className="h-6 w-6" />
+                  </span>
+                  <Badge variant="outline" className="border-emerald-500/30 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    Escopo Unidade
+                  </Badge>
+                </div>
+                <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                  Dados da unidade
+                </h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                  Nome fantasia, telefone/WhatsApp comercial, CNPJ filial e endereço completo.
+                </p>
+              </div>
+
+              <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground">
+                <span className="truncate max-w-[180px] font-semibold text-foreground">
+                  {activeStore?.name || 'Selecione uma loja'}
+                </span>
+                <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 group-hover:underline">
+                  Gerenciar
+                  <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+        </Link>
+
+        {/* Card: Atendimento e Entrega */}
+        <Link
+          href="/settings/orders"
+          className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+        >
+          <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+            <CardContent className="flex flex-col justify-between p-6">
+              <div>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                    <Truck className="h-6 w-6" />
+                  </span>
+                  <Badge variant="outline" className="border-blue-500/30 text-xs font-semibold text-blue-600 dark:text-blue-400">
+                    Atendimento
+                  </Badge>
+                </div>
+                <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                  Atendimento e entrega
+                </h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                  Modalidades de pedido (delivery e retirada), formas de pagamento e taxas de entrega.
+                </p>
+              </div>
+
+              <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground">
+                <span>Configurações ativas</span>
+                <span className="flex items-center gap-1 text-blue-600 dark:text-blue-400 group-hover:underline">
+                  Acessar
+                  <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+        </Link>
+      </div>
+
+      {/* Propostas Arquiteturais (Pending Migration Gate) */}
+      <div className="pt-4">
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Recursos Arquiteturais Modelados (Aguardando Liberação de Migração)
+        </h3>
+        <div className="mt-3 grid gap-5 md:grid-cols-2">
+          {/* Horários de Funcionamento */}
+          <Card className="border border-dashed border-border/80 bg-muted/20">
+            <CardContent className="flex gap-4 p-5">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+                <Clock className="h-5 w-5" />
+              </span>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-semibold text-foreground">Horários de funcionamento</h4>
+                  <Badge variant="secondary" className="text-[10px]">
+                    Proposta DDL
+                  </Badge>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Tabela relacional <code className="text-[11px] font-mono text-foreground">store_operating_hours</code> modelada na ADR 012. Permite múltiplos turnos diários, pausas e status operacional dinâmico.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Identidade Visual / Branding */}
+          <Card className="border border-dashed border-border/80 bg-muted/20">
+            <CardContent className="flex gap-4 p-5">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+                <Palette className="h-5 w-5" />
+              </span>
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-semibold text-foreground">Identidade visual e branding</h4>
+                  <Badge variant="secondary" className="text-[10px]">
+                    Proposta DDL
+                  </Badge>
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Bucket isolado <code className="text-[11px] font-mono text-foreground">merchant-branding</code> e atributos de logotipo/banner especificados na arquitetura para futura ativação.
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
 }

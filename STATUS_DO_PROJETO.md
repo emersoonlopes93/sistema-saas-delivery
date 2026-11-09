@@ -1,5 +1,47 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Fase 03C.3 — Configurações da Empresa e das Unidades (08/11/2026)
+
+**Estado: Concluída e homologada no ambiente de desenvolvimento (08/11/2026).** Segregação modular das configurações do painel administrativo entre os escopos **Empresa (Tenant)**, **Unidade (Loja)** e **Atendimento e Entrega**, com blindagem de concorrência otimista ponta a ponta (`expectedUpdatedAt`), isolamento estrito de permissões RBAC (`tenant:update` exclusivo para `owner`, `store:update` para `owner`/`admin`), auditoria centralizada (`TENANT_UPDATED`, `STORE_UPDATED`), resiliência completa a troca de loja no cliente e gates de migração claramente demarcados.
+
+- **Arquitetura & Especificações (`docs/03c/03C3_SETTINGS_ARCHITECTURE.md`):**
+  - Matriz de escopo e imutabilidade: `slug`, `id`, `created_at` e `status` da empresa e da unidade são estritamente imutáveis via endpoints de configuração; criação e transições de status permanecem reservadas a fluxos dedicados (onboarding, lifecycle administrativo).
+  - Protocolo de concorrência otimista: tanto a entidade `tenants` quanto `stores` exigem opcionalmente `expectedUpdatedAt` nos payloads de atualização (`updateTenantInputSchema` e `updateStoreInputSchema`). Caso o timestamp no banco tenha sido modificado por outra sessão ou processo concorrente, a API aborta a operação retornando `HTTP 409 ConflictException` acompanhada do timestamp mais recente, prevenindo perda de atualizações concomitantes (lost updates). No frontend, banners informativos contextuais com botão de recarga forçada (`Recarregar dados`) permitem sincronização imediata.
+  - Isolamento RBAC e Multi-Tenant:
+    - `PATCH /tenants/current`: protegido por `@RequirePermissions(Permissions.TENANT_UPDATE)`, restrito estritamente a usuários com role `owner` no tenant ativo; tentativas por `admin` ou `staff` são bloqueadas com `HTTP 403 Forbidden`.
+    - `PATCH /stores/:id`: protegido por `@RequirePermissions(Permissions.STORE_UPDATE)`, permitido para `owner` e `admin`; validação estrita de escopo multi-tenant (`tenant_id = :tenantId AND id = :id`), rejeitando tentativas de alteração em lojas de outros tenants com `HTTP 404 NotFoundException` (sem vazamento de metadados relacionais).
+  - Trilha de Auditoria: todas as mutações bem-sucedidas em tenants e stores geram registros imutáveis na tabela `audit_logs` (`action: 'TENANT_UPDATED'` e `action: 'STORE_UPDATED'`) capturando o ator (`user_id`), entidade, tenant e dados alterados.
+  - Resiliência na navegação e troca de unidade:
+    - Barramento de eventos unificado (`saas:store-change`) sincroniza o estado da página `/settings/store` com o seletor do cabeçalho global; troca de loja descarta dados não salvos da loja anterior e reidrata os dados da nova unidade sem vazamento de estado.
+    - Preservação da rota `/settings/orders` (Fase 03C.1) sob o hub unificado de configurações em `/settings`.
+  - Gate de Migração & Proposta DDL (`supabase/migrations/proposals/20261109000000_store_operating_hours_and_status.sql`):
+    - Especificação DDL e RLS para tabelas pendentes de horário de funcionamento (`store_operating_hours`), status operacional (`store_operating_status`) e bucket privado de identidade visual (`merchant-branding`).
+    - Status: **PROPOSTA DOCUMENTADA — GATE PENDENTE DE AUTORIZAÇÃO DO PROPRIETÁRIO**. Nenhuma migration foi aplicada remotamente no banco Supabase DEV sem autorização expressa.
+
+- **Frontend & Telas Administrativas (`apps/merchant-web`):**
+  - `/settings`: Hub modular com navegação em cards para Configurações da Empresa, Configurações da Unidade, Atendimento e Entrega, além de cartões informativos sobre módulos em roadmap (Horários de Funcionamento e Identidade Visual).
+  - `/settings/company`: Edição de razão social / nome da empresa, documento (CNPJ/CPF) com sanitização, e visualização de dados imutáveis (slug comercial, status e data de criação). Modo somente-leitura automático para usuários sem permissão `owner`.
+  - `/settings/store`: Edição de nome da unidade, telefone comercial / WhatsApp, CNPJ/documento da filial, e endereço estruturado completo (CEP, logradouro, número, complemento, bairro, cidade e seletor UF dos 27 estados da federação).
+
+- **Validações e Testes Automatizados:**
+  - Build do monorepo: `pnpm -r run build` concluído com EXIT 0 em todos os 11 pacotes e apps (`@saas/api`, `@saas/merchant-web`, `@saas/storefront`, `@saas/ui`, `@saas/contracts`, etc.).
+  - Testes Unitários da API (`apps/api/src/settings.service.test.ts`): 9/9 testes passando, cobrindo validação de schemas Zod, mutações de tenant/loja, rejeição de concorrência com 409 Conflict, rejeição cross-tenant com 404 Not Found e geração de trilha de auditoria.
+  - Testes Conectados no Supabase DEV (`apps/api/src/settings-connected.test.ts`): 8/8 cenários executados com persistência real no PostgreSQL:
+    - Cenário 1: Consulta completa de tenant via `TenantsService.getDetails`.
+    - Cenário 2: Atualização de tenant com persistência real em `tenants` e registro em `audit_logs`.
+    - Cenário 3: Bloqueio de concorrência otimista em tenant via `expectedUpdatedAt` defasado (`ConflictException` 409).
+    - Cenário 4: Consulta de loja com escopo multi-tenant via `StoresService.findById`.
+    - Cenário 5: Atualização de loja com endereço estruturado em `stores` e registro em `audit_logs`.
+    - Cenário 6: Bloqueio de concorrência otimista em loja via `expectedUpdatedAt` defasado (`ConflictException` 409).
+    - Cenário 7: Isolamento multi-tenant estrito (tentativa de atualizar loja secundária sob outro tenant rejeitada com `NotFoundException`).
+    - Cenário 8: Imutabilidade comprovada de slugs e status.
+    - Teardown com integridade referencial: exclusão estrita por UUIDs exatos (`audit_logs`, `store_order_settings`, `stores`, `tenants`, `profiles`, `auth.users`). Contagem residual no Supabase DEV = 0 lojas e 0 tenants das fixtures criadas.
+  - Suíte completa de testes da API: `pnpm --filter api test` concluído com EXIT 0 (97/97 testes passando sem falhas).
+  - Testes E2E no Playwright:
+    - `settings.spec.cjs`: 1 passed (39.5s) — fluxo completo de onboarding, navegação no hub `/settings`, edição e persistência de dados da empresa em `/settings/company`, edição e persistência de endereço e contatos em `/settings/store`, integração com `/settings/orders`, e teardown estrito por UUID com 0 resíduos.
+    - `authenticated-flow.spec.cjs`: 1 passed (4.3m) — regressão completa do sistema sem quebras.
+  - Auditoria e integridade do banco DEV: todos os 11 tenants legados pré-existentes (`Hamburgueria Premium <id>`) e os 143 registros pré-existentes de imagens permanecem intactos.
+
 ## Fase 03C.2 — Editor Integrado de Produtos (08/11/2026)
 
 **Estado: Concluída e homologada no ambiente de desenvolvimento (08/11/2026).** Implementação da experiência comercial unificada de cadastro e edição de produtos, com gate transacional atômico no PostgreSQL via RPC, concorrência otimista ponta a ponta, blindagem estrita de criação e proteção de endpoints legados.
