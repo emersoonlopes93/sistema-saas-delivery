@@ -1,6 +1,6 @@
 # Homologação espacial isolada — 03C.4
 
-Estado em 09/11/2026: **preparado, não executado**. Docker/Podman/PostgreSQL/psql não estão instalados/disponíveis; WSL não está instalado. Nenhuma instalação de software foi autorizada ou realizada. Não há versão PostgreSQL/PostGIS executada neste ambiente. O runner recusou execução com exit 1 antes de qualquer SQL.
+Estado em 09/11/2026: **homologado no GitHub Actions**, [run42577778011](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/42577778011), PostgreSQL17.11/PostGIS3.7.0 em `extensions`, `POSTGIS_ISOLATED_EXIT_CODE=0`. 11 assertivas de cobertura +30 de geometria/segurança/integridade, 36 mutações negativas rejeitadas e concorrência em duas sessões aprovadas. Sem falhas. Logs/limitações completos no STATUS/ADR013. O computador local continua sem Docker/PostgreSQL/psql/WSL: nenhum software instalado. Nenhuma conexão Supabase utilizada.
 
 ## Execução reproduzível quando houver Docker
 
@@ -24,7 +24,7 @@ docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml stop
 
 Os dados tmpfs desaparecem ao parar o container. Uma execução nova precisa de um banco novo; o preflight recusa reaplicar a proposta sobre um banco já migrado. Não alterar o destino para reaproveitar o roteiro contra Supabase. Não executar baseline/proposta manualmente em DEV.
 
-## Matriz preparada, ainda sem resultados PostgreSQL
+## Matriz executada no container (limites de evidência preservados)
 
 | Casos solicitados | Roteiro / limite da evidência |
 | --- | --- |
@@ -36,11 +36,11 @@ Os dados tmpfs desaparecem ao parar o container. Uma execução nova precisa de 
 | 26–30: concorrência/versão/auditoria | `concurrency.sh`: dois processos psql, UPDATE mesma versão, um WIN e um CONFLICT (zero linhas), versão 2, taxa 600, exatamente INSERT+UPDATE no audit. Não é HTTP 200/409. |
 | 31–32: rollback e rejeição sem audit | Revogação temporária de INSERT no audit para forçar erro 42501 e verificar rollback; UPDATE obsoleto sem incremento/audit. Tudo em transação revertida. |
 
-O helper `assert_coverage` compara todos os campos obrigatórios com `IS DISTINCT FROM`. O roteiro inclui quatro respostas válidas e **36 mutações negativas planejadas** (ausência/null/JSON incompleto), que precisam falhar. Esses números descrevem o roteiro, não testes executados.
+O helper `assert_coverage` compara todos os campos obrigatórios com `IS DISTINCT FROM`. Os quatro controles positivos e **36 mutações negativas** (ausência/null/JSON incompleto) foram executados com os resultados esperados. A contagem de 11 assertivas de cobertura inclui esses quatro controles e sete chamadas de regras reais.
 
 ## Revisão de privilégios
 
-A proposta mantém funções `SECURITY INVOKER`, `search_path=''`, nomes qualificados, RLS habilitada e nenhum acesso direto para anon/authenticated. service_role recebe apenas SELECT/INSERT/UPDATE nas áreas/modos, SELECT/INSERT no audit e EXECUTE no resolvedor. Não recebe DELETE nem EXECUTE direto nos triggers privados, tampouco novo USAGE em private. Os triggers são vinculados por OID pelo proprietário da migration; a checagem de EXECUTE ocorre na criação do trigger no PostgreSQL 17. A validação preparada testa a invocação real com service_role sem private.USAGE. **Essa hipótese de runtime ainda precisa ser comprovada neste harness** antes de aprovar aplicação remota.
+A proposta mantém funções `SECURITY INVOKER`, `search_path=''`, nomes qualificados, RLS habilitada e nenhum acesso direto para anon/authenticated. service_role recebe apenas SELECT/INSERT/UPDATE nas áreas/modos, SELECT/INSERT no audit e EXECUTE no resolvedor. Não recebe DELETE nem EXECUTE direto nos triggers privados, tampouco novo USAGE em private. Os triggers são vinculados por OID pelo proprietário da migration; a checagem de EXECUTE ocorre na criação do trigger no PostgreSQL 17. **Runtime comprovado no container**: service_role executou INSERT/UPDATE com os triggers e auditoria sem private.USAGE. Isso não concede autorização de aplicação DEV.
 
 O ator vem do backend autorizado na futura integração; constraints/FKs não comprovam que corresponde ao usuário de uma requisição. O backend deverá validar identidade/RBAC/entitlement, incluir tenant/store/id/version no UPDATE e converter zero linhas em HTTP 409. Nenhuma dessas rotas foi adicionada aqui.
 

@@ -2,7 +2,19 @@
 
 ## Homologação isolada 03C.4 — GitHub Actions (09/11/2026)
 
-Workflow `postgis-isolated-03c4.yml` preparado para push exclusivamente da branch 03C.4, Ubuntu24.04, contents:read, actions fixadas por SHA, Docker/PowerShell verificados e container limitado a 2 CPUs/1GiB. Executa o mesmo runner PowerShell dentro do GitHub, sem secrets Supabase, portas ou conexão DEV. Logs/versões/digest/grants são preservados como artifacts por 14 dias; cleanup sempre executado, inclusive após erro. Resultado ainda aguardando execução real; os resultados históricos abaixo não representam homologação espacial.
+**HOMOLOGAÇÃO SQL ISOLADA APROVADA — proposta disponível para nova auditoria, sem autorização de migration DEV. A Fase 03C.4 continua parcial, com backend espacial não integrado.**
+
+Workflow `postgis-isolated-03c4.yml`: push exclusivamente da branch 03C.4, Ubuntu24.04, contents:read, actions fixadas por SHA, Docker/PowerShell verificados, timeout15min e container limitado a 2 CPUs/1GiB. Sem secrets Supabase, portas ou conexão DEV. Logs/versões/digest/grants preservados por 14 dias, cleanup always.
+
+- Execução real [42577778011](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/42577778011): **success**, commit testado `b54120101a17e81418a0f3dcc38cfaf559500999`; `POSTGIS_ISOLATED_EXIT_CODE=0`. Primeira tentativa aprovada; nenhuma asserção enfraquecida.
+- Versões reais: PostgreSQL **17.11** (Debian 17.11-1.pgdg13+2), PostGIS **3.7.0**, instalado em **extensions**; Ubuntu24.04.5, PowerShell7.6.9, Compose2.38.2. Imagem `postgis/postgis:17-3.7`, digest `sha256:e11c40a6b74adfcdc703ab92094a0d36254eb3e4e2e3e0981b39dbfbff8cca56`.
+- Contagens instrumentadas: **11 assertivas positivas de cobertura, 30 assertivas de geometria/segurança/integridade, 36 mutações negativas corretamente rejeitadas e 1 cenário concorrente**, zero falhas. Rejeições SQLSTATE também verificadas pelo roteiro, sem contagem adicional publicada. Migration aplicada somente no container, suites transacionais revertidas e fixture concorrente removido por UUID exato.
+- Segurança comprovada no baseline isolado: RLS nas três tabelas, nenhuma policy permissiva, anon/authenticated sem acesso; funções INVOKER/search_path vazio. service_role executou INSERT/UPDATE/resolvedor e os triggers sem USAGE em private nem EXECUTE direto dos triggers. Audit registrou ator/versões; falha 42501 no audit reverteu UPDATE. Concorrência: um WIN/um CONFLICT (zero linhas), versão2/taxa600 e exatamente dois audits (INSERT+UPDATE). Isso não equivale a HTTP409/RBAC espacial.
+- Resolvedor: Polygon/MultiPolygon/buracos/fronteiras/raio/faixa, exclusões ativa/inativa, prioridade/taxa/data/UUID e LEGACY/SHADOW aprovados; geometrias inválidas/excessivas recusadas. EXPLAIN dos predicados mostrou `delivery_areas_geometry_gist` e `delivery_areas_center_gist`; seqscan foi desligado e fixtures são pequenos, portanto desempenho do resolvedor completo permanece pendente.
+- [Artifact conferido](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/42577778011/artifacts/13655612732): 8 arquivos, ZIP aberto e SHA256 verificado `693c5166422cd6c559413ca2d03fca5fb56fa27961610c771ab44f6935b4a20e`. Evidência final: zero tenants/áreas/audits residuais, zona500/pedido1500 sentinelas preservados. Container/rede removidos com sucesso.
+- Ajustes SQL nesta execução: instrumentação de notices e novo roteiro somente leitura de evidências. **Nenhuma alteração funcional na proposta DDL auditada em `856f4ce` foi necessária.** Nenhuma alteração em migrations aplicadas, checkout ou zonas comerciais.
+
+Não houve conexão com Supabase nesta execução nem instalação local. Última leitura anterior permanece a referência DEV: 319 tenants/154 zonas/597 pedidos, sem PostGIS/tabelas geográficas, 17 migrations. Nenhuma ação deste workflow acessa ou altera esses dados. Próximo gate: revisão independente da proposta e autorização explícita antes de qualquer migration DEV; endpoints/guards/HTTP409 espaciais e checkout geográfico continuam fora desta homologação. Sem PR nova, merge ou 03C.5.
 
 ## Auditoria corretiva 03C.4 — 09/11/2026
 
