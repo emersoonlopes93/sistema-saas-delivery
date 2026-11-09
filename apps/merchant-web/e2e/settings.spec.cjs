@@ -157,9 +157,9 @@ test('E2E: Central de Configurações - Empresa, Unidade, Concorrência de Troca
     await expect(page.locator('#addr-neighborhood')).toHaveValue('Cerqueira César');
 
     // --------------------------------------------------------------------------
-    // E. RESILIÊNCIA A TROCA RÁPIDA DE LOJA E RESPOSTAS FORA DE ORDEM
+    // E. RESILIÊNCIA A TROCA RÁPIDA DE LOJA, RESPOSTAS FORA DE ORDEM E TRANSIÇÃO DE TELEFONE LEGADO
     // --------------------------------------------------------------------------
-    // Create a second store for the same tenant (with null address to also verify no invented city/state)
+    // Create a second store for the same tenant (with legacy 8-digit phone and null address)
     const secondStoreId = crypto.randomUUID();
     createdStoreIds.push(secondStoreId);
     const secondStoreName = `Filial Campinas ${unique}`;
@@ -168,7 +168,7 @@ test('E2E: Central de Configurações - Empresa, Unidade, Concorrência de Troca
       tenant_id: createdTenantId,
       name: secondStoreName,
       slug: `filial-campinas-${unique}`,
-      phone: '19991112222',
+      phone: '33334444', // Legacy 8-digit phone without DDD
       document: null,
       address: null,
       status: 'active',
@@ -199,13 +199,39 @@ test('E2E: Central de Configurações - Empresa, Unidade, Concorrência de Troca
     await page.waitForTimeout(1600);
     expect(delayedStoreACount).toBeGreaterThanOrEqual(1);
 
-    // Form MUST show Store B (secondStoreName) and empty city/state (never invented 'São Paulo' / 'SP')
+    // Form MUST show Store B (secondStoreName), legacy phone '33334444' and empty city/state (never invented 'São Paulo' / 'SP')
     await expect(page.locator('#store-name')).toHaveValue(secondStoreName);
-    await expect(page.locator('#store-phone')).toHaveValue('19991112222');
+    await expect(page.locator('#store-phone')).toHaveValue('33334444');
     await expect(page.locator('#addr-city')).toHaveValue('');
     await expect(page.locator('#addr-state')).toHaveValue('');
 
     await page.unroute(storeARoutePattern);
+
+    // E.1: Store with legacy 8-digit phone updating ONLY the name -> succeeds and preserves legacy phone
+    const renamedSecondStore = `Filial Campinas Centro ${unique}`;
+    await page.locator('#store-name').fill(renamedSecondStore);
+    await page.getByRole('button', { name: 'Salvar alterações' }).click();
+    await expect(page.getByText('Dados da unidade atualizados com sucesso!')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#store-phone')).toHaveValue('33334444');
+
+    // E.2: Explicit alteration of phone to an invalid value (9 digits without DDD) -> rejected
+    await page.locator('#store-phone').fill('999998888');
+    await page.getByRole('button', { name: 'Salvar alterações' }).click();
+    await expect(page.getByText('Informe um telefone de contato válido com DDD.')).toBeVisible();
+    // Restore untouched legacy phone
+    await page.locator('#store-phone').fill('33334444');
+
+    // E.3: Updating address without modifying other commercial data (name, legacy phone, document preserved)
+    await page.locator('#addr-street').fill('Av. Francisco Glicério');
+    await page.locator('#addr-number').fill('500');
+    await page.locator('#addr-city').fill('Campinas');
+    await page.locator('#addr-state').selectOption('SP');
+    await page.getByRole('button', { name: 'Salvar alterações' }).click();
+    await expect(page.getByText('Dados da unidade atualizados com sucesso!')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#store-name')).toHaveValue(renamedSecondStore);
+    await expect(page.locator('#store-phone')).toHaveValue('33334444');
+    await expect(page.locator('#addr-city')).toHaveValue('Campinas');
+    await expect(page.locator('#addr-state')).toHaveValue('SP');
 
     // --------------------------------------------------------------------------
     // F. ATENDIMENTO E ENTREGA (/settings/orders)

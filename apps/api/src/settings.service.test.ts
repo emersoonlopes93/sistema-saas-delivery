@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { TenantsService } from './modules/tenants/tenants.service.js';
-import { StoresService, mergeAddress } from './modules/stores/stores.service.js';
+import { StoresService, mergeAddress, assertValidMergedAddress } from './modules/stores/stores.service.js';
 import {
   updateTenantInputSchema,
   updateStoreInputSchema,
@@ -477,6 +477,126 @@ test('StoresService.update & mergeAddress: partial update preserves untouched fi
   // Audit minimizes PII: only logs changed keys for address, not full street/number values
   assert.deepEqual(auditLogs[0].new_values.address_changed_keys, ['number']);
   assert.equal(auditLogs[0].new_values.address, undefined);
+
+  // Merged address integrity check: removing city or state when other address keys remain -> BadRequestException
+  assert.throws(
+    () => assertValidMergedAddress(mergeAddress(existingAddr, { city: null })),
+    (err: any) => err instanceof BadRequestException && err.message.includes('cidade e UF')
+  );
+  assert.throws(
+    () => assertValidMergedAddress(mergeAddress(existingAddr, { state: null })),
+    (err: any) => err instanceof BadRequestException && err.message.includes('cidade e UF')
+  );
+  // Clearing the entire address to null is valid
+  assert.doesNotThrow(() => assertValidMergedAddress(null));
+
+  await assert.rejects(
+    () =>
+      service.update('t-123', 's-123', 'user-abc', {
+        address: { city: null },
+        expectedUpdatedAt: VALID_TS,
+      }),
+    BadRequestException
+  );
+});
+
+test('StoresService.update: legacy 8- or 9-digit phone is preserved when updating only name or address, while explicit invalid phone is rejected', async () => {
+  const storeWithLegacy8DigitPhone = {
+    id: 's-legacy-8',
+    tenant_id: 't-123',
+    name: 'Loja Legada 8 Digitos',
+    slug: 'loja-legada-8',
+    phone: '33334444', // legacy 8-digit phone without DDD
+    document: '12345678000195',
+    address: { city: 'Campinas', state: 'SP' },
+    settings: {},
+    status: 'active',
+    created_at: '2026-11-01T00:00:00Z',
+    updated_at: VALID_TS,
+  };
+
+  let capturedPatch: any = null;
+  const fakeAdmin = {
+    from(table: string) {
+      if (table === 'stores') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: storeWithLegacy8DigitPhone, error: null }),
+              }),
+            }),
+          }),
+          update: (payload: any) => {
+            capturedPatch = payload;
+            return {
+              eq: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    select: () => ({
+                      maybeSingle: async () => ({
+                        data: { ...storeWithLegacy8DigitPhone, ...payload, updated_at: '2026-11-08T14:30:00Z' },
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              }),
+            };
+          },
+        };
+      }
+      if (table === 'audit_logs') {
+        return { insert: async () => ({ error: null }) };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    },
+  };
+
+  const service = new StoresService({ getAdminClient: () => fakeAdmin } as any);
+
+  // 1. Store with legacy 8-digit phone updating ONLY name -> succeeds and preserves legacy phone
+  const parsedNameOnly = updateStoreInputSchema.safeParse({
+    name: 'Loja Legada Renomeada',
+    expectedUpdatedAt: VALID_TS,
+  });
+  assert.equal(parsedNameOnly.success, true);
+  if (parsedNameOnly.success) {
+    const res1 = await service.update('t-123', 's-legacy-8', 'user-abc', parsedNameOnly.data);
+    assert.deepEqual(capturedPatch, { name: 'Loja Legada Renomeada' });
+    assert.equal(res1.name, 'Loja Legada Renomeada');
+    assert.equal(res1.phone, '33334444');
+    assert.equal(res1.document, '12345678000195');
+  }
+
+  // 2. Explicit modification of phone to an invalid value (8 or 9 digits without DDD) -> rejected
+  const invalid8DigitPhone = updateStoreInputSchema.safeParse({
+    phone: '33334444',
+    expectedUpdatedAt: VALID_TS,
+  });
+  assert.equal(invalid8DigitPhone.success, false);
+
+  const invalid9DigitPhone = updateStoreInputSchema.safeParse({
+    phone: '988887777',
+    expectedUpdatedAt: VALID_TS,
+  });
+  assert.equal(invalid9DigitPhone.success, false);
+
+  // 3. Updating address without modifying other commercial data (name, legacy phone, document preserved)
+  const parsedAddressOnly = updateStoreInputSchema.safeParse({
+    address: { street: 'Av. Brasil', number: '500', city: 'Campinas', state: 'SP' },
+    expectedUpdatedAt: VALID_TS,
+  });
+  assert.equal(parsedAddressOnly.success, true);
+  if (parsedAddressOnly.success) {
+    const res3 = await service.update('t-123', 's-legacy-8', 'user-abc', parsedAddressOnly.data);
+    assert.deepEqual(Object.keys(capturedPatch), ['address']);
+    assert.equal(res3.name, 'Loja Legada 8 Digitos');
+    assert.equal(res3.phone, '33334444');
+    assert.equal(res3.document, '12345678000195');
+    assert.equal(res3.address.street, 'Av. Brasil');
+    assert.equal(res3.address.number, '500');
+  }
 });
 
 test('StoresService.update: throws NotFoundException if store not found in tenant and ConflictException on stale version', async () => {

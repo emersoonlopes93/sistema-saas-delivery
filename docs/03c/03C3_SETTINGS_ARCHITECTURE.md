@@ -82,10 +82,10 @@ Os contratos `updateTenantInputSchema` e `updateStoreInputSchema` utilizam `.str
   - **Campo ausente (`undefined`):** preserva o valor atualmente persistido no banco de dados (não é incluído no objeto `patch` enviado ao PostgreSQL).
   - **Campo explicitamente `null` (ou string vazia convertida para `null` nos campos anuláveis `document`, `address` e subchaves de `address`):** limpa apenas aquele campo específico. O campo `phone` de loja não permite `null` quando informado, pois telefone comercial é requisito operacional da unidade.
   - **Campo válido informado:** valida, normaliza para o formato canônico e atualiza.
-  - **Merge parcial de `address` (RFC 7396 JSON Merge Patch):** ao enviar um objeto parcial em `address` (ex.: `{ number: "2000", complement: null }`), a função `mergeAddress` preserva todas as chaves existentes não mencionadas (`street`, `neighborhood`, `city`, `state`, `zipCode`), remove apenas as chaves com `null` e atualiza as chaves informadas. Nenhum dado cadastral (como cidade `"São Paulo"` ou UF `"SP"`) é inventado pelo frontend ou pelo backend.
-- **Estratégia de transição para dados legados:**
-  - As validações estritas de dígitos verificadores de CPF/CNPJ (`isValidCPF`, `isValidCNPJ`), formato de telefone com DDD (`normalizeBrazilianPhone`, 10 ou 11 dígitos) e CEP (`normalizeCEP`, 8 dígitos) incidem **exclusivamente sobre os campos efetivamente enviados na mutação**.
-  - Caso um registro legado possua um documento ou telefone antigo fora do formato atual, o operador pode atualizar qualquer outro campo (ex.: nome ou endereço) sem reenviar o campo legado.
+  - **Merge parcial de `address` (RFC 7396 JSON Merge Patch) e integridade do endereço resultante:** ao enviar um objeto parcial em `address` (ex.: `{ number: "2000", complement: null }`), a função `mergeAddress` preserva todas as chaves existentes não mencionadas (`street`, `neighborhood`, `city`, `state`, `zipCode`), remove apenas as chaves com `null` e atualiza as chaves informadas. Nenhum dado cadastral (como cidade `"São Paulo"` ou UF `"SP"`) é inventado pelo frontend ou pelo backend. Em seguida, `assertValidMergedAddress` verifica que, se o endereço resultante não for `null`, ele **obrigatoriamente** possui `city` não vazia e `state` (UF brasileira válida de 2 letras); qualquer patch que remova `city` ou `state` deixando outras chaves de endereço órfãs é rejeitado com `HTTP 400 BadRequestException`.
+- **Estratégia de transição para dados legados (Frontend e Backend):**
+  - As validações estritas de dígitos verificadores de CPF/CNPJ (`isValidCPF`, `isValidCNPJ`), formato de telefone com DDD (`normalizeBrazilianPhone`, 10 ou 11 dígitos) e CEP (`normalizeCEP`, 8 dígitos) incidem **exclusivamente sobre os campos efetivamente modificados e enviados na mutação**.
+  - Tanto na API quanto no formulário `/settings/store` (`phoneChanged = trimmedPhone !== (originalStore.phone || '')`), um telefone legado de 8 ou 9 dígitos não modificado permanece preservado e jamais bloqueia atualizações independentes de nome, documento ou endereço. Se o usuário alterar explicitamente o telefone para um valor inválido, a alteração é rejeitada no formulário e na API.
 
 ### 3.3. Controle de Concorrência Otimista Obrigatório (`expectedUpdatedAt`)
 Como `PATCH /tenants/current` e `PATCH /stores/:storeId` são rotas novas introduzidas na Fase 03C.3 (sem clientes legados dependentes da ausência de versão):
@@ -142,12 +142,15 @@ O arquivo `supabase/migrations/proposals/20261109000000_store_operating_hours_an
 
 1. **Consistência entre `tenant_id` e `store_id`:**
    - Garante `UNIQUE (tenant_id, id)` em `public.stores` e utiliza chaves estrangeiras compostas `FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores (tenant_id, id) ON DELETE CASCADE` em todas as três tabelas propostas (`store_operating_hours`, `store_operating_exceptions`, `store_operating_status`), tornando impossível vincular um horário ou status de uma loja a outro `tenant_id`.
-2. **Prevenção de intervalos sobrepostos:**
-   - Utiliza a extensão `btree_gist` com uma coluna gerada `weekly_minute_range int4range` (minutos desde domingo 00:00) e a restrição `EXCLUDE USING gist (store_id WITH =, weekly_minute_range WITH &&) WHERE (is_closed = false)`, impedindo cadastro de turnos conflitantes no mesmo dia ou na virada de noite.
+2. **Prevenção de intervalos sobrepostos (intra-semana e virada de sábado para domingo):**
+   - Utiliza a extensão `btree_gist` com duas colunas geradas:
+     - `weekly_minute_range int4range` (minutos desde domingo 00:00, `0..11520`) com a restrição `excl_store_operating_hours_no_overlap`, impedindo turnos conflitantes no mesmo dia ou na virada de noite de domingo a sábado;
+     - `wrapped_weekly_minute_range int4range` (onde `day_of_week = 0` é projetado em `+10080` minutos, `7 * 1440`) com a restrição `excl_store_operating_hours_no_sunday_wrap_overlap`, impedindo sobreposição entre turnos de sábado com `spans_next_day = true` que invadem a madrugada de domingo (ex.: sáb 22:00–dom 02:00 -> `[9960, 10200)`) e turnos iniciados no próprio domingo (ex.: dom 01:00–06:00 -> `[10140, 10440)`).
 3. **Horários que atravessam a meia-noite:**
-   - Suportados nativamente via `spans_next_day BOOLEAN NOT NULL DEFAULT false`. Quando `spans_next_day = false`, exige `open_time < close_time`; quando `spans_next_day = true` (ex.: 18:00 às 02:00), exige `close_time <= open_time` e projeta o término do intervalo no dia seguinte (`+ 1440` minutos) dentro do `weekly_minute_range`.
-4. **Dias fechados sem horários artificiais:**
+   - Suportados nativamente via `spans_next_day BOOLEAN NOT NULL DEFAULT false`. Quando `spans_next_day = false`, exige `open_time < close_time`; quando `spans_next_day = true` (ex.: 18:00 às 02:00), exige `close_time <= open_time` e projeta o término do intervalo no dia seguinte (`+ 1440` minutos) dentro do `weekly_minute_range` e do `wrapped_weekly_minute_range`.
+4. **Dias fechados sem horários artificiais e exclusão mútua com turnos abertos:**
    - `open_time` e `close_time` são anuláveis (`TIME NULL`), com constraint `chk_operating_hours_closed_nulls` exigindo que `is_closed = true` tenha `open_time IS NULL AND close_time IS NULL`, sem necessidade de inventar horários fictícios para dias sem expediente.
+   - As restrições `excl_store_operating_hours_closed_vs_open` (`EXCLUDE USING gist (store_id WITH =, day_of_week WITH =, (CASE WHEN is_closed THEN 1 ELSE 0 END) WITH <>)`) e `excl_store_operating_exceptions_closed_vs_open` impedem que um marcador de dia fechado (`is_closed = true`) coexista com turnos abertos (`is_closed = false`) no mesmo dia/data para a mesma loja.
 5. **Exceções de calendário:**
    - Tabela `public.store_operating_exceptions` modelada para feriados, fechamentos programados em datas específicas (`exception_date DATE`) ou turnos extraordinários, com a mesma validação de `is_closed` e `spans_next_day`.
 6. **Defaults e compatibilidade com lojas existentes:**

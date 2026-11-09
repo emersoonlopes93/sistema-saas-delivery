@@ -7,15 +7,18 @@
 -- Revisão pós-auditoria independente contemplando:
 -- 1. Consistência relacional estrita entre (tenant_id, store_id) via FK composta em public.stores.
 -- 2. Suporte a dias fechados sem horários artificiais (open_time/close_time NULL quando is_closed = true).
--- 3. Suporte a turnos que atravessam a meia-noite (spans_next_day = true, ex.: 18:00 às 02:00).
--- 4. Prevenção de intervalos sobrepostos na mesma loja via extensão btree_gist e EXCLUDE USING gist.
--- 5. Tabela dedicada para exceções de calendário e feriados (public.store_operating_exceptions).
--- 6. Compatibilidade retroativa e backfill automático para lojas existentes + trigger de provisionamento.
--- 7. Postura de segurança fail-closed (RLS habilitada + REVOKE para anon/authenticated + GRANT service_role).
--- 8. Políticas de Storage controladas pelo backend para o bucket merchant-branding.
+-- 3. Impedimento de coexistência entre marcador de dia fechado (is_closed = true) e turnos abertos
+--    (is_closed = false) para o mesmo (store_id, day_of_week) ou (store_id, exception_date).
+-- 4. Suporte a turnos que atravessam a meia-noite (spans_next_day = true, ex.: 18:00 às 02:00).
+-- 5. Prevenção de intervalos sobrepostos na mesma loja via btree_gist:
+--    - Intra-semana (domingo a sábado) via weekly_minute_range;
+--    - Virada de semana (sábado atravessando meia-noite para domingo vs turnos de domingo)
+--      via wrapped_weekly_minute_range (domingo projetado em +10080 minutos).
+-- 6. Tabela dedicada para exceções de calendário e feriados (public.store_operating_exceptions).
+-- 7. Compatibilidade retroativa e backfill automático para lojas existentes + trigger de provisionamento.
+-- 8. Postura de segurança fail-closed (RLS habilitada + REVOKE para anon/authenticated + GRANT service_role).
 -- ============================================================================
 
--- Extensão necessária para restrição de exclusão de intervalos (prevenção de turnos sobrepostos)
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 -- Garante índice único composto em public.stores(tenant_id, id) caso ainda não exista,
@@ -50,13 +53,29 @@ CREATE TABLE IF NOT EXISTS public.store_operating_hours (
   spans_next_day BOOLEAN NOT NULL DEFAULT false,
   pause_start_time TIME NULL,
   pause_end_time TIME NULL,
-  -- Intervalo em minutos desde domingo 00:00 para detecção exata de sobreposição na semana (0..10080+)
+  -- Intervalo em minutos desde domingo 00:00 (0..11520) para detecção de sobreposição intra-semana
   weekly_minute_range int4range GENERATED ALWAYS AS (
     CASE
       WHEN is_closed OR open_time IS NULL OR close_time IS NULL THEN NULL
       ELSE int4range(
         (day_of_week * 1440) + (EXTRACT(HOUR FROM open_time)::int * 60 + EXTRACT(MINUTE FROM open_time)::int),
         (day_of_week * 1440)
+          + CASE WHEN spans_next_day THEN 1440 ELSE 0 END
+          + (EXTRACT(HOUR FROM close_time)::int * 60 + EXTRACT(MINUTE FROM close_time)::int),
+        '[)'
+      )
+    END
+  ) STORED,
+  -- Intervalo com domingo (day_of_week = 0) projetado em +10080 minutos para detectar sobreposição
+  -- entre turnos de sábado que terminam na madrugada de domingo (ex.: sáb 22:00–dom 02:00 -> [9960, 10200))
+  -- e turnos iniciados no próprio domingo (ex.: dom 01:00–06:00 -> [10140, 10440)).
+  wrapped_weekly_minute_range int4range GENERATED ALWAYS AS (
+    CASE
+      WHEN is_closed OR open_time IS NULL OR close_time IS NULL THEN NULL
+      ELSE int4range(
+        ((CASE WHEN day_of_week = 0 THEN 7 ELSE day_of_week END) * 1440)
+          + (EXTRACT(HOUR FROM open_time)::int * 60 + EXTRACT(MINUTE FROM open_time)::int),
+        ((CASE WHEN day_of_week = 0 THEN 7 ELSE day_of_week END) * 1440)
           + CASE WHEN spans_next_day THEN 1440 ELSE 0 END
           + (EXTRACT(HOUR FROM close_time)::int * 60 + EXTRACT(MINUTE FROM close_time)::int),
         '[)'
@@ -106,16 +125,33 @@ CREATE TABLE IF NOT EXISTS public.store_operating_hours (
     )
   ),
 
-  -- Impede intervalos de atendimento sobrepostos para a mesma loja (inclusive virada de noite intra-semana)
+  -- Impede coexistência de marcador de dia fechado (is_closed = true) e turnos abertos (is_closed = false)
+  -- no mesmo (store_id, day_of_week)
+  CONSTRAINT excl_store_operating_hours_closed_vs_open
+    EXCLUDE USING gist (
+      store_id WITH =,
+      day_of_week WITH =,
+      (CASE WHEN is_closed THEN 1 ELSE 0 END) WITH <>
+    ),
+
+  -- Impede intervalos de atendimento sobrepostos na semana (domingo a sábado)
   CONSTRAINT excl_store_operating_hours_no_overlap
     EXCLUDE USING gist (
       store_id WITH =,
       weekly_minute_range WITH &&
     )
+    WHERE (is_closed = false),
+
+  -- Impede sobreposição na virada de sábado para domingo (sábado spans_next_day vs domingo)
+  CONSTRAINT excl_store_operating_hours_no_sunday_wrap_overlap
+    EXCLUDE USING gist (
+      store_id WITH =,
+      wrapped_weekly_minute_range WITH &&
+    )
     WHERE (is_closed = false)
 );
 
--- Garante no máximo um marcador de "dia fechado" por dia da semana quando não há turnos abertos
+-- Garante no máximo um marcador de "dia fechado" por dia da semana
 CREATE UNIQUE INDEX IF NOT EXISTS uq_store_operating_hours_closed_day
   ON public.store_operating_hours (store_id, day_of_week)
   WHERE (is_closed = true);
@@ -170,8 +206,21 @@ CREATE TABLE IF NOT EXISTS public.store_operating_exceptions (
     )
   ),
 
+  -- Impede coexistência de marcador de data fechada (is_closed = true) e turnos abertos (is_closed = false)
+  -- na mesma data para a mesma loja
+  CONSTRAINT excl_store_operating_exceptions_closed_vs_open
+    EXCLUDE USING gist (
+      store_id WITH =,
+      exception_date WITH =,
+      (CASE WHEN is_closed THEN 1 ELSE 0 END) WITH <>
+    ),
+
   CONSTRAINT uq_store_exception_date_shift UNIQUE (store_id, exception_date, open_time)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_store_operating_exceptions_closed_date
+  ON public.store_operating_exceptions (store_id, exception_date)
+  WHERE (is_closed = true);
 
 CREATE INDEX IF NOT EXISTS idx_store_operating_exceptions_lookup
   ON public.store_operating_exceptions (tenant_id, store_id, exception_date);

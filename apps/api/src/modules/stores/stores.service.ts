@@ -1,12 +1,13 @@
 import {
   Injectable,
+  BadRequestException,
   ConflictException,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import type { CreateStoreInput, StoreAddressPatch, UpdateStoreInput } from '@saas/contracts';
+import { BRAZILIAN_UFS, type CreateStoreInput, type StoreAddressPatch, type UpdateStoreInput } from '@saas/contracts';
 import { buildAuditDiff, versionMatches, type AuditResult } from '../settings-audit.js';
 
 export const STORE_CONFLICT_MESSAGE =
@@ -140,7 +141,11 @@ export class StoresService {
     if (input.name !== undefined) patch.name = input.name;
     if (input.phone !== undefined) patch.phone = input.phone;
     if (input.document !== undefined) patch.document = input.document;
-    if (input.address !== undefined) patch.address = mergeAddress(current.address, input.address);
+    if (input.address !== undefined) {
+      const mergedAddress = mergeAddress(current.address, input.address);
+      assertValidMergedAddress(mergedAddress);
+      patch.address = mergedAddress;
+    }
 
     const { data: updated, error: updateError } = await admin
       .from('stores')
@@ -220,4 +225,21 @@ export function mergeAddress(
     else base[key] = value;
   }
   return Object.keys(base).length > 0 ? base : null;
+}
+
+/**
+ * Garante a integridade estrutural do endereço resultante após o merge parcial:
+ * - `null` é permitido (endereço ausente/removido por completo).
+ * - Se houver qualquer chave de endereço preenchida, `city` e `state` (UF válida)
+ *   devem estar presentes no objeto resultante.
+ */
+export function assertValidMergedAddress(address: Record<string, string> | null): void {
+  if (address === null) return;
+  const city = typeof address.city === 'string' ? address.city.trim() : '';
+  const state = typeof address.state === 'string' ? address.state.trim().toUpperCase() : '';
+  if (!city || !(BRAZILIAN_UFS as readonly string[]).includes(state)) {
+    throw new BadRequestException(
+      'Endereço incompleto: cidade e UF válida são obrigatórias quando o endereço é informado.'
+    );
+  }
 }

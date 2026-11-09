@@ -29,6 +29,7 @@ import {
   LoadingState,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
+import { normalizeBrazilianPhone } from '@saas/contracts';
 import { formatCNPJ, formatCPF, formatPhoneBR } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
@@ -277,14 +278,38 @@ export default function StoreSettingsPage() {
     if (originalStore.id !== storeId || (tenantId && originalStore.tenant_id !== tenantId)) return;
 
     const trimmedName = name.trim();
-    if (trimmedName.length < 2) {
+    const nameChanged = trimmedName !== originalStore.name;
+    if (nameChanged && trimmedName.length < 2) {
       setError('O nome da loja deve ter pelo menos 2 caracteres.');
       return;
     }
 
     const trimmedPhone = phone.trim();
-    if (trimmedPhone.replace(/\D/g, '').length < 10) {
+    const phoneChanged = trimmedPhone !== (originalStore.phone || '');
+    if (phoneChanged && normalizeBrazilianPhone(trimmedPhone) === null) {
       setError('Informe um telefone de contato válido com DDD.');
+      return;
+    }
+
+    const origAddr = originalStore.address || {};
+    const addressPatch: Record<string, string | null> = {};
+    let addressTouched = false;
+    let anyRemainingField = false;
+
+    for (const key of ADDRESS_KEYS) {
+      const currVal = currentAddressFields[key];
+      const origVal = (origAddr[key] as string | undefined) || '';
+      if (currVal !== '') {
+        anyRemainingField = true;
+      }
+      if (currVal !== origVal) {
+        addressTouched = true;
+        addressPatch[key] = currVal === '' ? null : currVal;
+      }
+    }
+
+    if (addressTouched && anyRemainingField && (!currentAddressFields.city || !currentAddressFields.state)) {
+      setError('Endereço incompleto: cidade e UF são obrigatórias quando o endereço é informado.');
       return;
     }
 
@@ -306,32 +331,15 @@ export default function StoreSettingsPage() {
       expectedUpdatedAt: originalStore.updated_at,
     };
 
-    if (trimmedName !== originalStore.name) {
+    if (nameChanged) {
       payload.name = trimmedName;
     }
-    if (trimmedPhone !== (originalStore.phone || '')) {
+    if (phoneChanged) {
       payload.phone = trimmedPhone;
     }
     const trimmedDoc = document.trim();
     if (trimmedDoc !== (originalStore.document || '')) {
       payload.document = trimmedDoc ? trimmedDoc : null;
-    }
-
-    const origAddr = originalStore.address || {};
-    const addressPatch: Record<string, string | null> = {};
-    let addressTouched = false;
-    let anyRemainingField = false;
-
-    for (const key of ADDRESS_KEYS) {
-      const currVal = currentAddressFields[key];
-      const origVal = (origAddr[key] as string | undefined) || '';
-      if (currVal !== '') {
-        anyRemainingField = true;
-      }
-      if (currVal !== origVal) {
-        addressTouched = true;
-        addressPatch[key] = currVal === '' ? null : currVal;
-      }
     }
 
     if (addressTouched) {
