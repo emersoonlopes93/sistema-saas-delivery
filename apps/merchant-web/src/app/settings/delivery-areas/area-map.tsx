@@ -94,6 +94,6 @@ export default function AreaMap({ geometry, areas, onPolygon, onPoint }: Props) 
     <p className="text-sm text-muted-foreground">{mode === 'polygon' ? 'Toque para adicionar vértices; finalize no primeiro ponto. Escape cancela.' : mode === 'select' ? 'Selecione a área desenhada para arrastar ou remover vértices e inserir pontos intermediários.' : 'Arraste para navegar. Clique para informar o centro de um raio.'}</p>
     <div ref={container} className="h-[380px] min-w-0 rounded-xl border border-border bg-muted" aria-label="Editor de mapa sem mapa base" />
     {error && <p role="status">{error}</p>}
-    <p className="text-xs text-muted-foreground">Sem fornecedor aprovado, o mapa base permanece vazio. Traço espesso: seleção; tracejado: bloqueio; contínuo: entrega. As formas representam rascunhos locais. Raios são ilustrativos; a cobertura será validada pelo servidor.</p>
+    <p className="text-xs text-muted-foreground">Sem fornecedor aprovado, o mapa base permanece vazio. Traço espesso: seleção; tracejado: bloqueio; contínuo: entrega. Raios são ilustrativos; a cobertura é calculada pelo servidor.</p>
   </div>;
 }

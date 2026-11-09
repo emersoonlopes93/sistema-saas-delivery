@@ -13,6 +13,8 @@ test('03C.4 UI isolada: importação segura, exportação, mapa, faixa e context
     if(!['localhost','127.0.0.1'].includes(url.hostname))return route.abort('blockedbyclient');
     if(url.pathname==='/api/onboarding/user-tenants')return route.fulfill({json:[{tenantId:tenant,tenantName:'Empresa UI isolada',tenantSlug:'ui-test',tenantStatus:'active',role:'owner',stores}]});
     if(url.pathname==='/api/entitlements')return route.fulfill({json:{activeModules:['catalog']}});
+    if(url.pathname==='/api/delivery-areas')return route.fulfill({json:{items:[],total:0,limit:20,offset:0}});
+    if(url.pathname==='/api/delivery-areas/mode')return route.fulfill({json:{mode:'LEGACY'}});
     if(url.port==='3001')return route.abort('blockedbyclient');
     return route.continue();
   });
@@ -61,8 +63,24 @@ test('03C.4 UI isolada: importação segura, exportação, mapa, faixa e context
     await page.setViewportSize({width,height:900});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     const theme=await page.locator('html').getAttribute('class');await page.getByRole('button',{name:'Alternar tema claro/escuro'}).click();await expect.poll(()=>page.locator('html').getAttribute('class')).not.toBe(theme);
   }
-  await expect(page.getByRole('button',{name:'Salvar na unidade',exact:true})).toBeDisabled();await expect(page.getByRole('button',{name:'Testar cobertura',exact:true})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Salvar na unidade',exact:true})).toBeEnabled();await expect(page.getByRole('button',{name:'Testar cobertura',exact:true})).toBeDisabled();
+  page.once('dialog',dialog=>dialog.accept());
   await page.getByLabel('Loja ativa',{exact:true}).selectOption(stores[1].storeId);
   await expect(page.getByLabel('Nome da área',{exact:true})).toHaveValue('');await expect(page.getByRole('button',{name:/Raio importado|Bloqueio importado|Faixa UI/})).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test('resposta atrasada da loja anterior não substitui a loja atual',async({page})=>{
+  const tenant='10000000-0000-4000-8000-000000000001';const a='20000000-0000-4000-8000-000000000001',b='20000000-0000-4000-8000-000000000002';
+  const stores=[{storeId:a,storeName:'Unidade A',storeSlug:'a'},{storeId:b,storeName:'Unidade B',storeSlug:'b'}];
+  let release;const blocked=new Promise(resolve=>{release=resolve});let observed;const started=new Promise(resolve=>{observed=resolve});let finished;const completed=new Promise(resolve=>{finished=resolve});
+  const item={id:'30000000-0000-4000-8000-000000000001',version:1,createdAt:'2026-11-09T00:00:00Z',updatedAt:'2026-11-09T00:00:00Z',area:{name:'Área antiga A',description:null,effect:'allow',shape:{kind:'radius',center:{longitude:0,latitude:0},radiusMeters:1000},feeCents:500,priority:1,active:true}};
+  await page.route('**/*',async route=>{const url=new URL(route.request().url());if(!['localhost','127.0.0.1'].includes(url.hostname))return route.abort();
+    if(url.pathname==='/api/onboarding/user-tenants')return route.fulfill({json:[{tenantId:tenant,tenantName:'Empresa isolada',tenantSlug:'t',tenantStatus:'active',role:'owner',stores}]});
+    if(url.pathname==='/api/entitlements')return route.fulfill({json:{activeModules:['catalog']}});
+    if(url.pathname==='/api/delivery-areas/mode')return route.fulfill({json:{mode:'LEGACY'}});
+    if(url.pathname==='/api/delivery-areas'){if(route.request().headers()['x-store-id']===a){observed();await blocked;await route.fulfill({json:{items:[item],total:1}}).catch(()=>{});finished();return;}return route.fulfill({json:{items:[],total:0}});}
+    if(url.port==='3001')return route.abort();return route.continue();});
+  await page.goto('http://localhost:3000/settings/delivery-areas');await started;await page.getByLabel('Loja ativa').selectOption(b);await expect(page.getByText('Nenhuma área salva nesta unidade.')).toBeVisible();release();await completed;
+  await expect(page.getByRole('button',{name:/Área antiga A/})).toHaveCount(0);await expect(page.getByLabel('Loja ativa')).toHaveValue(b);
 });

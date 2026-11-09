@@ -1,5 +1,9 @@
 # ADR 013 — Áreas geográficas de entrega (03C.4)
 
+## Integração administrativa — 09/11/2026
+
+O módulo NestJS e o editor agora implementam consulta, criação e alteração versionada de áreas e configuração LEGACY/SHADOW. A autorização utiliza os guards existentes de autenticação, tenant, loja, permissão `STORE_SETTINGS_MANAGE` e entitlement `catalog`; o navegador não recebe `service_role`. A validação integrada e suas limitações estão descritas em [03C4_HTTP_POSTGIS_INTEGRATION.md](03C4_HTTP_POSTGIS_INTEGRATION.md). Os registros abaixo são históricos: afirmações de que a integração HTTP está pendente descrevem o estado anterior desta implantação.
+
 ## Implantação DEV — 09/11/2026
 
 A migration `20261109055653_geographic_delivery_areas.sql`, SHA256 `1455b160dea08c96853a3f488ad07ceeb3d525e515171c01c5465f5ed0b09a0d`, foi copiada sem alteração da proposta homologada e aplicada exclusivamente ao projeto `zuysaglsyixtxszmrlex`. Backup lógico previamente restaurado duas vezes; migration list e dry-run mostraram exclusivamente essa pendência. `db push --remote --skip-vault --yes` EXIT0, sem seeds/roles ou alteração do Vault. A CLI descreve a branch principal como `production`; este é o projeto de desenvolvimento confirmado.

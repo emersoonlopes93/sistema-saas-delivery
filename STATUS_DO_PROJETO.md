@@ -1,5 +1,19 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Integração administrativa geográfica 03C.4 — 09/11/2026
+
+**Implementada e validada em ambiente isolado; auditoria independente pendente.** API NestJS e editor conectados para listar, criar, editar e ativar/desativar áreas versionadas, alterar LEGACY/SHADOW e testar pontos. Os guards existentes, `STORE_SETTINGS_MANAGE` e entitlement `catalog` protegem todos os endpoints; tenant, loja e ator vêm do contexto autorizado. Concorrência é condicional e retorna 409; o editor preserva o rascunho e protege troca de contexto.
+
+No PostgreSQL17.11/PostGIS3.3.7 e PostgREST locais, HTTP conectado comprovou os quatro formatos, SRID, polígonos com buracos, validação, escopo, modos, resultado espacial, auditoria e concorrência; falha forçada da auditoria reverteu a transação. Sessões reais do Supabase Auth local passaram pelos guards e tiveram acesso direto à tabela negado. No Edge, uma jornada integrada com Auth local real, NestJS e PostGIS passou (1/1): login, criação, recarga, edição, conflito, exclusão, SHADOW, ponto, troca de loja, temas e três larguras. Há também regressão visual isolada e jornada com autenticação simulada, que não substituem a validação integrada.
+
+Resultados desta execução: `pnpm -r run build` saída 0; testes unitários selecionados da API 70 aprovados e 2 conectados ignorados nessa execução offline, depois executados em ambiente isolado (3/3 incluindo conversão); contratos 15/15, permissões 5/5, utilitários 4/4; Playwright visual 2/2 e integrado com Auth real 1/1. HTTP também verificou fronteira, prioridade e menor taxa em empate. O teste visual reteve uma listagem da loja anterior até depois da troca; salvamento em voo ainda precisa de teste específico. As suítes conectadas comerciais que poderiam escrever no DEV não foram executadas. A montagem do Auth/PostgREST descartável usada na jornada foi operacional local e ainda não está empacotada como harness reproduzível único.
+
+Ensaio local reversível de 5.000 áreas: listagem 2,920 ms; consulta espacial combinada 8,354 ms; RPC 12,907 ms, com GiST nos planos espaciais e sem forçar seqscan. Esses valores são pontuais, não garantia de produção. Detalhes, endpoints, segurança e limitações em `docs/03c/03C4_HTTP_POSTGIS_INTEGRATION.md`.
+
+Não houve escrita nem criação de fixtures no DEV, nova migration, mudança no checkout ou implantação de produção nesta etapa. As contagens 319/568/154/597/312 e o hash do checkout abaixo são do pós-check anterior, não uma nova medição. A regressão transacional do checkout não foi repetida nesta execução; não há comprovação nova de integração comercial E2E. Rotação da senha DEV anteriormente exposta segue pendente de confirmação. A instalação e o checkout geográfico de produção pertencem a gates futuros; nenhuma PR ou merge foi realizado.
+
+Os registros de implantação abaixo descrevem o estado histórico anterior à integração HTTP.
+
 ## Implantação controlada da infraestrutura geográfica 03C.4 — 09/11/2026
 
 **MIGRATION APLICADA NO DEV; integração HTTP geográfica ainda pendente.** Projeto autorizado `Sistema-SaaS-PRO` / `zuysaglsyixtxszmrlex`. SQL ativo `20261109055653_geographic_delivery_areas.sql` idêntico à proposta e ao commit homologado `8ecfe83b08e8c315e537daeefab69e7d5ca63964`, SHA256 `1455b160dea08c96853a3f488ad07ceeb3d525e515171c01c5465f5ed0b09a0d`.

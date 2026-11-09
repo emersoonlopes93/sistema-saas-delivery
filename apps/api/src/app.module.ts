@@ -7,6 +7,7 @@ import { StoresModule } from './modules/stores/stores.module.js';
 import { EntitlementsModule } from './modules/entitlements/entitlements.module.js';
 import { CatalogModule } from './modules/catalog/catalog.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
+import { DeliveryAreasModule } from './modules/delivery-areas/delivery-areas.module.js';
 
 @Controller('health')
 class HealthController {
@@ -30,6 +31,7 @@ class HealthController {
     EntitlementsModule,
     CatalogModule,
     OrdersModule,
+    DeliveryAreasModule,
   ],
 })
 export class AppModule {}
