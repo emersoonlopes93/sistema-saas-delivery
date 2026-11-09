@@ -2,7 +2,15 @@
 
 ## Gate de compatibilidade PostGIS 3.3.7 — 09/11/2026
 
-Em execução: o DEV foi reportado com PostGIS 3.3.7; a validação anterior usou 3.7.0. Preparada matriz GitHub Actions com imagem descartável PostgreSQL17.11/PostGIS3.3.7 compilada da versão oficial com SHA256 verificado e comparação com 3.7.0. A mesma migration e matriz são executadas em rede interna sem acesso DEV; verificação explícita das versões e 18 assinaturas. Resultado pendente da execução; nenhuma migration remota autorizada.
+**COMPATIBILIDADE 3.3.7 APROVADA NO AMBIENTE ISOLADO.** [Run 42581366381](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/42581366381), commit testado `9d81d791a30924f37b7a2e22c78e235adae5ea17`: jobs PostGIS3.3.7 e 3.7.0 aprovados, ambos PostgreSQL17.11 e `POSTGIS_ISOLATED_EXIT_CODE=0`. Em cada versão: 18 assinaturas, 11 assertivas de cobertura, 30 de segurança/geometria/integridade, 36 mutações negativas rejeitadas e uma concorrência em duas sessões; zero falhas. Mesma proposta SQL original aplicada exclusivamente nos containers. O primeiro run falhou porque a checagem textual de versão não aceitava o sufixo Debian; foi corrigida para conferir `server_version_num=170011`, sem alterar a migration nem enfraquecer testes.
+
+PostGIS3.3.7 foi compilado da fonte oficial verificada por SHA256, sobre `postgres:17.11-bookworm`; 3.7.0 usou imagem oficial `postgis/postgis:17-3.7`. Bibliotecas observadas: ambos GEOS3.15.0/PROJ9.9.0; libjson0.16 no 3.3.7 e 0.18 no 3.7.0; a compilação 3.3.7 desabilita raster/topology/protobuf, recursos não utilizados pela proposta. Resultado confirma os cenários exercitados, não equivalência integral aos binários/configuração do DEV.
+
+Signaturas verificadas: `ST_IsEmpty`, `ST_SRID`, `ST_NDims`, `ST_IsValid`, `ST_NPoints`, `ST_NumGeometries`, `ST_NRings`, `ST_CoveredBy`, `ST_MakeEnvelope`, `ST_Area`, `ST_GeometryType`, `ST_Y`, `ST_X`, `ST_Covers`, `ST_DWithin`, `ST_Distance`, `ST_SetSRID`, `ST_MakePoint`, além dos tipos geometry/geography e casts/índices exercitados pela migration. A comparação das duas versões não revelou diferença funcional nos cenários executados. O EXPLAIN de predicados encontrou GiST com seqscan desabilitado; plano do resolvedor completo sob volume representativo permanece pendente.
+
+Segurança: os scripts usam Docker Compose/psql dentro do container, banco e GUC identificadores, rede interna, sem portas expostas ou secrets Supabase. A montagem foi restrita aos scripts de teste e à proposta exata; o contexto do build contém somente `scripts/postgis`. Nenhuma conexão ou alteração DEV. Últimas contagens DEV documentadas são de auditoria anterior, não uma medição nova. [Artifact 3.3.7](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/42581366381/artifacts/13657780694); [artifact 3.7.0](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/42581366381/artifacts/13657510931), retenção 14 dias.
+
+**Parecer: pronta para solicitar nova auditoria e autorização explícita de aplicação no DEV**, condicionada às verificações prévias de projeto, backup e dry-run. Essa autorização não foi concedida; não aplicar. Integração HTTP/guards, carga representativa e checkout geográfico permanecem fora do escopo deste gate.
 
 ## Homologação isolada 03C.4 — GitHub Actions (09/11/2026)
 
