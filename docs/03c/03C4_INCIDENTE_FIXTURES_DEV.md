@@ -83,3 +83,9 @@ Outros usuários criados na janela: `2c31cc8d-66ec-45d3-82b4-3a64838332ef`, `454
 ## Limites
 
 A consulta cobre tabelas públicas com `tenant_id`, memberships das lojas, os vínculos Auth descritos e busca Storage por proprietário/caminho de tenant. Chaves estrangeiras e outros caminhos de Storage devem ser reinspecionados no momento de um eventual plano executável; não se afirma inventário global imutável nem origem dos três usuários não comprovados.
+
+## Correção do roteiro remoto — 10/11/2026
+
+O roteiro conectado passou a gravar, antes de cada criação, um ledger local privado em `apps/api/test-results/remote-fixtures/`. Ele contém somente o project ID, run ID, UUIDs exatos de usuários, tenants, lojas e plano temporário da execução, além dos eventos de rastreamento. O arquivo é ignorado pelo Git e é atualizado por substituição atômica. Em `SIGINT` ou `SIGTERM`, ele é marcado como `interrupted`; não há alegação de cleanup concluído.
+
+Uma execução remota exige confirmação de escrita, destino e cleanup. No término normal ou erro capturado, o cleanup remove exclusivamente os UUIDs presentes no ledger, em ordem de dependências, e verifica resíduos em tenants, lojas, catálogo, pedidos, zonas e usuários Auth. Uma falha de remoção ou resíduo mantém o ledger como `cleanup_failed`, retorna erro e nunca imprime confirmação de limpeza. Interrupções forçadas usam o comando de recuperação dedicado, com confirmação adicional do run ID do próprio ledger. O comando não aceita os registros deste incidente sem que estejam em um ledger novo e autorizado; esta mudança não removeu, alterou ou marcou como aprovadas as fixtures existentes.

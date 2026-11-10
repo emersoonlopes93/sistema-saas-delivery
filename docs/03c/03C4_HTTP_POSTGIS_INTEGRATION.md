@@ -2,7 +2,7 @@
 
 ## Testes e proteção do DEV — 10/11/2026
 
-`pnpm test` executa apenas testes offline e bloqueia conexões externas. As suítes conectadas de catálogo e configurações estão fora da descoberta padrão e somente podem ser iniciadas pelo comando `pnpm --filter @saas/api test:connected:write --project zuysaglsyixtxszmrlex --confirm-write=zuysaglsyixtxszmrlex`; mesmo com confirmação, validam o destino HTTPS exato antes de carregar clientes ou criar fixtures. Essa sintaxe não concede autorização de uso por si só. O roteiro legado também exige confirmação; o roteiro PostGIS/HTTP usa bancos descartáveis. O [inventário do incidente](03C4_INCIDENTE_FIXTURES_DEV.md) registra os dados encontrados e o plano não executado.
+`pnpm test` executa apenas testes offline e bloqueia conexões externas. As suítes conectadas de catálogo e configurações estão fora da descoberta padrão e somente podem ser iniciadas pelo comando `pnpm --filter @saas/api test:connected:write --project zuysaglsyixtxszmrlex --confirm-write=zuysaglsyixtxszmrlex --cleanup-fixtures`; mesmo com confirmação, validam o destino HTTPS exato antes de carregar clientes ou criar fixtures. Cada execução grava um ledger privado em `test-results/remote-fixtures/` com IDs exatos. Em interrupção, o ledger fica como `interrupted` e a limpeza só pode ser recuperada mediante confirmação do run ID, pelo roteiro dedicado. Essa sintaxe não concede autorização de uso por si só. O roteiro legado também exige confirmação; o roteiro PostGIS/HTTP usa bancos descartáveis. O [inventário do incidente](03C4_INCIDENTE_FIXTURES_DEV.md) registra os dados encontrados e o plano não executado.
 
 ## Gate de idempotência transacional
 
