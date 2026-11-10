@@ -3,13 +3,16 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { createClient } = require('@supabase/supabase-js');
+const { requireWriteConfirmation } = require('./connected-write-guard.cjs');
+try { requireWriteConfirmation(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(1); }
 
 const vars = {};
 for (const line of fs.readFileSync('.env', 'utf8').split(/\r?\n/)) {
   const index = line.indexOf('=');
   if (index > 0) vars[line.slice(0, index).trim()] = line.slice(index + 1).trim().replace(/^["']|["']$/g, '');
 }
-if (new URL(vars.SUPABASE_URL).hostname !== 'zuysaglsyixtxszmrlex.supabase.co') throw Error('Unexpected Supabase project');
+const { assertFixtureDestination } = require('../dist/fixture-authorization.js');
+assertFixtureDestination({ ...requireWriteConfirmation(process.argv.slice(2)), SUPABASE_URL: vars.SUPABASE_URL });
 const opts = { auth: { persistSession: false, autoRefreshToken: false } };
 const admin = createClient(vars.SUPABASE_URL, vars.SUPABASE_SECRET_KEY, opts);
 const token = crypto.randomBytes(6).toString('hex');

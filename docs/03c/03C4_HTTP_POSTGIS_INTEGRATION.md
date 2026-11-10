@@ -1,5 +1,9 @@
 # Integração administrativa HTTP e PostGIS — 03C.4
 
+## Testes e proteção do DEV — 10/11/2026
+
+`pnpm test` executa apenas testes offline e bloqueia conexões externas. As suítes conectadas de catálogo e configurações estão fora da descoberta padrão e somente podem ser iniciadas pelo comando `pnpm --filter @saas/api test:connected:write --project zuysaglsyixtxszmrlex --confirm-write=zuysaglsyixtxszmrlex`; mesmo com confirmação, validam o destino HTTPS exato antes de carregar clientes ou criar fixtures. Essa sintaxe não concede autorização de uso por si só. O roteiro legado também exige confirmação; o roteiro PostGIS/HTTP usa bancos descartáveis. O [inventário do incidente](03C4_INCIDENTE_FIXTURES_DEV.md) registra os dados encontrados e o plano não executado.
+
 ## Gate de idempotência transacional
 
 O POST `/delivery-areas` exige `Idempotency-Key` UUID v4. A chave pertence ao par tenant/loja autorizado pelos guards; repetir a chave com o mesmo corpo normalizado devolve a mesma área, inclusive sua versão atual se ela tiver sido editada. Reutilizá-la com outro corpo retorna HTTP 409. Chaves distintas representam intenções distintas. A chave não é credencial nem permite atravessar o escopo autorizado.

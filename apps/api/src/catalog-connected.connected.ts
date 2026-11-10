@@ -11,6 +11,7 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import { CatalogService } from './modules/catalog/catalog.service.js';
 import { PublicCatalogService } from './modules/catalog/public-catalog.service.js';
 import { EntitlementsService } from './modules/entitlements/entitlements.service.js';
+import { assertFixtureDestination, assertFixtureIntent } from './fixture-authorization.js';
 
 // Load environment variables from apps/api/.env
 function loadEnv() {
@@ -32,7 +33,9 @@ function loadEnv() {
   }
 }
 
+assertFixtureIntent(process.env);
 loadEnv();
+assertFixtureDestination(process.env);
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;

@@ -18,6 +18,7 @@ import { AuthGuard } from './core/guards/auth.guard.js';
 import { TenantGuard } from './core/guards/tenant.guard.js';
 import { StoreGuard } from './core/guards/store.guard.js';
 import { PermissionsGuard } from './core/guards/permissions.guard.js';
+import { assertFixtureDestination, assertFixtureIntent } from './fixture-authorization.js';
 
 function loadEnv() {
   const candidates = [
@@ -44,7 +45,9 @@ function loadEnv() {
   }
 }
 
+assertFixtureIntent(process.env);
 loadEnv();
+assertFixtureDestination(process.env);
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseAnonKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;

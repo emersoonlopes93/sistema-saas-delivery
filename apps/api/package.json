@@ -7,7 +7,8 @@
     "dev": "nest start --watch",
     "start": "node dist/main.js",
     "lint": "eslint \"src/**/*.ts\"",
-    "test": "node --test dist/*.test.js",
+    "test": "node scripts/test-offline.cjs",
+    "test:connected:write": "node scripts/test-connected-write.cjs",
     "clean": "rimraf dist"
   },
   "dependencies": {

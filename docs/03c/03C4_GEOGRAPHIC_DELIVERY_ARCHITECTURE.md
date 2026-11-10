@@ -1,5 +1,9 @@
 # ADR 013 — Áreas geográficas de entrega (03C.4)
 
+## Proteção contra execução remota involuntária — 10/11/2026
+
+Os testes padrão são offline, com bloqueio de conexões externas. Suítes de escrita no DEV exigem comando específico, confirmação explícita do project ID e validação do destino antes de criar fixtures. Os testes espaciais, HTTP e concorrentes continuam usando infraestrutura descartável. O [inventário do incidente](03C4_INCIDENTE_FIXTURES_DEV.md) descreve as fixtures remanescentes; nenhuma limpeza ou migration no DEV está autorizada por esta decisão.
+
 ## Decisão complementar: idempotência da criação
 
 A criação passa a exigir uma chave UUID v4 por intenção. Uma tabela de solicitações com chave única por tenant e loja e hash do corpo original resolve concorrência entre clientes; a RPC `SECURITY INVOKER` grava solicitação, área e auditoria atomicamente. O backend continua responsável pela autorização e a função só pode ser executada por `service_role`. A repetição com corpo divergente retorna conflito; a repetição após edição retorna a versão corrente da mesma área. Detalhes de retenção, recuperação e rollout constam em [03C4_HTTP_POSTGIS_INTEGRATION.md](03C4_HTTP_POSTGIS_INTEGRATION.md).

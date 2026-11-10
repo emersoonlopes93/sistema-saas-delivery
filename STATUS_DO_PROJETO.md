@@ -1,5 +1,15 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Bloqueio de testes remotos e inventário — 10/11/2026
+
+`pnpm test` executa suítes offline com bloqueio de conexões externas; as duas suítes que criam fixtures remotas foram renomeadas e excluídas da descoberta padrão. O build limpa artefatos antigos. Elas exigem o comando dedicado `pnpm --filter @saas/api test:connected:write --project zuysaglsyixtxszmrlex --confirm-write=zuysaglsyixtxszmrlex` e validam o hostname HTTPS exato antes de criar qualquer recurso. A confirmação é necessária em cada execução e não constitui autorização nesta rodada. O roteiro legado de 03B também exige confirmação explícita.
+
+Build completo e `pnpm test` passaram com `.env` presente: 76 testes da API e 24 dos pacotes, incluindo bloqueio sem confirmação e rejeição de projeto incorreto. A migração proposta de idempotência foi auditada sem alteração e executada somente em banco descartável: `POSTGIS_ISOLATED_EXIT_CODE=0`; Auth, RBAC, HTTP/PostGIS, concorrência e E2E de checkout LEGACY/SHADOW passaram com `GEO_REAL_INTEGRATED_EXIT_CODE=0` e `CHECKOUT_COMMERCIAL_E2E_EXIT_CODE=0`. A execução remota da CI deve ser verificada para o commit publicado.
+
+O [inventário e plano de limpeza](docs/03c/03C4_INCIDENTE_FIXTURES_DEV.md) relaciona os UUIDs encontrados e diferencia um usuário Auth comprovado de três usuários sem origem comprovada. Nada foi removido. No início e no fim das validações, leitura do DEV registrou 321 tenants, 571 lojas, 316 usuários Auth, 597 pedidos e 154 zonas; a migration proposta continua ausente do histórico e a tabela de idempotência não existe no DEV. Contagens agregadas não excluem mudanças compensatórias concorrentes. Backup anterior disponível não substitui backup atualizado para uma eventual limpeza.
+
+Parecer: o SQL proposto está apto a revisão e pedido de autorização separada para DEV, condicionado a nova auditoria, backup e pré-checks; PR e merge exigem revisão independente, CI e decisão sobre as fixtures. Não executar limpeza ou migration com base neste registro.
+
 ## Gate de idempotência de áreas — 09/11/2026
 
 **Em validação; proposta de migration não aplicada ao DEV.** O POST usa UUID v4 por intenção e hash do payload, com registro único por tenant/loja e criação/auditoria na mesma transação. Replay devolve a mesma área atual; corpo diferente com a mesma chave retorna 409. Duas sessões autenticadas independentes, escopos distintos, chave inválida e recuperação de resposta perdida são exercitados no ambiente descartável. O contrato, privilégios, retenção e recuperação estão em [integração HTTP](docs/03c/03C4_HTTP_POSTGIS_INTEGRATION.md); a migration proposta é `20261109234459_delivery_area_creation_idempotency.sql`. A aplicação no DEV depende de autorização explícita posterior. Até então o novo POST não está pronto para implantação no DEV.
