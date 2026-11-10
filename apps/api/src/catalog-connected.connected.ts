@@ -40,7 +40,8 @@ assertFixtureDestination(process.env);
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 const supabasePublishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
-const isConfigured = !!(supabaseUrl && supabaseSecretKey && supabasePublishableKey);
+// Intentionally disabled: this legacy suite writes to DEV and has no durable ledger/recovery contract.
+const isConfigured = false;
 
 test('CONNECTED: Homologação Pós-Migration com Isolamento Estrito (DEV Supabase)', { skip: !isConfigured }, async (t) => {
   const adminClient: SupabaseClient = createClient(supabaseUrl!, supabaseSecretKey!, {

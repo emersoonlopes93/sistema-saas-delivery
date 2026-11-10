@@ -52,7 +52,8 @@ assertFixtureDestination(process.env);
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseAnonKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
 const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
-const isConfigured = !!(supabaseUrl && supabaseAnonKey && supabaseSecretKey);
+// Intentionally disabled: this legacy suite writes to DEV and has no durable ledger/recovery contract.
+const isConfigured = false;
 
 const VALID_CNPJ_1 = '11.222.333/0001-81';
 const VALID_CNPJ_2 = '12.345.678/0001-95';

@@ -1,25 +1,18 @@
 // Explicitly run against the confirmed development project only. Creates two isolated test accounts.
-const fs = require('node:fs');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { createClient } = require('@supabase/supabase-js');
-const { requireWriteConfirmation } = require('./connected-write-guard.cjs');
-const { createFixtureLedger } = require('./remote-fixture-ledger.cjs');
 const { cleanupRemoteFixtures } = require('./remote-fixture-cleanup.cjs');
-try { requireWriteConfirmation(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(1); }
-
-const vars = {};
-for (const line of fs.readFileSync('.env', 'utf8').split(/\r?\n/)) {
-  const index = line.indexOf('=');
-  if (index > 0) vars[line.slice(0, index).trim()] = line.slice(index + 1).trim().replace(/^["']|["']$/g, '');
-}
 const { assertFixtureDestination } = require('../dist/fixture-authorization.js');
-assertFixtureDestination({ ...requireWriteConfirmation(process.argv.slice(2)), SUPABASE_URL: vars.SUPABASE_URL });
+const { bootstrapRemoteValidation } = require('./remote-validation-bootstrap.cjs');
+
+let boot;
+try { boot = bootstrapRemoteValidation({ dependencies: { assertFixtureDestination } }); } catch (e) { console.error(e.message); process.exit(1); }
+const { confirmation, vars, ledger } = boot;
 const opts = { auth: { persistSession: false, autoRefreshToken: false } };
 const admin = createClient(vars.SUPABASE_URL, vars.SUPABASE_SECRET_KEY, opts);
 const token = crypto.randomBytes(6).toString('hex');
 const password = `${crypto.randomBytes(24).toString('base64url')}aA1!`;
-const ledger = createFixtureLedger({ projectId: confirmation.CONNECTED_FIXTURE_PROJECT, root: process.cwd() });
 const results = [];
 function ok(name) { results.push(name); console.log(`PASS ${name}`); }
 let cleanupStarted = false;
@@ -61,9 +54,10 @@ async function api(path, accessToken, tenantId, options = {}) {
   const users = [];
   for (const n of [1, 2]) {
     const email = `fase011-${token}-${n}@example.invalid`;
+    const userIntent = ledger.intent('authUsers', { email });
     const { data, error } = await admin.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name: `Teste Isolamento ${n}` } });
     if (error) throw new Error(`create_test_user_${n}: ${error.status} ${error.code}`);
-    ledger.track('authUsers', data.user.id);
+    ledger.track('authUsers', data.user.id, userIntent);
     const client = createClient(vars.SUPABASE_URL, vars.SUPABASE_PUBLISHABLE_KEY, opts);
     const login = await client.auth.signInWithPassword({ email, password });
     if (login.error) throw new Error(`login_${n}: ${login.error.status} ${login.error.code}`);
@@ -77,6 +71,7 @@ async function api(path, accessToken, tenantId, options = {}) {
   const organizations = [];
   for (const [index, user] of users.entries()) {
     const body = JSON.stringify({ tenant: { name: `Empresa Teste ${index + 1}`, slug: `fase011-${token}-${index + 1}` }, store: { name: 'Matriz Teste', slug: 'matriz', phone: '11999999999', address: { city: 'Teste', state: 'SP' } } });
+    const onboardingIntent = ledger.intent('tenants', { tenantSlug: `fase011-${token}-${index + 1}`, storeSlug: 'matriz' });
     const requests = index === 0 ? 4 : 1;
     const attempts = await Promise.all(Array.from({ length: requests }, () => api('/onboarding', user.token, undefined, { method: 'POST', body })));
     if (!attempts.every((x) => x.status === 201 && x.data?.tenant?.id && x.data?.store?.id)) throw new Error(`onboarding_${index + 1}_statuses: ${attempts.map((x) => x.status).join(',')}`);
@@ -85,7 +80,7 @@ async function api(path, accessToken, tenantId, options = {}) {
     const retry = await api('/onboarding', user.token, undefined, { method: 'POST', body });
     assert.equal(retry.status, 201); assert.equal(retry.data.tenant.id, attempts[0].data.tenant.id);
     organizations.push(attempts[0].data);
-    ledger.track('tenants', attempts[0].data.tenant.id);
+    ledger.track('tenants', attempts[0].data.tenant.id, onboardingIntent);
     ledger.track('stores', attempts[0].data.store.id);
   }
   ok('two onboarding flows and concurrent + repeated submissions');
@@ -168,9 +163,10 @@ async function api(path, accessToken, tenantId, options = {}) {
   assert.equal((await catalog(0, `/products/${product.data.id}/price`, 'POST', { variantId: variant.data.id, selections: [] })).status, 400);
   assert.equal((await catalog(0, `/products/${product.data.id}/price`, 'POST', { variantId: variant.data.id, selections: [{ optionId: option.data.id, quantity: 4 }] })).status, 400);
   ok('catalog persisted variants, group limits, free unit and store price');
+  const storeIntent = ledger.intent('stores', { tenantId: organizations[0].tenant.id, storeSlug: 'filial-teste' });
   const secondStore = await api('/stores', users[0].token, organizations[0].tenant.id, { method: 'POST', body: JSON.stringify({ name: 'Filial de teste', slug: 'filial-teste', phone: '11999999999' }) });
   assert.equal(secondStore.status, 201);
-  ledger.track('stores', secondStore.data.id);
+  ledger.track('stores', secondStore.data.id, storeIntent);
   const choice = { variantId: variant.data.id, selections: [{ optionId: option.data.id, quantity: 2 }] };
   assert.equal((await catalog(0, `/products/${product.data.id}/price`, 'POST', choice, secondStore.data.id)).status, 400);
   const unavailable = await catalog(0, '/products?availability=unavailable', 'GET', undefined, secondStore.data.id);
@@ -200,8 +196,10 @@ async function api(path, accessToken, tenantId, options = {}) {
 
   const subscription = await admin.from('subscriptions').select('id,plan_id').eq('tenant_id', organizations[0].tenant.id).eq('status', 'active').single(); assert.ifError(subscription.error);
   const core = await admin.from('modules').select('id').eq('key', 'core_saas').single(); assert.ifError(core.error);
-  const tempPlan = await admin.from('plans').insert({ code: `test-no-catalog-${token}`, name: 'Plano temporário de teste' }).select('id').single(); assert.ifError(tempPlan.error);
-  ledger.track('plans', tempPlan.data.id);
+  const planCode = `test-no-catalog-${token}`;
+  const planIntent = ledger.intent('plans', { planCode });
+  const tempPlan = await admin.from('plans').insert({ code: planCode, name: 'Plano temporário de teste' }).select('id').single(); assert.ifError(tempPlan.error);
+  ledger.track('plans', tempPlan.data.id, planIntent);
   try {
     const entitlement = await admin.from('plan_entitlements').insert({ plan_id: tempPlan.data.id, module_id: core.data.id }); assert.ifError(entitlement.error);
     const switched = await admin.from('subscriptions').update({ plan_id: tempPlan.data.id }).eq('id', subscription.data.id); assert.ifError(switched.error);

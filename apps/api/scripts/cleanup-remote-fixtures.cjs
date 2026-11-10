@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const { createClient } = require('@supabase/supabase-js');
 const { requireWriteConfirmation } = require('./connected-write-guard.cjs');
 const { cleanupRemoteFixtures, requireCleanupArguments } = require('./remote-fixture-cleanup.cjs');
+const { finishFixtureLedger } = require('./remote-fixture-ledger.cjs');
 const { assertFixtureDestination } = require('../dist/fixture-authorization.js');
 
 let confirmation;
@@ -13,6 +14,10 @@ assertFixtureDestination({ ...confirmation, SUPABASE_URL: vars.SUPABASE_URL });
 const admin = createClient(vars.SUPABASE_URL, vars.SUPABASE_SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
 (async () => {
   const result = await cleanupRemoteFixtures({ admin, ledger: target.ledger });
+  finishFixtureLedger(target.manifest, result.cleaned ? 'cleaned' : 'cleanup_failed', result, { expectedProject: confirmation.CONNECTED_FIXTURE_PROJECT });
   if (!result.cleaned) throw new Error(`Cleanup incomplete: ${result.failures.join('; ')}`);
   console.log(`REMOTE_FIXTURE_CLEANUP_CONFIRMED run=${target.ledger.runId}`);
-})().catch(error => { console.error(`REMOTE_FIXTURE_CLEANUP_FAILED ${error.message}`); process.exitCode = 1; });
+})().catch(error => {
+  try { finishFixtureLedger(target.manifest, 'cleanup_failed', { error: error.message }, { expectedProject: confirmation.CONNECTED_FIXTURE_PROJECT }); } catch (_) {}
+  console.error(`REMOTE_FIXTURE_CLEANUP_FAILED ${error.message}`); process.exitCode = 1;
+});
