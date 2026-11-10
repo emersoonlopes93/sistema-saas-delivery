@@ -1,0 +1,21 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {randomUUID} from 'node:crypto';
+test('two authenticated operators share transactional creation idempotency',{skip:!process.env.GEO_REAL_USERS_FILE},async()=>{
+ const users=JSON.parse(readFileSync(process.env.GEO_REAL_USERS_FILE!,'utf8')) as {email:string;password:string}[];const key=process.env.GEO_ISOLATED_ANON_JWT!,service=process.env.GEO_ISOLATED_JWT!;
+ const login=async(user:{email:string;password:string})=>{const r=await fetch('http://127.0.0.1:55443/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:key,'content-type':'application/json'},body:JSON.stringify({email:user.email,password:user.password})});assert.equal(r.status,200);return (await r.json() as any).access_token as string;};
+ const [owner,other]=await Promise.all([login(users[0]!),login(users[2]!)]);const tenant='20000000-0000-4000-8000-000000000001',store='30000000-0000-4000-8000-000000000001',storeB='30000000-0000-4000-8000-000000000002';
+ const area={name:`Concorrência ${randomUUID()}`,effect:'allow',shape:{kind:'radius',center:{longitude:11,latitude:11},radiusMeters:1000},feeCents:500,priority:5,active:true};const idempotencyKey=randomUUID();
+ const call=(token:string,body:unknown,scopeStore=store,tenantId=tenant,requestKey:string=idempotencyKey)=>fetch('http://127.0.0.1:3001/api/delivery-areas',{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json','x-tenant-id':tenantId,'x-store-id':scopeStore,'idempotency-key':requestKey},body:JSON.stringify(body)});
+ const responses=await Promise.all([call(owner,area),call(other,area)]);assert.deepEqual(responses.map(r=>r.status),[201,201]);const results=await Promise.all(responses.map(r=>r.json() as Promise<any>));assert.equal(results[0].id,results[1].id);const id=results[0].id;
+ assert.equal((await (await call(other,area)).json() as any).id,id);assert.equal((await call(other,{...area,feeCents:501})).status,409);
+ const audit=await fetch(`http://127.0.0.1:55442/delivery_area_audit?area_id=eq.${id}&select=id`,{headers:{authorization:`Bearer ${service}`}});assert.equal((await audit.json() as any[]).length,1);
+ const patch=await fetch(`http://127.0.0.1:3001/api/delivery-areas/${id}`,{method:'PATCH',headers:{authorization:`Bearer ${owner}`,'content-type':'application/json','x-tenant-id':tenant,'x-store-id':store},body:JSON.stringify({expectedVersion:1,area:{...area,priority:6}})});assert.equal(patch.status,200);
+ const replay:any=await (await call(other,area)).json();assert.equal(replay.id,id);assert.equal(replay.version,2);assert.equal(replay.area.priority,6);
+ const distinct:any=await (await call(owner,area,storeB)).json();assert.notEqual(distinct.id,id);
+ const distinctKey=await call(owner,area,store,tenant,randomUUID());assert.equal(distinctKey.status,201);assert.notEqual((await distinctKey.json() as any).id,id);
+ const tenantResponse=await call(owner,area,'30000000-0000-4000-8000-000000000005','20000000-0000-4000-8000-000000000004');assert.equal(tenantResponse.status,201);assert.notEqual((await tenantResponse.json() as any).id,id);
+ assert.equal((await call(owner,area,store,'20000000-0000-4000-8000-000000000002')).status,403);
+ assert.equal((await call(owner,area,store,tenant,'not-a-uuid')).status,400);assert.equal((await call(owner,area,store,tenant,'a'.repeat(1000))).status,400);
+ const missing=await fetch('http://127.0.0.1:3001/api/delivery-areas',{method:'POST',headers:{authorization:`Bearer ${owner}`,'content-type':'application/json','x-tenant-id':tenant,'x-store-id':store},body:JSON.stringify(area)});assert.equal(missing.status,400);
+ const anon=await fetch('http://127.0.0.1:55442/rpc/create_delivery_area_once',{method:'POST',headers:{authorization:`Bearer ${key}`,'content-type':'application/json'},body:'{}'});assert([401,403,404].includes(anon.status));
+ const directUser=await fetch('http://127.0.0.1:55442/rpc/create_delivery_area_once',{method:'POST',headers:{authorization:`Bearer ${owner}`,'content-type':'application/json'},body:'{}'});assert([401,403,404].includes(directUser.status));
+});

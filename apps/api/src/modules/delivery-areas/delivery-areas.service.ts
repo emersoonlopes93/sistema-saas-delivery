@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, InternalServerError
 import { createDeliveryAreaInputSchema, deliveryAreaResponseSchema, deliveryCoverageDecisionSchema, type DeliveryAreaInput } from '@saas/contracts';
 import { Geometry, Point } from 'wkx';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { createHash } from 'node:crypto';
 
 type Scope = { tenantId: string; storeId: string; actorId: string };
 type Filter = { limit: number; offset: number; effect?: string; kind?: string; active?: boolean };
@@ -59,10 +60,13 @@ export class DeliveryAreasService {
     const {data,error}=await this.db.from('delivery_areas').select(areaColumns).eq('tenant_id',scope.tenantId).eq('store_id',scope.storeId).eq('id',id).maybeSingle();
     if(error)this.fail(error);if(!data)throw new NotFoundException('Área não encontrada.');return this.convert(data);
   }
-  async create(scope: Scope,area: DeliveryAreaInput) {
+  async create(scope: Scope,area: DeliveryAreaInput,requestKey:string) {
     const valid=createDeliveryAreaInputSchema.parse(area);
-    const {data,error}=await this.db.from('delivery_areas').insert({...toDatabaseArea(valid,scope),created_by:scope.actorId}).select(areaColumns).single();
-    if(error)this.fail(error);if(!data)throw new InternalServerErrorException('Não foi possível confirmar a gravação.');return this.convert(data);
+    const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.keys(value).sort().reduce((out:Record<string,unknown>,key)=>{out[key]=canonical(value[key]);return out},{}):value;
+    const hash=createHash('sha256').update(JSON.stringify(canonical(valid))).digest('hex');
+    const {data,error}=await this.db.rpc('create_delivery_area_once',{p_tenant_id:scope.tenantId,p_store_id:scope.storeId,p_actor_id:scope.actorId,p_request_key:requestKey,p_payload_hash:hash,p_area:toDatabaseArea(valid,scope)});
+    if(error?.code==='PT409')throw new ConflictException('Esta chave já foi usada com outros dados.');
+    if(error)this.fail(error);if(!data||typeof data.id!=='string')throw new InternalServerErrorException('Não foi possível confirmar a gravação.');return this.get(scope,data.id);
   }
   async update(scope: Scope,id: string,expectedVersion: number,area: DeliveryAreaInput) {
     const {tenant_id: _tenant,store_id: _store,...changes}=toDatabaseArea(area,scope);

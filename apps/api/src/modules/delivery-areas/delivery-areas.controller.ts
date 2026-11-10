@@ -1,4 +1,4 @@
-import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, Get, HttpException, Injectable, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, Get, Headers, HttpException, Injectable, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { createDeliveryAreaInputSchema, testDeliveryPointInputSchema, updateDeliveryAreaInputSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { z } from 'zod';
@@ -31,6 +31,6 @@ export class DeliveryAreasController {
   @Put('mode') setMode(@Req() req:any,@Body() body:unknown){const value=parse(modeSchema,body);return this.areas.setMode(this.scope(req),value.mode);}
   @Post('test-point') @UseGuards(DeliveryPointRateGuard) testPoint(@Req() req:any,@Body() body:unknown){return this.areas.testPoint(this.scope(req),parse(testDeliveryPointInputSchema,body));}
   @Get(':id') get(@Req() req:any,@Param('id',ParseUUIDPipe) id:string){return this.areas.get(this.scope(req),id);}
-  @Post() create(@Req() req:any,@Body() body:unknown){return this.areas.create(this.scope(req),parse(createDeliveryAreaInputSchema,body));}
+  @Post() create(@Req() req:any,@Body() body:unknown,@Headers('idempotency-key') key:unknown){const requestKey=parse(z.string().uuid().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),key);return this.areas.create(this.scope(req),parse(createDeliveryAreaInputSchema,body),requestKey.toLowerCase());}
   @Patch(':id') update(@Req() req:any,@Param('id',ParseUUIDPipe) id:string,@Body() body:unknown){const input=parse(updateDeliveryAreaInputSchema,body);return this.areas.update(this.scope(req),id,input.expectedVersion,input.area);}
 }

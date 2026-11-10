@@ -34,9 +34,17 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
   const [available,setAvailable]=React.useState(false),[loading,setLoading]=React.useState(true),[busy,setBusy]=React.useState(false),[refresh,setRefresh]=React.useState(0);
   const [pointLng,setPointLng]=React.useState(''),[pointLat,setPointLat]=React.useState(''),[pickPoint,setPickPoint]=React.useState(false);
   const [decision,setDecision]=React.useState<ReturnType<typeof deliveryCoverageDecisionSchema.parse>|null>(null);
-  const creationKey=`delivery-area-pending:${userId}:${tenantId}:${storeId}`;
-  const [uncertainCreate,setUncertainCreate]=React.useState(false);
-  React.useEffect(()=>{setUncertainCreate(localStorage.getItem(creationKey)==='pending');},[creationKey]);
+  const creationKey=`delivery-area-intents-v1:${userId}:${tenantId}:${storeId}`;
+  const legacyKey=`delivery-area-pending:${userId}:${tenantId}:${storeId}`;
+  type CreateIntent={key:string;area:DeliveryAreaInput};
+  const [intents,setIntents]=React.useState<CreateIntent[]>([]);
+  const [legacyPending,setLegacyPending]=React.useState(false);
+  const currentIntent=React.useRef<string|null>(null);
+  const draftIntentKeys=React.useRef<Record<number,string>>({});
+  function readIntents():CreateIntent[]{try{const parsed=JSON.parse(localStorage.getItem(creationKey)||'[]');return Array.isArray(parsed)?parsed.filter((x:any)=>typeof x?.key==='string'&&createDeliveryAreaInputSchema.safeParse(x?.area).success):[];}catch{return [];}}
+  function writeIntents(next:CreateIntent[]){localStorage.setItem(creationKey,JSON.stringify(next));setIntents(next);}
+  function removeDraft(index:number){setDrafts(items=>items.filter((_,i)=>i!==index));draftIntentKeys.current=Object.fromEntries(Object.entries(draftIntentKeys.current).flatMap(([i,value])=>Number(i)===index?[]:[[Number(i)>index?Number(i)-1:Number(i),value]]));}
+  React.useEffect(()=>{setIntents(readIntents());setLegacyPending(localStorage.getItem(legacyKey)==='pending');},[creationKey,legacyKey]);
   const revision=React.useRef(0);
   function changed(){revision.current++;setDirty(true);setNotice('');}
   const alive=React.useRef(true);const pending=React.useRef(new Set<AbortController>());
@@ -74,13 +82,13 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
     try {
       const area=buildArea();
       setDrafts(items => editing===null ? [...items,area] : items.map((item,index) => index===editing ? area : item));
-      if (editing===null) setEditing(drafts.length);
+      if (editing===null) { if(currentIntent.current)draftIntentKeys.current[drafts.length]=currentIntent.current;setEditing(drafts.length); }
       setDirty(false); setError(''); setNotice('Rascunho validado nesta sessão. O banco valida a geometria ao salvar.');
     } catch (e) { setNotice(''); setError(message(e)); }
   }
   function loadDraft(area: DeliveryAreaInput,index: number|null,persisted:DeliveryAreaResponse|null=null) {
     if (dirty && !window.confirm('Descartar as alterações do formulário?')) return false;
-    setEditing(index);setSelected(persisted); setName(area.name);setDescription(area.description??'');setEffect(area.effect);setKind(area.shape.kind);setFee((area.feeCents/100).toFixed(2));setPriority(String(area.priority));setActive(area.active);setConfirmed(false);
+    currentIntent.current=index===null?null:draftIntentKeys.current[index]||null;setEditing(index);setSelected(persisted); setName(area.name);setDescription(area.description??'');setEffect(area.effect);setKind(area.shape.kind);setFee((area.feeCents/100).toFixed(2));setPriority(String(area.priority));setActive(area.active);setConfirmed(false);
     if ('geometry' in area.shape) setCoordinates(JSON.stringify(area.shape.geometry,null,2));
     else { setLongitude(String(area.shape.center.longitude));setLatitude(String(area.shape.center.latitude));if(area.shape.kind==='radius')setRadius(String(area.shape.radiusMeters));else{setMin(String(area.shape.minDistanceMeters));setMax(String(area.shape.maxDistanceMeters));} }
     setError('');setDirty(false);return true;
@@ -91,7 +99,7 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
   }
   function newDraft() {
     if (dirty && !window.confirm('Descartar as alterações do formulário?')) return;
-    setEditing(null);setSelected(null);setName('');setDescription('');setEffect('allow');setKind('radius');setCoordinates('');setLongitude('');setLatitude('');setRadius('1000');setMin('0');setMax('3000');setFee('0,00');setPriority('0');setActive(false);setConfirmed(false);setError('');setNotice('');setDirty(false);
+    currentIntent.current=null;setEditing(null);setSelected(null);setName('');setDescription('');setEffect('allow');setKind('radius');setCoordinates('');setLongitude('');setLatitude('');setRadius('1000');setMin('0');setMax('3000');setFee('0,00');setPriority('0');setActive(false);setConfirmed(false);setError('');setNotice('');setDirty(false);
   }
   async function importDrafts(file: File | undefined) {
     if (!file) return;
@@ -99,7 +107,7 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
       if (file.size>512000) throw new Error('O arquivo excede 500 KB.');
       const imported=deliveryAreaDraftBundleSchema.parse(JSON.parse(await file.text())).drafts;
       if ((dirty || drafts.length) && !window.confirm('Substituir os rascunhos desta sessão pelo arquivo?')) return;
-      setDrafts(imported);setEditing(null);setSelected(null);setActive(false);setConfirmed(false);setDirty(false);setError('');setNotice('Rascunhos importados nesta sessão. Exclusões foram desativadas e exigem nova confirmação para ativação.');
+      setDrafts(imported);draftIntentKeys.current={};currentIntent.current=null;setEditing(null);setSelected(null);setActive(false);setConfirmed(false);setDirty(false);setError('');setNotice('Rascunhos importados nesta sessão. Exclusões foram desativadas e exigem nova confirmação para ativação.');
     } catch { setError('Não foi possível importar. Verifique o formato e os limites das áreas.'); }
   }
   const inFlight=React.useRef(false);
@@ -110,14 +118,23 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
   }
   async function saveArea() { await action(async signal=>{
     const area=structuredClone(buildArea());const submittedRevision=revision.current;const existing=selected;
-    if(!existing){if(localStorage.getItem(creationKey)==='pending')throw new Error('Confirme o resultado da criação anterior antes de tentar novamente.');localStorage.setItem(creationKey,'pending');setUncertainCreate(true);}
+    let key:string|null=null;
+    if(!existing){const stored=readIntents();const previous=stored.find(x=>x.key===currentIntent.current);if(previous&&JSON.stringify(previous.area)!==JSON.stringify(area))throw new Error('Recupere a criação pendente antes de salvar alterações posteriores.');key=previous?.key||crypto.randomUUID();currentIntent.current=key;if(editing!==null)draftIntentKeys.current[editing]=key;if(!previous)writeIntents([...stored,{key,area}]);}
     let result:unknown;
-    try {result=await apiClient<unknown>(existing?`/delivery-areas/${existing.id}`:'/delivery-areas',{method:existing?'PATCH':'POST',tenantId,storeId,signal,body:JSON.stringify(existing?{expectedVersion:existing.version,area}:area)});}
-    catch(e){const status=typeof e==='object'&&e!==null&&'status' in e?Number(e.status):0;if(!existing&&[400,401,403,404,422].includes(status)){localStorage.removeItem(creationKey);if(alive.current)setUncertainCreate(false);}throw e;}
+    try {result=await apiClient<unknown>(existing?`/delivery-areas/${existing.id}`:'/delivery-areas',{method:existing?'PATCH':'POST',tenantId,storeId,signal,headers:key?{'Idempotency-Key':key}:undefined,body:JSON.stringify(existing?{expectedVersion:existing.version,area}:area)});}
+    catch(e){const status=typeof e==='object'&&e!==null&&'status' in e?Number(e.status):0;if(key&&[400,401,403,404,422].includes(status)){writeIntents(readIntents().filter(x=>x.key!==key));currentIntent.current=null;}throw e;}
     const savedArea=deliveryAreaResponseSchema.parse(result);if(!alive.current||signal.aborted)return;
-    if(!existing){localStorage.removeItem(creationKey);setUncertainCreate(false);}
-    setSelected(savedArea);if(editing!==null)setDrafts(items=>items.filter((_,index)=>index!==editing));setEditing(null);const changedSince=revision.current!==submittedRevision;setDirty(changedSince);setNotice(changedSince?`Versão ${savedArea.version} salva. As alterações posteriores continuam pendentes.`:`Área salva na unidade. Versão ${savedArea.version}.`);setRefresh(x=>x+1);
+    if(key){writeIntents(readIntents().filter(x=>x.key!==key));currentIntent.current=null;}
+    setSelected(savedArea);if(editing!==null)removeDraft(editing);setEditing(null);const changedSince=revision.current!==submittedRevision;setDirty(changedSince);setNotice(changedSince?`Versão ${savedArea.version} salva. As alterações posteriores continuam pendentes.`:`Área salva na unidade. Versão ${savedArea.version}.`);setRefresh(x=>x+1);
   }); }
+  async function recoverIntent(intent:CreateIntent){await action(async signal=>{
+    const savedArea=deliveryAreaResponseSchema.parse(await apiClient<unknown>('/delivery-areas',{method:'POST',tenantId,storeId,signal,headers:{'Idempotency-Key':intent.key},body:JSON.stringify(intent.area)}));
+    if(!alive.current||signal.aborted)return;writeIntents(readIntents().filter(x=>x.key!==intent.key));
+    const draftIndex=Object.entries(draftIntentKeys.current).find(([,key])=>key===intent.key)?.[0];
+    if(draftIndex!==undefined){const index=Number(draftIndex);removeDraft(index);if(editing!==null&&editing>index)setEditing(editing-1);else if(editing===index)setEditing(null);}
+    if(currentIntent.current===intent.key){currentIntent.current=null;setSelected(savedArea);}
+    setNotice(`Criação recuperada: ${savedArea.area.name}. As edições atuais foram preservadas.`);setRefresh(x=>x+1);
+  });}
   async function reloadSelected() { if(!selected)return;await action(async signal=>{
     const result=deliveryAreaResponseSchema.parse(await apiClient<unknown>(`/delivery-areas/${selected.id}`,{tenantId,storeId,signal}));
     if(alive.current&&!signal.aborted&&loadDraft(result.area,null,result))setNotice('Versão salva recarregada.');
@@ -135,7 +152,8 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
     <PageHeader eyebrow={`Configurações · ${storeName}`} title="Áreas de entrega" description="Prepare limites, taxas e regiões bloqueadas da unidade ativa." />
     <div className="flex flex-wrap gap-3"><Link className="text-primary underline" href="/settings/orders">Atendimento e zonas atuais</Link><Badge variant="outline">Modo administrativo: {mode}</Badge><Button type="button" variant="outline" disabled={!available||busy} onClick={()=>void switchMode()}>{mode==='LEGACY'?'Ativar simulação SHADOW':'Voltar para LEGACY'}</Button></div>
     <p role="status" className="rounded-xl border border-border bg-muted p-4 text-sm">A simulação é administrativa. O checkout continua usando as zonas nominais da unidade.</p>
-    {uncertainCreate&&<div role="alert" className="rounded-xl border border-border p-4 text-sm"><p>Uma criação pode ter sido concluída sem confirmação. Confira todas as páginas das áreas salvas antes de tentar novamente.</p><Button type="button" variant="outline" disabled={busy} onClick={()=>{if(window.confirm('Você conferiu as áreas salvas e confirmou que a criação anterior não ocorreu?')){localStorage.removeItem(creationKey);setUncertainCreate(false);}}}>Confirmei que a área não foi criada</Button></div>}
+    {legacyPending&&<div role="alert" className="rounded-xl border border-border p-4 text-sm"><p>Há uma criação anterior sem chave de recuperação. Confira as áreas salvas antes de recriá-la.</p><Button type="button" variant="outline" onClick={()=>{if(window.confirm('Você conferiu o resultado da criação anterior?')){localStorage.removeItem(legacyKey);setLegacyPending(false);}}}>Já conferi a criação anterior</Button></div>}
+    {intents.length>0&&<div role="alert" className="rounded-xl border border-border p-4 text-sm"><p>Criações aguardando confirmação: recupere com a mesma chave para evitar duplicação.</p>{intents.map(intent=><div key={intent.key} className="flex flex-wrap items-center gap-2"><span>{intent.area.name} · {intent.key}</span><Button type="button" variant="outline" disabled={busy} onClick={()=>void recoverIntent(intent)}>Recuperar criação</Button></div>)}</div>}
     <div className="grid min-w-0 gap-5 xl:grid-cols-[240px_minmax(0,1fr)]">
       <Card><CardContent className="space-y-3 p-4"><h2 className="font-semibold">Áreas salvas na unidade</h2>{loading&&<p>Carregando áreas…</p>}{available&&!saved.length&&<p className="text-sm text-muted-foreground">Nenhuma área salva nesta unidade.</p>}{saved.map(item=><Button key={item.id} variant="outline" disabled={busy} className="h-auto w-full justify-start whitespace-normal text-left" onClick={()=>loadDraft(item.area,null,item)}>{item.area.name} · {item.area.shape.kind} · {item.area.active?'Ativa':'Inativa'} · R$ {(item.area.feeCents/100).toFixed(2).replace('.',',')} · prioridade {item.area.priority} · v{item.version}</Button>)}<div className="flex gap-2"><Button variant="outline" disabled={offset===0||loading} onClick={()=>setOffset(Math.max(0,offset-20))}>Anterior</Button><Button variant="outline" disabled={offset+20>=total||loading} onClick={()=>setOffset(offset+20)}>Próxima</Button></div><Button variant="outline" onClick={()=>setRefresh(x=>x+1)}>Atualizar lista</Button><h2 className="font-semibold">Rascunhos desta sessão</h2><Button variant="outline" disabled={busy} onClick={newDraft}>Nova área</Button>{!drafts.length && <p className="text-sm text-muted-foreground">Nenhum rascunho validado. Comece pelas propriedades da área.</p>}{drafts.map((area,i)=><Button key={i} variant="outline" disabled={busy} className="h-auto w-full justify-start whitespace-normal text-left" onClick={()=>loadDraft(area,i)}>{area.effect==='exclude'?'Bloqueio':'Entrega'} · {area.name} · {area.active?'Ativa proposta':'Inativa'} · prioridade {area.priority}</Button>)}<Button variant="outline" disabled={!drafts.length} onClick={exportDrafts}>Exportar rascunhos</Button><Label htmlFor="draft-import">Recuperar arquivo de rascunhos</Label><Input id="draft-import" disabled={busy} type="file" accept="application/json" onChange={e=>void importDrafts(e.target.files?.[0])} /><p className="text-xs text-muted-foreground">Trocar de unidade descarta rascunhos em memória. Exporte antes de trocar.</p></CardContent></Card>
       <div className="min-w-0 space-y-5">

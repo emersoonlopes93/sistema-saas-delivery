@@ -1,5 +1,17 @@
 # Integração administrativa HTTP e PostGIS — 03C.4
 
+## Gate de idempotência transacional
+
+O POST `/delivery-areas` exige `Idempotency-Key` UUID v4. A chave pertence ao par tenant/loja autorizado pelos guards; repetir a chave com o mesmo corpo normalizado devolve a mesma área, inclusive sua versão atual se ela tiver sido editada. Reutilizá-la com outro corpo retorna HTTP 409. Chaves distintas representam intenções distintas. A chave não é credencial nem permite atravessar o escopo autorizado.
+
+A alternativa escolhida mantém um registro explícito de solicitação com hash SHA-256 do corpo validado e referência à área. A chave primária composta garante exclusão mútua entre clientes independentes; registro, criação da área e auditoria ocorrem na mesma transação. A função é `SECURITY INVOKER`, com `search_path` vazio e execução restrita ao `service_role`; a tabela tem RLS, sem acesso de `PUBLIC`, `anon` ou `authenticated`, e permite somente SELECT/INSERT ao serviço. A autorização de tenant, loja, RBAC e entitlement ocorre no backend antes da RPC.
+
+O navegador guarda intenções pendentes por usuário, tenant e loja, com chave e corpo originais. Uma falha sem confirmação pode ser recuperada com a mesma chave; alterações posteriores permanecem no formulário durante a recuperação. Rascunhos ainda não enviados continuam em memória e devem ser exportados antes de trocar de unidade. Um aviso legado sem chave exige conferência manual. O armazenamento local não sincroniza intenções entre navegadores; um cliente independente pode repetir a operação se receber a mesma chave e o mesmo corpo.
+
+A proposta `supabase/migrations/proposals/20261109234459_delivery_area_creation_idempotency.sql` não foi aplicada ao DEV. Sem ela, o novo POST falha de forma segura; a implantação futura deve aplicar a migration autorizada antes de disponibilizar o novo backend/frontend. Não há expiração ou limpeza automática dos registros de idempotência: removê-los permitiria criar duplicatas em retries antigos. Backups e restaurações devem preservar, de forma consistente, a tabela de solicitações, as áreas e a auditoria; a chave estrangeira restringe a exclusão da área referenciada. Qualquer política futura de retenção ou mudança no contrato de fingerprint exige decisão e migration próprias.
+
+Os registros históricos abaixo descrevem o comportamento anterior a este gate quando mencionam o marcador único por loja.
+
 ## Gate de correções — 09/11/2026
 
 O formulário registra revisões locais e captura o payload do POST/PATCH: uma resposta confirma apenas a revisão enviada; edições posteriores continuam no formulário e são indicadas como pendentes. A confirmação de recarga cancelada não mostra sucesso. Nova área redefine todos os campos e o consentimento. Durante a gravação, operações incompatíveis são bloqueadas; a troca de unidade exige confirmação explícita. Uma criação sem resposta mantém um marcador por usuário/tenant/loja no armazenamento local até confirmação ou conferência manual, inclusive após recarga. Isso evita o reenvio automático naquele navegador, mas não é uma chave de idempotência transacional compartilhada entre dispositivos ou abas simultâneas; não se promete exatamente uma criação em todas as condições.

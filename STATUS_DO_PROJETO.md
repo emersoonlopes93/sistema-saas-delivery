@@ -1,5 +1,15 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Gate de idempotência de áreas — 09/11/2026
+
+**Em validação; proposta de migration não aplicada ao DEV.** O POST usa UUID v4 por intenção e hash do payload, com registro único por tenant/loja e criação/auditoria na mesma transação. Replay devolve a mesma área atual; corpo diferente com a mesma chave retorna 409. Duas sessões autenticadas independentes, escopos distintos, chave inválida e recuperação de resposta perdida são exercitados no ambiente descartável. O contrato, privilégios, retenção e recuperação estão em [integração HTTP](docs/03c/03C4_HTTP_POSTGIS_INTEGRATION.md); a migration proposta é `20261109234459_delivery_area_creation_idempotency.sql`. A aplicação no DEV depende de autorização explícita posterior. Até então o novo POST não está pronto para implantação no DEV.
+
+O build do monorepo passou. Em isolamento, passaram 27 testes selecionados da API, 24 testes dos pacotes, 3 testes de interface, a suíte espacial PostgreSQL 17.11/PostGIS 3.7.0 com concorrência e grants, e os testes de Auth, HTTP e navegador geográfico em PostGIS 3.3.7. A regressão integrada concluiu com `GEO_REAL_INTEGRATED_EXIT_CODE=0`, incluindo checkout LEGACY/SHADOW no navegador com `CHECKOUT_COMMERCIAL_E2E_EXIT_CODE=0`. A CI do commit deve ser verificada antes do parecer final.
+
+**Ocorrência no DEV:** ao executar inadvertidamente `pnpm -r --if-present test`, a suíte genérica da API carregou `apps/api/.env` e iniciou `catalog-connected.test.ts` contra o Supabase DEV. O processo foi interrompido após oito cenários registrados como aprovados. Essa suíte cria fixtures temporárias e prevê limpeza em `finally`, mas a interrupção impede afirmar que ela terminou; não foi feita limpeza remota automática nem aplicado DDL. Assim, a ausência de fixtures residuais não está comprovada e precisa de inspeção controlada posterior. As demais validações desta rodada foram direcionadas ao ambiente descartável.
+
+Os registros anteriores abaixo são históricos quando mencionam a antiga limitação do marcador único por loja.
+
 ## Gate de correções 03C.4 — 09/11/2026
 
 **Correções e testes integrados executados em ambiente descartável; auditoria independente e CI do commit permanecem gates de integração.** O editor preserva alterações feitas após o envio de POST/PATCH, comunica o que continua pendente, reinicia os campos de nova área e não informa sucesso em recarga cancelada. O mapa distingue salvas ativas/inativas, exclusões e rascunhos da página carregada; a seleção de ponto suspende desenho e invalida resultados anteriores. Criação com resposta incerta conserva marcador local por usuário/tenant/loja até conferência; não equivale a idempotência transacional entre dispositivos ou abas simultâneas.

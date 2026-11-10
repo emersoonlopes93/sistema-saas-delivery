@@ -1,5 +1,11 @@
 # ADR 013 — Áreas geográficas de entrega (03C.4)
 
+## Decisão complementar: idempotência da criação
+
+A criação passa a exigir uma chave UUID v4 por intenção. Uma tabela de solicitações com chave única por tenant e loja e hash do corpo original resolve concorrência entre clientes; a RPC `SECURITY INVOKER` grava solicitação, área e auditoria atomicamente. O backend continua responsável pela autorização e a função só pode ser executada por `service_role`. A repetição com corpo divergente retorna conflito; a repetição após edição retorna a versão corrente da mesma área. Detalhes de retenção, recuperação e rollout constam em [03C4_HTTP_POSTGIS_INTEGRATION.md](03C4_HTTP_POSTGIS_INTEGRATION.md).
+
+O SQL correspondente é uma proposta separada e não foi aplicado no DEV. As observações históricas abaixo sobre o marcador único descrevem a implementação anterior a esta decisão. O checkout nominal permanece fora da alteração.
+
 ## Integração administrativa — 09/11/2026
 
 O gate posterior adicionou confirmação de gravação por revisão, recuperação de resultado incerto por usuário/unidade, exibição paginada no mapa e seleção de ponto que suspende o desenho. O marcador de navegador não garante idempotência entre clientes independentes. Um roteiro descartável agora executa os serviços e a regressão comercial LEGACY/SHADOW; detalhes, resultados e limites estão no documento de integração. Nenhuma decisão altera a migration aplicada ou o checkout nominal.

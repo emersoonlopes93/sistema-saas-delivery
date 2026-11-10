@@ -23,5 +23,9 @@ Invoke-ContainerSql '/workspace/scripts/validate-geographic-postgis.sql'
 Invoke-ContainerSql '/workspace/scripts/postgis/security-and-geometry.sql'
 & docker compose -p saas-geo-audit -f $composeFile exec -T postgres bash /workspace/scripts/postgis/concurrency.sh
 if ($LASTEXITCODE -ne 0) { throw 'Concurrent session validation failed.' }
+Invoke-ContainerSql '/workspace/supabase/migrations/proposals/20261109234459_delivery_area_creation_idempotency.sql'
+Invoke-ContainerSql '/workspace/scripts/postgis/idempotency-security.sql'
+& docker compose -p saas-geo-audit -f $composeFile exec -T postgres bash /workspace/scripts/postgis/idempotency-concurrency.sh
+if ($LASTEXITCODE -ne 0) { throw 'Concurrent idempotency validation failed.' }
 Write-Output 'POSTGIS_ISOLATED_EXIT_CODE=0'
 Write-Output 'Container retained for inspection. Use docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml stop when finished.'

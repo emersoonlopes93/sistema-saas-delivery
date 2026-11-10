@@ -4,6 +4,7 @@ import { createServer,request as httpRequest } from 'node:http';
 import { Test } from '@nestjs/testing';
 import { createClient } from '@supabase/supabase-js';
 import { Geometry } from 'wkx';
+import { randomUUID } from 'node:crypto';
 import { DeliveryAreasController,DeliveryPointRateGuard } from './modules/delivery-areas/delivery-areas.controller.js';
 import { DeliveryAreasService,decodeSpatial,toDatabaseArea,fromDatabaseArea } from './modules/delivery-areas/delivery-areas.service.js';
 import { SupabaseService } from './core/supabase/supabase.service.js';
@@ -39,7 +40,7 @@ test('HTTP guards and PostgREST/PostGIS against isolated fixtures', {skip:proces
   const mockSupabase={getAdminClient:()=>admin,validateUserToken:async(token:string)=>token==='owner'?{id:scope.actorId}:token==='attendant'?{id:process.env.GEO_ATTENDANT_ID||'10000000-0000-4000-8000-000000000002'}:null};
   const module=await Test.createTestingModule({controllers:[DeliveryAreasController],providers:[DeliveryAreasService,DeliveryPointRateGuard,AuthGuard,TenantGuard,StoreGuard,PermissionsGuard,EntitlementsGuard,{provide:SupabaseService,useValue:mockSupabase}]}).compile();
   const app=module.createNestApplication();await app.listen(0,'127.0.0.1');const base=await app.getUrl();
-  const call=(url:string,options:RequestInit={},tenant=scope.tenantId,store=scope.storeId,token='owner')=>fetch(base+'/delivery-areas'+url,{...options,headers:{'content-type':'application/json','x-tenant-id':tenant,'x-store-id':store,...(token?{authorization:`Bearer ${token}`}:{})}});
+  const call=(url:string,options:RequestInit={},tenant=scope.tenantId,store=scope.storeId,token='owner')=>fetch(base+'/delivery-areas'+url,{...options,headers:{'content-type':'application/json','x-tenant-id':tenant,'x-store-id':store,'idempotency-key':randomUUID(),...(token?{authorization:`Bearer ${token}`}:{}) ,...(options.headers||{})}});
   const make=(name:string,shape:any,other:any={})=>({name,effect:'allow',shape,priority:5,feeCents:500,active:true,...other});
   try {
     const origin=20+Math.floor(Math.random()*1000)/10;
@@ -51,14 +52,24 @@ test('HTTP guards and PostgREST/PostGIS against isolated fixtures', {skip:proces
     assert.equal((await call('',{},'20000000-0000-4000-8000-000000000003',scope.storeId)).status,403);
     assert.equal((await call('',{},'20000000-0000-4000-8000-000000000002','30000000-0000-4000-8000-000000000003')).status,403);
     assert.equal((await call('?limit=101')).status,400);
+    assert.equal((await call('',{method:'POST',headers:{'idempotency-key':'invalid'},body:'{}'})).status,400);
     assert.equal((await call('/not-a-uuid')).status,400);
     assert.equal((await call('',{method:'POST',body:JSON.stringify({...make('Bad',{kind:'radius',center:{longitude:0,latitude:0},radiusMeters:1000}),tenant_id:scope.tenantId})})).status,400);
     assert.equal((await call('',{method:'POST',body:JSON.stringify(make('Sem confirmação',{kind:'radius',center:{longitude:origin,latitude:0},radiusMeters:1000},{effect:'exclude',feeCents:0}))})).status,400);
     const invalidHole={type:'Polygon',coordinates:[[[origin,0],[origin+0.02,0],[origin+0.02,0.02],[origin,0.02],[origin,0]],[[origin+0.1,0.1],[origin+0.1,0.11],[origin+0.11,0.11],[origin+0.1,0.1]]]};
-    assert.equal((await call('',{method:'POST',body:JSON.stringify(make('Invalid hole',{kind:'polygon',geometry:invalidHole}))})).status,400);
+    const invalidKey=randomUUID();assert.equal((await call('',{method:'POST',headers:{'idempotency-key':invalidKey},body:JSON.stringify(make('Invalid hole',{kind:'polygon',geometry:invalidHole}))})).status,400);
+    const invalidRequest=await admin.from('delivery_area_creation_requests').select('area_id').eq('tenant_id',scope.tenantId).eq('store_id',scope.storeId).eq('request_key',invalidKey);assert.equal(invalidRequest.error,null);assert.equal(invalidRequest.data?.length,0);
     const shapes=[{kind:'polygon',geometry:testPolygon},{kind:'multipolygon',geometry:{type:'MultiPolygon',coordinates:[[[[1,1],[1.01,1],[1.01,1.01],[1,1]]]]}},{kind:'radius',center:{longitude:origin,latitude:0},radiusMeters:3000},{kind:'distance_band',center:{longitude:4,latitude:4},minDistanceMeters:100,maxDistanceMeters:3000}];
     const created:any[]=[];
     for(let i=0;i<shapes.length;i++){const r=await call('',{method:'POST',body:JSON.stringify(make('Isolated '+i,shapes[i]))});assert.equal(r.status,201,`Create ${i}: ${await r.clone().text()}`);const body:any=await r.json();assert.deepEqual(body.area.shape,shapes[i]);assert.equal(body.version,1);created.push(body);}
+    const idemKey=randomUUID(),idemArea=make('Idempotent',shapes[2]),idemOptions={method:'POST',headers:{'idempotency-key':idemKey},body:JSON.stringify(idemArea)};
+    const simultaneous=await Promise.all([call('',idemOptions),call('',idemOptions)]);assert.deepEqual(simultaneous.map(r=>r.status),[201,201]);const idemRows=await Promise.all(simultaneous.map(r=>r.json() as Promise<any>));assert.equal(idemRows[0].id,idemRows[1].id);
+    assert.equal((await (await call('',idemOptions)).json() as any).id,idemRows[0].id);
+    assert.equal((await call('',{...idemOptions,body:JSON.stringify({...idemArea,name:'Different payload'})})).status,409);
+    const idemAudit=await admin.from('delivery_area_audit').select('id').eq('area_id',idemRows[0].id);assert.equal(idemAudit.data?.length,1);
+    const edited=await call('/'+idemRows[0].id,{method:'PATCH',body:JSON.stringify({expectedVersion:1,area:{...idemArea,priority:6}})});assert.equal(edited.status,200);
+    const afterEdit:any=await (await call('',idemOptions)).json();assert.equal(afterEdit.id,idemRows[0].id);assert.equal(afterEdit.version,2);
+    const otherScope=await call('',idemOptions,scope.tenantId,'30000000-0000-4000-8000-000000000002');assert.equal(otherScope.status,201);assert.notEqual((await otherScope.json() as any).id,idemRows[0].id);
     const list=await call('?limit=2&offset=0');assert.equal(list.status,200);const page:any=await list.json();assert.equal(page.items.length,2);assert(page.total>=4);
     const reread:any=await (await call('/'+created[0].id)).json();assert.deepEqual(reread.area.shape,shapes[0]);
     assert.equal((await call('/'+created[0].id,{},scope.tenantId,'30000000-0000-4000-8000-000000000002')).status,404);
