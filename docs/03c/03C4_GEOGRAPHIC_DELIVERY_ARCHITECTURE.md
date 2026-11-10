@@ -1,5 +1,11 @@
 # ADR 013 — Áreas geográficas de entrega (03C.4)
 
+## Gate pré-aplicação da idempotência — 10/11/2026
+
+A proposta `20261109234459_delivery_area_creation_idempotency.sql` foi promovida ao diretório ativo sem alteração de conteúdo: blob Git `a9cc5c323e87e489019ffa2634dce2863fbf1518` e SHA-256 `c070a3fabedaede2cb825caf4b08d64355f20db546ad1cd153f7d92cc89172bb`. A auditoria confirmou tabela com PK `(tenant_id, store_id, request_key)`, FK composta para a área, hash SHA-256, RLS, `SECURITY INVOKER`, `search_path=''`, revogação de `PUBLIC`/`anon`/`authenticated` e execução exclusiva por `service_role`. A criação da solicitação, área e auditoria é transacional; replay usa a mesma área e corpo divergente retorna `PT409`. A autorização de tenant, loja, RBAC e entitlement continua no NestJS, antes da RPC.
+
+O DEV foi consultado apenas em leitura: PostgreSQL 17.11/PostGIS 3.3.7, 18 migrations, sem tabela/RPC de idempotência e sem aplicação parcial. Backup atualizado foi restaurado e comparado em PostgreSQL isolado; o dry-run remoto listou somente esta migration. Esses gates aprovam a preparação, não a aplicação: `AUTORIZACAO_APLICACAO_DEV=PENDENTE`.
+
 ## Proteção contra execução remota involuntária — 10/11/2026
 
 Os testes padrão são offline, com bloqueio de conexões externas. Suítes de escrita no DEV exigem comando específico, confirmação explícita do project ID e validação do destino antes de criar fixtures. Os testes espaciais, HTTP e concorrentes continuam usando infraestrutura descartável. O [inventário do incidente](03C4_INCIDENTE_FIXTURES_DEV.md) descreve as fixtures remanescentes; nenhuma limpeza ou migration no DEV está autorizada por esta decisão.

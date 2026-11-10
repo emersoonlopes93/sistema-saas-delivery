@@ -1,5 +1,9 @@
 # Integração administrativa HTTP e PostGIS — 03C.4
 
+## Preparação controlada para idempotência no DEV — 10/11/2026
+
+O backend/POST idempotente permanece bloqueado para deploy enquanto a migration `20261109234459_delivery_area_creation_idempotency.sql` não for explicitamente autorizada e aplicada no DEV. A cópia ativa foi verificada como idêntica à proposta homologada (blob `a9cc5c323e87e489019ffa2634dce2863fbf1518`; SHA-256 `c070a3fabedaede2cb825caf4b08d64355f20db546ad1cd153f7d92cc89172bb`). Backup lógico atualizado foi restaurado e comparado fora da rede; o dry-run do projeto `zuysaglsyixtxszmrlex` listou exclusivamente a migration alvo, sem roles, seeds ou migrations adicionais. Não houve DDL, fixture, checkout ou pedido criado no DEV durante esta preparação.
+
 ## Testes e proteção do DEV — 10/11/2026
 
 `pnpm test` executa apenas testes offline e bloqueia conexões externas. As antigas suítes conectadas de catálogo e configurações foram desativadas para escrita remota; `test:connected:write` falha deliberadamente até sua substituição por cobertura descartável equivalente. O único roteiro remoto remanescente exige confirmação de projeto e cleanup, valida o HTTPS exato e cria um ledger assinado em `test-results/remote-fixtures/` antes de instanciar clientes. O ledger registra intenções antes de criações com UUID atribuído pelo servidor; qualquer intenção sem UUID resolvido impede sucesso declarado. A recuperação exige manifesto no diretório privado, assinatura válida, projeto e run ID exatos; persiste `cleaned` ou `cleanup_failed` com contagens. Objetos Storage são listados/removidos pela API oficial, nunca via schema `storage` do PostgREST. Essa sintaxe não concede autorização de uso por si só. O roteiro PostGIS/HTTP usa bancos descartáveis. O [inventário do incidente](03C4_INCIDENTE_FIXTURES_DEV.md) registra os dados encontrados e o plano não executado.

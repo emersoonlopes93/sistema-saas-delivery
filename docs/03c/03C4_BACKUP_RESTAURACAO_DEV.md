@@ -1,5 +1,13 @@
 # Evidências de backup e restauração — 03C.4
 
+## Atualização pré-idempotência — 10/11/2026
+
+Backup lógico novo, privado e fora do Git foi criado após o incidente de fixtures e antes de qualquer aplicação da migration `20261109234459`. O snapshot consistente registrou: tenants 321, lojas 571, zonas 154, pedidos 597, usuários Auth 316, migrations 18, FKs 69, constraints 302, tabelas com RLS 49, funções 19 e triggers 13. `pg_dump --format=custom --snapshot` e `pg_dumpall --roles-only --no-role-passwords` concluíram com código 0 via TLS `verify-full`; os logs privados não contêm senhas.
+
+O dump foi restaurado com código 0 em `supabase/postgres:17.11.0.011`, PostgreSQL 17.11/PostGIS 3.3.7, no container descartável `saas-03c4-backup-restore`, rede `none`, zero portas e zero mounts. A validação pós-restore retornou código 0: todas as contagens acima e 22 policies coincidiram com o snapshot; não há FKs não validadas. Checksums SHA-256, manifesto, catálogo do archive e evidências de restore permanecem somente no diretório privado de backup. O dump inclui banco lógico, roles sem senhas e metadados PostgreSQL de `public`, `private`, `auth`, `storage` e migrations; não inclui objetos binários do Storage nem configurações externas de Auth/API/SMTP/JWT/Vault. A restauração do banco lógico é recuperável; a recuperação integral da plataforma não foi alegada.
+
+O backup é um ponto de recuperação auditado, não autorização para restauração do DEV. Nenhuma fixture histórica foi removida, nenhum dado comercial foi alterado e a migration de idempotência ainda não foi aplicada.
+
 Registro de 09/11/2026. Ambiente autorizado: `Sistema-SaaS-PRO`, projeto `zuysaglsyixtxszmrlex`. **Backup lógico restaurado e comparado localmente. Recuperação integral da plataforma ainda não comprovada.** Em etapa posterior autorizada pelo proprietário, a migration `20261109055653` foi aplicada no DEV após verificação dos hashes do backup, histórico e dry-run; pré/pós-checks em `STATUS_DO_PROJETO.md`. Não houve reset, limpeza de dados nem alteração de checkout. O roteiro abaixo é registro histórico do preparo.
 
 ## Preparação e diagnóstico
