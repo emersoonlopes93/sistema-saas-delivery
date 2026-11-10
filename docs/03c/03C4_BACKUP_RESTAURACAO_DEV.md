@@ -8,6 +8,10 @@ O dump foi restaurado com código 0 em `supabase/postgres:17.11.0.011`, PostgreS
 
 O backup é um ponto de recuperação auditado, não autorização para restauração do DEV. Nenhuma fixture histórica foi removida, nenhum dado comercial foi alterado e a migration de idempotência ainda não foi aplicada.
 
+### Resultado posterior da aplicação autorizada
+
+Após pré-check repetido e dry-run exclusivo, a migration `20261109234459` foi aplicada uma vez no DEV autorizado com exit code 0. O backup acima não foi usado para restaurar nem sobrescrever o DEV. Pós-checks de leitura confirmaram 19 migrations, tabela de solicitações vazia, RLS e grants esperados, além da preservação das contagens comerciais e das fixtures históricas. Esse resultado não amplia a cobertura do backup para binários Storage ou configurações externas.
+
 Registro de 09/11/2026. Ambiente autorizado: `Sistema-SaaS-PRO`, projeto `zuysaglsyixtxszmrlex`. **Backup lógico restaurado e comparado localmente. Recuperação integral da plataforma ainda não comprovada.** Em etapa posterior autorizada pelo proprietário, a migration `20261109055653` foi aplicada no DEV após verificação dos hashes do backup, histórico e dry-run; pré/pós-checks em `STATUS_DO_PROJETO.md`. Não houve reset, limpeza de dados nem alteração de checkout. O roteiro abaixo é registro histórico do preparo.
 
 ## Preparação e diagnóstico

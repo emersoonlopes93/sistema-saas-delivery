@@ -1,5 +1,13 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Aplicação controlada da idempotência no DEV — 10/11/2026
+
+Autorização explícita recebida e pré-checks repetidos sem divergência. Foi executado uma única vez `supabase db push --remote --skip-vault --yes` pela CLI 3.0.0, com destino confirmado pelo project ref `zuysaglsyixtxszmrlex`; exit code 0, uma migration, sem seeds ou roles. A label “production” exibida pela CLI refere-se à branch principal do projeto e não alterou o project ref autorizado. `20261109234459_delivery_area_creation_idempotency.sql` está registrado exatamente uma vez; o histórico remoto passou para 19 migrations.
+
+Pós-check somente leitura aprovado: `delivery_area_creation_requests` existe, inicia com zero linhas, tem RLS, PK `(tenant_id, store_id, request_key)` e uma FK; `create_delivery_area_once` é `SECURITY INVOKER`, `search_path=""`, sem EXECUTE para `anon`/`authenticated` e com EXECUTE apenas para `service_role`. A tabela não concede privilégios a `anon`/`authenticated`; `service_role` tem `SELECT, INSERT`. Dados preservados: 321 tenants, 571 lojas, 316 usuários Auth, 597 pedidos, 154 zonas, 814 produtos, 1075 categorias e zero áreas/modos/auditorias geográficas. Fixtures históricas continuam presentes (2 tenants, 3 lojas e usuário Auth comprovado). `create_public_order` permanece com MD5 `5a12021e7fab820ef8a42c59d11f73e2`; checkout nominal continua LEGACY, sem pedidos ou fixtures novos.
+
+**MIGRATION_DEV_APLICADA=SIM; POST_CHECK_APROVADO=SIM; DADOS_COMERCIAIS_PRESERVADOS=SIM; CHECKOUT_LEGACY_PRESERVADO=SIM; FIXTURES_HISTORICAS_PRESERVADAS=SIM.**
+
 ## Preparação da migration de idempotência — 10/11/2026
 
 **Aplicação no DEV: não autorizada e não executada.** Pré-check exclusivamente de leitura do projeto `zuysaglsyixtxszmrlex`: PostgreSQL 17.11, PostGIS 3.3.7 em `extensions`, 18 migrations, 321 tenants, 571 lojas, 316 usuários Auth, 597 pedidos, 154 zonas nominais e zero áreas/modos/auditorias geográficas. A infraestrutura geográfica anterior permanece presente; a tabela e a RPC de idempotência não existem e a versão `20261109234459` não consta do histórico. As fixtures históricas permanecem: dois tenants, três lojas, 2 categorias, 8 produtos, 7 variações, nenhum pedido/zona e o usuário Auth comprovado ainda presente; não houve remoção, reutilização ou criação de fixture.
