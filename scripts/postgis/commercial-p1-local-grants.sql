@@ -2,4 +2,3 @@
 -- by OnboardingService.getUserTenants(); RLS policies remain the row filter.
 GRANT USAGE ON SCHEMA public TO authenticated;
 GRANT SELECT ON TABLE public.tenant_memberships, public.tenants, public.stores, public.roles TO authenticated;
-

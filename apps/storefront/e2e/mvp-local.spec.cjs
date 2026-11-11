@@ -64,4 +64,3 @@ test('P1 jornada comercial completa usa IDs persistidos e mantém tenants isolad
   }
   expect(otherCtx.tenant.id).not.toBe(tenant.id);
 });
-
