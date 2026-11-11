@@ -1,5 +1,17 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## P1.2 — contexto administrativo e jornada comercial local em worktree isolada — 11/11/2026
+
+**P1 aprovada e isolada na branch `fix/p1-mvp-local-e2e-grants`** (worktree `C:\Projetos\Sistema-SaaS-P1-MVP`, empilhada sobre o commit base de hardening `3d559fb6`). A falha de contexto administrativo no bootstrap limpo foi superada com privilégios mínimos em banco descartável (`scripts/postgis/commercial-p1-local-grants.sql`: `USAGE` em `public` e `SELECT` para `authenticated` em `tenant_memberships`, `tenants`, `stores` e `roles`, sem alterar ou contornar RLS). O harness comercial local (`scripts/postgis/run-http-integrated.cjs` e `scripts/postgis/geo-harness-server.cjs`) clona `auth.users` apenas quando `MVP_P1=1` e expõe `CatalogController` no servidor Nest local.
+
+A jornada [mvp-local.spec.cjs](apps/storefront/e2e/mvp-local.spec.cjs) validou login real no GoTrue local, contexto de empresas, onboarding idempotente de dois tenants isolados, configurações, publicação e uso de catálogo com complemento, cálculo no storefront, criação e detalhamento do mesmo pedido no painel `/orders`, transição `pending → accepted`, recarga persistida, rastreio público e rejeição de contexto cruzado.
+
+Diagnóstico de corrida no `/login`: evidência no Playwright registrou `ADMIN_HYDRATED_ON_GOTO=false` no retorno de `goto('/login')` em `next dev`. Para determinismo sem mascarar falhas reais, `mvp-local.spec.cjs` aguarda a hidratação React do `<form>` antes de preencher/clicar mantendo a asserção `toHaveURL(/dashboard/)`; `checkout-isolated.spec.cjs` e `delivery-areas-real-auth.spec.cjs` permaneceram intactos fora do commit P1 e mantêm esse risco documentado.
+
+Regressões verificadas na worktree P1: `pnpm -r run build` aprovado; `pnpm test` e `pnpm -r test` aprovados (**81 testes da API** e **24 testes de packages**); `MVP_P1=1` com sentinelas remotas retornou `GEO_REAL_INTEGRATED_EXIT_CODE=0` e `MVP_P1_COMMERCIAL_E2E_EXIT_CODE=0`; `GEO_CHECKOUT_ONLY=1` passou na reexecução com `CHECKOUT_COMMERCIAL_E2E_EXIT_CODE=0` (após falha transitória inicial durante compilação fria de `/order/[token]`); cleanup confirmou zero containers/redes `saas-03c4` remanescentes. Backlog detalhado em [MVP_BACKLOG_LOCAL.md](docs/MVP_BACKLOG_LOCAL.md).
+
+**P1_E2E_MVP=APROVADO; RLS_PRESERVADA=SIM; ISOLAMENTO_MULTI_TENANT=APROVADO; CHECKOUT_LEGACY_SHADOW=APROVADO; ESCRITA_REMOTA=NÃO; PUSH_EXECUTADO=NÃO.**
+
 ## Aplicação controlada da idempotência no DEV — 10/11/2026
 
 Autorização explícita recebida e pré-checks repetidos sem divergência. Foi executado uma única vez `supabase db push --remote --skip-vault --yes` pela CLI 3.0.0, com destino confirmado pelo project ref `zuysaglsyixtxszmrlex`; exit code 0, uma migration, sem seeds ou roles. A label “production” exibida pela CLI refere-se à branch principal do projeto e não alterou o project ref autorizado. `20261109234459_delivery_area_creation_idempotency.sql` está registrado exatamente uma vez; o histórico remoto passou para 19 migrations.
