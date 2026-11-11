@@ -65,22 +65,33 @@ function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdi
   // GoTrue upgrades auth.uid() to the current JWT claims format at startup.
   const currentAuthSchema=run('docker',['exec',db,'pg_dump','-s','-U','supabase_admin','-n','auth','saas_delivery_geo_real']);
   sql('saas_03c4_commercial',currentAuthSchema);
+  // P1 clones only local GoTrue identities; the legacy checkout fixture creates its own fixed test identity.
+  if(process.env.MVP_P1==='1'){
+    const currentAuthUsers=run('docker',['exec',db,'pg_dump','--data-only','--inserts','-U','supabase_admin','-t','auth.users','saas_delivery_geo_real']);
+    sql('saas_03c4_commercial',currentAuthUsers);
+  }
   sql('saas_03c4_commercial','CREATE SCHEMA storage; CREATE TABLE storage.buckets (id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON TABLES TO service_role;');
   for(const name of fs.readdirSync(path.join(root,'supabase/migrations')).filter(n=>n.endsWith('.sql')).sort())sql('saas_03c4_commercial',fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
   if(!fs.existsSync(activeIdempotencyMigration))sql('saas_03c4_commercial',fs.readFileSync(idempotencyMigration,'utf8'));
-  sql('saas_03c4_commercial',fs.readFileSync(path.join(__dirname,'checkout-http-fixture.sql'),'utf8').replaceAll('10000000-0000-4000-8000-000000000001',users[0].id));
+  if(process.env.MVP_P1==='1')sql('saas_03c4_commercial',fs.readFileSync(path.join(__dirname,'commercial-p1-local-grants.sql'),'utf8'));
+  if(process.env.MVP_P1!=='1')sql('saas_03c4_commercial',fs.readFileSync(path.join(__dirname,'checkout-http-fixture.sql'),'utf8').replaceAll('10000000-0000-4000-8000-000000000001',users[0].id));
   const commercialEnv=envFile('commercial-rest.env',{PGRST_DB_URI:`postgres://geo_harness_authenticator:${password}@${db}:5432/saas_03c4_commercial`,PGRST_DB_SCHEMAS:'public',PGRST_DB_ANON_ROLE:'anon',PGRST_JWT_SECRET:secret});
   docker('run','-d','--name',commercialRest,'--network',network,'--env-file',commercialEnv,'-p','127.0.0.1:55444:3000','postgrest/postgrest:v14.18');created.push(commercialRest);docker('network','connect','bridge',commercialRest);
   await ready(async()=>{const r=await fetch('http://127.0.0.1:55444/');return r.ok},'Commercial PostgREST');
   server.kill();await new Promise(resolve=>server.once('exit',resolve));
-  const commercialOptions={...env,GEO_REST_PORT:'55444',GEO_COMMERCIAL:'1'};
+  const commercialOptions={...env,GEO_REST_PORT:'55444',GEO_COMMERCIAL:'1',MVP_P1_USERS_FILE:userFile};
   server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:localEnvironment(commercialOptions),stdio:'inherit'});
   await ready(async()=>{try{return (await fetch('http://127.0.0.1:3001/api/delivery-areas')).status===401}catch{return false}},'Commercial Nest');
   for(const table of ['tenants','stores','subscriptions','plans','plan_entitlements','modules','store_order_settings','delivery_zones']){const check=await fetch(`http://127.0.0.1:55444/${table}?select=*&limit=1`,{headers:{authorization:`Bearer ${service}`}});if(!check.ok){const body=await check.json().catch(()=>({}));throw Error(`Commercial table ${table}: HTTP ${check.status}, code ${body.code||'unknown'}`)}}
-  const checkoutCheck=await fetch('http://127.0.0.1:3001/api/public/menu/empresa-isolada/loja-a/checkout');if(!checkoutCheck.ok){const body=await checkoutCheck.json().catch(()=>({}));throw Error(`Commercial checkout preflight: HTTP ${checkoutCheck.status}, ${body.message||'unknown'}`)}
-  const tenantCheck=await fetch('http://127.0.0.1:3001/api/onboarding/user-tenants',{headers:{authorization:`Bearer ${session.access_token}`}});const tenantData=await tenantCheck.json();if(!tenantCheck.ok||!Array.isArray(tenantData)||tenantData.length<1)throw Error(`Commercial user context: HTTP ${tenantCheck.status}, rows ${Array.isArray(tenantData)?tenantData.length:'error'}`);
-  command(process.execPath,[path.join(root,'node_modules/@playwright/test/cli.js'),'test','--config','playwright.checkout-isolated.config.cjs'],commercialOptions);
-  console.log('CHECKOUT_COMMERCIAL_E2E_EXIT_CODE=0');
+  if(process.env.MVP_P1==='1'){
+    command(process.execPath,[path.join(root,'node_modules/@playwright/test/cli.js'),'test','--config','playwright.mvp-local.config.cjs'],commercialOptions);
+    console.log('MVP_P1_COMMERCIAL_E2E_EXIT_CODE=0');
+  }else{
+    const checkoutCheck=await fetch('http://127.0.0.1:3001/api/public/menu/empresa-isolada/loja-a/checkout');if(!checkoutCheck.ok){const body=await checkoutCheck.json().catch(()=>({}));throw Error(`Commercial checkout preflight: HTTP ${checkoutCheck.status}, ${body.message||'unknown'}`)}
+    const tenantCheck=await fetch('http://127.0.0.1:3001/api/onboarding/user-tenants',{headers:{authorization:`Bearer ${session.access_token}`}});const tenantData=await tenantCheck.json();if(!tenantCheck.ok||!Array.isArray(tenantData)||tenantData.length<1)throw Error(`Commercial user context: HTTP ${tenantCheck.status}, rows ${Array.isArray(tenantData)?tenantData.length:'error'}`);
+    command(process.execPath,[path.join(root,'node_modules/@playwright/test/cli.js'),'test','--config','playwright.checkout-isolated.config.cjs'],commercialOptions);
+    console.log('CHECKOUT_COMMERCIAL_E2E_EXIT_CODE=0');
+  }
   if(process.env.GEO_CHECKOUT_ONLY!=='1')console.log('GEO_REAL_INTEGRATED_EXIT_CODE=0');
 }catch(e){console.error('GEO_REAL_INTEGRATED_FAILED:',e.message);process.exitCode=1;}finally{
   if(server)server.kill();for(const name of created.reverse())try{docker('rm','-f',name)}catch{console.error(`Could not remove ${name}`);process.exitCode=1}if(networkCreated)try{docker('network','rm',network)}catch{console.error('Could not remove harness network');process.exitCode=1}if(path.dirname(tmp)===path.resolve(os.tmpdir())&&path.basename(tmp).startsWith('saas-geo-harness-'))fs.rmSync(tmp,{recursive:true,force:true});else{console.error('Temporary path verification failed');process.exitCode=1;}
