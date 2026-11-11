@@ -1,23 +1,31 @@
 import { NestFactory } from '@nestjs/core';
 import { Logger } from '@nestjs/common';
 import { AppModule } from './app.module.js';
+import { createCorsOptions } from './core/cors-options.js';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
   const app = await NestFactory.create(AppModule);
 
-  app.setGlobalPrefix('api');
+  try {
+    // Lets Docker/Dokploy stop the process cleanly before replacing it during a rollout.
+    app.enableShutdownHooks();
 
-  app.enableCors({
-    origin: true,
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id', 'x-store-id', 'Idempotency-Key'],
-  });
+    app.setGlobalPrefix('api');
 
-  const port = process.env.PORT || 3001;
-  await app.listen(port);
-  logger.log(`🚀 API backend rodando com sucesso em http://localhost:${port}/api`);
+    app.enableCors(createCorsOptions());
+
+    const port = process.env.PORT || 3001;
+    await app.listen(port);
+    logger.log(`🚀 API backend rodando com sucesso em http://localhost:${port}/api`);
+  } catch (error) {
+    await app.close().catch(() => undefined);
+    throw error;
+  }
 }
 
-bootstrap();
+bootstrap().catch((error) => {
+  const logger = new Logger('Bootstrap');
+  logger.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});
