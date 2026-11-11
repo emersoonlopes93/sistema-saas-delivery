@@ -3,6 +3,8 @@ const path = require('node:path');
 
 const root = __dirname;
 
+throw new Error('Remote-backed merchant E2E is disabled during local MVP P0. Use the disposable local harness configs until its local replacement is implemented.');
+
 module.exports = defineConfig({
   testDir: './apps/merchant-web/e2e',
   workers: 1,
