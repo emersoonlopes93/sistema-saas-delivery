@@ -9,22 +9,28 @@ const jwt=role=>{const h=base64({alg:'HS256',typ:'JWT'}),p=base64({role,iss:'sup
 const anon=jwt('anon'),service=jwt('service_role');let server;const created=[];let networkCreated=false;
 const run=(cmd,args,opt={})=>{try{return execFileSync(cmd,args,{cwd:root,encoding:'utf8',stdio:['pipe','pipe','pipe'],...opt})}catch{throw Error(`${cmd} command failed; inspect the isolated services`)}};
 const docker=(...args)=>run('docker',args).trim();
+// Never inherit a Cloud/DEV connection from a developer shell or .env process.
+// Explicit harness values are layered back below and point only to loopback services.
+const localEnvironment=(overrides={})=>{const value={...process.env};for(const key of Object.keys(value))if(/^(SUPABASE_|NEXT_PUBLIC_SUPABASE_|DATABASE_URL$|CONNECTED_FIXTURE_|GEO_)/.test(key))delete value[key];return {...value,...overrides}};
 const sql=(database,statement)=>run('docker',['exec','-i',db,'psql','-X','-q','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d',database],{input:statement});
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function ready(check,label){for(let i=0;i<90;i++){try{if(await check())return;}catch{}await wait(500)}throw Error(`${label} not ready`)}
 function envFile(name,vars){const file=path.join(tmp,name);fs.writeFileSync(file,Object.entries(vars).map(([k,v])=>`${k}=${v}`).join('\n')+'\n',{mode:0o600});return file;}
-function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdio:'inherit',env:{...process.env,...env},shell:false});if(r.status!==0)throw Error(`${command} failed (${r.status})`)}
+function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdio:'inherit',env:localEnvironment(env),shell:false});if(r.status!==0)throw Error(`${command} failed (${r.status})`)}
 (async()=>{try{
   if(process.env.GEO_ONLY==='1'&&process.env.GEO_CHECKOUT_ONLY==='1')throw Error('Choose only one subset');
   for(const name of [db,auth,rest,commercialRest])if(docker('ps','-aq','--filter',`name=^/${name}$`))throw Error(`Container ${name} already exists`);
   if(docker('network','ls','-q','--filter',`name=^${network}$`))throw Error('Harness network already exists');
   docker('network','create','--internal',network);networkCreated=true;
+  if(docker('network','inspect','--format','{{.Internal}}',network)!=='true')throw Error('Harness network is not internal');
   docker('run','-d','--name',db,'--network',network,'--memory','1g','--tmpfs','/var/lib/postgresql/data:rw,size=512m','-e',`POSTGRES_PASSWORD=${password}`,'supabase/postgres:17.11.0.011');created.push(db);
   await ready(()=>{try{return docker('exec',db,'cat','/proc/1/comm')==='.postgres-wrapp'&&docker('exec',db,'pg_isready','-U','supabase_admin','-d','postgres').includes('accepting connections')}catch{return false}},'PostgreSQL');
   docker('exec',db,'psql','-X','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','template1','-c','CREATE DATABASE saas_delivery_geo_real TEMPLATE template0');
   const authSchema=run('docker',['exec',db,'pg_dump','-s','-U','supabase_admin','-n','auth','postgres']);sql('saas_delivery_geo_real',authSchema);
   sql('saas_delivery_geo_real',`ALTER ROLE supabase_auth_admin PASSWORD '${password}'; CREATE ROLE geo_harness_authenticator LOGIN NOINHERIT PASSWORD '${password}'; GRANT anon,authenticated,service_role TO geo_harness_authenticator;`);
   const authEnv=envFile('auth.env',{GOTRUE_API_HOST:'0.0.0.0',GOTRUE_API_PORT:'9999',API_EXTERNAL_URL:'http://127.0.0.1:55441',GOTRUE_DB_DRIVER:'postgres',GOTRUE_DB_DATABASE_URL:`postgres://supabase_auth_admin:${password}@${db}:5432/saas_delivery_geo_real`,GOTRUE_SITE_URL:'http://localhost:3000',GOTRUE_JWT_SECRET:secret,GOTRUE_JWT_AUD:'authenticated',GOTRUE_JWT_DEFAULT_GROUP_NAME:'authenticated',GOTRUE_EXTERNAL_EMAIL_ENABLED:'true',GOTRUE_MAILER_AUTOCONFIRM:'true',GOTRUE_DISABLE_SIGNUP:'false'});
+  // Docker Desktop needs bridge only to publish the explicit loopback port; all
+  // harness URLs and generated credentials remain local and ephemeral.
   docker('run','-d','--name',auth,'--network',network,'--env-file',authEnv,'-p','127.0.0.1:55441:9999','supabase/gotrue:v2.197.0');created.push(auth);docker('network','connect','bridge',auth);
   await ready(async()=>{const r=await fetch('http://127.0.0.1:55441/health');return r.ok},'GoTrue');
   const users=[];for(const role of ['owner','attendant','second-owner']){const email=`${role}-${crypto.randomBytes(4).toString('hex')}@example.invalid`,pw=crypto.randomBytes(20).toString('hex');const response=await fetch('http://127.0.0.1:55441/signup',{method:'POST',headers:{'content-type':'application/json',apikey:anon},body:JSON.stringify({email,password:pw})});if(!response.ok)throw Error(`Synthetic signup failed (${response.status})`);const body=await response.json();const id=body.user?.id||body.id;if(!id)throw Error('Synthetic user ID missing');users.push({email,password:pw,id});}
@@ -43,7 +49,7 @@ function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdi
   await ready(async()=>{const r=await fetch('http://127.0.0.1:55442/');return r.ok},'PostgREST');
   const userFile=path.join(tmp,'users.json');fs.writeFileSync(userFile,JSON.stringify(users),{mode:0o600});
   const env={GEO_HARNESS:'1',GEO_ANON:anon,GEO_SERVICE:service,GEO_REAL_USERS_FILE:userFile,GEO_ISOLATED_JWT:service,GEO_ISOLATED_ANON_JWT:anon,GEO_ISOLATED_TEST:'1',GEO_ISOLATED_REST_PORT:'55442',GEO_OWNER_ID:users[0].id,GEO_ATTENDANT_ID:users[1].id,NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:55443',NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:anon,NEXT_PUBLIC_API_URL:'http://127.0.0.1:3001/api'};
-  server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:{...process.env,...env},stdio:'inherit'});
+  server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:localEnvironment(env),stdio:'inherit'});
   await ready(async()=>{try{return (await fetch('http://127.0.0.1:3001/api/delivery-areas')).status===401}catch{return false}},'Nest');
   const signed=await fetch('http://127.0.0.1:55443/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:anon,'content-type':'application/json'},body:JSON.stringify({email:users[0].email,password:users[0].password})});if(!signed.ok)throw Error('Synthetic login failed');const session=await signed.json();const membership=await fetch('http://127.0.0.1:3001/api/onboarding/user-tenants',{headers:{authorization:`Bearer ${session.access_token}`}});const membershipData=await membership.json();if(!membership.ok||!Array.isArray(membershipData)||!membershipData.some(m=>m.tenantId==='20000000-0000-4000-8000-000000000001'))throw Error(`Synthetic tenant context failed: HTTP ${membership.status}, count ${Array.isArray(membershipData)?membershipData.length:'invalid'}`);
   if(process.env.GEO_CHECKOUT_ONLY!=='1'){
@@ -68,7 +74,7 @@ function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdi
   await ready(async()=>{const r=await fetch('http://127.0.0.1:55444/');return r.ok},'Commercial PostgREST');
   server.kill();await new Promise(resolve=>server.once('exit',resolve));
   const commercialOptions={...env,GEO_REST_PORT:'55444',GEO_COMMERCIAL:'1'};
-  server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:{...process.env,...commercialOptions},stdio:'inherit'});
+  server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:localEnvironment(commercialOptions),stdio:'inherit'});
   await ready(async()=>{try{return (await fetch('http://127.0.0.1:3001/api/delivery-areas')).status===401}catch{return false}},'Commercial Nest');
   for(const table of ['tenants','stores','subscriptions','plans','plan_entitlements','modules','store_order_settings','delivery_zones']){const check=await fetch(`http://127.0.0.1:55444/${table}?select=*&limit=1`,{headers:{authorization:`Bearer ${service}`}});if(!check.ok){const body=await check.json().catch(()=>({}));throw Error(`Commercial table ${table}: HTTP ${check.status}, code ${body.code||'unknown'}`)}}
   const checkoutCheck=await fetch('http://127.0.0.1:3001/api/public/menu/empresa-isolada/loja-a/checkout');if(!checkoutCheck.ok){const body=await checkoutCheck.json().catch(()=>({}));throw Error(`Commercial checkout preflight: HTTP ${checkoutCheck.status}, ${body.message||'unknown'}`)}
