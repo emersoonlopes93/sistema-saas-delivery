@@ -1,6 +1,14 @@
 import { Module } from '@nestjs/common';
 import { CatalogModule } from '../catalog/catalog.module.js';
+import { createDefaultGeocodingProvider, GEOCODING_PROVIDER } from './geocoding.provider.js';
 import { OrdersController, PublicOrderTrackingController, PublicOrdersController } from './orders.controller.js';
 import { OrdersService } from './orders.service.js';
-@Module({ imports: [CatalogModule], controllers: [OrdersController, PublicOrdersController, PublicOrderTrackingController], providers: [OrdersService] })
+@Module({
+  imports: [CatalogModule],
+  controllers: [OrdersController, PublicOrdersController, PublicOrderTrackingController],
+  providers: [
+    OrdersService,
+    { provide: GEOCODING_PROVIDER, useFactory: () => createDefaultGeocodingProvider() },
+  ],
+})
 export class OrdersModule {}

@@ -10,6 +10,10 @@ import {
   getNextOrderStatus,
   isValidOrderTransition,
   orderStatusTransitionSchema,
+  structuredDeliveryAddressSchema,
+  deliveryQuoteInputSchema,
+  checkoutInputSchema,
+  normalizeDeliveryAddressForHash,
 } from './index.js';
 
 test('Contracts Validation - signUpSchema', () => {
@@ -106,6 +110,114 @@ test('Contracts Validation - order transitions and statuses match backend workfl
       nextStatus: 'canceled',
       reason: 'Cliente desistiu',
     }).success,
+    true,
+  );
+});
+
+test('Contracts Validation - 03C.5A geographic quote and checkout schemas reject CEP-only and client tampering', () => {
+  const validAddr = structuredDeliveryAddressSchema.safeParse({
+    zipCode: '01310-100',
+    street: 'Avenida Paulista',
+    number: '1000',
+    complement: 'Conjunto 101',
+    neighborhood: 'Bela Vista',
+    city: 'São Paulo',
+    state: 'sp',
+  });
+  assert.equal(validAddr.success, true);
+  if (validAddr.success) {
+    assert.equal(validAddr.data.zipCode, '01310100');
+    assert.equal(validAddr.data.state, 'SP');
+  }
+
+  // Reject CEP-only / digits-only street
+  assert.equal(
+    structuredDeliveryAddressSchema.safeParse({
+      zipCode: '01310-100',
+      street: '01310100',
+      number: '1000',
+      neighborhood: 'Bela Vista',
+      city: 'São Paulo',
+    }).success,
+    false,
+  );
+
+  // Reject client-supplied coordinates, feeCents or areaId on deliveryQuoteInputSchema
+  assert.equal(
+    deliveryQuoteInputSchema.safeParse({
+      address: {
+        zipCode: '01310-100',
+        street: 'Avenida Paulista',
+        number: '1000',
+        neighborhood: 'Bela Vista',
+        city: 'São Paulo',
+      },
+      coordinates: { longitude: -46.655, latitude: -23.561 },
+    }).success,
+    false,
+  );
+  assert.equal(
+    deliveryQuoteInputSchema.safeParse({
+      address: {
+        zipCode: '01310-100',
+        street: 'Avenida Paulista',
+        number: '1000',
+        neighborhood: 'Bela Vista',
+        city: 'São Paulo',
+      },
+      feeCents: 0,
+    }).success,
+    false,
+  );
+
+  // Normalize address hash deterministically across formatting variations
+  const h1 = normalizeDeliveryAddressForHash({
+    zipCode: '01310-100',
+    street: '  Avenida   Paulista ',
+    number: '1000',
+    complement: 'Apto 10',
+    neighborhood: 'Bela Vista',
+    city: 'São Paulo',
+    state: 'sp',
+  });
+  const h2 = normalizeDeliveryAddressForHash({
+    zipCode: '01310100',
+    street: 'avenida paulista',
+    number: '1000',
+    complement: 'apto 10',
+    neighborhood: 'bela vista',
+    city: 'são paulo',
+    state: 'SP',
+  });
+  assert.deepEqual(h1, h2);
+
+  // Checkout schema requires expectedDeliveryFeeCents when using deliveryQuoteId without deliveryZoneId
+  const baseCheckout = {
+    idempotencyKey: '11111111-1111-4111-8111-111111111111',
+    expectedSubtotalCents: 2500,
+    customer: { name: 'Cliente Teste', phone: '11999990000' },
+    fulfillmentType: 'delivery' as const,
+    deliveryQuoteId: '22222222-2222-4222-8222-222222222222',
+    deliveryAddress: {
+      zipCode: '01310-100',
+      street: 'Avenida Paulista',
+      number: '1000',
+      neighborhood: 'Bela Vista',
+      city: 'São Paulo',
+    },
+    paymentMethod: 'pix' as const,
+    items: [
+      {
+        productId: '33333333-3333-4333-8333-333333333333',
+        variantId: '44444444-4444-4444-8444-444444444444',
+        quantity: 1,
+        selections: [],
+      },
+    ],
+  };
+  assert.equal(checkoutInputSchema.safeParse(baseCheckout).success, false);
+  assert.equal(
+    checkoutInputSchema.safeParse({ ...baseCheckout, expectedDeliveryFeeCents: 600 }).success,
     true,
   );
 });
