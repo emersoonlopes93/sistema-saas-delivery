@@ -1,0 +1,505 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import 'reflect-metadata';
+import { Test } from '@nestjs/testing';
+import { OrdersController } from './modules/orders/orders.controller.js';
+import { OrdersService } from './modules/orders/orders.service.js';
+import { CatalogService } from './modules/catalog/catalog.service.js';
+import { PublicCatalogService } from './modules/catalog/public-catalog.service.js';
+import { SupabaseService } from './core/supabase/supabase.service.js';
+import { AuthGuard } from './core/guards/auth.guard.js';
+import { TenantGuard } from './core/guards/tenant.guard.js';
+import { StoreGuard } from './core/guards/store.guard.js';
+import { PermissionsGuard } from './core/guards/permissions.guard.js';
+import { EntitlementsGuard } from './core/guards/entitlements.guard.js';
+
+type StoredOrder = {
+  id: string;
+  tenant_id: string;
+  store_id: string;
+  order_number: number;
+  customer_name: string;
+  customer_phone: string;
+  fulfillment_type: 'delivery' | 'pickup';
+  delivery_zone_name: string | null;
+  total_cents: number;
+  payment_method: string;
+  payment_status: string;
+  operational_status: string;
+  created_at: string;
+  updated_at: string;
+  order_items: { id: string; product_name: string; variant_name: string; quantity: number; total_cents: number }[];
+  order_status_history: {
+    id: string;
+    previous_status: string | null;
+    new_status: string;
+    changed_by_user_id: string;
+    reason: string | null;
+    created_at: string;
+  }[];
+};
+
+const TENANT_A = '20000000-0000-4000-8000-000000000001';
+const TENANT_B = '20000000-0000-4000-8000-000000000002';
+const STORE_A1 = '30000000-0000-4000-8000-000000000001';
+const STORE_A2 = '30000000-0000-4000-8000-000000000002';
+const STORE_B1 = '30000000-0000-4000-8000-000000000003';
+
+const USERS: Record<string, { id: string; email: string }> = {
+  owner: { id: '10000000-0000-4000-8000-000000000001', email: 'owner@a.local' },
+  attendant: { id: '10000000-0000-4000-8000-000000000002', email: 'attendant@a.local' },
+  kitchen: { id: '10000000-0000-4000-8000-000000000003', email: 'kitchen@a.local' },
+  driver: { id: '10000000-0000-4000-8000-000000000004', email: 'driver@a.local' },
+  tenantB: { id: '10000000-0000-4000-8000-000000000005', email: 'owner@b.local' },
+};
+
+function createFakeDatabase() {
+  const tenants = [
+    { id: TENANT_A, name: 'Empresa A', slug: 'empresa-a', status: 'active' },
+    { id: TENANT_B, name: 'Empresa B', slug: 'empresa-b', status: 'active' },
+  ];
+  const stores = [
+    { id: STORE_A1, tenant_id: TENANT_A, name: 'Loja A1', slug: 'loja-a1', status: 'active' },
+    { id: STORE_A2, tenant_id: TENANT_A, name: 'Loja A2', slug: 'loja-a2', status: 'active' },
+    { id: STORE_B1, tenant_id: TENANT_B, name: 'Loja B1', slug: 'loja-b1', status: 'active' },
+  ];
+  const tenantMemberships = [
+    { tenant_id: TENANT_A, user_id: USERS.owner.id, status: 'active', roles: { code: 'owner' } },
+    { tenant_id: TENANT_A, user_id: USERS.attendant.id, status: 'active', roles: { code: 'attendant' } },
+    { tenant_id: TENANT_A, user_id: USERS.kitchen.id, status: 'active', roles: { code: 'kitchen' } },
+    { tenant_id: TENANT_A, user_id: USERS.driver.id, status: 'active', roles: { code: 'driver' } },
+    { tenant_id: TENANT_B, user_id: USERS.tenantB.id, status: 'active', roles: { code: 'owner' } },
+  ];
+  const storeMemberships = [
+    { store_id: STORE_A1, user_id: USERS.attendant.id, status: 'active' },
+    { store_id: STORE_A1, user_id: USERS.kitchen.id, status: 'active' },
+    { store_id: STORE_A1, user_id: USERS.driver.id, status: 'active' },
+    { store_id: STORE_B1, user_id: USERS.tenantB.id, status: 'active' },
+  ];
+  const catalogSubscriptions = new Set<string>([TENANT_A, TENANT_B]);
+
+  const orders: StoredOrder[] = [
+    {
+      id: '40000000-0000-4000-8000-000000000001',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 101,
+      customer_name: 'Maria Clara',
+      customer_phone: '11999990001',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Centro',
+      total_cents: 4500,
+      payment_method: 'pix',
+      payment_status: 'pending',
+      operational_status: 'pending',
+      created_at: '2026-11-11T12:00:00.000Z',
+      updated_at: '2026-11-11T12:00:00.000Z',
+      order_items: [{ id: 'i1', product_name: 'Burger Clássico', variant_name: 'Padrão', quantity: 1, total_cents: 4500 }],
+      order_status_history: [],
+    },
+    {
+      id: '40000000-0000-4000-8000-000000000002',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 102,
+      customer_name: 'João Retirada',
+      customer_phone: '11999990002',
+      fulfillment_type: 'pickup',
+      delivery_zone_name: null,
+      total_cents: 2500,
+      payment_method: 'card',
+      payment_status: 'pending',
+      operational_status: 'ready',
+      created_at: '2026-11-11T11:50:00.000Z',
+      updated_at: '2026-11-11T11:55:00.000Z',
+      order_items: [{ id: 'i2', product_name: 'Pizza Margherita', variant_name: 'Média', quantity: 1, total_cents: 2500 }],
+      order_status_history: [],
+    },
+    {
+      id: '40000000-0000-4000-8000-000000000003',
+      tenant_id: TENANT_A,
+      store_id: STORE_A2,
+      order_number: 201,
+      customer_name: 'Ana Loja A2',
+      customer_phone: '11999990003',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Sul',
+      total_cents: 3200,
+      payment_method: 'cash',
+      payment_status: 'pending',
+      operational_status: 'pending',
+      created_at: '2026-11-11T12:05:00.000Z',
+      updated_at: '2026-11-11T12:05:00.000Z',
+      order_items: [{ id: 'i3', product_name: 'Combo A2', variant_name: 'Único', quantity: 1, total_cents: 3200 }],
+      order_status_history: [],
+    },
+    {
+      id: '40000000-0000-4000-8000-000000000004',
+      tenant_id: TENANT_B,
+      store_id: STORE_B1,
+      order_number: 301,
+      customer_name: 'Carlos Tenant B',
+      customer_phone: '11999990004',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Norte',
+      total_cents: 5000,
+      payment_method: 'pix',
+      payment_status: 'pending',
+      operational_status: 'pending',
+      created_at: '2026-11-11T12:10:00.000Z',
+      updated_at: '2026-11-11T12:10:00.000Z',
+      order_items: [{ id: 'i4', product_name: 'Temaki B', variant_name: 'Salmão', quantity: 2, total_cents: 5000 }],
+      order_status_history: [],
+    },
+  ];
+
+  const client = {
+    setCatalogEntitlement(tenantId: string, enabled: boolean) {
+      if (enabled) catalogSubscriptions.add(tenantId);
+      else catalogSubscriptions.delete(tenantId);
+    },
+    from(table: string) {
+      const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+      let limitRange: [number, number] | null = null;
+      let orderDesc = false;
+
+      const applyFilters = (rows: Record<string, unknown>[]) =>
+        rows.filter((row) => filters.every((fn) => fn(row)));
+
+      const resolveRows = (): Record<string, unknown>[] => {
+        if (table === 'tenants') return tenants as unknown as Record<string, unknown>[];
+        if (table === 'stores') return stores as unknown as Record<string, unknown>[];
+        if (table === 'tenant_memberships') {
+          return tenantMemberships.map((m) => ({
+            ...m,
+            tenants: tenants.find((t) => t.id === m.tenant_id) ?? null,
+          })) as unknown as Record<string, unknown>[];
+        }
+        if (table === 'store_memberships') return storeMemberships as unknown as Record<string, unknown>[];
+        if (table === 'subscriptions') {
+          return Array.from(catalogSubscriptions).map((tenantId) => ({
+            tenant_id: tenantId,
+            status: 'active',
+            plans: { plan_entitlements: [{ modules: { key: 'catalog' } }] },
+          }));
+        }
+        if (table === 'orders') return orders as unknown as Record<string, unknown>[];
+        return [];
+      };
+
+      const executeQuery = () => {
+        let rows = applyFilters(resolveRows());
+        if (orderDesc) {
+          rows = [...rows].sort((a, b) =>
+            String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')),
+          );
+        }
+        const total = rows.length;
+        if (limitRange) {
+          rows = rows.slice(limitRange[0], limitRange[1] + 1);
+        }
+        return { data: rows, error: null, count: total };
+      };
+
+      const builder: any = {
+        select() {
+          return builder;
+        },
+        eq(column: string, value: unknown) {
+          filters.push((row) => row[column] === value);
+          return builder;
+        },
+        in(column: string, values: unknown[]) {
+          filters.push((row) => values.includes(row[column]));
+          return builder;
+        },
+        ilike(column: string, pattern: string) {
+          const needle = pattern.replace(/%/g, '').toLowerCase();
+          filters.push((row) => String(row[column] ?? '').toLowerCase().includes(needle));
+          return builder;
+        },
+        order(_column: string, opts?: { ascending?: boolean }) {
+          orderDesc = opts?.ascending === false;
+          return builder;
+        },
+        range(from: number, to: number) {
+          limitRange = [from, to];
+          return Promise.resolve(executeQuery());
+        },
+        single() {
+          const { data } = executeQuery();
+          if (data.length === 0) return Promise.resolve({ data: null, error: { message: 'Not found' } });
+          return Promise.resolve({ data: data[0], error: null });
+        },
+        maybeSingle() {
+          const { data } = executeQuery();
+          return Promise.resolve({ data: data[0] ?? null, error: null });
+        },
+      };
+      return builder;
+    },
+    async rpc(fnName: string, args: Record<string, unknown>) {
+      if (fnName !== 'transition_order_status') {
+        return { data: null, error: { message: 'unknown_rpc' } };
+      }
+      const order = orders.find(
+        (row) =>
+          row.id === args.p_order_id &&
+          row.tenant_id === args.p_tenant_id &&
+          row.store_id === args.p_store_id,
+      );
+      if (!order) {
+        return { data: null, error: { code: 'P0001', message: 'order_not_found' } };
+      }
+      if (order.operational_status !== args.p_expected_status) {
+        return { data: null, error: { code: 'PT409', message: 'stale_order_status' } };
+      }
+      const next = String(args.p_next_status);
+      const reason = typeof args.p_reason === 'string' ? args.p_reason.trim() : '';
+      const allowed =
+        (next === 'accepted' && order.operational_status === 'pending') ||
+        (next === 'preparing' && order.operational_status === 'accepted') ||
+        (next === 'ready' && order.operational_status === 'preparing') ||
+        (next === 'dispatched' && order.operational_status === 'ready' && order.fulfillment_type === 'delivery') ||
+        (next === 'delivered' &&
+          ((order.operational_status === 'ready' && order.fulfillment_type === 'pickup') ||
+            (order.operational_status === 'dispatched' && order.fulfillment_type === 'delivery'))) ||
+        (next === 'canceled' && ['pending', 'accepted'].includes(order.operational_status) && reason.length > 0);
+      if (!allowed) {
+        return { data: null, error: { code: 'P0001', message: 'invalid_order_transition' } };
+      }
+      const previous = order.operational_status;
+      order.operational_status = next;
+      order.updated_at = new Date().toISOString();
+      order.order_status_history.push({
+        id: `hist-${order.order_status_history.length + 1}`,
+        previous_status: previous,
+        new_status: next,
+        changed_by_user_id: String(args.p_actor_id),
+        reason: reason || null,
+        created_at: order.updated_at,
+      });
+      return {
+        data: {
+          id: order.id,
+          operationalStatus: next,
+          previousStatus: previous,
+          updatedAt: order.updated_at,
+        },
+        error: null,
+      };
+    },
+  };
+
+  return { client, orders };
+}
+
+async function setupOrdersHttpApp() {
+  const db = createFakeDatabase();
+  const mockSupabase = {
+    getAdminClient: () => db.client,
+    validateUserToken: async (token: string) => USERS[token] ?? null,
+  };
+  const moduleRef = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      OrdersService,
+      { provide: CatalogService, useValue: {} },
+      { provide: PublicCatalogService, useValue: {} },
+      AuthGuard,
+      TenantGuard,
+      StoreGuard,
+      PermissionsGuard,
+      EntitlementsGuard,
+      { provide: SupabaseService, useValue: mockSupabase },
+    ],
+  }).compile();
+
+  const app = moduleRef.createNestApplication();
+  await app.listen(0, '127.0.0.1');
+  const baseUrl = await app.getUrl();
+
+  const call = (
+    path: string,
+    options: RequestInit = {},
+    {
+      token = 'owner',
+      tenantId = TENANT_A,
+      storeId = STORE_A1,
+    }: { token?: string; tenantId?: string; storeId?: string } = {},
+  ) =>
+    fetch(`${baseUrl}/orders${path}`, {
+      ...options,
+      headers: {
+        'content-type': 'application/json',
+        ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+        ...(storeId ? { 'x-store-id': storeId } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      },
+    });
+
+  return { app, db, call };
+}
+
+test('Orders HTTP: enforces Auth, Tenant, Store, Entitlements and RBAC boundaries', async () => {
+  const { app, db, call } = await setupOrdersHttpApp();
+  try {
+    // 1. Unauthenticated / invalid token -> 401
+    assert.equal((await call('', {}, { token: '' })).status, 401);
+    assert.equal((await call('', {}, { token: 'unknown' })).status, 401);
+
+    // 2. Missing context headers -> 400
+    assert.equal((await call('', {}, { tenantId: '' })).status, 400);
+    assert.equal((await call('', {}, { storeId: '' })).status, 400);
+
+    // 3. Cross-tenant header rejected by TenantGuard -> 403
+    assert.equal((await call('', {}, { token: 'owner', tenantId: TENANT_B, storeId: STORE_B1 })).status, 403);
+
+    // 4. Store belonging to another tenant rejected by StoreGuard -> 403
+    assert.equal((await call('', {}, { token: 'owner', tenantId: TENANT_A, storeId: STORE_B1 })).status, 403);
+
+    // 5. Scoped role (attendant / kitchen / driver) without membership on STORE_A2 -> 403
+    assert.equal((await call('', {}, { token: 'attendant', tenantId: TENANT_A, storeId: STORE_A2 })).status, 403);
+    assert.equal((await call('', {}, { token: 'owner', tenantId: TENANT_A, storeId: STORE_A2 })).status, 200);
+
+    // 6. RBAC: driver can view, cannot update status or cancel
+    assert.equal((await call('', {}, { token: 'driver' })).status, 200);
+    const driverPatch = await call(
+      `/${db.orders[0].id}/status`,
+      { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'accepted' }) },
+      { token: 'driver' },
+    );
+    assert.equal(driverPatch.status, 403);
+
+    // 7. RBAC: attendant and kitchen can advance status, but CANNOT cancel (ORDERS_CANCEL required)
+    const kitchenCancel = await call(
+      `/${db.orders[0].id}/cancel`,
+      { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'canceled', reason: 'Teste' }) },
+      { token: 'kitchen' },
+    );
+    assert.equal(kitchenCancel.status, 403);
+
+    const attendantCancel = await call(
+      `/${db.orders[0].id}/cancel`,
+      { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'canceled', reason: 'Teste' }) },
+      { token: 'attendant' },
+    );
+    assert.equal(attendantCancel.status, 403);
+
+    // 8. EntitlementsGuard: missing catalog module -> 403
+    db.client.setCatalogEntitlement(TENANT_A, false);
+    assert.equal((await call('', {}, { token: 'owner' })).status, 403);
+    db.client.setCatalogEntitlement(TENANT_A, true);
+  } finally {
+    await app.close();
+  }
+});
+
+test('Orders HTTP: enforces strict tenant/store scoping on list, detail, search, transitions and 409 conflicts', async () => {
+  const { app, db, call } = await setupOrdersHttpApp();
+  try {
+    // 1. Listing returns only orders scoped to active tenant & store
+    const listA1 = await (await call('?active=true&limit=100')).json() as { items: StoredOrder[]; total: number };
+    assert.equal(listA1.total, 2);
+    assert.deepEqual(listA1.items.map((o) => o.order_number).sort(), [101, 102]);
+    assert.ok(Array.isArray(listA1.items[0].order_items));
+
+    // Search supports #101 and customer name
+    const hashSearch = await (await call('?search=%23101')).json() as { items: StoredOrder[]; total: number };
+    assert.equal(hashSearch.total, 1);
+    assert.equal(hashSearch.items[0].id, db.orders[0].id);
+
+    // Store A2 returns only store A2 orders
+    const listA2 = await (await call('', {}, { storeId: STORE_A2 })).json() as { items: StoredOrder[]; total: number };
+    assert.equal(listA2.total, 1);
+    assert.equal(listA2.items[0].order_number, 201);
+
+    // 2. Cross-store and cross-tenant detail/transition attempts return 404
+    assert.equal((await call(`/${db.orders[0].id}`, {}, { storeId: STORE_A2 })).status, 404);
+    assert.equal(
+      (await call(`/${db.orders[0].id}`, {}, { token: 'tenantB', tenantId: TENANT_B, storeId: STORE_B1 })).status,
+      404,
+    );
+    const crossStoreTransition = await call(
+      `/${db.orders[0].id}/status`,
+      { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'accepted' }) },
+      { storeId: STORE_A2 },
+    );
+    assert.equal(crossStoreTransition.status, 404);
+
+    // 3. Pickup order cannot transition to dispatched (400), must go ready -> delivered
+    const invalidDispatch = await call(`/${db.orders[1].id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ expectedStatus: 'ready', nextStatus: 'dispatched' }),
+    });
+    assert.equal(invalidDispatch.status, 400);
+
+    const pickupDone = await call(`/${db.orders[1].id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ expectedStatus: 'ready', nextStatus: 'delivered' }),
+    });
+    assert.equal(pickupDone.status, 200);
+    assert.equal(((await pickupDone.json()) as { operationalStatus: string }).operationalStatus, 'delivered');
+
+    // 4. Kitchen advances delivery order pending -> accepted -> preparing -> ready -> dispatched -> delivered
+    for (const [expectedStatus, nextStatus, actor] of [
+      ['pending', 'accepted', 'attendant'],
+      ['accepted', 'preparing', 'kitchen'],
+      ['preparing', 'ready', 'kitchen'],
+      ['ready', 'dispatched', 'attendant'],
+      ['dispatched', 'delivered', 'owner'],
+    ] as const) {
+      const res = await call(
+        `/${db.orders[0].id}/status`,
+        { method: 'PATCH', body: JSON.stringify({ expectedStatus, nextStatus }) },
+        { token: actor },
+      );
+      assert.equal(res.status, 200);
+    }
+
+    // 5. Stale expectedStatus returns 409 Conflict
+    const staleRes = await call(`/${db.orders[0].id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'accepted' }),
+    });
+    assert.equal(staleRes.status, 409);
+
+    // 6. Cancel validations and execution by owner on STORE_A2 order #201
+    // Calling /status with canceled is rejected (400)
+    assert.equal(
+      (
+        await call(
+          `/${db.orders[2].id}/status`,
+          { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'canceled', reason: 'Falta item' }) },
+          { storeId: STORE_A2 },
+        )
+      ).status,
+      400,
+    );
+    // Calling /cancel without min 3-char reason is rejected (400)
+    assert.equal(
+      (
+        await call(
+          `/${db.orders[2].id}/cancel`,
+          { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'canceled', reason: 'ok' }) },
+          { storeId: STORE_A2 },
+        )
+      ).status,
+      400,
+    );
+    // Valid cancel succeeds and records history reason
+    const canceled = await call(
+      `/${db.orders[2].id}/cancel`,
+      { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'canceled', reason: 'Ingrediente indisponível' }) },
+      { storeId: STORE_A2 },
+    );
+    assert.equal(canceled.status, 200);
+    const detail = await (await call(`/${db.orders[2].id}`, {}, { storeId: STORE_A2 })).json() as StoredOrder;
+    assert.equal(detail.operational_status, 'canceled');
+    assert.equal(detail.order_status_history[0]?.reason, 'Ingrediente indisponível');
+  } finally {
+    await app.close();
+  }
+});
+

@@ -26,8 +26,51 @@ export const checkoutInputSchema = z.object({
 });
 export type CheckoutInput = z.infer<typeof checkoutInputSchema>;
 
-export const orderOperationalStatusSchema = z.enum(['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'canceled']);
+export const ORDER_OPERATIONAL_STATUSES = [
+  'pending',
+  'accepted',
+  'preparing',
+  'ready',
+  'dispatched',
+  'delivered',
+  'canceled',
+] as const;
+
+export const ACTIVE_ORDER_STATUSES = [
+  'pending',
+  'accepted',
+  'preparing',
+  'ready',
+  'dispatched',
+] as const;
+
+export const orderOperationalStatusSchema = z.enum(ORDER_OPERATIONAL_STATUSES);
 export type OrderOperationalStatus = z.infer<typeof orderOperationalStatusSchema>;
+export type OrderFulfillmentType = 'delivery' | 'pickup';
+
+export function getNextOrderStatus(
+  currentStatus: OrderOperationalStatus,
+  fulfillmentType: OrderFulfillmentType,
+): OrderOperationalStatus | null {
+  if (currentStatus === 'pending') return 'accepted';
+  if (currentStatus === 'accepted') return 'preparing';
+  if (currentStatus === 'preparing') return 'ready';
+  if (currentStatus === 'ready') return fulfillmentType === 'delivery' ? 'dispatched' : 'delivered';
+  if (currentStatus === 'dispatched' && fulfillmentType === 'delivery') return 'delivered';
+  return null;
+}
+
+export function isValidOrderTransition(
+  currentStatus: OrderOperationalStatus,
+  nextStatus: OrderOperationalStatus,
+  fulfillmentType: OrderFulfillmentType,
+): boolean {
+  if (nextStatus === 'canceled') {
+    return currentStatus === 'pending' || currentStatus === 'accepted';
+  }
+  return getNextOrderStatus(currentStatus, fulfillmentType) === nextStatus;
+}
+
 export const orderStatusTransitionSchema = z.object({
   expectedStatus: orderOperationalStatusSchema,
   nextStatus: orderOperationalStatusSchema,

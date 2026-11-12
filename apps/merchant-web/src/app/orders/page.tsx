@@ -1,19 +1,795 @@
 'use client';
+
 import * as React from 'react';
-import { Button, Card, CardContent, Input, ModalForm } from '@saas/ui';
+import {
+  Bell,
+  Columns3,
+  List,
+  Pause,
+  Play,
+  RefreshCw,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  EmptyState,
+  ErrorState,
+  Input,
+  LoadingState,
+  cn,
+} from '@saas/ui';
 import { Permissions } from '@saas/permissions';
+import type { OrderOperationalStatus } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 import { PageHeader } from '@/components/page-header';
-type Status='pending'|'accepted'|'preparing'|'ready'|'dispatched'|'delivered'|'canceled';
-type Order={id:string;order_number:number;customer_name:string;fulfillment_type:'delivery'|'pickup';total_cents:number;payment_status:string;payment_method?:string;operational_status:Status;created_at:string;order_items?:any[];order_status_history?:any[]};
-const stages:{status:Status;label:string}[]=[{status:'pending',label:'Novos'},{status:'accepted',label:'Confirmados'},{status:'preparing',label:'Em preparo'},{status:'ready',label:'Prontos'},{status:'dispatched',label:'Em entrega'},{status:'delivered',label:'Concluídos'}];
-const labels:Record<Status,string>={pending:'Novo',accepted:'Confirmado',preparing:'Em preparo',ready:'Pronto',dispatched:'Em entrega',delivered:'Concluído',canceled:'Cancelado'};
-const money=(value:number)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(value/100);
-function nextAction(o:Order):[Status,string]|null{if(o.operational_status==='pending')return['accepted','Aceitar'];if(o.operational_status==='accepted')return['preparing','Iniciar preparo'];if(o.operational_status==='preparing')return['ready','Marcar pronto'];if(o.operational_status==='ready')return o.fulfillment_type==='delivery'?['dispatched','Saiu para entrega']:['delivered','Finalizar retirada'];return o.operational_status==='dispatched'?['delivered','Confirmar entrega']:null;}
-export default function OrdersPage(){const {storeId,loading:contextLoading,error:contextError,can}=useMerchantAdmin();const [mode,setMode]=React.useState<'operation'|'history'>('operation'),[items,setItems]=React.useState<Order[]>([]),[total,setTotal]=React.useState(0),[loading,setLoading]=React.useState(true),[error,setError]=React.useState(''),[detail,setDetail]=React.useState<Order|null>(null),[search,setSearch]=React.useState(''),[filter,setFilter]=React.useState(''),[offset,setOffset]=React.useState(0),[busy,setBusy]=React.useState<string|null>(null),[cancel,setCancel]=React.useState<Order|null>(null),[reason,setReason]=React.useState(''),[sound,setSound]=React.useState(false),[notice,setNotice]=React.useState(''),[mobileStage,setMobileStage]=React.useState<Status>('pending');const generation=React.useRef(0),known=React.useRef<Set<string>|null>(null),audio=React.useRef<AudioContext|null>(null),soundEnabled=React.useRef(false);
-React.useEffect(()=>{soundEnabled.current=sound},[sound]);
-const load=React.useCallback(async(silent=false)=>{if(!storeId||!can(Permissions.ORDERS_VIEW))return;const id=++generation.current;if(!silent)setLoading(true);try{const q=new URLSearchParams({limit:mode==='operation'?'100':'20',offset:String(mode==='operation'?0:offset),...(mode==='operation'?{active:'true'}:{}),...(mode==='history'&&search?{search}:{}),...(mode==='history'&&filter?{status:filter}:{})});const data=await apiClient<{items:Order[];total:number}>(`/orders?${q}`);if(id!==generation.current)return;const current=new Set(data.items.map(o=>o.id)),incoming=known.current?data.items.filter(o=>!known.current!.has(o.id)&&o.operational_status==='pending'):[];known.current=current;if(incoming.length){setNotice(`${incoming.length} novo(s) pedido(s) recebido(s).`);if(soundEnabled.current)try{const context=audio.current??new AudioContext();audio.current=context;const oscillator=context.createOscillator(),gain=context.createGain();gain.gain.value=.08;oscillator.frequency.value=880;oscillator.connect(gain).connect(context.destination);oscillator.start();oscillator.stop(context.currentTime+.15)}catch{setNotice('Novo pedido recebido; o navegador bloqueou o som.')}}setItems(data.items);setTotal(data.total);setError('')}catch(caught){setError(caught instanceof Error?caught.message:'Não foi possível carregar pedidos.')}finally{if(id===generation.current&&!silent)setLoading(false)}},[storeId,can,mode,offset,search,filter]);
-React.useEffect(()=>{known.current=null;setItems([]);void load()},[storeId,mode,load]);React.useEffect(()=>{if(mode!=='operation')return;const interval=setInterval(()=>{if(!document.hidden)void load(true)},5000),visible=()=>{if(!document.hidden)void load(true)};document.addEventListener('visibilitychange',visible);return()=>{clearInterval(interval);document.removeEventListener('visibilitychange',visible)}},[mode,load]);
-const transition=async(o:Order,status:Status,why?:string)=>{setBusy(o.id);try{await apiClient(`/orders/${o.id}/${status==='canceled'?'cancel':'status'}`,{method:'PATCH',body:JSON.stringify({expectedStatus:o.operational_status,nextStatus:status,...(why?{reason:why}:{})})});setNotice(`Pedido #${o.order_number} atualizado.`);setCancel(null);await load(true)}catch(caught){setError(caught instanceof Error?caught.message:'Atualização recusada.');await load(true)}finally{setBusy(null)}};const showDetail=async(o:Order)=>{try{setDetail(await apiClient(`/orders/${o.id}`))}catch(caught){setError(caught instanceof Error?caught.message:'Não foi possível abrir o pedido.')}};const card=(o:Order)=>{const action=nextAction(o);return <Card key={o.id}><CardContent className="space-y-3 p-4"><div className="flex justify-between gap-2"><b>#{o.order_number}</b><span className="text-xs">{o.payment_status}</span></div><p className="text-sm">{o.customer_name.split(' ')[0]} · {o.fulfillment_type==='delivery'?'Entrega':'Retirada'}</p><p className="line-clamp-2 text-xs text-muted-foreground">{o.order_items?.map((item:any)=>`${item.quantity}× ${item.product_name}`).join(' · ')||'Ver detalhes'}</p><b>{money(o.total_cents)}</b><div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={()=>void showDetail(o)}>Detalhes</Button>{action&&can(Permissions.ORDERS_UPDATE_STATUS)&&<Button size="sm" disabled={busy===o.id} onClick={()=>void transition(o,action[0])}>{busy===o.id?'…':action[1]}</Button>}{['pending','accepted'].includes(o.operational_status)&&can(Permissions.ORDERS_CANCEL)&&<Button size="sm" variant="ghost" onClick={()=>setCancel(o)}>Recusar</Button>}</div></CardContent></Card>};
-return <div className="space-y-6"><PageHeader eyebrow="Operação" title="Central de pedidos" description="Pedidos atualizados automaticamente." action={<div className="flex gap-2"><Button variant="outline" onClick={()=>setSound(v=>!v)}>{sound?'Som ligado':'Ativar som'}</Button><Button variant="outline" onClick={()=>void load()}>Atualizar</Button></div>} />{notice&&<p role="status" className="rounded-lg bg-primary/10 p-3 text-sm">{notice}</p>}{(error||contextError)&&<p role="alert" className="rounded-lg bg-destructive/10 p-3 text-sm">{error||contextError}</p>}<div className="flex gap-2"><Button variant={mode==='operation'?'primary':'outline'} onClick={()=>setMode('operation')}>Operação</Button><Button variant={mode==='history'?'primary':'outline'} onClick={()=>setMode('history')}>Histórico</Button></div>{loading||contextLoading?<p>Carregando pedidos...</p>:mode==='operation'?<><div className="flex gap-2 overflow-x-auto md:hidden">{stages.map(s=><Button key={s.status} size="sm" variant={mobileStage===s.status?'primary':'outline'} onClick={()=>setMobileStage(s.status)}>{s.label} ({items.filter(o=>o.operational_status===s.status).length})</Button>)}</div><div className="space-y-3 md:hidden">{items.filter(o=>o.operational_status===mobileStage).map(card)}{!items.some(o=>o.operational_status===mobileStage)&&<p className="text-sm text-muted-foreground">Nenhum pedido nesta etapa.</p>}</div><div className="hidden overflow-x-auto md:block"><div className="grid min-w-[1100px] grid-cols-6 gap-4">{stages.map(s=><section key={s.status} className="rounded-xl bg-muted/40 p-3"><h2 className="mb-3 font-semibold">{s.label} ({items.filter(o=>o.operational_status===s.status).length})</h2><div className="space-y-3">{items.filter(o=>o.operational_status===s.status).map(card)}</div></section>)}</div></div></>:<Card><CardContent className="space-y-4 p-5"><div className="flex flex-col gap-2 sm:flex-row"><Input value={search} onChange={e=>{setSearch(e.target.value);setOffset(0)}} placeholder="Número ou cliente"/><select aria-label="Status" value={filter} onChange={e=>{setFilter(e.target.value);setOffset(0)}}><option value="">Todos</option>{Object.entries(labels).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select><Button onClick={()=>void load()}>Buscar</Button></div>{items.map(card)}<div className="flex items-center justify-between gap-3"><p>{total} pedido(s)</p><div className="flex gap-2"><Button variant="outline" disabled={offset===0} onClick={()=>setOffset(v=>Math.max(0,v-20))}>Anterior</Button><Button variant="outline" disabled={offset+items.length>=total} onClick={()=>setOffset(v=>v+20)}>Próxima</Button></div></div></CardContent></Card>}<ModalForm open={!!detail} onOpenChange={open=>!open&&setDetail(null)} title={detail?`Pedido #${detail.order_number}`:''} submitLabel="Fechar" onSubmit={e=>{e.preventDefault();setDetail(null)}}>{detail&&<div className="space-y-3 text-sm"><p><b>{labels[detail.operational_status]}</b> · {detail.payment_method||'Pagamento não informado'} · {detail.payment_status}</p><p>{detail.customer_name} · {detail.fulfillment_type==='delivery'?'Entrega':'Retirada'}</p>{detail.order_items?.map((item:any)=><div key={item.id}><p>{item.quantity}× {item.product_name} · {item.variant_name} — {money(item.total_cents)}</p>{item.order_item_modifiers?.map((modifier:any)=><p key={modifier.id} className="pl-3 text-muted-foreground">+ {modifier.quantity||1} {modifier.modifier_name||modifier.name}</p>)}</div>)}<b>Total {money(detail.total_cents)}</b><div className="border-t pt-2"><b>Histórico</b>{detail.order_status_history?.map((history:any)=><p key={history.id}>{history.previous_status?labels[history.previous_status as Status]:'Criado'} → {labels[history.new_status as Status]} · {new Date(history.created_at).toLocaleString('pt-BR')}{history.reason?` · ${history.reason}`:''}</p>)}</div></div>}</ModalForm><ModalForm open={!!cancel} onOpenChange={open=>!open&&setCancel(null)} title="Recusar pedido" submitLabel="Confirmar recusa" isLoading={busy===cancel?.id} onSubmit={e=>{e.preventDefault();if(cancel)void transition(cancel,'canceled',reason)}}><label>Justificativa<Input value={reason} onChange={e=>setReason(e.target.value)} minLength={3} required /></label></ModalForm></div>}
+import { OrderAlertController, type OrderAudioState } from './order-alerts';
+import { OrderCard } from './order-card';
+import {
+  canMoveOrderToStage,
+  detectNewPendingOrderIds,
+  ORDER_KANBAN_COLUMNS,
+  ORDER_STATUS_LABELS,
+  type OrderRecord,
+} from './order-kanban';
+import { OrderCancelModal, OrderDetailModal } from './order-modals';
+
+type ViewMode = 'kanban' | 'list';
+const LIST_PAGE_SIZE = 20;
+const POLL_INTERVAL_MS = 5000;
+
+export default function OrdersPage() {
+  const { tenantId, storeId, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
+  const canViewOrders = can(Permissions.ORDERS_VIEW);
+  const canUpdateStatus = can(Permissions.ORDERS_UPDATE_STATUS);
+  const canCancel = can(Permissions.ORDERS_CANCEL);
+
+  const [viewMode, setViewMode] = React.useState<ViewMode>('kanban');
+  const [showClosed, setShowClosed] = React.useState(true);
+  const [autoRefresh, setAutoRefresh] = React.useState(true);
+
+  const [items, setItems] = React.useState<OrderRecord[]>([]);
+  const [total, setTotal] = React.useState(0);
+  const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const [notice, setNotice] = React.useState('');
+  const [lastUpdatedAt, setLastUpdatedAt] = React.useState<string | null>(null);
+
+  const [searchInput, setSearchInput] = React.useState('');
+  const [appliedSearch, setAppliedSearch] = React.useState('');
+  const [fulfillmentFilter, setFulfillmentFilter] = React.useState<string>('');
+  const [statusFilter, setStatusFilter] = React.useState<string>('');
+  const [offset, setOffset] = React.useState(0);
+  const [mobileStage, setMobileStage] = React.useState<OrderOperationalStatus>('pending');
+
+  const [highlightedIds, setHighlightedIds] = React.useState<Set<string>>(() => new Set());
+  const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [detail, setDetail] = React.useState<OrderRecord | null>(null);
+  const [cancelTarget, setCancelTarget] = React.useState<OrderRecord | null>(null);
+  const [cancelReason, setCancelReason] = React.useState('');
+  const [draggingOrder, setDraggingOrder] = React.useState<OrderRecord | null>(null);
+  const [dragOverStage, setDragOverStage] = React.useState<OrderOperationalStatus | null>(null);
+
+  const [soundEnabled, setSoundEnabled] = React.useState(false);
+  const [audioState, setAudioState] = React.useState<OrderAudioState>('off');
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+
+  const scopeKey = `${tenantId}:${storeId}`;
+  const activeScopeRef = React.useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+
+  const generationRef = React.useRef(0);
+  const inFlightRef = React.useRef(false);
+  const abortControllerRef = React.useRef<AbortController | null>(null);
+  const knownIdsRef = React.useRef<Set<string> | null>(null);
+  const alertControllerRef = React.useRef<OrderAlertController | null>(null);
+  if (!alertControllerRef.current) {
+    alertControllerRef.current = new OrderAlertController();
+  }
+
+  React.useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      alertControllerRef.current?.dispose();
+    };
+  }, []);
+
+  React.useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  React.useEffect(() => {
+    abortControllerRef.current?.abort();
+    inFlightRef.current = false;
+    knownIdsRef.current = null;
+    setHighlightedIds(new Set());
+    setItems([]);
+    setTotal(0);
+    setDetail(null);
+    setCancelTarget(null);
+    setCancelReason('');
+    setNotice('');
+    setError('');
+    setLastUpdatedAt(null);
+  }, [scopeKey]);
+
+  const loadOrders = React.useCallback(
+    async (silent = false) => {
+      if (!tenantId || !storeId || !canViewOrders) {
+        setLoading(false);
+        return;
+      }
+      if (silent && inFlightRef.current) return;
+
+      const capturedScope = `${tenantId}:${storeId}`;
+      if (!silent) {
+        abortControllerRef.current?.abort();
+        setLoading(true);
+      } else {
+        setRefreshing(true);
+      }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const gen = ++generationRef.current;
+      inFlightRef.current = true;
+
+      try {
+        let fetchedItems: OrderRecord[] = [];
+        let fetchedTotal = 0;
+
+        if (viewMode === 'kanban') {
+          const buildQuery = (params: Record<string, string>) =>
+            new URLSearchParams({
+              ...params,
+              ...(fulfillmentFilter ? { fulfillment: fulfillmentFilter } : {}),
+              ...(appliedSearch ? { search: appliedSearch } : {}),
+            }).toString();
+
+          const activeRequest = apiClient<{ items: OrderRecord[]; total: number }>(
+            `/orders?${buildQuery({ active: 'true', limit: '100', offset: '0' })}`,
+            { tenantId, storeId, signal: controller.signal },
+          );
+
+          if (showClosed) {
+            const [activeData, deliveredData, canceledData] = await Promise.all([
+              activeRequest,
+              apiClient<{ items: OrderRecord[]; total: number }>(
+                `/orders?${buildQuery({ status: 'delivered', limit: '10', offset: '0' })}`,
+                { tenantId, storeId, signal: controller.signal },
+              ),
+              apiClient<{ items: OrderRecord[]; total: number }>(
+                `/orders?${buildQuery({ status: 'canceled', limit: '10', offset: '0' })}`,
+                { tenantId, storeId, signal: controller.signal },
+              ),
+            ]);
+            const byId = new Map<string, OrderRecord>();
+            for (const row of [...activeData.items, ...deliveredData.items, ...canceledData.items]) {
+              byId.set(row.id, row);
+            }
+            fetchedItems = Array.from(byId.values());
+            fetchedTotal = activeData.total;
+          } else {
+            const activeData = await activeRequest;
+            fetchedItems = activeData.items;
+            fetchedTotal = activeData.total;
+          }
+        } else {
+          const query = new URLSearchParams({
+            limit: String(LIST_PAGE_SIZE),
+            offset: String(offset),
+            ...(statusFilter ? { status: statusFilter } : {}),
+            ...(fulfillmentFilter ? { fulfillment: fulfillmentFilter } : {}),
+            ...(appliedSearch ? { search: appliedSearch } : {}),
+          });
+          const data = await apiClient<{ items: OrderRecord[]; total: number }>(
+            `/orders?${query}`,
+            { tenantId, storeId, signal: controller.signal },
+          );
+          fetchedItems = data.items;
+          fetchedTotal = data.total;
+        }
+
+        if (gen !== generationRef.current || activeScopeRef.current !== capturedScope) return;
+
+        const { nextKnownIds, newlyArrivedIds } = detectNewPendingOrderIds(
+          knownIdsRef.current,
+          fetchedItems,
+        );
+        knownIdsRef.current = nextKnownIds;
+
+        if (newlyArrivedIds.length > 0) {
+          setHighlightedIds((prev) => {
+            const next = new Set(prev);
+            for (const newId of newlyArrivedIds) next.add(newId);
+            return next;
+          });
+          const audioResult = await alertControllerRef.current!.playNewOrderAlert();
+          setAudioState(audioResult.state);
+          if (soundEnabled && !audioResult.played && audioResult.state === 'blocked') {
+            setNotice(
+              `${newlyArrivedIds.length} novo(s) pedido(s) recebido(s). O navegador bloqueou a reprodução automática do som.`,
+            );
+          } else {
+            setNotice(`${newlyArrivedIds.length} novo(s) pedido(s) recebido(s).`);
+          }
+        }
+
+        setItems(fetchedItems);
+        setTotal(fetchedTotal);
+        setError('');
+        setLastUpdatedAt(new Date().toLocaleTimeString('pt-BR'));
+      } catch (caught) {
+        if ((caught as { name?: string })?.name === 'AbortError') return;
+        if (gen !== generationRef.current || activeScopeRef.current !== capturedScope) return;
+        setError(caught instanceof Error ? caught.message : 'Não foi possível carregar pedidos.');
+      } finally {
+        if (abortControllerRef.current === controller) {
+          inFlightRef.current = false;
+        }
+        if (gen === generationRef.current && activeScopeRef.current === capturedScope) {
+          setRefreshing(false);
+          if (!silent) setLoading(false);
+        }
+      }
+    },
+    [
+      tenantId,
+      storeId,
+      canViewOrders,
+      viewMode,
+      showClosed,
+      fulfillmentFilter,
+      appliedSearch,
+      statusFilter,
+      offset,
+      soundEnabled,
+    ],
+  );
+
+  React.useEffect(() => {
+    void loadOrders(false);
+  }, [loadOrders]);
+
+  React.useEffect(() => {
+    if (!autoRefresh || !canViewOrders || !storeId) return;
+    const interval = setInterval(() => {
+      if (!document.hidden) void loadOrders(true);
+    }, POLL_INTERVAL_MS);
+    const onVisible = () => {
+      if (!document.hidden) void loadOrders(true);
+    };
+    const onOnline = () => {
+      void loadOrders(true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [autoRefresh, canViewOrders, storeId, loadOrders]);
+
+  const dismissHighlight = React.useCallback((orderId: string) => {
+    setHighlightedIds((prev) => {
+      if (!prev.has(orderId)) return prev;
+      const next = new Set(prev);
+      next.delete(orderId);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSound = async () => {
+    const controller = alertControllerRef.current!;
+    if (soundEnabled) {
+      const result = controller.disable();
+      setSoundEnabled(result.enabled);
+      setAudioState(result.state);
+      return;
+    }
+    const result = await controller.enableFromGesture(true);
+    setSoundEnabled(result.enabled);
+    setAudioState(result.state);
+    if (result.message) {
+      setNotice(result.message);
+    } else if (result.enabled) {
+      setNotice('Alerta sonoro ativado para novos pedidos.');
+    }
+  };
+
+  const openDetail = async (order: OrderRecord) => {
+    if (!tenantId || !storeId) return;
+    dismissHighlight(order.id);
+    try {
+      const fullOrder = await apiClient<OrderRecord>(`/orders/${order.id}`, {
+        tenantId,
+        storeId,
+      });
+      if (activeScopeRef.current !== `${tenantId}:${storeId}`) return;
+      setDetail(fullOrder);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Não foi possível abrir os detalhes do pedido.');
+    }
+  };
+
+  const transitionOrder = async (
+    order: OrderRecord,
+    nextStatus: OrderOperationalStatus,
+    reason?: string,
+  ) => {
+    if (!tenantId || !storeId) return;
+    setBusyId(order.id);
+    try {
+      const endpoint = nextStatus === 'canceled' ? 'cancel' : 'status';
+      await apiClient(`/orders/${order.id}/${endpoint}`, {
+        method: 'PATCH',
+        tenantId,
+        storeId,
+        body: JSON.stringify({
+          expectedStatus: order.operational_status,
+          nextStatus,
+          ...(reason ? { reason } : {}),
+        }),
+      });
+      dismissHighlight(order.id);
+      setNotice(`Pedido #${order.order_number} atualizado para ${ORDER_STATUS_LABELS[nextStatus]}.`);
+      setCancelTarget(null);
+      setCancelReason('');
+      await loadOrders(true);
+      if (detail?.id === order.id) {
+        const updatedDetail = await apiClient<OrderRecord>(`/orders/${order.id}`, {
+          tenantId,
+          storeId,
+        });
+        setDetail(updatedDetail);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Atualização recusada.');
+      await loadOrders(true);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const requestCancel = (order: OrderRecord) => {
+    dismissHighlight(order.id);
+    setCancelReason('');
+    setCancelTarget(order);
+  };
+
+  const applySearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setOffset(0);
+    setAppliedSearch(searchInput.trim());
+  };
+
+  const clearFilters = () => {
+    setSearchInput('');
+    setAppliedSearch('');
+    setFulfillmentFilter('');
+    setStatusFilter('');
+    setOffset(0);
+  };
+
+  const visibleColumns = React.useMemo(
+    () => (showClosed ? ORDER_KANBAN_COLUMNS : ORDER_KANBAN_COLUMNS.filter((c) => !c.isClosed)),
+    [showClosed],
+  );
+
+  const visibleHighlightedCount = React.useMemo(
+    () => items.filter((o) => highlightedIds.has(o.id) && o.operational_status === 'pending').length,
+    [items, highlightedIds],
+  );
+
+  const soundLabel =
+    audioState === 'unsupported'
+      ? 'Som indisponível'
+      : soundEnabled
+        ? audioState === 'blocked'
+          ? 'Liberar som'
+          : 'Som ligado'
+        : 'Ativar som';
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Operação"
+        title="Central de pedidos"
+        description={
+          lastUpdatedAt
+            ? `Pedidos atualizados automaticamente · última leitura às ${lastUpdatedAt}.`
+            : 'Pedidos atualizados automaticamente.'
+        }
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={soundEnabled ? 'secondary' : 'outline'}
+              disabled={audioState === 'unsupported'}
+              onClick={() => void handleToggleSound()}
+            >
+              {soundEnabled ? (
+                <Volume2 className="mr-2 h-4 w-4" aria-hidden="true" />
+              ) : (
+                <VolumeX className="mr-2 h-4 w-4" aria-hidden="true" />
+              )}
+              {soundLabel}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setAutoRefresh((v) => !v)}
+              title="Alternar atualização automática a cada 5 segundos"
+            >
+              {autoRefresh ? (
+                <Pause className="mr-2 h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Play className="mr-2 h-4 w-4" aria-hidden="true" />
+              )}
+              {autoRefresh ? 'Auto 5s' : 'Auto pausado'}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={loading || refreshing}
+              onClick={() => void loadOrders(false)}
+            >
+              <RefreshCw
+                className={cn('mr-2 h-4 w-4', refreshing && 'animate-spin')}
+                aria-hidden="true"
+              />
+              Atualizar
+            </Button>
+          </div>
+        }
+      />
+
+      {notice && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary/10 px-4 py-3 text-sm text-foreground"
+        >
+          <span>{notice}</span>
+          <div className="flex items-center gap-2">
+            {visibleHighlightedCount > 0 && viewMode === 'kanban' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setMobileStage('pending')}
+              >
+                Ver novos ({visibleHighlightedCount})
+              </Button>
+            )}
+            <Button type="button" size="sm" variant="ghost" onClick={() => setNotice('')}>
+              Dispensar
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {(error || contextError) && (
+        <div role="alert">
+          <ErrorState
+            message={error || contextError}
+            onRetry={() => void loadOrders(false)}
+          />
+        </div>
+      )}
+
+      <Card>
+        <CardContent className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={viewMode === 'kanban' ? 'primary' : 'outline'}
+              onClick={() => setViewMode('kanban')}
+            >
+              <Columns3 className="mr-2 h-4 w-4" aria-hidden="true" />
+              Kanban
+            </Button>
+            <Button
+              type="button"
+              variant={viewMode === 'list' ? 'primary' : 'outline'}
+              onClick={() => {
+                setOffset(0);
+                setViewMode('list');
+              }}
+            >
+              <List className="mr-2 h-4 w-4" aria-hidden="true" />
+              Lista / Histórico
+            </Button>
+            {viewMode === 'kanban' && (
+              <Button
+                type="button"
+                size="sm"
+                variant={showClosed ? 'secondary' : 'outline'}
+                onClick={() => setShowClosed((v) => !v)}
+              >
+                {showClosed ? 'Ocultar finalizados' : 'Mostrar finalizados'}
+              </Button>
+            )}
+            {visibleHighlightedCount > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setHighlightedIds(new Set())}
+              >
+                <Bell className="mr-1.5 h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+                Marcar {visibleHighlightedCount} novo(s) visto(s)
+              </Button>
+            )}
+          </div>
+
+          <form
+            onSubmit={applySearchSubmit}
+            className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center"
+          >
+            <Input
+              aria-label="Buscar pedido por número ou cliente"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Número (#101) ou cliente"
+              className="sm:w-52"
+            />
+            <select
+              aria-label="Modalidade"
+              value={fulfillmentFilter}
+              onChange={(e) => {
+                setFulfillmentFilter(e.target.value);
+                setOffset(0);
+              }}
+              className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground"
+            >
+              <option value="">Todas as modalidades</option>
+              <option value="delivery">Entrega</option>
+              <option value="pickup">Retirada</option>
+            </select>
+            {viewMode === 'list' && (
+              <select
+                aria-label="Status"
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setOffset(0);
+                }}
+                className="h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground"
+              >
+                <option value="">Todos os status</option>
+                {Object.entries(ORDER_STATUS_LABELS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button type="submit" size="sm" variant="secondary">
+              Buscar
+            </Button>
+            {(appliedSearch || fulfillmentFilter || statusFilter) && (
+              <Button type="button" size="sm" variant="ghost" onClick={clearFilters}>
+                Limpar filtros
+              </Button>
+            )}
+          </form>
+        </CardContent>
+      </Card>
+
+      {loading || contextLoading ? (
+        <LoadingState message="Carregando pedidos..." />
+      ) : !storeId ? (
+        <EmptyState
+          title="Nenhuma unidade selecionada"
+          description="Selecione uma loja no topo para acompanhar os pedidos."
+        />
+      ) : !canViewOrders ? (
+        <EmptyState
+          title="Acesso restrito"
+          description="Seu perfil nesta empresa não possui permissão para visualizar pedidos."
+        />
+      ) : viewMode === 'kanban' ? (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>{total} pedido(s) ativo(s) em operação</span>
+            <span>
+              {canUpdateStatus
+                ? 'Use os botões nos cards ou arraste para a próxima coluna válida.'
+                : 'Modo somente leitura: seu perfil possui apenas visualização de pedidos.'}
+            </span>
+          </div>
+
+          <div className="flex gap-2 overflow-x-auto pb-1 md:hidden">
+            {visibleColumns.map((col) => {
+              const count = items.filter((o) => o.operational_status === col.status).length;
+              return (
+                <Button
+                  key={col.status}
+                  type="button"
+                  size="sm"
+                  variant={mobileStage === col.status ? 'primary' : 'outline'}
+                  onClick={() => setMobileStage(col.status)}
+                >
+                  {col.shortLabel} ({count})
+                </Button>
+              );
+            })}
+          </div>
+
+          <div className="md:overflow-x-auto md:pb-2">
+            <div
+              className={cn(
+                'grid gap-4',
+                showClosed ? 'md:min-w-[1680px] md:grid-cols-7' : 'md:min-w-[1250px] md:grid-cols-5',
+              )}
+            >
+              {visibleColumns.map((col) => {
+                const columnOrders = items.filter((o) => o.operational_status === col.status);
+                const canDropHere =
+                  draggingOrder !== null &&
+                  canMoveOrderToStage(draggingOrder, col.status, canUpdateStatus, canCancel);
+                const isDropActive = canDropHere && dragOverStage === col.status;
+
+                return (
+                  <section
+                    key={col.status}
+                    aria-label={`Coluna ${col.label}`}
+                    onDragOver={(event) => {
+                      if (!canDropHere) return;
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = 'move';
+                      if (dragOverStage !== col.status) setDragOverStage(col.status);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverStage === col.status) setDragOverStage(null);
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      setDragOverStage(null);
+                      const dropped = draggingOrder;
+                      setDraggingOrder(null);
+                      if (!dropped) return;
+                      if (!canMoveOrderToStage(dropped, col.status, canUpdateStatus, canCancel)) {
+                        return;
+                      }
+                      if (col.status === 'canceled') {
+                        requestCancel(dropped);
+                      } else {
+                        void transitionOrder(dropped, col.status);
+                      }
+                    }}
+                    className={cn(
+                      'min-h-[260px] flex-col gap-3 rounded-xl border border-border/70 bg-muted/40 p-3 transition-colors',
+                      col.accentClass,
+                      mobileStage === col.status ? 'flex' : 'hidden md:flex',
+                      isDropActive && 'border-primary bg-primary/10 ring-2 ring-primary/40',
+                    )}
+                  >
+                    <header className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-foreground">{col.label}</h2>
+                      <Badge variant={col.badgeVariant}>{columnOrders.length}</Badge>
+                    </header>
+
+                    <div className="space-y-3">
+                      {columnOrders.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-border/70 px-3 py-6 text-center text-xs text-muted-foreground">
+                          {col.emptyText}
+                        </p>
+                      ) : (
+                        columnOrders.map((order) => (
+                          <OrderCard
+                            key={order.id}
+                            order={order}
+                            busy={busyId === order.id}
+                            isNewArrival={
+                              order.operational_status === 'pending' && highlightedIds.has(order.id)
+                            }
+                            canUpdateStatus={canUpdateStatus}
+                            canCancel={canCancel}
+                            nowMs={nowMs}
+                            onOpenDetail={(target) => void openDetail(target)}
+                            onTransition={(target, next) => void transitionOrder(target, next)}
+                            onRequestCancel={requestCancel}
+                            onDismissHighlight={dismissHighlight}
+                            onDragStartOrder={setDraggingOrder}
+                            onDragEndOrder={() => {
+                              setDraggingOrder(null);
+                              setDragOverStage(null);
+                            }}
+                          />
+                        ))
+                      )}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <Card>
+          <CardContent className="space-y-4 p-5">
+            {items.length === 0 ? (
+              <EmptyState
+                title="Nenhum pedido encontrado"
+                description="Ajuste os filtros ou aguarde novos pedidos nesta unidade."
+              />
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2">
+                {items.map((order) => (
+                  <OrderCard
+                    key={order.id}
+                    order={order}
+                    busy={busyId === order.id}
+                    isNewArrival={
+                      order.operational_status === 'pending' && highlightedIds.has(order.id)
+                    }
+                    showStatusBadge
+                    canUpdateStatus={canUpdateStatus}
+                    canCancel={canCancel}
+                    nowMs={nowMs}
+                    onOpenDetail={(target) => void openDetail(target)}
+                    onTransition={(target, next) => void transitionOrder(target, next)}
+                    onRequestCancel={requestCancel}
+                    onDismissHighlight={dismissHighlight}
+                  />
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-sm">
+              <p className="text-muted-foreground">{total} pedido(s) encontrado(s)</p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={offset === 0}
+                  onClick={() => setOffset((v) => Math.max(0, v - LIST_PAGE_SIZE))}
+                >
+                  Anterior
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={offset + items.length >= total}
+                  onClick={() => setOffset((v) => v + LIST_PAGE_SIZE)}
+                >
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <OrderDetailModal
+        detail={detail}
+        busy={busyId === detail?.id}
+        canUpdateStatus={canUpdateStatus}
+        canCancel={canCancel}
+        onClose={() => setDetail(null)}
+        onTransition={(target, next) => void transitionOrder(target, next)}
+        onRequestCancel={requestCancel}
+      />
+
+      <OrderCancelModal
+        target={cancelTarget}
+        reason={cancelReason}
+        busy={busyId === cancelTarget?.id}
+        onReasonChange={setCancelReason}
+        onClose={() => {
+          setCancelTarget(null);
+          setCancelReason('');
+        }}
+        onConfirm={(target, reason) => void transitionOrder(target, 'canceled', reason)}
+      />
+    </div>
+  );
+}
