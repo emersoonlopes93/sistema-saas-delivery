@@ -51,6 +51,80 @@ export const confirmedCoordinatesSchema = z
   .strict();
 export type ConfirmedCoordinates = z.infer<typeof confirmedCoordinatesSchema>;
 
+export const GEOAPIFY_ATTRIBUTION_TEXT =
+  'Powered by Geoapify · © OpenStreetMap contributors' as const;
+
+export const deliveryAddressAutocompleteQuerySchema = z
+  .object({
+    text: z
+      .string()
+      .trim()
+      .min(3, 'Digite ao menos 3 caracteres para buscar o endereço')
+      .max(160),
+    zipCode: brazilianCepSchema.optional(),
+    city: z.string().trim().min(2).max(100).optional(),
+    state: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z]{2}$/, 'UF inválida')
+      .transform((val) => val.toUpperCase())
+      .optional(),
+  })
+  .strict();
+export type DeliveryAddressAutocompleteQuery = z.infer<
+  typeof deliveryAddressAutocompleteQuerySchema
+>;
+
+export const deliveryAddressSuggestionSchema = z
+  .object({
+    suggestionId: z.string().trim().min(1).max(160),
+    label: z.string().trim().min(1).max(300),
+    zipCode: z
+      .string()
+      .regex(/^\d{8}$/)
+      .nullable(),
+    street: z.string().trim().min(1).max(160).nullable(),
+    number: z.string().trim().min(1).max(30).nullable(),
+    neighborhood: z.string().trim().min(1).max(100).nullable(),
+    city: z.string().trim().min(1).max(100).nullable(),
+    state: z
+      .string()
+      .regex(/^[A-Z]{2}$/)
+      .nullable(),
+    resultType: z.enum([
+      'building',
+      'amenity',
+      'street',
+      'postcode',
+      'district',
+      'suburb',
+      'city',
+      'unknown',
+    ]),
+    confidence: z.number().min(0).max(1),
+    precision: z.enum([
+      'rooftop',
+      'range_interpolated',
+      'geometric_center',
+      'approximate',
+    ]),
+    isConfirmableBuildingLevel: z.boolean(),
+  })
+  .strict();
+export type DeliveryAddressSuggestion = z.infer<
+  typeof deliveryAddressSuggestionSchema
+>;
+
+export const deliveryAddressAutocompleteResponseSchema = z
+  .object({
+    suggestions: z.array(deliveryAddressSuggestionSchema).max(10),
+    attribution: z.string().min(1).max(160),
+  })
+  .strict();
+export type DeliveryAddressAutocompleteResponse = z.infer<
+  typeof deliveryAddressAutocompleteResponseSchema
+>;
+
 export const deliveryQuoteInputSchema = z
   .object({
     address: structuredDeliveryAddressSchema,

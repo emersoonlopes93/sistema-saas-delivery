@@ -19,6 +19,21 @@ type Config = {
   payments: { cash: boolean; card: boolean; pix: boolean };
   zones: { id: string; name: string; fee_cents: number }[];
 };
+type AddressSuggestion = {
+  suggestionId: string;
+  label: string;
+  zipCode: string | null;
+  street: string | null;
+  number: string | null;
+  neighborhood: string | null;
+  city: string | null;
+  state: string | null;
+  resultType: string;
+  confidence: number;
+  precision: string;
+  isConfirmableBuildingLevel: boolean;
+};
+
 const money = (c: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
     c / 100,
@@ -52,20 +67,42 @@ export function CheckoutPanel({
   const [geoQuote, setGeoQuote] = useState<any>(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteNotice, setQuoteNotice] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([]);
+  const [searchingAddress, setSearchingAddress] = useState(false);
+  const [selectedSuggestion, setSelectedSuggestion] =
+    useState<AddressSuggestion | null>(null);
+  const [precisionWarning, setPrecisionWarning] = useState("");
+  const [attributionText, setAttributionText] = useState(
+    "Powered by Geoapify · © OpenStreetMap contributors",
+  );
+
   const formRef = useRef<HTMLFormElement>(null);
+  const autocompleteAbortRef = useRef<AbortController | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const key = useRef("");
+
   useEffect(() => {
     const node = dialog.current;
     if (!node) return;
     if (open && !node.open) node.showModal();
     if (!open && node.open) node.close();
   }, [open]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      autocompleteAbortRef.current?.abort();
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      return;
+    }
     setError("");
     setConfirmed(null);
     setGeoQuote(null);
     setQuoteNotice("");
+    setSearchQuery("");
+    setSuggestions([]);
+    setSelectedSuggestion(null);
+    setPrecisionWarning("");
     key.current = crypto.randomUUID();
     fetch(`${path}/checkout`, { cache: "no-store" })
       .then(async (response) => {
@@ -85,6 +122,7 @@ export function CheckoutPanel({
         ),
       );
   }, [open, path]);
+
   const isGeoQuoteFlow = Boolean(config && config.zones.length === 0);
   const selectedZone = config?.zones.find((item) => item.id === zone);
   const activeGeoQuote =
@@ -99,16 +137,131 @@ export function CheckoutPanel({
       : 0;
   const total = subtotal + deliveryFee;
 
+  async function fetchAddressSuggestions(rawText: string) {
+    const trimmed = rawText.trim();
+    if (trimmed.length < 3) {
+      autocompleteAbortRef.current?.abort();
+      setSuggestions([]);
+      setSearchingAddress(false);
+      return;
+    }
+
+    autocompleteAbortRef.current?.abort();
+    const controller = new AbortController();
+    autocompleteAbortRef.current = controller;
+    setSearchingAddress(true);
+
+    const form = formRef.current;
+    const values = form ? new FormData(form) : null;
+    const zipRaw = String(values?.get("zipCode") || "").trim();
+    const cityRaw = String(values?.get("city") || "").trim();
+    const stateRaw = String(values?.get("state") || "").trim();
+
+    const body: Record<string, string> = { text: trimmed };
+    if (/^\d{5}-?\d{3}$/.test(zipRaw)) body.zipCode = zipRaw;
+    if (cityRaw.length >= 2) body.city = cityRaw;
+    if (/^[A-Za-z]{2}$/.test(stateRaw)) body.state = stateRaw.toUpperCase();
+
+    try {
+      const response = await fetch(`${path}/address-autocomplete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        setSuggestions([]);
+        setError(
+          data?.message ||
+            "Não foi possível buscar sugestões de endereço no momento.",
+        );
+        return;
+      }
+      setSuggestions(Array.isArray(data?.suggestions) ? data.suggestions : []);
+      if (typeof data?.attribution === "string" && data.attribution) {
+        setAttributionText(data.attribution);
+      }
+    } catch (reason: any) {
+      if (reason?.name === "AbortError" || controller.signal.aborted) {
+        return;
+      }
+      setSuggestions([]);
+    } finally {
+      if (!controller.signal.aborted) {
+        setSearchingAddress(false);
+      }
+    }
+  }
+
+  function handleSearchInputChange(nextValue: string) {
+    setSearchQuery(nextValue);
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    if (nextValue.trim().length < 3) {
+      autocompleteAbortRef.current?.abort();
+      setSuggestions([]);
+      setSearchingAddress(false);
+      return;
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      void fetchAddressSuggestions(nextValue);
+    }, 300);
+  }
+
+  function applySuggestion(suggestion: AddressSuggestion) {
+    const form = formRef.current;
+    if (!form) return;
+    const setField = (fieldName: string, value: string | null) => {
+      if (!value) return;
+      const input = form.elements.namedItem(fieldName) as HTMLInputElement | null;
+      if (input) {
+        input.value = value;
+      }
+    };
+    if (suggestion.zipCode) {
+      const formattedCep =
+        suggestion.zipCode.length === 8
+          ? `${suggestion.zipCode.slice(0, 5)}-${suggestion.zipCode.slice(5)}`
+          : suggestion.zipCode;
+      setField("zipCode", formattedCep);
+    }
+    if (suggestion.street) setField("street", suggestion.street);
+    if (suggestion.number) setField("number", suggestion.number);
+    if (suggestion.neighborhood) setField("neighborhood", suggestion.neighborhood);
+    if (suggestion.city) setField("city", suggestion.city);
+    if (suggestion.state) setField("state", suggestion.state);
+
+    setSelectedSuggestion(suggestion);
+    setSuggestions([]);
+    setGeoQuote(null);
+    setQuoteNotice("");
+    setError("");
+    key.current = crypto.randomUUID();
+
+    if (!suggestion.isConfirmableBuildingLevel) {
+      setPrecisionWarning(
+        "Sugestão aproximada selecionada (sem número exato do imóvel). Informe ou confira o número, rua e CEP antes de calcular o frete.",
+      );
+    } else {
+      setPrecisionWarning("");
+    }
+  }
+
   async function requestDeliveryQuote() {
     const form = formRef.current;
     if (!form || quoting) return;
     const values = new FormData(form);
-    const address = {
+    const stateVal = String(values.get("state") || "").trim().toUpperCase();
+    const address: Record<string, string | undefined> = {
       zipCode: String(values.get("zipCode") || "").trim(),
       street: String(values.get("street") || "").trim(),
       number: String(values.get("number") || "").trim(),
       neighborhood: String(values.get("neighborhood") || "").trim(),
       city: String(values.get("city") || "").trim(),
+      state: stateVal || undefined,
       complement: String(values.get("complement") || "").trim() || undefined,
       reference: String(values.get("reference") || "").trim() || undefined,
     };
@@ -130,6 +283,7 @@ export function CheckoutPanel({
         );
       }
       setGeoQuote(data);
+      setPrecisionWarning("");
       if (data.decision === "excluded") {
         setQuoteNotice(
           "Este endereço está em uma área com restrição de entrega.",
@@ -193,12 +347,14 @@ export function CheckoutPanel({
       } else {
         payload.deliveryZoneId = zone;
       }
+      const stateVal = String(values.get("state") || "").trim().toUpperCase();
       payload.deliveryAddress = {
         zipCode: String(values.get("zipCode") || "").trim(),
         street: String(values.get("street") || "").trim(),
         number: String(values.get("number") || "").trim(),
         neighborhood: String(values.get("neighborhood") || "").trim(),
         city: String(values.get("city") || "").trim(),
+        state: stateVal || undefined,
         complement: String(values.get("complement") || "").trim() || undefined,
         reference: String(values.get("reference") || "").trim() || undefined,
       };
@@ -233,6 +389,7 @@ export function CheckoutPanel({
       setSaving(false);
     }
   }
+
   return (
     <dialog ref={dialog} onClose={onClose} className="sheet checkout-sheet">
       <form
@@ -346,6 +503,78 @@ export function CheckoutPanel({
                           </select>
                         </label>
                       )}
+                      {isGeoQuoteFlow && (
+                        <div className="address-autocomplete-box">
+                          <label>
+                            Buscar sugestões de endereço
+                            <input
+                              type="search"
+                              data-testid="address-autocomplete-input"
+                              value={searchQuery}
+                              onChange={(event) =>
+                                handleSearchInputChange(event.target.value)
+                              }
+                              placeholder="Digite rua, número e cidade..."
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="secondary full"
+                            data-testid="address-autocomplete-btn"
+                            disabled={
+                              searchingAddress || searchQuery.trim().length < 3
+                            }
+                            onClick={() =>
+                              void fetchAddressSuggestions(searchQuery)
+                            }
+                          >
+                            {searchingAddress
+                              ? "Buscando sugestões..."
+                              : "Buscar sugestões"}
+                          </button>
+                          {suggestions.length > 0 && (
+                            <ul
+                              data-testid="address-suggestions-list"
+                              className="suggestions-list"
+                            >
+                              {suggestions.map((item) => (
+                                <li key={item.suggestionId}>
+                                  <button
+                                    type="button"
+                                    className="secondary full"
+                                    data-testid={`address-suggestion-${item.suggestionId}`}
+                                    onClick={() => applySuggestion(item)}
+                                  >
+                                    <span>{item.label}</span>{" "}
+                                    <small>
+                                      {item.isConfirmableBuildingLevel
+                                        ? "· Imóvel confirmado"
+                                        : "· Localização aproximada (informe o número)"}
+                                    </small>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {selectedSuggestion && (
+                            <p
+                              data-testid="selected-address-confirmation"
+                              className="hint"
+                            >
+                              Endereço selecionado: {selectedSuggestion.label}
+                            </p>
+                          )}
+                          {precisionWarning && (
+                            <p
+                              role="status"
+                              data-testid="address-precision-warning"
+                              className="state"
+                            >
+                              {precisionWarning}
+                            </p>
+                          )}
+                        </div>
+                      )}
                       <div
                         className="address-grid"
                         onChange={() => {
@@ -376,6 +605,16 @@ export function CheckoutPanel({
                           Cidade
                           <input name="city" required />
                         </label>
+                        {isGeoQuoteFlow && (
+                          <label>
+                            UF
+                            <input
+                              name="state"
+                              maxLength={2}
+                              placeholder="SP"
+                            />
+                          </label>
+                        )}
                         <label>
                           Complemento
                           <input name="complement" />
@@ -405,6 +644,12 @@ export function CheckoutPanel({
                               {quoteNotice}
                             </p>
                           )}
+                          <small
+                            data-testid="geoapify-attribution"
+                            className="hint"
+                          >
+                            {attributionText}
+                          </small>
                         </div>
                       )}
                     </>

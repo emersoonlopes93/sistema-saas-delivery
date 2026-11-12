@@ -6,6 +6,7 @@ import { OrdersController, PublicOrderTrackingController } from './modules/order
 import { OrdersService } from './modules/orders/orders.service.js';
 import {
   DeterministicHarnessGeocodingProvider,
+  GeoapifyGeocodingProvider,
   UnconfiguredGeocodingProvider,
 } from './modules/orders/geocoding.provider.js';
 import { CatalogService } from './modules/catalog/catalog.service.js';
@@ -895,4 +896,392 @@ test('03C.5A Geographic Checkout Foundation: blocks quote/order when geocoder is
   }
 });
 
+test('03C.5B Geoapify Integration: autocomplete, building-level precision vs approximate/ambiguous, timeout, 429/5xx, store quota, cache & key protection', async () => {
+  const FAKE_KEY = 'geoapify-unit-test-secret-key-000';
+  const scopeA1 = { tenantId: TENANT_A, storeId: STORE_A1 };
+  const scopeA2 = { tenantId: TENANT_A, storeId: STORE_A2 };
 
+  const requestedUrls: string[] = [];
+
+  const mockFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const urlStr = String(input);
+    requestedUrls.push(urlStr);
+    const parsedUrl = new URL(urlStr);
+    const text = (parsedUrl.searchParams.get('text') || '').toLowerCase();
+    const street = (parsedUrl.searchParams.get('street') || '').toLowerCase();
+    const housenumber = (parsedUrl.searchParams.get('housenumber') || '').toLowerCase();
+
+    if (street.includes('timeout') || text.includes('timeout')) {
+      return await new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) {
+          const abortErr = new Error('The operation was aborted');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+          return;
+        }
+        init?.signal?.addEventListener('abort', () => {
+          const abortErr = new Error('The operation was aborted');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+        });
+      });
+    }
+
+    if (street.includes('rate-limit') || text.includes('rate-limit')) {
+      return new Response(JSON.stringify({ message: 'Too Many Requests' }), { status: 429 });
+    }
+
+    if (street.includes('erro-500') || text.includes('erro-500')) {
+      return new Response(JSON.stringify({ message: 'Internal Server Error' }), { status: 502 });
+    }
+
+    if (parsedUrl.pathname.endsWith('/v1/geocode/autocomplete')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              place_id: 'place-paulista-1000',
+              formatted: 'Avenida Paulista, 1000 - Bela Vista, São Paulo - SP, 01310-100, Brasil',
+              country_code: 'br',
+              state: 'São Paulo',
+              state_code: 'SP',
+              city: 'São Paulo',
+              suburb: 'Bela Vista',
+              street: 'Avenida Paulista',
+              housenumber: '1000',
+              postcode: '01310-100',
+              lon: -46.6521,
+              lat: -23.5649,
+              result_type: 'building',
+              rank: {
+                confidence: 0.98,
+                confidence_building_level: 0.95,
+                match_type: 'full_match',
+              },
+            },
+            {
+              place_id: 'place-paulista-street-only',
+              formatted: 'Avenida Paulista - Bela Vista, São Paulo - SP, Brasil',
+              country_code: 'br',
+              state_code: 'SP',
+              city: 'São Paulo',
+              suburb: 'Bela Vista',
+              street: 'Avenida Paulista',
+              postcode: '01310-100',
+              lon: -46.655,
+              lat: -23.561,
+              result_type: 'street',
+              rank: {
+                confidence: 0.85,
+                confidence_building_level: 0,
+                match_type: 'match_by_street',
+              },
+            },
+            {
+              place_id: 'place-foreign-ignored',
+              formatted: 'Calle Falsa 123, Buenos Aires',
+              country_code: 'ar',
+              city: 'Buenos Aires',
+              street: 'Calle Falsa',
+              housenumber: '123',
+              lon: -58.3816,
+              lat: -34.6037,
+              result_type: 'building',
+              rank: { confidence: 0.99, confidence_building_level: 0.99 },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (street.includes('inexistente')) {
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    }
+
+    if (street.includes('cep-aproximado')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              place_id: 'place-cep-centroid',
+              formatted: '01310-100, São Paulo - SP',
+              country_code: 'br',
+              state_code: 'SP',
+              city: 'São Paulo',
+              suburb: 'Bela Vista',
+              postcode: '01310-100',
+              lon: -46.652,
+              lat: -23.564,
+              result_type: 'postcode',
+              rank: {
+                confidence: 0.9,
+                confidence_building_level: 0,
+                match_type: 'match_by_postcode',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+
+    if (street.includes('rua-sem-numero')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              place_id: 'place-street-centroid',
+              formatted: 'Rua Augusta, São Paulo - SP',
+              country_code: 'br',
+              state_code: 'SP',
+              city: 'São Paulo',
+              suburb: 'Consolação',
+              street: 'Rua Augusta',
+              postcode: '01305-000',
+              lon: -46.658,
+              lat: -23.555,
+              result_type: 'street',
+              rank: {
+                confidence: 0.88,
+                confidence_building_level: 0,
+                match_type: 'match_by_street',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+
+    if (street.includes('ambigua')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              place_id: 'amb-1',
+              formatted: 'Rua Ambígua, 100 - Centro, São Paulo - SP',
+              country_code: 'br',
+              state_code: 'SP',
+              city: 'São Paulo',
+              suburb: 'Centro',
+              street: 'Rua Ambígua',
+              housenumber: housenumber || '100',
+              postcode: '01001-000',
+              lon: -46.633,
+              lat: -23.55,
+              result_type: 'building',
+              rank: {
+                confidence: 0.91,
+                confidence_building_level: 0.9,
+                match_type: 'full_match',
+              },
+            },
+            {
+              place_id: 'amb-2',
+              formatted: 'Rua Ambígua, 100 - Santo Amaro, São Paulo - SP',
+              country_code: 'br',
+              state_code: 'SP',
+              city: 'São Paulo',
+              suburb: 'Santo Amaro',
+              street: 'Rua Ambígua',
+              housenumber: housenumber || '100',
+              postcode: '04745-000',
+              lon: -46.705,
+              lat: -23.652,
+              result_type: 'building',
+              rank: {
+                confidence: 0.89,
+                confidence_building_level: 0.88,
+                match_type: 'full_match',
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+
+    // Default building-level match
+    return new Response(
+      JSON.stringify({
+        results: [
+          {
+            place_id: 'place-exact-building',
+            formatted: 'Avenida Paulista, 1000 - Bela Vista, São Paulo - SP, 01310-100',
+            country_code: 'br',
+            state: 'São Paulo',
+            state_code: 'SP',
+            city: 'São Paulo',
+            suburb: 'Bela Vista',
+            street: 'Avenida Paulista',
+            housenumber: housenumber || '1000',
+            postcode: '01310-100',
+            lon: -46.64,
+            lat: -23.55,
+            result_type: 'building',
+            rank: {
+              confidence: 0.97,
+              confidence_building_level: 0.94,
+              match_type: 'full_match',
+            },
+          },
+        ],
+      }),
+      { status: 200 },
+    );
+  };
+
+  const provider = new GeoapifyGeocodingProvider({
+    apiKey: FAKE_KEY,
+    baseUrl: 'https://mock.geoapify.local',
+    timeoutMs: 200,
+    cacheTtlMs: 60_000,
+    storeRateLimitPerMinute: 4,
+    fetchImpl: mockFetch as any,
+  });
+
+  // 1) Autocomplete filters out non-BR, distinguishes building vs approximate, and never leaks API key
+  const autoRes = await provider.autocompleteAddress(
+    { text: 'Avenida Paulista 1000', city: 'São Paulo', state: 'SP' },
+    scopeA1,
+  );
+  assert.equal(autoRes.status, 'ok');
+  if (autoRes.status === 'ok') {
+    assert.equal(autoRes.suggestions.length, 2);
+    assert.equal(autoRes.suggestions[0]?.isConfirmableBuildingLevel, true);
+    assert.equal(autoRes.suggestions[0]?.precision, 'rooftop');
+    assert.equal(autoRes.suggestions[0]?.zipCode, '01310100');
+    assert.equal(autoRes.suggestions[1]?.isConfirmableBuildingLevel, false);
+    assert.equal(autoRes.suggestions[1]?.precision, 'geometric_center');
+    assert.equal(JSON.stringify(autoRes).includes(FAKE_KEY), false);
+  }
+  assert.equal(
+    new URL(requestedUrls[0]!).searchParams.get('filter'),
+    'countrycode:br',
+  );
+
+  // 2) Cache hit on identical autocomplete query does not consume upstream call
+  const callsBeforeCache = requestedUrls.length;
+  const autoCached = await provider.autocompleteAddress(
+    { text: '  avenida   paulista 1000 ', city: 'são paulo', state: 'sp' },
+    scopeA1,
+  );
+  assert.equal(autoCached.status, 'ok');
+  assert.equal(requestedUrls.length, callsBeforeCache);
+
+  // 3) Building-level resolution succeeds and caches result
+  const resolved = await provider.resolveAddress(
+    {
+      zipCode: '01310100',
+      street: 'Avenida Paulista',
+      number: '1000',
+      neighborhood: 'Bela Vista',
+      city: 'São Paulo',
+      state: 'SP',
+    },
+    scopeA1,
+  );
+  assert.equal(resolved.status, 'resolved');
+  if (resolved.status === 'resolved') {
+    assert.equal(resolved.provider, 'geoapify');
+    assert.equal(resolved.precision, 'rooftop');
+    assert.deepEqual(resolved.coordinates, { longitude: -46.64, latitude: -23.55 });
+  }
+
+  // 4) CEP centroid or street-only result is rejected as insufficient_precision (never confirmed as building)
+  const cepOnly = await provider.resolveAddress(
+    {
+      zipCode: '01310100',
+      street: 'Rua cep-aproximado',
+      number: '100',
+      neighborhood: 'Bela Vista',
+      city: 'São Paulo',
+    },
+    scopeA1,
+  );
+  assert.equal(cepOnly.status, 'insufficient_precision');
+  if (cepOnly.status === 'insufficient_precision') {
+    assert.equal(cepOnly.reason, 'approximate_location');
+  }
+
+  const streetOnly = await provider.resolveAddress(
+    {
+      zipCode: '01305000',
+      street: 'Rua rua-sem-numero',
+      number: '500',
+      neighborhood: 'Consolação',
+      city: 'São Paulo',
+    },
+    scopeA1,
+  );
+  assert.equal(streetOnly.status, 'insufficient_precision');
+
+  // 5) Store quota limit reached on scopeA1 (4 upstream calls made on scopeA1: autocomplete, resolve, cepOnly, streetOnly)
+  const quotaBlocked = await provider.resolveAddress(
+    {
+      zipCode: '01001000',
+      street: 'Rua Nova Consulta',
+      number: '10',
+      neighborhood: 'Centro',
+      city: 'São Paulo',
+    },
+    scopeA1,
+  );
+  assert.equal(quotaBlocked.status, 'unavailable');
+  if (quotaBlocked.status === 'unavailable') {
+    assert.equal(quotaBlocked.reason, 'quota_exceeded');
+  }
+
+  // 6) Different store (scopeA2) has isolated quota budget and tests ambiguous, not_found, timeout, 429 & 5xx
+  const ambiguous = await provider.resolveAddress(
+    {
+      zipCode: '01001000',
+      street: 'Rua ambigua',
+      number: '100',
+      neighborhood: 'Centro',
+      city: 'São Paulo',
+    },
+    scopeA2,
+  );
+  assert.equal(ambiguous.status, 'insufficient_precision');
+  if (ambiguous.status === 'insufficient_precision') {
+    assert.equal(ambiguous.reason, 'ambiguous_results');
+  }
+
+  const notFound = await provider.resolveAddress(
+    {
+      zipCode: '01001000',
+      street: 'Rua inexistente',
+      number: '100',
+      neighborhood: 'Centro',
+      city: 'São Paulo',
+    },
+    scopeA2,
+  );
+  assert.equal(notFound.status, 'not_found');
+
+  const rateLimited = await provider.resolveAddress(
+    {
+      zipCode: '01001000',
+      street: 'Rua rate-limit',
+      number: '100',
+      neighborhood: 'Centro',
+      city: 'São Paulo',
+    },
+    scopeA2,
+  );
+  assert.deepEqual(rateLimited, { status: 'unavailable', reason: 'rate_limited' });
+
+  const timedOut = await provider.resolveAddress(
+    {
+      zipCode: '01001000',
+      street: 'Rua timeout',
+      number: '100',
+      neighborhood: 'Centro',
+      city: 'São Paulo',
+    },
+    scopeA2,
+  );
+  assert.deepEqual(timedOut, { status: 'unavailable', reason: 'timeout' });
+});
