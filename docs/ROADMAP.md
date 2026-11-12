@@ -4,11 +4,11 @@
 
 | Estado | Entrega |
 | --- | --- |
-| Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B) e acompanhamento público do cliente (P3C). |
-| Concluída nesta branch (`feat/03c6-dashboard-comercial`) | **03C.6**: Dashboard Comercial com indicadores reais no PostgreSQL, filtros de período, evolução diária e separação financeira explícita entre pedidos elegíveis e pagamentos confirmados. |
-| Pendente de aplicação remota | Migrations locais de P3A (`20261112010000_team_invitations_and_management.sql`) e P3B (`20261112020000_driver_assignments_and_delivery_ops.sql`) ainda não aplicadas ao Supabase DEV. |
-| Próxima prioridade MVP | **03C.5** (endereçamento, geocoding contratado e revalidação geográfica de frete no checkout). |
-| Futuro (pós-MVP) | PDV, KDS, gestão de caixa, estoque/ficha técnica, financeiro (contas/baixa/DRE), CRM/fidelidade, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
+| Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A) e provedor Geoapify (03C.5B). |
+| Concluída nesta branch (`feat/mvp04-customer-management`) | **MVP-04**: Gestão de Clientes e Histórico de Compras por loja com agregação de métricas reais, filtros, busca, drawer de pedidos, proteção RBAC/LGPD e **Gate Permanente de Migrations** (`scripts/migration-gate.cjs`). |
+| Pendente de aplicação remota no Supabase DEV | Três migrations pendentes no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`): P3A (`20261112010000`), P3B (`20261112020000`) e 03C.5A (`20261112120000`). O Gate de Migrations bloqueia a prontidão do ambiente até autorização e aplicação sequencial. |
+| Próxima prioridade MVP | Homologação externa do geocoder com chave real, promoção autorizada das migrations para DEV e ativação comercial do modo `GEOGRAPHIC`. |
+| Futuro (pós-MVP) | PDV, KDS, gestão de caixa, estoque/ficha técnica, financeiro (contas/baixa/DRE), CRM/fidelidade avançada, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
 
 ---
 

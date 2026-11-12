@@ -8,6 +8,7 @@
     "dev": "pnpm -r --parallel run dev",
     "lint": "pnpm -r run lint",
     "test": "node scripts/run-offline-tests.cjs",
+    "db:check-migrations": "node scripts/migration-gate.cjs",
     "clean": "pnpm -r run clean"
   },
   "devDependencies": {

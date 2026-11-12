@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Building2, ChevronDown, ChevronLeft, ChevronRight, LayoutDashboard, LogOut, Menu, Package, Settings2, ShoppingBag, Tags, Truck, UtensilsCrossed, X } from 'lucide-react';
+import { Building2, ChevronDown, ChevronLeft, ChevronRight, LayoutDashboard, LogOut, Menu, Package, Settings2, ShoppingBag, Tags, Truck, Users, UtensilsCrossed, X } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import type { RoleCode } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -24,6 +24,7 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/settings/orders', label: 'Atendimento e entrega' },
   { href: '/settings', label: 'Configurações' },
   { href: '/deliveries', label: 'Entregas e entregadores' },
+  { href: '/customers', label: 'Clientes' },
   { href: '/orders', label: 'Central de pedidos' },
   { href: '/catalog/products/new', label: 'Novo produto' },
   { href: '/catalog/products', label: 'Produtos' },
@@ -103,6 +104,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     { href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: true },
     { href: '/orders', label: 'Central de pedidos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.ORDERS_VIEW) },
     { href: '/deliveries', label: 'Entregas', icon: Truck, show: catalogEnabled && can(Permissions.DELIVERIES_VIEW) },
+    { href: '/customers', label: 'Clientes', icon: Users, show: catalogEnabled && can(Permissions.CUSTOMERS_VIEW) },
     { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
     { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
     { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
@@ -122,7 +124,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     <nav aria-label="Navegação principal" className="flex-1 overflow-y-auto px-3 py-6">
       {!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Visão geral</p>}
       {nav.filter(item => item.show && item.href === '/dashboard').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}
-      {nav.some(item => item.show && (item.href === '/orders' || item.href === '/deliveries')) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Operação</p>}{nav.filter(item => item.show && (item.href === '/orders' || item.href === '/deliveries')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
+      {nav.some(item => item.show && (item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers')) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Operação</p>}{nav.filter(item => item.show && (item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
       {catalogEnabled && can(Permissions.CATALOG_VIEW) && <><button type="button" className={`mt-7 flex w-full items-center justify-between px-3 text-left text-[11px] font-semibold uppercase tracking-widest transition-colors ${compact ? 'justify-center' : ''} ${isCatalogActive && !catalogOpen ? 'text-primary font-bold' : 'text-muted-foreground'}`} onClick={() => setCatalogOpen(v => !v)} aria-expanded={catalogOpen} aria-label={isCatalogActive && !catalogOpen ? 'Cardápio (seção ativa recolhida)' : 'Alternar navegação do cardápio'} data-active-section={isCatalogActive ? 'true' : undefined}>{compact ? <span className={isCatalogActive && !catalogOpen ? 'text-primary font-bold' : ''}>•••</span> : <><span className="flex items-center gap-1.5"><span>Cardápio</span>{isCatalogActive && !catalogOpen && <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />}</span><ChevronDown className={`h-4 w-4 transition-transform ${catalogOpen ? '' : '-rotate-90'}`} /></>}</button>{catalogOpen && <div className="mt-2 space-y-1">{nav.filter(item => item.show && item.href.startsWith('/catalog/') && item.href !== '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}</>}
       {nav.some(item => item.show && item.href.startsWith('/settings')) && <div className="mt-7 border-t border-border pt-4">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Configurações</p>}{nav.filter(item => item.show && item.href.startsWith('/settings')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
       {nav.some(item => item.show && item.href === '/catalog/maintenance') && <div className="mt-7 border-t border-border pt-4">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Ferramentas avançadas</p>}{nav.filter(item => item.show && item.href === '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}

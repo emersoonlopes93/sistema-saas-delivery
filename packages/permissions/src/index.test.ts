@@ -47,3 +47,15 @@ test('RBAC - technical image maintenance is restricted to administrators', () =>
   assert.equal(hasPermission('manager', Permissions.CATALOG_STORAGE_MAINTAIN), false);
   assert.equal(hasPermission('cashier', Permissions.CATALOG_STORAGE_MAINTAIN), false);
 });
+
+test('RBAC - Customers view is restricted to managers and administrators, blocking drivers and operations', () => {
+  assert.equal(hasPermission('super_admin', Permissions.CUSTOMERS_VIEW), true);
+  assert.equal(hasPermission('owner', Permissions.CUSTOMERS_VIEW), true);
+  assert.equal(hasPermission('admin', Permissions.CUSTOMERS_VIEW), true);
+  assert.equal(hasPermission('manager', Permissions.CUSTOMERS_VIEW), true);
+
+  assert.equal(hasPermission('cashier', Permissions.CUSTOMERS_VIEW), false);
+  assert.equal(hasPermission('attendant', Permissions.CUSTOMERS_VIEW), false);
+  assert.equal(hasPermission('kitchen', Permissions.CUSTOMERS_VIEW), false);
+  assert.equal(hasPermission('driver', Permissions.CUSTOMERS_VIEW), false);
+});

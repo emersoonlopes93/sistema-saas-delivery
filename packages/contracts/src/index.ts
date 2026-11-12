@@ -11,3 +11,4 @@ export * from './orders.js';
 export * from './delivery-areas.js';
 export * from './team.js';
 export * from './deliveries.js';
+export * from './customers.js';

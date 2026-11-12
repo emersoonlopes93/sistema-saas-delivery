@@ -8,4 +8,8 @@ delete env.CONNECTED_FIXTURE_PROJECT;
 delete env.CONNECTED_FIXTURE_CONFIRM;
 const native = /\.exe$/i.test(pnpm);
 const result = spawnSync(native ? pnpm : process.execPath, native ? ['-r', 'run', 'test'] : [pnpm, '-r', 'run', 'test'], { env, stdio: 'inherit' });
-process.exit(result.status ?? 1);
+if (result.status !== 0) {
+  process.exit(result.status ?? 1);
+}
+const gateTest = spawnSync(process.execPath, ['--test', resolve(__dirname, 'migration-gate.test.cjs')], { stdio: 'inherit' });
+process.exit(gateTest.status ?? 0);
