@@ -1,6 +1,18 @@
 # ROADMAP DE DESENVOLVIMENTO DO PRODUTO
 
-## Roadmap consolidado (07/11/2026)
+## Estado Atual Consolidado (12/11/2026)
+
+| Estado | Entrega |
+| --- | --- |
+| Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B) e acompanhamento público do cliente (P3C). |
+| Concluída nesta branch (`feat/03c6-dashboard-comercial`) | **03C.6**: Dashboard Comercial com indicadores reais no PostgreSQL, filtros de período, evolução diária e separação financeira explícita entre pedidos elegíveis e pagamentos confirmados. |
+| Pendente de aplicação remota | Migrations locais de P3A (`20261112010000_team_invitations_and_management.sql`) e P3B (`20261112020000_driver_assignments_and_delivery_ops.sql`) ainda não aplicadas ao Supabase DEV. |
+| Próxima prioridade MVP | **03C.5** (endereçamento, geocoding contratado e revalidação geográfica de frete no checkout). |
+| Futuro (pós-MVP) | PDV, KDS, gestão de caixa, estoque/ficha técnica, financeiro (contas/baixa/DRE), CRM/fidelidade, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
+
+---
+
+## Roadmap histórico (07/11/2026)
 
 Os títulos históricos abaixo não representam o estado de execução. Evidência detalhada permanece em `STATUS_DO_PROJETO.md`.
 
