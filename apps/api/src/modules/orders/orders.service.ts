@@ -63,12 +63,21 @@ export class OrdersService {
   }
 
   async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean }) {
-    let query = this.db.from('orders').select('id,order_number,customer_name,customer_phone,fulfillment_type,total_cents,payment_method,payment_status,operational_status,created_at', { count: 'exact' }).eq('tenant_id', tenantId).eq('store_id', storeId);
+    let query = this.db
+      .from('orders')
+      .select(
+        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+        { count: 'exact' }
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId);
     if (input.activeOnly) query = query.in('operational_status', ['pending', 'accepted', 'preparing', 'ready', 'dispatched']);
     if (input.status) query = query.eq('operational_status', input.status);
     if (input.fulfillment) query = query.eq('fulfillment_type', input.fulfillment);
-    if (input.search && /^\d+$/.test(input.search)) query = query.eq('order_number', Number(input.search));
-    else if (input.search) query = query.ilike('customer_name', `%${input.search.replace(/[%_]/g, '')}%`);
+    const normalizedSearch = input.search?.trim();
+    const numericSearch = normalizedSearch?.replace(/^#/, '');
+    if (numericSearch && /^\d+$/.test(numericSearch)) query = query.eq('order_number', Number(numericSearch));
+    else if (normalizedSearch) query = query.ilike('customer_name', `%${normalizedSearch.replace(/[%_]/g, '')}%`);
     const { data, error, count } = await query.order('created_at', { ascending: false }).range(input.offset, input.offset + input.limit - 1);
     if (error) throw new InternalServerErrorException('Não foi possível listar pedidos'); return { items: data ?? [], total: count ?? 0 };
   }

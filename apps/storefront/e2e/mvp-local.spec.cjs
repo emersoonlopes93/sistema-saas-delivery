@@ -57,7 +57,61 @@ test('P1 jornada comercial completa usa IDs persistidos e mantém tenants isolad
     await admin.goto('http://localhost:3000/orders');
     await expect(admin.getByRole('heading', { name: 'Central de pedidos' })).toBeVisible();
     await expect(admin.getByText(`#${order.orderNumber}`, { exact: true })).toBeVisible();
+
+    for (const columnName of [
+      'Coluna Novos',
+      'Coluna Confirmados',
+      'Coluna Em preparo',
+      'Coluna Prontos',
+      'Coluna Em entrega',
+      'Coluna Concluídos',
+      'Coluna Cancelados',
+    ]) {
+      await expect(admin.getByRole('region', { name: columnName })).toBeVisible();
+    }
+
+    await admin.getByRole('button', { name: /Ativar som/ }).click();
+    await expect(admin.getByRole('button', { name: /Som ligado|Liberar som/ })).toBeVisible();
+
+    const acceptedCol = admin.getByRole('region', { name: 'Coluna Confirmados' });
+    const preparingCol = admin.getByRole('region', { name: 'Coluna Em preparo' });
+    await acceptedCol.getByRole('button', { name: 'Iniciar preparo' }).click();
+    await expect(preparingCol.getByText(`#${order.orderNumber}`, { exact: true })).toBeVisible();
+
     await admin.reload();
+    await expect(admin.getByRole('region', { name: 'Coluna Em preparo' }).getByText(`#${order.orderNumber}`, { exact: true })).toBeVisible();
+
+    // Create a second order and verify automatic polling detects, renders and highlights it without reload.
+    const secondRes = await request.post(`${api}/public/menu/${tenantSlug}/${storeSlug}/orders`, {
+      data: {
+        idempotencyKey: crypto.randomUUID(),
+        expectedSubtotalCents: 2800,
+        customer: { name: 'Novo Pedido Kanban', phone: '11999990002' },
+        fulfillmentType: 'pickup',
+        paymentMethod: 'pix',
+        items: [{ productId: product.id, variantId: saved.order_items[0].variant_id, quantity: 1, selections: [{ optionId: option.id, quantity: 1 }] }],
+      },
+    });
+    expect(secondRes.status()).toBe(201);
+    const secondOrder = await secondRes.json();
+
+    const newCol = admin.getByRole('region', { name: 'Coluna Novos' });
+    await expect(newCol.getByText(`#${secondOrder.orderNumber}`, { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(newCol.getByText('Novo pedido', { exact: true })).toBeVisible();
+    await expect(admin.getByRole('status')).toContainText('novo(s) pedido(s) recebido(s)');
+
+    // Cancel pending order with reason and verify it moves to Cancelados.
+    await newCol.locator('div.space-y-3.p-4:visible').filter({ hasText: `#${secondOrder.orderNumber}` }).getByRole('button', { name: 'Recusar' }).click();
+    const dialog = admin.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel('Justificativa').fill('Fora de estoque');
+    await dialog.getByRole('button', { name: 'Confirmar cancelamento' }).click();
+    await expect(admin.getByRole('region', { name: 'Coluna Cancelados' }).getByText(`#${secondOrder.orderNumber}`, { exact: true })).toBeVisible();
+
+    // Switch to Lista / Histórico and verify search by #orderNumber.
+    await admin.getByRole('button', { name: 'Lista / Histórico' }).click();
+    await admin.getByLabel('Buscar pedido por número ou cliente').fill(`#${order.orderNumber}`);
+    await admin.getByRole('button', { name: 'Buscar' }).click();
     await expect(admin.getByText(`#${order.orderNumber}`, { exact: true })).toBeVisible();
   } finally {
     await admin.close();

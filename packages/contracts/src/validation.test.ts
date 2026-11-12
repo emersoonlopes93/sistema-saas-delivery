@@ -5,6 +5,11 @@ import {
   createTenantSchema,
   createStoreSchema,
   onboardingInputSchema,
+  ORDER_OPERATIONAL_STATUSES,
+  ACTIVE_ORDER_STATUSES,
+  getNextOrderStatus,
+  isValidOrderTransition,
+  orderStatusTransitionSchema,
 } from './index.js';
 
 test('Contracts Validation - signUpSchema', () => {
@@ -60,4 +65,47 @@ test('Contracts Validation - onboardingInputSchema wraps tenant and store', () =
   };
   const parsed = onboardingInputSchema.safeParse(payload);
   assert.equal(parsed.success, true);
+});
+
+test('Contracts Validation - order transitions and statuses match backend workflow', () => {
+  assert.deepEqual(ORDER_OPERATIONAL_STATUSES, [
+    'pending',
+    'accepted',
+    'preparing',
+    'ready',
+    'dispatched',
+    'delivered',
+    'canceled',
+  ]);
+  assert.deepEqual(ACTIVE_ORDER_STATUSES, ['pending', 'accepted', 'preparing', 'ready', 'dispatched']);
+
+  assert.equal(getNextOrderStatus('pending', 'delivery'), 'accepted');
+  assert.equal(getNextOrderStatus('ready', 'delivery'), 'dispatched');
+  assert.equal(getNextOrderStatus('ready', 'pickup'), 'delivered');
+  assert.equal(getNextOrderStatus('dispatched', 'delivery'), 'delivered');
+  assert.equal(getNextOrderStatus('delivered', 'delivery'), null);
+  assert.equal(getNextOrderStatus('canceled', 'pickup'), null);
+
+  assert.equal(isValidOrderTransition('ready', 'dispatched', 'pickup'), false);
+  assert.equal(isValidOrderTransition('ready', 'delivered', 'pickup'), true);
+  assert.equal(isValidOrderTransition('pending', 'canceled', 'delivery'), true);
+  assert.equal(isValidOrderTransition('accepted', 'canceled', 'pickup'), true);
+  assert.equal(isValidOrderTransition('preparing', 'canceled', 'delivery'), false);
+
+  assert.equal(
+    orderStatusTransitionSchema.safeParse({ expectedStatus: 'pending', nextStatus: 'accepted' }).success,
+    true,
+  );
+  assert.equal(
+    orderStatusTransitionSchema.safeParse({ expectedStatus: 'pending', nextStatus: 'canceled' }).success,
+    false,
+  );
+  assert.equal(
+    orderStatusTransitionSchema.safeParse({
+      expectedStatus: 'pending',
+      nextStatus: 'canceled',
+      reason: 'Cliente desistiu',
+    }).success,
+    true,
+  );
 });
