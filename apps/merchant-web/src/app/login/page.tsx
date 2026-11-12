@@ -8,18 +8,25 @@ import { ThemeToggle } from '@/components/theme-provider';
 import { Utensils, AlertCircle } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { apiClient } from '@/lib/api-client';
+import { isSafeInviteNextPath } from '@/app/auth/callback/callback-redirect';
 
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = React.useState('');
   const [password, setPassword] = React.useState('');
+  const [nextPath, setNextPath] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
   const [isHydrated, setIsHydrated] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     setIsHydrated(true);
-    if (new URLSearchParams(window.location.search).get('auth_error') === 'link') {
+    const params = new URLSearchParams(window.location.search);
+    const requestedNext = params.get('next');
+    if (isSafeInviteNextPath(requestedNext)) {
+      setNextPath(requestedNext);
+    }
+    if (params.get('auth_error') === 'link') {
       setError('O link é inválido ou expirou. Solicite um novo e-mail.');
     }
   }, []);
@@ -49,6 +56,11 @@ export default function LoginPage() {
 
       if (authError || !data.session) {
         throw new Error(authError?.message || 'E-mail ou senha incorretos');
+      }
+
+      if (nextPath && isSafeInviteNextPath(nextPath)) {
+        router.push(nextPath);
+        return;
       }
 
       // Verifica se o usuário já possui tenants cadastrados
@@ -154,7 +166,10 @@ export default function LoginPage() {
 
         <p className="text-center text-sm text-muted-foreground">
           Ainda não possui uma conta?{' '}
-          <Link href="/signup" className="text-primary font-semibold hover:underline">
+          <Link
+            href={nextPath ? `/signup?next=${encodeURIComponent(nextPath)}` : '/signup'}
+            className="text-primary font-semibold hover:underline"
+          >
             Cadastre-se gratuitamente
           </Link>
         </p>

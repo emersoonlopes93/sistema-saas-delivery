@@ -7,12 +7,14 @@ import { Button, Input, Label, Card, CardContent } from '@saas/ui';
 import { ThemeToggle } from '@/components/theme-provider';
 import { Utensils, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import { isSafeInviteNextPath } from '@/app/auth/callback/callback-redirect';
 
 export default function SignUpPage() {
   const router = useRouter();
   const [fullName, setFullName] = React.useState('');
   const [email, setEmail] = React.useState('');
   const [password, setPassword] = React.useState('');
+  const [nextPath, setNextPath] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
   const [isHydrated, setIsHydrated] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -20,6 +22,10 @@ export default function SignUpPage() {
 
   React.useEffect(() => {
     setIsHydrated(true);
+    const requestedNext = new URLSearchParams(window.location.search).get('next');
+    if (isSafeInviteNextPath(requestedNext)) {
+      setNextPath(requestedNext);
+    }
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -39,11 +45,12 @@ export default function SignUpPage() {
     }
 
     try {
+      const targetNext = nextPath && isSafeInviteNextPath(nextPath) ? nextPath : '/onboarding';
       const { data, error: authError } = await supabase.auth.signUp({
         email: email.trim(),
         password,
         options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback?next=/onboarding`,
+          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(targetNext)}`,
           data: {
             full_name: fullName.trim(),
           },
@@ -58,7 +65,7 @@ export default function SignUpPage() {
       }
 
       if (data.session && data.user.email_confirmed_at) {
-        router.push('/onboarding');
+        router.push(targetNext);
       } else {
         setStatusMessage(
           'Conta criada! Verifique sua caixa de entrada para confirmar o e-mail antes de acessar o painel.'
@@ -170,7 +177,10 @@ export default function SignUpPage() {
 
         <p className="text-center text-sm text-muted-foreground">
           Já possui uma conta?{' '}
-          <Link href="/login" className="text-primary font-semibold hover:underline">
+          <Link
+            href={nextPath ? `/login?next=${encodeURIComponent(nextPath)}` : '/login'}
+            className="text-primary font-semibold hover:underline"
+          >
             Faça login
           </Link>
         </p>
