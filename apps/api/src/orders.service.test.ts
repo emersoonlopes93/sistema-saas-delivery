@@ -249,6 +249,14 @@ function createFakeDatabase() {
           filters.push((row) => row[column] === value);
           return builder;
         },
+        gte(column: string, value: string) {
+          filters.push((row) => String(row[column] ?? '') >= value);
+          return builder;
+        },
+        lte(column: string, value: string) {
+          filters.push((row) => String(row[column] ?? '') <= value);
+          return builder;
+        },
         in(column: string, values: unknown[]) {
           filters.push((row) => values.includes(row[column]));
           return builder;
@@ -331,7 +339,7 @@ function createFakeDatabase() {
     },
   };
 
-  return { client, orders };
+  return { client, orders, stores };
 }
 
 async function setupOrdersHttpApp() {
@@ -1284,4 +1292,233 @@ test('03C.5B Geoapify Integration: autocomplete, building-level precision vs app
     scopeA2,
   );
   assert.deepEqual(timedOut, { status: 'unavailable', reason: 'timeout' });
+});
+
+test('03C.6 dashboardMetrics computes real aggregations, timezone boundaries, cancellations, and financial separation', async () => {
+  const fake = createFakeDatabase();
+  // Configure STORE_A1 in America/Sao_Paulo (-03:00)
+  (fake.stores[0] as any).settings = { timezone: 'America/Sao_Paulo' };
+
+  // Fixed reference instant: 2026-11-12T15:00:00.000Z (12:00 BRT on 2026-11-12)
+  const now = new Date('2026-11-12T15:00:00.000Z');
+
+  // Replace orders with controlled multi-day, multi-store, multi-tenant dataset
+  fake.orders.length = 0;
+  fake.orders.push(
+    // Today in BRT (2026-11-12 01:00 BRT = 2026-11-12T04:00:00Z), pending payment, active
+    {
+      id: 'd1',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 201,
+      customer_name: 'Cliente 1',
+      customer_phone: '11999991111',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Centro',
+      total_cents: 4500,
+      payment_method: 'pix',
+      payment_status: 'pending',
+      operational_status: 'preparing',
+      created_at: '2026-11-12T04:00:00.000Z',
+      updated_at: '2026-11-12T04:00:00.000Z',
+      order_items: [],
+      order_status_history: [],
+    },
+    // Today in BRT (2026-11-12 10:00 BRT = 2026-11-12T13:00:00Z), paid, delivered
+    {
+      id: 'd2',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 202,
+      customer_name: 'Cliente 2',
+      customer_phone: '11999992222',
+      fulfillment_type: 'pickup',
+      delivery_zone_name: null,
+      total_cents: 3500,
+      payment_method: 'card',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      created_at: '2026-11-12T13:00:00.000Z',
+      updated_at: '2026-11-12T13:20:00.000Z',
+      order_items: [],
+      order_status_history: [],
+    },
+    // Yesterday late night in BRT (2026-11-11 23:30 BRT = 2026-11-12T02:30:00Z -> must be in 7d, NOT today!)
+    {
+      id: 'd3',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 203,
+      customer_name: 'Cliente 3',
+      customer_phone: '11999993333',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Sul',
+      total_cents: 6000,
+      payment_method: 'cash',
+      payment_status: 'pending',
+      operational_status: 'delivered',
+      created_at: '2026-11-12T02:30:00.000Z',
+      updated_at: '2026-11-12T02:50:00.000Z',
+      order_items: [],
+      order_status_history: [],
+    },
+    // 3 days ago, canceled (must be excluded from eligibleTotalCents & averageTicketCents)
+    {
+      id: 'd4',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 204,
+      customer_name: 'Cliente 4',
+      customer_phone: '11999994444',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Centro',
+      total_cents: 9900,
+      payment_method: 'pix',
+      payment_status: 'canceled',
+      operational_status: 'canceled',
+      created_at: '2026-11-09T18:00:00.000Z',
+      updated_at: '2026-11-09T18:10:00.000Z',
+      order_items: [],
+      order_status_history: [],
+    },
+    // 15 days ago (only in 30d)
+    {
+      id: 'd5',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 205,
+      customer_name: 'Cliente 5',
+      customer_phone: '11999995555',
+      fulfillment_type: 'pickup',
+      delivery_zone_name: null,
+      total_cents: 2000,
+      payment_method: 'cash',
+      payment_status: 'pending',
+      operational_status: 'delivered',
+      created_at: '2026-10-28T16:00:00.000Z',
+      updated_at: '2026-10-28T16:30:00.000Z',
+      order_items: [],
+      order_status_history: [],
+    },
+    // Different store in same tenant (STORE_A2) -> must NOT leak into STORE_A1
+    {
+      id: 'd6',
+      tenant_id: TENANT_A,
+      store_id: STORE_A2,
+      order_number: 301,
+      customer_name: 'Outro Loja',
+      customer_phone: '11999996666',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Norte',
+      total_cents: 15000,
+      payment_method: 'pix',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      created_at: '2026-11-12T12:00:00.000Z',
+      updated_at: '2026-11-12T12:30:00.000Z',
+      order_items: [],
+      order_status_history: [],
+    },
+    // Different tenant (TENANT_B) -> must NOT leak
+    {
+      id: 'd7',
+      tenant_id: TENANT_B,
+      store_id: STORE_B1,
+      order_number: 401,
+      customer_name: 'Outro Tenant',
+      customer_phone: '11999997777',
+      fulfillment_type: 'delivery',
+      delivery_zone_name: 'Leste',
+      total_cents: 25000,
+      payment_method: 'card',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      created_at: '2026-11-12T12:00:00.000Z',
+      updated_at: '2026-11-12T12:30:00.000Z',
+      order_items: [],
+      order_status_history: [],
+    },
+  );
+
+  const service = new OrdersService({ getAdminClient: () => fake.client } as any, {} as any, {} as any);
+
+  // 1) Today: only d1 (4500, preparing, pending) + d2 (3500, delivered, paid)
+  const today = await service.dashboardMetrics(TENANT_A, STORE_A1, 'today', now);
+  assert.equal(today.timezone, 'America/Sao_Paulo');
+  assert.equal(today.timezoneSource, 'store_settings');
+  assert.equal(today.dailySeries.length, 1);
+  assert.equal(today.summary.totalOrders, 2);
+  assert.equal(today.summary.activeOrders, 1);
+  assert.equal(today.summary.completedOrders, 1);
+  assert.equal(today.summary.canceledOrders, 0);
+  assert.equal(today.summary.eligibleOrders, 2);
+  assert.equal(today.summary.eligibleTotalCents, 8000);
+  assert.equal(today.summary.averageTicketCents, 4000);
+  assert.equal(today.financial.paidTotalCents, 3500);
+  assert.equal(today.financial.paidOrdersCount, 1);
+  assert.equal(today.financial.pendingPaymentTotalCents, 4500);
+  assert.equal(today.financial.pendingPaymentOrdersCount, 1);
+
+  // 2) 7d: d1 (4500) + d2 (3500) + d3 (6000) + d4 (9900 canceled)
+  const sevenDays = await service.dashboardMetrics(TENANT_A, STORE_A1, '7d', now);
+  assert.equal(sevenDays.dailySeries.length, 7);
+  assert.equal(sevenDays.summary.totalOrders, 4);
+  assert.equal(sevenDays.summary.eligibleOrders, 3);
+  assert.equal(sevenDays.summary.canceledOrders, 1);
+  assert.equal(sevenDays.summary.eligibleTotalCents, 14000);
+  assert.equal(sevenDays.summary.averageTicketCents, Math.round(14000 / 3));
+  assert.equal(sevenDays.summary.canceledTotalCents, 9900);
+  assert.equal(sevenDays.fulfillment.deliveryOrders, 3);
+  assert.equal(sevenDays.fulfillment.pickupOrders, 1);
+  assert.equal(sevenDays.byStatus.preparing, 1);
+  assert.equal(sevenDays.byStatus.delivered, 2);
+  assert.equal(sevenDays.byStatus.canceled, 1);
+  assert.equal(sevenDays.financial.pendingPaymentTotalCents, 10500); // d1 + d3
+  assert.equal(sevenDays.financial.paidTotalCents, 3500); // d2
+  assert.equal(sevenDays.financial.canceledPaymentTotalCents, 9900); // d4
+  const nov11 = sevenDays.dailySeries.find((d) => d.date === '2026-11-11');
+  assert.equal(nov11?.ordersCount, 1);
+  assert.equal(nov11?.eligibleTotalCents, 6000);
+
+  // 3) 30d: adds d5 (2000)
+  const thirtyDays = await service.dashboardMetrics(TENANT_A, STORE_A1, '30d', now);
+  assert.equal(thirtyDays.dailySeries.length, 30);
+  assert.equal(thirtyDays.summary.totalOrders, 5);
+  assert.equal(thirtyDays.summary.eligibleOrders, 4);
+  assert.equal(thirtyDays.summary.eligibleTotalCents, 16000);
+  assert.equal(thirtyDays.summary.averageTicketCents, 4000);
+
+  // 4) Empty store in same tenant (STORE_A2 has only d6, STORE_A2 queried vs empty period)
+  const storeA2 = await service.dashboardMetrics(TENANT_A, STORE_A2, 'today', now);
+  assert.equal(storeA2.summary.totalOrders, 1);
+  assert.equal(storeA2.summary.eligibleTotalCents, 15000);
+});
+
+test('03C.6 GET /orders/dashboard enforces RBAC, tenant/store isolation, period validation, and excludes PII', async () => {
+  const { app, call } = await setupOrdersHttpApp();
+  try {
+    // Owner can access dashboard for STORE_A1
+    const ownerRes = await call('/dashboard?period=7d', {}, { token: 'owner', tenantId: TENANT_A, storeId: STORE_A1 });
+    assert.equal(ownerRes.status, 200);
+    const body = (await ownerRes.json()) as Record<string, any>;
+    assert.equal(body.period, '7d');
+    assert.equal(Array.isArray(body.dailySeries), true);
+    const serialized = JSON.stringify(body);
+    assert.equal(serialized.includes('Maria Clara'), false);
+    assert.equal(serialized.includes('11999990001'), false);
+
+    // Invalid period returns 400
+    const badPeriod = await call('/dashboard?period=999d', {}, { token: 'owner', tenantId: TENANT_A, storeId: STORE_A1 });
+    assert.equal(badPeriod.status, 400);
+
+    // Driver lacks orders:view -> 403
+    const driverRes = await call('/dashboard?period=7d', {}, { token: 'driver', tenantId: TENANT_A, storeId: STORE_A1 });
+    assert.equal(driverRes.status, 403);
+
+    // Tenant B user cannot access Tenant A store -> 403
+    const crossTenantRes = await call('/dashboard?period=7d', {}, { token: 'tenantB', tenantId: TENANT_A, storeId: STORE_A1 });
+    assert.equal(crossTenantRes.status, 403);
+  } finally {
+    await app.close();
+  }
 });

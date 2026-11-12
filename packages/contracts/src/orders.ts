@@ -347,3 +347,53 @@ export interface PublicOrderTrackingResponse {
   delivery: PublicOrderDeliveryInfo | null;
   statusHistory: PublicOrderStatusHistoryItem[];
 }
+
+export const DASHBOARD_PERIODS = ['today', '7d', '30d'] as const;
+export type DashboardPeriod = (typeof DASHBOARD_PERIODS)[number];
+
+export const dashboardQuerySchema = z.object({
+  period: z.enum(DASHBOARD_PERIODS).default('7d'),
+});
+
+export interface DashboardDailyMetric {
+  date: string;
+  label: string;
+  ordersCount: number;
+  eligibleOrdersCount: number;
+  eligibleTotalCents: number;
+  canceledOrdersCount: number;
+}
+
+export interface CommercialDashboardResponse {
+  period: DashboardPeriod;
+  timezone: string;
+  timezoneSource: 'store_settings' | 'default';
+  rangeStart: string;
+  rangeEnd: string;
+  generatedAt: string;
+  summary: {
+    totalOrders: number;
+    activeOrders: number;
+    completedOrders: number;
+    canceledOrders: number;
+    eligibleOrders: number;
+    eligibleTotalCents: number;
+    averageTicketCents: number;
+    canceledTotalCents: number;
+  };
+  fulfillment: {
+    deliveryOrders: number;
+    pickupOrders: number;
+  };
+  financial: {
+    hasOnlinePaymentConfirmation: boolean;
+    paidTotalCents: number;
+    paidOrdersCount: number;
+    pendingPaymentTotalCents: number;
+    pendingPaymentOrdersCount: number;
+    refundedTotalCents: number;
+    canceledPaymentTotalCents: number;
+  };
+  byStatus: Record<OrderOperationalStatus, number>;
+  dailySeries: DashboardDailyMetric[];
+}

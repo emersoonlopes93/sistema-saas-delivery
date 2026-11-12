@@ -10,8 +10,12 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  ACTIVE_ORDER_STATUSES,
   CheckoutInput,
+  CommercialDashboardResponse,
   confirmedCoordinatesSchema,
+  DashboardDailyMetric,
+  DashboardPeriod,
   DeliveryAddressAutocompleteQuery,
   DeliveryAddressAutocompleteResponse,
   deliveryAddressAutocompleteResponseSchema,
@@ -19,6 +23,7 @@ import {
   DeliveryQuoteResponse,
   deliveryQuoteResponseSchema,
   normalizeDeliveryAddressForHash,
+  ORDER_OPERATIONAL_STATUSES,
   OrderOperationalStatus,
   OrderStatusTransition,
   PublicOrderStatusHistoryItem,
@@ -35,6 +40,62 @@ import {
   GEOCODING_PROVIDER,
   GeocodingProvider,
 } from './geocoding.provider.js';
+
+const DEFAULT_STORE_TIMEZONE = 'America/Sao_Paulo';
+
+function resolveStoreTimezone(raw: unknown): { timezone: string; timezoneSource: 'store_settings' | 'default' } {
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    const candidate = raw.trim();
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+      return { timezone: candidate, timezoneSource: 'store_settings' };
+    } catch {
+      // Invalid IANA timezone falls back to default
+    }
+  }
+  return { timezone: DEFAULT_STORE_TIMEZONE, timezoneSource: 'default' };
+}
+
+function formatDateInTimezone(date: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function shiftDateStr(dateStr: string, deltaDays: number): string {
+  const [y = 1970, m = 1, d = 1] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+}
+
+function timezoneOffsetMs(utcInstant: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(utcInstant);
+  const get = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+  const hour = get('hour') === 24 ? 0 : get('hour');
+  const tzAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second'));
+  return tzAsUtc - utcInstant.getTime();
+}
+
+function localMidnightToUtc(dateStr: string, timeZone: string): Date {
+  const [y = 1970, m = 1, d = 1] = dateStr.split('-').map(Number);
+  const utcGuess = Date.UTC(y, m - 1, d, 0, 0, 0);
+  const firstOffset = timezoneOffsetMs(new Date(utcGuess), timeZone);
+  const firstPass = new Date(utcGuess - firstOffset);
+  const secondOffset = timezoneOffsetMs(firstPass, timeZone);
+  return new Date(utcGuess - secondOffset);
+}
 
 function fingerprint(value: unknown) {
   const normalize = (input: any): any => Array.isArray(input) ? input.map(normalize) : input && typeof input === 'object' ? Object.keys(input).sort().reduce((out: Record<string, unknown>, key) => ({ ...out, [key]: normalize(input[key]) }), {}) : input;
@@ -503,6 +564,163 @@ export class OrdersService {
     if (input.nextStatus !== 'canceled') throw new BadRequestException('Cancelamento inválido');
     return this.applyTransition(tenantId, storeId, id, actorId, input);
   }
+  async dashboardMetrics(
+    tenantId: string,
+    storeId: string,
+    period: DashboardPeriod,
+    now = new Date(),
+  ): Promise<CommercialDashboardResponse> {
+    const { data: storeRow, error: storeError } = await this.db
+      .from('stores')
+      .select('settings')
+      .eq('tenant_id', tenantId)
+      .eq('id', storeId)
+      .maybeSingle();
+    if (storeError) throw new InternalServerErrorException('Não foi possível consultar a configuração da loja');
+
+    const rawSettings = (storeRow?.settings && typeof storeRow.settings === 'object' ? storeRow.settings : null) as Record<string, unknown> | null;
+    const { timezone, timezoneSource } = resolveStoreTimezone(rawSettings?.timezone);
+
+    const todayStr = formatDateInTimezone(now, timezone);
+    const daysCount = period === 'today' ? 1 : period === '7d' ? 7 : 30;
+    const startDateStr = shiftDateStr(todayStr, -(daysCount - 1));
+    const rangeStart = localMidnightToUtc(startDateStr, timezone);
+
+    const dailyMap = new Map<string, DashboardDailyMetric>();
+    for (let i = 0; i < daysCount; i += 1) {
+      const date = shiftDateStr(startDateStr, i);
+      const [, month = '01', day = '01'] = date.split('-');
+      dailyMap.set(date, {
+        date,
+        label: `${day}/${month}`,
+        ordersCount: 0,
+        eligibleOrdersCount: 0,
+        eligibleTotalCents: 0,
+        canceledOrdersCount: 0,
+      });
+    }
+
+    const byStatus = ORDER_OPERATIONAL_STATUSES.reduce(
+      (acc, status) => ({ ...acc, [status]: 0 }),
+      {} as Record<OrderOperationalStatus, number>,
+    );
+
+    let totalOrders = 0;
+    let activeOrders = 0;
+    let completedOrders = 0;
+    let canceledOrders = 0;
+    let eligibleTotalCents = 0;
+    let canceledTotalCents = 0;
+    let deliveryOrders = 0;
+    let pickupOrders = 0;
+    let paidTotalCents = 0;
+    let paidOrdersCount = 0;
+    let pendingPaymentTotalCents = 0;
+    let pendingPaymentOrdersCount = 0;
+    let refundedTotalCents = 0;
+    let canceledPaymentTotalCents = 0;
+
+    const PAGE_SIZE = 1000;
+    let offset = 0;
+    while (true) {
+      const { data, error } = await this.db
+        .from('orders')
+        .select('created_at,total_cents,operational_status,payment_status,fulfillment_type')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .gte('created_at', rangeStart.toISOString())
+        .lte('created_at', now.toISOString())
+        .order('created_at', { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (error) throw new InternalServerErrorException('Não foi possível consolidar os indicadores do painel');
+      const rows = data ?? [];
+      for (const row of rows) {
+        const totalCents = Number(row.total_cents) || 0;
+        const opStatus = String(row.operational_status || 'pending') as OrderOperationalStatus;
+        const payStatus = String(row.payment_status || 'pending');
+        const fulfillment = String(row.fulfillment_type || '');
+
+        totalOrders += 1;
+        if (opStatus in byStatus) byStatus[opStatus] += 1;
+        if ((ACTIVE_ORDER_STATUSES as readonly string[]).includes(opStatus)) activeOrders += 1;
+        if (opStatus === 'delivered') completedOrders += 1;
+
+        if (opStatus === 'canceled') {
+          canceledOrders += 1;
+          canceledTotalCents += totalCents;
+        } else {
+          eligibleTotalCents += totalCents;
+        }
+
+        if (fulfillment === 'delivery') deliveryOrders += 1;
+        else if (fulfillment === 'pickup') pickupOrders += 1;
+
+        if (payStatus === 'refunded') {
+          refundedTotalCents += totalCents;
+        } else if (opStatus === 'canceled' || payStatus === 'canceled') {
+          canceledPaymentTotalCents += totalCents;
+        } else if (payStatus === 'paid') {
+          paidTotalCents += totalCents;
+          paidOrdersCount += 1;
+        } else {
+          pendingPaymentTotalCents += totalCents;
+          pendingPaymentOrdersCount += 1;
+        }
+
+        const dayKey = formatDateInTimezone(new Date(row.created_at), timezone);
+        const bucket = dailyMap.get(dayKey);
+        if (bucket) {
+          bucket.ordersCount += 1;
+          if (opStatus === 'canceled') {
+            bucket.canceledOrdersCount += 1;
+          } else {
+            bucket.eligibleOrdersCount += 1;
+            bucket.eligibleTotalCents += totalCents;
+          }
+        }
+      }
+      if (rows.length < PAGE_SIZE) break;
+      offset += PAGE_SIZE;
+    }
+
+    const eligibleOrders = totalOrders - canceledOrders;
+    const averageTicketCents = eligibleOrders > 0 ? Math.round(eligibleTotalCents / eligibleOrders) : 0;
+
+    return {
+      period,
+      timezone,
+      timezoneSource,
+      rangeStart: rangeStart.toISOString(),
+      rangeEnd: now.toISOString(),
+      generatedAt: now.toISOString(),
+      summary: {
+        totalOrders,
+        activeOrders,
+        completedOrders,
+        canceledOrders,
+        eligibleOrders,
+        eligibleTotalCents,
+        averageTicketCents,
+        canceledTotalCents,
+      },
+      fulfillment: {
+        deliveryOrders,
+        pickupOrders,
+      },
+      financial: {
+        hasOnlinePaymentConfirmation: paidOrdersCount > 0,
+        paidTotalCents,
+        paidOrdersCount,
+        pendingPaymentTotalCents,
+        pendingPaymentOrdersCount,
+        refundedTotalCents,
+        canceledPaymentTotalCents,
+      },
+      byStatus,
+      dailySeries: Array.from(dailyMap.values()),
+    };
+  }
+
   private async applyTransition(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
     const { data, error } = await this.db.rpc('transition_order_status', { p_tenant_id: tenantId, p_store_id: storeId, p_order_id: id, p_expected_status: input.expectedStatus, p_next_status: input.nextStatus, p_actor_id: actorId, p_reason: input.reason ?? null });
     if (error?.code === 'PT409' || error?.message?.includes('stale_order_status')) throw new ConflictException('O pedido foi atualizado por outro operador. Atualize a central.');
