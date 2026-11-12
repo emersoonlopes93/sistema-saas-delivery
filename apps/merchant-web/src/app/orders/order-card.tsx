@@ -1,9 +1,9 @@
 'use client';
 
 import * as React from 'react';
-import { Clock } from 'lucide-react';
+import { Clock, Truck } from 'lucide-react';
 import { Badge, Button, Card, CardContent, cn } from '@saas/ui';
-import type { OrderOperationalStatus } from '@saas/contracts';
+import { canAssignDriverToOrder, type OrderOperationalStatus } from '@saas/contracts';
 import {
   canCancelOrder,
   formatElapsedTime,
@@ -22,10 +22,12 @@ type OrderCardProps = {
   showStatusBadge?: boolean;
   canUpdateStatus: boolean;
   canCancel: boolean;
+  canDispatchDeliveries?: boolean;
   nowMs: number;
   onOpenDetail: (order: OrderRecord) => void;
   onTransition: (order: OrderRecord, nextStatus: OrderOperationalStatus) => void;
   onRequestCancel: (order: OrderRecord) => void;
+  onRequestAssignDriver?: (order: OrderRecord) => void;
   onDismissHighlight?: (orderId: string) => void;
   onDragStartOrder?: (order: OrderRecord) => void;
   onDragEndOrder?: () => void;
@@ -38,16 +40,21 @@ export function OrderCard({
   showStatusBadge = false,
   canUpdateStatus,
   canCancel,
+  canDispatchDeliveries = false,
   nowMs,
   onOpenDetail,
   onTransition,
   onRequestCancel,
+  onRequestAssignDriver,
   onDismissHighlight,
   onDragStartOrder,
   onDragEndOrder,
 }: OrderCardProps) {
   const action = getNextActionMeta(order);
   const cancellable = canCancelOrder(order);
+  const assignable = canAssignDriverToOrder(order);
+  const assignedDriverLabel =
+    order.assigned_driver?.full_name || order.assigned_driver?.email || null;
   const canDrag =
     !!onDragStartOrder &&
     ((canUpdateStatus && action !== null) || (canCancel && cancellable));
@@ -119,6 +126,16 @@ export function OrderCard({
               : ''}
           </p>
           <p className="line-clamp-2 text-xs text-muted-foreground">{itemSummary}</p>
+          {order.fulfillment_type === 'delivery' && (assignedDriverLabel || assignable) && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <Truck className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              {assignedDriverLabel ? (
+                <Badge variant="secondary">Entregador: {assignedDriverLabel}</Badge>
+              ) : (
+                <Badge variant="outline">Sem entregador</Badge>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-2 text-sm">
@@ -151,6 +168,20 @@ export function OrderCard({
               }}
             >
               {busy ? '…' : action.label}
+            </Button>
+          )}
+          {assignable && canDispatchDeliveries && onRequestAssignDriver && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                onDismissHighlight?.(order.id);
+                onRequestAssignDriver(order);
+              }}
+            >
+              {order.assigned_driver_id ? 'Reatribuir' : 'Atribuir entregador'}
             </Button>
           )}
           {cancellable && canCancel && (

@@ -52,6 +52,14 @@ export type OrderRecord = {
   payment_method?: string | null;
   payment_status: string;
   operational_status: OrderOperationalStatus;
+  assigned_driver_id?: string | null;
+  assigned_at?: string | null;
+  assignment_version?: number;
+  assigned_driver?: {
+    id: string;
+    full_name?: string;
+    email?: string;
+  } | null;
   created_at: string;
   updated_at?: string;
   notes?: string | null;
