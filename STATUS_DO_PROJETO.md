@@ -12,13 +12,15 @@ Incremento concluído na branch local `feat/mvp04-customer-management` em `C:\Pr
   - Documentado o procedimento completo de promoção de migrations para DEV e Produção em [`docs/OPERATIONAL_MIGRATIONS_GATE.md`](docs/OPERATIONAL_MIGRATIONS_GATE.md).
 - **Auditoria de Migrations no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`):**
   - Total de migrations versionadas no código: **22**.
-  - Total de migrations aplicadas no banco DEV: **19** (última aplicada: `20261109234459_delivery_area_creation_idempotency.sql`).
-  - Identificadas **3 migrations pendentes de aplicação no DEV**:
+  - Total de migrations aplicadas no banco DEV: **22** (100% sincronizado).
+  - As 3 migrations anteriormente pendentes foram promovidas ao DEV pelo proprietário:
     1. `20261112010000_team_invitations_and_management.sql` (P3A — Gestão de Equipe, Convites e Proteção de Último Proprietário).
     2. `20261112020000_driver_assignments_and_delivery_ops.sql` (P3B — Gestão de Entregadores e Atribuições Operacionais).
     3. `20261112120000_geographic_checkout_foundation.sql` (03C.5A — Fundação do Checkout Geográfico e Cotações PostGIS).
+  - Migrations pendentes: **0**.
   - Schema drift / migrations untracked no banco: **0**.
-  - **Nenhuma migration foi aplicada remotamente nesta execução** (aguardando autorização expressa do proprietário com plano de backup e rollback documentado).
+  - Validação via `node scripts/migration-gate.cjs --target=dev`: **Aprovado com exit code 0 (`STATUS: SCHEMA 100% SINCRONIZADO. AMBIENTE PRONTO.`)**.
+  - Estado de implantação remota: nenhuma migration nova foi necessária para o MVP-04. A API e o frontend do MVP-04 ainda não foram implantados remotamente no Dokploy/Vercel (aguardando PR Draft e release). O provedor Geoapify comercial permanece aguardando chave oficial em gate separado.
 - **Módulo de Gestão de Clientes e Histórico de Compras (`@saas/contracts`, `@saas/permissions`, `@saas/api`):**
   - Reutilizada a infraestrutura existente de `public.customers` e `public.orders`, mantendo a unicidade `(tenant_id, phone)` e o vínculo `orders.customer_id`. Nenhuma nova migration foi necessária.
   - Adicionada permissão `Permissions.CUSTOMERS_VIEW` (`customers:view`) em [`packages/permissions/src/index.ts`](packages/permissions/src/index.ts), atribuída a `super_admin`, `owner`, `admin` e `manager`, bloqueando entregadores (`driver`), cozinha (`kitchen`) e outros papéis operacionais.
@@ -37,7 +39,7 @@ Incremento concluído na branch local `feat/mvp04-customer-management` em `C:\Pr
     - `packages/utils`: **4/4** (formatadores monetários e telefônicos BRL).
     - `apps/api`: **98/98** (incluindo suíte completa de `CustomersService` e `CustomersController`).
     - `scripts/migration-gate.test.cjs`: **4/4** (sincronização, detecção de pendências, drift e sanitização).
-  - `node scripts/migration-gate.cjs --target=dev` executado com sucesso: identificou corretamente as 3 migrations pendentes no Cloud DEV e bloqueou prontidão (exit code `1`).
+  - `node scripts/migration-gate.cjs --target=dev` executado com sucesso: confirmou 22 de 22 migrations aplicadas no Supabase Cloud DEV, zero pendências e declarou o ambiente pronto (exit code `0`).
   - `P2_AUTH_E2E=1 E2E_MVP04_CUSTOMERS=1 node scripts/postgis/run-http-integrated.cjs` (**1 passed**, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0` em [`mvp04-customers.spec.cjs`](apps/merchant-web/e2e/mvp04-customers.spec.cjs)): validou criação de pedidos públicos com associação `customer_id`, autenticação UI, navegação via Sidebar, cards de resumo, listagem de clientes, busca por nome e telefone, filtro de frequência, abertura do modal de histórico cronológico de pedidos e isolamento multiloja em container descartável PostGIS.
 
 ## 03C.5B (Geoapify e Checkout Geográfico) — 12/11/2026

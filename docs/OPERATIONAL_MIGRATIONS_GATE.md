@@ -36,13 +36,14 @@ pnpm db:check-migrations
 
 ## 3. Estado Atual das Migrations no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`)
 
-Auditoria realizada em 12/11/2026:
+Auditoria confirmada em 12/11/2026:
 - **Total de migrations no repositório:** 22
-- **Total de migrations aplicadas no DEV:** 19 (até `20261109234459_delivery_area_creation_idempotency.sql`)
-- **Total de migrations pendentes no DEV:** 3
+- **Total de migrations aplicadas no DEV:** 22 (100% sincronizado)
+- **Total de migrations pendentes no DEV:** 0
 - **Drift / Migrations não rastreadas:** 0
+- **Status do Gate:** `[OK] STATUS: SCHEMA 100% SINCRONIZADO. AMBIENTE PRONTO.` (exit code `0`)
 
-### Migrations Pendentes de Aplicação no DEV:
+### Histórico das últimas migrations promovidas ao DEV:
 1. `20261112010000_team_invitations_and_management.sql` (P3A — Gestão de Equipe, Convites e Proteção de Último Proprietário)
 2. `20261112020000_driver_assignments_and_delivery_ops.sql` (P3B — Gestão de Entregadores e Atribuições Operacionais)
 3. `20261112120000_geographic_checkout_foundation.sql` (03C.5A — Fundação do Checkout Geográfico e Cotações PostGIS)

@@ -6,7 +6,8 @@
 | --- | --- |
 | Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A) e provedor Geoapify (03C.5B). |
 | Concluída nesta branch (`feat/mvp04-customer-management`) | **MVP-04**: Gestão de Clientes e Histórico de Compras por loja com agregação de métricas reais, filtros, busca, drawer de pedidos, proteção RBAC/LGPD e **Gate Permanente de Migrations** (`scripts/migration-gate.cjs`). |
-| Pendente de aplicação remota no Supabase DEV | Três migrations pendentes no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`): P3A (`20261112010000`), P3B (`20261112020000`) e 03C.5A (`20261112120000`). O Gate de Migrations bloqueia a prontidão do ambiente até autorização e aplicação sequencial. |
+| Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **100% sincronizado com as 22 migrations existentes** (incluindo P3A, P3B e 03C.5A aplicadas com sucesso). Gate de Migrations validado com exit code 0. Nenhuma nova migration é necessária para o MVP-04. |
+| Pendente de implantação remota | API e frontend do MVP-04 ainda não implantados remotamente no Dokploy/Vercel (aguardando PR Draft e release). Provedor Geoapify comercial ainda não homologado com chave real externa. |
 | Próxima prioridade MVP | Homologação externa do geocoder com chave real, promoção autorizada das migrations para DEV e ativação comercial do modo `GEOGRAPHIC`. |
 | Futuro (pós-MVP) | PDV, KDS, gestão de caixa, estoque/ficha técnica, financeiro (contas/baixa/DRE), CRM/fidelidade avançada, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
 
