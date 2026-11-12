@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
-import { checkoutInputSchema, dashboardQuerySchema, deliveryQuoteInputSchema, orderStatusTransitionSchema } from '@saas/contracts';
+import { checkoutInputSchema, dashboardQuerySchema, deliveryAddressAutocompleteQuerySchema, deliveryQuoteInputSchema, orderStatusTransitionSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
@@ -13,6 +13,7 @@ import { OrdersService } from './orders.service.js';
 export class PublicOrdersController {
   constructor(private readonly orders: OrdersService) {}
   @Get('checkout') checkout(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string) { return this.orders.checkoutConfig(tenant, store); }
+  @Post('address-autocomplete') autocomplete(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryAddressAutocompleteQuerySchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Consulta de endereço inválida'); return this.orders.autocompletePublicDeliveryAddress(tenant, store, parsed.data); }
   @Post('delivery-quote') quote(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryQuoteInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Endereço ou solicitação de cotação inválida'); return this.orders.quotePublicDelivery(tenant, store, parsed.data); }
   @Post('orders') create(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = checkoutInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Dados de checkout inválidos'); return this.orders.createPublicOrder(tenant, store, parsed.data); }
 }

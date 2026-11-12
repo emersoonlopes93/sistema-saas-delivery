@@ -16,6 +16,9 @@ import {
   confirmedCoordinatesSchema,
   DashboardDailyMetric,
   DashboardPeriod,
+  DeliveryAddressAutocompleteQuery,
+  DeliveryAddressAutocompleteResponse,
+  deliveryAddressAutocompleteResponseSchema,
   DeliveryQuoteInput,
   DeliveryQuoteResponse,
   deliveryQuoteResponseSchema,
@@ -119,6 +122,60 @@ export class OrdersService {
     return { deliveryEnabled: settings.data.delivery_enabled, pickupEnabled: settings.data.pickup_enabled, payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled }, zones: zones.data ?? [] };
   }
 
+  async autocompletePublicDeliveryAddress(
+    tenantSlug: string,
+    storeSlug: string,
+    query: DeliveryAddressAutocompleteQuery,
+  ): Promise<DeliveryAddressAutocompleteResponse> {
+    const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const settings = await this.db
+      .from('store_order_settings')
+      .select('delivery_enabled')
+      .eq('tenant_id', tenant.id)
+      .eq('store_id', store.id)
+      .maybeSingle();
+    if (settings.error || !settings.data) {
+      throw new InternalServerErrorException('Checkout indisponível');
+    }
+    if (!settings.data.delivery_enabled) {
+      throw new BadRequestException('Entrega não está disponível para esta loja');
+    }
+    if (!this.geocoding.isAvailable() || !this.geocoding.autocompleteAddress) {
+      throw new ServiceUnavailableException(
+        'Busca de endereços indisponível: provedor de geocodificação não configurado.',
+      );
+    }
+
+    const result = await this.geocoding.autocompleteAddress(query, {
+      tenantId: tenant.id,
+      storeId: store.id,
+    });
+    if (result.status === 'unavailable') {
+      if (result.reason === 'rate_limited' || result.reason === 'quota_exceeded') {
+        throw new ServiceUnavailableException(
+          'Muitas buscas de endereço em sequência. Aguarde alguns segundos ou preencha os campos manualmente.',
+        );
+      }
+      if (result.reason === 'timeout') {
+        throw new ServiceUnavailableException(
+          'A busca de sugestões demorou além do esperado. Tente novamente ou preencha os campos manualmente.',
+        );
+      }
+      throw new ServiceUnavailableException(
+        'Serviço de busca de endereços temporariamente indisponível.',
+      );
+    }
+
+    const parsed = deliveryAddressAutocompleteResponseSchema.safeParse({
+      suggestions: result.suggestions,
+      attribution: result.attribution,
+    });
+    if (!parsed.success) {
+      throw new ServiceUnavailableException('Resposta de sugestões de endereço inválida.');
+    }
+    return parsed.data;
+  }
+
   async quotePublicDelivery(
     tenantSlug: string,
     storeSlug: string,
@@ -148,13 +205,33 @@ export class OrdersService {
       storeId: store.id,
     });
     if (resolution.status === 'unavailable') {
+      if (resolution.reason === 'timeout') {
+        throw new ServiceUnavailableException(
+          'A confirmação do endereço excedeu o tempo limite. Tente novamente em instantes.',
+        );
+      }
+      if (resolution.reason === 'rate_limited' || resolution.reason === 'quota_exceeded') {
+        throw new ServiceUnavailableException(
+          'Limite temporário de consultas de endereço atingido. Aguarde alguns segundos e tente novamente.',
+        );
+      }
       throw new ServiceUnavailableException(
         'Serviço de geocodificação temporariamente indisponível.',
       );
     }
-    if (resolution.status !== 'resolved') {
+    if (resolution.status === 'not_found') {
       throw new UnprocessableEntityException(
-        'Não foi possível confirmar as coordenadas exatas do endereço. Revise rua, número e CEP.',
+        'Endereço não encontrado. Confira o CEP, rua, número e cidade ou selecione uma sugestão válida.',
+      );
+    }
+    if (resolution.status !== 'resolved') {
+      if (resolution.reason === 'ambiguous_results') {
+        throw new UnprocessableEntityException(
+          'Encontramos mais de um endereço compatível. Informe o CEP, bairro e UF ou selecione a sugestão exata da lista.',
+        );
+      }
+      throw new UnprocessableEntityException(
+        'Não foi possível confirmar as coordenadas exatas do imóvel (apenas CEP, rua ou região aproximada). Revise rua, número e CEP.',
       );
     }
 

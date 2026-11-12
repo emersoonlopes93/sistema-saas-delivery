@@ -14,6 +14,9 @@ import {
   deliveryQuoteInputSchema,
   checkoutInputSchema,
   normalizeDeliveryAddressForHash,
+  deliveryAddressAutocompleteQuerySchema,
+  deliveryAddressAutocompleteResponseSchema,
+  GEOAPIFY_ATTRIBUTION_TEXT,
 } from './index.js';
 
 test('Contracts Validation - signUpSchema', () => {
@@ -218,6 +221,50 @@ test('Contracts Validation - 03C.5A geographic quote and checkout schemas reject
   assert.equal(checkoutInputSchema.safeParse(baseCheckout).success, false);
   assert.equal(
     checkoutInputSchema.safeParse({ ...baseCheckout, expectedDeliveryFeeCents: 600 }).success,
+    true,
+  );
+
+  // 03C.5B autocomplete query & response contracts
+  assert.equal(
+    deliveryAddressAutocompleteQuerySchema.safeParse({
+      text: 'Av. Paulista 1000',
+      zipCode: '01310-100',
+      city: 'São Paulo',
+      state: 'sp',
+    }).success,
+    true,
+  );
+  assert.equal(
+    deliveryAddressAutocompleteQuerySchema.safeParse({ text: 'ab' }).success,
+    false,
+  );
+  assert.equal(
+    deliveryAddressAutocompleteQuerySchema.safeParse({
+      text: 'Av. Paulista 1000',
+      apiKey: 'secret',
+    }).success,
+    false,
+  );
+  assert.equal(
+    deliveryAddressAutocompleteResponseSchema.safeParse({
+      suggestions: [
+        {
+          suggestionId: 'place-1',
+          label: 'Avenida Paulista, 1000 - Bela Vista, São Paulo - SP, 01310-100',
+          zipCode: '01310100',
+          street: 'Avenida Paulista',
+          number: '1000',
+          neighborhood: 'Bela Vista',
+          city: 'São Paulo',
+          state: 'SP',
+          resultType: 'building',
+          confidence: 0.96,
+          precision: 'rooftop',
+          isConfirmableBuildingLevel: true,
+        },
+      ],
+      attribution: GEOAPIFY_ATTRIBUTION_TEXT,
+    }).success,
     true,
   );
 });

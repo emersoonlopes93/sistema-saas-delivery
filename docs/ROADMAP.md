@@ -36,7 +36,7 @@ Dependências principais: contratos tenant/store e permissões existentes; PostG
 | 03C.3 | tenants/stores/settings | escopo explícito e isolamento por unidade | campos exigirem schema novo |
 | 03C.4 | ADR de mapa, PostGIS futuro | zonas/exclusões/prioridade determinísticas | licença/custo/geometria |
 | 03C.5A | PostGIS 03C.4, contratos/checkout, geocoder desacoplado | fundação do checkout geográfico validada localmente (cotação + revalidação transacional + SHADOW + LEGACY preservado); geocoder comercial e ativação `GEOGRAPHIC` permanecem em `03C.5B` | precisão/LGPD/quota |
-| 03C.5B | geocoder contratado (ADR), aprovação da migration `20261112120000` | geocodificação comercial real, autocomplete e ativação gradual de `GEOGRAPHIC` | quota/custo/latência |
+| 03C.5B | `GeoapifyGeocodingProvider`, autocomplete + checkout | implementada e validada localmente com HTTP simulado (autocomplete, precisão de imóvel, timeout/429/5xx, cache e quota por loja); homologação externa com chave real `GEOAPIFY_API_KEY`, aplicação da migration `20261112120000` e ativação comercial `GEOGRAPHIC` permanecem como gates separados | quota/custo/latência |
 | 03C.6 | pedidos/pagamentos agregados | métricas com semântica real e E2E | confundir criado/recebido |
 
 > Atualização 02B: a vitrine pública e o carrinho foram validados em desenvolvimento; resultados e limites estão em `STATUS_DO_PROJETO.md`. Checkout, pedidos e pagamentos não foram iniciados.

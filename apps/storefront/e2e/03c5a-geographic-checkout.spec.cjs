@@ -653,7 +653,129 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
   expect(pickupOrder.deliveryFeeCents).toBe(0);
   expect(pickupOrder.totalCents).toBe(2500);
 
-  // 8) Full Storefront UI journey on Store A2 (Endereço confirmado -> Cotação -> Revisão -> Confirmação) + Idempotency
+  // 7b) 03C.5B Geoapify API scenarios: autocomplete, approximate vs building, ambiguity, not_found, timeout, 429, 5xx & API key secrecy
+  const autoRes = await request.post(
+    `${api}/public/menu/${tenantASlug}/${storeA2Slug}/address-autocomplete`,
+    {
+      data: {
+        text: 'Avenida Paulista 1000',
+        city: 'São Paulo',
+        state: 'SP',
+      },
+    },
+  );
+  expect(autoRes.status()).toBe(201);
+  const autoBody = await autoRes.json();
+  expect(autoBody.attribution).toContain('Geoapify');
+  expect(Array.isArray(autoBody.suggestions)).toBe(true);
+  expect(autoBody.suggestions.length).toBe(2);
+  expect(autoBody.suggestions[0].isConfirmableBuildingLevel).toBe(true);
+  expect(autoBody.suggestions[1].isConfirmableBuildingLevel).toBe(false);
+  expect(JSON.stringify(autoBody)).not.toContain('geoapify-harness-test-key-secret-03c5b');
+
+  // Approximate postcode centroid -> 422
+  const approxQuoteRes = await request.post(
+    `${api}/public/menu/${tenantASlug}/${storeA2Slug}/delivery-quote`,
+    {
+      data: {
+        address: {
+          zipCode: '01310-100',
+          street: 'Rua Apenas-CEP',
+          number: '100',
+          neighborhood: 'Bela Vista',
+          city: 'São Paulo',
+        },
+      },
+    },
+  );
+  expect(approxQuoteRes.status()).toBe(422);
+
+  // Ambiguous matches -> 422
+  const ambigQuoteRes = await request.post(
+    `${api}/public/menu/${tenantASlug}/${storeA2Slug}/delivery-quote`,
+    {
+      data: {
+        address: {
+          zipCode: '01001-000',
+          street: 'Rua Ambigua',
+          number: '100',
+          neighborhood: 'Centro',
+          city: 'São Paulo',
+        },
+      },
+    },
+  );
+  expect(ambigQuoteRes.status()).toBe(422);
+
+  // Not found -> 422
+  const notFoundQuoteRes = await request.post(
+    `${api}/public/menu/${tenantASlug}/${storeA2Slug}/delivery-quote`,
+    {
+      data: {
+        address: {
+          zipCode: '01001-000',
+          street: 'Rua Inexistente',
+          number: '100',
+          neighborhood: 'Centro',
+          city: 'São Paulo',
+        },
+      },
+    },
+  );
+  expect(notFoundQuoteRes.status()).toBe(422);
+
+  // Upstream timeout -> 503 (fail-closed)
+  const timeoutQuoteRes = await request.post(
+    `${api}/public/menu/${tenantASlug}/${storeA2Slug}/delivery-quote`,
+    {
+      data: {
+        address: {
+          zipCode: '01001-000',
+          street: 'Rua Timeout',
+          number: '100',
+          neighborhood: 'Centro',
+          city: 'São Paulo',
+        },
+      },
+    },
+  );
+  expect(timeoutQuoteRes.status()).toBe(503);
+
+  // Upstream HTTP 429 -> 503 (fail-closed)
+  const rateLimitQuoteRes = await request.post(
+    `${api}/public/menu/${tenantASlug}/${storeA2Slug}/delivery-quote`,
+    {
+      data: {
+        address: {
+          zipCode: '01001-000',
+          street: 'Rua Rate-Limit',
+          number: '100',
+          neighborhood: 'Centro',
+          city: 'São Paulo',
+        },
+      },
+    },
+  );
+  expect(rateLimitQuoteRes.status()).toBe(503);
+
+  // Upstream HTTP 5xx -> 503 (fail-closed)
+  const error500QuoteRes = await request.post(
+    `${api}/public/menu/${tenantASlug}/${storeA2Slug}/delivery-quote`,
+    {
+      data: {
+        address: {
+          zipCode: '01001-000',
+          street: 'Rua HTTP-500',
+          number: '100',
+          neighborhood: 'Centro',
+          city: 'São Paulo',
+        },
+      },
+    },
+  );
+  expect(error500QuoteRes.status()).toBe(503);
+
+  // 8) Full Storefront UI journey on Store A2 (Autocomplete -> Precisão -> Cotação -> Revisão -> Confirmação) + Idempotency
   await page.goto(`http://127.0.0.1:3002/menu/${tenantASlug}/${storeA2Slug}`);
   await page.getByRole('button', { name: new RegExp(catA2.product.name) }).click();
   await expect(page.locator('.sheet-footer .primary')).toBeEnabled();
@@ -664,6 +786,10 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
   await page.getByLabel('Nome', { exact: true }).fill('Cliente Geo UI');
   await page.getByLabel('Telefone').fill('11999990007');
   await page.getByLabel('Entrega', { exact: true }).check();
+
+  // Verify Geoapify attribution is rendered and never exposes the API key
+  await expect(page.getByTestId('geoapify-attribution')).toContainText('Geoapify');
+  await expect(page.locator('body')).not.toContainText('geoapify-harness-test-key-secret-03c5b');
 
   // Confirmar pedido is disabled before calculating quote
   const confirmBtn = page.getByRole('button', { name: 'Confirmar pedido' });
@@ -681,12 +807,24 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
   );
   await expect(confirmBtn).toBeDisabled();
 
-  // Now fill covered address -> quote resolves Area Comercial A2 (R$ 8,50) and enables Confirmar pedido
-  await page.getByLabel('CEP', { exact: true }).fill('01310-100');
-  await page.getByLabel('Número', { exact: true }).fill('1000');
-  await page.getByLabel('Rua', { exact: true }).fill('Avenida Paulista');
-  await page.getByLabel('Bairro', { exact: true }).fill('Bela Vista');
-  await page.getByLabel('Cidade', { exact: true }).fill('São Paulo');
+  // Use autocomplete search & select approximate suggestion -> shows precision guidance and keeps Confirmar pedido disabled
+  await page.getByTestId('address-autocomplete-input').fill('Avenida Paulista');
+  await page.getByTestId('address-autocomplete-btn').click();
+  await expect(page.getByTestId('address-suggestions-list')).toBeVisible();
+  await page.getByTestId('address-suggestion-geoapify-paulista-approx').click();
+  await expect(page.getByTestId('address-precision-warning')).toContainText(
+    'Sugestão aproximada selecionada',
+  );
+  await expect(confirmBtn).toBeDisabled();
+
+  // Now search and select confirmable building-level suggestion -> populates fields and allows coverage calculation
+  await page.getByTestId('address-autocomplete-input').fill('Avenida Paulista 1000');
+  await page.getByTestId('address-autocomplete-btn').click();
+  await expect(page.getByTestId('address-suggestions-list')).toBeVisible();
+  await page.getByTestId('address-suggestion-geoapify-paulista-1000').click();
+  await expect(page.getByTestId('selected-address-confirmation')).toContainText(
+    'Avenida Paulista, 1000',
+  );
   await page.getByRole('button', { name: 'Calcular cobertura e frete' }).click();
   await expect(page.getByTestId('delivery-quote-notice')).toContainText('Área Comercial A2');
   await expect(confirmBtn).toBeEnabled();
@@ -728,6 +866,7 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
   expect(geoDetail.delivery_area_id).toBe(areaA2.id);
   expect(geoDetail.delivery_quote_id).toBe(sentPayload.deliveryQuoteId);
   expect(geoDetail.delivery_coverage_snapshot.mode).toBe('GEOGRAPHIC_FOUNDATION');
+  expect(geoDetail.delivery_coverage_snapshot.geocodeProvider).toBe('geoapify');
   expect(geoDetail.delivery_coverage_snapshot.appliedFeeCents).toBe(850);
   expect(geoDetail.delivery_coverage_snapshot.ruleVersion).toBe(2);
 });

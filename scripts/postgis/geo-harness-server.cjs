@@ -18,5 +18,158 @@ const {OrdersController,PublicOrdersController,PublicOrderTrackingController}=fi
 const {TeamController}=file('modules/team/team.controller.js'),{TeamService}=file('modules/team/team.service.js'),{TeamMailerService}=file('modules/team/team-mailer.js');
 const {DeliveriesController}=file('modules/deliveries/deliveries.controller.js'),{DeliveriesService}=file('modules/deliveries/deliveries.service.js');
 if(process.env.GEO_HARNESS!=='1')throw Error('Standalone isolated harness only');
-const proxy=http.createServer((req,res)=>{res.setHeader('Access-Control-Allow-Origin',req.headers.origin||'*');res.setHeader('Access-Control-Allow-Headers',req.headers['access-control-request-headers']||'authorization,apikey,content-type,x-client-info');res.setHeader('Access-Control-Allow-Methods','GET,POST,PATCH,PUT,DELETE,OPTIONS');if(req.method==='OPTIONS'){res.writeHead(204);return res.end();}const auth=req.url.startsWith('/auth/v1/'),rest=req.url.startsWith('/rest/v1/');if(!auth&&!rest){res.writeHead(404);return res.end();}const port=auth?55441:Number(process.env.GEO_REST_PORT||55442);const upstream=http.request({hostname:'127.0.0.1',port,path:req.url.replace(auth?'/auth/v1':'/rest/v1',''),method:req.method,headers:{...req.headers,host:`127.0.0.1:${port}`}},r=>{res.writeHead(r.statusCode||500,{...r.headers,'access-control-allow-origin':req.headers.origin||'*','access-control-allow-credentials':'true'});r.pipe(res)});upstream.on('error',()=>{res.writeHead(502);res.end()});req.pipe(upstream)});
+function handleSimulatedGeoapify(req,res){
+  const u=new URL(req.url,'http://127.0.0.1:55443');
+  const key=u.searchParams.get('apiKey')||'';
+  if(!key||key!==process.env.GEOAPIFY_API_KEY||u.searchParams.get('filter')!=='countrycode:br'){
+    res.writeHead(401,{'content-type':'application/json'});
+    return res.end(JSON.stringify({error:'Unauthorized or missing countrycode:br filter'}));
+  }
+  const text=(u.searchParams.get('text')||'').toLowerCase();
+  const street=(u.searchParams.get('street')||'').toLowerCase();
+  const num=u.searchParams.get('housenumber')||'1000';
+  const sub=(u.searchParams.get('suburb')||'Bela Vista');
+  const subLower=sub.toLowerCase();
+  const zip=(u.searchParams.get('postcode')||'01310-100').replace(/\D/g,'');
+  const q=`${text} ${street}`;
+  if(q.includes('timeout')){
+    const t=setTimeout(()=>{if(!res.writableEnded){res.writeHead(504);res.end();}},1500);
+    req.on('close',()=>clearTimeout(t));
+    return;
+  }
+  if(q.includes('rate-limit')||q.includes('http-429')){
+    res.writeHead(429,{'content-type':'application/json'});
+    return res.end(JSON.stringify({message:'Too Many Requests'}));
+  }
+  if(q.includes('indisponivel')||q.includes('falha-geocoder')||q.includes('http-500')){
+    res.writeHead(503,{'content-type':'application/json'});
+    return res.end(JSON.stringify({message:'Upstream Geoapify Unavailable'}));
+  }
+  if(u.pathname==='/v1/geocode/autocomplete'){
+    if(q.includes('inexistente')||q.includes('nao-encontrada')){
+      res.writeHead(200,{'content-type':'application/json'});
+      return res.end(JSON.stringify({results:[]}));
+    }
+    res.writeHead(200,{'content-type':'application/json'});
+    return res.end(JSON.stringify({
+      results:[
+        {
+          place_id:'geoapify-paulista-1000',
+          formatted:'Avenida Paulista, 1000 - Bela Vista, São Paulo - SP, 01310-100, Brasil',
+          country_code:'br',
+          state:'São Paulo',
+          state_code:'SP',
+          city:'São Paulo',
+          suburb:'Bela Vista',
+          street:'Avenida Paulista',
+          housenumber:'1000',
+          postcode:'01310-100',
+          lon:-46.64,
+          lat:-23.55,
+          result_type:'building',
+          rank:{confidence:0.97,confidence_building_level:0.95,match_type:'full_match'}
+        },
+        {
+          place_id:'geoapify-paulista-approx',
+          formatted:'Avenida Paulista - Bela Vista, São Paulo - SP, 01310-100, Brasil',
+          country_code:'br',
+          state:'São Paulo',
+          state_code:'SP',
+          city:'São Paulo',
+          suburb:'Bela Vista',
+          street:'Avenida Paulista',
+          postcode:'01310-100',
+          lon:-46.641,
+          lat:-23.551,
+          result_type:'street',
+          rank:{confidence:0.82,confidence_building_level:0,match_type:'match_by_street'}
+        }
+      ]
+    }));
+  }
+  if(q.includes('inexistente')||q.includes('nao-encontrada')){
+    res.writeHead(200,{'content-type':'application/json'});
+    return res.end(JSON.stringify({results:[]}));
+  }
+  if(q.includes('apenas-cep')||q.includes('cep-only')||q.includes('aproximad')){
+    res.writeHead(200,{'content-type':'application/json'});
+    return res.end(JSON.stringify({
+      results:[{
+        place_id:'geoapify-approx-postcode',
+        formatted:'01310-100, São Paulo - SP',
+        country_code:'br',
+        state_code:'SP',
+        city:'São Paulo',
+        suburb:'Bela Vista',
+        postcode:'01310-100',
+        lon:-46.64,
+        lat:-23.55,
+        result_type:'postcode',
+        rank:{confidence:0.88,confidence_building_level:0,match_type:'match_by_postcode'}
+      }]
+    }));
+  }
+  if(q.includes('ambiguo')||q.includes('ambigua')){
+    res.writeHead(200,{'content-type':'application/json'});
+    return res.end(JSON.stringify({
+      results:[
+        {
+          place_id:'geoapify-amb-1',
+          formatted:`${u.searchParams.get('street')||'Rua Ambígua'}, ${num} - Centro, São Paulo - SP`,
+          country_code:'br',
+          state_code:'SP',
+          city:'São Paulo',
+          suburb:'Centro',
+          street:u.searchParams.get('street')||'Rua Ambígua',
+          housenumber:num,
+          postcode:'01001-000',
+          lon:-46.64,
+          lat:-23.55,
+          result_type:'building',
+          rank:{confidence:0.91,confidence_building_level:0.9,match_type:'full_match'}
+        },
+        {
+          place_id:'geoapify-amb-2',
+          formatted:`${u.searchParams.get('street')||'Rua Ambígua'}, ${num} - Santo Amaro, São Paulo - SP`,
+          country_code:'br',
+          state_code:'SP',
+          city:'São Paulo',
+          suburb:'Santo Amaro',
+          street:u.searchParams.get('street')||'Rua Ambígua',
+          housenumber:num,
+          postcode:'04745-000',
+          lon:-46.71,
+          lat:-23.65,
+          result_type:'building',
+          rank:{confidence:0.89,confidence_building_level:0.88,match_type:'full_match'}
+        }
+      ]
+    }));
+  }
+  let lon=-46.64,lat=-23.55;
+  if(street.includes('fronteira')||street.includes('limite')){lon=-46.63;lat=-23.55;}
+  else if(street.includes('bloqueada')||street.includes('exclusao')||subLower.includes('bloqueado')){lon=-46.642;lat=-23.552;}
+  else if(street.includes('fora')||street.includes('distante')||zip==='99999000'){lon=-46.85;lat=-23.75;}
+  else if(street.includes('secundaria')||street.includes('faixa-2')||zip==='01311000'){lon=-46.625;lat=-23.55;}
+  res.writeHead(200,{'content-type':'application/json'});
+  return res.end(JSON.stringify({
+    results:[{
+      place_id:'geoapify-building-match',
+      formatted:`${u.searchParams.get('street')||'Avenida Paulista'}, ${num} - ${sub}, ${u.searchParams.get('city')||'São Paulo'} - SP`,
+      country_code:'br',
+      state:'São Paulo',
+      state_code:'SP',
+      city:u.searchParams.get('city')||'São Paulo',
+      suburb:sub,
+      street:u.searchParams.get('street')||'Avenida Paulista',
+      housenumber:num,
+      postcode:zip.length===8?`${zip.slice(0,5)}-${zip.slice(5)}`:'01310-100',
+      lon,
+      lat,
+      result_type:'building',
+      rank:{confidence:0.96,confidence_building_level:0.94,match_type:'full_match'}
+    }]
+  }));
+}
+const proxy=http.createServer((req,res)=>{res.setHeader('Access-Control-Allow-Origin',req.headers.origin||'*');res.setHeader('Access-Control-Allow-Headers',req.headers['access-control-request-headers']||'authorization,apikey,content-type,x-client-info');res.setHeader('Access-Control-Allow-Methods','GET,POST,PATCH,PUT,DELETE,OPTIONS');if(req.method==='OPTIONS'){res.writeHead(204);return res.end();}if(req.url.startsWith('/v1/geocode/'))return handleSimulatedGeoapify(req,res);const auth=req.url.startsWith('/auth/v1/'),rest=req.url.startsWith('/rest/v1/');if(!auth&&!rest){res.writeHead(404);return res.end();}const port=auth?55441:Number(process.env.GEO_REST_PORT||55442);const upstream=http.request({hostname:'127.0.0.1',port,path:req.url.replace(auth?'/auth/v1':'/rest/v1',''),method:req.method,headers:{...req.headers,host:`127.0.0.1:${port}`}},r=>{res.writeHead(r.statusCode||500,{...r.headers,'access-control-allow-origin':req.headers.origin||'*','access-control-allow-credentials':'true'});r.pipe(res)});upstream.on('error',()=>{res.writeHead(502);res.end()});req.pipe(upstream)});
 (async()=>{await new Promise(r=>proxy.listen(55443,'127.0.0.1',r));const config={get:key=>({SUPABASE_URL:'http://127.0.0.1:55443',SUPABASE_PUBLISHABLE_KEY:process.env.GEO_ANON,SUPABASE_SECRET_KEY:process.env.GEO_SERVICE,SMTP_HOST:process.env.SMTP_HOST,SMTP_PORT:process.env.SMTP_PORT,SMTP_FROM:process.env.SMTP_FROM,TEAM_INVITE_BASE_URL:process.env.TEAM_INVITE_BASE_URL}[key])};const commercial=process.env.GEO_COMMERCIAL==='1';const mod=await Test.createTestingModule({controllers:[DeliveryAreasController,OnboardingController,EntitlementsController,...(commercial?[StoresController,CatalogController,PublicCatalogController,PublicOrdersController,PublicOrderTrackingController,OrdersController,TeamController,DeliveriesController]:[])],providers:[DeliveryAreasService,DeliveryPointRateGuard,OnboardingService,EntitlementsService,AuthGuard,TenantGuard,StoreGuard,PermissionsGuard,EntitlementsGuard,SupabaseService,...(commercial?[StoresService,CatalogService,PublicCatalogService,OrdersService,PublicRateGuard,TeamService,TeamMailerService,DeliveriesService]:[]),{provide:ConfigService,useValue:config}]}).compile();const app=mod.createNestApplication();app.setGlobalPrefix('api');app.enableCors({origin:true,credentials:true});await app.listen(3001,'127.0.0.1');console.log('GEO_LOCAL_SERVER_READY');})().catch(()=>{console.error('Isolated server failed to start');process.exit(1)});
