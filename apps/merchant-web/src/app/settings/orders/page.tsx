@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import Link from "next/link";
 import { Button, Card, CardContent, Input, Label, ModalForm } from "@saas/ui";
 import { Permissions } from "@saas/permissions";
 import { useMerchantAdmin } from "@/components/merchant-admin-shell";
@@ -120,6 +121,7 @@ export default function OrderSettings() {
   return (
     <div className="space-y-6">
       <PageHeader eyebrow="Configurações da loja" title="Atendimento e entrega" description="Defina como esta unidade recebe pedidos e quais regiões atende." />
+      <Link href="/settings/delivery-areas" className="inline-block text-sm text-primary underline">Preparar áreas geográficas de entrega</Link>
       {error && (
         <p
           role="alert"

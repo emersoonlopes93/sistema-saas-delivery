@@ -1,7 +1,15 @@
 const { spawn } = require('node:child_process');
 const path = require('node:path');
+const fs = require('node:fs');
+const { requireWriteConfirmation } = require('./connected-write-guard.cjs');
+let confirmation;
+try { confirmation = requireWriteConfirmation(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(1); }
 
 const root = path.resolve(__dirname, '..');
+const envContent = fs.readFileSync(path.join(root, '.env'), 'utf8');
+const configuredUrl = envContent.split(/\r?\n/).find(line => /^\s*SUPABASE_URL\s*=/.test(line))?.split(/=(.*)/s)[1]?.trim().replace(/^["']|["']$/g, '');
+require('../dist/fixture-authorization.js').assertFixtureDestination({ ...confirmation, SUPABASE_URL: process.env.SUPABASE_URL || configuredUrl });
+require('../dist/fixture-authorization.js').assertFixtureDestination({ ...confirmation, SUPABASE_URL: configuredUrl });
 const api = spawn(process.execPath, ['dist/main.js'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 for (const stream of [api.stdout, api.stderr]) stream.on('data', chunk => { output += chunk; process.stdout.write(chunk); });
@@ -22,7 +30,7 @@ async function ready() {
 (async () => {
   try {
     await ready();
-    const test = spawn(process.execPath, ['scripts/validate-supabase-dev.cjs'], { cwd: root, stdio: 'inherit' });
+    const test = spawn(process.execPath, ['scripts/validate-supabase-dev.cjs', ...process.argv.slice(2)], { cwd: root, stdio: 'inherit' });
     const code = await new Promise(resolve => test.once('exit', value => resolve(value ?? 1)));
     process.exitCode = code;
   } catch (error) {

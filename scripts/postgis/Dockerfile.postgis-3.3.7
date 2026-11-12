@@ -1,0 +1,14 @@
+FROM postgres:17.11-bookworm
+
+# Build the upstream 3.3.7 release against PostgreSQL 17 inside the disposable image.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl pkg-config postgresql-server-dev-17 \
+      libgeos-dev libproj-dev libxml2-dev libjson-c-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://download.osgeo.org/postgis/source/postgis-3.3.7.tar.gz -o /tmp/postgis.tar.gz \
+    && echo '50724a0dde49adc253e59e024d8b18fef6be4e85341943c6d5e1e1b974e43fce  /tmp/postgis.tar.gz' | sha256sum -c - \
+    && mkdir /tmp/postgis && tar -xzf /tmp/postgis.tar.gz -C /tmp/postgis --strip-components=1 \
+    && cd /tmp/postgis \
+    && ./configure --with-pgconfig=/usr/lib/postgresql/17/bin/pg_config --without-raster --without-topology --without-protobuf \
+    && make -j2 && make install \
+    && cd / && rm -rf /tmp/postgis /tmp/postgis.tar.gz

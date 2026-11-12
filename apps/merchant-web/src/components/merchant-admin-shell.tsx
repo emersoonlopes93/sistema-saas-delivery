@@ -17,6 +17,7 @@ const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
 const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
+  { href: '/settings/delivery-areas', label: 'Áreas de entrega' },
   { href: '/settings/company', label: 'Empresa' },
   { href: '/settings/store', label: 'Unidade' },
   { href: '/settings/orders', label: 'Atendimento e entrega' },
@@ -85,11 +86,13 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const can = React.useCallback((permission: PermissionCode) => !!role && hasPermission(role, permission), [role]);
   const changeStore = React.useCallback((id: string) => {
     const store = stores.find(item => item.id === id); if (!store) return;
+    if (id !== storeId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
     localStorage.setItem('saas_store_id', store.id); localStorage.setItem('saas_store_name', store.name); setStoreId(store.id);
     window.dispatchEvent(new Event('saas:store-change'));
-  }, [stores]);
+  }, [stores,storeId]);
   async function changeTenant(id: string) {
     const membership = memberships.find(item => item.tenantId === id && item.tenantStatus === 'active'); if (!membership) return;
+    if (id !== tenantId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
     await reload(); router.push('/dashboard');
   }

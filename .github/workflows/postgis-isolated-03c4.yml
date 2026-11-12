@@ -1,0 +1,76 @@
+name: PostGIS isolated 03C.4
+
+on:
+  push:
+    branches: [feature/03c-4-geographic-delivery-areas]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgis-isolated-03c4-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-postgis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        postgis: ['3.3.7', '3.7.0']
+    env:
+      COMPOSE_PROJECT_NAME: saas-geo-audit
+      COMPOSE_DISABLE_ENV_FILE: '1'
+      POSTGIS_EXPECTED_VERSION: ${{ matrix.postgis }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify hosted tools and image
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/postgis
+          test "$GITHUB_REF" = refs/heads/feature/03c-4-geographic-delivery-areas
+          command -v docker
+          command -v pwsh
+          docker version | tee artifacts/postgis/docker-version.log
+          docker compose version | tee artifacts/postgis/compose-version.log
+          pwsh -NoProfile -Command '$PSVersionTable' | tee artifacts/postgis/powershell-version.log
+          if [ "$POSTGIS_EXPECTED_VERSION" = 3.3.7 ]; then
+            echo 'POSTGIS_TEST_IMAGE=saas-postgis:17-3.3.7' >> "$GITHUB_ENV"
+            docker build --file scripts/postgis/Dockerfile.postgis-3.3.7 --tag saas-postgis:17-3.3.7 scripts/postgis 2>&1 | tee artifacts/postgis/build.log
+            docker image inspect saas-postgis:17-3.3.7 --format '{{.Id}}' | tee artifacts/postgis/image-digest.log
+          else
+            docker pull postgis/postgis:17-3.7
+            docker image inspect postgis/postgis:17-3.7 --format '{{json .RepoDigests}}' | tee artifacts/postgis/image-digest.log
+          fi
+          docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml config --quiet
+      - name: Apply proposal and run isolated SQL suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          pwsh -NoLogo -NoProfile -File scripts/postgis/run-isolated.ps1 2>&1 | tee artifacts/postgis/homologation.log
+      - name: Capture database evidence and container logs
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts/postgis
+          docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml ps -a > artifacts/postgis/containers.log 2>&1
+          docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml logs --no-color > artifacts/postgis/container.log 2>&1
+          if docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml exec -T postgres pg_isready -U postgres -d saas_delivery_geo_test; then
+            docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml exec -T postgres psql -X -v ON_ERROR_STOP=1 -U postgres -d saas_delivery_geo_test -f /workspace/scripts/postgis/evidence.sql > artifacts/postgis/database-evidence.log 2>&1
+          fi
+      - name: Remove disposable containers and volumes
+        if: always()
+        shell: bash
+        run: docker compose -p saas-geo-audit -f scripts/postgis/compose.yaml down --volumes --remove-orphans --timeout 10
+      - name: Preserve evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: postgis-03c4-${{ matrix.postgis }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/postgis/
+          retention-days: 14
+          if-no-files-found: error

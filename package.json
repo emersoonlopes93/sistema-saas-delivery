@@ -7,7 +7,7 @@
     "build": "pnpm -r run build",
     "dev": "pnpm -r --parallel run dev",
     "lint": "pnpm -r run lint",
-    "test": "pnpm -r run test",
+    "test": "node scripts/run-offline-tests.cjs",
     "clean": "pnpm -r run clean"
   },
   "devDependencies": {

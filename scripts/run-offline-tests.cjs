@@ -1,0 +1,11 @@
+const { spawnSync } = require('node:child_process');
+const { resolve } = require('node:path');
+const guard = resolve(__dirname, '../apps/api/scripts/block-remote-network.cjs').replaceAll('\\', '/');
+const pnpm = process.env.npm_execpath;
+if (!pnpm) throw new Error('Execute os testes offline com pnpm test.');
+const env = { ...process.env, NODE_OPTIONS: `--require="${guard}"` };
+delete env.CONNECTED_FIXTURE_PROJECT;
+delete env.CONNECTED_FIXTURE_CONFIRM;
+const native = /\.exe$/i.test(pnpm);
+const result = spawnSync(native ? pnpm : process.execPath, native ? ['-r', 'run', 'test'] : [pnpm, '-r', 'run', 'test'], { env, stdio: 'inherit' });
+process.exit(result.status ?? 1);

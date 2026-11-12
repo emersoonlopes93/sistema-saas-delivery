@@ -1,0 +1,12 @@
+const { readdirSync } = require('node:fs');
+const { resolve } = require('node:path');
+const { spawnSync } = require('node:child_process');
+const excluded = new Set(['catalog-connected.test.js', 'settings-connected.test.js', 'delivery-area-idempotency.test.js', 'delivery-areas-isolated.test.js', 'delivery-areas-real-auth.test.js']);
+const files = readdirSync(resolve(__dirname, '../dist')).filter(name => name.endsWith('.test.js') && !excluded.has(name)).map(name => resolve(__dirname, '../dist', name));
+if (!files.length) throw new Error('Nenhum teste offline compilado foi encontrado. Execute o build.');
+const guard = resolve(__dirname, 'block-remote-network.cjs').replaceAll('\\', '/');
+const env = { ...process.env, NODE_OPTIONS: `--require="${guard}"` };
+delete env.CONNECTED_FIXTURE_CONFIRM;
+delete env.CONNECTED_FIXTURE_PROJECT;
+const result = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit', env });
+process.exit(result.status ?? 1);

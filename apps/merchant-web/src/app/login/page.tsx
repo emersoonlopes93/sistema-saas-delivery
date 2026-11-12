@@ -14,9 +14,11 @@ export default function LoginPage() {
   const [email, setEmail] = React.useState('');
   const [password, setPassword] = React.useState('');
   const [isLoading, setIsLoading] = React.useState(false);
+  const [isHydrated, setIsHydrated] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    setIsHydrated(true);
     if (new URLSearchParams(window.location.search).get('auth_error') === 'link') {
       setError('O link é inválido ou expirou. Solicite um novo e-mail.');
     }
@@ -24,6 +26,9 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHydrated) {
+      return;
+    }
     setIsLoading(true);
     setError(null);
 
@@ -94,7 +99,11 @@ export default function LoginPage() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form
+              onSubmit={handleSubmit}
+              data-hydrated={isHydrated ? 'true' : 'false'}
+              className="space-y-4"
+            >
               <div>
                 <Label htmlFor="email" required>
                   E-mail
@@ -132,6 +141,7 @@ export default function LoginPage() {
                 variant="primary"
                 className="w-full mt-2"
                 isLoading={isLoading}
+                disabled={!isHydrated}
               >
                 Entrar no Sistema
               </Button>
