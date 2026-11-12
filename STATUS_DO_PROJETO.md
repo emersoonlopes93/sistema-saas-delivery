@@ -12,14 +12,14 @@ Incremento concluído na branch local `feat/mvp04-customer-management` em `C:\Pr
   - Documentado o procedimento completo de promoção de migrations para DEV e Produção em [`docs/OPERATIONAL_MIGRATIONS_GATE.md`](docs/OPERATIONAL_MIGRATIONS_GATE.md).
 - **Auditoria de Migrations no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`):**
   - Total de migrations versionadas no código: **22**.
-  - Total de migrations aplicadas no banco DEV: **22** (100% sincronizado).
+  - Total de migrations aplicadas no banco DEV: **22** (histórico de migrations sincronizado).
   - As 3 migrations anteriormente pendentes foram promovidas ao DEV pelo proprietário:
     1. `20261112010000_team_invitations_and_management.sql` (P3A — Gestão de Equipe, Convites e Proteção de Último Proprietário).
     2. `20261112020000_driver_assignments_and_delivery_ops.sql` (P3B — Gestão de Entregadores e Atribuições Operacionais).
     3. `20261112120000_geographic_checkout_foundation.sql` (03C.5A — Fundação do Checkout Geográfico e Cotações PostGIS).
   - Migrations pendentes: **0**.
   - Schema drift / migrations untracked no banco: **0**.
-  - Validação via `node scripts/migration-gate.cjs --target=dev`: **Aprovado com exit code 0 (`STATUS: SCHEMA 100% SINCRONIZADO. AMBIENTE PRONTO.`)**.
+  - Validação via `node scripts/migration-gate.cjs --target=dev`: **Aprovado com exit code 0 (`STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (22/22)`)**.
   - Estado de implantação remota: nenhuma migration nova foi necessária para o MVP-04. A API e o frontend do MVP-04 ainda não foram implantados remotamente no Dokploy/Vercel (aguardando PR Draft e release). O provedor Geoapify comercial permanece aguardando chave oficial em gate separado.
 - **Módulo de Gestão de Clientes e Histórico de Compras (`@saas/contracts`, `@saas/permissions`, `@saas/api`):**
   - Reutilizada a infraestrutura existente de `public.customers` e `public.orders`, mantendo a unicidade `(tenant_id, phone)` e o vínculo `orders.customer_id`. Nenhuma nova migration foi necessária.

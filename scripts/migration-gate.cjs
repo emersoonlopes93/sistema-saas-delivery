@@ -10,7 +10,7 @@
  * - Não executa alterações no banco.
  * - Sanitiza credenciais e URLs.
  * - Detecta migrations pendentes e drifts não rastreados.
- * - Retorna exit code 0 apenas quando o schema estiver 100% sincronizado.
+ * - Retorna exit code 0 apenas quando o histórico de migrations estiver sincronizado.
  */
 
 const fs = require('node:fs');

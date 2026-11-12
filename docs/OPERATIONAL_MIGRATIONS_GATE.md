@@ -27,9 +27,13 @@ node scripts/migration-gate.cjs --target=dev --json
 node scripts/migration-gate.cjs --target=local
 ```
 
-### Atalho no Monorepo
+### Atalhos no Monorepo (pnpm)
 ```bash
-pnpm db:check-migrations
+# Verificação no Supabase Cloud DEV (exige target explícito):
+pnpm db:check-migrations -- --target=dev
+
+# Verificação em PostgreSQL Local (Docker):
+pnpm db:check-migrations -- --target=local
 ```
 
 ---
@@ -38,10 +42,10 @@ pnpm db:check-migrations
 
 Auditoria confirmada em 12/11/2026:
 - **Total de migrations no repositório:** 22
-- **Total de migrations aplicadas no DEV:** 22 (100% sincronizado)
+- **Total de migrations aplicadas no DEV:** 22 (histórico de migrations sincronizado)
 - **Total de migrations pendentes no DEV:** 0
 - **Drift / Migrations não rastreadas:** 0
-- **Status do Gate:** `[OK] STATUS: SCHEMA 100% SINCRONIZADO. AMBIENTE PRONTO.` (exit code `0`)
+- **Status do Gate:** `[OK] STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (22/22).` (exit code `0`)
 
 ### Histórico das últimas migrations promovidas ao DEV:
 1. `20261112010000_team_invitations_and_management.sql` (P3A — Gestão de Equipe, Convites e Proteção de Último Proprietário)
@@ -83,5 +87,5 @@ A promoção de migrations para o ambiente DEV ou Produção deve seguir rigoros
   ```bash
   node scripts/migration-gate.cjs --target=dev
   ```
-- O gate deve retornar `[OK] STATUS: SCHEMA 100% SINCRONIZADO. AMBIENTE PRONTO.` (exit code 0).
+- O gate deve retornar `[OK] STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (22/22).` (exit code 0).
 

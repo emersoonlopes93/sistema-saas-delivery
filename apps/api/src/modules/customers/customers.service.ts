@@ -269,26 +269,58 @@ export class CustomersService {
     storeId: string,
     customerId: string,
   ): Promise<CustomerDetail> {
-    // 1. Buscar pedidos do cliente na loja com limite seguro (50 pedidos mais recentes)
-    // Isolamento estrito entre lojas: acesso exige vínculo comprovado com a unidade ativa
-    const { data: orders, error: ordersError } = await this.db
-      .from('orders')
-      .select('id, order_number, operational_status, fulfillment_type, total_cents, created_at, delivery_zone_name, order_items(id)')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('customer_id', customerId)
-      .order('created_at', { ascending: false })
-      .limit(50);
+    // 1. Consultar histórico completo de pedidos do cliente nesta loja para métricas reais e isolamento
+    const PAGE_SIZE = 1000;
+    let batchOffset = 0;
+    let totalOrders = 0;
+    let validOrders = 0;
+    let canceledOrders = 0;
+    let totalSpentCents = 0;
+    let firstOrderAt: string | null = null;
+    let lastOrderAt: string | null = null;
 
-    if (ordersError) {
-      throw new BadRequestException('Erro ao carregar pedidos do cliente: ' + ordersError.message);
+    while (true) {
+      const { data: batch, error: batchError } = await this.db
+        .from('orders')
+        .select('operational_status, total_cents, created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('customer_id', customerId)
+        .order('created_at', { ascending: false })
+        .range(batchOffset, batchOffset + PAGE_SIZE - 1);
+
+      if (batchError) {
+        throw new BadRequestException('Erro ao consultar histórico de pedidos do cliente: ' + batchError.message);
+      }
+
+      const rows = batch || [];
+      for (const ord of rows) {
+        totalOrders += 1;
+        const isCanceled = ord.operational_status === 'canceled';
+        if (isCanceled) {
+          canceledOrders += 1;
+        } else {
+          validOrders += 1;
+          totalSpentCents += Number(ord.total_cents || 0);
+        }
+
+        if (!firstOrderAt || new Date(ord.created_at) < new Date(firstOrderAt)) {
+          firstOrderAt = ord.created_at;
+        }
+        if (!lastOrderAt || new Date(ord.created_at) > new Date(lastOrderAt)) {
+          lastOrderAt = ord.created_at;
+        }
+      }
+
+      if (rows.length < PAGE_SIZE) {
+        break;
+      }
+      batchOffset += PAGE_SIZE;
     }
-
-    const orderList = orders || [];
 
     // Se o cliente não possui pedidos nesta unidade, rejeitar com 404
     // sem expor dados cadastrais (nome, telefone) a lojas sem relacionamento comercial
-    if (orderList.length === 0) {
+    if (totalOrders === 0) {
       throw new NotFoundException('Cliente não encontrado nesta unidade');
     }
 
@@ -307,36 +339,23 @@ export class CustomersService {
       throw new NotFoundException('Cliente não encontrado');
     }
 
-    // 3. Agregar métricas do cliente nesta loja
-    let totalOrders = 0;
-    let validOrders = 0;
-    let canceledOrders = 0;
-    let totalSpentCents = 0;
-    let firstOrderAt: string | null = null;
-    let lastOrderAt: string | null = null;
+    // 3. Buscar os 50 pedidos mais recentes com detalhes dos itens para exibição na UI
+    const { data: recentOrders, error: ordersError } = await this.db
+      .from('orders')
+      .select('id, order_number, operational_status, fulfillment_type, total_cents, created_at, delivery_zone_name, order_items(id)')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('customer_id', customerId)
+      .order('created_at', { ascending: false })
+      .limit(50);
 
-    const formattedOrders: CustomerOrderSummary[] = [];
+    if (ordersError) {
+      throw new BadRequestException('Erro ao carregar pedidos recentes do cliente: ' + ordersError.message);
+    }
 
-    for (const ord of orderList) {
-      totalOrders += 1;
-      const isCanceled = ord.operational_status === 'canceled';
-      if (isCanceled) {
-        canceledOrders += 1;
-      } else {
-        validOrders += 1;
-        totalSpentCents += Number(ord.total_cents || 0);
-      }
-
-      if (!firstOrderAt || new Date(ord.created_at) < new Date(firstOrderAt)) {
-        firstOrderAt = ord.created_at;
-      }
-      if (!lastOrderAt || new Date(ord.created_at) > new Date(lastOrderAt)) {
-        lastOrderAt = ord.created_at;
-      }
-
+    const formattedOrders: CustomerOrderSummary[] = (recentOrders || []).map(ord => {
       const itemsCount = Array.isArray(ord.order_items) ? ord.order_items.length : 0;
-
-      formattedOrders.push({
+      return {
         id: ord.id,
         displayId: ord.order_number != null ? String(ord.order_number) : ord.id.slice(0, 8),
         operationalStatus: ord.operational_status,
@@ -345,8 +364,8 @@ export class CustomersService {
         createdAt: ord.created_at,
         itemsCount,
         deliveryZoneName: ord.delivery_zone_name || null,
-      });
-    }
+      };
+    });
 
     const avgTicketCents = validOrders > 0
       ? Math.round(totalSpentCents / validOrders)

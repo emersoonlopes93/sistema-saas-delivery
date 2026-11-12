@@ -566,3 +566,68 @@ test('CustomersService.listAdmin: handles volume exceeding 1,000 orders without 
   assert.equal(c2.totalSpentCents, 1350000);
 });
 
+test('CustomersService.getDetail: computes customer metrics from full history (exceeding 50 orders) while capping returned list to 50', async () => {
+  const tenantId = 't-metrics-tenant';
+  const storeId = 's-metrics-store';
+  const customerId = 'c-metrics-cust';
+
+  const customerDetail = {
+    id: customerId,
+    tenant_id: tenantId,
+    name: 'Cliente Histórico Longo',
+    phone: '11988889999',
+    created_at: '2026-10-01T10:00:00Z',
+    updated_at: '2026-10-01T10:00:00Z',
+  };
+
+  // Gerar 65 pedidos no total:
+  // - 55 pedidos entregues (válidos): cada um de R$ 50,00 (5000 centavos)
+  // - 10 pedidos cancelados: cada um de R$ 30,00 (3000 centavos, NÃO devem somar no spend)
+  const orders: any[] = [];
+  const baseTime = new Date('2026-11-12T12:00:00Z').getTime();
+
+  for (let i = 0; i < 65; i++) {
+    const isCanceled: boolean = i % 6 === 0 && orders.filter(o => o.operational_status === 'canceled').length < 10;
+    const createdAt = new Date(baseTime - i * 3600000).toISOString(); // a cada 1 hora no passado
+    orders.push({
+      id: `ord-hist-${i}`,
+      order_number: 1000 + i,
+      tenant_id: tenantId,
+      store_id: storeId,
+      customer_id: customerId,
+      operational_status: isCanceled ? 'canceled' : 'delivered',
+      fulfillment_type: 'delivery',
+      total_cents: isCanceled ? 3000 : 5000,
+      created_at: createdAt,
+      delivery_zone_name: 'Centro',
+      order_items: [{ id: `item-${i}` }],
+    });
+  }
+
+  const canceledCount = orders.filter(o => o.operational_status === 'canceled').length;
+  const validCount = orders.length - canceledCount;
+  const expectedTotalSpent = validCount * 5000;
+  const expectedAvgTicket = Math.round(expectedTotalSpent / validCount);
+
+  const service = new CustomersService(
+    createMockSupabase({ customerDetail, ordersDetail: orders }),
+  );
+
+  const detail = await service.getDetail(tenantId, storeId, customerId);
+
+  // 1. A lista de pedidos para a interface DEVE ser limitada aos 50 mais recentes
+  assert.equal(detail.orders.length, 50);
+
+  // 2. As métricas do cliente DEVEM considerar o histórico COMPLETO (65 pedidos)
+  assert.equal(detail.customer.totalOrders, 65);
+  assert.equal(detail.customer.validOrders, validCount);
+  assert.equal(detail.customer.canceledOrders, canceledCount);
+  assert.equal(detail.customer.totalSpentCents, expectedTotalSpent);
+  assert.equal(detail.customer.avgTicketCents, expectedAvgTicket);
+
+  // 3. Primeira e última compra refletem os limites reais do histórico completo
+  const sortedByDate = [...orders].sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+  assert.equal(detail.customer.firstOrderAt, sortedByDate[0].created_at);
+  assert.equal(detail.customer.lastOrderAt, sortedByDate[sortedByDate.length - 1].created_at);
+});
+
