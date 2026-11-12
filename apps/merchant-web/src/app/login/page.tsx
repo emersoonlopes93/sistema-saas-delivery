@@ -64,6 +64,9 @@ export default function LoginPage() {
         }
         router.push('/dashboard');
       } else {
+        for (const key of ['saas_tenant_id', 'saas_tenant_name', 'saas_tenant_slug', 'saas_store_id', 'saas_store_name', 'saas_store_slug']) {
+          localStorage.removeItem(key);
+        }
         router.push('/onboarding');
       }
     } catch (err: any) {

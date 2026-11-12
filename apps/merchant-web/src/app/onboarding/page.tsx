@@ -20,6 +20,7 @@ export default function OnboardingPage() {
   const router = useRouter();
   const [step, setStep] = React.useState<1 | 2>(1);
   const [isLoading, setIsLoading] = React.useState(false);
+  const [isHydrated, setIsHydrated] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   // Tenant state
@@ -35,6 +36,7 @@ export default function OnboardingPage() {
   const [storeState, setStoreState] = React.useState('');
 
   React.useEffect(() => {
+    setIsHydrated(true);
     const verifySession = async () => {
       const supabase = getSupabaseBrowserClient();
       if (!supabase || !(await supabase.auth.getUser()).data.user) router.replace('/login?next=/onboarding');
@@ -55,6 +57,7 @@ export default function OnboardingPage() {
 
   const handleNextStep = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHydrated || isLoading) return;
     if (!tenantName.trim() || !tenantSlug.trim()) {
       setError('Por favor preencha o nome e o identificador da empresa');
       return;
@@ -69,6 +72,7 @@ export default function OnboardingPage() {
 
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHydrated || isLoading) return;
     setIsLoading(true);
     setError(null);
 
@@ -153,7 +157,7 @@ export default function OnboardingPage() {
         <Card className="border-border shadow-xl">
           <CardContent className="pt-6">
             {step === 1 ? (
-              <form onSubmit={handleNextStep} className="space-y-4">
+              <form onSubmit={handleNextStep} data-hydrated={isHydrated ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Building2 className="h-5 w-5 text-primary" />
                   <span>Dados da Empresa (Tenant)</span>
@@ -204,7 +208,7 @@ export default function OnboardingPage() {
                 </Button>
               </form>
             ) : (
-              <form onSubmit={handleFinalSubmit} className="space-y-4">
+              <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Store className="h-5 w-5 text-primary" />
                   <span>Unidade Operacional (Primeira Loja)</span>
