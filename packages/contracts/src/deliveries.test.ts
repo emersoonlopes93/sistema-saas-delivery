@@ -5,6 +5,8 @@ import {
   canAssignDriverToOrder,
   deliveryStatusTransitionSchema,
   getNextDeliveryAction,
+  isTerminalOrderStatus,
+  sanitizeDriverPublicDisplayName,
 } from './index.js';
 
 const DRIVER_ID = '10000000-0000-4000-8000-000000000004';
@@ -87,4 +89,19 @@ test('deliveries contracts enforce ready -> dispatched -> delivered transitions 
     label: 'Confirmar entrega',
   });
 });
+
+test('public tracking helpers sanitize driver display name without PII and identify terminal statuses', () => {
+  assert.equal(sanitizeDriverPublicDisplayName('Carlos Eduardo Silva'), 'Carlos');
+  assert.equal(sanitizeDriverPublicDisplayName('  Mariana   Souza '), 'Mariana');
+  assert.equal(sanitizeDriverPublicDisplayName('driver@empresa.local'), 'Entregador da loja');
+  assert.equal(sanitizeDriverPublicDisplayName(''), 'Entregador da loja');
+  assert.equal(sanitizeDriverPublicDisplayName(null), 'Entregador da loja');
+
+  assert.equal(isTerminalOrderStatus('pending'), false);
+  assert.equal(isTerminalOrderStatus('ready'), false);
+  assert.equal(isTerminalOrderStatus('dispatched'), false);
+  assert.equal(isTerminalOrderStatus('delivered'), true);
+  assert.equal(isTerminalOrderStatus('canceled'), true);
+});
+
 

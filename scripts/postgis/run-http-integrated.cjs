@@ -12,7 +12,7 @@ const run=(cmd,args,opt={})=>{try{return execFileSync(cmd,args,{cwd:root,encodin
 const docker=(...args)=>run('docker',args).trim();
 // Never inherit a Cloud/DEV connection from a developer shell or .env process.
 // Explicit harness values are layered back below and point only to loopback services.
-const localEnvironment=(overrides={})=>{const value={...process.env};for(const key of Object.keys(value))if(/^(SUPABASE_|NEXT_PUBLIC_SUPABASE_|DATABASE_URL$|CONNECTED_FIXTURE_|GEO_|P2_|P3A_|P3B_|SMTP_|TEAM_INVITE_)/.test(key))delete value[key];return {...value,...overrides}};
+const localEnvironment=(overrides={})=>{const value={...process.env};for(const key of Object.keys(value))if(/^(SUPABASE_|NEXT_PUBLIC_SUPABASE_|DATABASE_URL$|CONNECTED_FIXTURE_|GEO_|P2_|P3A_|P3B_|P3C_|SMTP_|TEAM_INVITE_)/.test(key))delete value[key];return {...value,...overrides}};
 const sql=(database,statement)=>run('docker',['exec','-i',db,'psql','-X','-q','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d',database],{input:statement});
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function ready(check,label){for(let i=0;i<90;i++){try{if(await check())return;}catch{}await wait(500)}throw Error(`${label} not ready`)}
@@ -46,7 +46,7 @@ function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdi
     const users=[];for(const role of ['owner','attendant','second-owner']){const email=`${role}-${crypto.randomBytes(4).toString('hex')}@example.invalid`,pw=crypto.randomBytes(20).toString('hex');const response=await fetch('http://127.0.0.1:55441/admin/users',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${service}`},body:JSON.stringify({email,password:pw,email_confirm:true})});if(!response.ok)throw Error(`Admin user seed failed (${response.status})`);const body=await response.json();const id=body.user?.id||body.id;if(!id)throw Error('Seeded user ID missing');users.push({email,password:pw,id});}
     const userFile=path.join(tmp,'users.json');fs.writeFileSync(userFile,JSON.stringify(users),{mode:0o600});
     const p2Options={GEO_HARNESS:'1',GEO_ANON:anon,GEO_SERVICE:service,GEO_COMMERCIAL:'1',GEO_REST_PORT:'55444',MVP_P1_USERS_FILE:userFile,P2_MAILPIT_URL:'http://127.0.0.1:55445',GEO_GOTRUE_DIRECT_URL:'http://127.0.0.1:55441',NEXT_PUBLIC_SUPABASE_URL:'http://127.0.0.1:55443',NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:anon,NEXT_PUBLIC_API_URL:'http://127.0.0.1:3001/api',SMTP_HOST:'127.0.0.1',SMTP_PORT:'55446',SMTP_FROM:'noreply@example.invalid',TEAM_INVITE_BASE_URL:'http://localhost:3000'};
-    const pwConfig=process.env.P3B_DELIVERIES_E2E==='1'?'playwright.p3b-deliveries-local.config.cjs':process.env.P3A_TEAM_E2E==='1'?'playwright.p3a-team-local.config.cjs':'playwright.p2-auth-local.config.cjs';
+    const pwConfig=process.env.P3C_TRACKING_E2E==='1'?'playwright.p3c-tracking-local.config.cjs':process.env.P3B_DELIVERIES_E2E==='1'?'playwright.p3b-deliveries-local.config.cjs':process.env.P3A_TEAM_E2E==='1'?'playwright.p3a-team-local.config.cjs':'playwright.p2-auth-local.config.cjs';
     server=spawn(process.execPath,[path.join(__dirname,'geo-harness-server.cjs')],{cwd:root,env:localEnvironment(p2Options),stdio:'inherit'});
     await ready(async()=>{try{return (await fetch('http://127.0.0.1:3001/api/delivery-areas')).status===401}catch{return false}},'Commercial Nest');
     command(process.execPath,[path.join(root,'node_modules/@playwright/test/cli.js'),'test','--config',pwConfig],p2Options);
