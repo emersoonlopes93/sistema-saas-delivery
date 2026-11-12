@@ -1,5 +1,17 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## P2 (Autenticação Local por E-mail e Regressão Multiloja) — 12/11/2026
+
+Incremento concluído na branch local `feat/p2-auth-local-e2e` em `C:\Projetos\Sistema-SaaS-Orders-Kanban` (empilhada sobre `d44b4e56`, preservando o commit do Kanban de pedidos):
+
+- **Callback PKCE, middleware SSR e recuperação de senha (`@saas/merchant-web`):** extraída a resolução de destino em [`callback-redirect.ts`](apps/merchant-web/src/app/auth/callback/callback-redirect.ts) e [`route.ts`](apps/merchant-web/src/app/auth/callback/route.ts) permitindo `/dashboard`, `/onboarding` e `/reset-password` (com `?recovery=1` no sucesso e `/reset-password?auth_error=link` em código inválido/expirado, bloqueando *open redirects*); adicionadas `/orders` e `/settings` a `protectedPaths` em [`middleware.ts`](apps/merchant-web/src/middleware.ts); ajustados [`reset-password/page.tsx`](apps/merchant-web/src/app/reset-password/page.tsx) (SSR PKCE callback + `signOut` após `updateUser`), [`signup/page.tsx`](apps/merchant-web/src/app/signup/page.tsx), [`resend-confirmation/page.tsx`](apps/merchant-web/src/app/resend-confirmation/page.tsx), [`login/page.tsx`](apps/merchant-web/src/app/login/page.tsx) (limpeza de `saas_tenant_*`/`saas_store_*` quando sem empresas) e [`onboarding/page.tsx`](apps/merchant-web/src/app/onboarding/page.tsx) (guarda de hidratação/submissão dupla).
+- **Harness descartável com Mailpit e suíte E2E P2:** atualizado [`run-http-integrated.cjs`](scripts/postgis/run-http-integrated.cjs) com modo `P2_AUTH_E2E=1` (`axllent/mailpit:latest` para entrega SMTP real do GoTrue com `GOTRUE_MAILER_AUTOCONFIRM=false` conectado diretamente ao banco `saas_03c4_commercial`, além de [`geo-harness-server.cjs`](scripts/postgis/geo-harness-server.cjs) expondo `StoresController`) e criada [`p2-auth-and-multistore.spec.cjs`](apps/merchant-web/e2e/p2-auth-and-multistore.spec.cjs) via [`playwright.p2-auth-local.config.cjs`](playwright.p2-auth-local.config.cjs).
+- **Validações após as últimas edições de código:**
+  - `node --test apps/merchant-web/src/app/auth/callback/callback-redirect.test.ts apps/merchant-web/src/app/orders/order-kanban.test.ts` (**4/4** aprovados).
+  - `pnpm.cmd --filter @saas/merchant-web build` (exit **0**, 23 rotas compiladas).
+  - `pnpm.cmd test` (exit **0**: `packages/utils` **4/4**, `packages/contracts` **16/16**, `packages/permissions` **5/5**, `apps/api` **86/86**).
+  - `P2_AUTH_E2E=1 node scripts/postgis/run-http-integrated.cjs` (**2 passed**, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0`): validou cadastro com bloqueio pré-confirmação (`400`), entrega SMTP no Mailpit, callback PKCE -> onboarding idempotente, logout/login SSR com proteção de `/orders`, recuperação e redefinição de senha + login com nova senha, isolamento cross-tenant/cross-store entre 2 empresas e 3 lojas, abort/descarte de polling atrasado na troca de loja, alertas isolados sem duplicidade e RBAC de `owner`, `kitchen` e `driver`. Nenhuma alteração em checkout, preços, PostGIS ou banco DEV; sem push ou escrita remota.
+
 ## P2 (Operação de Pedidos) — Central de pedidos em Kanban e alertas — 11/11/2026
 
 Entrega implementada em worktree isolada (`feat/orders-kanban-alerts` em `C:\Projetos\Sistema-SaaS-Orders-Kanban`, baseada em `8bdfc98a`):
