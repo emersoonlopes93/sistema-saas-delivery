@@ -1,5 +1,21 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## 03C.6 (Dashboard Comercial com Indicadores Reais) — 12/11/2026
+
+Incremento concluído na branch local `feat/03c6-dashboard-comercial` em `C:\Projetos\Sistema-SaaS` (a partir da `main` consolidada `572e7c8`):
+
+- **Semântica financeira e agregação no backend (`@saas/contracts`, `@saas/api`):**
+  - Adicionados contratos Zod e tipos em [`packages/contracts/src/orders.ts`](packages/contracts/src/orders.ts) (`DASHBOARD_PERIODS`, `DashboardPeriod`, `dashboardQuerySchema`, `DashboardDailyMetric`, `CommercialDashboardResponse`).
+  - Implementado [`OrdersService.dashboardMetrics`](apps/api/src/modules/orders/orders.service.ts) e o endpoint `GET /api/orders/dashboard?period=today|7d|30d` em [`OrdersController`](apps/api/src/modules/orders/orders.controller.ts), protegido por `AuthGuard`, `TenantGuard`, `StoreGuard`, `PermissionsGuard`, `EntitlementsGuard` (`@RequireModule('catalog')`, `@RequirePermissions(Permissions.ORDERS_VIEW, Permissions.STORE_SETTINGS_MANAGE)`).
+  - Cálculo agregado no servidor com paginação em lotes de 1.000 linhas usando o índice `orders_store_created_idx`, respeitando `stores.settings.timezone` (fallback explícito para `America/Sao_Paulo`), sem exposição de PII e separando explicitamente valor de pedidos elegíveis (não cancelados), ticket médio elegível, pedidos cancelados, pagamentos confirmados (`payment_status = 'paid'`) e pagamentos pendentes (`payment_status = 'pending'`), declarando que pedidos do checkout atual permanecem com pagamento pendente até integração com gateway ou baixa financeira. Nenhuma migration adicional foi necessária.
+- **Dashboard em `/dashboard` (`@saas/merchant-web`):**
+  - Evoluído [`dashboard/page.tsx`](apps/merchant-web/src/app/dashboard/page.tsx) preservando seletor/criação de lojas e acesso rápido ao catálogo, adicionando filtro de período (`Hoje`, `7 dias`, `30 dias`), atualização manual, cartões de KPI, bloco de separação financeira, gráfico responsivo de evolução diária, distribuição por status operacional, estados de carregamento/erro/vazio/acesso restrito e prevenção de *race conditions* na troca rápida de loja (`requestSeqRef`).
+- **Validações após a implementação 03C.6:**
+  - `pnpm.cmd -r run build` aprovado (`exit 0`, incluindo `@saas/contracts`, `@saas/api`, `@saas/storefront` e `@saas/merchant-web` com 26 rotas).
+  - `pnpm.cmd test` aprovado (`packages/utils` **4/4**, `packages/contracts` **21/21**, `packages/permissions` **5/5**, `apps/api` **91/91** incluindo os novos testes de [`orders.service.test.ts`](apps/api/src/orders.service.test.ts) para fuso horário, períodos, cancelamentos, separação financeira, RBAC e isolamento).
+  - `P2_AUTH_E2E=1 E2E_03C6_DASHBOARD=1 node scripts/postgis/run-http-integrated.cjs` (**1 passed**, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0` em [`03c6-dashboard.spec.cjs`](apps/merchant-web/e2e/03c6-dashboard.spec.cjs)): validou cálculo real em PostgreSQL para `Hoje`, `7 dias` e `30 dias`, separação financeira pendente vs pago vs cancelado, recuperação de erro `500`, troca de loja sem vazamento entre unidades, estado vazio, responsividade mobile (`390x844`) sem overflow horizontal e bloqueio RBAC (`403` na API e aviso na UI para `driver`). Zero containers ou redes `saas-03c4` remanescentes.
+- **Pendências registradas:** migrations de P3A e P3B permanecem apenas locais (não aplicadas ao Supabase DEV); entrega **03C.5** (endereçamento/geocoding no checkout) permanece pendente.
+
 ## P3C (Acompanhamento de Entrega e Experiência do Cliente) — 12/11/2026
 
 Incremento concluído na branch local `feat/p3c-customer-delivery-tracking` em `C:\Projetos\Sistema-SaaS` (empilhada sobre `feat/p3b-driver-management` `cd68a207dfb40ce3cbbff8da3f7604c31c2c04d3`):

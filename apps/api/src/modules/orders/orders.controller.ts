@@ -1,5 +1,5 @@
 import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
-import { checkoutInputSchema, orderStatusTransitionSchema } from '@saas/contracts';
+import { checkoutInputSchema, dashboardQuerySchema, orderStatusTransitionSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
@@ -21,6 +21,7 @@ export class PublicOrderTrackingController { constructor(private readonly orders
 export class OrdersController {
   constructor(private readonly orders: OrdersService) {}
   @Get() @RequirePermissions(Permissions.ORDERS_VIEW) list(@Req() req: any, @Query('limit') limit = '20', @Query('offset') offset = '0', @Query('status') status?: string, @Query('fulfillment') fulfillment?: string, @Query('search') search?: string, @Query('active') active?: string) { const take = Number(limit); const skip = Number(offset); if (!Number.isInteger(take) || take < 1 || take > 100 || !Number.isInteger(skip) || skip < 0) throw new BadRequestException('Paginação inválida'); if (status && !['pending','accepted','preparing','ready','dispatched','delivered','canceled'].includes(status)) throw new BadRequestException('Status inválido'); if (fulfillment && !['delivery','pickup'].includes(fulfillment)) throw new BadRequestException('Modalidade inválida'); if (active && active !== 'true' && active !== 'false') throw new BadRequestException('Filtro operacional inválido'); return this.orders.listAdmin(req.tenant.id, req.store.id, { limit: take, offset: skip, status, fulfillment, search: search?.trim().slice(0, 160), activeOnly: active === 'true' }); }
+  @Get('dashboard') @RequirePermissions(Permissions.ORDERS_VIEW, Permissions.STORE_SETTINGS_MANAGE) dashboard(@Req() req: any, @Query('period') period = '7d') { const parsed = dashboardQuerySchema.safeParse({ period }); if (!parsed.success) throw new BadRequestException('Período inválido'); return this.orders.dashboardMetrics(req.tenant.id, req.store.id, parsed.data.period); }
   @Get('settings') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) settingsGet(@Req() req: any) { return this.orders.checkoutConfigByAdmin(req.tenant.id, req.store.id); }
   @Get('delivery-zones') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) zones(@Req() req: any) { return this.orders.zones(req.tenant.id, req.store.id); }
   @Put('settings') @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE) settings(@Req() req: any, @Body() body: Record<string, unknown>) { return this.orders.updateSettings(req.tenant.id, req.store.id, body); }
