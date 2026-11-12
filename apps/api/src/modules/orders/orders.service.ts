@@ -1,21 +1,42 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import {
   ACTIVE_ORDER_STATUSES,
   CheckoutInput,
   CommercialDashboardResponse,
+  confirmedCoordinatesSchema,
   DashboardDailyMetric,
   DashboardPeriod,
+  DeliveryQuoteInput,
+  DeliveryQuoteResponse,
+  deliveryQuoteResponseSchema,
+  normalizeDeliveryAddressForHash,
   ORDER_OPERATIONAL_STATUSES,
   OrderOperationalStatus,
   OrderStatusTransition,
   PublicOrderStatusHistoryItem,
   PublicOrderTrackingResponse,
   sanitizeDriverPublicDisplayName,
+  structuredDeliveryAddressSchema,
 } from '@saas/contracts';
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
+import {
+  createDefaultGeocodingProvider,
+  GEOCODING_PROVIDER,
+  GeocodingProvider,
+} from './geocoding.provider.js';
 
 const DEFAULT_STORE_TIMEZONE = 'America/Sao_Paulo';
 
@@ -80,7 +101,12 @@ function fingerprint(value: unknown) {
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly supabase: SupabaseService, private readonly catalog: CatalogService, private readonly publicCatalog: PublicCatalogService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    private readonly catalog: CatalogService,
+    private readonly publicCatalog: PublicCatalogService,
+    @Optional() @Inject(GEOCODING_PROVIDER) private readonly geocoding: GeocodingProvider = createDefaultGeocodingProvider(),
+  ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
@@ -93,8 +119,93 @@ export class OrdersService {
     return { deliveryEnabled: settings.data.delivery_enabled, pickupEnabled: settings.data.pickup_enabled, payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled }, zones: zones.data ?? [] };
   }
 
+  async quotePublicDelivery(
+    tenantSlug: string,
+    storeSlug: string,
+    input: DeliveryQuoteInput,
+  ): Promise<DeliveryQuoteResponse> {
+    const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const settings = await this.db
+      .from('store_order_settings')
+      .select('delivery_enabled')
+      .eq('tenant_id', tenant.id)
+      .eq('store_id', store.id)
+      .maybeSingle();
+    if (settings.error || !settings.data) {
+      throw new InternalServerErrorException('Checkout indisponível');
+    }
+    if (!settings.data.delivery_enabled) {
+      throw new BadRequestException('Entrega não está disponível para esta loja');
+    }
+    if (!this.geocoding.isAvailable()) {
+      throw new ServiceUnavailableException(
+        'Cotação geográfica indisponível: provedor de geocodificação não configurado.',
+      );
+    }
+
+    const resolution = await this.geocoding.resolveAddress(input.address, {
+      tenantId: tenant.id,
+      storeId: store.id,
+    });
+    if (resolution.status === 'unavailable') {
+      throw new ServiceUnavailableException(
+        'Serviço de geocodificação temporariamente indisponível.',
+      );
+    }
+    if (resolution.status !== 'resolved') {
+      throw new UnprocessableEntityException(
+        'Não foi possível confirmar as coordenadas exatas do endereço. Revise rua, número e CEP.',
+      );
+    }
+
+    const validCoords = confirmedCoordinatesSchema.safeParse(resolution.coordinates);
+    if (!validCoords.success) {
+      throw new ServiceUnavailableException('Coordenadas confirmadas inválidas.');
+    }
+
+    const normalizedAddress = normalizeDeliveryAddressForHash(input.address);
+    const addressHash = fingerprint(normalizedAddress);
+
+    const { data, error } = await this.db.rpc('create_delivery_quote', {
+      p_tenant_id: tenant.id,
+      p_store_id: store.id,
+      p_address_hash: addressHash,
+      p_normalized_address: normalizedAddress,
+      p_longitude: validCoords.data.longitude,
+      p_latitude: validCoords.data.latitude,
+      p_provider: resolution.provider,
+      p_precision: resolution.precision,
+    });
+    if (error) {
+      throw new ServiceUnavailableException('Não foi possível calcular a cobertura de entrega.');
+    }
+
+    const parsed = deliveryQuoteResponseSchema.safeParse(data);
+    if (!parsed.success) {
+      throw new ServiceUnavailableException('Resposta de cotação geográfica inválida.');
+    }
+    return parsed.data;
+  }
+
   async createPublicOrder(tenantSlug: string, storeSlug: string, input: CheckoutInput) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const isGeographicConfirmation =
+      input.fulfillmentType === 'delivery' &&
+      Boolean(input.deliveryQuoteId) &&
+      !input.deliveryZoneId;
+
+    if (isGeographicConfirmation) {
+      const validStructured = structuredDeliveryAddressSchema.safeParse(input.deliveryAddress);
+      if (!validStructured.success) {
+        throw new BadRequestException('Endereço estruturado inválido para confirmação geográfica.');
+      }
+      if (!this.geocoding.isAvailable()) {
+        throw new ServiceUnavailableException(
+          'Confirmação geográfica bloqueada: provedor de geocodificação indisponível.',
+        );
+      }
+    }
+
     const snapshots = [] as any[];
     for (const item of input.items) {
       const product = await this.catalog.get('catalog_products', tenant.id, item.productId);
@@ -116,10 +227,69 @@ export class OrdersService {
     if (calculatedSubtotal !== input.expectedSubtotalCents) {
       throw new ConflictException('Os preços mudaram. Atualize o carrinho e confirme o novo total.');
     }
-    const payload = { customerName: input.customer.name, customerPhone: input.customer.phone.replace(/\D/g, ''), fulfillmentType: input.fulfillmentType, deliveryZoneId: input.deliveryZoneId, deliveryAddress: input.deliveryAddress, paymentMethod: input.paymentMethod, changeForCents: input.changeForCents, notes: input.notes, items: snapshots };
-    const { data, error } = await this.db.rpc('create_public_order', { p_tenant_id: tenant.id, p_store_id: store.id, p_idempotency_key: input.idempotencyKey, p_request_hash: fingerprint(input), p_payload: payload });
-    if (error?.message?.includes('idempotency_key_reused')) throw new ConflictException('Esta confirmação já foi usada com outro carrinho');
-    if (error) throw new BadRequestException('Não foi possível confirmar o pedido. Revise o carrinho e tente novamente.');
+
+    const deliveryAddressHash = input.deliveryAddress
+      ? fingerprint(normalizeDeliveryAddressForHash(input.deliveryAddress))
+      : undefined;
+
+    const payload = {
+      customerName: input.customer.name,
+      customerPhone: input.customer.phone.replace(/\D/g, ''),
+      fulfillmentType: input.fulfillmentType,
+      deliveryZoneId: input.deliveryZoneId,
+      deliveryQuoteId: input.deliveryQuoteId,
+      expectedDeliveryFeeCents: input.expectedDeliveryFeeCents,
+      deliveryAddressHash,
+      allowGeographicQuoteConfirmation: isGeographicConfirmation && this.geocoding.isAvailable(),
+      deliveryAddress: input.deliveryAddress,
+      paymentMethod: input.paymentMethod,
+      changeForCents: input.changeForCents,
+      notes: input.notes,
+      items: snapshots,
+    };
+
+    const { data, error } = await this.db.rpc('create_public_order', {
+      p_tenant_id: tenant.id,
+      p_store_id: store.id,
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: fingerprint(input),
+      p_payload: payload,
+    });
+    if (error?.message?.includes('idempotency_key_reused')) {
+      throw new ConflictException('Esta confirmação já foi usada com outro carrinho');
+    }
+    if (
+      error?.message?.includes('delivery_quote_stale') ||
+      error?.message?.includes('delivery_fee_mismatch') ||
+      error?.message?.includes('delivery_quote_expired')
+    ) {
+      throw new ConflictException(
+        'A cobertura ou a taxa de entrega mudou. Atualize a cotação do endereço e confirme o novo total.',
+      );
+    }
+    if (error?.message?.includes('delivery_address_not_covered')) {
+      throw new UnprocessableEntityException(
+        'Este endereço está fora da área de cobertura ou em uma região bloqueada.',
+      );
+    }
+    if (error?.message?.includes('geographic_checkout_not_enabled')) {
+      throw new ServiceUnavailableException(
+        'O checkout geográfico não está habilitado para esta loja.',
+      );
+    }
+    if (
+      error?.message?.includes('delivery_quote_not_found') ||
+      error?.message?.includes('delivery_quote_address_mismatch')
+    ) {
+      throw new BadRequestException(
+        'A cotação informada é inválida ou não corresponde ao endereço preenchido.',
+      );
+    }
+    if (error) {
+      throw new BadRequestException(
+        'Não foi possível confirmar o pedido. Revise o carrinho e tente novamente.',
+      );
+    }
     return data;
   }
 

@@ -4,6 +4,10 @@ import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
 import { OrdersController, PublicOrderTrackingController } from './modules/orders/orders.controller.js';
 import { OrdersService } from './modules/orders/orders.service.js';
+import {
+  DeterministicHarnessGeocodingProvider,
+  UnconfiguredGeocodingProvider,
+} from './modules/orders/geocoding.provider.js';
 import { CatalogService } from './modules/catalog/catalog.service.js';
 import { PublicCatalogService } from './modules/catalog/public-catalog.service.js';
 import { SupabaseService } from './core/supabase/supabase.service.js';
@@ -648,6 +652,257 @@ test('Public Order Tracking HTTP: enforces token isolation, exposes safe P3B dri
   }
 });
 
+test('03C.5A Geographic Checkout Foundation: blocks quote/order when geocoder is absent and maps stale/uncovered errors safely', async () => {
+  const mockDb: any = {
+    from(table: string) {
+      if (table === 'store_order_settings') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: { delivery_enabled: true }, error: null }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === 'catalog_product_groups') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: async () => ({ data: [], error: null }),
+            }),
+          }),
+        };
+      }
+      return {};
+    },
+    rpc: async (fn: string, args: Record<string, any>) => {
+      if (fn === 'create_delivery_quote') {
+        return {
+          data: {
+            quoteId: '90000000-0000-4000-8000-000000000001',
+            mode: 'SHADOW',
+            decision: 'allowed',
+            covered: true,
+            areaId: '90000000-0000-4000-8000-000000000002',
+            areaName: 'Área Central',
+            ruleKind: 'polygon',
+            ruleVersion: 3,
+            priority: 10,
+            feeCents: 650,
+            confirmedCoordinates: { longitude: args.p_longitude, latitude: args.p_latitude },
+            addressHash: args.p_address_hash,
+            expiresAt: new Date(Date.now() + 900_000).toISOString(),
+          },
+          error: null,
+        };
+      }
+      if (fn === 'create_public_order') {
+        if (args.p_payload?.expectedDeliveryFeeCents === 999) {
+          return { data: null, error: { message: 'delivery_quote_stale' } };
+        }
+        if (args.p_payload?.expectedDeliveryFeeCents === 888) {
+          return { data: null, error: { message: 'delivery_address_not_covered' } };
+        }
+        return {
+          data: {
+            id: '90000000-0000-4000-8000-000000000099',
+            publicToken: '90000000-0000-4000-8000-000000000098',
+            orderNumber: 501,
+            totalCents: 3150,
+            deliveryFeeCents: 650,
+            operationalStatus: 'pending',
+            paymentStatus: 'pending',
+            replayed: false,
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    },
+  };
+
+  const mockCatalog: any = {
+    get: async () => ({ id: '33333333-3333-4333-8333-333333333333', name: 'Combo' }),
+    variantsForStore: async () => ({
+      items: [
+        {
+          id: '44444444-4444-4444-8444-444444444444',
+          name: 'Padrão',
+          active: true,
+          availability: { available: true },
+        },
+      ],
+    }),
+    price: async () => ({ baseCents: 2500, extrasCents: 0, totalCents: 2500 }),
+  };
+
+  const mockPublicCatalog: any = {
+    resolve: async () => ({
+      tenant: { id: TENANT_A, slug: 'empresa-a' },
+      store: { id: STORE_A1, slug: 'loja-a1' },
+    }),
+  };
+
+  // 1) UnconfiguredGeocodingProvider must block quotes and geographic confirmations with 503
+  const unconfiguredService = new OrdersService(
+    { getAdminClient: () => mockDb } as any,
+    mockCatalog,
+    mockPublicCatalog,
+    new UnconfiguredGeocodingProvider(),
+  );
+
+  await assert.rejects(
+    () =>
+      unconfiguredService.quotePublicDelivery('empresa-a', 'loja-a1', {
+        address: {
+          zipCode: '01310100',
+          street: 'Avenida Paulista',
+          number: '1000',
+          neighborhood: 'Bela Vista',
+          city: 'São Paulo',
+        },
+      }),
+    (err: any) => err?.status === 503,
+  );
+
+  await assert.rejects(
+    () =>
+      unconfiguredService.createPublicOrder('empresa-a', 'loja-a1', {
+        idempotencyKey: '11111111-1111-4111-8111-111111111111',
+        expectedSubtotalCents: 2500,
+        expectedDeliveryFeeCents: 650,
+        customer: { name: 'Cliente Geo', phone: '11999990000' },
+        fulfillmentType: 'delivery',
+        deliveryQuoteId: '90000000-0000-4000-8000-000000000001',
+        deliveryAddress: {
+          zipCode: '01310-100',
+          street: 'Avenida Paulista',
+          number: '1000',
+          neighborhood: 'Bela Vista',
+          city: 'São Paulo',
+        },
+        paymentMethod: 'pix',
+        items: [
+          {
+            productId: '33333333-3333-4333-8333-333333333333',
+            variantId: '44444444-4444-4444-8444-444444444444',
+            quantity: 1,
+            selections: [],
+          },
+        ],
+      }),
+    (err: any) => err?.status === 503,
+  );
+
+  // 2) DeterministicHarnessGeocodingProvider in test harness mode
+  const prevEnv = process.env.GEO_HARNESS_DETERMINISTIC_GEOCODER;
+  process.env.GEO_HARNESS_DETERMINISTIC_GEOCODER = '1';
+  try {
+    const harnessService = new OrdersService(
+      { getAdminClient: () => mockDb } as any,
+      mockCatalog,
+      mockPublicCatalog,
+      new DeterministicHarnessGeocodingProvider(),
+    );
+
+    const quote = await harnessService.quotePublicDelivery('empresa-a', 'loja-a1', {
+      address: {
+        zipCode: '01310100',
+        street: 'Avenida Paulista',
+        number: '1000',
+        neighborhood: 'Bela Vista',
+        city: 'São Paulo',
+      },
+    });
+    assert.equal(quote.covered, true);
+    assert.equal(quote.decision, 'allowed');
+    if (quote.decision === 'allowed') {
+      assert.equal(quote.feeCents, 650);
+      assert.equal(quote.ruleVersion, 3);
+    }
+
+    // Unresolvable address -> 422
+    await assert.rejects(
+      () =>
+        harnessService.quotePublicDelivery('empresa-a', 'loja-a1', {
+          address: {
+            zipCode: '01310100',
+            street: 'Rua Inexistente',
+            number: '100',
+            neighborhood: 'Centro',
+            city: 'São Paulo',
+          },
+        }),
+      (err: any) => err?.status === 422,
+    );
+
+    // Stale quote / fee change between quote and confirmation -> 409 Conflict
+    await assert.rejects(
+      () =>
+        harnessService.createPublicOrder('empresa-a', 'loja-a1', {
+          idempotencyKey: '11111111-1111-4111-8111-111111111112',
+          expectedSubtotalCents: 2500,
+          expectedDeliveryFeeCents: 999,
+          customer: { name: 'Cliente Geo', phone: '11999990000' },
+          fulfillmentType: 'delivery',
+          deliveryQuoteId: '90000000-0000-4000-8000-000000000001',
+          deliveryAddress: {
+            zipCode: '01310-100',
+            street: 'Avenida Paulista',
+            number: '1000',
+            neighborhood: 'Bela Vista',
+            city: 'São Paulo',
+          },
+          paymentMethod: 'pix',
+          items: [
+            {
+              productId: '33333333-3333-4333-8333-333333333333',
+              variantId: '44444444-4444-4444-8444-444444444444',
+              quantity: 1,
+              selections: [],
+            },
+          ],
+        }),
+      (err: any) => err?.status === 409,
+    );
+
+    // Uncovered address on confirmation -> 422 Unprocessable Entity
+    await assert.rejects(
+      () =>
+        harnessService.createPublicOrder('empresa-a', 'loja-a1', {
+          idempotencyKey: '11111111-1111-4111-8111-111111111113',
+          expectedSubtotalCents: 2500,
+          expectedDeliveryFeeCents: 888,
+          customer: { name: 'Cliente Geo', phone: '11999990000' },
+          fulfillmentType: 'delivery',
+          deliveryQuoteId: '90000000-0000-4000-8000-000000000001',
+          deliveryAddress: {
+            zipCode: '01310-100',
+            street: 'Avenida Paulista',
+            number: '1000',
+            neighborhood: 'Bela Vista',
+            city: 'São Paulo',
+          },
+          paymentMethod: 'pix',
+          items: [
+            {
+              productId: '33333333-3333-4333-8333-333333333333',
+              variantId: '44444444-4444-4444-8444-444444444444',
+              quantity: 1,
+              selections: [],
+            },
+          ],
+        }),
+      (err: any) => err?.status === 422,
+    );
+  } finally {
+    if (prevEnv === undefined) delete process.env.GEO_HARNESS_DETERMINISTIC_GEOCODER;
+    else process.env.GEO_HARNESS_DETERMINISTIC_GEOCODER = prevEnv;
+  }
+});
+
 test('03C.6 dashboardMetrics computes real aggregations, timezone boundaries, cancellations, and financial separation', async () => {
   const fake = createFakeDatabase();
   // Configure STORE_A1 in America/Sao_Paulo (-03:00)
@@ -876,5 +1131,3 @@ test('03C.6 GET /orders/dashboard enforces RBAC, tenant/store isolation, period 
     await app.close();
   }
 });
-
-

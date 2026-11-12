@@ -4,24 +4,155 @@ const uuid = z.string().uuid();
 const cents = z.number().int().min(0).max(100_000_000);
 const phone = z.string().trim().min(8).max(30).regex(/^[0-9+()\-\s]+$/);
 
+export const brazilianCepSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{5}-?\d{3}$/, 'CEP brasileiro inválido')
+  .transform((val) => val.replace(/\D/g, ''));
+
+export const structuredDeliveryAddressSchema = z
+  .object({
+    zipCode: brazilianCepSchema,
+    street: z
+      .string()
+      .trim()
+      .min(2)
+      .max(160)
+      .refine((val) => /[A-Za-zÀ-ÖØ-öø-ÿ]/.test(val), {
+        message: 'Logradouro deve conter nome válido (CEP isolado não é aceito)',
+      }),
+    number: z
+      .string()
+      .trim()
+      .min(1)
+      .max(30)
+      .refine((val) => /^(?:s\/n|sn|[0-9]+[A-Za-z0-9\-\/\s]*)$/i.test(val), {
+        message: 'Número do endereço inválido',
+      }),
+    complement: z.string().trim().max(100).optional(),
+    neighborhood: z.string().trim().min(2).max(100),
+    city: z.string().trim().min(2).max(100),
+    state: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z]{2}$/, 'UF inválida')
+      .transform((val) => val.toUpperCase())
+      .optional(),
+    reference: z.string().trim().max(250).optional(),
+  })
+  .strict();
+export type StructuredDeliveryAddress = z.infer<typeof structuredDeliveryAddressSchema>;
+
+export const confirmedCoordinatesSchema = z
+  .object({
+    longitude: z.number().finite().min(-180).max(180),
+    latitude: z.number().finite().min(-90).max(90),
+  })
+  .strict();
+export type ConfirmedCoordinates = z.infer<typeof confirmedCoordinatesSchema>;
+
+export const deliveryQuoteInputSchema = z
+  .object({
+    address: structuredDeliveryAddressSchema,
+  })
+  .strict();
+export type DeliveryQuoteInput = z.infer<typeof deliveryQuoteInputSchema>;
+
+export const deliveryQuoteResponseSchema = z.discriminatedUnion('decision', [
+  z
+    .object({
+      quoteId: uuid,
+      mode: z.enum(['LEGACY', 'SHADOW', 'GEOGRAPHIC']),
+      decision: z.literal('allowed'),
+      covered: z.literal(true),
+      areaId: uuid,
+      areaName: z.string().min(1),
+      ruleKind: z.enum(['polygon', 'multipolygon', 'radius', 'distance_band']),
+      ruleVersion: z.number().int().positive(),
+      priority: z.number().int(),
+      feeCents: cents,
+      confirmedCoordinates: confirmedCoordinatesSchema,
+      addressHash: z.string().regex(/^[0-9a-f]{64}$/),
+      expiresAt: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      quoteId: uuid,
+      mode: z.enum(['LEGACY', 'SHADOW', 'GEOGRAPHIC']),
+      decision: z.literal('excluded'),
+      covered: z.literal(false),
+      exclusionId: uuid,
+      ruleVersion: z.number().int().positive(),
+      confirmedCoordinates: confirmedCoordinatesSchema,
+      addressHash: z.string().regex(/^[0-9a-f]{64}$/),
+      expiresAt: z.string(),
+    })
+    .strict(),
+  z
+    .object({
+      quoteId: uuid,
+      mode: z.enum(['LEGACY', 'SHADOW', 'GEOGRAPHIC']),
+      decision: z.literal('outside'),
+      covered: z.literal(false),
+      confirmedCoordinates: confirmedCoordinatesSchema,
+      addressHash: z.string().regex(/^[0-9a-f]{64}$/),
+      expiresAt: z.string(),
+    })
+    .strict(),
+]);
+export type DeliveryQuoteResponse = z.infer<typeof deliveryQuoteResponseSchema>;
+
+export function normalizeDeliveryAddressForHash(address: {
+  zipCode: string;
+  street: string;
+  number: string;
+  complement?: string | undefined;
+  neighborhood: string;
+  city: string;
+  state?: string | undefined;
+}): Record<string, string> {
+  const collapse = (v?: string) => (v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return {
+    zipCode: (address.zipCode ?? '').replace(/\D/g, ''),
+    street: collapse(address.street),
+    number: collapse(address.number),
+    complement: collapse(address.complement),
+    neighborhood: collapse(address.neighborhood),
+    city: collapse(address.city),
+    state: collapse(address.state),
+  };
+}
+
 export const checkoutInputSchema = z.object({
   idempotencyKey: uuid,
   expectedSubtotalCents: cents,
+  expectedDeliveryFeeCents: cents.optional(),
   customer: z.object({ name: z.string().trim().min(2).max(160), phone }).strict(),
   fulfillmentType: z.enum(['delivery', 'pickup']),
   deliveryZoneId: uuid.optional(),
+  deliveryQuoteId: uuid.optional(),
   deliveryAddress: z.object({
     zipCode: z.string().trim().min(3).max(20), street: z.string().trim().min(2).max(160),
     number: z.string().trim().min(1).max(30), complement: z.string().trim().max(100).optional(),
-    neighborhood: z.string().trim().min(2).max(100), city: z.string().trim().min(2).max(100), reference: z.string().trim().max(250).optional(),
+    neighborhood: z.string().trim().min(2).max(100), city: z.string().trim().min(2).max(100),
+    state: z.string().trim().regex(/^[A-Za-z]{2}$/, 'UF inválida').transform((val) => val.toUpperCase()).optional(),
+    reference: z.string().trim().max(250).optional(),
   }).strict().optional(),
   paymentMethod: z.enum(['cash', 'card', 'pix']),
   changeForCents: cents.optional(),
   notes: z.string().trim().max(1000).optional(),
   items: z.array(z.object({ productId: uuid, variantId: uuid, quantity: z.number().int().min(1).max(50), selections: z.array(z.object({ optionId: uuid, quantity: z.number().int().min(1).max(100) }).strict()).max(100) }).strict()).min(1).max(30),
 }).strict().superRefine((value, ctx) => {
-  if (value.fulfillmentType === 'delivery' && (!value.deliveryZoneId || !value.deliveryAddress)) ctx.addIssue({ code: 'custom', message: 'Entrega exige zona e endereço' });
-  if (value.fulfillmentType === 'pickup' && (value.deliveryZoneId || value.deliveryAddress)) ctx.addIssue({ code: 'custom', message: 'Retirada não usa endereço' });
+  if (value.fulfillmentType === 'delivery' && (!value.deliveryAddress || (!value.deliveryZoneId && !value.deliveryQuoteId))) {
+    ctx.addIssue({ code: 'custom', message: 'Entrega exige zona e endereço' });
+  }
+  if (value.fulfillmentType === 'delivery' && value.deliveryQuoteId && !value.deliveryZoneId && value.expectedDeliveryFeeCents === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Confirmação geográfica exige confirmação da taxa de entrega cotada' });
+  }
+  if (value.fulfillmentType === 'pickup' && (value.deliveryZoneId || value.deliveryQuoteId || value.deliveryAddress || value.expectedDeliveryFeeCents !== undefined)) {
+    ctx.addIssue({ code: 'custom', message: 'Retirada não usa endereço' });
+  }
   if (value.paymentMethod !== 'cash' && value.changeForCents !== undefined) ctx.addIssue({ code: 'custom', message: 'Troco é exclusivo para dinheiro' });
 });
 export type CheckoutInput = z.infer<typeof checkoutInputSchema>;
