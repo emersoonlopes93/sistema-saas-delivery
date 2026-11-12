@@ -5,21 +5,35 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Button, Input, Label, Card, CardContent } from '@saas/ui';
 import { ThemeToggle } from '@/components/theme-provider';
-import { Utensils, AlertCircle } from 'lucide-react';
+import { Utensils, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import { isSafeInviteNextPath } from '@/app/auth/callback/callback-redirect';
 
 export default function SignUpPage() {
   const router = useRouter();
   const [fullName, setFullName] = React.useState('');
   const [email, setEmail] = React.useState('');
   const [password, setPassword] = React.useState('');
+  const [nextPath, setNextPath] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(false);
+  const [isHydrated, setIsHydrated] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setIsHydrated(true);
+    const requestedNext = new URLSearchParams(window.location.search).get('next');
+    if (isSafeInviteNextPath(requestedNext)) {
+      setNextPath(requestedNext);
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isHydrated || isLoading) return;
     setIsLoading(true);
     setError(null);
+    setStatusMessage(null);
 
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
@@ -31,13 +45,14 @@ export default function SignUpPage() {
     }
 
     try {
+      const targetNext = nextPath && isSafeInviteNextPath(nextPath) ? nextPath : '/onboarding';
       const { data, error: authError } = await supabase.auth.signUp({
-        email,
+        email: email.trim(),
         password,
         options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback?next=/onboarding`,
+          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(targetNext)}`,
           data: {
-            full_name: fullName,
+            full_name: fullName.trim(),
           },
         },
       });
@@ -50,11 +65,10 @@ export default function SignUpPage() {
       }
 
       if (data.session && data.user.email_confirmed_at) {
-        router.push('/onboarding');
+        router.push(targetNext);
       } else {
-        // Confirmação de e-mail pode ser necessária dependendo da config do Supabase
-        setError(
-          'Conta criada! Se o envio de e-mail de confirmação estiver ativo no Supabase, verifique sua caixa de entrada antes de prosseguir.'
+        setStatusMessage(
+          'Conta criada! Verifique sua caixa de entrada para confirmar o e-mail antes de acessar o painel.'
         );
       }
     } catch (err: any) {
@@ -84,13 +98,25 @@ export default function SignUpPage() {
         <Card className="border-border shadow-xl">
           <CardContent className="pt-6">
             {error && (
-              <div className="mb-4 p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-start gap-2">
+              <div role="alert" className="mb-4 p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-start gap-2">
                 <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
                 <span>{error}</span>
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            {statusMessage && (
+              <div role="status" className="mb-4 p-3 rounded-lg bg-primary/10 border border-primary/20 text-foreground text-sm space-y-2">
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0 text-primary" />
+                  <span>{statusMessage}</span>
+                </div>
+                <Link href="/resend-confirmation" className="inline-block text-xs font-semibold text-primary hover:underline">
+                  Não recebeu? Reenviar confirmação
+                </Link>
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} data-hydrated={isHydrated ? 'true' : 'false'} className="space-y-4">
               <div>
                 <Label htmlFor="fullName" required>
                   Seu Nome Completo
@@ -141,6 +167,7 @@ export default function SignUpPage() {
                 variant="primary"
                 className="w-full mt-2"
                 isLoading={isLoading}
+                disabled={!isHydrated || isLoading}
               >
                 Cadastrar e Continuar
               </Button>
@@ -150,7 +177,10 @@ export default function SignUpPage() {
 
         <p className="text-center text-sm text-muted-foreground">
           Já possui uma conta?{' '}
-          <Link href="/login" className="text-primary font-semibold hover:underline">
+          <Link
+            href={nextPath ? `/login?next=${encodeURIComponent(nextPath)}` : '/login'}
+            className="text-primary font-semibold hover:underline"
+          >
             Faça login
           </Link>
         </p>

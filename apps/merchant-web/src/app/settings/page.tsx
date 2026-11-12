@@ -10,6 +10,7 @@ import {
   Settings2,
   Store,
   Truck,
+  Users,
 } from 'lucide-react';
 import { Badge, Card, CardContent, EmptyState } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
@@ -26,7 +27,8 @@ export default function SettingsHubPage() {
       can(Permissions.STORE_UPDATE) ||
       can(Permissions.TENANT_UPDATE) ||
       can(Permissions.TENANT_VIEW) ||
-      can(Permissions.STORE_VIEW));
+      can(Permissions.STORE_VIEW) ||
+      can(Permissions.TENANT_MEMBERS_MANAGE));
 
   if (!canAccessSettings) {
     return (
@@ -163,6 +165,42 @@ export default function SettingsHubPage() {
             </CardContent>
           </Card>
         </Link>
+
+        {can(Permissions.TENANT_MEMBERS_MANAGE) && (
+          <Link
+            href="/settings/team"
+            className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          >
+            <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+              <CardContent className="flex flex-col justify-between p-6">
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                      <Users className="h-6 w-6" />
+                    </span>
+                    <Badge variant="outline" className="border-amber-500/30 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                      RBAC e Lojas
+                    </Badge>
+                  </div>
+                  <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                    Equipe e acessos
+                  </h2>
+                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                    Convide funcionários por e-mail, defina funções e controle o acesso por unidade.
+                  </p>
+                </div>
+
+                <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground">
+                  <span>Membros e convites</span>
+                  <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400 group-hover:underline">
+                    Gerenciar
+                    <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+          </Link>
+        )}
       </div>
 
       {/* Propostas Arquiteturais (Pending Migration Gate) */}

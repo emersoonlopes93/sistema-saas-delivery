@@ -9,3 +9,5 @@ export * from './entitlements.js';
 export * from './audit.js';
 export * from './orders.js';
 export * from './delivery-areas.js';
+export * from './team.js';
+export * from './deliveries.js';

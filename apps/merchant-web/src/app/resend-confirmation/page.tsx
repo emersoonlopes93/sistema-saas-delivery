@@ -9,11 +9,16 @@ import { getSupabaseBrowserClient } from '@/lib/supabase';
 export default function ResendConfirmationPage() {
   const [email, setEmail] = React.useState('');
   const [loading, setLoading] = React.useState(false);
+  const [isHydrated, setIsHydrated] = React.useState(false);
   const [message, setMessage] = React.useState('');
+
+  React.useEffect(() => {
+    setIsHydrated(true);
+  }, []);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (loading) return;
+    if (!isHydrated || loading) return;
     setLoading(true);
     setMessage('');
     const client = getSupabaseBrowserClient();
@@ -45,10 +50,10 @@ export default function ResendConfirmationPage() {
         <h1 className="text-xl font-bold">Reenviar confirmação</h1>
         <p className="text-sm text-muted-foreground">Abra o novo link no mesmo navegador usado para solicitá-lo.</p>
         {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} data-hydrated={isHydrated ? 'true' : 'false'} className="space-y-4">
           <Label htmlFor="email" required>E-mail</Label>
           <Input id="email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} disabled={loading} />
-          <Button type="submit" className="w-full" isLoading={loading}>Enviar novo link</Button>
+          <Button type="submit" className="w-full" isLoading={loading} disabled={!isHydrated || loading}>Enviar novo link</Button>
         </form>
         <Link href="/login" className="text-sm text-primary hover:underline">Voltar ao login</Link>
       </CardContent></Card>

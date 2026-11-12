@@ -1,5 +1,12 @@
 import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
-import { CheckoutInput, OrderStatusTransition } from '@saas/contracts';
+import {
+  CheckoutInput,
+  OrderOperationalStatus,
+  OrderStatusTransition,
+  PublicOrderStatusHistoryItem,
+  PublicOrderTrackingResponse,
+  sanitizeDriverPublicDisplayName,
+} from '@saas/contracts';
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
@@ -55,22 +62,127 @@ export class OrdersService {
     return data;
   }
 
-  async publicTracking(token: string) {
-    const { data, error } = await this.db.from('orders').select('public_token,order_number,fulfillment_type,total_cents,payment_method,payment_status,operational_status,created_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents)').eq('public_token', token).maybeSingle();
+  async publicTracking(token: string): Promise<PublicOrderTrackingResponse> {
+    const { data, error } = await this.db
+      .from('orders')
+      .select(
+        'public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
+      )
+      .eq('public_token', token)
+      .maybeSingle();
     if (error) throw new InternalServerErrorException('Não foi possível consultar o pedido');
     if (!data) throw new NotFoundException('Pedido não encontrado');
-    return { publicToken: data.public_token, orderNumber: data.order_number, fulfillmentType: data.fulfillment_type, totalCents: data.total_cents, paymentMethod: data.payment_method, paymentStatus: data.payment_status, operationalStatus: data.operational_status, createdAt: data.created_at, storeName: (data.stores as any).name, items: data.order_items };
+
+    let driverDisplayName: string | null = null;
+    if (data.fulfillment_type === 'delivery' && data.assigned_driver_id) {
+      const { data: driverProfile } = await this.db
+        .from('profiles')
+        .select('full_name')
+        .eq('id', data.assigned_driver_id)
+        .maybeSingle();
+      driverDisplayName = sanitizeDriverPublicDisplayName(driverProfile?.full_name);
+    }
+
+    const rawHistory = Array.isArray((data as any).order_status_history)
+      ? [...(data as any).order_status_history]
+      : [];
+    rawHistory.sort((a: any, b: any) =>
+      String(a.created_at || '').localeCompare(String(b.created_at || '')),
+    );
+
+    const statusHistory: PublicOrderStatusHistoryItem[] = [
+      {
+        status: 'pending',
+        previousStatus: null,
+        timestamp: String(data.created_at),
+        reason: null,
+      },
+      ...rawHistory.map((entry: any) => ({
+        status: entry.new_status as OrderOperationalStatus,
+        previousStatus: (entry.previous_status ?? null) as OrderOperationalStatus | null,
+        timestamp: String(entry.created_at),
+        reason: entry.new_status === 'canceled' && entry.reason ? String(entry.reason) : null,
+      })),
+    ];
+
+    const rawItems = Array.isArray(data.order_items) ? data.order_items : [];
+    const items = rawItems.map((item: any) => ({
+      product_name: String(item.product_name),
+      variant_name: String(item.variant_name),
+      quantity: Number(item.quantity),
+      total_cents: Number(item.total_cents),
+      ...(Array.isArray(item.order_item_modifiers) && item.order_item_modifiers.length > 0
+        ? {
+            modifiers: item.order_item_modifiers.map((mod: any) => ({
+              option_name: String(mod.option_name),
+              quantity: Number(mod.quantity),
+            })),
+          }
+        : {}),
+    }));
+
+    return {
+      publicToken: String(data.public_token),
+      orderNumber: Number(data.order_number),
+      fulfillmentType: data.fulfillment_type as 'delivery' | 'pickup',
+      subtotalCents: Number((data as any).subtotal_cents ?? data.total_cents),
+      deliveryFeeCents: Number((data as any).delivery_fee_cents ?? 0),
+      totalCents: Number(data.total_cents),
+      paymentMethod: data.payment_method as 'cash' | 'card' | 'pix',
+      paymentStatus: data.payment_status as 'pending' | 'paid' | 'canceled' | 'refunded',
+      operationalStatus: data.operational_status as OrderOperationalStatus,
+      createdAt: String(data.created_at),
+      updatedAt: String((data as any).updated_at ?? data.created_at),
+      storeName: String((data.stores as any).name),
+      items,
+      delivery:
+        data.fulfillment_type === 'delivery'
+          ? {
+              driverAssigned: Boolean((data as any).assigned_driver_id),
+              driverDisplayName,
+              assignedAt: (data as any).assigned_driver_id
+                ? ((data as any).assigned_at ?? null)
+                : null,
+              zoneName: (data as any).delivery_zone_name ?? null,
+            }
+          : null,
+      statusHistory,
+    };
   }
 
   async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean }) {
-    let query = this.db.from('orders').select('id,order_number,customer_name,customer_phone,fulfillment_type,total_cents,payment_method,payment_status,operational_status,created_at', { count: 'exact' }).eq('tenant_id', tenantId).eq('store_id', storeId);
+    let query = this.db
+      .from('orders')
+      .select(
+        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+        { count: 'exact' }
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId);
     if (input.activeOnly) query = query.in('operational_status', ['pending', 'accepted', 'preparing', 'ready', 'dispatched']);
     if (input.status) query = query.eq('operational_status', input.status);
     if (input.fulfillment) query = query.eq('fulfillment_type', input.fulfillment);
-    if (input.search && /^\d+$/.test(input.search)) query = query.eq('order_number', Number(input.search));
-    else if (input.search) query = query.ilike('customer_name', `%${input.search.replace(/[%_]/g, '')}%`);
+    const normalizedSearch = input.search?.trim();
+    const numericSearch = normalizedSearch?.replace(/^#/, '');
+    if (numericSearch && /^\d+$/.test(numericSearch)) query = query.eq('order_number', Number(numericSearch));
+    else if (normalizedSearch) query = query.ilike('customer_name', `%${normalizedSearch.replace(/[%_]/g, '')}%`);
     const { data, error, count } = await query.order('created_at', { ascending: false }).range(input.offset, input.offset + input.limit - 1);
-    if (error) throw new InternalServerErrorException('Não foi possível listar pedidos'); return { items: data ?? [], total: count ?? 0 };
+    if (error) throw new InternalServerErrorException('Não foi possível listar pedidos');
+    const rows = data ?? [];
+    const driverIds = Array.from(new Set(rows.map((r: any) => r.assigned_driver_id).filter(Boolean))) as string[];
+    const driverMap = new Map<string, { id: string; full_name: string; email: string }>();
+    if (driverIds.length > 0) {
+      const { data: profiles } = await this.db.from('profiles').select('id,full_name,email').in('id', driverIds);
+      for (const p of profiles ?? []) {
+        driverMap.set(String(p.id), { id: String(p.id), full_name: String(p.full_name || ''), email: String(p.email || '') });
+      }
+    }
+    const items = rows.map((r: any) =>
+      r.assigned_driver_id
+        ? { ...r, assigned_driver: driverMap.get(String(r.assigned_driver_id)) ?? null }
+        : r,
+    );
+    return { items, total: count ?? 0 };
   }
   async updateSettings(tenantId: string, storeId: string, input: Record<string, unknown>) {
     const allowed = ['deliveryEnabled', 'pickupEnabled', 'cashEnabled', 'cardEnabled', 'pixEnabled'];
@@ -116,7 +228,25 @@ export class OrdersService {
   }
   async adminDetail(tenantId: string, storeId: string, id: string) {
     const { data, error } = await this.db.from('orders').select('*,order_items(*,order_item_modifiers(*,modifier_name:option_name)),payment_records(*),order_status_history(*)').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
-    if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado'); return data;
+    if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado');
+    if (!data.assigned_driver_id) return data;
+    const [{ data: assignments }, { data: driverProfile }] = await Promise.all([
+      this.db
+        .from('order_driver_assignments')
+        .select('id,previous_driver_id,driver_id,assigned_by_user_id,order_status,assignment_version,reason,created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('order_id', id)
+        .order('assignment_version', { ascending: false }),
+      this.db.from('profiles').select('id,full_name,email').eq('id', data.assigned_driver_id).maybeSingle(),
+    ]);
+    return {
+      ...data,
+      assigned_driver: driverProfile
+        ? { id: String(driverProfile.id), full_name: String(driverProfile.full_name || ''), email: String(driverProfile.email || '') }
+        : null,
+      order_driver_assignments: assignments ?? [],
+    };
   }
   async transition(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
     if (input.nextStatus === 'canceled') throw new BadRequestException('Use a operação de cancelamento');
