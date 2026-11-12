@@ -26,20 +26,10 @@ export class CustomersService {
     storeId: string,
     query: CustomersQuery,
   ): Promise<CustomersListResponse> {
-    // 1. Buscar todos os pedidos da loja para agregar por cliente
-    const { data: storeOrders, error: ordersError } = await this.db
-      .from('orders')
-      .select('id, customer_id, operational_status, total_cents, created_at, fulfillment_type')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId);
+    const PAGE_SIZE = 1000;
+    let batchOffset = 0;
 
-    if (ordersError) {
-      throw new BadRequestException('Erro ao consultar histórico de pedidos da loja: ' + ordersError.message);
-    }
-
-    const orderRows = storeOrders || [];
-
-    // Agrupar pedidos por customer_id
+    // Agrupar pedidos por customer_id com paginação segura contra limites da Data API
     const customerOrdersMap = new Map<string, {
       totalOrders: number;
       validOrders: number;
@@ -49,38 +39,80 @@ export class CustomersService {
       lastOrderAt: string | null;
     }>();
 
-    for (const ord of orderRows) {
-      const cid = ord.customer_id;
-      if (!cid) continue;
+    // Filtro de período direto no banco para evitar transferência desnecessária
+    const now = new Date();
+    let cutoffIso: string | null = null;
+    if (query.period !== 'all') {
+      const daysMap: Record<string, number> = {
+        '7d': 7,
+        '30d': 30,
+        '90d': 90,
+        '180d': 180,
+      };
+      const days = daysMap[query.period] || 30;
+      const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+      cutoffIso = cutoff.toISOString();
+    }
 
-      let agg = customerOrdersMap.get(cid);
-      if (!agg) {
-        agg = {
-          totalOrders: 0,
-          validOrders: 0,
-          canceledOrders: 0,
-          totalSpentCents: 0,
-          firstOrderAt: ord.created_at,
-          lastOrderAt: ord.created_at,
-        };
-        customerOrdersMap.set(cid, agg);
+    while (true) {
+      let ordersQuery = this.db
+        .from('orders')
+        .select('id, customer_id, operational_status, total_cents, created_at, fulfillment_type')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId);
+
+      if (cutoffIso) {
+        ordersQuery = ordersQuery.gte('created_at', cutoffIso);
       }
 
-      agg.totalOrders += 1;
-      const isCanceled = ord.operational_status === 'canceled';
-      if (isCanceled) {
-        agg.canceledOrders += 1;
-      } else {
-        agg.validOrders += 1;
-        agg.totalSpentCents += Number(ord.total_cents || 0);
+      const { data: storeOrders, error: ordersError } = await ordersQuery
+        .order('created_at', { ascending: false })
+        .range(batchOffset, batchOffset + PAGE_SIZE - 1);
+
+      if (ordersError) {
+        throw new BadRequestException('Erro ao consultar histórico de pedidos da loja: ' + ordersError.message);
       }
 
-      if (!agg.firstOrderAt || new Date(ord.created_at) < new Date(agg.firstOrderAt)) {
-        agg.firstOrderAt = ord.created_at;
+      const orderRows = storeOrders || [];
+
+      for (const ord of orderRows) {
+        const cid = ord.customer_id;
+        if (!cid) continue;
+
+        let agg = customerOrdersMap.get(cid);
+        if (!agg) {
+          agg = {
+            totalOrders: 0,
+            validOrders: 0,
+            canceledOrders: 0,
+            totalSpentCents: 0,
+            firstOrderAt: ord.created_at,
+            lastOrderAt: ord.created_at,
+          };
+          customerOrdersMap.set(cid, agg);
+        }
+
+        agg.totalOrders += 1;
+        const isCanceled = ord.operational_status === 'canceled';
+        if (isCanceled) {
+          agg.canceledOrders += 1;
+        } else {
+          agg.validOrders += 1;
+          agg.totalSpentCents += Number(ord.total_cents || 0);
+        }
+
+        if (!agg.firstOrderAt || new Date(ord.created_at) < new Date(agg.firstOrderAt)) {
+          agg.firstOrderAt = ord.created_at;
+        }
+        if (!agg.lastOrderAt || new Date(ord.created_at) > new Date(agg.lastOrderAt)) {
+          agg.lastOrderAt = ord.created_at;
+        }
       }
-      if (!agg.lastOrderAt || new Date(ord.created_at) > new Date(agg.lastOrderAt)) {
-        agg.lastOrderAt = ord.created_at;
+
+      if (orderRows.length < PAGE_SIZE) {
+        break;
       }
+      batchOffset += PAGE_SIZE;
     }
 
     const customerIds = Array.from(customerOrdersMap.keys());
@@ -103,18 +135,25 @@ export class CustomersService {
       };
     }
 
-    // 2. Buscar cadastros dos clientes pertencentes ao tenant
-    const { data: customersData, error: customersError } = await this.db
-      .from('customers')
-      .select('id, name, phone, created_at, updated_at')
-      .eq('tenant_id', tenantId)
-      .in('id', customerIds);
+    // 2. Buscar cadastros dos clientes pertencentes ao tenant em lotes seguros
+    const customersMap = new Map<string, any>();
+    const CUST_BATCH_SIZE = 500;
+    for (let i = 0; i < customerIds.length; i += CUST_BATCH_SIZE) {
+      const slice = customerIds.slice(i, i + CUST_BATCH_SIZE);
+      const { data: customersData, error: customersError } = await this.db
+        .from('customers')
+        .select('id, name, phone, created_at, updated_at')
+        .eq('tenant_id', tenantId)
+        .in('id', slice);
 
-    if (customersError) {
-      throw new BadRequestException('Erro ao carregar clientes: ' + customersError.message);
+      if (customersError) {
+        throw new BadRequestException('Erro ao carregar clientes: ' + customersError.message);
+      }
+
+      for (const c of customersData || []) {
+        customersMap.set(c.id, c);
+      }
     }
-
-    const customersMap = new Map((customersData || []).map(c => [c.id, c]));
 
     // 3. Montar lista consolidada de CustomerSummary
     const allSummaries: CustomerSummary[] = [];
@@ -156,7 +195,6 @@ export class CustomersService {
     }
 
     // Filtro de período (baseado na última compra)
-    const now = new Date();
     if (query.period !== 'all') {
       const daysMap: Record<string, number> = {
         '7d': 7,
@@ -231,7 +269,30 @@ export class CustomersService {
     storeId: string,
     customerId: string,
   ): Promise<CustomerDetail> {
-    // 1. Buscar dados cadastrais do cliente garantindo tenant isolation
+    // 1. Buscar pedidos do cliente na loja com limite seguro (50 pedidos mais recentes)
+    // Isolamento estrito entre lojas: acesso exige vínculo comprovado com a unidade ativa
+    const { data: orders, error: ordersError } = await this.db
+      .from('orders')
+      .select('id, order_number, operational_status, fulfillment_type, total_cents, created_at, delivery_zone_name, order_items(id)')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('customer_id', customerId)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (ordersError) {
+      throw new BadRequestException('Erro ao carregar pedidos do cliente: ' + ordersError.message);
+    }
+
+    const orderList = orders || [];
+
+    // Se o cliente não possui pedidos nesta unidade, rejeitar com 404
+    // sem expor dados cadastrais (nome, telefone) a lojas sem relacionamento comercial
+    if (orderList.length === 0) {
+      throw new NotFoundException('Cliente não encontrado nesta unidade');
+    }
+
+    // 2. Buscar dados cadastrais do cliente garantindo tenant isolation
     const { data: customer, error: custError } = await this.db
       .from('customers')
       .select('id, tenant_id, name, phone, created_at, updated_at')
@@ -245,21 +306,6 @@ export class CustomersService {
     if (!customer) {
       throw new NotFoundException('Cliente não encontrado');
     }
-
-    // 2. Buscar pedidos do cliente na loja com detalhes
-    const { data: orders, error: ordersError } = await this.db
-      .from('orders')
-      .select('id, order_number, operational_status, fulfillment_type, total_cents, created_at, delivery_zone_name, order_items(id)')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('customer_id', customerId)
-      .order('created_at', { ascending: false });
-
-    if (ordersError) {
-      throw new BadRequestException('Erro ao carregar pedidos do cliente: ' + ordersError.message);
-    }
-
-    const orderList = orders || [];
 
     // 3. Agregar métricas do cliente nesta loja
     let totalOrders = 0;

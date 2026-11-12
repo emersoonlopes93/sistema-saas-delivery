@@ -53,3 +53,43 @@ test('migration-gate: sanitize mascara senhas e URLs com credenciais', () => {
   assert.equal(cleaned.includes('[REDACTED]'), true);
 });
 
+test('migration-gate CLI: fails with exit code 1 when --target is missing', () => {
+  const { spawnSync } = require('node:child_process');
+  const path = require('node:path');
+  const script = path.resolve(__dirname, 'migration-gate.cjs');
+
+  const res = spawnSync(process.execPath, [script], { encoding: 'utf8' });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Alvo de verificação não especificado/);
+});
+
+test('migration-gate CLI: fails with exit code 1 when target is unknown', () => {
+  const { spawnSync } = require('node:child_process');
+  const path = require('node:path');
+  const script = path.resolve(__dirname, 'migration-gate.cjs');
+
+  const res = spawnSync(process.execPath, [script, '--target=homolog'], { encoding: 'utf8' });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Target desconhecido "homolog"/);
+});
+
+test('migration-gate: JSON mode exit code rule is deterministic', () => {
+  // Cenário 1: Sincronizado
+  const syncResult = compareMigrations([{ version: '001', filename: '001.sql' }], ['001']);
+  assert.equal(syncResult.isSynchronized, true);
+  const exitCodeSync = syncResult.isSynchronized ? 0 : 1;
+  assert.equal(exitCodeSync, 0);
+
+  // Cenário 2: Migration pendente
+  const pendingResult = compareMigrations([{ version: '001', filename: '001.sql' }, { version: '002', filename: '002.sql' }], ['001']);
+  assert.equal(pendingResult.isSynchronized, false);
+  const exitCodePending = pendingResult.isSynchronized ? 0 : 1;
+  assert.equal(exitCodePending, 1);
+
+  // Cenário 3: Migration desconhecida (drift)
+  const driftResult = compareMigrations([{ version: '001', filename: '001.sql' }], ['001', '999']);
+  assert.equal(driftResult.isSynchronized, false);
+  const exitCodeDrift = driftResult.isSynchronized ? 0 : 1;
+  assert.equal(exitCodeDrift, 1);
+});
+

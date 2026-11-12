@@ -118,10 +118,11 @@ async function createPublicOrder(request, tenantSlug, storeSlug, setup, opts) {
 }
 
 async function uiLogin(page, email, password) {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('http://127.0.0.1:3000/login', { waitUntil: 'networkidle' });
   await page.fill('#email', email);
   await page.fill('#password', password);
-  await page.getByRole('button', { name: 'Entrar' }).click();
+  await page.getByRole('button', { name: /entrar/i }).click();
   await page.waitForURL('**/dashboard', { timeout: 30000 });
 }
 

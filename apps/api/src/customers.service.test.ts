@@ -8,33 +8,74 @@ function createMockSupabase(options: {
   customerDetail?: any;
   ordersDetail?: any[];
 }) {
-  const orders = options.orders || [];
+  const allOrders = [...(options.orders || []), ...(options.ordersDetail || [])];
   const customers = options.customers || [];
   const customerDetail = options.customerDetail || null;
-  const ordersDetail = options.ordersDetail || [];
 
   return {
     getAdminClient: () => ({
       from: (table: string) => {
         if (table === 'orders') {
           const createQueryBuilder = () => {
-            const filters: Record<string, string> = {};
+            const filters: Record<string, any> = {};
+            let gteFilter: { field: string; val: any } | null = null;
+            let sortField: string | null = null;
+            let sortAsc = false;
+            let rangeSlice: [number, number] | null = null;
+            let limitNum: number | null = null;
+
+            const execute = () => {
+              let matched = allOrders.filter(o => {
+                const matchEq = Object.entries(filters).every(([k, v]) => o[k] === v);
+                const matchGte = gteFilter ? o[gteFilter.field] >= gteFilter.val : true;
+                return matchEq && matchGte;
+              });
+
+              if (sortField) {
+                matched.sort((a, b) => {
+                  const valA = a[sortField!];
+                  const valB = b[sortField!];
+                  if (valA < valB) return sortAsc ? -1 : 1;
+                  if (valA > valB) return sortAsc ? 1 : -1;
+                  return 0;
+                });
+              }
+
+              if (rangeSlice) {
+                matched = matched.slice(rangeSlice[0], rangeSlice[1] + 1);
+              } else if (limitNum !== null) {
+                matched = matched.slice(0, limitNum);
+              }
+
+              return { data: matched, error: null };
+            };
+
             const builder: any = {
               eq: (field: string, val: string) => {
                 filters[field] = val;
                 return builder;
               },
-              order: () => {
-                const matched = ordersDetail.filter(o => {
-                  return Object.entries(filters).every(([k, v]) => o[k] === v);
-                });
-                return Promise.resolve({ data: matched, error: null });
+              gte: (field: string, val: any) => {
+                gteFilter = { field, val };
+                return builder;
+              },
+              order: (field?: string, opts?: { ascending?: boolean }) => {
+                if (field) {
+                  sortField = field;
+                  sortAsc = !!opts?.ascending;
+                }
+                return builder;
+              },
+              range: (from: number, to: number) => {
+                rangeSlice = [from, to];
+                return Promise.resolve(execute());
+              },
+              limit: (n: number) => {
+                limitNum = n;
+                return Promise.resolve(execute());
               },
               then: (resolve: any, reject: any) => {
-                const matched = orders.filter(o => {
-                  return Object.entries(filters).every(([k, v]) => o[k] === v);
-                });
-                return Promise.resolve({ data: matched, error: null }).then(resolve, reject);
+                return Promise.resolve(execute()).then(resolve, reject);
               },
             };
             return builder;
@@ -48,14 +89,12 @@ function createMockSupabase(options: {
         if (table === 'customers') {
           const createCustBuilder = () => {
             const filters: Record<string, string> = {};
-            let inList: { field: string; ids: string[] } | null = null;
             const builder: any = {
               eq: (field: string, val: string) => {
                 filters[field] = val;
                 return builder;
               },
               in: (field: string, ids: string[]) => {
-                inList = { field, ids };
                 const matched = customers.filter(c => {
                   const matchFilter = Object.entries(filters).every(([k, v]) => c[k] === v);
                   const matchIn = ids.includes(c.id);
@@ -64,13 +103,11 @@ function createMockSupabase(options: {
                 return Promise.resolve({ data: matched, error: null });
               },
               maybeSingle: () => {
-                if (
-                  customerDetail &&
-                  Object.entries(filters).every(([k, v]) => customerDetail[k] === v)
-                ) {
-                  return Promise.resolve({ data: customerDetail, error: null });
-                }
-                return Promise.resolve({ data: null, error: null });
+                const allCusts = customerDetail ? [customerDetail, ...customers] : customers;
+                const found = allCusts.find(c =>
+                  Object.entries(filters).every(([k, v]) => c[k] === v)
+                );
+                return Promise.resolve({ data: found || null, error: null });
               },
             };
             return builder;
@@ -404,5 +441,128 @@ test('CustomersController: validates query parameters and invokes service', asyn
     () => controller.list(req, '20', '0', undefined, 'invalid_period'),
     { name: 'BadRequestException' },
   );
+});
+
+test('CustomersService.getDetail: rejects access from a different store of the same tenant with 404 NotFoundException (store isolation)', async () => {
+  const tenantId = 't-tenant-alpha';
+  const store1 = 's-store-matriz';
+  const store2 = 's-store-filial';
+  const customerId = 'cust-isolated-1';
+
+  const customerDetail = {
+    id: customerId,
+    tenant_id: tenantId,
+    name: 'Cliente Confidencial',
+    phone: '11987654321',
+    created_at: '2026-11-01T10:00:00Z',
+    updated_at: '2026-11-01T10:00:00Z',
+  };
+
+  // Pedido existe apenas na loja 1 (Matriz)
+  const ordersDetail = [
+    {
+      id: 'ord-matriz-1',
+      order_number: 101,
+      tenant_id: tenantId,
+      store_id: store1,
+      customer_id: customerId,
+      operational_status: 'delivered',
+      fulfillment_type: 'delivery',
+      total_cents: 6500,
+      created_at: '2026-11-05T12:00:00Z',
+      order_items: [{ id: 'item-1' }],
+    },
+  ];
+
+  const service = new CustomersService(
+    createMockSupabase({ customerDetail, ordersDetail }),
+  );
+
+  // Acesso pela loja 1 (Matriz) que tem pedidos deve funcionar
+  const detail = await service.getDetail(tenantId, store1, customerId);
+  assert.equal(detail.customer.name, 'Cliente Confidencial');
+  assert.equal(detail.customer.totalOrders, 1);
+  assert.equal(detail.orders.length, 1);
+
+  // Acesso pela loja 2 (Filial) do mesmo tenant sem pedidos DEVE ser rejeitado com 404
+  await assert.rejects(
+    () => service.getDetail(tenantId, store2, customerId),
+    (err: any) => {
+      assert.equal(err.name, 'NotFoundException');
+      assert.match(err.message, /Cliente não encontrado nesta unidade/i);
+      return true;
+    },
+  );
+});
+
+test('CustomersService.listAdmin: handles volume exceeding 1,000 orders without truncating metrics', async () => {
+  const tenantId = 't-large-tenant';
+  const storeId = 's-large-store';
+
+  // Gerar 1.250 pedidos simulados para testar além do limite de 1.000 da Data API
+  // 800 para cust-1 e 450 para cust-2
+  const largeOrders = [];
+  const baseTime = new Date('2026-11-12T12:00:00Z').getTime();
+
+  for (let i = 0; i < 800; i++) {
+    largeOrders.push({
+      id: `ord-c1-${i}`,
+      tenant_id: tenantId,
+      store_id: storeId,
+      customer_id: 'cust-bulk-1',
+      operational_status: 'delivered',
+      total_cents: 2000,
+      created_at: new Date(baseTime - i * 60000).toISOString(),
+      fulfillment_type: 'delivery',
+    });
+  }
+
+  for (let i = 0; i < 450; i++) {
+    largeOrders.push({
+      id: `ord-c2-${i}`,
+      tenant_id: tenantId,
+      store_id: storeId,
+      customer_id: 'cust-bulk-2',
+      operational_status: 'delivered',
+      total_cents: 3000,
+      created_at: new Date(baseTime - (800 + i) * 60000).toISOString(),
+      fulfillment_type: 'pickup',
+    });
+  }
+
+  const mockCustomers = [
+    { id: 'cust-bulk-1', tenant_id: tenantId, name: 'Cliente Volume 1', phone: '11900000001' },
+    { id: 'cust-bulk-2', tenant_id: tenantId, name: 'Cliente Volume 2', phone: '11900000002' },
+  ];
+
+  const service = new CustomersService(
+    createMockSupabase({ orders: largeOrders, customers: mockCustomers }),
+  );
+
+  const res = await service.listAdmin(tenantId, storeId, {
+    limit: 20,
+    offset: 0,
+    period: 'all',
+    frequency: 'all',
+  });
+
+  // Ambas as métricas e agregação devem conter exatamente a totalidade dos 1.250 pedidos
+  assert.equal(res.total, 2);
+  assert.equal(res.metrics.totalCustomers, 2);
+  assert.equal(res.metrics.recurrentCustomers, 2);
+  assert.equal(res.metrics.totalOrders, 1250);
+  // (800 * 2000) + (450 * 3000) = 1.600.000 + 1.350.000 = 2.950.000 centavos
+  assert.equal(res.metrics.totalSpentCents, 2950000);
+  assert.equal(res.metrics.avgTicketCents, Math.round(2950000 / 1250));
+
+  const c1 = res.data.find(c => c.id === 'cust-bulk-1');
+  assert.ok(c1);
+  assert.equal(c1.totalOrders, 800);
+  assert.equal(c1.totalSpentCents, 1600000);
+
+  const c2 = res.data.find(c => c.id === 'cust-bulk-2');
+  assert.ok(c2);
+  assert.equal(c2.totalOrders, 450);
+  assert.equal(c2.totalSpentCents, 1350000);
 });
 

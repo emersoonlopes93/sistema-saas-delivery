@@ -180,7 +180,11 @@ async function queryLocalVersions(options = {}) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const targetArg = args.find(a => a.startsWith('--target='))?.split('=')[1] || 'dev';
+  const targetMatch = args.find(a => a.startsWith('--target='));
+  if (!targetMatch) {
+    throw new Error('Alvo de verificação não especificado. É obrigatório informar explicitamente --target=dev ou --target=local.');
+  }
+  const targetArg = targetMatch.split('=')[1];
   const jsonMode = args.includes('--json');
 
   const localMigrations = getLocalMigrations();
@@ -191,7 +195,7 @@ async function main() {
   } else if (targetArg === 'local') {
     remoteData = await queryLocalVersions();
   } else {
-    throw new Error(`Target desconhecido "${targetArg}". Use --target=dev ou --target=local.`);
+    throw new Error(`Target desconhecido "${targetArg}". É obrigatório informar explicitamente --target=dev ou --target=local.`);
   }
 
   const result = compareMigrations(localMigrations, remoteData.versions);
@@ -207,6 +211,7 @@ async function main() {
       untrackedCount: result.untracked.length,
       untracked: result.untracked,
     }, null, 2));
+    process.exit(result.isSynchronized ? 0 : 1);
   } else {
     console.log('================================================================');
     console.log(` GATE DE MIGRATIONS — SISTEMA SAAS DELIVERY`);
@@ -235,13 +240,16 @@ async function main() {
     }
 
     if (result.isSynchronized) {
-      console.log(' [OK] STATUS: SCHEMA 100% SINCRONIZADO. AMBIENTE PRONTO.');
+      console.log(` [OK] STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (${result.applied.length}/${localMigrations.length}).`);
+      console.log(' Nenhuma migration pendente ou não rastreada no banco alvo.');
+      console.log(' NOTA: O gate valida o histórico de versões aplicadas; a integridade física');
+      console.log(' de tabelas, índices e funções deve ser monitorada continuamente.');
       console.log('================================================================');
       process.exit(0);
     } else {
-      console.log(' [BLOQUEIO] STATUS: DIVERGÊNCIA DE SCHEMA DETECTADA.');
-      console.log(' O ambiente alvo NÃO está pronto para novos módulos dependentes.');
-      console.log(' É necessária a aplicação autorizada das migrations pendentes.');
+      console.log(' [BLOQUEIO] STATUS: DIVERGÊNCIA NO HISTÓRICO DE MIGRATIONS DETECTADA.');
+      console.log(' O banco alvo NÃO possui todas as migrations versionadas no repositório.');
+      console.log(' É necessária a aplicação das migrations pendentes ou resolução de drift.');
       console.log('================================================================');
       process.exit(1);
     }
