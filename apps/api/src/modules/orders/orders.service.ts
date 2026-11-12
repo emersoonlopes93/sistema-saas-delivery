@@ -66,7 +66,7 @@ export class OrdersService {
     let query = this.db
       .from('orders')
       .select(
-        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
         { count: 'exact' }
       )
       .eq('tenant_id', tenantId)
@@ -79,7 +79,22 @@ export class OrdersService {
     if (numericSearch && /^\d+$/.test(numericSearch)) query = query.eq('order_number', Number(numericSearch));
     else if (normalizedSearch) query = query.ilike('customer_name', `%${normalizedSearch.replace(/[%_]/g, '')}%`);
     const { data, error, count } = await query.order('created_at', { ascending: false }).range(input.offset, input.offset + input.limit - 1);
-    if (error) throw new InternalServerErrorException('Não foi possível listar pedidos'); return { items: data ?? [], total: count ?? 0 };
+    if (error) throw new InternalServerErrorException('Não foi possível listar pedidos');
+    const rows = data ?? [];
+    const driverIds = Array.from(new Set(rows.map((r: any) => r.assigned_driver_id).filter(Boolean))) as string[];
+    const driverMap = new Map<string, { id: string; full_name: string; email: string }>();
+    if (driverIds.length > 0) {
+      const { data: profiles } = await this.db.from('profiles').select('id,full_name,email').in('id', driverIds);
+      for (const p of profiles ?? []) {
+        driverMap.set(String(p.id), { id: String(p.id), full_name: String(p.full_name || ''), email: String(p.email || '') });
+      }
+    }
+    const items = rows.map((r: any) =>
+      r.assigned_driver_id
+        ? { ...r, assigned_driver: driverMap.get(String(r.assigned_driver_id)) ?? null }
+        : r,
+    );
+    return { items, total: count ?? 0 };
   }
   async updateSettings(tenantId: string, storeId: string, input: Record<string, unknown>) {
     const allowed = ['deliveryEnabled', 'pickupEnabled', 'cashEnabled', 'cardEnabled', 'pixEnabled'];
@@ -125,7 +140,25 @@ export class OrdersService {
   }
   async adminDetail(tenantId: string, storeId: string, id: string) {
     const { data, error } = await this.db.from('orders').select('*,order_items(*,order_item_modifiers(*,modifier_name:option_name)),payment_records(*),order_status_history(*)').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
-    if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado'); return data;
+    if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado');
+    if (!data.assigned_driver_id) return data;
+    const [{ data: assignments }, { data: driverProfile }] = await Promise.all([
+      this.db
+        .from('order_driver_assignments')
+        .select('id,previous_driver_id,driver_id,assigned_by_user_id,order_status,assignment_version,reason,created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('order_id', id)
+        .order('assignment_version', { ascending: false }),
+      this.db.from('profiles').select('id,full_name,email').eq('id', data.assigned_driver_id).maybeSingle(),
+    ]);
+    return {
+      ...data,
+      assigned_driver: driverProfile
+        ? { id: String(driverProfile.id), full_name: String(driverProfile.full_name || ''), email: String(driverProfile.email || '') }
+        : null,
+      order_driver_assignments: assignments ?? [],
+    };
   }
   async transition(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
     if (input.nextStatus === 'canceled') throw new BadRequestException('Use a operação de cancelamento');

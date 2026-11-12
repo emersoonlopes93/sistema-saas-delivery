@@ -23,7 +23,7 @@ import {
   cn,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
-import type { OrderOperationalStatus } from '@saas/contracts';
+import type { DeliveryDriverSummary, OrderOperationalStatus } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 import { PageHeader } from '@/components/page-header';
@@ -36,7 +36,12 @@ import {
   ORDER_STATUS_LABELS,
   type OrderRecord,
 } from './order-kanban';
-import { OrderCancelModal, OrderDetailModal } from './order-modals';
+import {
+  OrderAssignDriverModal,
+  OrderCancelModal,
+  OrderDetailModal,
+  type AssignDriverTarget,
+} from './order-modals';
 
 type ViewMode = 'kanban' | 'list';
 const LIST_PAGE_SIZE = 20;
@@ -47,6 +52,7 @@ export default function OrdersPage() {
   const canViewOrders = can(Permissions.ORDERS_VIEW);
   const canUpdateStatus = can(Permissions.ORDERS_UPDATE_STATUS);
   const canCancel = can(Permissions.ORDERS_CANCEL);
+  const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
 
   const [viewMode, setViewMode] = React.useState<ViewMode>('kanban');
   const [showClosed, setShowClosed] = React.useState(true);
@@ -72,6 +78,10 @@ export default function OrdersPage() {
   const [detail, setDetail] = React.useState<OrderRecord | null>(null);
   const [cancelTarget, setCancelTarget] = React.useState<OrderRecord | null>(null);
   const [cancelReason, setCancelReason] = React.useState('');
+  const [storeDrivers, setStoreDrivers] = React.useState<DeliveryDriverSummary[]>([]);
+  const [assignTarget, setAssignTarget] = React.useState<AssignDriverTarget | null>(null);
+  const [assignBusy, setAssignBusy] = React.useState(false);
+  const [assignError, setAssignError] = React.useState('');
   const [draggingOrder, setDraggingOrder] = React.useState<OrderRecord | null>(null);
   const [dragOverStage, setDragOverStage] = React.useState<OrderOperationalStatus | null>(null);
 
@@ -114,10 +124,32 @@ export default function OrdersPage() {
     setDetail(null);
     setCancelTarget(null);
     setCancelReason('');
+    setStoreDrivers([]);
+    setAssignTarget(null);
+    setAssignError('');
     setNotice('');
     setError('');
     setLastUpdatedAt(null);
   }, [scopeKey]);
+
+  const loadStoreDrivers = React.useCallback(async () => {
+    if (!tenantId || !storeId || !canDispatchDeliveries) return;
+    const capturedScope = `${tenantId}:${storeId}`;
+    try {
+      const drivers = await apiClient<DeliveryDriverSummary[]>('/deliveries/drivers', {
+        tenantId,
+        storeId,
+      });
+      if (activeScopeRef.current !== capturedScope) return;
+      setStoreDrivers(Array.isArray(drivers) ? drivers : []);
+    } catch {
+      // Non-blocking for orders page
+    }
+  }, [tenantId, storeId, canDispatchDeliveries]);
+
+  React.useEffect(() => {
+    void loadStoreDrivers();
+  }, [loadStoreDrivers]);
 
   const loadOrders = React.useCallback(
     async (silent = false) => {
@@ -362,6 +394,59 @@ export default function OrdersPage() {
     dismissHighlight(order.id);
     setCancelReason('');
     setCancelTarget(order);
+  };
+
+  const requestAssignDriver = (order: OrderRecord) => {
+    dismissHighlight(order.id);
+    setAssignError('');
+    void loadStoreDrivers();
+    setAssignTarget({
+      id: order.id,
+      orderNumber: order.order_number,
+      assignedDriverId: order.assigned_driver_id ?? null,
+      assignedDriverName: order.assigned_driver?.full_name || order.assigned_driver?.email || null,
+      assignmentVersion: typeof order.assignment_version === 'number' ? order.assignment_version : 0,
+    });
+  };
+
+  const handleConfirmAssignDriver = async (driverId: string, reason: string) => {
+    if (!tenantId || !storeId || !assignTarget) return;
+    setAssignBusy(true);
+    setAssignError('');
+    try {
+      await apiClient(`/deliveries/orders/${assignTarget.id}/assign`, {
+        method: 'POST',
+        tenantId,
+        storeId,
+        body: JSON.stringify({
+          driverId,
+          expectedAssignmentVersion: assignTarget.assignmentVersion,
+          ...(reason.trim() ? { reason: reason.trim() } : {}),
+        }),
+      });
+      setNotice(
+        assignTarget.assignedDriverId
+          ? `Entregador do pedido #${assignTarget.orderNumber} reatribuído com sucesso.`
+          : `Entregador atribuído ao pedido #${assignTarget.orderNumber}.`,
+      );
+      const targetOrderId = assignTarget.id;
+      setAssignTarget(null);
+      await Promise.all([loadOrders(true), loadStoreDrivers()]);
+      if (detail?.id === targetOrderId) {
+        const updatedDetail = await apiClient<OrderRecord>(`/orders/${targetOrderId}`, {
+          tenantId,
+          storeId,
+        });
+        setDetail(updatedDetail);
+      }
+    } catch (caught) {
+      setAssignError(
+        caught instanceof Error ? caught.message : 'Não foi possível atribuir o entregador.',
+      );
+      await Promise.all([loadOrders(true), loadStoreDrivers()]);
+    } finally {
+      setAssignBusy(false);
+    }
   };
 
   const applySearchSubmit = (e: React.FormEvent) => {
@@ -693,10 +778,12 @@ export default function OrdersPage() {
                             }
                             canUpdateStatus={canUpdateStatus}
                             canCancel={canCancel}
+                            canDispatchDeliveries={canDispatchDeliveries}
                             nowMs={nowMs}
                             onOpenDetail={(target) => void openDetail(target)}
                             onTransition={(target, next) => void transitionOrder(target, next)}
                             onRequestCancel={requestCancel}
+                            onRequestAssignDriver={requestAssignDriver}
                             onDismissHighlight={dismissHighlight}
                             onDragStartOrder={setDraggingOrder}
                             onDragEndOrder={() => {
@@ -734,10 +821,12 @@ export default function OrdersPage() {
                     showStatusBadge
                     canUpdateStatus={canUpdateStatus}
                     canCancel={canCancel}
+                    canDispatchDeliveries={canDispatchDeliveries}
                     nowMs={nowMs}
                     onOpenDetail={(target) => void openDetail(target)}
                     onTransition={(target, next) => void transitionOrder(target, next)}
                     onRequestCancel={requestCancel}
+                    onRequestAssignDriver={requestAssignDriver}
                     onDismissHighlight={dismissHighlight}
                   />
                 ))}
@@ -774,9 +863,11 @@ export default function OrdersPage() {
         busy={busyId === detail?.id}
         canUpdateStatus={canUpdateStatus}
         canCancel={canCancel}
+        canDispatchDeliveries={canDispatchDeliveries}
         onClose={() => setDetail(null)}
         onTransition={(target, next) => void transitionOrder(target, next)}
         onRequestCancel={requestCancel}
+        onRequestAssignDriver={requestAssignDriver}
       />
 
       <OrderCancelModal
@@ -789,6 +880,18 @@ export default function OrdersPage() {
           setCancelReason('');
         }}
         onConfirm={(target, reason) => void transitionOrder(target, 'canceled', reason)}
+      />
+
+      <OrderAssignDriverModal
+        target={assignTarget}
+        drivers={storeDrivers}
+        busy={assignBusy}
+        error={assignError}
+        onClose={() => {
+          setAssignTarget(null);
+          setAssignError('');
+        }}
+        onConfirm={(driverId, reason) => void handleConfirmAssignDriver(driverId, reason)}
       />
     </div>
   );

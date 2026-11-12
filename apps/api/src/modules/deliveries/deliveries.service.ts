@@ -1,0 +1,635 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import type { z } from 'zod';
+import {
+  assignOrderDriverSchema,
+  deliveryStatusTransitionSchema,
+  type DeliveriesOverviewResponse,
+  type DeliveryAssignmentHistoryItem,
+  type DeliveryDriverRef,
+  type DeliveryDriverSummary,
+  type DeliveryOrderItem,
+  type DriverMyOrdersResponse,
+  type OrderFulfillmentType,
+  type OrderOperationalStatus,
+  type RoleCode,
+} from '@saas/contracts';
+import { hasPermission, Permissions } from '@saas/permissions';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+
+const ACTIVE_DELIVERY_STATUSES = ['accepted', 'preparing', 'ready', 'dispatched'] as const;
+const AWAITING_ASSIGNMENT_STATUSES = ['accepted', 'preparing', 'ready'] as const;
+
+const STATUS_PRIORITY: Record<string, number> = {
+  ready: 0,
+  preparing: 1,
+  accepted: 2,
+  dispatched: 3,
+};
+
+@Injectable()
+export class DeliveriesService {
+  private readonly logger = new Logger(DeliveriesService.name);
+
+  constructor(private readonly supabaseService: SupabaseService) {}
+
+  private get db() {
+    return this.supabaseService.getAdminClient();
+  }
+
+  private parseOrThrow<T>(schema: z.ZodType<T>, raw: unknown, message: string): T {
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) {
+      const flattened = parsed.error.flatten();
+      throw new BadRequestException({
+        message,
+        errors: flattened.fieldErrors,
+        formErrors: flattened.formErrors,
+      });
+    }
+    return parsed.data;
+  }
+
+  private async recordAudit(
+    tenantId: string,
+    userId: string,
+    action: string,
+    entityId: string,
+    oldValues: Record<string, unknown> | null,
+    newValues: Record<string, unknown> | null,
+  ): Promise<void> {
+    const { error } = await this.db.from('audit_logs').insert({
+      tenant_id: tenantId,
+      user_id: userId,
+      action,
+      entity_type: 'orders',
+      entity_id: entityId,
+      old_values: oldValues,
+      new_values: newValues,
+    });
+    if (error) {
+      this.logger.error(`Falha ao registrar auditoria ${action} (${tenantId}): ${error.code}`);
+    }
+  }
+
+  private mapOrderRow(
+    row: Record<string, any>,
+    driverMap: Map<string, DeliveryDriverRef>,
+  ): DeliveryOrderItem {
+    const assignedDriverId = (row.assigned_driver_id as string | null) ?? null;
+    const items = Array.isArray(row.order_items) ? row.order_items : [];
+    return {
+      id: String(row.id),
+      orderNumber: Number(row.order_number),
+      customerName: String(row.customer_name || ''),
+      customerPhone: String(row.customer_phone || ''),
+      fulfillmentType: row.fulfillment_type as OrderFulfillmentType,
+      deliveryZoneName: (row.delivery_zone_name as string | null) ?? null,
+      deliveryAddress: (row.delivery_address as Record<string, unknown> | null) ?? null,
+      deliveryFeeCents: Number(row.delivery_fee_cents ?? 0),
+      totalCents: Number(row.total_cents ?? 0),
+      paymentMethod: String(row.payment_method || ''),
+      paymentStatus: String(row.payment_status || 'pending'),
+      operationalStatus: row.operational_status as OrderOperationalStatus,
+      notes: (row.notes as string | null) ?? null,
+      assignedDriverId,
+      assignedAt: (row.assigned_at as string | null) ?? null,
+      assignmentVersion: Number(row.assignment_version ?? 0),
+      assignedDriver: assignedDriverId ? (driverMap.get(assignedDriverId) ?? null) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at ?? row.created_at),
+      itemsSummary: items.map((item: any) => ({
+        quantity: Number(item.quantity ?? 1),
+        productName: String(item.product_name || ''),
+        variantName: String(item.variant_name || ''),
+      })),
+    };
+  }
+
+  async listAuthorizedDrivers(tenantId: string, storeId: string): Promise<DeliveryDriverSummary[]> {
+    const [{ data: tenantMembers, error: tmErr }, { data: storeMembers, error: smErr }, { data: orders, error: ordErr }] =
+      await Promise.all([
+        this.db
+          .from('tenant_memberships')
+          .select('user_id, status, profiles!inner(id, full_name, email), roles!inner(code)')
+          .eq('tenant_id', tenantId)
+          .eq('status', 'active'),
+        this.db
+          .from('store_memberships')
+          .select('user_id, store_id, status')
+          .eq('store_id', storeId)
+          .eq('status', 'active'),
+        this.db
+          .from('orders')
+          .select('id, operational_status, fulfillment_type, assigned_driver_id')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('fulfillment_type', 'delivery'),
+      ]);
+
+    if (tmErr || smErr || ordErr) {
+      throw new InternalServerErrorException('Não foi possível consultar entregadores da loja.');
+    }
+
+    const storeDriverSet = new Set((storeMembers || []).map((sm: any) => String(sm.user_id)));
+    const authorizedDrivers = (tenantMembers || []).filter(
+      (tm: any) => tm.roles?.code === 'driver' && storeDriverSet.has(String(tm.user_id)),
+    );
+
+    const deliveryOrders = orders || [];
+
+    return authorizedDrivers
+      .map((tm: any): DeliveryDriverSummary => {
+        const userId = String(tm.user_id);
+        const fullName = String(tm.profiles?.full_name || '');
+        const email = String(tm.profiles?.email || '');
+        const assignedOrders = deliveryOrders.filter(
+          (o: any) => String(o.assigned_driver_id || '') === userId,
+        );
+        const readyCount = assignedOrders.filter((o: any) => o.operational_status === 'ready').length;
+        const dispatchedCount = assignedOrders.filter(
+          (o: any) => o.operational_status === 'dispatched',
+        ).length;
+        const activeAssignedCount = assignedOrders.filter((o: any) =>
+          (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(String(o.operational_status)),
+        ).length;
+        const completedCount = assignedOrders.filter(
+          (o: any) => o.operational_status === 'delivered',
+        ).length;
+
+        return {
+          userId,
+          fullName,
+          email,
+          availability: dispatchedCount > 0 ? 'on_delivery' : 'available',
+          activeAssignedCount,
+          readyCount,
+          dispatchedCount,
+          completedCount,
+        };
+      })
+      .sort((a, b) => (a.fullName || a.email).localeCompare(b.fullName || b.email));
+  }
+
+  async getOverview(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    actorRole: RoleCode,
+  ): Promise<DeliveriesOverviewResponse> {
+    const isDispatcher = hasPermission(actorRole, Permissions.DELIVERIES_DISPATCH);
+
+    const [allDrivers, { data: rawOrders, error: ordErr }, { data: rawHistory, error: histErr }] =
+      await Promise.all([
+        this.listAuthorizedDrivers(tenantId, storeId),
+        this.db
+          .from('orders')
+          .select(
+            'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+          )
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('fulfillment_type', 'delivery')
+          .order('created_at', { ascending: false }),
+        this.db
+          .from('order_driver_assignments')
+          .select(
+            'id,order_id,previous_driver_id,driver_id,assigned_by_user_id,order_status,assignment_version,reason,created_at',
+          )
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .order('created_at', { ascending: false }),
+      ]);
+
+    if (ordErr || histErr) {
+      throw new InternalServerErrorException('Não foi possível carregar o painel de entregas.');
+    }
+
+    const ordersList = rawOrders || [];
+    const historyList = rawHistory || [];
+
+    const profileIds = new Set<string>();
+    for (const d of allDrivers) profileIds.add(d.userId);
+    for (const o of ordersList) {
+      if (o.assigned_driver_id) profileIds.add(String(o.assigned_driver_id));
+    }
+    for (const h of historyList) {
+      if (h.driver_id) profileIds.add(String(h.driver_id));
+      if (h.previous_driver_id) profileIds.add(String(h.previous_driver_id));
+      if (h.assigned_by_user_id) profileIds.add(String(h.assigned_by_user_id));
+    }
+
+    const profileMap = new Map<string, DeliveryDriverRef>();
+    for (const d of allDrivers) {
+      profileMap.set(d.userId, { userId: d.userId, fullName: d.fullName, email: d.email });
+    }
+
+    if (profileIds.size > 0) {
+      const { data: profiles } = await this.db
+        .from('profiles')
+        .select('id,full_name,email')
+        .in('id', Array.from(profileIds));
+      for (const p of profiles || []) {
+        profileMap.set(String(p.id), {
+          userId: String(p.id),
+          fullName: String(p.full_name || ''),
+          email: String(p.email || ''),
+        });
+      }
+    }
+
+    const orderNumberById = new Map<string, number>();
+    for (const o of ordersList) {
+      orderNumberById.set(String(o.id), Number(o.order_number));
+    }
+
+    const mappedOrders = ordersList.map((row: any) => this.mapOrderRow(row, profileMap));
+
+    const awaitingAssignment = isDispatcher
+      ? mappedOrders
+          .filter(
+            (o) =>
+              !o.assignedDriverId &&
+              (AWAITING_ASSIGNMENT_STATUSES as readonly string[]).includes(o.operationalStatus),
+          )
+          .sort((a, b) => {
+            const pA = STATUS_PRIORITY[a.operationalStatus] ?? 99;
+            const pB = STATUS_PRIORITY[b.operationalStatus] ?? 99;
+            if (pA !== pB) return pA - pB;
+            return a.createdAt.localeCompare(b.createdAt);
+          })
+      : [];
+
+    const activeDeliveries = mappedOrders.filter(
+      (o) =>
+        o.assignedDriverId !== null &&
+        (isDispatcher || o.assignedDriverId === actorUserId) &&
+        (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus),
+    );
+
+    const completedDeliveries = mappedOrders
+      .filter(
+        (o) =>
+          o.assignedDriverId !== null &&
+          (isDispatcher || o.assignedDriverId === actorUserId) &&
+          o.operationalStatus === 'delivered',
+      )
+      .slice(0, 20);
+
+    const visibleHistory = (
+      isDispatcher
+        ? historyList
+        : historyList.filter((h: any) => String(h.driver_id) === actorUserId)
+    )
+      .slice(0, 30)
+      .map((h: any): DeliveryAssignmentHistoryItem => {
+        const driverRef = profileMap.get(String(h.driver_id));
+        const prevRef = h.previous_driver_id
+          ? profileMap.get(String(h.previous_driver_id))
+          : null;
+        const actorRef = profileMap.get(String(h.assigned_by_user_id));
+        return {
+          id: String(h.id),
+          orderId: String(h.order_id),
+          orderNumber: orderNumberById.get(String(h.order_id)) ?? null,
+          driverId: String(h.driver_id),
+          driverName: driverRef?.fullName || driverRef?.email || '',
+          driverEmail: driverRef?.email || '',
+          previousDriverId: (h.previous_driver_id as string | null) ?? null,
+          previousDriverName: prevRef ? prevRef.fullName || prevRef.email : null,
+          assignedByUserId: String(h.assigned_by_user_id),
+          assignedByName: actorRef?.fullName || actorRef?.email || '',
+          orderStatus: String(h.order_status),
+          assignmentVersion: Number(h.assignment_version ?? 1),
+          reason: (h.reason as string | null) ?? null,
+          createdAt: String(h.created_at),
+        };
+      });
+
+    return {
+      scope: isDispatcher ? 'dispatcher' : 'driver',
+      drivers: isDispatcher
+        ? allDrivers
+        : allDrivers.filter((d) => d.userId === actorUserId),
+      awaitingAssignment,
+      activeDeliveries,
+      completedDeliveries,
+      assignmentHistory: visibleHistory,
+    };
+  }
+
+  async getMyOrders(
+    tenantId: string,
+    storeId: string,
+    driverUserId: string,
+  ): Promise<DriverMyOrdersResponse> {
+    const { data: rawOrders, error } = await this.db
+      .from('orders')
+      .select(
+        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('fulfillment_type', 'delivery')
+      .eq('assigned_driver_id', driverUserId)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar suas entregas.');
+    }
+
+    const { data: profile } = await this.db
+      .from('profiles')
+      .select('id,full_name,email')
+      .eq('id', driverUserId)
+      .maybeSingle();
+
+    const driverMap = new Map<string, DeliveryDriverRef>();
+    if (profile) {
+      driverMap.set(driverUserId, {
+        userId: String(profile.id),
+        fullName: String(profile.full_name || ''),
+        email: String(profile.email || ''),
+      });
+    }
+
+    const mapped = (rawOrders || []).map((row: any) => this.mapOrderRow(row, driverMap));
+
+    return {
+      driverId: driverUserId,
+      active: mapped.filter((o) =>
+        (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus),
+      ),
+      completed: mapped.filter((o) => o.operationalStatus === 'delivered').slice(0, 20),
+    };
+  }
+
+  async getDeliveryOrderDetail(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorUserId: string,
+    actorRole: RoleCode,
+  ) {
+    const isDispatcher = hasPermission(actorRole, Permissions.DELIVERIES_DISPATCH);
+    const { data: rawOrder, error } = await this.db
+      .from('orders')
+      .select(
+        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar a entrega.');
+    }
+    if (!rawOrder) {
+      throw new NotFoundException('Pedido não encontrado nesta loja.');
+    }
+    if (!isDispatcher && String(rawOrder.assigned_driver_id || '') !== actorUserId) {
+      throw new ForbiddenException('Você só pode acessar pedidos atribuídos ao seu perfil.');
+    }
+
+    const { data: rawHistory } = await this.db
+      .from('order_driver_assignments')
+      .select(
+        'id,order_id,previous_driver_id,driver_id,assigned_by_user_id,order_status,assignment_version,reason,created_at',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('order_id', orderId)
+      .order('assignment_version', { ascending: false });
+
+    const profileIds = new Set<string>();
+    if (rawOrder.assigned_driver_id) profileIds.add(String(rawOrder.assigned_driver_id));
+    for (const h of rawHistory || []) {
+      if (h.driver_id) profileIds.add(String(h.driver_id));
+      if (h.previous_driver_id) profileIds.add(String(h.previous_driver_id));
+      if (h.assigned_by_user_id) profileIds.add(String(h.assigned_by_user_id));
+    }
+
+    const profileMap = new Map<string, DeliveryDriverRef>();
+    if (profileIds.size > 0) {
+      const { data: profiles } = await this.db
+        .from('profiles')
+        .select('id,full_name,email')
+        .in('id', Array.from(profileIds));
+      for (const p of profiles || []) {
+        profileMap.set(String(p.id), {
+          userId: String(p.id),
+          fullName: String(p.full_name || ''),
+          email: String(p.email || ''),
+        });
+      }
+    }
+
+    return {
+      order: this.mapOrderRow(rawOrder, profileMap),
+      assignments: (rawHistory || []).map((h: any): DeliveryAssignmentHistoryItem => {
+        const driverRef = profileMap.get(String(h.driver_id));
+        const prevRef = h.previous_driver_id
+          ? profileMap.get(String(h.previous_driver_id))
+          : null;
+        const actorRef = profileMap.get(String(h.assigned_by_user_id));
+        return {
+          id: String(h.id),
+          orderId: String(h.order_id),
+          orderNumber: Number(rawOrder.order_number),
+          driverId: String(h.driver_id),
+          driverName: driverRef?.fullName || driverRef?.email || '',
+          driverEmail: driverRef?.email || '',
+          previousDriverId: (h.previous_driver_id as string | null) ?? null,
+          previousDriverName: prevRef ? prevRef.fullName || prevRef.email : null,
+          assignedByUserId: String(h.assigned_by_user_id),
+          assignedByName: actorRef?.fullName || actorRef?.email || '',
+          orderStatus: String(h.order_status),
+          assignmentVersion: Number(h.assignment_version ?? 1),
+          reason: (h.reason as string | null) ?? null,
+          createdAt: String(h.created_at),
+        };
+      }),
+    };
+  }
+
+  async assignDriver(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorUserId: string,
+    rawInput: unknown,
+  ) {
+    const input = this.parseOrThrow(
+      assignOrderDriverSchema,
+      rawInput,
+      'Dados de atribuição de entregador inválidos.',
+    );
+
+    const { data, error } = await this.db.rpc('assign_order_driver', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_driver_id: input.driverId,
+      p_actor_id: actorUserId,
+      p_expected_version: input.expectedAssignmentVersion,
+      p_reason: input.reason ?? null,
+    });
+
+    if (error || !data) {
+      this.logger.error(`Erro ao atribuir entregador ao pedido ${orderId}: ${error?.code ?? 'empty'}`);
+      throw new InternalServerErrorException('Não foi possível atribuir o entregador ao pedido.');
+    }
+
+    const result = data as Record<string, any>;
+    if (!result.assigned) {
+      switch (result.reason) {
+        case 'order_not_found':
+          throw new NotFoundException('Pedido não encontrado nesta loja.');
+        case 'pickup_not_allowed':
+          throw new BadRequestException('Pedidos de retirada não permitem atribuição de entregador.');
+        case 'invalid_order_status':
+          throw new ConflictException(
+            'Apenas pedidos de entrega ativos (confirmados, em preparo, prontos ou em rota) permitem atribuir entregador.',
+          );
+        case 'driver_not_authorized':
+          throw new ForbiddenException(
+            'O entregador selecionado não pertence ou não está ativo nesta loja.',
+          );
+        case 'version_conflict':
+          throw new ConflictException(
+            'A atribuição deste pedido foi alterada por outro operador. Atualize a tela e tente novamente.',
+          );
+        case 'same_driver':
+          throw new ConflictException('Este pedido já está atribuído a este entregador.');
+        default:
+          throw new BadRequestException('Não foi possível atribuir o entregador.');
+      }
+    }
+
+    await this.recordAudit(
+      tenantId,
+      actorUserId,
+      result.isReassignment ? 'ORDER_DRIVER_REASSIGNED' : 'ORDER_DRIVER_ASSIGNED',
+      orderId,
+      result.previousDriverId ? { driverId: result.previousDriverId } : null,
+      {
+        driverId: result.driverId,
+        assignmentVersion: result.assignmentVersion,
+        orderStatus: result.operationalStatus,
+        ...(input.reason ? { reason: input.reason } : {}),
+      },
+    );
+
+    return {
+      assignmentId: result.assignmentId,
+      orderId: result.orderId,
+      orderNumber: result.orderNumber,
+      previousDriverId: result.previousDriverId ?? null,
+      driverId: result.driverId,
+      driverName: result.driverName || '',
+      driverEmail: result.driverEmail || '',
+      assignmentVersion: result.assignmentVersion,
+      assignedAt: result.assignedAt,
+      isReassignment: Boolean(result.isReassignment),
+      operationalStatus: result.operationalStatus,
+    };
+  }
+
+  async transitionDeliveryStatus(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorUserId: string,
+    actorRole: RoleCode,
+    rawInput: unknown,
+  ) {
+    const canDispatch = hasPermission(actorRole, Permissions.DELIVERIES_DISPATCH);
+    const canComplete = hasPermission(actorRole, Permissions.DELIVERIES_COMPLETE);
+    if (!canDispatch && !canComplete) {
+      throw new ForbiddenException('Sem permissão para atualizar o andamento da entrega.');
+    }
+
+    const input = this.parseOrThrow(
+      deliveryStatusTransitionSchema,
+      rawInput,
+      'Transição de entrega inválida.',
+    );
+
+    const { data, error } = await this.db.rpc('transition_delivery_order_status', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_expected_status: input.expectedStatus,
+      p_next_status: input.nextStatus,
+      p_actor_id: actorUserId,
+      p_require_assigned_driver: !canDispatch,
+      p_reason: input.reason ?? null,
+    });
+
+    if (error || !data) {
+      this.logger.error(
+        `Erro ao avançar entrega do pedido ${orderId}: ${error?.code ?? 'empty'}`,
+      );
+      throw new InternalServerErrorException('Não foi possível atualizar o status da entrega.');
+    }
+
+    const result = data as Record<string, any>;
+    if (!result.transitioned) {
+      switch (result.reason) {
+        case 'order_not_found':
+          throw new NotFoundException('Pedido não encontrado nesta loja.');
+        case 'pickup_not_allowed':
+          throw new BadRequestException('Pedidos de retirada não utilizam o fluxo de entregadores.');
+        case 'driver_not_assigned':
+          throw new BadRequestException(
+            'Atribua um entregador ao pedido antes de iniciar ou concluir a entrega.',
+          );
+        case 'not_assigned_driver':
+          throw new ForbiddenException(
+            'Apenas o entregador atribuído ao pedido pode atualizar esta entrega.',
+          );
+        case 'driver_revoked':
+          throw new ForbiddenException(
+            'O entregador atribuído não possui mais acesso ativo a esta loja.',
+          );
+        case 'stale_order_status':
+          throw new ConflictException(
+            'O status da entrega foi atualizado por outro operador. Atualize a tela.',
+          );
+        case 'invalid_delivery_transition':
+        default:
+          throw new BadRequestException('Transição de entrega não permitida.');
+      }
+    }
+
+    await this.recordAudit(
+      tenantId,
+      actorUserId,
+      input.nextStatus === 'dispatched' ? 'DELIVERY_DISPATCHED' : 'DELIVERY_COMPLETED',
+      orderId,
+      { operationalStatus: result.previousStatus },
+      {
+        operationalStatus: result.operationalStatus,
+        assignedDriverId: result.assignedDriverId,
+      },
+    );
+
+    return {
+      id: result.id,
+      orderNumber: result.orderNumber,
+      previousStatus: result.previousStatus,
+      operationalStatus: result.operationalStatus,
+      assignedDriverId: result.assignedDriverId,
+      updatedAt: result.updatedAt,
+    };
+  }
+}
+

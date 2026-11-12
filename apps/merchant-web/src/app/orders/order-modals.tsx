@@ -2,7 +2,12 @@
 
 import * as React from 'react';
 import { Badge, Button, Input, Label, ModalForm } from '@saas/ui';
-import type { OrderOperationalStatus } from '@saas/contracts';
+import {
+  canAssignDriverToOrder,
+  DELIVERY_AVAILABILITY_LABELS,
+  type DeliveryDriverSummary,
+  type OrderOperationalStatus,
+} from '@saas/contracts';
 import {
   canCancelOrder,
   formatAddressLine,
@@ -19,9 +24,11 @@ type OrderDetailModalProps = {
   busy: boolean;
   canUpdateStatus: boolean;
   canCancel: boolean;
+  canDispatchDeliveries?: boolean;
   onClose: () => void;
   onTransition: (order: OrderRecord, nextStatus: OrderOperationalStatus) => void;
   onRequestCancel: (order: OrderRecord) => void;
+  onRequestAssignDriver?: (order: OrderRecord) => void;
 };
 
 export function OrderDetailModal({
@@ -29,13 +36,18 @@ export function OrderDetailModal({
   busy,
   canUpdateStatus,
   canCancel,
+  canDispatchDeliveries = false,
   onClose,
   onTransition,
   onRequestCancel,
+  onRequestAssignDriver,
 }: OrderDetailModalProps) {
   const nextAction = detail ? getNextActionMeta(detail) : null;
   const cancellable = detail ? canCancelOrder(detail) : false;
+  const assignable = detail ? canAssignDriverToOrder(detail) : false;
   const addressLine = detail ? formatAddressLine(detail.delivery_address) : '';
+  const assignedDriverName =
+    detail?.assigned_driver?.full_name || detail?.assigned_driver?.email || null;
 
   return (
     <ModalForm
@@ -90,6 +102,14 @@ export function OrderDetailModal({
                 : 'Não informado'}{' '}
               · {PAYMENT_STATUS_LABELS[detail.payment_status] ?? detail.payment_status}
             </p>
+            {detail.fulfillment_type === 'delivery' && (
+              <p className="text-xs text-muted-foreground">
+                Entregador:{' '}
+                <strong className="text-foreground">
+                  {assignedDriverName || 'Aguardando atribuição'}
+                </strong>
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -123,7 +143,9 @@ export function OrderDetailModal({
             <b className="text-base text-foreground">{formatMoney(detail.total_cents)}</b>
           </div>
 
-          {((nextAction && canUpdateStatus) || (cancellable && canCancel)) && (
+          {((nextAction && canUpdateStatus) ||
+            (assignable && canDispatchDeliveries && onRequestAssignDriver) ||
+            (cancellable && canCancel)) && (
             <div className="flex flex-wrap gap-2 border-t border-border pt-3">
               {nextAction && canUpdateStatus && (
                 <Button
@@ -133,6 +155,17 @@ export function OrderDetailModal({
                   onClick={() => onTransition(detail, nextAction.nextStatus)}
                 >
                   {busy ? 'Atualizando...' : nextAction.label}
+                </Button>
+              )}
+              {assignable && canDispatchDeliveries && onRequestAssignDriver && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => onRequestAssignDriver(detail)}
+                >
+                  {detail.assigned_driver_id ? 'Reatribuir entregador' : 'Atribuir entregador'}
                 </Button>
               )}
               {cancellable && canCancel && (
@@ -233,6 +266,135 @@ export function OrderCancelModal({
         />
         {validationError && <p className="text-xs text-destructive">{validationError}</p>}
       </div>
+    </ModalForm>
+  );
+}
+
+export type AssignDriverTarget = {
+  id: string;
+  orderNumber: number;
+  assignedDriverId?: string | null;
+  assignedDriverName?: string | null;
+  assignmentVersion: number;
+};
+
+type OrderAssignDriverModalProps = {
+  target: AssignDriverTarget | null;
+  drivers: DeliveryDriverSummary[];
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onConfirm: (driverId: string, reason: string) => void;
+};
+
+export function OrderAssignDriverModal({
+  target,
+  drivers,
+  busy,
+  error,
+  onClose,
+  onConfirm,
+}: OrderAssignDriverModalProps) {
+  const [selectedDriverId, setSelectedDriverId] = React.useState('');
+  const [reason, setReason] = React.useState('');
+
+  React.useEffect(() => {
+    if (!target) {
+      setSelectedDriverId('');
+      setReason('');
+      return;
+    }
+    const candidate =
+      drivers.find((d) => d.userId !== target.assignedDriverId) ?? drivers[0];
+    setSelectedDriverId(candidate?.userId ?? '');
+    setReason('');
+  }, [target, drivers]);
+
+  const isReassignment = Boolean(target?.assignedDriverId);
+
+  return (
+    <ModalForm
+      open={!!target}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={
+        target
+          ? `${isReassignment ? 'Reatribuir' : 'Atribuir'} entregador · Pedido #${target.orderNumber}`
+          : 'Atribuir entregador'
+      }
+      description={
+        isReassignment && target?.assignedDriverName
+          ? `Atualmente atribuído a ${target.assignedDriverName}. Selecione o novo entregador autorizado desta loja.`
+          : 'Selecione um entregador autorizado vinculado a esta loja.'
+      }
+      submitLabel={isReassignment ? 'Confirmar reatribuição' : 'Confirmar atribuição'}
+      isLoading={busy}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!target || !selectedDriverId || busy) return;
+        onConfirm(selectedDriverId, reason.trim());
+      }}
+    >
+      {error && (
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          {error}
+        </p>
+      )}
+
+      {drivers.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Nenhum entregador ativo vinculado a esta loja. Convide ou vincule um colaborador com a função Entregador em Configurações → Equipe.
+        </p>
+      ) : (
+        <div className="space-y-4">
+          <div>
+            <Label htmlFor="assign-driver-select" required>
+              Entregador autorizado
+            </Label>
+            <select
+              id="assign-driver-select"
+              value={selectedDriverId}
+              onChange={(e) => setSelectedDriverId(e.target.value)}
+              disabled={busy}
+              required
+              className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+            >
+              {drivers.map((driver) => (
+                <option
+                  key={driver.userId}
+                  value={driver.userId}
+                  disabled={driver.userId === target?.assignedDriverId}
+                >
+                  {driver.fullName || driver.email} (
+                  {DELIVERY_AVAILABILITY_LABELS[driver.availability]} · {driver.activeAssignedCount} ativa(s))
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <Label htmlFor="assign-driver-reason">
+              Observação / motivo {isReassignment ? '(opcional)' : ''}
+            </Label>
+            <Input
+              id="assign-driver-reason"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              disabled={busy}
+              maxLength={500}
+              placeholder={
+                isReassignment
+                  ? 'Ex.: Redistribuição de rota'
+                  : 'Ex.: Saída imediata'
+              }
+            />
+          </div>
+        </div>
+      )}
     </ModalForm>
   );
 }
