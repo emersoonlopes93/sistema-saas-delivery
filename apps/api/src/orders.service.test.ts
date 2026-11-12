@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
-import { OrdersController } from './modules/orders/orders.controller.js';
+import { OrdersController, PublicOrderTrackingController } from './modules/orders/orders.controller.js';
 import { OrdersService } from './modules/orders/orders.service.js';
 import { CatalogService } from './modules/catalog/catalog.service.js';
 import { PublicCatalogService } from './modules/catalog/public-catalog.service.js';
@@ -15,6 +15,7 @@ import { EntitlementsGuard } from './core/guards/entitlements.guard.js';
 
 type StoredOrder = {
   id: string;
+  public_token?: string;
   tenant_id: string;
   store_id: string;
   order_number: number;
@@ -22,12 +23,17 @@ type StoredOrder = {
   customer_phone: string;
   fulfillment_type: 'delivery' | 'pickup';
   delivery_zone_name: string | null;
+  subtotal_cents?: number;
+  delivery_fee_cents?: number;
   total_cents: number;
   payment_method: string;
   payment_status: string;
   operational_status: string;
+  assigned_driver_id?: string | null;
+  assigned_at?: string | null;
   created_at: string;
   updated_at: string;
+  stores?: { name: string };
   order_items: { id: string; product_name: string; variant_name: string; quantity: number; total_cents: number }[];
   order_status_history: {
     id: string;
@@ -78,9 +84,14 @@ function createFakeDatabase() {
   ];
   const catalogSubscriptions = new Set<string>([TENANT_A, TENANT_B]);
 
+  const profiles = [
+    { id: USERS.driver.id, full_name: 'Carlos Eduardo Motorista', email: USERS.driver.email },
+  ];
+
   const orders: StoredOrder[] = [
     {
       id: '40000000-0000-4000-8000-000000000001',
+      public_token: '80000000-0000-4000-8000-000000000001',
       tenant_id: TENANT_A,
       store_id: STORE_A1,
       order_number: 101,
@@ -88,17 +99,23 @@ function createFakeDatabase() {
       customer_phone: '11999990001',
       fulfillment_type: 'delivery',
       delivery_zone_name: 'Centro',
+      subtotal_cents: 3800,
+      delivery_fee_cents: 700,
       total_cents: 4500,
       payment_method: 'pix',
       payment_status: 'pending',
       operational_status: 'pending',
+      assigned_driver_id: null,
+      assigned_at: null,
       created_at: '2026-11-11T12:00:00.000Z',
       updated_at: '2026-11-11T12:00:00.000Z',
-      order_items: [{ id: 'i1', product_name: 'Burger Clássico', variant_name: 'Padrão', quantity: 1, total_cents: 4500 }],
+      stores: { name: 'Loja A1' },
+      order_items: [{ id: 'i1', product_name: 'Burger Clássico', variant_name: 'Padrão', quantity: 1, total_cents: 3800 }],
       order_status_history: [],
     },
     {
       id: '40000000-0000-4000-8000-000000000002',
+      public_token: '80000000-0000-4000-8000-000000000002',
       tenant_id: TENANT_A,
       store_id: STORE_A1,
       order_number: 102,
@@ -106,17 +123,23 @@ function createFakeDatabase() {
       customer_phone: '11999990002',
       fulfillment_type: 'pickup',
       delivery_zone_name: null,
+      subtotal_cents: 2500,
+      delivery_fee_cents: 0,
       total_cents: 2500,
       payment_method: 'card',
       payment_status: 'pending',
       operational_status: 'ready',
+      assigned_driver_id: null,
+      assigned_at: null,
       created_at: '2026-11-11T11:50:00.000Z',
       updated_at: '2026-11-11T11:55:00.000Z',
+      stores: { name: 'Loja A1' },
       order_items: [{ id: 'i2', product_name: 'Pizza Margherita', variant_name: 'Média', quantity: 1, total_cents: 2500 }],
       order_status_history: [],
     },
     {
       id: '40000000-0000-4000-8000-000000000003',
+      public_token: '80000000-0000-4000-8000-000000000003',
       tenant_id: TENANT_A,
       store_id: STORE_A2,
       order_number: 201,
@@ -124,17 +147,23 @@ function createFakeDatabase() {
       customer_phone: '11999990003',
       fulfillment_type: 'delivery',
       delivery_zone_name: 'Sul',
+      subtotal_cents: 3200,
+      delivery_fee_cents: 0,
       total_cents: 3200,
       payment_method: 'cash',
       payment_status: 'pending',
       operational_status: 'pending',
+      assigned_driver_id: null,
+      assigned_at: null,
       created_at: '2026-11-11T12:05:00.000Z',
       updated_at: '2026-11-11T12:05:00.000Z',
+      stores: { name: 'Loja A2' },
       order_items: [{ id: 'i3', product_name: 'Combo A2', variant_name: 'Único', quantity: 1, total_cents: 3200 }],
       order_status_history: [],
     },
     {
       id: '40000000-0000-4000-8000-000000000004',
+      public_token: '80000000-0000-4000-8000-000000000004',
       tenant_id: TENANT_B,
       store_id: STORE_B1,
       order_number: 301,
@@ -142,12 +171,17 @@ function createFakeDatabase() {
       customer_phone: '11999990004',
       fulfillment_type: 'delivery',
       delivery_zone_name: 'Norte',
+      subtotal_cents: 5000,
+      delivery_fee_cents: 0,
       total_cents: 5000,
       payment_method: 'pix',
       payment_status: 'pending',
       operational_status: 'pending',
+      assigned_driver_id: null,
+      assigned_at: null,
       created_at: '2026-11-11T12:10:00.000Z',
       updated_at: '2026-11-11T12:10:00.000Z',
+      stores: { name: 'Loja B1' },
       order_items: [{ id: 'i4', product_name: 'Temaki B', variant_name: 'Salmão', quantity: 2, total_cents: 5000 }],
       order_status_history: [],
     },
@@ -184,6 +218,7 @@ function createFakeDatabase() {
           }));
         }
         if (table === 'orders') return orders as unknown as Record<string, unknown>[];
+        if (table === 'profiles') return profiles as unknown as Record<string, unknown>[];
         return [];
       };
 
@@ -301,7 +336,7 @@ async function setupOrdersHttpApp() {
     validateUserToken: async (token: string) => USERS[token] ?? null,
   };
   const moduleRef = await Test.createTestingModule({
-    controllers: [OrdersController],
+    controllers: [OrdersController, PublicOrderTrackingController],
     providers: [
       OrdersService,
       { provide: CatalogService, useValue: {} },
@@ -339,7 +374,7 @@ async function setupOrdersHttpApp() {
       },
     });
 
-  return { app, db, call };
+  return { app, baseUrl, db, call };
 }
 
 test('Orders HTTP: enforces Auth, Tenant, Store, Entitlements and RBAC boundaries', async () => {
@@ -502,4 +537,107 @@ test('Orders HTTP: enforces strict tenant/store scoping on list, detail, search,
     await app.close();
   }
 });
+
+test('Public Order Tracking HTTP: enforces token isolation, exposes safe P3B driver first name & timeline history, and strips all internal/PII fields', async () => {
+  const { app, baseUrl, db } = await setupOrdersHttpApp();
+  try {
+    // 1. Invalid UUID token -> 400; Non-existent UUID token -> 404
+    assert.equal((await fetch(`${baseUrl}/public/orders/not-a-valid-uuid`)).status, 400);
+    assert.equal(
+      (await fetch(`${baseUrl}/public/orders/00000000-0000-4000-8000-999999999999`)).status,
+      404,
+    );
+
+    // 2. Pickup order tracking has delivery: null and no driver info
+    const pickupRes = await fetch(
+      `${baseUrl}/public/orders/80000000-0000-4000-8000-000000000002`,
+    );
+    assert.equal(pickupRes.status, 200);
+    const pickupBody = (await pickupRes.json()) as Record<string, any>;
+    assert.equal(pickupBody.orderNumber, 102);
+    assert.equal(pickupBody.fulfillmentType, 'pickup');
+    assert.equal(pickupBody.operationalStatus, 'ready');
+    assert.equal(pickupBody.delivery, null);
+
+    // 3. Delivery order with transitions and P3B driver assignment
+    const order101 = db.orders[0]!;
+    order101.operational_status = 'dispatched';
+    order101.assigned_driver_id = USERS.driver.id;
+    order101.assigned_at = '2026-11-11T12:18:00.000Z';
+    order101.order_status_history = [
+      {
+        id: 'h1',
+        previous_status: 'pending',
+        new_status: 'accepted',
+        changed_by_user_id: USERS.owner.id,
+        reason: 'Internal note not for customer',
+        created_at: '2026-11-11T12:02:00.000Z',
+      },
+      {
+        id: 'h2',
+        previous_status: 'accepted',
+        new_status: 'preparing',
+        changed_by_user_id: USERS.kitchen.id,
+        reason: null,
+        created_at: '2026-11-11T12:05:00.000Z',
+      },
+      {
+        id: 'h3',
+        previous_status: 'preparing',
+        new_status: 'ready',
+        changed_by_user_id: USERS.kitchen.id,
+        reason: null,
+        created_at: '2026-11-11T12:15:00.000Z',
+      },
+      {
+        id: 'h4',
+        previous_status: 'ready',
+        new_status: 'dispatched',
+        changed_by_user_id: USERS.driver.id,
+        reason: null,
+        created_at: '2026-11-11T12:20:00.000Z',
+      },
+    ];
+
+    const deliveryRes = await fetch(
+      `${baseUrl}/public/orders/80000000-0000-4000-8000-000000000001`,
+    );
+    assert.equal(deliveryRes.status, 200);
+    const deliveryBody = (await deliveryRes.json()) as Record<string, any>;
+    assert.equal(deliveryBody.orderNumber, 101);
+    assert.equal(deliveryBody.fulfillmentType, 'delivery');
+    assert.equal(deliveryBody.operationalStatus, 'dispatched');
+    assert.equal(deliveryBody.subtotalCents, 3800);
+    assert.equal(deliveryBody.deliveryFeeCents, 700);
+    assert.equal(deliveryBody.totalCents, 4500);
+    assert.deepEqual(deliveryBody.delivery, {
+      driverAssigned: true,
+      driverDisplayName: 'Carlos', // Only sanitized first name!
+      assignedAt: '2026-11-11T12:18:00.000Z',
+      zoneName: 'Centro',
+    });
+    assert.equal(deliveryBody.statusHistory.length, 5);
+    assert.equal(deliveryBody.statusHistory[0].status, 'pending');
+    assert.equal(deliveryBody.statusHistory[1].status, 'accepted');
+    assert.equal(deliveryBody.statusHistory[1].reason, null); // Non-canceled reason is never leaked
+    assert.equal(deliveryBody.statusHistory[4].status, 'dispatched');
+
+    // Verify strict absence of internal IDs, tenant/store IDs, customer PII, and driver PII
+    const serialized = JSON.stringify(deliveryBody);
+    assert.equal('id' in deliveryBody, false);
+    assert.equal('tenant_id' in deliveryBody, false);
+    assert.equal('store_id' in deliveryBody, false);
+    assert.equal('customer_name' in deliveryBody, false);
+    assert.equal('customer_phone' in deliveryBody, false);
+    assert.equal('assigned_driver_id' in deliveryBody, false);
+    assert.equal(serialized.includes(USERS.driver.id), false);
+    assert.equal(serialized.includes(USERS.driver.email), false);
+    assert.equal(serialized.includes('Motorista'), false); // Surname stripped
+    assert.equal(serialized.includes('11999990001'), false);
+    assert.equal(serialized.includes(TENANT_A), false);
+  } finally {
+    await app.close();
+  }
+});
+
 

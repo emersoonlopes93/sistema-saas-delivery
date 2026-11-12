@@ -79,3 +79,66 @@ export const orderStatusTransitionSchema = z.object({
   if (value.nextStatus === 'canceled' && !value.reason) ctx.addIssue({ code: 'custom', message: 'Cancelamento exige justificativa' });
 });
 export type OrderStatusTransition = z.infer<typeof orderStatusTransitionSchema>;
+
+export function isTerminalOrderStatus(status: OrderOperationalStatus | string): boolean {
+  return status === 'delivered' || status === 'canceled';
+}
+
+export function sanitizeDriverPublicDisplayName(rawName?: string | null): string {
+  const cleaned = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!cleaned || cleaned.includes('@')) {
+    return 'Entregador da loja';
+  }
+  const tokens = cleaned
+    .split(/\s+/)
+    .map((part) => part.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9-]/g, ''))
+    .filter(Boolean);
+  const first = tokens[0];
+  if (!first || first.length < 2) {
+    return 'Entregador da loja';
+  }
+  return first.slice(0, 32);
+}
+
+export interface PublicOrderStatusHistoryItem {
+  status: OrderOperationalStatus;
+  previousStatus: OrderOperationalStatus | null;
+  timestamp: string;
+  reason: string | null;
+}
+
+export interface PublicOrderDeliveryInfo {
+  driverAssigned: boolean;
+  driverDisplayName: string | null;
+  assignedAt: string | null;
+  zoneName: string | null;
+}
+
+export interface PublicOrderTrackingItem {
+  product_name: string;
+  variant_name: string;
+  quantity: number;
+  total_cents: number;
+  modifiers?: Array<{
+    option_name: string;
+    quantity: number;
+  }>;
+}
+
+export interface PublicOrderTrackingResponse {
+  publicToken: string;
+  orderNumber: number;
+  fulfillmentType: OrderFulfillmentType;
+  subtotalCents: number;
+  deliveryFeeCents: number;
+  totalCents: number;
+  paymentMethod: 'cash' | 'card' | 'pix';
+  paymentStatus: 'pending' | 'paid' | 'canceled' | 'refunded';
+  operationalStatus: OrderOperationalStatus;
+  createdAt: string;
+  updatedAt: string;
+  storeName: string;
+  items: PublicOrderTrackingItem[];
+  delivery: PublicOrderDeliveryInfo | null;
+  statusHistory: PublicOrderStatusHistoryItem[];
+}
