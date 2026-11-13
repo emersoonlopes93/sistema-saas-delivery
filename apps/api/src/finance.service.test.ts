@@ -1,0 +1,500 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { Permissions } from '@saas/permissions';
+import { FinanceService } from './modules/finance/finance.service.js';
+import { FinanceController } from './modules/finance/finance.controller.js';
+import { EntitlementsGuard, MODULE_KEY } from './core/guards/entitlements.guard.js';
+import { PERMISSIONS_KEY } from './core/guards/permissions.guard.js';
+
+function makeQueryBuilder(result: { data: any; error: any }) {
+  const builder: any = {
+    select: () => builder,
+    insert: () => builder,
+    update: () => builder,
+    eq: () => builder,
+    neq: () => builder,
+    in: () => builder,
+    gte: () => builder,
+    lte: () => builder,
+    lt: () => builder,
+    order: () => builder,
+    limit: () => builder,
+    maybeSingle: async () => result,
+    single: async () => result,
+    then: (resolve: (val: any) => void) => resolve(result),
+  };
+  return builder;
+}
+
+test('FinanceService.createPayable enforces idempotency key mismatch', async () => {
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'finance_payables') {
+          return makeQueryBuilder({
+            data: { id: 'pay-1', request_hash: 'different-hash-value' },
+            error: null,
+          });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  await assert.rejects(
+    () =>
+      service.createPayable('ten-1', 'sto-1', 'usr-1', {
+        categoryId: '11111111-1111-4111-8111-111111111111',
+        supplierName: 'Energia Sul',
+        description: 'Conta de luz',
+        amountCents: 25000,
+        competenceDate: '2026-11-01',
+        dueDate: '2026-11-15',
+        idempotencyKey: '22222222-2222-4222-8222-222222222222',
+      }),
+    BadRequestException,
+  );
+});
+
+test('FinanceService.updatePayable blocks silent edits on settled or partially paid payables', async () => {
+  const supabase = {
+    getAdminClient: () => ({
+      from: () =>
+        makeQueryBuilder({
+          data: { id: 'pay-1', status: 'partially_paid', paid_amount_cents: 5000 },
+          error: null,
+        }),
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  await assert.rejects(
+    () =>
+      service.updatePayable('ten-1', 'sto-1', 'pay-1', 'usr-1', {
+        description: 'Tentativa silenciosa',
+      }),
+    ConflictException,
+  );
+});
+
+test('FinanceService.settlePayable maps overpayment and canceled errors safely', async () => {
+  const supabaseOverpay = {
+    getAdminClient: () => ({
+      rpc: async () => ({
+        data: null,
+        error: { message: 'settlement_exceeds_remaining_balance' },
+      }),
+    }),
+  } as any;
+
+  const service1 = new FinanceService(supabaseOverpay);
+  await assert.rejects(
+    () =>
+      service1.settlePayable('ten-1', 'sto-1', 'pay-1', 'usr-1', {
+        amountCents: 99999,
+        paymentMethod: 'pix',
+        idempotencyKey: '33333333-3333-4333-8333-333333333333',
+      }),
+    BadRequestException,
+  );
+
+  const supabaseCanceled = {
+    getAdminClient: () => ({
+      rpc: async () => ({
+        data: null,
+        error: { message: 'payable_canceled' },
+      }),
+    }),
+  } as any;
+
+  const service2 = new FinanceService(supabaseCanceled);
+  await assert.rejects(
+    () =>
+      service2.settlePayable('ten-1', 'sto-1', 'pay-1', 'usr-1', {
+        amountCents: 1000,
+        paymentMethod: 'cash',
+        idempotencyKey: '44444444-4444-4444-8444-444444444444',
+      }),
+    ConflictException,
+  );
+});
+
+test('FinanceService.listPayables flags overdue obligations and computes overview', async () => {
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') {
+          return makeQueryBuilder({
+            data: { settings: { timezone: 'America/Sao_Paulo' } },
+            error: null,
+          });
+        }
+        if (table === 'finance_payables') {
+          return makeQueryBuilder({
+            data: [
+              {
+                id: 'pay-overdue',
+                store_id: 'sto-1',
+                category_id: 'cat-1',
+                supplier_name: 'Fornecedor A',
+                description: 'Aluguel',
+                amount_cents: 100000,
+                paid_amount_cents: 20000,
+                competence_date: '2020-01-01',
+                due_date: '2020-01-10',
+                paid_at: null,
+                payment_method: null,
+                status: 'partially_paid',
+                document_ref: null,
+                notes: null,
+                created_at: '2020-01-01T10:00:00Z',
+                finance_categories: { name: 'Aluguel', dre_group: 'operating_expense' },
+              },
+              {
+                id: 'pay-paid',
+                store_id: 'sto-1',
+                category_id: 'cat-2',
+                supplier_name: 'Fornecedor B',
+                description: 'Internet',
+                amount_cents: 15000,
+                paid_amount_cents: 15000,
+                competence_date: '2026-11-01',
+                due_date: '2026-11-20',
+                paid_at: '2026-11-10T10:00:00Z',
+                payment_method: 'pix',
+                status: 'paid',
+                document_ref: null,
+                notes: null,
+                created_at: '2026-11-01T10:00:00Z',
+                finance_categories: { name: 'Internet', dre_group: 'operating_expense' },
+              },
+            ],
+            error: null,
+          });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  const res = await service.listPayables('ten-1', 'sto-1', {
+    status: 'overdue',
+    limit: 50,
+    offset: 0,
+  });
+
+  assert.equal(res.total, 1);
+  assert.equal(res.items[0]?.id, 'pay-overdue');
+  assert.equal(res.items[0]?.isOverdue, true);
+  assert.equal(res.items[0]?.remainingCents, 80000);
+  assert.equal(res.overview.overdueCount, 1);
+  assert.equal(res.overview.overdueTotalCents, 80000);
+  assert.equal(res.overview.paidTotalCents, 35000);
+});
+
+test('FinanceService.getDre calculates revenue without double deductions, preserves CMV snapshots, tracks partial coverage, and excludes inventory_purchase from operating expenses', async () => {
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') {
+          return makeQueryBuilder({
+            data: { settings: { timezone: 'America/Sao_Paulo' } },
+            error: null,
+          });
+        }
+        if (table === 'orders') {
+          return makeQueryBuilder({
+            data: [
+              // Pedido 1: válido com CMV apurado (10000 total, 3500 CMV)
+              {
+                id: 'ord-1',
+                subtotal_cents: 9000,
+                delivery_fee_cents: 1000,
+                discount_cents: 0,
+                total_cents: 10000,
+                operational_status: 'delivered',
+                payment_status: 'paid',
+                created_at: '2026-11-10T15:00:00Z',
+              },
+              // Pedido 2: válido SEM ficha técnica (5000 total, custo desconhecido)
+              {
+                id: 'ord-2',
+                subtotal_cents: 5000,
+                delivery_fee_cents: 0,
+                discount_cents: 0,
+                total_cents: 5000,
+                operational_status: 'accepted',
+                payment_status: 'pending',
+                created_at: '2026-11-10T16:00:00Z',
+              },
+              // Pedido 3: cancelado E estornado (não deve deduzir 2x)
+              {
+                id: 'ord-3',
+                subtotal_cents: 4000,
+                delivery_fee_cents: 0,
+                discount_cents: 0,
+                total_cents: 4000,
+                operational_status: 'canceled',
+                payment_status: 'refunded',
+                created_at: '2026-11-10T17:00:00Z',
+              },
+              // Pedido 4: ativo porém estornado (3000)
+              {
+                id: 'ord-4',
+                subtotal_cents: 3000,
+                delivery_fee_cents: 0,
+                discount_cents: 0,
+                total_cents: 3000,
+                operational_status: 'delivered',
+                payment_status: 'refunded',
+                created_at: '2026-11-10T18:00:00Z',
+              },
+            ],
+            error: null,
+          });
+        }
+        if (table === 'order_inventory_consumptions') {
+          return makeQueryBuilder({
+            data: [{ order_id: 'ord-1', status: 'consumed', total_cost_cents: 3500 }],
+            error: null,
+          });
+        }
+        if (table === 'finance_manual_receivables') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        if (table === 'finance_payables') {
+          return makeQueryBuilder({
+            data: [
+              {
+                amount_cents: 4000,
+                status: 'paid',
+                category_id: 'cat-rent',
+                finance_categories: { id: 'cat-rent', name: 'Aluguel', dre_group: 'operating_expense' },
+              },
+              {
+                amount_cents: 6000,
+                status: 'paid',
+                category_id: 'cat-stock',
+                finance_categories: {
+                  id: 'cat-stock',
+                  name: 'Compra de Insumos / Estoque',
+                  dre_group: 'inventory_purchase',
+                },
+              },
+            ],
+            error: null,
+          });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  const res = await service.getDre(
+    'ten-1',
+    'sto-1',
+    { period: 'current_month' },
+    new Date('2026-11-13T12:00:00Z'),
+  );
+
+  // Receita Bruta = 10000 + 5000 + 4000 + 3000 = 22000
+  assert.equal(res.dre.grossRevenueCents, 22000);
+  // Cancelado (4000) + Estornado não cancelado (3000) = 7000 (zero dupla dedução)
+  assert.equal(res.dre.canceledOrdersCents, 4000);
+  assert.equal(res.dre.refundedOrdersCents, 3000);
+  assert.equal(res.dre.netRevenueCents, 15000);
+  // CMV snapshot = 3500
+  assert.equal(res.dre.cmvCents, 3500);
+  // Cobertura parcial: 1 de 2 pedidos elegíveis = 50%
+  assert.equal(res.cmvCoverage.eligibleOrdersCount, 2);
+  assert.equal(res.cmvCoverage.costedOrdersCount, 1);
+  assert.equal(res.cmvCoverage.uncostedOrdersCount, 1);
+  assert.equal(res.cmvCoverage.uncostedRevenueCents, 5000);
+  assert.equal(res.cmvCoverage.coveragePercent, 50);
+  assert.equal(res.cmvCoverage.isPartial, true);
+  // Lucro Bruto = 15000 - 3500 = 11500
+  assert.equal(res.dre.grossProfitCents, 11500);
+  // Despesas operacionais = 4000 (compra de insumos 6000 excluída!)
+  assert.equal(res.dre.operatingExpensesCents, 4000);
+  assert.equal(res.dre.inventoryPurchasesExcludedCents, 6000);
+  // Resultado operacional = 11500 - 4000 = 7500
+  assert.equal(res.dre.operatingResultCents, 7500);
+  assert.equal(res.dre.operatingMarginPercent, 50);
+});
+
+test('FinanceService.getCashFlow separates realized/expected flows and excludes internal drawer movements from totals', async () => {
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') {
+          return makeQueryBuilder({ data: { settings: {} }, error: null });
+        }
+        if (table === 'payment_events') {
+          return makeQueryBuilder({
+            data: [
+              {
+                id: 'pe-1',
+                order_id: 'ord-1',
+                action: 'confirm',
+                method: 'pix',
+                amount_cents: 12000,
+                created_at: '2026-11-10T15:00:00Z',
+                orders: { order_number: 101 },
+              },
+              {
+                id: 'pe-2',
+                order_id: 'ord-2',
+                action: 'refund',
+                method: 'cash',
+                amount_cents: 2000,
+                created_at: '2026-11-10T16:00:00Z',
+                orders: { order_number: 102 },
+              },
+            ],
+            error: null,
+          });
+        }
+        if (table === 'finance_receivable_settlements') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        if (table === 'finance_payable_settlements') {
+          return makeQueryBuilder({
+            data: [
+              {
+                id: 'ps-1',
+                payable_id: 'pay-1',
+                amount_cents: 3000,
+                payment_method: 'pix',
+                settled_at: '2026-11-10T17:00:00Z',
+                finance_payables: { supplier_name: 'Energia', description: 'Luz' },
+              },
+            ],
+            error: null,
+          });
+        }
+        if (table === 'orders') {
+          return makeQueryBuilder({
+            data: [
+              {
+                id: 'ord-3',
+                order_number: 103,
+                payment_method: 'card',
+                total_cents: 4500,
+                created_at: '2026-11-10T18:00:00Z',
+              },
+            ],
+            error: null,
+          });
+        }
+        if (table === 'finance_manual_receivables') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        if (table === 'finance_payables') {
+          return makeQueryBuilder({
+            data: [
+              {
+                id: 'pay-2',
+                supplier_name: 'Água',
+                description: 'Conta de água',
+                payment_method: null,
+                amount_cents: 2500,
+                paid_amount_cents: 0,
+                due_date: '2026-11-12',
+                status: 'open',
+              },
+            ],
+            error: null,
+          });
+        }
+        if (table === 'cash_movements') {
+          return makeQueryBuilder({
+            data: [
+              { type: 'supply', amount_cents: 5000 },
+              { type: 'bleed', amount_cents: 1000 },
+            ],
+            error: null,
+          });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  const res = await service.getCashFlow(
+    'ten-1',
+    'sto-1',
+    { period: 'current_month' },
+    new Date('2026-11-13T12:00:00Z'),
+  );
+
+  // Realizado: +12000 entrada, -(2000 estorno + 3000 payable) = 5000 saída -> líquido 7000
+  assert.equal(res.summary.realizedInflowsCents, 12000);
+  assert.equal(res.summary.realizedOutflowsCents, 5000);
+  assert.equal(res.summary.realizedNetCents, 7000);
+  // Previsto: +4500 pedido pendente, -2500 conta aberta -> saldo estimado = 7000 + 4500 - 2500 = 9000
+  assert.equal(res.summary.expectedInflowsCents, 4500);
+  assert.equal(res.summary.expectedOutflowsCents, 2500);
+  assert.equal(res.summary.estimatedPeriodBalanceCents, 9000);
+  // Movimentações internas apenas informativas
+  assert.equal(res.summary.internalCashSuppliesCents, 5000);
+  assert.equal(res.summary.internalCashBleedsCents, 1000);
+});
+
+test('EntitlementsGuard enforces orders dependency for finance module', async () => {
+  const reflector = new Reflector();
+  const guard = new EntitlementsGuard(reflector, {
+    getAdminClient: () => ({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              single: async () => ({
+                data: {
+                  id: 'sub-1',
+                  status: 'active',
+                  plans: {
+                    code: 'custom',
+                    plan_entitlements: [{ modules: { key: 'finance' } }],
+                  },
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }),
+    }),
+  } as any);
+
+  const context: any = {
+    getHandler: () => FinanceController.prototype.getOverview,
+    getClass: () => FinanceController,
+    switchToHttp: () => ({
+      getRequest: () => ({ tenant: { id: 'ten-1' } }),
+    }),
+  };
+
+  await assert.rejects(() => guard.canActivate(context), ForbiddenException);
+});
+
+test('FinanceController applies finance module and RBAC permissions metadata', () => {
+  const mod = Reflect.getMetadata(MODULE_KEY, FinanceController);
+  assert.equal(mod, 'finance');
+
+  const viewPerms = Reflect.getMetadata(PERMISSIONS_KEY, FinanceController.prototype.getDre);
+  assert.deepEqual(viewPerms, [Permissions.FINANCE_VIEW]);
+
+  const managePerms = Reflect.getMetadata(PERMISSIONS_KEY, FinanceController.prototype.createPayable);
+  assert.deepEqual(managePerms, [Permissions.FINANCE_MANAGE]);
+});
+

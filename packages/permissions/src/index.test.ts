@@ -97,3 +97,15 @@ test('RBAC - Inventory and recipes permissions isolation', () => {
     assert.equal(hasPermission(role, Permissions.INVENTORY_ADJUST), false);
   }
 });
+
+test('RBAC - Finance permissions isolation', () => {
+  for (const role of ['super_admin', 'owner', 'admin', 'manager'] as const) {
+    assert.equal(hasPermission(role, Permissions.FINANCE_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.FINANCE_MANAGE), true);
+  }
+
+  for (const role of ['cashier', 'attendant', 'kitchen', 'driver'] as const) {
+    assert.equal(hasPermission(role, Permissions.FINANCE_VIEW), false);
+    assert.equal(hasPermission(role, Permissions.FINANCE_MANAGE), false);
+  }
+});

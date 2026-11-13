@@ -1,5 +1,24 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-08 (Gestão Financeira Avançada e DRE Operacional) — 13/11/2026
+
+Incremento implementado na branch `feat/mvp08-finance-and-dre` (aguardando revisão via Draft PR e aplicação controlada da migration no DEV):
+
+- **Migration Versionada (Testada em Ambiente Local Descartável — NÃO aplicada no Supabase DEV remoto):**
+  - Arquivo: `supabase/migrations/20261114010000_finance_and_dre.sql`.
+  - 7 tabelas multi-tenant/multi-loja com RLS e `REVOKE ALL FROM anon, authenticated`: `finance_categories`, `finance_payables`, `finance_payable_settlements`, `finance_manual_receivables`, `finance_receivable_settlements`, `finance_reconciliations`, `finance_audit_logs`.
+  - 6 RPCs transacionais `SECURITY DEFINER` restritas ao `service_role`: `ensure_default_finance_categories`, `settle_finance_payable`, `cancel_finance_payable`, `settle_finance_manual_receivable`, `cancel_finance_manual_receivable`, `reconcile_order_payment`.
+- **Backend NestJS (`FinanceModule`), Contratos Zod e RBAC/Entitlements:**
+  - Contratos compartilhados em `packages/contracts/src/finance.ts`.
+  - Permissões `finance:view` e `finance:manage` habilitadas para `super_admin`, `owner`, `admin` e `manager` em `packages/permissions/src/index.ts`, mantendo bloqueio para `cashier`, `attendant`, `kitchen` e `driver`.
+  - `EntitlementsGuard` atualizado com dependência `finance -> orders`.
+  - Endpoints `/api/finance/{overview,categories,payables,receivables,reconciliation,cash-flow,dre}` integrando pedidos/pagamentos (MVP-05), PDV (MVP-06) e snapshots de CMV em `order_inventory_consumptions` (MVP-07) sem recálculo retroativo e sem dupla contagem de compras de estoque.
+- **Interface Administrativa (`apps/merchant-web`):**
+  - Seção `Financeiro` na sidebar (`MerchantAdminShell` + `AdminLayoutBoundary`) com 6 rotas: `/finance`, `/finance/payables`, `/finance/receivables`, `/finance/reconciliation`, `/finance/cash-flow` e `/finance/dre`.
+- **Validações Locais:**
+  - `pnpm.cmd -r run build` e `pnpm.cmd test` aprovados.
+  - Suíte E2E integrada `E2E_MVP08_FINANCE=1` (`mvp08-finance-and-dre.spec.cjs`, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0`) aprovada em container PostgreSQL/PostgREST/GoTrue descartável.
+
 ## MVP-07 (Controle de Estoque e Ficha Técnica) — 13/11/2026
 
 Incremento concluído, auditado e integrado à branch `main` via Pull Request #14 (merge commit `215c31e69f28a1ee7017bb537532fbd30aa02bc1`):
