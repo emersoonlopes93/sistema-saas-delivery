@@ -24,10 +24,49 @@ function createMockSupabase(options: {
         if (rpcs[fnName]) {
           return rpcs[fnName](args);
         }
+        if (fnName === 'get_cash_session_metrics') {
+          const sess = cashSessions.find(s => s.id === args.p_session_id && s.tenant_id === args.p_tenant_id && s.store_id === args.p_store_id);
+          const evts = paymentEvents.filter(e => e.cash_session_id === args.p_session_id && e.tenant_id === args.p_tenant_id && e.store_id === args.p_store_id);
+          const movs = cashMovements.filter(m => m.cash_session_id === args.p_session_id && m.tenant_id === args.p_tenant_id && m.store_id === args.p_store_id);
+
+          let cashSales = 0, cashRefunds = 0, pixSales = 0, cardSales = 0, supplies = 0, bleeds = 0;
+          for (const ev of evts) {
+            if (ev.action === 'confirm') {
+              if (ev.method === 'cash') cashSales += Number(ev.amount_cents || 0);
+              if (ev.method === 'pix') pixSales += Number(ev.amount_cents || 0);
+              if (ev.method === 'card') cardSales += Number(ev.amount_cents || 0);
+            } else if (ev.action === 'refund' && ev.method === 'cash') {
+              cashRefunds += Number(ev.amount_cents || 0);
+            }
+          }
+          for (const m of movs) {
+            if (m.type === 'supply') supplies += Number(m.amount_cents || 0);
+            if (m.type === 'bleed') bleeds += Number(m.amount_cents || 0);
+          }
+          const opening = Number(sess?.opening_balance_cents || 0);
+          const expected = opening + cashSales - cashRefunds + supplies - bleeds;
+          const current = sess?.status === 'closed' && sess?.closing_balance_cents != null ? Number(sess.closing_balance_cents) : expected;
+
+          return Promise.resolve({
+            data: {
+              cashSalesCents: cashSales,
+              cashRefundsCents: cashRefunds,
+              pixSalesCents: pixSales,
+              cardSalesCents: cardSales,
+              suppliesCents: supplies,
+              bleedsCents: bleeds,
+              openingBalanceCents: opening,
+              expectedBalanceCents: expected,
+              currentBalanceCents: current,
+            },
+            error: null,
+          });
+        }
         return Promise.resolve({ data: null, error: { message: `Unhandled mock RPC: ${fnName}` } });
       },
       from: (table: string) => {
         const filters: Record<string, any> = {};
+        let inFilter: { field: string; vals: any[] } | null = null;
         let rangeSlice: [number, number] | null = null;
         let gteFilter: { field: string; val: any } | null = null;
 
@@ -37,6 +76,7 @@ function createMockSupabase(options: {
           if (table === 'cash_sessions') return cashSessions;
           if (table === 'cash_movements') return cashMovements;
           if (table === 'payment_events') return paymentEvents;
+          if (table === 'profiles') return [];
           return [];
         };
 
@@ -44,7 +84,8 @@ function createMockSupabase(options: {
           let rows = getSource().filter(row => {
             const matchEq = Object.entries(filters).every(([k, v]) => row[k] === v);
             const matchGte = gteFilter ? row[gteFilter.field] >= gteFilter.val : true;
-            return matchEq && matchGte;
+            const matchIn = inFilter ? inFilter.vals.includes(row[inFilter.field]) : true;
+            return matchEq && matchGte && matchIn;
           });
 
           if (rangeSlice) {
@@ -58,6 +99,10 @@ function createMockSupabase(options: {
           select: () => builder,
           eq: (field: string, val: any) => {
             filters[field] = val;
+            return builder;
+          },
+          in: (field: string, vals: any[]) => {
+            inFilter = { field, vals };
             return builder;
           },
           gte: (field: string, val: any) => {
@@ -491,12 +536,12 @@ test('PaymentsService.recordRefund: cash refund when original session is closed 
     { name: 'BadRequestException' },
   );
 
-  // 3. Estorno em dinheiro quando a sessão atual não tem saldo suficiente falha com InternalServerErrorException:
+  // 3. Estorno em dinheiro quando a sessão atual não tem saldo suficiente falha com BadRequestException:
   await assert.rejects(
     () => service.recordRefund(tenantId, storeId, 'ord-expensive', actorId, {
       reason: 'Estorno de pedido com valor maior que o saldo em gaveta',
     }),
-    { name: 'InternalServerErrorException' },
+    { name: 'BadRequestException' },
   );
 });
 
@@ -587,5 +632,187 @@ test('Payments and Cash: enforces strict concurrency, idempotency replay, key re
     () => paymentsService.confirmPayment('foreign-tenant', storeId, 'ord-1', actorId, {}),
     { name: 'NotFoundException' },
   );
+});
+
+test('Payments: rejects payment on canceled orders and handles race condition with cancellation', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-actor-1';
+
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      confirm_order_payment: async (args) => {
+        if (args.p_order_id === 'ord-canceled') {
+          return { data: null, error: { code: 'PT409', message: 'cannot_pay_canceled_order' } };
+        }
+        if (args.p_order_id === 'ord-payment-canceled') {
+          return { data: null, error: { code: 'PT409', message: 'order_payment_canceled' } };
+        }
+        return {
+          data: {
+            orderId: args.p_order_id,
+            paymentStatus: 'paid',
+            amountCents: 5000,
+            replayed: false,
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const service = new PaymentsService(mockSupabase);
+
+  // 1. Rejeição de pedido cancelado operacionalmente
+  await assert.rejects(
+    () => service.confirmPayment(tenantId, storeId, 'ord-canceled', actorId, {}),
+    (err: any) => err.name === 'ConflictException' && err.message.includes('pedido cancelado'),
+  );
+
+  // 2. Rejeição de pedido com payment_status cancelado
+  await assert.rejects(
+    () => service.confirmPayment(tenantId, storeId, 'ord-payment-canceled', actorId, {}),
+    (err: any) => err.name === 'ConflictException' && err.message.includes('cancelado e não pode ser confirmado'),
+  );
+});
+
+test('Idempotency: detects key mismatch on different params and supports open_cash_session replay', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-actor-1';
+  const fixedKey = '11111111-2222-3333-4444-555555555555';
+
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      confirm_order_payment: async (args) => {
+        if (args.p_idempotency_key === fixedKey && args.p_proof_reference === 'DIVERGENTE') {
+          return { data: null, error: { message: 'idempotency_key_mismatch' } };
+        }
+        return { data: { orderId: args.p_order_id, paymentStatus: 'paid', replayed: true }, error: null };
+      },
+      open_cash_session: async (args) => {
+        if (args.p_idempotency_key === fixedKey && args.p_opening_balance_cents === 9999) {
+          return { data: null, error: { message: 'idempotency_key_mismatch' } };
+        }
+        if (args.p_idempotency_key === fixedKey) {
+          return {
+            data: { id: 'sess-open-1', status: 'open', openingBalanceCents: 5000, replayed: true },
+            error: null,
+          };
+        }
+        return {
+          data: { id: 'sess-open-1', status: 'open', openingBalanceCents: args.p_opening_balance_cents, replayed: false },
+          error: null,
+        };
+      },
+      add_cash_movement: async (args) => {
+        if (args.p_idempotency_key === fixedKey && args.p_amount_cents !== 1000) {
+          return { data: null, error: { message: 'idempotency_key_mismatch' } };
+        }
+        return { data: { id: 'mov-1', type: args.p_type, amountCents: args.p_amount_cents, replayed: true }, error: null };
+      },
+    },
+  });
+
+  const paymentsService = new PaymentsService(mockSupabase);
+  const cashService = new CashService(mockSupabase);
+
+  // 1. Reutilização de chave em confirmPayment com parâmetro divergente lança BadRequestException
+  await assert.rejects(
+    () => paymentsService.confirmPayment(tenantId, storeId, 'ord-1', actorId, {
+      idempotencyKey: fixedKey,
+      proofReference: 'DIVERGENTE',
+    }),
+    (err: any) => err.name === 'BadRequestException' && err.message.includes('chave de idempotência já foi utilizada'),
+  );
+
+  // 2. Reutilização de chave em openSession com valor diferente lança BadRequestException
+  await assert.rejects(
+    () => cashService.openSession(tenantId, storeId, actorId, {
+      openingBalanceCents: 9999,
+      idempotencyKey: fixedKey,
+    }),
+    (err: any) => err.name === 'BadRequestException' && err.message.includes('abertura de caixa com valor diferente'),
+  );
+
+  // 3. Reenvio idêntico em openSession retorna a sessão existente com replayed: true
+  const openReplay = await cashService.openSession(tenantId, storeId, actorId, {
+    openingBalanceCents: 5000,
+    idempotencyKey: fixedKey,
+  });
+  assert.equal(openReplay.replayed, true);
+
+  // 4. Reutilização de chave em addMovement com valor divergente lança BadRequestException
+  await assert.rejects(
+    () => cashService.addMovement(tenantId, storeId, 'sess-1', actorId, {
+      type: 'supply',
+      amountCents: 5000, // diferente de 1000
+      reason: 'Troco extra',
+      idempotencyKey: fixedKey,
+    }),
+    (err: any) => err.name === 'BadRequestException' && err.message.includes('outra movimentação com parâmetros diferentes'),
+  );
+});
+
+test('CashService.enrichSession: aggregates metrics and handles high-volume movements (> 1000 items) without truncation', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const sessionId = 'sess-high-volume';
+
+  // Simular 1200 movimentações para testar paginação acima do limite padrão do PostgREST (1000)
+  const mockMovements = Array.from({ length: 1200 }, (_, i) => ({
+    id: `mov-${i + 1}`,
+    tenant_id: tenantId,
+    store_id: storeId,
+    cash_session_id: sessionId,
+    type: 'supply',
+    amount_cents: 100, // R$ 1,00 cada
+    reason: `Suprimento #${i + 1}`,
+    performed_by_user_id: 'u-operator-1',
+    created_at: new Date(Date.now() - i * 1000).toISOString(),
+  }));
+
+  const mockSupabase = createMockSupabase({
+    cashSessions: [
+      {
+        id: sessionId,
+        tenant_id: tenantId,
+        store_id: storeId,
+        status: 'open',
+        opened_at: new Date().toISOString(),
+        opened_by_user_id: 'u-cashier-1',
+        opening_balance_cents: 10000,
+      },
+    ],
+    cashMovements: mockMovements,
+    rpcResponses: {
+      get_cash_session_metrics: async () => ({
+        data: {
+          cashSalesCents: 50000,
+          cashRefundsCents: 0,
+          pixSalesCents: 30000,
+          cardSalesCents: 20000,
+          suppliesCents: 120000, // 1200 * 100
+          bleedsCents: 0,
+          openingBalanceCents: 10000,
+          expectedBalanceCents: 180000, // 10000 + 50000 + 120000
+          currentBalanceCents: 180000,
+        },
+        error: null,
+      }),
+    },
+  });
+
+  const cashService = new CashService(mockSupabase);
+  const detail = await cashService.getSessionDetail(tenantId, storeId, sessionId);
+
+  assert.equal(detail.id, sessionId);
+  assert.equal(detail.suppliesCents, 120000);
+  assert.equal(detail.expectedBalanceCents, 180000);
+  assert.equal(detail.currentBalanceCents, 180000);
+  // Garante que todas as 1200 movimentações foram carregadas pela paginação completa sem truncar em 1000
+  assert.equal(detail.movements.length, 1200);
+  assert.equal(detail.movements[0].id, 'mov-1');
+  assert.equal(detail.movements[1199].id, 'mov-1200');
 });
 

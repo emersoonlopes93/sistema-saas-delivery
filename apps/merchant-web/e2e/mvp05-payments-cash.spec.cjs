@@ -160,6 +160,37 @@ test('MVP-05: Fluxo Integrado Completo de Pagamentos, Caixa, Concorrência e Est
   const headers = authHeaders(token, tenantId, storeId);
   const headersStore2 = authHeaders(token, tenantId, store2Id);
 
+  // 1.5. Testar confirmação de PIX ANTES de qualquer sessão de caixa aberta:
+  // Deve funcionar perfeitamente sem exigir caixa aberto, com cashSessionId = null.
+  const orderPixBefore = await createPublicOrder(request, tenantSlug, storeSlug, setup1, {
+    paymentMethod: 'pix',
+  });
+  const confirmPixBeforeRes = await request.post(`${api}/payments/${orderPixBefore.id}/confirm`, {
+    headers,
+    data: { proofReference: 'PIX-ANTES-DO-CAIXA' },
+  });
+  expect(confirmPixBeforeRes.status()).toBe(201);
+  const pixBeforeData = await confirmPixBeforeRes.json();
+  expect(pixBeforeData.paymentStatus).toBe('paid');
+  expect(pixBeforeData.cashSessionId).toBe(null);
+
+  // 1.6. Testar cancelamento de pedido não pago e bloqueio de confirmação de pedido cancelado:
+  const orderToCancel = await createPublicOrder(request, tenantSlug, storeSlug, setup1, {
+    paymentMethod: 'cash',
+  });
+  const cancelOrderRes = await request.patch(`${api}/orders/${orderToCancel.id}/cancel`, {
+    headers,
+    data: { expectedStatus: 'pending', nextStatus: 'canceled', reason: 'Cliente desistiu do pedido' },
+  });
+  expect(cancelOrderRes.status()).toBe(200);
+
+  // Tentativa de pagar pedido cancelado -> deve falhar com 409
+  const payCanceledRes = await request.post(`${api}/payments/${orderToCancel.id}/confirm`, {
+    headers,
+    data: {},
+  });
+  expect(payCanceledRes.status()).toBe(409);
+
   // 2. Criar pedido com pagamento em dinheiro pendente (troco para 50, pedido de 35)
   const order1 = await createPublicOrder(request, tenantSlug, storeSlug, setup1, {
     paymentMethod: 'cash',
@@ -177,14 +208,32 @@ test('MVP-05: Fluxo Integrado Completo de Pagamentos, Caixa, Concorrência e Est
   });
   expect(confirmClosedRes.status()).toBe(400);
 
-  // 4. Abrir sessão de caixa 1 com fundo de R$ 100,00 (10000 cents)
+  // 4. Abrir sessão de caixa 1 com fundo de R$ 100,00 (10000 cents) e chave de idempotência
+  const openIdemKey = '11111111-1111-4111-8111-111111111111';
   const openRes = await request.post(`${api}/cash/open`, {
     headers,
-    data: { openingBalanceCents: 10000, notes: 'Fundo turno manhã' },
+    data: { openingBalanceCents: 10000, notes: 'Fundo turno manhã', idempotencyKey: openIdemKey },
   });
   expect(openRes.status()).toBe(201);
   const session1 = await openRes.json();
   expect(session1.status).toBe('open');
+
+  // 4.1. Replay idempotente da abertura com a mesma chave -> 200/201 replayed: true
+  const openReplayRes = await request.post(`${api}/cash/open`, {
+    headers,
+    data: { openingBalanceCents: 10000, notes: 'Fundo turno manhã', idempotencyKey: openIdemKey },
+  });
+  expect(openReplayRes.status()).toBe(201);
+  const openReplay = await openReplayRes.json();
+  expect(openReplay.id).toBe(session1.id);
+  expect(openReplay.replayed).toBe(true);
+
+  // 4.2. Reutilização de chave de abertura com valor diferente -> deve falhar com 400 (idempotency_key_mismatch)
+  const openMismatchRes = await request.post(`${api}/cash/open`, {
+    headers,
+    data: { openingBalanceCents: 99999, idempotencyKey: openIdemKey },
+  });
+  expect(openMismatchRes.status()).toBe(400);
 
   // 5. Tentativa de abrir SEGUNDO caixa simultâneo na mesma loja -> deve falhar com 409
   const doubleOpenRes = await request.post(`${api}/cash/open`, {
@@ -193,16 +242,46 @@ test('MVP-05: Fluxo Integrado Completo de Pagamentos, Caixa, Concorrência e Est
   });
   expect(doubleOpenRes.status()).toBe(409);
 
-  // 6. Confirmar pagamento em dinheiro na sessão 1
+  // 6. Confirmar pagamento em dinheiro na sessão 1 com chave de idempotência
+  const confirmIdemKey = '22222222-2222-4222-8222-222222222222';
   const confirmRes = await request.post(`${api}/payments/${order1.id}/confirm`, {
     headers,
-    data: { proofReference: 'DINHEIRO-BALCAO' },
+    data: { proofReference: 'DINHEIRO-BALCAO', idempotencyKey: confirmIdemKey },
   });
   expect(confirmRes.status()).toBe(201);
   const confirmedData = await confirmRes.json();
   expect(confirmedData.paymentStatus).toBe('paid');
   expect(confirmedData.amountCents).toBe(3500);
   expect(confirmedData.changeCents).toBe(1500); // 5000 - 3500 = 1500
+  expect(confirmedData.cashSessionId).toBe(session1.id);
+
+  // 6.1. Replay idempotente da confirmação -> replayed: true
+  const confirmReplayRes = await request.post(`${api}/payments/${order1.id}/confirm`, {
+    headers,
+    data: { proofReference: 'DINHEIRO-BALCAO', idempotencyKey: confirmIdemKey },
+  });
+  expect(confirmReplayRes.status()).toBe(201);
+  const confirmReplay = await confirmReplayRes.json();
+  expect(confirmReplay.replayed).toBe(true);
+
+  // 6.2. Reutilização de chave com comprovante diferente -> deve falhar com 400 (idempotency_key_mismatch)
+  const confirmMismatchRes = await request.post(`${api}/payments/${order1.id}/confirm`, {
+    headers,
+    data: { proofReference: 'PROVA-DIVERGENTE', idempotencyKey: confirmIdemKey },
+  });
+  expect(confirmMismatchRes.status()).toBe(400);
+
+  // 6.3. Confirmar pedido PIX DURANTE o turno: deve associar à sessão aberta sem alterar o saldo em gaveta
+  const orderPixDuring = await createPublicOrder(request, tenantSlug, storeSlug, setup1, {
+    paymentMethod: 'pix',
+  });
+  const confirmPixDuringRes = await request.post(`${api}/payments/${orderPixDuring.id}/confirm`, {
+    headers,
+    data: { proofReference: 'PIX-TURNO-ABERTO' },
+  });
+  expect(confirmPixDuringRes.status()).toBe(201);
+  const pixDuringData = await confirmPixDuringRes.json();
+  expect(pixDuringData.cashSessionId).toBe(session1.id); // associado ao turno!
 
   // 7. Verificar saldo físico na sessão ativa: 10000 (abertura) + 3500 (dinheiro líquido) = 13500
   const currentRes1 = await request.get(`${api}/cash/current`, { headers });
@@ -252,6 +331,20 @@ test('MVP-05: Fluxo Integrado Completo de Pagamentos, Caixa, Concorrência e Est
     data: { type: 'supply', amountCents: 1000, reason: 'Tentativa após fechar' },
   });
   expect(movAfterClose.status()).toBe(400);
+
+  // 11.1. Confirmar pedido PIX DEPOIS do fechamento do caixa:
+  // Deve funcionar perfeitamente sem exigir caixa aberto, com cashSessionId = null.
+  const orderPixAfter = await createPublicOrder(request, tenantSlug, storeSlug, setup1, {
+    paymentMethod: 'pix',
+  });
+  const confirmPixAfterRes = await request.post(`${api}/payments/${orderPixAfter.id}/confirm`, {
+    headers,
+    data: { proofReference: 'PIX-DEPOIS-DO-CAIXA' },
+  });
+  expect(confirmPixAfterRes.status()).toBe(201);
+  const pixAfterData = await confirmPixAfterRes.json();
+  expect(pixAfterData.paymentStatus).toBe('paid');
+  expect(pixAfterData.cashSessionId).toBe(null);
 
   // 12. TENTATIVA DE ESTORNO DO PEDIDO 1 (DINHEIRO) COM CAIXA FECHADO:
   // Deve falhar com 400 porque devolução física em dinheiro exige caixa aberto!
@@ -311,11 +404,17 @@ test('MVP-05: Fluxo Integrado Completo de Pagamentos, Caixa, Concorrência e Est
   // 17. Validar interface administrativa no browser (/payments e /cash)
   await uiLogin(page, owner.email, owner.password);
 
+  // Fixar tenant e loja criados no localStorage do merchant-shell
+  await page.evaluate(({ tId, sId }) => {
+    localStorage.setItem('saas_tenant_id', tId);
+    localStorage.setItem('saas_store_id', sId);
+  }, { tId: tenantId, sId: storeId });
+
   // Navegar para /payments
   await page.goto('http://127.0.0.1:3000/payments');
   await expect(page.locator('h1')).toContainText('Central de Pagamentos');
   await expect(page.locator('text=Total Confirmado')).toBeVisible();
-  await expect(page.locator('text=Carlos Dinheiro')).toBeVisible();
+  await expect(page.getByText('Carlos Dinheiro')).toBeVisible();
 
   // Navegar para /cash
   await page.goto('http://127.0.0.1:3000/cash');

@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
+import * as crypto from 'node:crypto';
 import {
   ConfirmPaymentInput,
   PaymentDetail,
@@ -318,23 +319,33 @@ export class PaymentsService {
     actorId: string,
     input: ConfirmPaymentInput,
   ) {
+    const idempotencyKey = input.idempotencyKey || crypto.randomUUID();
     const { data, error } = await this.db.rpc('confirm_order_payment', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
       p_order_id: orderId,
       p_actor_id: actorId,
-      p_idempotency_key: input.idempotencyKey || null,
+      p_idempotency_key: idempotencyKey,
       p_proof_reference: input.proofReference || null,
     });
 
-    if (error?.code === 'PT409' || error?.message?.includes('payment_already_confirmed')) {
-      throw new ConflictException('Este pagamento já foi confirmado anteriormente');
+    if (error?.message?.includes('cannot_pay_canceled_order')) {
+      throw new ConflictException('Não é possível confirmar pagamento de um pedido cancelado');
     }
     if (error?.message?.includes('order_payment_canceled')) {
       throw new ConflictException('O pagamento deste pedido foi cancelado e não pode ser confirmado');
     }
     if (error?.message?.includes('order_payment_refunded')) {
       throw new ConflictException('O pagamento deste pedido foi estornado');
+    }
+    if (error?.message?.includes('payment_already_confirmed') || error?.code === 'PT409') {
+      throw new ConflictException('Este pagamento já foi confirmado anteriormente');
+    }
+    if (error?.message?.includes('idempotency_key_mismatch')) {
+      throw new BadRequestException('A chave de idempotência já foi utilizada em outra operação financeira com parâmetros diferentes');
+    }
+    if (error?.message?.includes('concurrent_payment_conflict')) {
+      throw new ConflictException('Conflito de concorrência na confirmação do pagamento. Tente novamente.');
     }
     if (error?.message?.includes('cash_session_required')) {
       throw new BadRequestException('É obrigatório ter uma sessão de caixa aberta para receber pagamentos em dinheiro');
@@ -346,7 +357,6 @@ export class PaymentsService {
       throw new NotFoundException('Registro de pagamento não encontrado');
     }
     if (error) {
-      console.error('[CONFIRM_PAYMENT_DEBUG]', error);
       throw new InternalServerErrorException('Falha ao confirmar pagamento: ' + error.message);
     }
 
@@ -360,17 +370,30 @@ export class PaymentsService {
     actorId: string,
     input: RefundPaymentInput,
   ) {
+    const idempotencyKey = input.idempotencyKey || crypto.randomUUID();
     const { data, error } = await this.db.rpc('refund_order_payment', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
       p_order_id: orderId,
       p_actor_id: actorId,
       p_reason: input.reason,
-      p_idempotency_key: input.idempotencyKey || null,
+      p_idempotency_key: idempotencyKey,
     });
 
     if (error?.code === 'PT409' || error?.message?.includes('cannot_refund_unpaid_order')) {
       throw new ConflictException('Somente pedidos com pagamento confirmado podem ser estornados');
+    }
+    if (error?.message?.includes('order_already_refunded')) {
+      throw new ConflictException('Este pagamento já foi estornado');
+    }
+    if (error?.message?.includes('idempotency_key_mismatch')) {
+      throw new BadRequestException('A chave de idempotência já foi utilizada em outro estorno com parâmetros diferentes');
+    }
+    if (error?.message?.includes('concurrent_refund_conflict')) {
+      throw new ConflictException('Conflito de concorrência no estorno do pagamento. Tente novamente.');
+    }
+    if (error?.message?.includes('insufficient_cash_balance_for_refund')) {
+      throw new BadRequestException('Saldo em dinheiro insuficiente no caixa aberto para realizar a devolução');
     }
     if (error?.message?.includes('cash_session_required_for_cash_refund')) {
       throw new BadRequestException('É obrigatório ter uma sessão de caixa aberta para registrar estorno em dinheiro físico');
