@@ -13,6 +13,11 @@ export const MODULE_KEY = 'required_module';
 export const RequireModule = (moduleKey: ModuleKey) =>
   SetMetadata(MODULE_KEY, moduleKey);
 
+const MODULE_DEPENDENCIES: Partial<Record<ModuleKey, readonly ModuleKey[]>> = {
+  pos: ['orders'],
+  kds: ['orders'],
+};
+
 @Injectable()
 export class EntitlementsGuard implements CanActivate {
   constructor(
@@ -67,6 +72,16 @@ export class EntitlementsGuard implements CanActivate {
     if (!activeModuleKeys.includes(requiredModule)) {
       throw new ForbiddenException(
         `O módulo '${requiredModule}' não está habilitado no plano do seu estabelecimento`
+      );
+    }
+
+    const dependencies = MODULE_DEPENDENCIES[requiredModule] ?? [];
+    const missingDependency = dependencies.find(
+      (dep) => !activeModuleKeys.includes(dep),
+    );
+    if (missingDependency) {
+      throw new ForbiddenException(
+        `O módulo '${requiredModule}' requer o módulo '${missingDependency}' habilitado no plano do seu estabelecimento`
       );
     }
 

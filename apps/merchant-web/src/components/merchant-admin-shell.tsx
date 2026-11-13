@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Building2, ChevronDown, ChevronLeft, ChevronRight, CreditCard, LayoutDashboard, LogOut, Menu, Package, Settings2, ShoppingBag, Tags, Truck, Users, UtensilsCrossed, Wallet, X } from 'lucide-react';
+import { Building2, Calculator, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, LayoutDashboard, LogOut, Menu, Package, Settings2, ShoppingBag, Tags, Truck, Users, UtensilsCrossed, Wallet, X } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import type { RoleCode } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -12,7 +12,7 @@ import { ThemeToggle } from './theme-provider';
 
 type Store = { id: string; name: string; slug: string; status: string };
 type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string }[] };
-type AdminContext = { tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; loading: boolean; error: string; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
+type AdminContext = { tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; loading: boolean; error: string; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
 const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
@@ -27,6 +27,8 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/customers', label: 'Clientes' },
   { href: '/payments', label: 'Central de pagamentos' },
   { href: '/cash', label: 'Operação de caixa' },
+  { href: '/pos', label: 'PDV de balcão' },
+  { href: '/kds', label: 'KDS cozinha' },
   { href: '/orders', label: 'Central de pedidos' },
   { href: '/catalog/products/new', label: 'Novo produto' },
   { href: '/catalog/products', label: 'Produtos' },
@@ -51,6 +53,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const [storeId, setStoreId] = React.useState(''); const [stores, setStores] = React.useState<Store[]>([]);
   const [userId, setUserId] = React.useState('');
   const [role, setRole] = React.useState<RoleCode | null>(null); const [catalogEnabled, setCatalogEnabled] = React.useState(false);
+  const [posEnabled, setPosEnabled] = React.useState(false); const [kdsEnabled, setKdsEnabled] = React.useState(false);
   const [loading, setLoading] = React.useState(true); const [error, setError] = React.useState('');
   const [collapsed, setCollapsed] = React.useState(false); const [drawer, setDrawer] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false); const [catalogOpen, setCatalogOpen] = React.useState(true);
@@ -76,6 +79,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       }
       setMemberships(list); setTenantSlug(membership.tenantSlug); setTenantId(membership.tenantId); setTenantName(membership.tenantName); setRole(membership.role);
       setStores(activeStores); setStoreId(current?.id ?? ''); setCatalogEnabled(entitlements.activeModules.includes('catalog'));
+      setPosEnabled(entitlements.activeModules.includes('pos') && entitlements.activeModules.includes('orders'));
+      setKdsEnabled(entitlements.activeModules.includes('kds') && entitlements.activeModules.includes('orders'));
     } catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível carregar sua empresa.'); }
     finally { setLoading(false); }
   }, [router]);
@@ -104,6 +109,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   async function logout() { await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
   const nav = [
     { href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: true },
+    { href: '/pos', label: 'PDV de balcão', icon: Calculator, show: posEnabled && can(Permissions.POS_ACCESS) },
+    { href: '/kds', label: 'KDS cozinha', icon: ChefHat, show: kdsEnabled && can(Permissions.KDS_VIEW) },
     { href: '/orders', label: 'Central de pedidos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.ORDERS_VIEW) },
     { href: '/deliveries', label: 'Entregas', icon: Truck, show: catalogEnabled && can(Permissions.DELIVERIES_VIEW) },
     { href: '/customers', label: 'Clientes', icon: Users, show: catalogEnabled && can(Permissions.CUSTOMERS_VIEW) },
@@ -128,14 +135,14 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     <nav aria-label="Navegação principal" className="flex-1 overflow-y-auto px-3 py-6">
       {!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Visão geral</p>}
       {nav.filter(item => item.show && item.href === '/dashboard').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}
-      {nav.some(item => item.show && (item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers' || item.href === '/payments' || item.href === '/cash')) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Operação</p>}{nav.filter(item => item.show && (item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers' || item.href === '/payments' || item.href === '/cash')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
+      {nav.some(item => item.show && (item.href === '/pos' || item.href === '/kds' || item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers' || item.href === '/payments' || item.href === '/cash')) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Operação</p>}{nav.filter(item => item.show && (item.href === '/pos' || item.href === '/kds' || item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers' || item.href === '/payments' || item.href === '/cash')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
       {catalogEnabled && can(Permissions.CATALOG_VIEW) && <><button type="button" className={`mt-7 flex w-full items-center justify-between px-3 text-left text-[11px] font-semibold uppercase tracking-widest transition-colors ${compact ? 'justify-center' : ''} ${isCatalogActive && !catalogOpen ? 'text-primary font-bold' : 'text-muted-foreground'}`} onClick={() => setCatalogOpen(v => !v)} aria-expanded={catalogOpen} aria-label={isCatalogActive && !catalogOpen ? 'Cardápio (seção ativa recolhida)' : 'Alternar navegação do cardápio'} data-active-section={isCatalogActive ? 'true' : undefined}>{compact ? <span className={isCatalogActive && !catalogOpen ? 'text-primary font-bold' : ''}>•••</span> : <><span className="flex items-center gap-1.5"><span>Cardápio</span>{isCatalogActive && !catalogOpen && <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />}</span><ChevronDown className={`h-4 w-4 transition-transform ${catalogOpen ? '' : '-rotate-90'}`} /></>}</button>{catalogOpen && <div className="mt-2 space-y-1">{nav.filter(item => item.show && item.href.startsWith('/catalog/') && item.href !== '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}</>}
       {nav.some(item => item.show && item.href.startsWith('/settings')) && <div className="mt-7 border-t border-border pt-4">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Configurações</p>}{nav.filter(item => item.show && item.href.startsWith('/settings')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
       {nav.some(item => item.show && item.href === '/catalog/maintenance') && <div className="mt-7 border-t border-border pt-4">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Ferramentas avançadas</p>}{nav.filter(item => item.show && item.href === '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
     </nav>
     <div className="hidden border-t border-border p-3 lg:block"><button type="button" onClick={() => setCollapsed(v => !v)} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm text-muted-foreground hover:bg-muted" aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <ChevronRight className="h-4 w-4" /> : <><ChevronLeft className="h-4 w-4" /> Recolher menu</>}</button></div>
   </div>;
-  return <Context.Provider value={{ tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, loading, error, can, changeStore, reload }}>
+  return <Context.Provider value={{ tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, loading, error, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
       <dialog ref={dialogRef} onClose={() => setDrawer(false)} onCancel={() => setDrawer(false)} onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }} className="m-0 h-full max-h-none w-72 max-w-[85vw] border-0 bg-transparent p-0 shadow-2xl backdrop:bg-black/50 md:hidden"><div className="relative h-full">{sidebar(false)}<button aria-label="Fechar navegação" onClick={() => setDrawer(false)} className="absolute right-4 top-7 rounded-md p-1 text-muted-foreground"><X className="h-5 w-5" /></button></div></dialog>

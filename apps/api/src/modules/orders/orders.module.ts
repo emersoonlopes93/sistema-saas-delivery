@@ -10,5 +10,6 @@ import { OrdersService } from './orders.service.js';
     OrdersService,
     { provide: GEOCODING_PROVIDER, useFactory: () => createDefaultGeocodingProvider() },
   ],
+  exports: [OrdersService],
 })
 export class OrdersModule {}
