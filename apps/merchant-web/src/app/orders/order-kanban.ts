@@ -18,6 +18,7 @@ export type OrderItemSummary = {
   product_name: string;
   variant_name?: string;
   total_cents?: number;
+  notes?: string | null;
   order_item_modifiers?: OrderModifierItem[];
 };
 

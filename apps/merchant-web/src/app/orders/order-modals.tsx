@@ -138,6 +138,11 @@ export function OrderDetailModal({
                     + {modifier.quantity || 1} {modifier.modifier_name || modifier.name}
                   </p>
                 ))}
+                {item.notes && (
+                  <p className="pl-3 text-xs italic text-amber-700 dark:text-amber-400">
+                    Obs: {item.notes}
+                  </p>
+                )}
               </div>
             ))}
           </div>
