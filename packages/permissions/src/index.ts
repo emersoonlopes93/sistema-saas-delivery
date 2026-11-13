@@ -28,6 +28,14 @@ export const Permissions = {
   ORDERS_UPDATE_STATUS: 'orders:update_status',
   ORDERS_CANCEL: 'orders:cancel',
 
+  // PDV (Ponto de Venda)
+  POS_ACCESS: 'pos:access',
+  POS_CREATE_ORDER: 'pos:create_order',
+
+  // KDS (Monitor de Cozinha)
+  KDS_VIEW: 'kds:view',
+  KDS_UPDATE_STATUS: 'kds:update_status',
+
   // Caixa & Operações
   CASH_VIEW: 'cash:view',
   CASH_MANAGE: 'cash:manage',
@@ -75,6 +83,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
     Permissions.ORDERS_CANCEL,
+    Permissions.POS_ACCESS,
+    Permissions.POS_CREATE_ORDER,
+    Permissions.KDS_VIEW,
+    Permissions.KDS_UPDATE_STATUS,
     Permissions.CASH_VIEW,
     Permissions.CASH_MANAGE,
     Permissions.FINANCE_VIEW,
@@ -102,6 +114,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
     Permissions.ORDERS_CANCEL,
+    Permissions.POS_ACCESS,
+    Permissions.POS_CREATE_ORDER,
+    Permissions.KDS_VIEW,
+    Permissions.KDS_UPDATE_STATUS,
     Permissions.CASH_VIEW,
     Permissions.CASH_MANAGE,
     Permissions.FINANCE_VIEW,
@@ -122,6 +138,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
     Permissions.ORDERS_CANCEL,
+    Permissions.POS_ACCESS,
+    Permissions.POS_CREATE_ORDER,
+    Permissions.KDS_VIEW,
+    Permissions.KDS_UPDATE_STATUS,
     Permissions.CASH_VIEW,
     Permissions.CASH_MANAGE,
     Permissions.DELIVERIES_VIEW,
@@ -134,6 +154,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
+    Permissions.POS_ACCESS,
+    Permissions.POS_CREATE_ORDER,
     Permissions.CASH_VIEW,
     Permissions.CASH_MANAGE,
   ],
@@ -147,6 +169,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
   kitchen: [
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_UPDATE_STATUS,
+    Permissions.KDS_VIEW,
+    Permissions.KDS_UPDATE_STATUS,
   ],
   driver: [
     Permissions.ORDERS_VIEW,

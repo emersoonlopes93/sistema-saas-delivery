@@ -59,3 +59,27 @@ test('RBAC - Customers view is restricted to managers and administrators, blocki
   assert.equal(hasPermission('kitchen', Permissions.CUSTOMERS_VIEW), false);
   assert.equal(hasPermission('driver', Permissions.CUSTOMERS_VIEW), false);
 });
+
+test('RBAC - POS and KDS operational permissions isolation', () => {
+  for (const role of ['super_admin', 'owner', 'admin', 'manager'] as const) {
+    assert.equal(hasPermission(role, Permissions.POS_ACCESS), true);
+    assert.equal(hasPermission(role, Permissions.POS_CREATE_ORDER), true);
+    assert.equal(hasPermission(role, Permissions.KDS_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.KDS_UPDATE_STATUS), true);
+  }
+
+  assert.equal(hasPermission('cashier', Permissions.POS_ACCESS), true);
+  assert.equal(hasPermission('cashier', Permissions.POS_CREATE_ORDER), true);
+  assert.equal(hasPermission('cashier', Permissions.KDS_VIEW), false);
+  assert.equal(hasPermission('cashier', Permissions.KDS_UPDATE_STATUS), false);
+
+  assert.equal(hasPermission('kitchen', Permissions.KDS_VIEW), true);
+  assert.equal(hasPermission('kitchen', Permissions.KDS_UPDATE_STATUS), true);
+  assert.equal(hasPermission('kitchen', Permissions.POS_ACCESS), false);
+  assert.equal(hasPermission('kitchen', Permissions.POS_CREATE_ORDER), false);
+
+  assert.equal(hasPermission('driver', Permissions.POS_ACCESS), false);
+  assert.equal(hasPermission('driver', Permissions.POS_CREATE_ORDER), false);
+  assert.equal(hasPermission('driver', Permissions.KDS_VIEW), false);
+  assert.equal(hasPermission('driver', Permissions.KDS_UPDATE_STATUS), false);
+});

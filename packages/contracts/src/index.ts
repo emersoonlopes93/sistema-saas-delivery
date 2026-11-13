@@ -14,3 +14,5 @@ export * from './deliveries.js';
 export * from './customers.js';
 export * from './payments.js';
 export * from './cash.js';
+export * from './pos.js';
+export * from './kds.js';
