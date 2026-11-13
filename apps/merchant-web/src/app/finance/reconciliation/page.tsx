@@ -1,0 +1,355 @@
+'use client';
+
+import * as React from 'react';
+import type {
+  FinancePeriodPreset,
+  ReconciliationItem,
+  ReconciliationResponse,
+} from '@saas/contracts';
+import { Permissions } from '@saas/permissions';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+} from '@saas/ui';
+import { CheckCircle2, Scale } from 'lucide-react';
+import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { PageHeader } from '@/components/page-header';
+import { apiClient } from '@/lib/api-client';
+import {
+  FinanceAccessGuard,
+  FinanceNavTabs,
+  FinancePeriodBar,
+  formatCentsBRL,
+  parseReaisToCents,
+  PAYMENT_METHOD_LABELS,
+} from '../finance-shared';
+
+const REC_STATUS_LABELS: Record<string, string> = {
+  pending: 'Não conferido',
+  reconciled: 'Conciliado',
+  divergent: 'Divergente',
+};
+
+function ReconciliationContent() {
+  const { tenantId, storeId, can } = useMerchantAdmin();
+  const canManage = can(Permissions.FINANCE_MANAGE);
+
+  const [period, setPeriod] = React.useState<FinancePeriodPreset>('30d');
+  const [startDate, setStartDate] = React.useState('');
+  const [endDate, setEndDate] = React.useState('');
+  const [method, setMethod] = React.useState('all');
+  const [reconciliationStatus, setReconciliationStatus] = React.useState('all');
+
+  const [data, setData] = React.useState<ReconciliationResponse | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState('');
+  const [notice, setNotice] = React.useState('');
+
+  const [target, setTarget] = React.useState<ReconciliationItem | null>(null);
+  const [idemKey, setIdemKey] = React.useState('');
+  const [informedInput, setInformedInput] = React.useState('');
+  const [notes, setNotes] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    if (!tenantId || !storeId) return;
+    if (period === 'custom' && (!startDate || !endDate || startDate > endDate)) return;
+    setLoading(true);
+    setError('');
+    try {
+      const qs = new URLSearchParams({
+        period,
+        method,
+        reconciliationStatus,
+      });
+      if (period === 'custom') {
+        qs.set('startDate', startDate);
+        qs.set('endDate', endDate);
+      }
+      const res = await apiClient<ReconciliationResponse>(
+        `/finance/reconciliation?${qs.toString()}`,
+        { tenantId, storeId },
+      );
+      setData(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar conciliação');
+    } finally {
+      setLoading(false);
+    }
+  }, [tenantId, storeId, period, startDate, endDate, method, reconciliationStatus]);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function handleReconcile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!target) return;
+    const cents = parseReaisToCents(informedInput);
+    if (cents === null || cents < 0) {
+      setError('Informe um valor conferido válido.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      await apiClient(`/finance/reconciliation/orders/${target.orderId}`, {
+        method: 'POST',
+        tenantId,
+        storeId,
+        body: JSON.stringify({
+          informedCents: cents,
+          notes: notes.trim() || null,
+          idempotencyKey: idemKey,
+        }),
+      });
+      setTarget(null);
+      setNotice('Conciliação registrada.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao registrar conciliação');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const sum = data?.summary;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Conciliação Operacional"
+        description="Conferência manual de recebimentos em dinheiro, Pix e cartão com registro de diferenças."
+      />
+      <FinanceNavTabs active="/finance/reconciliation" />
+
+      <FinancePeriodBar
+        period={period}
+        startDate={startDate}
+        endDate={endDate}
+        onChange={(next) => {
+          setPeriod(next.period);
+          if (next.startDate !== undefined) setStartDate(next.startDate);
+          if (next.endDate !== undefined) setEndDate(next.endDate);
+        }}
+        timezone={data?.timezone}
+        periodStart={data?.periodStart}
+        periodEnd={data?.periodEnd}
+      />
+
+      {notice && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      {sum && (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Card>
+            <CardHeader className="pb-2">
+              <CardDescription>Dinheiro esperado</CardDescription>
+              <CardTitle className="text-xl">{formatCentsBRL(sum.cashExpectedCents)}</CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardDescription>Pix esperado</CardDescription>
+              <CardTitle className="text-xl">{formatCentsBRL(sum.pixExpectedCents)}</CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardDescription>Cartão esperado</CardDescription>
+              <CardTitle className="text-xl">{formatCentsBRL(sum.cardExpectedCents)}</CardTitle>
+            </CardHeader>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardDescription>
+                Diferença apurada ({sum.divergentCount} divergente(s))
+              </CardDescription>
+              <CardTitle
+                className={`text-xl ${
+                  sum.totalDifferenceCents === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'
+                }`}
+              >
+                {formatCentsBRL(sum.totalDifferenceCents)}
+              </CardTitle>
+            </CardHeader>
+          </Card>
+        </div>
+      )}
+
+      <Card>
+        <CardContent className="pt-5 flex flex-wrap gap-3">
+          <select
+            value={method}
+            onChange={(e) => setMethod(e.target.value)}
+            className="h-10 rounded-lg border border-border bg-card px-3 text-sm"
+          >
+            <option value="all">Todos os métodos</option>
+            <option value="cash">Dinheiro</option>
+            <option value="pix">Pix</option>
+            <option value="card">Cartão</option>
+          </select>
+          <select
+            value={reconciliationStatus}
+            onChange={(e) => setReconciliationStatus(e.target.value)}
+            className="h-10 rounded-lg border border-border bg-card px-3 text-sm"
+          >
+            <option value="all">Todos os estados</option>
+            <option value="pending">Não conferido</option>
+            <option value="reconciled">Conciliado</option>
+            <option value="divergent">Divergente</option>
+          </select>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-0">
+          {loading ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">Carregando...</div>
+          ) : !data?.items.length ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              Nenhum pagamento encontrado para conciliação no período.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-4 py-3 text-left">Pedido</th>
+                    <th className="px-4 py-3 text-left">Método / Pagamento</th>
+                    <th className="px-4 py-3 text-right">Esperado</th>
+                    <th className="px-4 py-3 text-right">Informado</th>
+                    <th className="px-4 py-3 text-right">Diferença</th>
+                    <th className="px-4 py-3 text-left">Conciliação</th>
+                    <th className="px-4 py-3 text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {data.items.map((item) => (
+                    <tr key={item.orderId} className="hover:bg-muted/30">
+                      <td className="px-4 py-3">
+                        <div className="font-medium">#{item.orderNumber}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {item.customerName || 'Balcão'}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-xs">
+                        <div>{PAYMENT_METHOD_LABELS[item.method] ?? item.method}</div>
+                        <div className="text-muted-foreground">Status: {item.paymentStatus}</div>
+                      </td>
+                      <td className="px-4 py-3 text-right font-medium">
+                        {formatCentsBRL(item.expectedCents)}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {item.informedCents !== null ? formatCentsBRL(item.informedCents) : '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right font-semibold">
+                        {item.differenceCents !== null ? formatCentsBRL(item.differenceCents) : '—'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge
+                          variant={
+                            item.reconciliationStatus === 'reconciled'
+                              ? 'default'
+                              : item.reconciliationStatus === 'divergent'
+                                ? 'destructive'
+                                : 'secondary'
+                          }
+                        >
+                          {REC_STATUS_LABELS[item.reconciliationStatus] ?? item.reconciliationStatus}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        {canManage && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setTarget(item);
+                              setIdemKey(crypto.randomUUID());
+                              setInformedInput(
+                                ((item.informedCents ?? item.expectedCents) / 100)
+                                  .toFixed(2)
+                                  .replace('.', ','),
+                              );
+                              setNotes(item.notes ?? '');
+                            }}
+                          >
+                            <Scale className="mr-1 h-3.5 w-3.5" />
+                            Conferir
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {target && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-xl">
+            <h2 className="text-lg font-semibold mb-1">Conferir Pedido #{target.orderNumber}</h2>
+            <p className="text-xs text-muted-foreground mb-4">
+              Valor esperado ({PAYMENT_METHOD_LABELS[target.method]}):{' '}
+              <strong>{formatCentsBRL(target.expectedCents)}</strong>
+            </p>
+            <form onSubmit={(e) => void handleReconcile(e)} className="space-y-3">
+              <div>
+                <label className="text-xs font-medium">Valor conferido / informado (R$)</label>
+                <Input
+                  required
+                  value={informedInput}
+                  onChange={(e) => {
+                    setInformedInput(e.target.value);
+                    setIdemKey(crypto.randomUUID());
+                  }}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium">Observações (opcional)</label>
+                <Input value={notes} onChange={(e) => setNotes(e.target.value)} />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setTarget(null)}>
+                  Cancelar
+                </Button>
+                <Button type="submit" disabled={submitting}>
+                  <CheckCircle2 className="mr-1.5 h-4 w-4" />
+                  {submitting ? 'Salvando...' : 'Salvar conferência'}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function FinanceReconciliationPage() {
+  return (
+    <FinanceAccessGuard>
+      <ReconciliationContent />
+    </FinanceAccessGuard>
+  );
+}
+

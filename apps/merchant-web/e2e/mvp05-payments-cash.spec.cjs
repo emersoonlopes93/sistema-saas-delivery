@@ -440,5 +440,7 @@ test('MVP-05: Fluxo Integrado Completo de Pagamentos, Caixa, Concorrência e Est
   await expect(page.locator('h1')).toContainText('Operação de Caixa');
   await expect(page.locator('text=Caixa Aberto')).toBeVisible();
   await expect(page.locator('text=Saldo Físico em Dinheiro')).toBeVisible();
+  // Validar formatação correta de R$ 15,00 (1500 cents) no saldo atual, e NÃO R$ 1.500,00
+  await expect(page.locator('text=R$ 15,00').first()).toBeVisible();
   await expect(page.locator('text=Histórico de Caixas Anteriores')).toBeVisible();
 });

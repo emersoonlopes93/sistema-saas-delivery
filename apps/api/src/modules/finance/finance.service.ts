@@ -1,0 +1,1729 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  CancelFinanceItemInput,
+  CashFlowEntry,
+  CashFlowResponse,
+  CreateFinanceCategoryInput,
+  CreateManualReceivableInput,
+  CreatePayableInput,
+  DreCategoryLine,
+  DreResponse,
+  FinanceCategory,
+  FinanceDreGroup,
+  FinanceOverviewResponse,
+  FinancePeriodQuery,
+  FinanceTrendPoint,
+  ListPayablesQuery,
+  ListReconciliationQuery,
+  ListReceivablesQuery,
+  PayableDetail,
+  PayablesListResponse,
+  PayableSummary,
+  ReceivableEventItem,
+  ReceivableItem,
+  ReceivablesListResponse,
+  ReconcileOrderPaymentInput,
+  ReconciliationItem,
+  ReconciliationResponse,
+  SettleManualReceivableInput,
+  SettlePayableInput,
+  UpdateFinanceCategoryInput,
+  UpdatePayableInput,
+} from '@saas/contracts';
+import { createHash } from 'node:crypto';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import {
+  formatDateInTimezone,
+  resolveFinanceDateRange,
+  resolveStoreTimezone,
+} from '../../core/utils/timezone.js';
+
+function hashPayload(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function mapRpcError(error: { message?: string; code?: string }): never {
+  const msg = error.message ?? 'Erro inesperado no módulo financeiro';
+  if (msg.includes('idempotency_key_mismatch')) {
+    throw new BadRequestException('Chave de idempotência já utilizada com dados divergentes');
+  }
+  if (msg.includes('idempotency_key_required')) {
+    throw new BadRequestException('Chave de idempotência obrigatória');
+  }
+  if (msg.includes('payable_not_found') || msg.includes('receivable_not_found') || msg.includes('order_not_found')) {
+    throw new NotFoundException('Registro financeiro não encontrado');
+  }
+  if (
+    msg.includes('payable_canceled') ||
+    msg.includes('payable_already_paid') ||
+    msg.includes('cannot_cancel_settled_payable') ||
+    msg.includes('receivable_canceled') ||
+    msg.includes('receivable_already_received') ||
+    msg.includes('cannot_cancel_settled_receivable')
+  ) {
+    throw new ConflictException('Operação não permitida para o estado atual do título');
+  }
+  if (
+    msg.includes('settlement_exceeds_remaining_balance') ||
+    msg.includes('invalid_settlement_amount') ||
+    msg.includes('invalid_informed_amount') ||
+    msg.includes('cancel_reason_required')
+  ) {
+    throw new BadRequestException('Valor ou justificativa inválida para liquidação/cancelamento');
+  }
+  throw new InternalServerErrorException('Falha ao processar operação financeira');
+}
+
+@Injectable()
+export class FinanceService {
+  constructor(private readonly supabase: SupabaseService) {}
+
+  private get db() {
+    return this.supabase.getAdminClient();
+  }
+
+  private async getStoreTimezone(tenantId: string, storeId: string): Promise<string> {
+    const { data, error } = await this.db
+      .from('stores')
+      .select('settings')
+      .eq('tenant_id', tenantId)
+      .eq('id', storeId)
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar o fuso horário da loja');
+    }
+    const rawSettings =
+      data?.settings && typeof data.settings === 'object'
+        ? (data.settings as Record<string, unknown>)
+        : null;
+    return resolveStoreTimezone(rawSettings?.timezone).timezone;
+  }
+
+  private async ensureDefaultCategories(tenantId: string): Promise<void> {
+    const { error } = await this.db.rpc('ensure_default_finance_categories', {
+      p_tenant_id: tenantId,
+    });
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível inicializar categorias financeiras');
+    }
+  }
+
+  // ===========================================================================
+  // CATEGORIAS FINANCEIRAS
+  // ===========================================================================
+
+  async listCategories(tenantId: string): Promise<FinanceCategory[]> {
+    await this.ensureDefaultCategories(tenantId);
+    const { data, error } = await this.db
+      .from('finance_categories')
+      .select('id, tenant_id, code, name, kind, dre_group, active, is_system, created_at, updated_at')
+      .eq('tenant_id', tenantId)
+      .order('kind', { ascending: true })
+      .order('name', { ascending: true });
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível listar categorias financeiras');
+    }
+
+    return (data ?? []).map((row: any) => ({
+      id: row.id,
+      tenantId: row.tenant_id,
+      code: row.code ?? null,
+      name: row.name,
+      kind: row.kind,
+      dreGroup: row.dre_group,
+      active: Boolean(row.active),
+      isSystem: Boolean(row.is_system),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  async createCategory(
+    tenantId: string,
+    actorId: string,
+    input: CreateFinanceCategoryInput,
+  ): Promise<FinanceCategory> {
+    await this.ensureDefaultCategories(tenantId);
+
+    const { data, error } = await this.db
+      .from('finance_categories')
+      .insert({
+        tenant_id: tenantId,
+        name: input.name.trim(),
+        kind: input.kind,
+        dre_group: input.dreGroup,
+        active: true,
+        is_system: false,
+      })
+      .select('id, tenant_id, code, name, kind, dre_group, active, is_system, created_at, updated_at')
+      .single();
+
+    if (error) {
+      if (error.code === '23505') {
+        throw new ConflictException('Já existe uma categoria com este nome e tipo');
+      }
+      throw new InternalServerErrorException('Não foi possível criar categoria financeira');
+    }
+
+    await this.db.from('finance_audit_logs').insert({
+      tenant_id: tenantId,
+      entity_type: 'category',
+      entity_id: data.id,
+      action: 'create',
+      actor_user_id: actorId,
+      payload_json: { name: data.name, kind: data.kind, dre_group: data.dre_group },
+    });
+
+    return {
+      id: data.id,
+      tenantId: data.tenant_id,
+      code: data.code ?? null,
+      name: data.name,
+      kind: data.kind,
+      dreGroup: data.dre_group,
+      active: Boolean(data.active),
+      isSystem: Boolean(data.is_system),
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+    };
+  }
+
+  async updateCategory(
+    tenantId: string,
+    categoryId: string,
+    actorId: string,
+    input: UpdateFinanceCategoryInput,
+  ): Promise<FinanceCategory> {
+    const patch: Record<string, unknown> = {};
+    if (input.name !== undefined) patch.name = input.name.trim();
+    if (input.dreGroup !== undefined) patch.dre_group = input.dreGroup;
+    if (input.active !== undefined) patch.active = input.active;
+
+    if (Object.keys(patch).length === 0) {
+      throw new BadRequestException('Nenhum campo informado para atualização');
+    }
+
+    const { data, error } = await this.db
+      .from('finance_categories')
+      .update(patch)
+      .eq('tenant_id', tenantId)
+      .eq('id', categoryId)
+      .select('id, tenant_id, code, name, kind, dre_group, active, is_system, created_at, updated_at')
+      .maybeSingle();
+
+    if (error) {
+      if (error.code === '23505') {
+        throw new ConflictException('Já existe outra categoria com este nome');
+      }
+      throw new InternalServerErrorException('Não foi possível atualizar categoria');
+    }
+    if (!data) {
+      throw new NotFoundException('Categoria financeira não encontrada');
+    }
+
+    await this.db.from('finance_audit_logs').insert({
+      tenant_id: tenantId,
+      entity_type: 'category',
+      entity_id: data.id,
+      action: 'update',
+      actor_user_id: actorId,
+      payload_json: patch,
+    });
+
+    return {
+      id: data.id,
+      tenantId: data.tenant_id,
+      code: data.code ?? null,
+      name: data.name,
+      kind: data.kind,
+      dreGroup: data.dre_group,
+      active: Boolean(data.active),
+      isSystem: Boolean(data.is_system),
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+    };
+  }
+
+  // ===========================================================================
+  // CONTAS A PAGAR
+  // ===========================================================================
+
+  async listPayables(
+    tenantId: string,
+    storeId: string,
+    query: ListPayablesQuery,
+  ): Promise<PayablesListResponse> {
+    const timezone = await this.getStoreTimezone(tenantId, storeId);
+    const todayStr = formatDateInTimezone(new Date(), timezone);
+
+    const { data: allRows, error } = await this.db
+      .from('finance_payables')
+      .select(`
+        id, store_id, category_id, supplier_name, description,
+        amount_cents, paid_amount_cents, competence_date, due_date,
+        paid_at, payment_method, status, document_ref, notes, created_at,
+        finance_categories!inner(name, dre_group)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .order('due_date', { ascending: true })
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar contas a pagar');
+    }
+
+    const mapped: PayableSummary[] = (allRows ?? []).map((row: any) => {
+      const remainingCents = Math.max(0, row.amount_cents - row.paid_amount_cents);
+      const isOverdue =
+        (row.status === 'open' || row.status === 'partially_paid') &&
+        row.due_date < todayStr;
+      return {
+        id: row.id,
+        storeId: row.store_id,
+        categoryId: row.category_id,
+        categoryName: row.finance_categories?.name ?? 'Sem categoria',
+        categoryDreGroup: (row.finance_categories?.dre_group ?? 'operating_expense') as FinanceDreGroup,
+        supplierName: row.supplier_name,
+        description: row.description,
+        amountCents: row.amount_cents,
+        paidAmountCents: row.paid_amount_cents,
+        remainingCents,
+        competenceDate: row.competence_date,
+        dueDate: row.due_date,
+        paidAt: row.paid_at ?? null,
+        paymentMethod: row.payment_method ?? null,
+        status: row.status,
+        isOverdue,
+        documentRef: row.document_ref ?? null,
+        notes: row.notes ?? null,
+        createdAt: row.created_at,
+      };
+    });
+
+    const overview = mapped.reduce(
+      (acc, item) => {
+        if (item.status === 'open' || item.status === 'partially_paid') {
+          acc.openTotalCents += item.remainingCents;
+          if (item.isOverdue) {
+            acc.overdueTotalCents += item.remainingCents;
+            acc.overdueCount += 1;
+          }
+        }
+        if (item.status !== 'canceled') {
+          acc.paidTotalCents += item.paidAmountCents;
+        }
+        return acc;
+      },
+      { openTotalCents: 0, overdueTotalCents: 0, overdueCount: 0, paidTotalCents: 0 },
+    );
+
+    const supplierSearch = query.supplier?.trim().toLowerCase();
+    const filtered = mapped.filter((item) => {
+      if (query.status === 'overdue') {
+        if (!item.isOverdue) return false;
+      } else if (query.status !== 'all' && item.status !== query.status) {
+        return false;
+      }
+      if (query.categoryId && item.categoryId !== query.categoryId) return false;
+      if (supplierSearch && !item.supplierName.toLowerCase().includes(supplierSearch)) {
+        return false;
+      }
+      if (query.dueStart && item.dueDate < query.dueStart) return false;
+      if (query.dueEnd && item.dueDate > query.dueEnd) return false;
+      return true;
+    });
+
+    return {
+      items: filtered.slice(query.offset, query.offset + query.limit),
+      total: filtered.length,
+      overview,
+    };
+  }
+
+  async getPayableDetail(
+    tenantId: string,
+    storeId: string,
+    payableId: string,
+  ): Promise<PayableDetail> {
+    const timezone = await this.getStoreTimezone(tenantId, storeId);
+    const todayStr = formatDateInTimezone(new Date(), timezone);
+
+    const { data: row, error } = await this.db
+      .from('finance_payables')
+      .select(`
+        id, store_id, category_id, supplier_name, description,
+        amount_cents, paid_amount_cents, competence_date, due_date,
+        paid_at, payment_method, status, document_ref, notes,
+        cancel_reason, canceled_at, created_at,
+        finance_categories!inner(name, dre_group)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', payableId)
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar detalhe da conta a pagar');
+    }
+    if (!row) {
+      throw new NotFoundException('Conta a pagar não encontrada');
+    }
+
+    const { data: settlements, error: settleError } = await this.db
+      .from('finance_payable_settlements')
+      .select('id, payable_id, amount_cents, payment_method, settled_at, proof_reference, notes, performed_by_user_id')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('payable_id', payableId)
+      .order('settled_at', { ascending: false });
+
+    if (settleError) {
+      throw new InternalServerErrorException('Não foi possível consultar liquidações da conta');
+    }
+
+    const remainingCents = Math.max(0, row.amount_cents - row.paid_amount_cents);
+    const isOverdue =
+      (row.status === 'open' || row.status === 'partially_paid') &&
+      row.due_date < todayStr;
+
+    return {
+      id: row.id,
+      storeId: row.store_id,
+      categoryId: row.category_id,
+      categoryName: (row as any).finance_categories?.name ?? 'Sem categoria',
+      categoryDreGroup: ((row as any).finance_categories?.dre_group ?? 'operating_expense') as FinanceDreGroup,
+      supplierName: row.supplier_name,
+      description: row.description,
+      amountCents: row.amount_cents,
+      paidAmountCents: row.paid_amount_cents,
+      remainingCents,
+      competenceDate: row.competence_date,
+      dueDate: row.due_date,
+      paidAt: row.paid_at ?? null,
+      paymentMethod: row.payment_method ?? null,
+      status: row.status,
+      isOverdue,
+      documentRef: row.document_ref ?? null,
+      notes: row.notes ?? null,
+      createdAt: row.created_at,
+      cancelReason: row.cancel_reason ?? null,
+      canceledAt: row.canceled_at ?? null,
+      settlements: (settlements ?? []).map((s: any) => ({
+        id: s.id,
+        payableId: s.payable_id,
+        amountCents: s.amount_cents,
+        paymentMethod: s.payment_method,
+        settledAt: s.settled_at,
+        proofReference: s.proof_reference ?? null,
+        notes: s.notes ?? null,
+        performedByUserId: s.performed_by_user_id,
+      })),
+    };
+  }
+
+  async createPayable(
+    tenantId: string,
+    storeId: string,
+    actorId: string,
+    input: CreatePayableInput,
+  ): Promise<PayableDetail> {
+    const requestHash = hashPayload({
+      categoryId: input.categoryId,
+      supplierName: input.supplierName.trim(),
+      description: input.description.trim(),
+      amountCents: input.amountCents,
+      competenceDate: input.competenceDate,
+      dueDate: input.dueDate,
+    });
+
+    const { data: existing } = await this.db
+      .from('finance_payables')
+      .select('id, request_hash')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('idempotency_key', input.idempotencyKey)
+      .maybeSingle();
+
+    if (existing) {
+      if (existing.request_hash !== requestHash) {
+        throw new BadRequestException('Chave de idempotência já utilizada com dados divergentes');
+      }
+      return this.getPayableDetail(tenantId, storeId, existing.id);
+    }
+
+    const { data: cat } = await this.db
+      .from('finance_categories')
+      .select('id, kind')
+      .eq('tenant_id', tenantId)
+      .eq('id', input.categoryId)
+      .maybeSingle();
+
+    if (!cat) {
+      throw new BadRequestException('Categoria financeira não encontrada para este estabelecimento');
+    }
+
+    const { data: inserted, error } = await this.db
+      .from('finance_payables')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        category_id: input.categoryId,
+        supplier_name: input.supplierName.trim(),
+        description: input.description.trim(),
+        amount_cents: input.amountCents,
+        paid_amount_cents: 0,
+        competence_date: input.competenceDate,
+        due_date: input.dueDate,
+        payment_method: input.paymentMethod ?? null,
+        status: 'open',
+        document_ref: input.documentRef?.trim() || null,
+        notes: input.notes?.trim() || null,
+        created_by_user_id: actorId,
+        idempotency_key: input.idempotencyKey,
+        request_hash: requestHash,
+      })
+      .select('id')
+      .single();
+
+    if (error) {
+      if (error.code === '23505') {
+        const { data: replay } = await this.db
+          .from('finance_payables')
+          .select('id, request_hash')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('idempotency_key', input.idempotencyKey)
+          .maybeSingle();
+        if (replay && replay.request_hash === requestHash) {
+          return this.getPayableDetail(tenantId, storeId, replay.id);
+        }
+        throw new BadRequestException('Chave de idempotência em conflito');
+      }
+      throw new InternalServerErrorException('Não foi possível cadastrar conta a pagar');
+    }
+
+    await this.db.from('finance_audit_logs').insert({
+      tenant_id: tenantId,
+      store_id: storeId,
+      entity_type: 'payable',
+      entity_id: inserted.id,
+      action: 'create',
+      actor_user_id: actorId,
+      payload_json: {
+        supplier_name: input.supplierName.trim(),
+        amount_cents: input.amountCents,
+        due_date: input.dueDate,
+      },
+    });
+
+    return this.getPayableDetail(tenantId, storeId, inserted.id);
+  }
+
+  async updatePayable(
+    tenantId: string,
+    storeId: string,
+    payableId: string,
+    actorId: string,
+    input: UpdatePayableInput,
+  ): Promise<PayableDetail> {
+    const { data: current, error: fetchError } = await this.db
+      .from('finance_payables')
+      .select('id, status, paid_amount_cents')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', payableId)
+      .maybeSingle();
+
+    if (fetchError) {
+      throw new InternalServerErrorException('Erro ao consultar conta a pagar');
+    }
+    if (!current) {
+      throw new NotFoundException('Conta a pagar não encontrada');
+    }
+    if (current.status === 'paid' || current.status === 'canceled' || current.paid_amount_cents > 0) {
+      throw new ConflictException(
+        'Não é permitido alterar títulos já liquidados, parcialmente pagos ou cancelados',
+      );
+    }
+
+    if (input.categoryId) {
+      const { data: cat } = await this.db
+        .from('finance_categories')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('id', input.categoryId)
+        .maybeSingle();
+      if (!cat) {
+        throw new BadRequestException('Categoria financeira inválida');
+      }
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (input.categoryId !== undefined) patch.category_id = input.categoryId;
+    if (input.supplierName !== undefined) patch.supplier_name = input.supplierName.trim();
+    if (input.description !== undefined) patch.description = input.description.trim();
+    if (input.competenceDate !== undefined) patch.competence_date = input.competenceDate;
+    if (input.dueDate !== undefined) patch.due_date = input.dueDate;
+    if (input.documentRef !== undefined) patch.document_ref = input.documentRef?.trim() || null;
+    if (input.notes !== undefined) patch.notes = input.notes?.trim() || null;
+
+    if (Object.keys(patch).length === 0) {
+      return this.getPayableDetail(tenantId, storeId, payableId);
+    }
+
+    const { error: updateError } = await this.db
+      .from('finance_payables')
+      .update(patch)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', payableId);
+
+    if (updateError) {
+      throw new InternalServerErrorException('Não foi possível atualizar conta a pagar');
+    }
+
+    await this.db.from('finance_audit_logs').insert({
+      tenant_id: tenantId,
+      store_id: storeId,
+      entity_type: 'payable',
+      entity_id: payableId,
+      action: 'update',
+      actor_user_id: actorId,
+      payload_json: patch,
+    });
+
+    return this.getPayableDetail(tenantId, storeId, payableId);
+  }
+
+  async settlePayable(
+    tenantId: string,
+    storeId: string,
+    payableId: string,
+    actorId: string,
+    input: SettlePayableInput,
+  ) {
+    const requestHash = hashPayload({
+      payableId,
+      amountCents: input.amountCents,
+      paymentMethod: input.paymentMethod,
+      proofReference: input.proofReference?.trim() || null,
+    });
+
+    const { data, error } = await this.db.rpc('settle_finance_payable', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_payable_id: payableId,
+      p_amount_cents: input.amountCents,
+      p_payment_method: input.paymentMethod,
+      p_settled_at: input.settledAt ?? null,
+      p_proof_reference: input.proofReference?.trim() || null,
+      p_notes: input.notes?.trim() || null,
+      p_actor_id: actorId,
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: requestHash,
+    });
+
+    if (error) {
+      mapRpcError(error);
+    }
+    return data;
+  }
+
+  async cancelPayable(
+    tenantId: string,
+    storeId: string,
+    payableId: string,
+    actorId: string,
+    input: CancelFinanceItemInput,
+  ) {
+    const { data, error } = await this.db.rpc('cancel_finance_payable', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_payable_id: payableId,
+      p_reason: input.reason,
+      p_actor_id: actorId,
+    });
+
+    if (error) {
+      mapRpcError(error);
+    }
+    return data;
+  }
+
+  // ===========================================================================
+  // CONTAS A RECEBER (INTEGRADO COM ORDERS + RECEBÍVEIS AVULSOS MANUAIS)
+  // ===========================================================================
+
+  async listReceivables(
+    tenantId: string,
+    storeId: string,
+    query: ListReceivablesQuery,
+    now = new Date(),
+  ): Promise<ReceivablesListResponse> {
+    const timezone = await this.getStoreTimezone(tenantId, storeId);
+    const range = resolveFinanceDateRange(
+      query.period,
+      timezone,
+      query.startDate,
+      query.endDate,
+      now,
+    );
+
+    const items: ReceivableItem[] = [];
+
+    if (query.source === 'all' || query.source === 'order') {
+      const { data: orders, error: ordersError } = await this.db
+        .from('orders')
+        .select('id, order_number, customer_id, customer_name, payment_method, payment_status, operational_status, total_cents, created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .gte('created_at', range.rangeStartUtc.toISOString())
+        .lt('created_at', range.rangeEndExclusiveUtc.toISOString())
+        .order('created_at', { ascending: false });
+
+      if (ordersError) {
+        throw new InternalServerErrorException('Não foi possível consultar pedidos para contas a receber');
+      }
+
+      const orderIds = (orders ?? []).map((o: any) => o.id);
+      const eventsByOrder = new Map<string, ReceivableEventItem[]>();
+
+      if (orderIds.length > 0) {
+        const { data: events, error: eventsError } = await this.db
+          .from('payment_events')
+          .select('id, order_id, action, method, amount_cents, created_at, proof_reference, reason')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('order_id', orderIds)
+          .order('created_at', { ascending: false });
+
+        if (eventsError) {
+          throw new InternalServerErrorException('Não foi possível consultar eventos de pagamento');
+        }
+
+        for (const ev of events ?? []) {
+          const list = eventsByOrder.get(ev.order_id) ?? [];
+          list.push({
+            id: ev.id,
+            action: ev.action,
+            method: ev.method,
+            amountCents: ev.amount_cents,
+            createdAt: ev.created_at,
+            proofReference: ev.proof_reference ?? null,
+            reason: ev.reason ?? null,
+          });
+          eventsByOrder.set(ev.order_id, list);
+        }
+      }
+
+      for (const order of orders ?? []) {
+        const evs = eventsByOrder.get(order.id) ?? [];
+        const confirmEvent = evs.find((e) => e.action === 'confirm');
+        const receivedAmountCents = order.payment_status === 'paid' ? order.total_cents : 0;
+        const refundedAmountCents = order.payment_status === 'refunded' ? order.total_cents : 0;
+        const pendingAmountCents =
+          order.payment_status === 'pending' && order.operational_status !== 'canceled'
+            ? order.total_cents
+            : 0;
+
+        items.push({
+          id: order.id,
+          source: 'order',
+          orderId: order.id,
+          orderNumber: order.order_number,
+          description: `Pedido #${order.order_number}`,
+          customerId: order.customer_id ?? null,
+          customerName: order.customer_name ?? 'Cliente balcão',
+          paymentMethod: order.payment_method,
+          originalAmountCents: order.total_cents,
+          receivedAmountCents,
+          pendingAmountCents,
+          refundedAmountCents,
+          status: order.payment_status,
+          operationalStatus: order.operational_status,
+          competenceDate: formatDateInTimezone(new Date(order.created_at), timezone),
+          dueDate: null,
+          settledAt: confirmEvent?.createdAt ?? null,
+          createdAt: order.created_at,
+          events: evs,
+        });
+      }
+    }
+
+    if (query.source === 'all' || query.source === 'manual') {
+      const { data: manuals, error: manualError } = await this.db
+        .from('finance_manual_receivables')
+        .select(`
+          id, customer_id, description, amount_cents, received_amount_cents,
+          competence_date, due_date, received_at, payment_method, status, created_at,
+          customers(name)
+        `)
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .gte('competence_date', range.startDateStr)
+        .lte('competence_date', range.endDateStr)
+        .order('created_at', { ascending: false });
+
+      if (manualError) {
+        throw new InternalServerErrorException('Não foi possível consultar recebíveis manuais');
+      }
+
+      const manualIds = (manuals ?? []).map((m: any) => m.id);
+      const manualEvents = new Map<string, ReceivableEventItem[]>();
+
+      if (manualIds.length > 0) {
+        const { data: settlements } = await this.db
+          .from('finance_receivable_settlements')
+          .select('id, receivable_id, amount_cents, payment_method, settled_at, proof_reference, notes')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('receivable_id', manualIds)
+          .order('settled_at', { ascending: false });
+
+        for (const s of settlements ?? []) {
+          const list = manualEvents.get(s.receivable_id) ?? [];
+          list.push({
+            id: s.id,
+            action: 'confirm',
+            method: s.payment_method,
+            amountCents: s.amount_cents,
+            createdAt: s.settled_at,
+            proofReference: s.proof_reference ?? null,
+            reason: s.notes ?? null,
+          });
+          manualEvents.set(s.receivable_id, list);
+        }
+      }
+
+      for (const m of manuals ?? []) {
+        const mappedStatus =
+          m.status === 'received'
+            ? 'paid'
+            : m.status === 'open'
+              ? 'pending'
+              : m.status;
+        const pendingAmountCents =
+          m.status === 'canceled' ? 0 : Math.max(0, m.amount_cents - m.received_amount_cents);
+
+        items.push({
+          id: m.id,
+          source: 'manual',
+          orderId: null,
+          orderNumber: null,
+          description: m.description,
+          customerId: m.customer_id ?? null,
+          customerName: (m as any).customers?.name ?? null,
+          paymentMethod: m.payment_method,
+          originalAmountCents: m.amount_cents,
+          receivedAmountCents: m.received_amount_cents,
+          pendingAmountCents,
+          refundedAmountCents: 0,
+          status: mappedStatus,
+          operationalStatus: null,
+          competenceDate: m.competence_date,
+          dueDate: m.due_date,
+          settledAt: m.received_at ?? null,
+          createdAt: m.created_at,
+          events: manualEvents.get(m.id) ?? [],
+        });
+      }
+    }
+
+    const searchLower = query.search?.trim().toLowerCase();
+    const filtered = items
+      .filter((item) => {
+        if (query.method !== 'all' && item.paymentMethod !== query.method) return false;
+        if (query.status !== 'all' && item.status !== query.status) return false;
+        if (searchLower) {
+          const matchesDesc = item.description.toLowerCase().includes(searchLower);
+          const matchesCustomer = (item.customerName ?? '').toLowerCase().includes(searchLower);
+          const matchesNum = item.orderNumber ? String(item.orderNumber).includes(searchLower) : false;
+          if (!matchesDesc && !matchesCustomer && !matchesNum) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+
+    const overview = filtered.reduce(
+      (acc, item) => {
+        acc.originalTotalCents += item.originalAmountCents;
+        acc.receivedTotalCents += item.receivedAmountCents;
+        acc.pendingTotalCents += item.pendingAmountCents;
+        acc.refundedTotalCents += item.refundedAmountCents;
+        return acc;
+      },
+      { originalTotalCents: 0, receivedTotalCents: 0, pendingTotalCents: 0, refundedTotalCents: 0 },
+    );
+
+    return {
+      items: filtered.slice(query.offset, query.offset + query.limit),
+      total: filtered.length,
+      timezone,
+      periodStart: range.startDateStr,
+      periodEnd: range.endDateStr,
+      overview,
+    };
+  }
+
+  async createManualReceivable(
+    tenantId: string,
+    storeId: string,
+    actorId: string,
+    input: CreateManualReceivableInput,
+  ) {
+    const requestHash = hashPayload({
+      customerId: input.customerId ?? null,
+      categoryId: input.categoryId ?? null,
+      description: input.description.trim(),
+      amountCents: input.amountCents,
+      competenceDate: input.competenceDate,
+      dueDate: input.dueDate,
+    });
+
+    const { data: existing } = await this.db
+      .from('finance_manual_receivables')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('idempotency_key', input.idempotencyKey)
+      .maybeSingle();
+
+    if (existing) {
+      if (existing.request_hash !== requestHash) {
+        throw new BadRequestException('Chave de idempotência já utilizada com dados divergentes');
+      }
+      return existing;
+    }
+
+    if (input.customerId) {
+      const { data: cust } = await this.db
+        .from('customers')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('id', input.customerId)
+        .maybeSingle();
+      if (!cust) {
+        throw new BadRequestException('Cliente não encontrado para este estabelecimento');
+      }
+    }
+
+    if (input.categoryId) {
+      const { data: cat } = await this.db
+        .from('finance_categories')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('id', input.categoryId)
+        .maybeSingle();
+      if (!cat) {
+        throw new BadRequestException('Categoria financeira não encontrada');
+      }
+    }
+
+    const { data: inserted, error } = await this.db
+      .from('finance_manual_receivables')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        customer_id: input.customerId ?? null,
+        category_id: input.categoryId ?? null,
+        description: input.description.trim(),
+        amount_cents: input.amountCents,
+        received_amount_cents: 0,
+        competence_date: input.competenceDate,
+        due_date: input.dueDate,
+        payment_method: input.paymentMethod,
+        status: 'open',
+        document_ref: input.documentRef?.trim() || null,
+        notes: input.notes?.trim() || null,
+        created_by_user_id: actorId,
+        idempotency_key: input.idempotencyKey,
+        request_hash: requestHash,
+      })
+      .select('*')
+      .single();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível cadastrar recebível avulso');
+    }
+
+    await this.db.from('finance_audit_logs').insert({
+      tenant_id: tenantId,
+      store_id: storeId,
+      entity_type: 'manual_receivable',
+      entity_id: inserted.id,
+      action: 'create',
+      actor_user_id: actorId,
+      payload_json: {
+        description: inserted.description,
+        amount_cents: inserted.amount_cents,
+      },
+    });
+
+    return inserted;
+  }
+
+  async settleManualReceivable(
+    tenantId: string,
+    storeId: string,
+    receivableId: string,
+    actorId: string,
+    input: SettleManualReceivableInput,
+  ) {
+    const requestHash = hashPayload({
+      receivableId,
+      amountCents: input.amountCents,
+      paymentMethod: input.paymentMethod,
+      proofReference: input.proofReference?.trim() || null,
+    });
+
+    const { data, error } = await this.db.rpc('settle_finance_manual_receivable', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_receivable_id: receivableId,
+      p_amount_cents: input.amountCents,
+      p_payment_method: input.paymentMethod,
+      p_settled_at: input.settledAt ?? null,
+      p_proof_reference: input.proofReference?.trim() || null,
+      p_notes: input.notes?.trim() || null,
+      p_actor_id: actorId,
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: requestHash,
+    });
+
+    if (error) {
+      mapRpcError(error);
+    }
+    return data;
+  }
+
+  async cancelManualReceivable(
+    tenantId: string,
+    storeId: string,
+    receivableId: string,
+    actorId: string,
+    input: CancelFinanceItemInput,
+  ) {
+    const { data, error } = await this.db.rpc('cancel_finance_manual_receivable', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_receivable_id: receivableId,
+      p_reason: input.reason,
+      p_actor_id: actorId,
+    });
+
+    if (error) {
+      mapRpcError(error);
+    }
+    return data;
+  }
+
+  // ===========================================================================
+  // CONCILIAÇÃO FINANCEIRA OPERACIONAL
+  // ===========================================================================
+
+  async listReconciliation(
+    tenantId: string,
+    storeId: string,
+    query: ListReconciliationQuery,
+    now = new Date(),
+  ): Promise<ReconciliationResponse> {
+    const timezone = await this.getStoreTimezone(tenantId, storeId);
+    const range = resolveFinanceDateRange(
+      query.period,
+      timezone,
+      query.startDate,
+      query.endDate,
+      now,
+    );
+
+    const { data: orders, error: ordersError } = await this.db
+      .from('orders')
+      .select('id, order_number, customer_name, payment_method, payment_status, operational_status, total_cents, created_at')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .gte('created_at', range.rangeStartUtc.toISOString())
+      .lt('created_at', range.rangeEndExclusiveUtc.toISOString())
+      .order('created_at', { ascending: false });
+
+    if (ordersError) {
+      throw new InternalServerErrorException('Não foi possível carregar pedidos para conciliação');
+    }
+
+    const orderIds = (orders ?? []).map((o: any) => o.id);
+    const recMap = new Map<string, any>();
+    const eventsMap = new Map<string, ReceivableEventItem[]>();
+
+    if (orderIds.length > 0) {
+      const [{ data: recs }, { data: events }] = await Promise.all([
+        this.db
+          .from('finance_reconciliations')
+          .select('*')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('order_id', orderIds),
+        this.db
+          .from('payment_events')
+          .select('id, order_id, action, method, amount_cents, created_at, proof_reference, reason')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('order_id', orderIds)
+          .order('created_at', { ascending: false }),
+      ]);
+
+      for (const r of recs ?? []) {
+        recMap.set(r.order_id, r);
+      }
+      for (const ev of events ?? []) {
+        const list = eventsMap.get(ev.order_id) ?? [];
+        list.push({
+          id: ev.id,
+          action: ev.action,
+          method: ev.method,
+          amountCents: ev.amount_cents,
+          createdAt: ev.created_at,
+          proofReference: ev.proof_reference ?? null,
+          reason: ev.reason ?? null,
+        });
+        eventsMap.set(ev.order_id, list);
+      }
+    }
+
+    const allItems: ReconciliationItem[] = (orders ?? []).map((order: any) => {
+      const rec = recMap.get(order.id);
+      const expectedCents = order.payment_status === 'paid' ? order.total_cents : 0;
+      const reconciliationStatus = rec ? rec.status : 'pending';
+      return {
+        orderId: order.id,
+        orderNumber: order.order_number,
+        orderCreatedAt: order.created_at,
+        customerName: order.customer_name ?? 'Cliente balcão',
+        method: order.payment_method,
+        paymentStatus: order.payment_status,
+        operationalStatus: order.operational_status,
+        expectedCents,
+        informedCents: rec ? rec.informed_cents : null,
+        differenceCents: rec ? rec.difference_cents : null,
+        reconciliationStatus,
+        reconciledAt: rec ? rec.reconciled_at : null,
+        reconciledByUserId: rec ? rec.reconciled_by_user_id : null,
+        notes: rec ? rec.notes : null,
+        events: eventsMap.get(order.id) ?? [],
+      };
+    });
+
+    const filtered = allItems.filter((item) => {
+      if (query.method !== 'all' && item.method !== query.method) return false;
+      if (query.reconciliationStatus !== 'all' && item.reconciliationStatus !== query.reconciliationStatus) {
+        return false;
+      }
+      return true;
+    });
+
+    const summary = filtered.reduce(
+      (acc, item) => {
+        if (item.method === 'cash') acc.cashExpectedCents += item.expectedCents;
+        if (item.method === 'pix') acc.pixExpectedCents += item.expectedCents;
+        if (item.method === 'card') acc.cardExpectedCents += item.expectedCents;
+        acc.totalExpectedCents += item.expectedCents;
+        if (item.informedCents !== null) acc.totalInformedCents += item.informedCents;
+        if (item.differenceCents !== null) acc.totalDifferenceCents += item.differenceCents;
+        if (item.reconciliationStatus === 'reconciled') acc.reconciledCount += 1;
+        else if (item.reconciliationStatus === 'divergent') acc.divergentCount += 1;
+        else acc.pendingCount += 1;
+        return acc;
+      },
+      {
+        cashExpectedCents: 0,
+        pixExpectedCents: 0,
+        cardExpectedCents: 0,
+        totalExpectedCents: 0,
+        totalInformedCents: 0,
+        totalDifferenceCents: 0,
+        reconciledCount: 0,
+        divergentCount: 0,
+        pendingCount: 0,
+      },
+    );
+
+    return {
+      items: filtered.slice(query.offset, query.offset + query.limit),
+      total: filtered.length,
+      timezone,
+      periodStart: range.startDateStr,
+      periodEnd: range.endDateStr,
+      summary,
+    };
+  }
+
+  async reconcileOrder(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorId: string,
+    input: ReconcileOrderPaymentInput,
+  ) {
+    const requestHash = hashPayload({
+      orderId,
+      informedCents: input.informedCents,
+      notes: input.notes?.trim() || null,
+    });
+
+    const { data, error } = await this.db.rpc('reconcile_order_payment', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_informed_cents: input.informedCents,
+      p_notes: input.notes?.trim() || null,
+      p_actor_id: actorId,
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: requestHash,
+    });
+
+    if (error) {
+      mapRpcError(error);
+    }
+    return data;
+  }
+
+  // ===========================================================================
+  // DRE OPERACIONAL (POR COMPETÊNCIA, COM SNAPSHOT DE CMV DO MVP-07)
+  // ===========================================================================
+
+  async getDre(
+    tenantId: string,
+    storeId: string,
+    query: FinancePeriodQuery,
+    now = new Date(),
+  ): Promise<DreResponse> {
+    const timezone = await this.getStoreTimezone(tenantId, storeId);
+    const range = resolveFinanceDateRange(
+      query.period,
+      timezone,
+      query.startDate,
+      query.endDate,
+      now,
+    );
+
+    const { data: orders, error: ordersError } = await this.db
+      .from('orders')
+      .select('id, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, operational_status, payment_status, created_at')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .gte('created_at', range.rangeStartUtc.toISOString())
+      .lt('created_at', range.rangeEndExclusiveUtc.toISOString());
+
+    if (ordersError) {
+      throw new InternalServerErrorException('Não foi possível consultar pedidos para o DRE');
+    }
+
+    let grossRevenueCents = 0;
+    let discountsCents = 0;
+    let canceledOrdersCents = 0;
+    let refundedOrdersCents = 0;
+    const eligibleOrders: { id: string; totalCents: number }[] = [];
+
+    for (const order of orders ?? []) {
+      const orderGross = (order.subtotal_cents ?? 0) + (order.delivery_fee_cents ?? 0);
+      grossRevenueCents += orderGross;
+      discountsCents += order.discount_cents ?? 0;
+
+      if (order.operational_status === 'canceled') {
+        // Pedido cancelado é deduzido uma única vez (mesmo se payment_status também for refunded)
+        canceledOrdersCents += order.total_cents ?? 0;
+      } else if (order.payment_status === 'refunded') {
+        refundedOrdersCents += order.total_cents ?? 0;
+      } else {
+        eligibleOrders.push({ id: order.id, totalCents: order.total_cents ?? 0 });
+      }
+    }
+
+    const deductionsTotalCents = discountsCents + canceledOrdersCents + refundedOrdersCents;
+    const netRevenueCents = grossRevenueCents - deductionsTotalCents;
+
+    // CMV via snapshots históricos persistidos em order_inventory_consumptions
+    let cmvCents = 0;
+    let costedOrdersCount = 0;
+    let uncostedOrdersCount = 0;
+    let uncostedRevenueCents = 0;
+
+    if (eligibleOrders.length > 0) {
+      const eligibleIds = eligibleOrders.map((o) => o.id);
+      const { data: consumptions, error: consError } = await this.db
+        .from('order_inventory_consumptions')
+        .select('order_id, status, total_cost_cents')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('status', 'consumed')
+        .in('order_id', eligibleIds);
+
+      if (consError) {
+        throw new InternalServerErrorException('Não foi possível consultar snapshots de CMV');
+      }
+
+      const costByOrder = new Map<string, number>();
+      for (const c of consumptions ?? []) {
+        costByOrder.set(c.order_id, Number(c.total_cost_cents ?? 0));
+      }
+
+      for (const order of eligibleOrders) {
+        const snapshotCost = costByOrder.get(order.id);
+        if (snapshotCost !== undefined) {
+          cmvCents += snapshotCost;
+          costedOrdersCount += 1;
+        } else {
+          // Pedido sem ficha técnica / snapshot: não inventa valor zero
+          uncostedOrdersCount += 1;
+          uncostedRevenueCents += order.totalCents;
+        }
+      }
+    }
+
+    const eligibleOrdersCount = eligibleOrders.length;
+    const coveragePercent =
+      eligibleOrdersCount > 0
+        ? Math.round((costedOrdersCount / eligibleOrdersCount) * 10000) / 100
+        : 100;
+
+    // Outras receitas manuais por competência
+    const { data: manualRecs } = await this.db
+      .from('finance_manual_receivables')
+      .select('amount_cents, status')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .neq('status', 'canceled')
+      .gte('competence_date', range.startDateStr)
+      .lte('competence_date', range.endDateStr);
+
+    const otherRevenueCents = (manualRecs ?? []).reduce(
+      (sum: number, r: any) => sum + (r.amount_cents ?? 0),
+      0,
+    );
+
+    // Despesas operacionais por competência (excluindo compras de estoque para evitar dupla contagem com CMV)
+    const { data: payables, error: payablesError } = await this.db
+      .from('finance_payables')
+      .select(`
+        amount_cents, status, category_id,
+        finance_categories!inner(id, name, dre_group)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .neq('status', 'canceled')
+      .gte('competence_date', range.startDateStr)
+      .lte('competence_date', range.endDateStr);
+
+    if (payablesError) {
+      throw new InternalServerErrorException('Não foi possível consultar despesas para o DRE');
+    }
+
+    let operatingExpensesCents = 0;
+    let inventoryPurchasesExcludedCents = 0;
+    const categoryTotals = new Map<string, DreCategoryLine>();
+
+    for (const p of payables ?? []) {
+      const cat = (p as any).finance_categories;
+      const dreGroup = (cat?.dre_group ?? 'operating_expense') as FinanceDreGroup;
+      if (dreGroup === 'inventory_purchase' || dreGroup === 'non_operating') {
+        if (dreGroup === 'inventory_purchase') {
+          inventoryPurchasesExcludedCents += p.amount_cents ?? 0;
+        }
+        continue;
+      }
+
+      operatingExpensesCents += p.amount_cents ?? 0;
+      const existingLine = categoryTotals.get(p.category_id);
+      if (existingLine) {
+        existingLine.amountCents += p.amount_cents ?? 0;
+      } else {
+        categoryTotals.set(p.category_id, {
+          categoryId: p.category_id,
+          categoryName: cat?.name ?? 'Outras despesas',
+          dreGroup,
+          amountCents: p.amount_cents ?? 0,
+        });
+      }
+    }
+
+    const grossProfitCents = netRevenueCents - cmvCents;
+    const operatingResultCents = grossProfitCents + otherRevenueCents - operatingExpensesCents;
+
+    const grossMarginPercent =
+      netRevenueCents > 0
+        ? Math.round((grossProfitCents / netRevenueCents) * 10000) / 100
+        : 0;
+    const operatingMarginPercent =
+      netRevenueCents > 0
+        ? Math.round((operatingResultCents / netRevenueCents) * 10000) / 100
+        : 0;
+
+    return {
+      timezone,
+      periodStart: range.startDateStr,
+      periodEnd: range.endDateStr,
+      accountingPolicy:
+        'Competência baseada na data de criação dos pedidos (receita), data de consumo em order_inventory_consumptions (CMV snapshot) e data de competência das despesas. Compras de insumos são excluídas das despesas operacionais para evitar dupla contagem com o CMV.',
+      disclaimer:
+        'Demonstrativo gerencial operacional. Não substitui escrituração contábil oficial nem relatório fiscal homologado.',
+      dre: {
+        grossRevenueCents,
+        discountsCents,
+        canceledOrdersCents,
+        refundedOrdersCents,
+        deductionsTotalCents,
+        netRevenueCents,
+        otherRevenueCents,
+        cmvCents,
+        grossProfitCents,
+        operatingExpensesCents,
+        operatingResultCents,
+        grossMarginPercent,
+        operatingMarginPercent,
+        inventoryPurchasesExcludedCents,
+      },
+      cmvCoverage: {
+        eligibleOrdersCount,
+        costedOrdersCount,
+        uncostedOrdersCount,
+        uncostedRevenueCents,
+        coveragePercent,
+        isPartial: uncostedOrdersCount > 0,
+      },
+      operatingExpensesByCategory: Array.from(categoryTotals.values()).sort(
+        (a, b) => b.amountCents - a.amountCents,
+      ),
+    };
+  }
+
+  // ===========================================================================
+  // FLUXO DE CAIXA (REALIZADO E PREVISTO)
+  // ===========================================================================
+
+  async getCashFlow(
+    tenantId: string,
+    storeId: string,
+    query: FinancePeriodQuery,
+    now = new Date(),
+  ): Promise<CashFlowResponse> {
+    const timezone = await this.getStoreTimezone(tenantId, storeId);
+    const range = resolveFinanceDateRange(
+      query.period,
+      timezone,
+      query.startDate,
+      query.endDate,
+      now,
+    );
+
+    const [
+      { data: paymentEvents, error: peErr },
+      { data: recSettlements, error: rsErr },
+      { data: paySettlements, error: psErr },
+      { data: pendingOrders, error: poErr },
+      { data: openManualRecs, error: omrErr },
+      { data: openPayables, error: opErr },
+      { data: cashMovements, error: cmErr },
+    ] = await Promise.all([
+      this.db
+        .from('payment_events')
+        .select('id, order_id, action, method, amount_cents, created_at, orders!inner(order_number)')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('action', ['confirm', 'refund'])
+        .gte('created_at', range.rangeStartUtc.toISOString())
+        .lt('created_at', range.rangeEndExclusiveUtc.toISOString()),
+      this.db
+        .from('finance_receivable_settlements')
+        .select('id, receivable_id, amount_cents, payment_method, settled_at, finance_manual_receivables!inner(description)')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .gte('settled_at', range.rangeStartUtc.toISOString())
+        .lt('settled_at', range.rangeEndExclusiveUtc.toISOString()),
+      this.db
+        .from('finance_payable_settlements')
+        .select('id, payable_id, amount_cents, payment_method, settled_at, finance_payables!inner(supplier_name, description)')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .gte('settled_at', range.rangeStartUtc.toISOString())
+        .lt('settled_at', range.rangeEndExclusiveUtc.toISOString()),
+      this.db
+        .from('orders')
+        .select('id, order_number, payment_method, total_cents, created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('payment_status', 'pending')
+        .neq('operational_status', 'canceled')
+        .gte('created_at', range.rangeStartUtc.toISOString())
+        .lt('created_at', range.rangeEndExclusiveUtc.toISOString()),
+      this.db
+        .from('finance_manual_receivables')
+        .select('id, description, payment_method, amount_cents, received_amount_cents, due_date, status')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('status', ['open', 'partially_received'])
+        .gte('due_date', range.startDateStr)
+        .lte('due_date', range.endDateStr),
+      this.db
+        .from('finance_payables')
+        .select('id, supplier_name, description, payment_method, amount_cents, paid_amount_cents, due_date, status')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('status', ['open', 'partially_paid'])
+        .gte('due_date', range.startDateStr)
+        .lte('due_date', range.endDateStr),
+      this.db
+        .from('cash_movements')
+        .select('type, amount_cents')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .gte('created_at', range.rangeStartUtc.toISOString())
+        .lt('created_at', range.rangeEndExclusiveUtc.toISOString()),
+    ]);
+
+    if (peErr || rsErr || psErr || poErr || omrErr || opErr || cmErr) {
+      throw new InternalServerErrorException('Não foi possível consolidar o fluxo de caixa');
+    }
+
+    const entries: CashFlowEntry[] = [];
+    let realizedInflowsCents = 0;
+    let realizedOutflowsCents = 0;
+    let expectedInflowsCents = 0;
+    let expectedOutflowsCents = 0;
+
+    for (const ev of paymentEvents ?? []) {
+      const orderNum = (ev as any).orders?.order_number ?? '';
+      const dateStr = formatDateInTimezone(new Date(ev.created_at), timezone);
+      if (ev.action === 'confirm') {
+        realizedInflowsCents += ev.amount_cents;
+        entries.push({
+          id: ev.id,
+          date: dateStr,
+          kind: 'realized_inflow',
+          source: 'order_payment',
+          description: `Recebimento Pedido #${orderNum}`,
+          method: ev.method,
+          amountCents: ev.amount_cents,
+          status: 'paid',
+        });
+      } else if (ev.action === 'refund') {
+        realizedOutflowsCents += ev.amount_cents;
+        entries.push({
+          id: ev.id,
+          date: dateStr,
+          kind: 'realized_outflow',
+          source: 'order_refund',
+          description: `Estorno Pedido #${orderNum}`,
+          method: ev.method,
+          amountCents: ev.amount_cents,
+          status: 'refunded',
+        });
+      }
+    }
+
+    for (const rs of recSettlements ?? []) {
+      realizedInflowsCents += rs.amount_cents;
+      entries.push({
+        id: rs.id,
+        date: formatDateInTimezone(new Date(rs.settled_at), timezone),
+        kind: 'realized_inflow',
+        source: 'manual_receivable',
+        description: `Recebimento: ${(rs as any).finance_manual_receivables?.description ?? 'Avulso'}`,
+        method: rs.payment_method,
+        amountCents: rs.amount_cents,
+        status: 'received',
+      });
+    }
+
+    for (const ps of paySettlements ?? []) {
+      realizedOutflowsCents += ps.amount_cents;
+      const pInfo = (ps as any).finance_payables;
+      entries.push({
+        id: ps.id,
+        date: formatDateInTimezone(new Date(ps.settled_at), timezone),
+        kind: 'realized_outflow',
+        source: 'payable',
+        description: `Pagamento: ${pInfo?.supplier_name ?? ''} — ${pInfo?.description ?? ''}`,
+        method: ps.payment_method,
+        amountCents: ps.amount_cents,
+        status: 'paid',
+      });
+    }
+
+    for (const po of pendingOrders ?? []) {
+      expectedInflowsCents += po.total_cents;
+      entries.push({
+        id: po.id,
+        date: formatDateInTimezone(new Date(po.created_at), timezone),
+        kind: 'expected_inflow',
+        source: 'pending_order',
+        description: `Pedido pendente #${po.order_number}`,
+        method: po.payment_method,
+        amountCents: po.total_cents,
+        status: 'pending',
+      });
+    }
+
+    for (const mr of openManualRecs ?? []) {
+      const rem = Math.max(0, mr.amount_cents - mr.received_amount_cents);
+      if (rem <= 0) continue;
+      expectedInflowsCents += rem;
+      entries.push({
+        id: mr.id,
+        date: mr.due_date,
+        kind: 'expected_inflow',
+        source: 'manual_receivable',
+        description: `Previsto receber: ${mr.description}`,
+        method: mr.payment_method,
+        amountCents: rem,
+        status: mr.status,
+      });
+    }
+
+    for (const op of openPayables ?? []) {
+      const rem = Math.max(0, op.amount_cents - op.paid_amount_cents);
+      if (rem <= 0) continue;
+      expectedOutflowsCents += rem;
+      entries.push({
+        id: op.id,
+        date: op.due_date,
+        kind: 'expected_outflow',
+        source: 'payable',
+        description: `Previsto pagar: ${op.supplier_name} — ${op.description}`,
+        method: op.payment_method ?? 'other',
+        amountCents: rem,
+        status: op.status,
+      });
+    }
+
+    let internalCashSuppliesCents = 0;
+    let internalCashBleedsCents = 0;
+    for (const cm of cashMovements ?? []) {
+      if (cm.type === 'supply') internalCashSuppliesCents += cm.amount_cents;
+      if (cm.type === 'bleed') internalCashBleedsCents += cm.amount_cents;
+    }
+
+    const realizedNetCents = realizedInflowsCents - realizedOutflowsCents;
+    const estimatedPeriodBalanceCents =
+      realizedNetCents + expectedInflowsCents - expectedOutflowsCents;
+
+    entries.sort((a, b) => (a.date < b.date ? 1 : -1));
+
+    return {
+      timezone,
+      periodStart: range.startDateStr,
+      periodEnd: range.endDateStr,
+      disclaimer:
+        'Saldo operacional estimado com base nas liquidações e títulos registrados no sistema. Não representa saldo bancário real.',
+      summary: {
+        realizedInflowsCents,
+        realizedOutflowsCents,
+        realizedNetCents,
+        expectedInflowsCents,
+        expectedOutflowsCents,
+        estimatedPeriodBalanceCents,
+        internalCashSuppliesCents,
+        internalCashBleedsCents,
+      },
+      entries,
+    };
+  }
+
+  // ===========================================================================
+  // VISÃO GERAL FINANCEIRA (/finance)
+  // ===========================================================================
+
+  async getOverview(
+    tenantId: string,
+    storeId: string,
+    query: FinancePeriodQuery,
+    now = new Date(),
+  ): Promise<FinanceOverviewResponse> {
+    const timezone = await this.getStoreTimezone(tenantId, storeId);
+    const range = resolveFinanceDateRange(
+      query.period,
+      timezone,
+      query.startDate,
+      query.endDate,
+      now,
+    );
+
+    const [dreResult, cashFlowResult, payablesResult, receivablesResult] = await Promise.all([
+      this.getDre(tenantId, storeId, query, now),
+      this.getCashFlow(tenantId, storeId, query, now),
+      this.listPayables(tenantId, storeId, { status: 'all', limit: 100, offset: 0 }),
+      this.listReceivables(
+        tenantId,
+        storeId,
+        {
+          period: query.period,
+          startDate: query.startDate,
+          endDate: query.endDate,
+          source: 'all',
+          method: 'all',
+          status: 'all',
+          limit: 100,
+          offset: 0,
+        },
+        now,
+      ),
+    ]);
+
+    const trendMap = new Map<string, FinanceTrendPoint>();
+    for (const date of range.days) {
+      const [, mm = '01', dd = '01'] = date.split('-');
+      trendMap.set(date, {
+        date,
+        label: `${dd}/${mm}`,
+        recognizedRevenueCents: 0,
+        receivedCents: 0,
+        expensesPaidCents: 0,
+      });
+    }
+
+    // Receita reconhecida por dia (pedidos não cancelados/estornados no período)
+    for (const rec of receivablesResult.items) {
+      if (rec.status !== 'canceled' && rec.status !== 'refunded') {
+        const pt = trendMap.get(rec.competenceDate);
+        if (pt) pt.recognizedRevenueCents += rec.originalAmountCents;
+      }
+    }
+
+    for (const entry of cashFlowResult.entries) {
+      const pt = trendMap.get(entry.date);
+      if (!pt) continue;
+      if (entry.kind === 'realized_inflow') pt.receivedCents += entry.amountCents;
+      if (entry.kind === 'realized_outflow') pt.expensesPaidCents += entry.amountCents;
+    }
+
+    return {
+      timezone,
+      periodStart: range.startDateStr,
+      periodEnd: range.endDateStr,
+      kpis: {
+        recognizedRevenueCents: dreResult.dre.netRevenueCents,
+        receivedCents: cashFlowResult.summary.realizedInflowsCents,
+        pendingReceivablesCents: receivablesResult.overview.pendingTotalCents,
+        openPayablesCents: payablesResult.overview.openTotalCents,
+        paidExpensesCents: cashFlowResult.summary.realizedOutflowsCents,
+        cmvCents: dreResult.dre.cmvCents,
+        grossProfitCents: dreResult.dre.grossProfitCents,
+        estimatedOperatingResultCents: dreResult.dre.operatingResultCents,
+        grossMarginPercent: dreResult.dre.grossMarginPercent,
+        operatingMarginPercent: dreResult.dre.operatingMarginPercent,
+        overduePayablesCount: payablesResult.overview.overdueCount,
+        overduePayablesCents: payablesResult.overview.overdueTotalCents,
+        cmvCoveragePercent: dreResult.cmvCoverage.coveragePercent,
+        cmvIsPartial: dreResult.cmvCoverage.isPartial,
+      },
+      trend: Array.from(trendMap.values()),
+    };
+  }
+}
+

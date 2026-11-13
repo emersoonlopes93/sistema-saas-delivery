@@ -4,9 +4,9 @@
 
 | Estado | Entrega |
 | --- | --- |
-| Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A), provedor Geoapify (03C.5B), Gestão de Clientes + Gate Permanente de Migrations (MVP-04), Gestão de Pagamentos, Fechamento de Caixa e Idempotência (MVP-05, PR #12), Operações de Loja: PDV e KDS (MVP-06, PR #13) e **Controle de Estoque e Ficha Técnica (MVP-07)** (PR #14, commit `215c31e6`). |
-| Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **25 migrations aplicadas** e sincronizadas (incluindo migration do MVP-07 `20261113180000_inventory_and_recipes.sql`). Gate de Migrations validou 25/25 sincronizadas, 0 pendências e 0 drift. |
-| Próximo Incremento Oficial | **MVP-08**: Gestão Financeira Avançada e DRE Operacional (`finance` — contas a pagar/receber, conciliação e demonstrativo de resultado operacional) ou **Marketing & CRM** (`crm_loyalty` — cupons e fidelidade). |
+| Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A), provedor Geoapify (03C.5B), Gestão de Clientes + Gate Permanente de Migrations (MVP-04), Gestão de Pagamentos, Fechamento de Caixa e Idempotência (MVP-05, PR #12), Operações de Loja: PDV e KDS (MVP-06, PR #13), Controle de Estoque e Ficha Técnica (MVP-07, PR #14) e **Gestão Financeira Avançada e DRE Operacional (MVP-08, PR #15)**. |
+| Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **26 migrations aplicadas** e sincronizadas (incluindo migration do MVP-08 `20261114010000_finance_and_dre.sql`). Gate de Migrations validou 26/26 sincronizadas, 0 pendências e 0 drift. |
+| Próximo Incremento Oficial | **Marketing & CRM** (`crm_loyalty` — cupons, cashback e fidelidade). |
 | Futuro (pós-MVP) | Gestão financeira avançada (contas a pagar/receber, DRE, conciliação bancária), CRM/fidelidade/cupons, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
 
 ---

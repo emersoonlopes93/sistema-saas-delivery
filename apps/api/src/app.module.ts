@@ -16,6 +16,7 @@ import { CashModule } from './modules/cash/cash.module.js';
 import { PosModule } from './modules/pos/pos.module.js';
 import { KdsModule } from './modules/kds/kds.module.js';
 import { InventoryModule } from './modules/inventory/inventory.module.js';
+import { FinanceModule } from './modules/finance/finance.module.js';
 
 @Controller('health')
 class HealthController {
@@ -48,6 +49,7 @@ class HealthController {
     PosModule,
     KdsModule,
     InventoryModule,
+    FinanceModule,
   ],
 })
 export class AppModule {}

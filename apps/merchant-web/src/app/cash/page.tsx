@@ -36,7 +36,7 @@ import type {
   CashSessionSummary,
   CashSessionsListResponse,
 } from '@saas/contracts';
-import { formatCurrencyBRL } from '@saas/utils';
+import { formatCurrencyCentsBRL } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
@@ -204,7 +204,7 @@ export default function CashPage() {
       if (cents > currentPhysicalBalance) {
         setActionNotice({
           type: 'error',
-          message: `Saldo físico insuficiente para sangria. Disponível em dinheiro: ${formatCurrencyBRL(
+          message: `Saldo físico insuficiente para sangria. Disponível em dinheiro: ${formatCurrencyCentsBRL(
             currentPhysicalBalance
           )}.`,
         });
@@ -481,7 +481,7 @@ export default function CashPage() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
-                  {formatCurrencyBRL(currentSession.currentBalanceCents)}
+                  {formatCurrencyCentsBRL(currentSession.currentBalanceCents)}
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-1">
                   Valor que deve estar na gaveta neste momento
@@ -498,7 +498,7 @@ export default function CashPage() {
               </CardHeader>
               <CardContent>
                 <div className="text-2xl font-bold tracking-tight text-foreground">
-                  {formatCurrencyBRL(currentSession.openingBalanceCents)}
+                  {formatCurrencyCentsBRL(currentSession.openingBalanceCents)}
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-1">
                   Saldo informado na abertura
@@ -518,13 +518,13 @@ export default function CashPage() {
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Suprimentos:</span>
                     <span className="font-semibold text-emerald-600">
-                      +{formatCurrencyBRL(currentSession.suppliesCents)}
+                      +{formatCurrencyCentsBRL(currentSession.suppliesCents)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Sangrias:</span>
                     <span className="font-semibold text-destructive">
-                      -{formatCurrencyBRL(currentSession.bleedsCents)}
+                      -{formatCurrencyCentsBRL(currentSession.bleedsCents)}
                     </span>
                   </div>
                 </div>
@@ -543,19 +543,19 @@ export default function CashPage() {
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Dinheiro:</span>
                     <span className="font-semibold text-foreground">
-                      {formatCurrencyBRL(currentSession.cashSalesCents)}
+                      {formatCurrencyCentsBRL(currentSession.cashSalesCents)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Pix / Cartão:</span>
                     <span className="font-semibold text-muted-foreground">
-                      {formatCurrencyBRL(currentSession.pixSalesCents + currentSession.cardSalesCents)}
+                      {formatCurrencyCentsBRL(currentSession.pixSalesCents + currentSession.cardSalesCents)}
                     </span>
                   </div>
                   <div className="flex justify-between border-t border-border pt-1 font-semibold text-foreground">
                     <span>Total Vendas:</span>
                     <span>
-                      {formatCurrencyBRL(
+                      {formatCurrencyCentsBRL(
                         currentSession.cashSalesCents + currentSession.pixSalesCents + currentSession.cardSalesCents
                       )}
                     </span>
@@ -612,7 +612,7 @@ export default function CashPage() {
                                 }
                               >
                                 {typeConfig.positive ? '+' : '-'}
-                                {formatCurrencyBRL(mov.amountCents)}
+                                {formatCurrencyCentsBRL(mov.amountCents)}
                               </span>
                             </td>
                             <td className="px-4 py-3 text-muted-foreground">
@@ -682,13 +682,13 @@ export default function CashPage() {
                             )}
                           </td>
                           <td className="px-4 py-3 font-medium">
-                            {formatCurrencyBRL(session.openingBalanceCents)}
+                            {formatCurrencyCentsBRL(session.openingBalanceCents)}
                           </td>
                           <td className="px-4 py-3 font-medium">
-                            {formatCurrencyBRL(session.expectedBalanceCents ?? 0)}
+                            {formatCurrencyCentsBRL(session.expectedBalanceCents ?? 0)}
                           </td>
                           <td className="px-4 py-3 font-semibold text-foreground">
-                            {formatCurrencyBRL(session.closingBalanceCents ?? 0)}
+                            {formatCurrencyCentsBRL(session.closingBalanceCents ?? 0)}
                           </td>
                           <td className="px-4 py-3 font-semibold whitespace-nowrap">
                             {diff === 0 ? (
@@ -697,11 +697,11 @@ export default function CashPage() {
                               </Badge>
                             ) : diff < 0 ? (
                               <Badge variant="destructive">
-                                Quebra: {formatCurrencyBRL(diff)}
+                                Quebra: {formatCurrencyCentsBRL(diff)}
                               </Badge>
                             ) : (
                               <Badge variant="default" className="bg-blue-600 text-white">
-                                Sobra: +{formatCurrencyBRL(diff)}
+                                Sobra: +{formatCurrencyCentsBRL(diff)}
                               </Badge>
                             )}
                           </td>
@@ -838,7 +838,7 @@ export default function CashPage() {
                 <div className="rounded-lg bg-muted/40 p-3 text-xs flex justify-between">
                   <span className="text-muted-foreground">Saldo Físico Atual Disponível:</span>
                   <span className="font-bold text-foreground">
-                    {formatCurrencyBRL(currentSession?.currentBalanceCents ?? 0)}
+                    {formatCurrencyCentsBRL(currentSession?.currentBalanceCents ?? 0)}
                   </span>
                 </div>
               )}
@@ -930,11 +930,11 @@ export default function CashPage() {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Saldo Físico Esperado (Servidor):</span>
                   <span className="text-sm font-bold text-foreground">
-                    {formatCurrencyBRL(currentSession?.currentBalanceCents ?? 0)}
+                    {formatCurrencyCentsBRL(currentSession?.currentBalanceCents ?? 0)}
                   </span>
                 </div>
                 <div className="flex justify-between text-muted-foreground">
-                  <span>(Fundo: {formatCurrencyBRL(currentSession?.openingBalanceCents ?? 0)} + Dinheiro: {formatCurrencyBRL(currentSession?.cashSalesCents ?? 0)} + Suprim: {formatCurrencyBRL(currentSession?.suppliesCents ?? 0)} - Sangrias: {formatCurrencyBRL(currentSession?.bleedsCents ?? 0)})</span>
+                  <span>(Fundo: {formatCurrencyCentsBRL(currentSession?.openingBalanceCents ?? 0)} + Dinheiro: {formatCurrencyCentsBRL(currentSession?.cashSalesCents ?? 0)} + Suprim: {formatCurrencyCentsBRL(currentSession?.suppliesCents ?? 0)} - Sangrias: {formatCurrencyCentsBRL(currentSession?.bleedsCents ?? 0)})</span>
                 </div>
               </div>
 
@@ -978,7 +978,7 @@ export default function CashPage() {
                       <AlertCircle className="h-4 w-4 shrink-0" />
                       <div>
                         <strong>{diff < 0 ? 'Quebra de Caixa:' : 'Sobra de Caixa:'}</strong>{' '}
-                        {diff < 0 ? formatCurrencyBRL(diff) : `+${formatCurrencyBRL(diff)}`}
+                        {diff < 0 ? formatCurrencyCentsBRL(diff) : `+${formatCurrencyCentsBRL(diff)}`}
                       </div>
                     </div>
 
