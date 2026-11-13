@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import type {
@@ -22,6 +24,8 @@ import type {
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { CashService } from '../cash/cash.service.js';
+import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { MarketingService } from '../marketing/marketing.service.js';
 import { OrdersService } from '../orders/orders.service.js';
 
 function fingerprint(value: unknown): string {
@@ -46,6 +50,8 @@ export class PosService {
     private readonly catalog: CatalogService,
     private readonly cash: CashService,
     private readonly orders: OrdersService,
+    @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
+    @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
   ) {}
 
   private get db() {
@@ -475,21 +481,153 @@ export class PosService {
     };
   }
 
+  private async isCrmLoyaltyEnabled(tenantId: string): Promise<boolean> {
+    if (!this.marketing) return false;
+    if (!this.entitlements) return true;
+    const ent = await this.entitlements.getEntitlements(tenantId);
+    return ent.activeModules.includes('crm_loyalty') && ent.activeModules.includes('orders');
+  }
+
+  async getCustomerLoyaltyForPos(tenantId: string, storeId: string, customerId: string) {
+    if (!(await this.isCrmLoyaltyEnabled(tenantId)) || !this.marketing) {
+      return { enabled: false, cashbackBalanceCents: 0, pointsBalance: 0 };
+    }
+    const wallet = await this.marketing.getCustomerWallet(tenantId, storeId, customerId);
+    return {
+      enabled: true,
+      customerId: wallet.customerId,
+      cashbackBalanceCents: wallet.cashbackBalanceCents,
+      pointsBalance: wallet.pointsBalance,
+    };
+  }
+
+  async getRewardsForPos(tenantId: string, storeId: string) {
+    if (!(await this.isCrmLoyaltyEnabled(tenantId)) || !this.marketing) {
+      return [];
+    }
+    const rewards = await this.marketing.listRewards(tenantId, storeId);
+    return rewards.filter((r: any) => r.active);
+  }
+
+  private async resolvePosPromotion(
+    tenantId: string,
+    storeId: string,
+    subtotalCents: number,
+    snapshots: Array<{ productId: string; totalCents: number }>,
+    opts: {
+      couponCode?: string;
+      customerId?: string | null;
+      customerPhone?: string;
+      cashbackRedeemedCents?: number;
+      pointsRewardId?: string | null;
+    },
+  ): Promise<{
+    discountCents: number;
+    couponId?: string;
+    couponCode?: string;
+    cashbackRedeemedCents?: number;
+    pointsRewardId?: string;
+    pointsRedeemed?: number;
+  }> {
+    const hasPromo =
+      Boolean(opts.couponCode) ||
+      (opts.cashbackRedeemedCents ?? 0) > 0 ||
+      Boolean(opts.pointsRewardId);
+    if (!hasPromo) {
+      return { discountCents: 0 };
+    }
+
+    if (!(await this.isCrmLoyaltyEnabled(tenantId)) || !this.marketing) {
+      throw new BadRequestException('O módulo de Marketing e Fidelidade não está habilitado para esta loja.');
+    }
+
+    if (opts.couponCode) {
+      const check = await this.marketing.validateCouponForStore(tenantId, storeId, {
+        code: opts.couponCode,
+        fulfillmentType: 'pickup',
+        customerId: opts.customerId ?? null,
+        customerPhone: opts.customerPhone,
+        items: snapshots.map((s) => ({ productId: s.productId, lineTotalCents: s.totalCents })),
+      });
+      if (!check.valid || !check.couponId) {
+        throw new BadRequestException(check.reason || 'Cupom inválido ou não aplicável.');
+      }
+      return {
+        discountCents: check.discountCents,
+        couponId: check.couponId,
+        couponCode: check.code,
+      };
+    }
+
+    if ((opts.cashbackRedeemedCents ?? 0) > 0) {
+      if (!opts.customerId) {
+        throw new BadRequestException('Identifique o cliente cadastrado para resgatar cashback no PDV.');
+      }
+      const wallet = await this.marketing.getCustomerWallet(tenantId, storeId, opts.customerId);
+      const requested = opts.cashbackRedeemedCents!;
+      if (wallet.cashbackBalanceCents < requested) {
+        throw new BadRequestException('Saldo de cashback insuficiente para este cliente.');
+      }
+      const discountCents = Math.min(subtotalCents, requested);
+      return {
+        discountCents,
+        cashbackRedeemedCents: discountCents,
+      };
+    }
+
+    if (opts.pointsRewardId) {
+      if (!opts.customerId) {
+        throw new BadRequestException('Identifique o cliente cadastrado para resgatar pontos no PDV.');
+      }
+      const [wallet, rewards] = await Promise.all([
+        this.marketing.getCustomerWallet(tenantId, storeId, opts.customerId),
+        this.marketing.listRewards(tenantId, storeId),
+      ]);
+      const reward = rewards.find((r: any) => r.id === opts.pointsRewardId && r.active);
+      if (!reward) {
+        throw new BadRequestException('Recompensa não encontrada ou inativa.');
+      }
+      if (wallet.pointsBalance < reward.pointsCost) {
+        throw new BadRequestException('Saldo de pontos insuficiente para resgatar esta recompensa.');
+      }
+      return {
+        discountCents: Math.min(subtotalCents, reward.discountCents),
+        pointsRewardId: reward.id,
+        pointsRedeemed: reward.pointsCost,
+      };
+    }
+
+    return { discountCents: 0 };
+  }
+
   async quoteOrder(
     tenantId: string,
     storeId: string,
     input: PosQuoteInput,
   ): Promise<PosQuoteResponse> {
-    const { snapshots, subtotalCents, totalCents } = await this.buildPricedSnapshots(
+    const { snapshots, subtotalCents } = await this.buildPricedSnapshots(
       tenantId,
       storeId,
       input.items,
     );
 
+    const promo = await this.resolvePosPromotion(tenantId, storeId, subtotalCents, snapshots, {
+      couponCode: input.couponCode,
+      customerId: input.customerId,
+      cashbackRedeemedCents: input.cashbackRedeemedCents,
+      pointsRewardId: input.pointsRewardId,
+    });
+    const totalCents = Math.max(0, subtotalCents - promo.discountCents);
+
     return {
       currency: 'BRL',
       subtotalCents,
+      discountCents: promo.discountCents,
       totalCents,
+      couponCode: promo.couponCode ?? null,
+      cashbackRedeemedCents: promo.cashbackRedeemedCents ?? 0,
+      pointsRewardId: promo.pointsRewardId ?? null,
+      pointsRedeemed: promo.pointsRedeemed ?? 0,
       items: snapshots.map((item) => ({
         productId: item.productId,
         productName: item.productName,
@@ -509,15 +647,24 @@ export class PosService {
     actorId: string,
     input: PosCreateOrderInput,
   ): Promise<PosCreateOrderResponse> {
-    const { snapshots, totalCents } = await this.buildPricedSnapshots(
+    const { snapshots, subtotalCents } = await this.buildPricedSnapshots(
       tenantId,
       storeId,
       input.items,
     );
 
+    const promo = await this.resolvePosPromotion(tenantId, storeId, subtotalCents, snapshots, {
+      couponCode: input.couponCode,
+      customerId: input.customerId,
+      customerPhone: input.customerPhone,
+      cashbackRedeemedCents: input.cashbackRedeemedCents,
+      pointsRewardId: input.pointsRewardId,
+    });
+    const totalCents = Math.max(0, subtotalCents - promo.discountCents);
+
     if (input.expectedTotalCents !== undefined && input.expectedTotalCents !== totalCents) {
       throw new ConflictException(
-        'Os preços dos itens mudaram. Revise o carrinho do PDV e confirme o novo total.',
+        'Os preços ou descontos do pedido mudaram. Revise o carrinho do PDV e confirme o novo total.',
       );
     }
 
@@ -543,6 +690,10 @@ export class PosService {
           : null,
       proofReference: input.proofReference?.trim() || null,
       notes: input.notes?.trim() || null,
+      couponId: promo.couponId ?? null,
+      discountCents: promo.discountCents,
+      cashbackRedeemedCents: promo.cashbackRedeemedCents ?? 0,
+      pointsRewardId: promo.pointsRewardId ?? null,
       items: snapshots,
     };
 
@@ -555,6 +706,9 @@ export class PosService {
       changeForCents: payload.changeForCents,
       proofReference: payload.proofReference,
       notes: payload.notes,
+      couponCode: input.couponCode ?? null,
+      cashbackRedeemedCents: input.cashbackRedeemedCents ?? 0,
+      pointsRewardId: input.pointsRewardId ?? null,
       items: input.items,
     });
 
@@ -590,6 +744,15 @@ export class PosService {
     if (error?.message?.includes('customer_not_found')) {
       throw new NotFoundException('Cliente não encontrado para esta empresa.');
     }
+    if (error?.message?.includes('insufficient_cashback_balance')) {
+      throw new ConflictException('Saldo de cashback insuficiente para concluir o resgate.');
+    }
+    if (error?.message?.includes('insufficient_points_balance')) {
+      throw new ConflictException('Saldo de pontos insuficiente para resgatar a recompensa.');
+    }
+    if (error?.message?.includes('coupon_')) {
+      throw new ConflictException('O cupom informado não está mais disponível ou atingiu o limite.');
+    }
     if (error?.message?.includes('insufficient_inventory')) {
       const detail = error.message.split('insufficient_inventory:')[1]?.trim();
       throw new ConflictException(
@@ -604,7 +767,17 @@ export class PosService {
       );
     }
 
-    return data as PosCreateOrderResponse;
+    const result = data as PosCreateOrderResponse;
+    if (
+      Boolean(input.confirmPayment) &&
+      result?.id &&
+      (await this.isCrmLoyaltyEnabled(tenantId)) &&
+      this.marketing
+    ) {
+      await this.marketing.accrueOrderLoyalty(tenantId, storeId, result.id, actorId).catch(() => null);
+    }
+
+    return result;
   }
 
   async getOrderDetail(tenantId: string, storeId: string, orderId: string) {

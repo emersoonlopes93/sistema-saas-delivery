@@ -30,11 +30,15 @@ import {
   PublicOrderTrackingResponse,
   sanitizeDriverPublicDisplayName,
   structuredDeliveryAddressSchema,
+  ValidateCouponInput,
 } from '@saas/contracts';
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
+import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { hashCustomerPhone } from '../marketing/coupon-engine.js';
+import { MarketingService } from '../marketing/marketing.service.js';
 import {
   createDefaultGeocodingProvider,
   GEOCODING_PROVIDER,
@@ -109,6 +113,8 @@ export class OrdersService {
     private readonly catalog: CatalogService,
     private readonly publicCatalog: PublicCatalogService,
     @Optional() @Inject(GEOCODING_PROVIDER) private readonly geocoding: GeocodingProvider = createDefaultGeocodingProvider(),
+    @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
+    @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -309,6 +315,38 @@ export class OrdersService {
       ? fingerprint(normalizeDeliveryAddressForHash(input.deliveryAddress))
       : undefined;
 
+    let couponId: string | undefined;
+    let discountCents: number | undefined;
+    let customerPhoneHash: string | undefined;
+
+    if (input.couponCode) {
+      if (!this.marketing) {
+        throw new BadRequestException('Módulo de cupons indisponível.');
+      }
+      if (this.entitlements) {
+        const ent = await this.entitlements.getEntitlements(tenant.id);
+        if (!ent.activeModules.includes('crm_loyalty') || !ent.activeModules.includes('orders')) {
+          throw new BadRequestException('Cupons promocionais não estão habilitados para esta loja.');
+        }
+      }
+      const couponItems = snapshots.map((s) => ({
+        productId: s.productId,
+        lineTotalCents: s.totalCents,
+      }));
+      const couponCheck = await this.marketing.validateCouponForStore(tenant.id, store.id, {
+        code: input.couponCode,
+        fulfillmentType: input.fulfillmentType,
+        customerPhone: input.customer.phone,
+        items: couponItems,
+      });
+      if (!couponCheck.valid || !couponCheck.couponId) {
+        throw new BadRequestException(couponCheck.reason || 'Cupom inválido ou não aplicável.');
+      }
+      couponId = couponCheck.couponId;
+      discountCents = couponCheck.discountCents;
+      customerPhoneHash = hashCustomerPhone(input.customer.phone) ?? undefined;
+    }
+
     const payload = {
       customerName: input.customer.name,
       customerPhone: input.customer.phone.replace(/\D/g, ''),
@@ -321,6 +359,9 @@ export class OrdersService {
       deliveryAddress: input.deliveryAddress,
       paymentMethod: input.paymentMethod,
       changeForCents: input.changeForCents,
+      couponId,
+      discountCents,
+      customerPhoneHash,
       notes: input.notes,
       items: snapshots,
     };
@@ -362,12 +403,30 @@ export class OrdersService {
         'A cotação informada é inválida ou não corresponde ao endereço preenchido.',
       );
     }
+    if (error?.message?.includes('coupon_')) {
+      throw new ConflictException('O cupom informado não está mais disponível ou atingiu o limite de utilizações.');
+    }
     if (error) {
+      console.error('[OrdersService] create_public_order RPC error:', error.message, error.details, error.hint);
       throw new BadRequestException(
         'Não foi possível confirmar o pedido. Revise o carrinho e tente novamente.',
       );
     }
     return data;
+  }
+
+  async validatePublicCoupon(tenantSlug: string, storeSlug: string, input: ValidateCouponInput) {
+    const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    if (!this.marketing) {
+      throw new BadRequestException('Cupons promocionais não estão disponíveis.');
+    }
+    if (this.entitlements) {
+      const ent = await this.entitlements.getEntitlements(tenant.id);
+      if (!ent.activeModules.includes('crm_loyalty') || !ent.activeModules.includes('orders')) {
+        throw new BadRequestException('Cupons promocionais não estão habilitados para esta loja.');
+      }
+    }
+    return this.marketing.validateCouponForStore(tenant.id, store.id, input);
   }
 
   async publicTracking(token: string): Promise<PublicOrderTrackingResponse> {
@@ -562,7 +621,11 @@ export class OrdersService {
   }
   async cancel(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
     if (input.nextStatus !== 'canceled') throw new BadRequestException('Cancelamento inválido');
-    return this.applyTransition(tenantId, storeId, id, actorId, input);
+    const res = await this.applyTransition(tenantId, storeId, id, actorId, input);
+    if (this.marketing) {
+      await this.marketing.reverseOrderLoyalty(tenantId, storeId, id, actorId, input.reason).catch(() => null);
+    }
+    return res;
   }
   async dashboardMetrics(
     tenantId: string,

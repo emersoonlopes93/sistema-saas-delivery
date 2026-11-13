@@ -109,3 +109,19 @@ test('RBAC - Finance permissions isolation', () => {
     assert.equal(hasPermission(role, Permissions.FINANCE_MANAGE), false);
   }
 });
+
+test('RBAC - CRM and Loyalty permissions isolation', () => {
+  for (const role of ['super_admin', 'owner', 'admin', 'manager'] as const) {
+    assert.equal(hasPermission(role, Permissions.CRM_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.CRM_MANAGE), true);
+    assert.equal(hasPermission(role, Permissions.LOYALTY_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.LOYALTY_MANAGE), true);
+  }
+
+  for (const role of ['cashier', 'attendant', 'kitchen', 'driver'] as const) {
+    assert.equal(hasPermission(role, Permissions.CRM_VIEW), false);
+    assert.equal(hasPermission(role, Permissions.CRM_MANAGE), false);
+    assert.equal(hasPermission(role, Permissions.LOYALTY_VIEW), false);
+    assert.equal(hasPermission(role, Permissions.LOYALTY_MANAGE), false);
+  }
+});

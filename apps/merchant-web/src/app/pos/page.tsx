@@ -166,6 +166,19 @@ export default function PosPage() {
 
   // Customer (optional)
   const [selectedCustomer, setSelectedCustomer] = React.useState<PosCustomerCandidate | null>(null);
+  const [couponInput, setCouponInput] = React.useState('');
+  const [appliedCouponCode, setAppliedCouponCode] = React.useState<string | null>(null);
+  const [customerLoyalty, setCustomerLoyalty] = React.useState<{
+    enabled: boolean;
+    cashbackBalanceCents: number;
+    pointsBalance: number;
+  } | null>(null);
+  const [posRewards, setPosRewards] = React.useState<
+    Array<{ id: string; name: string; pointsCost: number; discountCents: number }>
+  >([]);
+  const [cashbackInput, setCashbackInput] = React.useState('');
+  const [appliedCashbackCents, setAppliedCashbackCents] = React.useState(0);
+  const [selectedRewardId, setSelectedRewardId] = React.useState<string | null>(null);
   const [walkInName, setWalkInName] = React.useState('');
   const [customerSearchTerm, setCustomerSearchTerm] = React.useState('');
   const [customerResults, setCustomerResults] = React.useState<PosCustomerCandidate[]>([]);
@@ -234,6 +247,12 @@ export default function PosPage() {
     setProofReference('');
     setLastOrder(null);
     setSubmitError('');
+    setCouponInput('');
+    setAppliedCouponCode(null);
+    setCustomerLoyalty(null);
+    setCashbackInput('');
+    setAppliedCashbackCents(0);
+    setSelectedRewardId(null);
     saleIdempotencyKeyRef.current = '';
     salePayloadSignatureRef.current = '';
   }, [tenantId, storeId]);
@@ -263,6 +282,33 @@ export default function PosPage() {
     return () => clearTimeout(timer);
   }, [customerSearchTerm, tenantId, storeId, posEnabled, canAccessPos]);
 
+  // Load POS rewards & selected customer loyalty balance
+  React.useEffect(() => {
+    if (!tenantId || !storeId || !posEnabled || !canAccessPos) return;
+    apiClient<Array<{ id: string; name: string; pointsCost: number; discountCents: number }>>(
+      '/pos/rewards',
+      { tenantId, storeId },
+    )
+      .then((list) => setPosRewards(Array.isArray(list) ? list : []))
+      .catch(() => setPosRewards([]));
+  }, [tenantId, storeId, posEnabled, canAccessPos]);
+
+  React.useEffect(() => {
+    setCashbackInput('');
+    setAppliedCashbackCents(0);
+    setSelectedRewardId(null);
+    if (!tenantId || !storeId || !selectedCustomer) {
+      setCustomerLoyalty(null);
+      return;
+    }
+    apiClient<{ enabled: boolean; cashbackBalanceCents: number; pointsBalance: number }>(
+      `/pos/customers/${selectedCustomer.id}/loyalty`,
+      { tenantId, storeId },
+    )
+      .then((res) => setCustomerLoyalty(res))
+      .catch(() => setCustomerLoyalty(null));
+  }, [selectedCustomer, tenantId, storeId]);
+
   // Server-authoritative cart quote sync
   React.useEffect(() => {
     if (!tenantId || !storeId || cart.length === 0) {
@@ -280,6 +326,10 @@ export default function PosPage() {
           tenantId,
           storeId,
           body: JSON.stringify({
+            couponCode: appliedCouponCode || undefined,
+            customerId: selectedCustomer?.id ?? null,
+            cashbackRedeemedCents: appliedCashbackCents > 0 ? appliedCashbackCents : undefined,
+            pointsRewardId: selectedRewardId || undefined,
             items: cart.map((item) => ({
               productId: item.productId,
               variantId: item.variantId,
@@ -300,6 +350,9 @@ export default function PosPage() {
           setQuoteError(
             err instanceof Error ? err.message : 'Erro ao recalcular preços no servidor.',
           );
+          if (appliedCouponCode) setAppliedCouponCode(null);
+          if (appliedCashbackCents > 0) setAppliedCashbackCents(0);
+          if (selectedRewardId) setSelectedRewardId(null);
         }
       } finally {
         if (!cancelled) {
@@ -312,7 +365,15 @@ export default function PosPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [cart, tenantId, storeId]);
+  }, [
+    cart,
+    tenantId,
+    storeId,
+    appliedCouponCode,
+    selectedCustomer?.id,
+    appliedCashbackCents,
+    selectedRewardId,
+  ]);
 
   // Keep confirmPayment consistent when switching payment method
   const handleSelectPaymentMethod = (method: PaymentMethod) => {
@@ -481,6 +542,9 @@ export default function PosPage() {
           ? proofReference.trim()
           : undefined,
       notes: orderNotes.trim() || undefined,
+      couponCode: appliedCouponCode || undefined,
+      cashbackRedeemedCents: appliedCashbackCents > 0 ? appliedCashbackCents : undefined,
+      pointsRewardId: selectedRewardId || undefined,
       expectedTotalCents: serverQuote?.totalCents ?? undefined,
       items: cart.map((item) => ({
         productId: item.productId,
@@ -520,6 +584,11 @@ export default function PosPage() {
       setOrderNotes('');
       setChangeForInput('');
       setProofReference('');
+      setCouponInput('');
+      setAppliedCouponCode(null);
+      setCashbackInput('');
+      setAppliedCashbackCents(0);
+      setSelectedRewardId(null);
       saleIdempotencyKeyRef.current = '';
       salePayloadSignatureRef.current = '';
     } catch (err) {
@@ -997,12 +1066,157 @@ export default function PosPage() {
                 </p>
               )}
 
+              {/* Promoções, Cupom & Fidelidade no PDV */}
+              {cart.length > 0 && (
+                <div className="space-y-2.5 rounded-lg border border-border/80 bg-muted/20 p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    Cupom e Fidelidade
+                  </p>
+                  <div className="flex gap-2">
+                    <Input
+                      aria-label="Código do cupom no PDV"
+                      placeholder="Código do cupom"
+                      value={couponInput}
+                      disabled={Boolean(appliedCouponCode)}
+                      onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                    />
+                    {appliedCouponCode ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setAppliedCouponCode(null);
+                          setCouponInput('');
+                        }}
+                      >
+                        Remover
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!couponInput.trim() || quoteLoading}
+                        onClick={() => {
+                          setAppliedCashbackCents(0);
+                          setSelectedRewardId(null);
+                          setAppliedCouponCode(couponInput.trim().toUpperCase());
+                        }}
+                      >
+                        Aplicar
+                      </Button>
+                    )}
+                  </div>
+                  {selectedCustomer && customerLoyalty?.enabled && (
+                    <div className="space-y-2 border-t border-border/60 pt-2 text-xs">
+                      <div className="flex items-center justify-between text-muted-foreground">
+                        <span>Cashback disponível:</span>
+                        <strong className="text-foreground">
+                          {formatCentsBRL(customerLoyalty.cashbackBalanceCents)}
+                        </strong>
+                      </div>
+                      {customerLoyalty.cashbackBalanceCents > 0 && (
+                        <div className="flex gap-2">
+                          <Input
+                            aria-label="Valor de cashback para resgatar"
+                            placeholder="Ex: 5,00"
+                            value={cashbackInput}
+                            disabled={appliedCashbackCents > 0}
+                            onChange={(e) => setCashbackInput(e.target.value)}
+                          />
+                          {appliedCashbackCents > 0 ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setAppliedCashbackCents(0);
+                                setCashbackInput('');
+                              }}
+                            >
+                              Remover
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                const centsVal = parseBrlToCents(cashbackInput);
+                                if (!centsVal || centsVal <= 0) return;
+                                setAppliedCouponCode(null);
+                                setSelectedRewardId(null);
+                                setAppliedCashbackCents(
+                                  Math.min(centsVal, customerLoyalty.cashbackBalanceCents),
+                                );
+                              }}
+                            >
+                              Usar cashback
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between text-muted-foreground">
+                        <span>Pontos disponíveis:</span>
+                        <strong className="text-foreground">
+                          {customerLoyalty.pointsBalance} pts
+                        </strong>
+                      </div>
+                      {posRewards.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {posRewards.map((rw) => {
+                            const eligible = customerLoyalty.pointsBalance >= rw.pointsCost;
+                            const activeReward = selectedRewardId === rw.id;
+                            return (
+                              <Button
+                                key={rw.id}
+                                type="button"
+                                size="sm"
+                                variant={activeReward ? 'primary' : 'outline'}
+                                disabled={!eligible}
+                                onClick={() => {
+                                  if (activeReward) {
+                                    setSelectedRewardId(null);
+                                  } else {
+                                    setAppliedCouponCode(null);
+                                    setAppliedCashbackCents(0);
+                                    setSelectedRewardId(rw.id);
+                                  }
+                                }}
+                              >
+                                {rw.name} ({rw.pointsCost} pts)
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Totals */}
               <div className="space-y-1.5 border-t border-border pt-3 text-sm">
                 <div className="flex items-center justify-between text-muted-foreground">
                   <span>Subtotal</span>
-                  <span>{formatCentsBRL(effectiveTotalCents)}</span>
+                  <span>{formatCentsBRL(serverQuote?.subtotalCents ?? localTotalCents)}</span>
                 </div>
+                {(serverQuote?.discountCents ?? 0) > 0 && (
+                  <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
+                    <span>
+                      Desconto{' '}
+                      {serverQuote?.couponCode
+                        ? `(${serverQuote.couponCode})`
+                        : serverQuote?.cashbackRedeemedCents
+                          ? '(Cashback)'
+                          : serverQuote?.pointsRedeemed
+                            ? `(${serverQuote.pointsRedeemed} pts)`
+                            : ''}
+                    </span>
+                    <span>-{formatCentsBRL(serverQuote?.discountCents ?? 0)}</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-base font-bold text-foreground">
                   <span>Total {quoteLoading ? '(calculando...)' : ''}</span>
                   <span data-testid="pos-cart-total">{formatCentsBRL(effectiveTotalCents)}</span>

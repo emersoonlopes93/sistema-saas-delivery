@@ -215,6 +215,7 @@ export const checkoutInputSchema = z.object({
   }).strict().optional(),
   paymentMethod: z.enum(['cash', 'card', 'pix']),
   changeForCents: cents.optional(),
+  couponCode: z.string().trim().min(3).max(32).optional(),
   notes: z.string().trim().max(1000).optional(),
   items: z.array(z.object({ productId: uuid, variantId: uuid, quantity: z.number().int().min(1).max(50), selections: z.array(z.object({ optionId: uuid, quantity: z.number().int().min(1).max(100) }).strict()).max(100) }).strict()).min(1).max(30),
 }).strict().superRefine((value, ctx) => {

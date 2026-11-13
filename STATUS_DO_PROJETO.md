@@ -1,5 +1,23 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-09 (Marketing, CRM e Fidelidade — Implementação Local) — 13/11/2026
+
+Implementação completa concluída na branch `feat/mvp09-marketing-crm-loyalty` (aguardando revisão de PR e aplicação controlada da migration no DEV):
+
+- **Migration Local (`supabase/migrations/20261114120000_marketing_crm_loyalty.sql` — 27ª migration, não aplicada no Supabase DEV remoto):**
+  - 9 tabelas multi-tenant/store com RLS e `REVOKE ALL FROM anon, authenticated`: `coupons`, `coupon_redemptions`, `cashback_settings`, `cashback_transactions`, `loyalty_points_settings`, `loyalty_rewards`, `loyalty_points_transactions`, `marketing_campaigns`, `marketing_audit_logs`.
+  - Extensão aditiva em `orders` (`coupon_id`, `coupon_code`, `cashback_redeemed_cents`, `points_reward_id`, `points_redeemed`, `promotion_snapshot`) preservando pedidos históricos e cálculo existente de DRE (`discount_cents`).
+  - Atualização das RPCs `create_public_order` e `create_pos_order` + novas RPCs `SECURITY DEFINER` `accrue_order_loyalty` e `reverse_order_loyalty` (crédito FIFO exclusivamente após pagamento confirmado e estorno automático em cancelamentos/reembolsos).
+- **Backend NestJS (`MarketingModule`), Contratos Zod e RBAC/Entitlements:**
+  - Contratos compartilhados em `packages/contracts/src/{marketing.ts,orders.ts,pos.ts}`.
+  - Permissões `crm:view`, `crm:manage`, `loyalty:view`, `loyalty:manage` em `packages/permissions/src/index.ts`.
+  - `EntitlementsGuard` atualizado com dependência `crm_loyalty -> orders`.
+  - Motor único de validação e cálculo de cupons (`coupon-engine.ts`) integrado a `/api/public/menu/:tenantSlug/:storeSlug/{coupons/validate,orders}`, `/api/pos/{quote,orders,customers/:customerId/loyalty,rewards}`, `/api/payments/:orderId/{confirm,refund}` e `/api/marketing/*`.
+- **Storefront e Merchant Web (`apps/storefront` e `apps/merchant-web`):**
+  - Checkout público com validação e aplicação de cupom promocional e recálculo integral no servidor.
+  - PDV (`/pos`) com aplicação de cupom, consulta de saldo de cashback/pontos do cliente selecionado e resgate de cashback/recompensas.
+  - Painel administrativo `Marketing & Fidelidade` (`/marketing`, `/marketing/coupons`, `/marketing/loyalty`, `/marketing/segments`) + carteira de fidelidade no histórico de clientes (`/customers`).
+
 ## MVP-08 (Gestão Financeira Avançada e DRE Operacional + Correção Monetária) — 13/11/2026
 
 Incremento concluído, auditado e integrado à branch `main` via Pull Request #15:

@@ -5,8 +5,9 @@
 | Estado | Entrega |
 | --- | --- |
 | Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A), provedor Geoapify (03C.5B), Gestão de Clientes + Gate Permanente de Migrations (MVP-04), Gestão de Pagamentos, Fechamento de Caixa e Idempotência (MVP-05, PR #12), Operações de Loja: PDV e KDS (MVP-06, PR #13), Controle de Estoque e Ficha Técnica (MVP-07, PR #14) e **Gestão Financeira Avançada e DRE Operacional (MVP-08, PR #15)**. |
+| Implementada em branch (`feat/mvp09-marketing-crm-loyalty`) | **Marketing, CRM e Fidelidade (MVP-09 — `crm_loyalty`)**: cupons de desconto, cashback configurável, programa de pontos e recompensas, segmentação dinâmica, campanhas promocionais e integração com checkout público, PDV e pagamentos (27ª migration `20261114120000_marketing_crm_loyalty.sql` versionada localmente, pendente de aplicação controlada no DEV após PR). |
 | Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **26 migrations aplicadas** e sincronizadas (incluindo migration do MVP-08 `20261114010000_finance_and_dre.sql`). Gate de Migrations validou 26/26 sincronizadas, 0 pendências e 0 drift. |
-| Próximo Incremento Oficial | **Marketing & CRM** (`crm_loyalty` — cupons, cashback e fidelidade). |
+| Próximo Incremento Oficial | Aplicação controlada do MVP-09 no DEV + evolução pós-MVP (app mobile de entregador e integrações externas: iFood, impressoras térmicas, gateways de pagamento). |
 | Futuro (pós-MVP) | Gestão financeira avançada (contas a pagar/receber, DRE, conciliação bancária), CRM/fidelidade/cupons, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
 
 ---

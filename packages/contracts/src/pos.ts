@@ -26,6 +26,10 @@ export type PosItemInput = z.infer<typeof posItemInputSchema>;
 export const posQuoteInputSchema = z
   .object({
     items: z.array(posItemInputSchema).min(1).max(30),
+    couponCode: z.string().trim().min(3).max(32).optional(),
+    customerId: uuid.nullable().optional(),
+    cashbackRedeemedCents: cents.optional(),
+    pointsRewardId: uuid.nullable().optional(),
   })
   .strict();
 export type PosQuoteInput = z.infer<typeof posQuoteInputSchema>;
@@ -53,6 +57,9 @@ export const posCreateOrderInputSchema = z
     changeForCents: cents.nullable().optional(),
     proofReference: z.string().trim().max(100).optional(),
     notes: z.string().trim().max(1000).optional(),
+    couponCode: z.string().trim().min(3).max(32).optional(),
+    cashbackRedeemedCents: cents.optional(),
+    pointsRewardId: uuid.nullable().optional(),
     expectedTotalCents: cents.optional(),
     items: z.array(posItemInputSchema).min(1).max(30),
   })
@@ -63,6 +70,16 @@ export const posCreateOrderInputSchema = z
         code: z.ZodIssueCode.custom,
         path: ['changeForCents'],
         message: 'Troco só pode ser informado para pagamento em dinheiro',
+      });
+    }
+    const promoCount =
+      (data.couponCode ? 1 : 0) +
+      ((data.cashbackRedeemedCents ?? 0) > 0 ? 1 : 0) +
+      (data.pointsRewardId ? 1 : 0);
+    if (promoCount > 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Selecione apenas um benefício por pedido (cupom, cashback ou recompensa em pontos)',
       });
     }
   });
@@ -158,7 +175,12 @@ export interface PosQuoteLineItem {
 export interface PosQuoteResponse {
   currency: 'BRL';
   subtotalCents: number;
+  discountCents: number;
   totalCents: number;
+  couponCode?: string | null;
+  cashbackRedeemedCents?: number;
+  pointsRewardId?: string | null;
+  pointsRedeemed?: number;
   items: PosQuoteLineItem[];
 }
 

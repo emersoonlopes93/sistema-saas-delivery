@@ -13,6 +13,7 @@ import {
   TrendingUp,
   UserCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -31,10 +32,11 @@ import { Permissions } from '@saas/permissions';
 import type {
   CustomerDetail,
   CustomerFrequencyFilter,
+  CustomerLoyaltyWallet,
   CustomerPeriodFilter,
   CustomersListResponse,
 } from '@saas/contracts';
-import { formatCurrencyBRL, formatPhoneBR } from '@saas/utils';
+import { formatCurrencyBRL, formatCurrencyCentsBRL, formatPhoneBR } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
@@ -93,8 +95,9 @@ function formatDateOnly(isoString: string | null | undefined): string {
 }
 
 export default function CustomersPage() {
-  const { tenantId, storeId, can, loading: shellLoading } = useMerchantAdmin();
+  const { tenantId, storeId, crmLoyaltyEnabled, can, loading: shellLoading } = useMerchantAdmin();
   const canViewCustomers = can(Permissions.CUSTOMERS_VIEW);
+  const canViewLoyalty = crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW);
 
   const [data, setData] = React.useState<CustomersListResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -112,6 +115,7 @@ export default function CustomersPage() {
   // Modal / Drawer de Detalhes
   const [selectedCustomerId, setSelectedCustomerId] = React.useState<string | null>(null);
   const [customerDetail, setCustomerDetail] = React.useState<CustomerDetail | null>(null);
+  const [customerWallet, setCustomerWallet] = React.useState<CustomerLoyaltyWallet | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [detailError, setDetailError] = React.useState('');
 
@@ -167,18 +171,28 @@ export default function CustomersPage() {
 
     setDetailLoading(true);
     setDetailError('');
+    setCustomerWallet(null);
     try {
-      const res = await apiClient<CustomerDetail>(`/customers/${customerId}`, {
-        tenantId,
-        storeId,
-      });
+      const [res, wallet] = await Promise.all([
+        apiClient<CustomerDetail>(`/customers/${customerId}`, {
+          tenantId,
+          storeId,
+        }),
+        canViewLoyalty
+          ? apiClient<CustomerLoyaltyWallet>(`/marketing/customers/${customerId}/wallet`, {
+              tenantId,
+              storeId,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setCustomerDetail(res);
+      setCustomerWallet(wallet);
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : 'Falha ao carregar detalhes do cliente');
     } finally {
       setDetailLoading(false);
     }
-  }, [tenantId, storeId]);
+  }, [tenantId, storeId, canViewLoyalty]);
 
   const handleOpenDetail = (customerId: string) => {
     setSelectedCustomerId(customerId);
@@ -188,6 +202,7 @@ export default function CustomersPage() {
   const handleCloseDetail = () => {
     setSelectedCustomerId(null);
     setCustomerDetail(null);
+    setCustomerWallet(null);
     setDetailError('');
   };
 
@@ -582,6 +597,44 @@ export default function CustomersPage() {
                       </p>
                     </div>
                   </div>
+
+                  {customerWallet ? (
+                    <div className="rounded-lg border border-border bg-muted/10 p-4 space-y-3">
+                      <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+                        <Wallet className="h-4 w-4 text-emerald-600" />
+                        Carteira de Fidelidade e Cupons
+                      </h3>
+                      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-xs">
+                        <div className="rounded border border-border bg-card p-2.5">
+                          <p className="text-muted-foreground">Cashback disponível</p>
+                          <p className="text-sm font-bold text-emerald-700 mt-0.5">
+                            {formatCurrencyCentsBRL(customerWallet.cashbackBalanceCents)}
+                          </p>
+                        </div>
+                        <div className="rounded border border-border bg-card p-2.5">
+                          <p className="text-muted-foreground">Saldo em pontos</p>
+                          <p className="text-sm font-bold text-indigo-700 mt-0.5">
+                            {customerWallet.pointsBalance} pts
+                          </p>
+                        </div>
+                        <div className="rounded border border-border bg-card p-2.5">
+                          <p className="text-muted-foreground">Cupons utilizados</p>
+                          <p className="text-sm font-bold text-foreground mt-0.5">
+                            {customerWallet.couponsUsed.length}
+                          </p>
+                        </div>
+                      </div>
+                      {customerWallet.couponsUsed.length > 0 ? (
+                        <div className="text-xs text-muted-foreground">
+                          Últimos cupons:{' '}
+                          {customerWallet.couponsUsed
+                            .slice(0, 5)
+                            .map((u) => `${u.code} (-${formatCurrencyCentsBRL(u.discountCents)})`)
+                            .join(', ')}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
 
                   {/* Lista de Pedidos */}
                   <div className="space-y-3">
