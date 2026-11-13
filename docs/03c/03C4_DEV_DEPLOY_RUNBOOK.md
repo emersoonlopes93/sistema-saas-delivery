@@ -33,7 +33,8 @@ O repositório desta fase é exclusivamente `emersoonlopes93/sistema-saas-delive
 | Repositório atual | `emersoonlopes93/sistema-saas-delivery` | Em escopo |
 | Supabase DEV Cloud | `Sistema-SaaS-PRO` / ref `zuysaglsyixtxszmrlex`, endpoint `*.supabase.co`, ativo | Em escopo; 19 migrations confirmadas (incluindo `20261109234459`) |
 | Projeto Dokploy DEV | `Projeto SaaS Delivery DEV` (`8YyR8bV_HJ9QMZEsR7nph`), environment `production` (`6pLFDU9oxJYRSKDYKsTwI` — nome padrão da plataforma usado como DEV) | Em escopo futuro; fora de alterações nesta etapa |
-| Backend no Dokploy | `backend API` (`76gZMzgNE91jL716Qo9hk`), atualmente apontado para `main`, build Nixpacks, `autoDeploy=true`, estado `idle`, zero deploys | Não publicar com Nixpacks ou `main`; exige reconfiguração após integração e autorização |
+| Backend no Dokploy | `backend API` (`76gZMzgNE91jL716Qo9hk`), apontado para `main`, `buildType: dockerfile` (`apps/api/Dockerfile`), `autoDeploy=false`, domínio ativo `api2.kigula.dpdns.org` (`GET /api/health` 200 OK), histórico de deploys funcionais do MVP-04 | Backend oficial DEV operacional; deploy manual controlado sem autoDeploy |
+| Compose legado Dokploy | Compose `backend API` com status `error` | Serviço legado/residual inativo; não utilizado pelo backend oficial |
 | Supabase self-hosted Dokploy | Compose `pre0.22.5-supabase` (`d1-6b67Egajp7vLkwHxNq`), estado `idle` | **Não auditado e inelegível** para receber o backend até auditoria própria |
 | Merchant-web e storefront remotos | Sem domínio/configuração pública DEV verificada nesta leitura | Exigem definição antes de liberar `CORS_ORIGINS` |
 | `Gestor-Delivery-SaaS-PRO` | Recurso legado distinto identificado na plataforma | Fora de escopo; proibido acessar ou modificar |

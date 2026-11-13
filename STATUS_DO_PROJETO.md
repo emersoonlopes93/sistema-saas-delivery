@@ -1,5 +1,52 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-05 (Gestão de Pagamentos, Fechamento de Caixa e Idempotência End-to-End) — 13/11/2026
+
+Incremento concluído e auditado na branch local `feat/mvp05-payments-cash-management` em `C:\Projetos\Sistema-SaaS` (criada a partir da `main` no commit `bfcad765e588c471b25dd87a17f21f0f4708a8f0`):
+
+- **MVP-05A: Gestão de Pagamentos e Conciliação Operacional:**
+  - Estados financeiros operacionais: `pending`, `paid`, `canceled`, `refunded`. Pedido criado não é pagamento liquidado.
+  - Confirmação manual de recebimentos em dinheiro, Pix e cartão, exigindo estritamente sessão de caixa aberta para recebimentos em dinheiro e calculando o troco corretamente (líquido = `orders.total_cents` na gaveta física, sem inflar com troco devolvido).
+  - Transacionalidade atômica via RPCs no PostgreSQL (`confirm_order_payment`, `refund_order_payment`) sincronizando síncrona e consistentemente `orders.payment_status`, `payment_records.status` e gerando trilha auditável em `payment_events`.
+  - Proteção contra confirmações e estornos concorrentes (`FOR UPDATE`) com **revalidação pós-lock** de idempotência: requisições paralelas com a mesma chave retornam `replayed: true` (HTTP 201) sem conflito `409` indevido, e reutilização com payload divergente rejeita com `400` (`idempotency_key_mismatch`).
+  - Bloqueio estrito de pagamento em pedidos já cancelados operacionalmente (`cannot_pay_canceled_order`, `PT409`).
+  - Estorno auditável exigindo motivo detalhado (mínimo de 3 caracteres) e vínculo ao caixa quando efetuado em espécie, com suporte a estorno *cross-session* (debitado da sessão aberta no momento da devolução física, preservando a integridade da sessão fechada original).
+- **MVP-05B: Operação de Caixa e Movimentações Financeiras:**
+  - Tabelas versionadas: `public.cash_sessions`, `public.cash_movements`, `public.payment_events` com RLS ativado, integridade referencial com `stores` e isolamento multi-tenant/multi-loja.
+  - Garantia estrita no banco de dados de **no máximo uma sessão de caixa aberta por loja simultaneamente** via índice parcial `cash_sessions_single_open_idx` (`WHERE status = 'open'`).
+  - RPCs transacionais:
+    - `open_cash_session`: abertura com registro de operador, fundo de troco inicial, notas e revalidação pós-lock.
+    - `add_cash_movement`: suprimentos (`supply`) e sangrias (`bleed`), bloqueando sangria que exceda o saldo físico disponível em dinheiro no caixa e revalidando chave de idempotência após o lock.
+    - `close_cash_session`: cálculo soberano do saldo esperado no servidor (`abertura + vendas_dinheiro - estornos_dinheiro + suprimentos - sangrias`), conferência com valor contado pelo operador, apuração de diferença (`difference_cents`) e obrigatoriedade incondicional de justificativa (`difference_reason`) caso haja sobra ou quebra. Pix e cartão entram nas métricas eletrônicas consolidadas sem afetar o saldo físico.
+    - `get_cash_session_metrics`: agregação direta no banco, imune a truncamento em volumes elevados.
+- **Compatibilidade com Pedidos Legados do Banco DEV:**
+  - Diagnosticados 408 pedidos existentes no Supabase DEV sem registros em `payment_records`.
+  - Em `transition_order_status`: cancelamento de pedidos não pagos sem registro financeiro prévio agora executa upsert atômico em `payment_records` (`status = 'canceled'`), garantindo que o registro em `payment_events` satisfaça a FK sem violar integridade referencial e sem exigir backfill destrutivo.
+  - Em `confirm_order_payment`: pedidos legados sem registro têm `payment_records` instanciado transacionalmente antes da liquidação.
+  - Em `PaymentsService.listAdmin`: removido join restritivo `!inner`, exibindo pedidos legados com seus estados reais na Central de Pagamentos.
+- **Idempotência no Frontend Administrativo (`merchant-web`):**
+  - Implementado padrão de chave de idempotência por intenção em [`apps/merchant-web/src/app/cash/page.tsx`](apps/merchant-web/src/app/cash/page.tsx) e [`apps/merchant-web/src/app/payments/page.tsx`](apps/merchant-web/src/app/payments/page.tsx).
+  - Gera UUID `crypto.randomUUID()` na intenção, reutiliza a mesma chave em retries de falha de rede/timeout, invalida e renova caso dados do formulário sejam alterados, e limpa a chave após sucesso ou cancelamento do modal.
+- **Auditoria de Migrations e Gate de Migrations:**
+  - Migration: `supabase/migrations/20261112230000_payments_and_cash_management.sql`.
+  - Transacionalidade comprovada: envolvida explicitamente em bloco atômico `BEGIN; ... COMMIT;` (comprovado em banco descartável com rollback integral de 100% dos artefatos em caso de erro).
+  - Escopo DDL: 3 tabelas (`cash_sessions`, `cash_movements`, `payment_events`) e exatamente **7 RPCs** (`confirm_order_payment`, `refund_order_payment`, `open_cash_session`, `add_cash_movement`, `close_cash_session`, `get_cash_session_metrics`, `transition_order_status`).
+  - Hash SHA-256 verificado: `C9385E8FEFF35C0AEC0DE63B22EC352916B7DB429A42E8D1443EAFBED856896E`.
+  - Snapshot de segurança pré-migração: gerado via `scripts/backup-dev-snapshot.cjs`, validado via restore isolado em container `saas-03c4-backup-restore` (`mismatches: []`, 0 divergências).
+  - Aplicação remota controlada no Supabase DEV (`zuysaglsyixtxszmrlex`) executada com sucesso via `supabase db push --remote --skip-vault --yes` (exit code 0).
+  - Execução pós-migração de `node scripts/migration-gate.cjs --target=dev`: **23 migrations no repositório, 23 aplicadas no Supabase Cloud DEV, 0 pendentes, 0 não rastreadas**, status `[OK] HISTÓRICO DE MIGRATIONS SINCRONIZADO` (exit code `0`).
+  - Auditoria estrutural e de segurança pós-aplicação no DEV: RLS habilitado nas 3 tabelas financeiras, anon e authenticated com acesso revogado, service_role com acesso operacional, todas as 7 RPCs com SECURITY DEFINER e EXECUTE restrito a service_role (PUBLIC/anon/authenticated bloqueados). Preservada a integridade dos 598 pedidos anteriores e compatibilidade com os 408 pedidos legados sem `payment_records`.
+- **Validações Completas do MVP-05 e Draft PR:**
+  - Draft Pull Request: [#12 — feat(finance): MVP-05 — Pagamentos, Gestão de Caixa e Idempotência End-to-End](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/12).
+  - Estado de merge: `mergeable: true`, zero conflitos com a `main`.
+  - Builds de produção: `pnpm.cmd --filter api build` (exit 0), `pnpm.cmd --filter merchant-web build` (exit 0, 29 rotas), `pnpm.cmd --filter @saas/storefront build` (exit 0, 4 rotas).
+  - Suíte de testes offline da API: **113/113 testes passando** (`exit 0`), incluindo cobertura de concorrência com mesma chave pós-lock, pedidos legados sem `payment_records`, concorrência e estornos.
+  - Teste E2E integrado Playwright com PostGIS local descartável: **1/1 passed (`2.0m`)** (`P2_AUTH_LOCAL_E2E_EXIT_CODE=0`), validando o ciclo financeiro completo, pedidos legados, concorrência, idempotência e interface web.
+- **Estado do Deploy do Storefront na Vercel:**
+  - Deployment `dpl_5sBKFAJ7C2hpLiepfC81Xaxc2yNL` confirmado **READY** em produção na branch `main` (`bfcad765`).
+  - Vercel detectou Next.js 15.5.28 e orquestração Turborepo, compilando `@saas/storefront` com sucesso mantendo Root Directory `null`.
+  - Paridade total de ambiente: Node.js 26.x e pnpm 12.16.1 idênticos entre o ambiente local e a infraestrutura da Vercel.
+
 ## MVP-04 (Gestão de Clientes e Histórico de Compras + Gate Permanente de Migrations) — 12/11/2026
 
 Incremento concluído na branch local `feat/mvp04-customer-management` em `C:\Projetos\Sistema-SaaS` (criada a partir da `main` atualizada por fast-forward `8bd2566d5b2f1eb71b701d19d531975076e9ae6d`):

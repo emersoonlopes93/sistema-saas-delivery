@@ -11,6 +11,8 @@ import { DeliveryAreasModule } from './modules/delivery-areas/delivery-areas.mod
 import { TeamModule } from './modules/team/team.module.js';
 import { DeliveriesModule } from './modules/deliveries/deliveries.module.js';
 import { CustomersModule } from './modules/customers/customers.module.js';
+import { PaymentsModule } from './modules/payments/payments.module.js';
+import { CashModule } from './modules/cash/cash.module.js';
 
 @Controller('health')
 class HealthController {
@@ -38,6 +40,8 @@ class HealthController {
     TeamModule,
     DeliveriesModule,
     CustomersModule,
+    PaymentsModule,
+    CashModule,
   ],
 })
 export class AppModule {}

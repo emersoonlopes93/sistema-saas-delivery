@@ -5,6 +5,6 @@ import { MerchantAdminShell } from './merchant-admin-shell';
 
 export function AdminLayoutBoundary({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const isAdmin = pathname === '/dashboard' || pathname.startsWith('/dashboard/') || pathname === '/catalog' || pathname.startsWith('/catalog/') || pathname === '/orders' || pathname.startsWith('/orders/') || pathname === '/deliveries' || pathname.startsWith('/deliveries/') || pathname === '/customers' || pathname.startsWith('/customers/') || pathname === '/settings' || pathname.startsWith('/settings/');
+  const isAdmin = pathname === '/dashboard' || pathname.startsWith('/dashboard/') || pathname === '/catalog' || pathname.startsWith('/catalog/') || pathname === '/orders' || pathname.startsWith('/orders/') || pathname === '/deliveries' || pathname.startsWith('/deliveries/') || pathname === '/customers' || pathname.startsWith('/customers/') || pathname === '/payments' || pathname.startsWith('/payments/') || pathname === '/cash' || pathname.startsWith('/cash/') || pathname === '/settings' || pathname.startsWith('/settings/');
   return isAdmin ? <MerchantAdminShell>{children}</MerchantAdminShell> : children;
 }
