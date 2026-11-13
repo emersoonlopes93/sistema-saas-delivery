@@ -60,9 +60,9 @@ Os testes comuns (`pnpm test`) removem `CONNECTED_FIXTURE_PROJECT` e usam guardi
 6. Somente após aprovação explícita, aplicar migrations em ordem controlada com `--dry-run`; não copiar usuários Auth, Storage ou dados comerciais do Cloud.
 7. Após validação de leitura/`/api/health`, qualquer teste funcional com escrita exigirá autorização separada, ledger e cleanup verificável.
 
-## Deploy da aplicação Dokploy (estado e pré-requisitos)
+## Deploy da aplicação Dokploy (estado e configuração real auditada)
 
-O recurso `backend API` (`76gZMzgNE91jL716Qo9hk`) no Dokploy (`Projeto SaaS Delivery DEV`) encontra-se `idle` em `main` com Nixpacks e `autoDeploy=true`, sem domínio nem porta pública nem histórico de deploys. A estratégia prevista no runbook é reconfigurá-lo (somente após integração `03C.4` + `P0`, rotação da credencial DEV e autorização de deploy) para Docker multi-stage (`apps/api/Dockerfile`, contexto `/`), porta `3001`, healthcheck `GET /api/health` e proxy HTTPS com `CORS_ORIGINS` explícito. A PR #6 permanece em rascunho e sem merge.
+O recurso `backend API` (`76gZMzgNE91jL716Qo9hk`) no Dokploy (`Projeto SaaS Delivery DEV`) é o backend oficial de homologação. Encontra-se configurado na branch `main` com `buildType: dockerfile` (`apps/api/Dockerfile`), `autoDeploy: false` (deploys exclusivamente manuais), domínio ativo `api2.kigula.dpdns.org` com HTTPS e healthcheck operacional (`GET /api/health` retornando 200 `{"status":"ok"}`). O histórico registra deploys bem-sucedidos anteriores (incluindo o MVP-04). O Compose residual chamado `backend API` que exibe status `error` é um artefato inicial inativo e não participa da execução do backend oficial.
 
 ## Evidências locais e estado por branch
 
