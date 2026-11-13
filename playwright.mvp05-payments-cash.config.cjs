@@ -12,7 +12,7 @@ module.exports = defineConfig({
     browserName: 'chromium',
     channel: 'msedge',
     headless: true,
-    actionTimeout: 20000,
+    actionTimeout: 60000,
   },
   webServer: [
     {

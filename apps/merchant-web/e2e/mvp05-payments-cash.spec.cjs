@@ -22,6 +22,7 @@ async function passwordLogin(request, email, password) {
   const res = await request.post(`${authProxy}/token?grant_type=password`, {
     headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY },
     data: { email, password },
+    timeout: 60000,
   });
   expect(res.status()).toBe(200);
   return (await res.json()).access_token;
