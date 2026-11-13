@@ -1,25 +1,26 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-07 (Controle de Estoque e Ficha Técnica — Em Revisão / Draft PR) — 13/11/2026
+## MVP-07 (Controle de Estoque e Ficha Técnica) — 13/11/2026
 
-Incremento implementado na branch `feat/mvp07-inventory-and-recipes` e validado integralmente em ambiente local/Docker descartável (aguardando aplicação da migration no DEV e merge):
+Incremento concluído, auditado e integrado à branch `main` via Pull Request #14 (merge commit `215c31e69f28a1ee7017bb537532fbd30aa02bc1`):
 
-- **Migration Versionada (`supabase/migrations/20261113180000_inventory_and_recipes.sql` — NÃO aplicada remotamente ao DEV):**
-  - Tabelas multi-tenant com RLS ativado: `inventory_ingredients`, `inventory_store_balances`, `inventory_recipes` (alvo exclusivo `variant` ou `modifier_option`), `inventory_recipe_items`, `inventory_movements` (histórico auditável com idempotência parcial) e `order_inventory_consumptions` (`UNIQUE(order_id)` com snapshot e garantia de baixa única).
-  - Coluna opcional `store_order_settings.inventory_block_on_insufficient` (padrão `false`, preservando retrocompatibilidade total para lojas sem ficha técnica ou sem bloqueio rígido).
-  - RPCs `SECURITY DEFINER` com acesso exclusivo a `service_role`: `inventory_unit_factor_milli`, `record_inventory_movement` (cálculo exato em milésimos `BIGINT`, custo médio ponderado automático em entradas e idempotência), `apply_order_inventory_consumption` e `reverse_order_inventory_consumption`.
-  - Integração transacional atômica em `transition_order_status` (baixa automática ao aceitar `pending -> accepted`; estorno automático ao cancelar em `accepted`) e em `create_pos_order` (baixa imediata ao lançar venda no PDV).
-- **Contratos, Permissões e Backend NestJS (`InventoryModule`):**
-  - Contratos Zod e conversões exatas sem erro de ponto flutuante (`g <-> kg`, `ml <-> l`, bloqueio de conversão entre famílias incompatíveis) em `packages/contracts/src/inventory.ts`.
-  - Permissões granulares em `packages/permissions/src/index.ts` (`inventory:view`, `inventory:manage`, `inventory:adjust`) atribuídas a `owner`, `admin` e `manager` (bloqueadas para `cashier`, `attendant`, `kitchen` e `driver`).
-  - `EntitlementsGuard` atualizado com dependência `inventory -> catalog`.
-  - `InventoryModule` (`apps/api/src/modules/inventory/*`) e mapeamento de conflito `insufficient_inventory` (`409 ConflictException`) em `OrdersService` e `PosService`.
+- **Migration Aplicada no DEV (`supabase/migrations/20261113180000_inventory_and_recipes.sql`):**
+  - Aplicada no Supabase Cloud DEV `zuysaglsyixtxszmrlex` via Supabase CLI oficial (`supabase db push --remote`).
+  - Total de 25/25 migrations sincronizadas com zero pendências e zero drift auditadas pelo `migration-gate`.
+  - 6 tabelas criadas e ativas: `inventory_ingredients`, `inventory_store_balances`, `inventory_recipes`, `inventory_recipe_items`, `inventory_movements`, `order_inventory_consumptions`.
+  - Coluna `store_order_settings.inventory_block_on_insufficient` ativa.
+  - 6 RPCs ativas (`inventory_unit_factor_milli`, `record_inventory_movement`, `apply_order_inventory_consumption`, `reverse_order_inventory_consumption`, `transition_order_status`, `create_pos_order`) com acesso exclusivo para `service_role`.
+  - 598 pedidos históricos preservados intactos.
+- **Backend NestJS (`InventoryModule`), Contratos e RBAC/Entitlements:**
+  - Contratos Zod em `packages/contracts/src/inventory.ts` com conversões inteiras em milésimos (`g <-> kg`, `ml <-> l`).
+  - Permissões granulares em `packages/permissions/src/index.ts` (`inventory:view`, `inventory:manage`, `inventory:adjust`).
+  - `EntitlementsGuard` com dependência `inventory -> catalog`.
+  - Conflito `insufficient_inventory` mapeado para `409 ConflictException` em pedidos e PDV.
 - **Interface Administrativa (`apps/merchant-web`):**
-  - Rota `/inventory` integrada ao `MerchantAdminShell` (`AdminLayoutBoundary` + menu lateral condicional `Estoque`) com abas `Visão geral`, `Ingredientes`, `Estoque & Movimentações` e `Fichas técnicas` (custo e margem em tempo real), além de controle por loja da política de bloqueio por falta de estoque.
-- **Validações Locais Executadas:**
-  - `pnpm.cmd -r run build` aprovado (`exit 0`).
-  - `pnpm.cmd test` aprovado (`exit 0`): `packages/utils` (4/4), `packages/contracts` (38/38), `packages/permissions` (8/8), `apps/api` (131/131) e `migration-gate` (7/7).
-  - E2E em Docker descartável (25 migrations aplicadas localmente): `E2E_MVP07_INVENTORY=1` (`mvp07-inventory.spec.cjs`, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0`) e regressão `E2E_MVP06_POS_KDS=1` (`P2_AUTH_LOCAL_E2E_EXIT_CODE=0`).
+  - Painel `/inventory` integrado ao `MerchantAdminShell` com abas `Visão geral`, `Ingredientes`, `Estoque & Movimentações` e `Fichas técnicas`, e controle de política de bloqueio por loja.
+- **Validações e Merge:**
+  - Pull Request #14 merged na `main` (`215c31e69f28a1ee7017bb537532fbd30aa02bc1`).
+  - Suítes unitárias (131/131) e E2E em Docker aprovadas.
 
 ## MVP-06 (Operações de Loja: PDV de Balcão e KDS de Cozinha) — 13/11/2026
 
