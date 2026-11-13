@@ -83,3 +83,17 @@ test('RBAC - POS and KDS operational permissions isolation', () => {
   assert.equal(hasPermission('driver', Permissions.KDS_VIEW), false);
   assert.equal(hasPermission('driver', Permissions.KDS_UPDATE_STATUS), false);
 });
+
+test('RBAC - Inventory and recipes permissions isolation', () => {
+  for (const role of ['super_admin', 'owner', 'admin', 'manager'] as const) {
+    assert.equal(hasPermission(role, Permissions.INVENTORY_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.INVENTORY_MANAGE), true);
+    assert.equal(hasPermission(role, Permissions.INVENTORY_ADJUST), true);
+  }
+
+  for (const role of ['cashier', 'attendant', 'kitchen', 'driver'] as const) {
+    assert.equal(hasPermission(role, Permissions.INVENTORY_VIEW), false);
+    assert.equal(hasPermission(role, Permissions.INVENTORY_MANAGE), false);
+    assert.equal(hasPermission(role, Permissions.INVENTORY_ADJUST), false);
+  }
+});

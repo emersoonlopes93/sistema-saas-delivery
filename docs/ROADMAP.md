@@ -5,8 +5,8 @@
 | Estado | Entrega |
 | --- | --- |
 | Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A), provedor Geoapify (03C.5B), Gestão de Clientes + Gate Permanente de Migrations (MVP-04), Gestão de Pagamentos, Fechamento de Caixa e Idempotência (MVP-05, PR #12) e **Operações de Loja: PDV de Balcão e KDS de Cozinha (MVP-06)** (PR #13, commit `86933c55`). |
-| Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **24 migrations aplicadas** e sincronizadas (incluindo migration do MVP-06 `20261113120000_pos_and_kds_operations.sql`). Gate de Migrations validou 24/24 sincronizadas, 0 pendências e 0 drift. |
-| Próximo Incremento Oficial | **MVP-07**: Controle de Estoque e Ficha Técnica de Insumos (cadastro de insumos/ingredientes, ficha técnica/composição por produto/variação e baixa automática de estoque na confirmação do pedido). |
+| Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **24 migrations aplicadas** e sincronizadas (MVP-06 incluído). Migration do MVP-07 (`20261113180000_inventory_and_recipes.sql`) versionada no repositório e validada em Docker descartável (pendente de aplicação no DEV). |
+| Incremento Atual (Draft PR) | **MVP-07**: Controle de Estoque e Ficha Técnica de Insumos (insumos/ingredientes, movimentações auditáveis, fichas técnicas com conversão exata e custo/margem, baixa automática em pedidos/PDV, estorno em cancelamento antes do preparo e UI `/inventory`). |
 | Futuro (pós-MVP) | Gestão financeira avançada (contas a pagar/receber, DRE, conciliação bancária), CRM/fidelidade/cupons, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
 
 ---

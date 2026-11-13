@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
+import { InventoryService } from './modules/inventory/inventory.service.js';
+import { EntitlementsGuard } from './core/guards/entitlements.guard.js';
+
+function createSupabaseMock(overrides: {
+  rpc?: (fn: string, args: any) => Promise<{ data: any; error: any }>;
+  from?: (table: string) => any;
+}) {
+  return {
+    getAdminClient: () => ({
+      rpc: overrides.rpc ?? (async () => ({ data: {}, error: null })),
+      from:
+        overrides.from ??
+        (() => ({
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: null, error: null }),
+              }),
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        })),
+    }),
+  } as any;
+}
+
+test('InventoryService.recordMovement converts compatible units and negates loss/manual_out', async () => {
+  const rpcCalls: Array<{ fn: string; args: any }> = [];
+  const supabase = createSupabaseMock({
+    from: (table: string) => {
+      if (table === 'inventory_ingredients') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: { id: 'ing-1', unit: 'kg', active: true },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    },
+    rpc: async (fn, args) => {
+      rpcCalls.push({ fn, args });
+      return { data: { movementId: 'mov-1', balanceAfterMilli: 500_000 }, error: null };
+    },
+  });
+
+  const service = new InventoryService(supabase);
+
+  // Entry of 500g on a kg ingredient -> +500_000 mg
+  await service.recordMovement('t-1', 's-1', 'u-1', {
+    ingredientId: '11111111-1111-4111-8111-111111111111',
+    movementType: 'entry',
+    quantity: 500,
+    unit: 'g',
+    totalCostCents: 1500,
+  });
+
+  assert.equal(rpcCalls[0].fn, 'record_inventory_movement');
+  assert.equal(rpcCalls[0].args.p_qty_delta_milli, 500_000);
+
+  // Loss of 0.15 kg -> -150_000 mg
+  await service.recordMovement('t-1', 's-1', 'u-1', {
+    ingredientId: '11111111-1111-4111-8111-111111111111',
+    movementType: 'loss',
+    quantity: 0.15,
+    unit: 'kg',
+    reason: 'Vencimento',
+  });
+
+  assert.equal(rpcCalls[1].args.p_qty_delta_milli, -150_000);
+  assert.equal(rpcCalls[1].args.p_movement_type, 'loss');
+});
+
+test('InventoryService.recordMovement rejects incompatible units (e.g., ml for kg)', async () => {
+  const supabase = createSupabaseMock({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { id: 'ing-1', unit: 'kg', active: true },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    }),
+  });
+
+  const service = new InventoryService(supabase);
+  await assert.rejects(
+    () =>
+      service.recordMovement('t-1', 's-1', 'u-1', {
+        ingredientId: '11111111-1111-4111-8111-111111111111',
+        movementType: 'entry',
+        quantity: 200,
+        unit: 'ml',
+      }),
+    BadRequestException,
+  );
+});
+
+test('InventoryService.recordMovement maps idempotency conflict to ConflictException', async () => {
+  const supabase = createSupabaseMock({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { id: 'ing-1', unit: 'unit', active: true },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    }),
+    rpc: async () => ({
+      data: null,
+      error: { message: 'idempotency_key_reused' },
+    }),
+  });
+
+  const service = new InventoryService(supabase);
+  await assert.rejects(
+    () =>
+      service.recordMovement('t-1', 's-1', 'u-1', {
+        ingredientId: '11111111-1111-4111-8111-111111111111',
+        movementType: 'entry',
+        quantity: 5,
+        idempotencyKey: '22222222-2222-4222-8222-222222222222',
+      }),
+    ConflictException,
+  );
+});
+
+test('InventoryService.updateIngredient blocks changing unit family when ingredient is in use', async () => {
+  const supabase = createSupabaseMock({
+    from: (table: string) => {
+      if (table === 'inventory_ingredients') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: { id: 'ing-1', unit: 'kg', unit_family: 'mass' },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === 'inventory_recipe_items') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: async () => ({ count: 2 }),
+            }),
+          }),
+        };
+      }
+      if (table === 'inventory_movements') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: async () => ({ count: 0 }),
+            }),
+          }),
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    },
+  });
+
+  const service = new InventoryService(supabase);
+  await assert.rejects(
+    () =>
+      service.updateIngredient('t-1', 's-1', 'ing-1', {
+        unit: 'l',
+      }),
+    BadRequestException,
+  );
+});
+
+test('EntitlementsGuard enforces catalog dependency for inventory module', async () => {
+  const reflector = {
+    getAllAndOverride: () => 'inventory',
+  } as any;
+
+  const makeGuard = (activeModules: string[]) =>
+    new EntitlementsGuard(
+      reflector,
+      createSupabaseMock({
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                single: async () => ({
+                  data: {
+                    id: 'sub-1',
+                    status: 'active',
+                    plans: {
+                      code: 'enterprise',
+                      plan_entitlements: activeModules.map((key) => ({ modules: { key } })),
+                    },
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        }),
+      }),
+    );
+
+  const ctx = {
+    getHandler: () => ({}),
+    getClass: () => ({}),
+    switchToHttp: () => ({
+      getRequest: () => ({
+        tenant: { id: 't-1' },
+      }),
+    }),
+  } as any;
+
+  await assert.rejects(
+    () => makeGuard(['inventory']).canActivate(ctx),
+    ForbiddenException,
+  );
+  assert.equal(await makeGuard(['inventory', 'catalog']).canActivate(ctx), true);
+});
+
