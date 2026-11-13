@@ -1,5 +1,47 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-04 (Gestão de Clientes e Histórico de Compras + Gate Permanente de Migrations) — 12/11/2026
+
+Incremento concluído na branch local `feat/mvp04-customer-management` em `C:\Projetos\Sistema-SaaS` (criada a partir da `main` atualizada por fast-forward `8bd2566d5b2f1eb71b701d19d531975076e9ae6d`):
+
+- **Gate Permanente de Migrations (`scripts/migration-gate.cjs`, `docs/OPERATIONAL_MIGRATIONS_GATE.md`):**
+  - Adicionado mecanismo reutilizável e estritamente somente-leitura para comparar as migrations versionadas no repositório (`supabase/migrations/*.sql`) com o histórico de migrations aplicadas no banco de dados alvo (`supabase_migrations.schema_migrations`).
+  - Suporta verificação explícita do ambiente remoto DEV (`--target=dev`, validando o projeto `zuysaglsyixtxszmrlex` via conexão segura com `supabase-ca.crt` e container Docker `postgres:17.11-bookworm`) e de ambientes locais descartáveis (`--target=local`), com opção programática `--json`.
+  - Mascaramento rigoroso de senhas e connection strings nos logs; sem exposição de privilégios `service_role` para as aplicações frontend.
+  - Bloqueio automático de declaração de prontidão do ambiente (exit code `1`) quando há schema obrigatório pendente.
+  - Documentado o procedimento completo de promoção de migrations para DEV e Produção em [`docs/OPERATIONAL_MIGRATIONS_GATE.md`](docs/OPERATIONAL_MIGRATIONS_GATE.md).
+- **Auditoria de Migrations no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`):**
+  - Total de migrations versionadas no código: **22**.
+  - Total de migrations aplicadas no banco DEV: **22** (histórico de migrations sincronizado).
+  - As 3 migrations anteriormente pendentes foram promovidas ao DEV pelo proprietário:
+    1. `20261112010000_team_invitations_and_management.sql` (P3A — Gestão de Equipe, Convites e Proteção de Último Proprietário).
+    2. `20261112020000_driver_assignments_and_delivery_ops.sql` (P3B — Gestão de Entregadores e Atribuições Operacionais).
+    3. `20261112120000_geographic_checkout_foundation.sql` (03C.5A — Fundação do Checkout Geográfico e Cotações PostGIS).
+  - Migrations pendentes: **0**.
+  - Schema drift / migrations untracked no banco: **0**.
+  - Validação via `node scripts/migration-gate.cjs --target=dev`: **Aprovado com exit code 0 (`STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (22/22)`)**.
+  - Estado de implantação remota: nenhuma migration nova foi necessária para o MVP-04. A API e o frontend do MVP-04 ainda não foram implantados remotamente no Dokploy/Vercel (aguardando PR Draft e release). O provedor Geoapify comercial permanece aguardando chave oficial em gate separado.
+- **Módulo de Gestão de Clientes e Histórico de Compras (`@saas/contracts`, `@saas/permissions`, `@saas/api`):**
+  - Reutilizada a infraestrutura existente de `public.customers` e `public.orders`, mantendo a unicidade `(tenant_id, phone)` e o vínculo `orders.customer_id`. Nenhuma nova migration foi necessária.
+  - Adicionada permissão `Permissions.CUSTOMERS_VIEW` (`customers:view`) em [`packages/permissions/src/index.ts`](packages/permissions/src/index.ts), atribuída a `super_admin`, `owner`, `admin` e `manager`, bloqueando entregadores (`driver`), cozinha (`kitchen`) e outros papéis operacionais.
+  - Criados contratos Zod e tipos em [`packages/contracts/src/customers.ts`](packages/contracts/src/customers.ts) (`customersQuerySchema`, `CustomerSummary`, `CustomerOrderSummary`, `CustomerDetail`, `CustomerOverviewMetrics`, `CustomersListResponse`).
+  - Implementado `CustomersService` em [`apps/api/src/modules/customers/customers.service.ts`](apps/api/src/modules/customers/customers.service.ts) e `CustomersController` em [`apps/api/src/modules/customers/customers.controller.ts`](apps/api/src/modules/customers/customers.controller.ts), protegidos por `AuthGuard`, `TenantGuard`, `StoreGuard`, `PermissionsGuard` e `EntitlementsGuard`.
+  - Agregação real de métricas no servidor (pedidos totais, pedidos válidos, cancelamentos, volume total em pedidos não cancelados e ticket médio por cliente na loja ativa), sem expor PII nos logs e sem confundir volume de pedidos gerados com pagamentos liquidados.
+  - Busca de clientes por nome ou dígitos do telefone, filtros de período (`7d`, `30d`, `90d`, `180d`, `all`) e frequência (`new`, `recurrent`, `inactive`, `all`), com paginação backend e endpoint `/api/customers/:id` retornando histórico cronológico de pedidos (`order_number`, modalidade, itens, valor e status operacional).
+- **Interface Administrativa em `/customers` (`@saas/merchant-web`):**
+  - Desenvolvida a página [`apps/merchant-web/src/app/customers/page.tsx`](apps/merchant-web/src/app/customers/page.tsx) com Cards de resumo, tabela responsiva, busca em tempo real com debounce, seletores de filtro, paginação, Drawer modal de detalhes com histórico cronológico de compras, estados de loading/error/empty e suporte a tema Claro/Escuro.
+  - Adicionado item "Clientes" na navegação da Sidebar em [`merchant-admin-shell.tsx`](apps/merchant-web/src/components/merchant-admin-shell.tsx) sob a seção "Operação" (visível apenas para usuários com `CUSTOMERS_VIEW`) e integrado ao [`admin-layout-boundary.tsx`](apps/merchant-web/src/components/admin-layout-boundary.tsx).
+- **Validações do MVP-04:**
+  - `pnpm.cmd -r run build` aprovado (`exit 0`), compilando todos os 11 pacotes e apps (`merchant-web` com 27 rotas).
+  - `pnpm.cmd test` aprovado com **137 testes unitários/offline** (**0 falhas**):
+    - `packages/contracts`: **25/25** (incluindo schemas de consulta e limites de clientes).
+    - `packages/permissions`: **6/6** (incluindo isolamento RBAC de `CUSTOMERS_VIEW`).
+    - `packages/utils`: **4/4** (formatadores monetários e telefônicos BRL).
+    - `apps/api`: **98/98** (incluindo suíte completa de `CustomersService` e `CustomersController`).
+    - `scripts/migration-gate.test.cjs`: **4/4** (sincronização, detecção de pendências, drift e sanitização).
+  - `node scripts/migration-gate.cjs --target=dev` executado com sucesso: confirmou 22 de 22 migrations aplicadas no Supabase Cloud DEV, zero pendências e declarou o ambiente pronto (exit code `0`).
+  - `P2_AUTH_E2E=1 E2E_MVP04_CUSTOMERS=1 node scripts/postgis/run-http-integrated.cjs` (**1 passed**, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0` em [`mvp04-customers.spec.cjs`](apps/merchant-web/e2e/mvp04-customers.spec.cjs)): validou criação de pedidos públicos com associação `customer_id`, autenticação UI, navegação via Sidebar, cards de resumo, listagem de clientes, busca por nome e telefone, filtro de frequência, abertura do modal de histórico cronológico de pedidos e isolamento multiloja em container descartável PostGIS.
+
 ## 03C.5B (Geoapify e Checkout Geográfico) — 12/11/2026
 
 Incremento concluído na branch local `feat/03c5b-geoapify-integration` em `C:\Projetos\Sistema-SaaS` (criada a partir de `feat/03c5a-geographic-checkout-foundation` `5d6d048a7b9493365aaaad202b1254684ede166a`; nenhuma nova migration SQL foi necessária):
