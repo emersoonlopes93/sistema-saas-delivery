@@ -86,7 +86,7 @@ export class PaymentsController {
     );
   }
 
-  @Post(':orderId/record-refund')
+  @Post([':orderId/refund', ':orderId/record-refund'])
   @RequirePermissions(Permissions.CASH_MANAGE)
   async recordRefund(
     @Req() req: any,

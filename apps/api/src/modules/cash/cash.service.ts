@@ -44,9 +44,7 @@ export class CashService {
         expected_balance_cents,
         difference_cents,
         difference_reason,
-        notes,
-        opened_by:opened_by_user_id(full_name),
-        closed_by:closed_by_user_id(full_name)
+        notes
       `)
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -109,9 +107,7 @@ export class CashService {
         expected_balance_cents,
         difference_cents,
         difference_reason,
-        notes,
-        opened_by:opened_by_user_id(full_name),
-        closed_by:closed_by_user_id(full_name)
+        notes
       `, { count: 'exact' })
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId);
@@ -173,9 +169,7 @@ export class CashService {
         expected_balance_cents,
         difference_cents,
         difference_reason,
-        notes,
-        opened_by:opened_by_user_id(full_name),
-        closed_by:closed_by_user_id(full_name)
+        notes
       `)
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -259,6 +253,32 @@ export class CashService {
     return data;
   }
 
+  async addMovementToCurrent(
+    tenantId: string,
+    storeId: string,
+    actorId: string,
+    input: AddCashMovementInput,
+  ) {
+    const current = await this.getCurrentSession(tenantId, storeId);
+    if (!current.session) {
+      throw new BadRequestException('Não há nenhuma sessão de caixa aberta nesta unidade');
+    }
+    return this.addMovement(tenantId, storeId, current.session.id, actorId, input);
+  }
+
+  async closeCurrent(
+    tenantId: string,
+    storeId: string,
+    actorId: string,
+    input: CloseCashSessionInput,
+  ) {
+    const current = await this.getCurrentSession(tenantId, storeId);
+    if (!current.session) {
+      throw new BadRequestException('Não há nenhuma sessão de caixa aberta nesta unidade');
+    }
+    return this.closeSession(tenantId, storeId, current.session.id, actorId, input);
+  }
+
   private async enrichSession(
     tenantId: string,
     storeId: string,
@@ -301,13 +321,27 @@ export class CashService {
         amount_cents,
         reason,
         performed_by_user_id,
-        created_at,
-        profiles:performed_by_user_id(full_name)
+        created_at
       `)
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('cash_session_id', sessionId)
       .order('created_at', { ascending: false });
+
+    const userIds = new Set<string>();
+    if (session.opened_by_user_id) userIds.add(session.opened_by_user_id);
+    if (session.closed_by_user_id) userIds.add(session.closed_by_user_id);
+    for (const m of movementsData || []) {
+      if (m.performed_by_user_id) userIds.add(m.performed_by_user_id);
+    }
+
+    const profileMap = new Map<string, string>();
+    if (userIds.size > 0) {
+      const { data: profs } = await this.db.from('profiles').select('id, full_name').in('id', Array.from(userIds));
+      for (const p of profs || []) {
+        profileMap.set(p.id, p.full_name);
+      }
+    }
 
     let suppliesCents = 0;
     let bleedsCents = 0;
@@ -326,7 +360,7 @@ export class CashService {
           amountCents: amt,
           reason: m.reason,
           performedByUserId: m.performed_by_user_id,
-          performedByName: (m.profiles as any)?.full_name || null,
+          performedByName: profileMap.get(m.performed_by_user_id) || null,
           createdAt: m.created_at,
         });
       }
@@ -344,9 +378,9 @@ export class CashService {
       openedAt: session.opened_at,
       closedAt: session.closed_at,
       openedByUserId: session.opened_by_user_id,
-      openedByName: (session.opened_by as any)?.full_name || null,
+      openedByName: profileMap.get(session.opened_by_user_id) || null,
       closedByUserId: session.closed_by_user_id || null,
-      closedByName: (session.closed_by as any)?.full_name || null,
+      closedByName: session.closed_by_user_id ? profileMap.get(session.closed_by_user_id) || null : null,
       openingBalanceCents: openingBalance,
       closingBalanceCents: session.closing_balance_cents != null ? Number(session.closing_balance_cents) : null,
       expectedBalanceCents: session.expected_balance_cents != null ? Number(session.expected_balance_cents) : expectedBalance,

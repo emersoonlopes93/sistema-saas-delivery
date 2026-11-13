@@ -11,9 +11,9 @@ CREATE TABLE IF NOT EXISTS public.cash_sessions (
   status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
   opened_at timestamptz NOT NULL DEFAULT now(),
   closed_at timestamptz,
-  opening_balance_cents integer NOT NULL CHECK (opening_balance_cents >= 0),
-  closing_balance_cents integer CHECK (closing_balance_cents >= 0),
-  expected_balance_cents integer CHECK (expected_balance_cents >= 0),
+  opening_balance_cents integer NOT NULL CHECK (opening_balance_cents >= 0 AND opening_balance_cents <= 100000000),
+  closing_balance_cents integer CHECK (closing_balance_cents >= 0 AND closing_balance_cents <= 100000000),
+  expected_balance_cents integer CHECK (expected_balance_cents >= 0 AND expected_balance_cents <= 100000000),
   difference_cents integer,
   difference_reason text,
   notes text,
@@ -37,14 +37,15 @@ CREATE TABLE IF NOT EXISTS public.cash_movements (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
-  cash_session_id uuid NOT NULL REFERENCES public.cash_sessions(id) ON DELETE RESTRICT,
+  cash_session_id uuid NOT NULL,
   type text NOT NULL CHECK (type IN ('supply', 'bleed')),
-  amount_cents integer NOT NULL CHECK (amount_cents > 0),
+  amount_cents integer NOT NULL CHECK (amount_cents > 0 AND amount_cents <= 100000000),
   reason text NOT NULL CHECK (length(trim(reason)) >= 3),
   performed_by_user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
   idempotency_key uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, cash_session_id) REFERENCES public.cash_sessions(tenant_id, id) ON DELETE RESTRICT,
   UNIQUE (tenant_id, id)
 );
 
@@ -59,19 +60,21 @@ CREATE TABLE IF NOT EXISTS public.payment_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
-  order_id uuid NOT NULL REFERENCES public.orders(id) ON DELETE RESTRICT,
-  payment_record_id uuid NOT NULL REFERENCES public.payment_records(id) ON DELETE RESTRICT,
-  cash_session_id uuid REFERENCES public.cash_sessions(id) ON DELETE RESTRICT,
+  order_id uuid NOT NULL,
+  cash_session_id uuid,
   action text NOT NULL CHECK (action IN ('confirm', 'cancel', 'refund')),
   method text NOT NULL CHECK (method IN ('cash', 'card', 'pix')),
-  amount_cents integer NOT NULL CHECK (amount_cents >= 0),
-  change_cents integer NOT NULL DEFAULT 0 CHECK (change_cents >= 0),
+  amount_cents integer NOT NULL CHECK (amount_cents >= 0 AND amount_cents <= 100000000),
+  change_cents integer NOT NULL DEFAULT 0 CHECK (change_cents >= 0 AND change_cents <= 100000000),
   performed_by_user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
   proof_reference text,
   reason text,
   idempotency_key uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, order_id) REFERENCES public.orders(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, order_id) REFERENCES public.payment_records(tenant_id, order_id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, cash_session_id) REFERENCES public.cash_sessions(tenant_id, id) ON DELETE RESTRICT,
   UNIQUE (tenant_id, id)
 );
 
@@ -86,11 +89,12 @@ CREATE INDEX IF NOT EXISTS payment_events_session_idx
   ON public.payment_events (tenant_id, store_id, cash_session_id)
   WHERE (cash_session_id IS NOT NULL);
 
--- RLS
+-- Habilitar RLS estritamente apenas para as novas tabelas
 ALTER TABLE public.cash_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.cash_movements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_events ENABLE ROW LEVEL SECURITY;
 
+-- REVOKE específico para as novas tabelas, preservando permissões de tabelas legadas
 REVOKE ALL ON public.cash_sessions, public.cash_movements, public.payment_events FROM anon, authenticated;
 
 -- ============================================================================
@@ -113,6 +117,7 @@ DECLARE
   v_order public.orders%ROWTYPE;
   v_payrec public.payment_records%ROWTYPE;
   v_existing_event public.payment_events%ROWTYPE;
+  v_cash_session public.cash_sessions%ROWTYPE;
   v_cash_session_id uuid := NULL;
   v_event_id uuid;
   v_change_cents integer := 0;
@@ -124,19 +129,23 @@ BEGIN
     WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
 
     IF FOUND THEN
+      IF v_existing_event.order_id <> p_order_id OR v_existing_event.action <> 'confirm' THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
       RETURN jsonb_build_object(
         'orderId', v_existing_event.order_id,
-        'paymentRecordId', v_existing_event.payment_record_id,
         'paymentStatus', 'paid',
         'method', v_existing_event.method,
         'amountCents', v_existing_event.amount_cents,
+        'changeCents', v_existing_event.change_cents,
         'cashSessionId', v_existing_event.cash_session_id,
         'replayed', true
       );
     END IF;
   END IF;
 
-  -- 2. Lock no pedido e registro de pagamento
+  -- 2. Lock FOR UPDATE no pedido e registro de pagamento
   SELECT * INTO v_order
   FROM public.orders
   WHERE id = p_order_id AND tenant_id = p_tenant_id AND store_id = p_store_id
@@ -166,15 +175,18 @@ BEGIN
     RAISE EXCEPTION 'invalid_payment_status' USING ERRCODE = 'P0001';
   END IF;
 
-  -- 4. Dinheiro exige sessão de caixa aberta
+  -- 4. Dinheiro exige sessão de caixa aberta com lock FOR UPDATE para concorrência
   IF v_order.payment_method = 'cash' THEN
-    SELECT id INTO v_cash_session_id
+    SELECT * INTO v_cash_session
     FROM public.cash_sessions
-    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND status = 'open';
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND status = 'open'
+    FOR UPDATE;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'cash_session_required' USING ERRCODE = 'P0001';
     END IF;
+
+    v_cash_session_id := v_cash_session.id;
 
     IF v_order.change_for_cents IS NOT NULL AND v_order.change_for_cents > v_order.total_cents THEN
       v_change_cents := v_order.change_for_cents - v_order.total_cents;
@@ -191,18 +203,17 @@ BEGIN
   WHERE id = v_payrec.id;
 
   INSERT INTO public.payment_events (
-    tenant_id, store_id, order_id, payment_record_id, cash_session_id,
+    tenant_id, store_id, order_id, cash_session_id,
     action, method, amount_cents, change_cents, performed_by_user_id,
     proof_reference, idempotency_key, created_at
   ) VALUES (
-    p_tenant_id, p_store_id, v_order.id, v_payrec.id, v_cash_session_id,
+    p_tenant_id, p_store_id, v_order.id, v_cash_session_id,
     'confirm', v_order.payment_method, v_order.total_cents, v_change_cents, p_actor_id,
     NULLIF(trim(p_proof_reference), ''), p_idempotency_key, now()
   ) RETURNING id INTO v_event_id;
 
   RETURN jsonb_build_object(
     'orderId', v_order.id,
-    'paymentRecordId', v_payrec.id,
     'paymentStatus', 'paid',
     'method', v_order.payment_method,
     'amountCents', v_order.total_cents,
@@ -220,6 +231,11 @@ GRANT EXECUTE ON FUNCTION public.confirm_order_payment(uuid, uuid, uuid, uuid, u
 -- ============================================================================
 -- RPC: refund_order_payment
 -- Estorno financeiro auditável de recebimento comprovado
+-- Se pagamento foi em dinheiro:
+--   - Exige sessão aberta no momento para a devolução física
+--   - Valida saldo disponível na gaveta física aberta
+--   - Preserva intocada qualquer sessão anterior que já esteja fechada
+--   - Registra o evento no caixa aberto atual mantendo rastreabilidade completa
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.refund_order_payment(
   p_tenant_id uuid,
@@ -237,9 +253,16 @@ DECLARE
   v_order public.orders%ROWTYPE;
   v_payrec public.payment_records%ROWTYPE;
   v_existing_event public.payment_events%ROWTYPE;
+  v_original_cash_session_id uuid := NULL;
+  v_cash_session public.cash_sessions%ROWTYPE;
   v_cash_session_id uuid := NULL;
   v_event_id uuid;
   v_clean_reason text := NULLIF(trim(p_reason), '');
+  v_cash_sales integer := 0;
+  v_cash_refunds integer := 0;
+  v_supplies integer := 0;
+  v_bleeds integer := 0;
+  v_current_balance integer := 0;
 BEGIN
   IF v_clean_reason IS NULL OR length(v_clean_reason) < 3 THEN
     RAISE EXCEPTION 'refund_reason_required' USING ERRCODE = 'P0001';
@@ -252,9 +275,12 @@ BEGIN
     WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
 
     IF FOUND THEN
+      IF v_existing_event.order_id <> p_order_id OR v_existing_event.action <> 'refund' THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
       RETURN jsonb_build_object(
         'orderId', v_existing_event.order_id,
-        'paymentRecordId', v_existing_event.payment_record_id,
         'paymentStatus', 'refunded',
         'method', v_existing_event.method,
         'amountCents', v_existing_event.amount_cents,
@@ -264,7 +290,7 @@ BEGIN
     END IF;
   END IF;
 
-  -- 2. Lock no pedido e registro de pagamento
+  -- 2. Lock FOR UPDATE no pedido e no registro de pagamento
   SELECT * INTO v_order
   FROM public.orders
   WHERE id = p_order_id AND tenant_id = p_tenant_id AND store_id = p_store_id
@@ -284,19 +310,55 @@ BEGIN
   END IF;
 
   -- 3. Validação de status: somente pedidos pagos podem ser estornados
-  IF v_order.payment_status <> 'paid' THEN
+  IF v_order.payment_status = 'refunded' THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'order_already_refunded';
+  ELSIF v_order.payment_status <> 'paid' THEN
     RAISE SQLSTATE 'PT409' USING MESSAGE = 'cannot_refund_unpaid_order';
   END IF;
 
-  -- 4. Estorno em dinheiro vincula à sessão de caixa aberta para contabilidade física
+  -- 4. Tratamento seguro para estorno de dinheiro físico
   IF v_order.payment_method = 'cash' THEN
-    SELECT id INTO v_cash_session_id
+    -- Obter a sessão de caixa onde o pagamento foi originalmente confirmado
+    SELECT cash_session_id INTO v_original_cash_session_id
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = p_order_id AND action = 'confirm'
+    ORDER BY created_at DESC
+    LIMIT 1;
+
+    -- Devolução física em dinheiro EXIGE sessão de caixa aberta no momento
+    SELECT * INTO v_cash_session
     FROM public.cash_sessions
-    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND status = 'open';
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND status = 'open'
+    FOR UPDATE;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'cash_session_required_for_cash_refund' USING ERRCODE = 'P0001';
     END IF;
+
+    -- Validar se a gaveta da sessão aberta tem saldo suficiente para a devolução
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_cash_sales
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND action = 'confirm' AND method = 'cash';
+
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_cash_refunds
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND action = 'refund' AND method = 'cash';
+
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_supplies
+    FROM public.cash_movements
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND type = 'supply';
+
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_bleeds
+    FROM public.cash_movements
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND type = 'bleed';
+
+    v_current_balance := v_cash_session.opening_balance_cents + v_cash_sales - v_cash_refunds + v_supplies - v_bleeds;
+
+    IF v_order.total_cents > v_current_balance THEN
+      RAISE EXCEPTION 'insufficient_cash_balance_for_refund' USING ERRCODE = 'P0001';
+    END IF;
+
+    v_cash_session_id := v_cash_session.id;
   END IF;
 
   -- 5. Atualização atômica
@@ -309,22 +371,22 @@ BEGIN
   WHERE id = v_payrec.id;
 
   INSERT INTO public.payment_events (
-    tenant_id, store_id, order_id, payment_record_id, cash_session_id,
+    tenant_id, store_id, order_id, cash_session_id,
     action, method, amount_cents, change_cents, performed_by_user_id,
     reason, idempotency_key, created_at
   ) VALUES (
-    p_tenant_id, p_store_id, v_order.id, v_payrec.id, v_cash_session_id,
+    p_tenant_id, p_store_id, v_order.id, v_cash_session_id,
     'refund', v_order.payment_method, v_order.total_cents, 0, p_actor_id,
     v_clean_reason, p_idempotency_key, now()
   ) RETURNING id INTO v_event_id;
 
   RETURN jsonb_build_object(
     'orderId', v_order.id,
-    'paymentRecordId', v_payrec.id,
     'paymentStatus', 'refunded',
     'method', v_order.payment_method,
     'amountCents', v_order.total_cents,
     'cashSessionId', v_cash_session_id,
+    'originalCashSessionId', v_original_cash_session_id,
     'eventId', v_event_id,
     'replayed', false
   );
@@ -354,20 +416,22 @@ DECLARE
   v_existing public.cash_sessions%ROWTYPE;
   v_new_id uuid;
 BEGIN
-  IF p_opening_balance_cents < 0 THEN
+  IF p_opening_balance_cents < 0 OR p_opening_balance_cents > 100000000 THEN
     RAISE EXCEPTION 'invalid_opening_balance' USING ERRCODE = 'P0001';
   END IF;
 
-  -- Verificar se já existe caixa aberto
+  -- 1. Verificar se já existe caixa aberto com lock FOR UPDATE
   SELECT * INTO v_existing
   FROM public.cash_sessions
   WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND status = 'open'
-  LIMIT 1;
+  LIMIT 1
+  FOR UPDATE;
 
   IF FOUND THEN
     RAISE SQLSTATE 'PT409' USING MESSAGE = 'cash_session_already_open';
   END IF;
 
+  -- 2. Inserção protegida pelo índice parcial cash_sessions_single_open_idx
   INSERT INTO public.cash_sessions (
     tenant_id, store_id, opened_by_user_id, status, opened_at,
     opening_balance_cents, notes, created_at, updated_at
@@ -392,7 +456,7 @@ GRANT EXECUTE ON FUNCTION public.open_cash_session(uuid, uuid, uuid, integer, te
 
 -- ============================================================================
 -- RPC: add_cash_movement
--- Suprimento ou sangria de caixa com verificação de saldo disponível
+-- Suprimento ou sangria de caixa com verificação atômica de saldo disponível
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.add_cash_movement(
   p_tenant_id uuid,
@@ -422,7 +486,7 @@ BEGIN
   IF p_type NOT IN ('supply', 'bleed') THEN
     RAISE EXCEPTION 'invalid_movement_type' USING ERRCODE = 'P0001';
   END IF;
-  IF p_amount_cents <= 0 THEN
+  IF p_amount_cents <= 0 OR p_amount_cents > 100000000 THEN
     RAISE EXCEPTION 'invalid_movement_amount' USING ERRCODE = 'P0001';
   END IF;
   IF v_clean_reason IS NULL OR length(v_clean_reason) < 3 THEN
@@ -436,6 +500,10 @@ BEGIN
     WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
 
     IF FOUND THEN
+      IF v_existing_movement.cash_session_id <> p_session_id OR v_existing_movement.type <> p_type THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
       RETURN jsonb_build_object(
         'id', v_existing_movement.id,
         'cashSessionId', v_existing_movement.cash_session_id,
@@ -447,7 +515,7 @@ BEGIN
     END IF;
   END IF;
 
-  -- 2. Lock na sessão
+  -- 2. Lock FOR UPDATE na sessão
   SELECT * INTO v_session
   FROM public.cash_sessions
   WHERE id = p_session_id AND tenant_id = p_tenant_id AND store_id = p_store_id
@@ -537,11 +605,11 @@ DECLARE
   v_pix_sales integer := 0;
   v_card_sales integer := 0;
 BEGIN
-  IF p_closing_balance_cents < 0 THEN
+  IF p_closing_balance_cents < 0 OR p_closing_balance_cents > 100000000 THEN
     RAISE EXCEPTION 'invalid_closing_balance' USING ERRCODE = 'P0001';
   END IF;
 
-  -- 1. Lock na sessão
+  -- 1. Lock FOR UPDATE na sessão
   SELECT * INTO v_session
   FROM public.cash_sessions
   WHERE id = p_session_id AND tenant_id = p_tenant_id AND store_id = p_store_id
@@ -625,4 +693,3 @@ $$;
 
 REVOKE ALL ON FUNCTION public.close_cash_session(uuid, uuid, uuid, uuid, integer, text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.close_cash_session(uuid, uuid, uuid, uuid, integer, text, text) TO service_role;
-

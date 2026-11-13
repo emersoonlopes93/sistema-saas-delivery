@@ -36,7 +36,7 @@ export class CashController {
     return this.cash.getCurrentSession(req.tenant.id, req.store.id);
   }
 
-  @Post('sessions')
+  @Post(['sessions', 'open'])
   @RequirePermissions(Permissions.CASH_MANAGE)
   async openSession(@Req() req: any, @Body() body: any) {
     const parsed = openCashSessionInputSchema.safeParse(body || {});
@@ -44,6 +44,32 @@ export class CashController {
       throw new BadRequestException('Dados inválidos para abertura de caixa: ' + parsed.error.issues[0]?.message);
     }
     return this.cash.openSession(req.tenant.id, req.store.id, req.user.id, parsed.data);
+  }
+
+  @Post('movements')
+  @RequirePermissions(Permissions.CASH_MANAGE)
+  async addMovementDirect(
+    @Req() req: any,
+    @Body() body: any,
+  ) {
+    const parsed = addCashMovementInputSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException('Dados de movimentação inválidos: ' + parsed.error.issues[0]?.message);
+    }
+    return this.cash.addMovementToCurrent(req.tenant.id, req.store.id, req.user.id, parsed.data);
+  }
+
+  @Post('close')
+  @RequirePermissions(Permissions.CASH_MANAGE)
+  async closeCurrent(
+    @Req() req: any,
+    @Body() body: any,
+  ) {
+    const parsed = closeCashSessionInputSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException('Dados de fechamento inválidos: ' + parsed.error.issues[0]?.message);
+    }
+    return this.cash.closeCurrent(req.tenant.id, req.store.id, req.user.id, parsed.data);
   }
 
   @Get('sessions')

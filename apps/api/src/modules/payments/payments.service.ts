@@ -231,8 +231,7 @@ export class PaymentsService {
         cash_session_id,
         proof_reference,
         reason,
-        created_at,
-        profiles:performed_by_user_id(full_name)
+        created_at
       `)
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -241,6 +240,15 @@ export class PaymentsService {
 
     if (eventsError) {
       throw new BadRequestException('Erro ao consultar eventos de pagamento: ' + eventsError.message);
+    }
+
+    const userIds = Array.from(new Set((events || []).map((e: any) => e.performed_by_user_id).filter(Boolean)));
+    const profileMap = new Map<string, string>();
+    if (userIds.length > 0) {
+      const { data: profs } = await this.db.from('profiles').select('id, full_name').in('id', userIds);
+      for (const p of profs || []) {
+        profileMap.set(p.id, p.full_name);
+      }
     }
 
     const pr = Array.isArray(order.payment_records) ? order.payment_records[0] : order.payment_records;
@@ -253,7 +261,7 @@ export class PaymentsService {
       amountCents: Number(ev.amount_cents || 0),
       changeCents: Number(ev.change_cents || 0),
       performedByUserId: ev.performed_by_user_id,
-      performedByName: ev.profiles?.full_name || null,
+      performedByName: profileMap.get(ev.performed_by_user_id) || null,
       cashSessionId: ev.cash_session_id || null,
       proofReference: ev.proof_reference || null,
       reason: ev.reason || null,
@@ -331,10 +339,14 @@ export class PaymentsService {
     if (error?.message?.includes('cash_session_required')) {
       throw new BadRequestException('É obrigatório ter uma sessão de caixa aberta para receber pagamentos em dinheiro');
     }
-    if (error?.message?.includes('order_not_found')) {
+    if (error?.message === 'order_not_found') {
       throw new NotFoundException('Pedido não encontrado nesta unidade');
     }
+    if (error?.message === 'payment_record_not_found') {
+      throw new NotFoundException('Registro de pagamento não encontrado');
+    }
     if (error) {
+      console.error('[CONFIRM_PAYMENT_DEBUG]', error);
       throw new InternalServerErrorException('Falha ao confirmar pagamento: ' + error.message);
     }
 

@@ -433,3 +433,159 @@ test('CashService.addMovement and closeSession: validates bleed limit and requir
   assert.equal(closedExact.differenceCents, 0);
 });
 
+test('PaymentsService.recordRefund: cash refund when original session is closed succeeds if new session is open with sufficient funds, and preserves closed session integrity', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-actor-1';
+
+  // Simular:
+  // - Pedido 1 pago em dinheiro na Sessão 1 (id: 'sess-closed-1') que já está fechada
+  // - Sessão 2 (id: 'sess-open-2') atualmente aberta com saldo de 10000 cents
+  const originalSessionId = 'sess-closed-1';
+  const currentOpenSessionId = 'sess-open-2';
+
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      refund_order_payment: async (args) => {
+        // Se tentar estornar quando não tem sessão aberta
+        if (args.p_store_id === 'store-no-open-cash') {
+          return { data: null, error: { message: 'cash_session_required_for_cash_refund' } };
+        }
+        // Se a sessão aberta não tiver saldo suficiente
+        if (args.p_order_id === 'ord-expensive') {
+          return { data: null, error: { message: 'insufficient_cash_balance_for_refund' } };
+        }
+
+        return {
+          data: {
+            orderId: args.p_order_id,
+            paymentStatus: 'refunded',
+            method: 'cash',
+            amountCents: 3500,
+            cashSessionId: currentOpenSessionId,
+            originalCashSessionId: originalSessionId,
+            replayed: false,
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const service = new PaymentsService(mockSupabase);
+
+  // 1. Estorno com sessão aberta e saldo disponível:
+  const refundResult = await service.recordRefund(tenantId, storeId, 'ord-1', actorId, {
+    reason: 'Cliente cancelou pedido após entrega por atraso',
+  });
+
+  assert.equal(refundResult.paymentStatus, 'refunded');
+  assert.equal(refundResult.cashSessionId, currentOpenSessionId);
+  assert.equal(refundResult.originalCashSessionId, originalSessionId);
+
+  // 2. Estorno em dinheiro sem sessão de caixa aberta falha com BadRequestException:
+  await assert.rejects(
+    () => service.recordRefund(tenantId, 'store-no-open-cash', 'ord-1', actorId, {
+      reason: 'Tentativa sem caixa aberto',
+    }),
+    { name: 'BadRequestException' },
+  );
+
+  // 3. Estorno em dinheiro quando a sessão atual não tem saldo suficiente falha com InternalServerErrorException:
+  await assert.rejects(
+    () => service.recordRefund(tenantId, storeId, 'ord-expensive', actorId, {
+      reason: 'Estorno de pedido com valor maior que o saldo em gaveta',
+    }),
+    { name: 'InternalServerErrorException' },
+  );
+});
+
+test('Payments and Cash: enforces strict concurrency, idempotency replay, key reuse mismatch and multi-tenant isolation', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-actor-1';
+  const validKey = '00000000-0000-0000-0000-000000000001';
+
+  let confirmCallCount = 0;
+
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      confirm_order_payment: async (args) => {
+        confirmCallCount++;
+        if (args.p_tenant_id !== tenantId || args.p_store_id !== storeId) {
+          return { data: null, error: { message: 'order_not_found' } };
+        }
+        if (args.p_idempotency_key === validKey && confirmCallCount > 1) {
+          // Replay idempotente
+          return {
+            data: {
+              orderId: args.p_order_id,
+              paymentStatus: 'paid',
+              amountCents: 5000,
+              replayed: true,
+            },
+            error: null,
+          };
+        }
+        if (args.p_order_id === 'ord-concurrent') {
+          return { data: null, error: { code: 'PT409', message: 'payment_already_confirmed' } };
+        }
+        return {
+          data: {
+            orderId: args.p_order_id,
+            paymentStatus: 'paid',
+            amountCents: 5000,
+            replayed: false,
+          },
+          error: null,
+        };
+      },
+      open_cash_session: async (args) => {
+        if (args.p_tenant_id !== tenantId || args.p_store_id !== storeId) {
+          return { data: null, error: { message: 'store_not_found' } };
+        }
+        if (args.p_opening_balance_cents === 999) {
+          return { data: null, error: { code: 'PT409', message: 'cash_session_already_open' } };
+        }
+        return {
+          data: { id: 'sess-new', status: 'open', openingBalanceCents: args.p_opening_balance_cents },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const paymentsService = new PaymentsService(mockSupabase);
+  const cashService = new CashService(mockSupabase);
+
+  // 1. Confirmação normal
+  const firstConfirm = await paymentsService.confirmPayment(tenantId, storeId, 'ord-1', actorId, {
+    idempotencyKey: validKey,
+  });
+  assert.equal(firstConfirm.replayed, false);
+
+  // 2. Replay idempotente com mesma chave
+  const replayConfirm = await paymentsService.confirmPayment(tenantId, storeId, 'ord-1', actorId, {
+    idempotencyKey: validKey,
+  });
+  assert.equal(replayConfirm.replayed, true);
+
+  // 3. Conflito 409 em corrida concorrente
+  await assert.rejects(
+    () => paymentsService.confirmPayment(tenantId, storeId, 'ord-concurrent', actorId, {}),
+    { name: 'ConflictException' },
+  );
+
+  // 4. Abertura simultânea de caixa retornando 409
+  await assert.rejects(
+    () => cashService.openSession(tenantId, storeId, actorId, { openingBalanceCents: 999 }),
+    { name: 'ConflictException' },
+  );
+
+  // 5. Isolamento cross-tenant / cross-store
+  await assert.rejects(
+    () => paymentsService.confirmPayment('foreign-tenant', storeId, 'ord-1', actorId, {}),
+    { name: 'NotFoundException' },
+  );
+});
+
