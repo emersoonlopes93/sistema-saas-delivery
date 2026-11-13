@@ -1,13 +1,17 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-08 (Gestão Financeira Avançada e DRE Operacional) — 13/11/2026
+## MVP-08 (Gestão Financeira Avançada e DRE Operacional + Correção Monetária) — 13/11/2026
 
-Incremento implementado na branch `feat/mvp08-finance-and-dre` (aguardando revisão via Draft PR e aplicação controlada da migration no DEV):
+Incremento concluído, auditado e integrado à branch `main` via Pull Request #15:
 
-- **Migration Versionada (Testada em Ambiente Local Descartável — NÃO aplicada no Supabase DEV remoto):**
-  - Arquivo: `supabase/migrations/20261114010000_finance_and_dre.sql`.
-  - 7 tabelas multi-tenant/multi-loja com RLS e `REVOKE ALL FROM anon, authenticated`: `finance_categories`, `finance_payables`, `finance_payable_settlements`, `finance_manual_receivables`, `finance_receivable_settlements`, `finance_reconciliations`, `finance_audit_logs`.
-  - 6 RPCs transacionais `SECURITY DEFINER` restritas ao `service_role`: `ensure_default_finance_categories`, `settle_finance_payable`, `cancel_finance_payable`, `settle_finance_manual_receivable`, `cancel_finance_manual_receivable`, `reconcile_order_payment`.
+- **Migration Aplicada no DEV (`supabase/migrations/20261114010000_finance_and_dre.sql`):**
+  - Aplicada no Supabase Cloud DEV `zuysaglsyixtxszmrlex` via Supabase CLI oficial (`supabase db push`).
+  - Total de 26/26 migrations sincronizadas com zero pendências e zero drift auditadas pelo `migration-gate`.
+  - 7 tabelas criadas e ativas com RLS e `REVOKE ALL FROM anon, authenticated`: `finance_categories`, `finance_payables`, `finance_payable_settlements`, `finance_manual_receivables`, `finance_receivable_settlements`, `finance_reconciliations`, `finance_audit_logs`.
+  - 6 RPCs `SECURITY DEFINER` ativas com acesso exclusivo para `service_role`: `ensure_default_finance_categories`, `settle_finance_payable`, `cancel_finance_payable`, `settle_finance_manual_receivable`, `cancel_finance_manual_receivable`, `reconcile_order_payment`.
+  - 598 pedidos históricos preservados intactos.
+- **Correção Monetária Consolidada (`@saas/utils`, `/cash`, `/payments`):**
+  - Adicionado `formatCurrencyCentsBRL` em `packages/utils/src/formatters.ts` e corrigida a exibição de centavos em `apps/merchant-web/src/app/cash/page.tsx` e `apps/merchant-web/src/app/payments/page.tsx`.
 - **Backend NestJS (`FinanceModule`), Contratos Zod e RBAC/Entitlements:**
   - Contratos compartilhados em `packages/contracts/src/finance.ts`.
   - Permissões `finance:view` e `finance:manage` habilitadas para `super_admin`, `owner`, `admin` e `manager` em `packages/permissions/src/index.ts`, mantendo bloqueio para `cashier`, `attendant`, `kitchen` e `driver`.
