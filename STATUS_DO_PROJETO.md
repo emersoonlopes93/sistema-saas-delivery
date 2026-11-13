@@ -1,5 +1,28 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-06 (Operações de Loja: PDV de Balcão e KDS de Cozinha) — 13/11/2026
+
+Incremento implementado e validado localmente na branch `feat/mvp06-pos-and-kds` (baseado em `main` `fb920b6b6494f6d326eacbe8ddb50d4125d04f33`), aguardando revisão do Draft PR e promoção controlada da migration antes do merge:
+
+- **Migration Aditiva Versionada (`supabase/migrations/20261113120000_pos_and_kds_operations.sql`):**
+  - Bloco transacional `BEGIN; ... COMMIT;` compatibilizando pedidos presenciais sem cliente cadastrado (`orders.customer_id` e `orders.customer_phone` anuláveis — zero criação de cliente fictício), rastreabilidade de canal (`orders.source IN ('storefront', 'pos')`) e operador (`orders.created_by_user_id`), campo `order_items.notes` (`<= 300` caracteres) e índice parcial `orders_kds_active_idx` para fila ativa do KDS.
+  - RPC `public.create_pos_order` (`SECURITY DEFINER`, `search_path = ''`, `EXECUTE` restrito a `service_role`): criação transacional atômica e idempotente de pedido no balcão já com `operational_status = 'accepted'`, registro de pagamento opcional (exigindo sessão de caixa aberta para recebimentos confirmados em dinheiro), cálculo de troco no servidor, histórico inicial de status e detecção de divergência idempotente (`idempotency_key_mismatch`).
+  - **Nota operacional:** Validada integralmente em PostgreSQL 17.11 Docker descartável; **ainda não aplicada no Supabase Cloud DEV `zuysaglsyixtxszmrlex`** (que permanece com 23 migrations até promoção autorizada).
+- **Backend NestJS (`PosModule` e `KdsModule`), Contratos e RBAC/Entitlements:**
+  - Contratos Zod compartilhados em `packages/contracts/src/{pos.ts,kds.ts}`.
+  - Permissões granulares em `packages/permissions/src/index.ts` (`pos:access`, `pos:create_order`, `kds:view`, `kds:update_status`) e controle de papéis (`cashier` opera PDV sem KDS; `kitchen` opera KDS sem PDV; `driver` bloqueado em ambos).
+  - `EntitlementsGuard` atualizado com `MODULE_DEPENDENCIES` (`pos` e `kds` exigem módulo `orders` habilitado no plano).
+  - Endpoints `/api/pos/{catalog,customers,quote,orders}` com recálculo integral de preço no servidor (incluindo `price_override_cents` da loja e regras de `free_quantity` em modificadores) e `/api/kds/orders{,/:id,/:id/status}` sincronizados com `OrdersService` e bloqueio de concorrência (`409 ConflictException`).
+  - Limitação explícita documentada em `PosService` (`capabilities.fractionalPizzaEnabled: false`) e exibida no `/pos`: pizzas fracionadas multi-sabores (`RN-020`) dependem de modelo próprio de precificação no catálogo e permanecem fora deste escopo sem simulação artificial.
+- **Interface Administrativa (`apps/merchant-web`):**
+  - `/pos`: PDV de balcão ágil com busca/filtros de categoria, modal de variações/complementos e observações por item, busca opcional de cliente cadastrado ou atendimento avulso (walk-in), cálculo de troco, vínculo ao status do caixa aberto e autorização explícita antes de marcar Pix/Cartão como pagos.
+  - `/kds`: monitor em tempo real para preparação (`accepted -> preparing -> ready`), filtro de modalidade, cronômetro de espera com alertas visuais, polling contínuo com `AbortController`/visibilidade de aba e exibição de modificadores e observações por item/pedido.
+  - Integração do `MerchantAdminShell` (visibilidade condicional dos menus conforme entitlements e permissões) e exibição de `item.notes` no modal de `apps/merchant-web/src/app/orders/order-modals.tsx`.
+- **Validações Locais Executadas:**
+  - `pnpm.cmd -r run build` aprovado (`exit 0`, incluindo `apps/api`, `apps/storefront` e `apps/merchant-web` com 31 rotas).
+  - `pnpm.cmd test` aprovado (`exit 0`): `packages/utils` (4/4), `packages/contracts` (33/33), `packages/permissions` (7/7), `apps/api` (126/126) e `migration-gate` (7/7).
+  - Suítes E2E integradas em Docker PostgreSQL/PostgREST/GoTrue descartável aprovadas: `E2E_MVP06_POS_KDS=1` (`mvp06-pos-kds.spec.cjs`, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0`) e regressão `E2E_MVP05_PAYMENTS_CASH=1` (`mvp05-payments-cash.spec.cjs`, `P2_AUTH_LOCAL_E2E_EXIT_CODE=0`).
+
 ## MVP-05 (Gestão de Pagamentos, Fechamento de Caixa e Idempotência End-to-End) — 13/11/2026
 
 Incremento concluído, auditado e integrado à branch `main` via Pull Request #12 (merge commit `9a1d0847c5756856897f37071d5357077b737a8e`):

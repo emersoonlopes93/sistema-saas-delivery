@@ -1,13 +1,14 @@
 # ROADMAP DE DESENVOLVIMENTO DO PRODUTO
 
-## Estado Atual Consolidado (12/11/2026)
+## Estado Atual Consolidado (13/11/2026)
 
 | Estado | Entrega |
 | --- | --- |
 | Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A), provedor Geoapify (03C.5B), Gestão de Clientes + Gate Permanente de Migrations (MVP-04) e **Gestão de Pagamentos, Fechamento de Caixa e Idempotência End-to-End (MVP-05)** (PR #12, commit `9a1d0847`). |
-| Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **23 migrations aplicadas** e sincronizadas (incluindo migration financeira `20261112230000_payments_and_cash_management.sql`). Gate de Migrations validou 0 pendências e 0 drift. |
-| Próximo Incremento Oficial | **MVP-06**: Operações de Loja — PDV (Ponto de Venda de Balcão para Lançamento Rápido de Pedidos Presenciais) e KDS (Kitchen Display System para Gestão de Preparo em Tempo Real na Cozinha). |
-| Futuro (pós-MVP) | PDV, KDS, gestão de caixa, estoque/ficha técnica, financeiro (contas/baixa/DRE), CRM/fidelidade avançada, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
+| Implementada em branch (`feat/mvp06-pos-and-kds`) — Aguardando revisão / promoção | **MVP-06 — Operações de Loja (PDV de Balcão e KDS de Preparo)**: módulos NestJS `PosModule` (`/api/pos/*`) e `KdsModule` (`/api/kds/*`), RPC `create_pos_order`, páginas `/pos` e `/kds`, controle RBAC (`pos:*` / `kds:*`), entitlements (`pos`/`kds` com dependência de `orders`) e observação por item em pedidos. Limitação documentada: pizzas fracionadas multi-sabores (`RN-020`) permanecem desabilitadas (`fractionalPizzaEnabled: false`) por exigirem domínio próprio de precificação no catálogo. |
+| Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **23 migrations aplicadas** em DEV (até MVP-05). A migration do MVP-06 (`20261113120000_pos_and_kds_operations.sql`) foi validada em PostgreSQL/Docker descartável local e aguarda aplicação controlada no DEV antes de deploy. |
+| Próximo Incremento Oficial | Após homologação/promoção do MVP-06: estoque/ficha técnica, financeiro avançado (contas/DRE), cupons/CRM/fidelidade, app de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
+| Futuro (pós-MVP) | Estoque/ficha técnica, financeiro (contas/baixa/DRE), CRM/fidelidade avançada, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
 
 ---
 
