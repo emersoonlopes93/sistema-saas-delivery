@@ -2,7 +2,7 @@
 
 ## MVP-05 (Gestão de Pagamentos, Fechamento de Caixa e Idempotência End-to-End) — 13/11/2026
 
-Incremento concluído e auditado na branch local `feat/mvp05-payments-cash-management` em `C:\Projetos\Sistema-SaaS` (criada a partir da `main` no commit `bfcad765e588c471b25dd87a17f21f0f4708a8f0`):
+Incremento concluído, auditado e integrado à branch `main` via Pull Request #12 (merge commit `9a1d0847c5756856897f37071d5357077b737a8e`):
 
 - **MVP-05A: Gestão de Pagamentos e Conciliação Operacional:**
   - Estados financeiros operacionais: `pending`, `paid`, `canceled`, `refunded`. Pedido criado não é pagamento liquidado.
@@ -36,8 +36,8 @@ Incremento concluído e auditado na branch local `feat/mvp05-payments-cash-manag
   - Aplicação remota controlada no Supabase DEV (`zuysaglsyixtxszmrlex`) executada com sucesso via `supabase db push --remote --skip-vault --yes` (exit code 0).
   - Execução pós-migração de `node scripts/migration-gate.cjs --target=dev`: **23 migrations no repositório, 23 aplicadas no Supabase Cloud DEV, 0 pendentes, 0 não rastreadas**, status `[OK] HISTÓRICO DE MIGRATIONS SINCRONIZADO` (exit code `0`).
   - Auditoria estrutural e de segurança pós-aplicação no DEV: RLS habilitado nas 3 tabelas financeiras, anon e authenticated com acesso revogado, service_role com acesso operacional, todas as 7 RPCs com SECURITY DEFINER e EXECUTE restrito a service_role (PUBLIC/anon/authenticated bloqueados). Preservada a integridade dos 598 pedidos anteriores e compatibilidade com os 408 pedidos legados sem `payment_records`.
-- **Validações Completas do MVP-05 e Draft PR:**
-  - Draft Pull Request: [#12 — feat(finance): MVP-05 — Pagamentos, Gestão de Caixa e Idempotência End-to-End](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/12).
+- **Validações Completas do MVP-05 e Pull Request #12 Integrado:**
+  - Pull Request: [#12 — feat(finance): MVP-05 — Pagamentos, Gestão de Caixa e Idempotência End-to-End](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/12) — **MERGED** na branch `main` (merge SHA `9a1d0847c5756856897f37071d5357077b737a8e`).
   - Estado de merge: `mergeable: true`, zero conflitos com a `main`.
   - Builds de produção: `pnpm.cmd --filter api build` (exit 0), `pnpm.cmd --filter merchant-web build` (exit 0, 29 rotas), `pnpm.cmd --filter @saas/storefront build` (exit 0, 4 rotas).
   - Suíte de testes offline da API: **113/113 testes passando** (`exit 0`), incluindo cobertura de concorrência com mesma chave pós-lock, pedidos legados sem `payment_records`, concorrência e estornos.
