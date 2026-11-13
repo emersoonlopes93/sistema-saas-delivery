@@ -111,6 +111,22 @@ export default function PaymentsPage() {
   const [refundReason, setRefundReason] = React.useState('');
   const [refundBusy, setRefundBusy] = React.useState(false);
 
+  // Idempotência por intenção
+  const confirmIntentRef = React.useRef<{ key: string; signature: string } | null>(null);
+  const refundIntentRef = React.useRef<{ key: string; signature: string } | null>(null);
+
+  const getOrRenewKey = (
+    ref: React.MutableRefObject<{ key: string; signature: string } | null>,
+    signature: string
+  ): string => {
+    if (ref.current && ref.current.signature === signature) {
+      return ref.current.key;
+    }
+    const key = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2) + Date.now().toString(36);
+    ref.current = { key, signature };
+    return key;
+  };
+
   const loadPayments = React.useCallback(
     async (isBackground = false) => {
       if (!storeId || !tenantId) return;
@@ -157,6 +173,9 @@ export default function PaymentsPage() {
 
   const handleConfirmSubmit = async () => {
     if (!confirmingPayment) return;
+    const signature = `${confirmingPayment.orderId}:${confirmProofRef.trim()}`;
+    const idempotencyKey = getOrRenewKey(confirmIntentRef, signature);
+
     setConfirmBusy(true);
     setActionNotice(null);
     try {
@@ -164,12 +183,14 @@ export default function PaymentsPage() {
         method: 'POST',
         body: JSON.stringify({
           proofReference: confirmProofRef.trim() || undefined,
+          idempotencyKey,
         }),
       });
       setActionNotice({
         type: 'success',
         message: `Pagamento do pedido #${confirmingPayment.orderNumber} confirmado com sucesso.`,
       });
+      confirmIntentRef.current = null;
       setConfirmingPayment(null);
       setConfirmProofRef('');
       await loadPayments(true);
@@ -192,6 +213,9 @@ export default function PaymentsPage() {
       });
       return;
     }
+    const signature = `${refundingPayment.orderId}:${refundReason.trim()}`;
+    const idempotencyKey = getOrRenewKey(refundIntentRef, signature);
+
     setRefundBusy(true);
     setActionNotice(null);
     try {
@@ -199,12 +223,14 @@ export default function PaymentsPage() {
         method: 'POST',
         body: JSON.stringify({
           reason: refundReason.trim(),
+          idempotencyKey,
         }),
       });
       setActionNotice({
         type: 'success',
         message: `Pagamento do pedido #${refundingPayment.orderNumber} estornado com sucesso.`,
       });
+      refundIntentRef.current = null;
       setRefundingPayment(null);
       setRefundReason('');
       await loadPayments(true);
@@ -671,7 +697,10 @@ export default function PaymentsPage() {
               <h3 className="text-lg font-bold text-foreground">Confirmar Recebimento</h3>
               <button
                 type="button"
-                onClick={() => setConfirmingPayment(null)}
+                onClick={() => {
+                  confirmIntentRef.current = null;
+                  setConfirmingPayment(null);
+                }}
                 className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-5 w-5" />
@@ -729,7 +758,10 @@ export default function PaymentsPage() {
             <div className="pt-2 flex justify-end gap-2">
               <Button
                 variant="outline"
-                onClick={() => setConfirmingPayment(null)}
+                onClick={() => {
+                  confirmIntentRef.current = null;
+                  setConfirmingPayment(null);
+                }}
                 disabled={confirmBusy}
               >
                 Cancelar
@@ -762,7 +794,10 @@ export default function PaymentsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setRefundingPayment(null)}
+                onClick={() => {
+                  refundIntentRef.current = null;
+                  setRefundingPayment(null);
+                }}
                 className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-5 w-5" />
@@ -803,7 +838,10 @@ export default function PaymentsPage() {
             <div className="pt-2 flex justify-end gap-2">
               <Button
                 variant="outline"
-                onClick={() => setRefundingPayment(null)}
+                onClick={() => {
+                  refundIntentRef.current = null;
+                  setRefundingPayment(null);
+                }}
                 disabled={refundBusy}
               >
                 Cancelar

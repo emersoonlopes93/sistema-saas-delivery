@@ -61,7 +61,7 @@ export class PaymentsService {
           payment_status,
           created_at,
           updated_at,
-          payment_records!inner(id, status, amount_cents)
+          payment_records(id, status, amount_cents)
         `)
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId);

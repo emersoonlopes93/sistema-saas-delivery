@@ -187,7 +187,39 @@ BEGIN
   FOR UPDATE;
 
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'payment_record_not_found' USING ERRCODE = 'P0001';
+    -- Compatibilidade com pedidos legados sem registro prévio de pagamento
+    INSERT INTO public.payment_records (
+      tenant_id, order_id, method, status, amount_cents, created_at, updated_at
+    ) VALUES (
+      p_tenant_id, p_order_id, v_order.payment_method, 'pending', v_order.total_cents, now(), now()
+    )
+    RETURNING * INTO v_payrec;
+  END IF;
+
+  -- Revalidação de idempotência pós-lock (para transações concorrentes com mesma chave que aguardaram o lock)
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT * INTO v_existing_event
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
+
+    IF FOUND THEN
+      IF v_existing_event.order_id <> p_order_id 
+         OR v_existing_event.action <> 'confirm' 
+         OR (v_clean_proof IS NOT NULL AND v_existing_event.proof_reference IS DISTINCT FROM v_clean_proof) THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
+      RETURN jsonb_build_object(
+        'orderId', v_existing_event.order_id,
+        'paymentStatus', 'paid',
+        'method', v_existing_event.method,
+        'amountCents', v_existing_event.amount_cents,
+        'changeCents', v_existing_event.change_cents,
+        'cashSessionId', v_existing_event.cash_session_id,
+        'eventId', v_existing_event.id,
+        'replayed', true
+      );
+    END IF;
   END IF;
 
   -- 3. Validação de status operacional e financeiro
@@ -369,7 +401,37 @@ BEGIN
   FOR UPDATE;
 
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'payment_record_not_found' USING ERRCODE = 'P0001';
+    INSERT INTO public.payment_records (
+      tenant_id, order_id, method, status, amount_cents, created_at, updated_at
+    ) VALUES (
+      p_tenant_id, p_order_id, v_order.payment_method, v_order.payment_status, v_order.total_cents, now(), now()
+    )
+    RETURNING * INTO v_payrec;
+  END IF;
+
+  -- Revalidação de idempotência pós-lock (para concorrência com mesma chave)
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT * INTO v_existing_event
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
+
+    IF FOUND THEN
+      IF v_existing_event.order_id <> p_order_id 
+         OR v_existing_event.action <> 'refund' 
+         OR (v_existing_event.reason IS DISTINCT FROM v_clean_reason) THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
+      RETURN jsonb_build_object(
+        'orderId', v_existing_event.order_id,
+        'paymentStatus', 'refunded',
+        'method', v_existing_event.method,
+        'amountCents', v_existing_event.amount_cents,
+        'cashSessionId', v_existing_event.cash_session_id,
+        'eventId', v_existing_event.id,
+        'replayed', true
+      );
+    END IF;
   END IF;
 
   -- 3. Validação de status: somente pedidos pagos podem ser estornados
@@ -539,6 +601,23 @@ BEGIN
   FOR UPDATE;
 
   IF FOUND THEN
+    -- Revalidação de idempotência pós-lock (para transação concorrente idêntica que acabou de abrir)
+    IF p_idempotency_key IS NOT NULL AND v_existing.idempotency_key = p_idempotency_key THEN
+      IF v_existing.opening_balance_cents <> p_opening_balance_cents THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
+      RETURN jsonb_build_object(
+        'id', v_existing.id,
+        'tenantId', v_existing.tenant_id,
+        'storeId', v_existing.store_id,
+        'status', v_existing.status,
+        'openingBalanceCents', v_existing.opening_balance_cents,
+        'openedAt', v_existing.opened_at,
+        'replayed', true
+      );
+    END IF;
+
     RAISE SQLSTATE 'PT409' USING MESSAGE = 'cash_session_already_open';
   END IF;
 
@@ -664,6 +743,31 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'cash_session_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Revalidação de idempotência pós-lock (para requisições simultâneas com mesma chave)
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT * INTO v_existing_movement
+    FROM public.cash_movements
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
+
+    IF FOUND THEN
+      IF v_existing_movement.cash_session_id <> p_session_id 
+         OR v_existing_movement.type <> p_type 
+         OR v_existing_movement.amount_cents <> p_amount_cents
+         OR v_existing_movement.reason <> v_clean_reason THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
+      RETURN jsonb_build_object(
+        'id', v_existing_movement.id,
+        'cashSessionId', v_existing_movement.cash_session_id,
+        'type', v_existing_movement.type,
+        'amountCents', v_existing_movement.amount_cents,
+        'reason', v_existing_movement.reason,
+        'replayed', true
+      );
+    END IF;
   END IF;
 
   IF v_session.status <> 'open' THEN
@@ -994,9 +1098,15 @@ BEGIN
       SET operational_status = 'canceled', payment_status = 'canceled', updated_at = now()
       WHERE id = v_order.id AND operational_status = p_expected_status;
 
-      UPDATE public.payment_records
-      SET status = 'canceled', updated_at = now()
-      WHERE tenant_id = p_tenant_id AND order_id = v_order.id AND status = 'pending';
+      -- Compatibilidade com pedidos legados sem payment_records prévio
+      INSERT INTO public.payment_records (
+        tenant_id, order_id, method, status, amount_cents, created_at, updated_at
+      ) VALUES (
+        p_tenant_id, v_order.id, v_order.payment_method, 'canceled', v_order.total_cents, now(), now()
+      )
+      ON CONFLICT (tenant_id, order_id)
+      DO UPDATE SET status = 'canceled', updated_at = now()
+      WHERE public.payment_records.status = 'pending';
 
       INSERT INTO public.payment_events (
         tenant_id, store_id, order_id, action, method, amount_cents, performed_by_user_id, reason, created_at

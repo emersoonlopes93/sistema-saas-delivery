@@ -816,3 +816,143 @@ test('CashService.enrichSession: aggregates metrics and handles high-volume move
   assert.equal(detail.movements[1199].id, 'mov-1200');
 });
 
+test('PaymentsService.listAdmin: handles legacy orders without payment_records without dropping them', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+
+  // Simula 3 pedidos legados sem nenhum registro em payment_records
+  const mockLegacyOrders = [
+    {
+      id: 'ord-legacy-1',
+      order_number: 101,
+      tenant_id: tenantId,
+      store_id: storeId,
+      customer_name: 'Cliente Antigo 1',
+      customer_phone: '11999990001',
+      payment_method: 'cash',
+      payment_status: 'pending',
+      operational_status: 'confirmed',
+      fulfillment_type: 'delivery',
+      total_cents: 4500,
+      created_at: new Date(Date.now() - 86400000 * 5).toISOString(),
+      updated_at: new Date().toISOString(),
+      payment_records: [], // Sem registro financeiro legado
+    },
+    {
+      id: 'ord-legacy-2',
+      order_number: 102,
+      tenant_id: tenantId,
+      store_id: storeId,
+      customer_name: 'Cliente Antigo 2',
+      customer_phone: '11999990002',
+      payment_method: 'pix',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      fulfillment_type: 'takeaway',
+      total_cents: 6000,
+      created_at: new Date(Date.now() - 86400000 * 4).toISOString(),
+      updated_at: new Date().toISOString(),
+      payment_records: null, // Sem registro
+    },
+    {
+      id: 'ord-legacy-3',
+      order_number: 103,
+      tenant_id: tenantId,
+      store_id: storeId,
+      customer_name: 'Cliente Antigo 3',
+      customer_phone: '11999990003',
+      payment_method: 'card',
+      payment_status: 'canceled',
+      operational_status: 'canceled',
+      fulfillment_type: 'delivery',
+      total_cents: 3000,
+      created_at: new Date(Date.now() - 86400000 * 3).toISOString(),
+      updated_at: new Date().toISOString(),
+      payment_records: [],
+    },
+  ];
+
+  const mockSupabase = createMockSupabase({
+    orders: mockLegacyOrders,
+    paymentRecords: [], // Zero payment_records
+  });
+
+  const service = new PaymentsService(mockSupabase);
+  const result = await service.listAdmin(tenantId, storeId, {
+    limit: 10,
+    offset: 0,
+    status: 'all',
+    method: 'all',
+    period: 'all',
+  });
+
+  assert.equal(result.data.length, 3);
+  assert.equal(result.total, 3);
+  assert.equal(result.metrics.paidTotalCents, 6000);
+  assert.equal(result.metrics.pendingTotalCents, 4500);
+  assert.equal(result.metrics.canceledTotalCents, 3000);
+  assert.equal(result.data[0].id, 'ord-legacy-1');
+  assert.equal(result.data[0].status, 'pending');
+  assert.equal(result.data[1].id, 'ord-legacy-2');
+  assert.equal(result.data[1].status, 'paid');
+});
+
+test('PaymentsService.confirmPayment: handles concurrent request with same idempotency key returning replayed: true after lock release', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const orderId = 'ord-concurrent-1';
+  const actorId = 'u-actor-1';
+  const fixedKey = 'c7e8d9a0-1234-4567-8901-abcdef123456';
+
+  let callCount = 0;
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      confirm_order_payment: async (args) => {
+        callCount++;
+        assert.equal(args.p_idempotency_key, fixedKey);
+        if (callCount === 1) {
+          return {
+            data: {
+              success: true,
+              order_id: orderId,
+              payment_status: 'paid',
+              operational_status: 'preparing',
+              replayed: false,
+            },
+            error: null,
+          };
+        }
+        // Na segunda chamada concorrente (mesma chave liberada pós-lock), retorna replayed: true
+        return {
+          data: {
+            success: true,
+            order_id: orderId,
+            payment_status: 'paid',
+            operational_status: 'preparing',
+            replayed: true,
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const service = new PaymentsService(mockSupabase);
+
+  const [res1, res2] = await Promise.all([
+    service.confirmPayment(tenantId, storeId, orderId, actorId, {
+      proofReference: 'PIX-123',
+      idempotencyKey: fixedKey,
+    }),
+    service.confirmPayment(tenantId, storeId, orderId, actorId, {
+      proofReference: 'PIX-123',
+      idempotencyKey: fixedKey,
+    }),
+  ]);
+
+  assert.equal(res1.payment_status, 'paid');
+  assert.equal(res2.payment_status, 'paid');
+  assert.ok(res1.replayed !== res2.replayed);
+  assert.ok(res1.replayed === true || res2.replayed === true);
+});
+

@@ -94,6 +94,22 @@ export default function CashPage() {
   const [closeNotes, setCloseNotes] = React.useState('');
   const [closeBusy, setCloseBusy] = React.useState(false);
 
+  // Idempotência por intenção
+  const openIntentRef = React.useRef<{ key: string; signature: string } | null>(null);
+  const movementIntentRef = React.useRef<{ key: string; signature: string } | null>(null);
+
+  const getOrRenewKey = (
+    ref: React.MutableRefObject<{ key: string; signature: string } | null>,
+    signature: string
+  ): string => {
+    if (ref.current && ref.current.signature === signature) {
+      return ref.current.key;
+    }
+    const key = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2) + Date.now().toString(36);
+    ref.current = { key, signature };
+    return key;
+  };
+
   // Auxiliares de conversão de valor digitado (ex: "150,50" -> 15050 cents)
   function parseReaisToCents(val: string): number {
     const cleaned = val.replace(/[^\d.,]/g, '').replace(',', '.');
@@ -137,6 +153,9 @@ export default function CashPage() {
       setActionNotice({ type: 'error', message: 'O saldo inicial não pode ser negativo.' });
       return;
     }
+    const signature = `${cents}:${openNotes.trim()}`;
+    const idempotencyKey = getOrRenewKey(openIntentRef, signature);
+
     setOpenBusy(true);
     setActionNotice(null);
     try {
@@ -145,9 +164,11 @@ export default function CashPage() {
         body: JSON.stringify({
           openingBalanceCents: cents,
           notes: openNotes.trim() || undefined,
+          idempotencyKey,
         }),
       });
       setActionNotice({ type: 'success', message: 'Caixa aberto com sucesso!' });
+      openIntentRef.current = null;
       setOpenModalOpen(false);
       setOpenBalanceReais('0,00');
       setOpenNotes('');
@@ -191,6 +212,9 @@ export default function CashPage() {
       }
     }
 
+    const signature = `${movementModalType}:${cents}:${movementReason.trim()}`;
+    const idempotencyKey = getOrRenewKey(movementIntentRef, signature);
+
     setMovementBusy(true);
     setActionNotice(null);
     try {
@@ -200,12 +224,14 @@ export default function CashPage() {
           type: movementModalType,
           amountCents: cents,
           reason: movementReason.trim(),
+          idempotencyKey,
         }),
       });
       setActionNotice({
         type: 'success',
         message: `${movementModalType === 'supply' ? 'Suprimento' : 'Sangria'} registrado com sucesso!`,
       });
+      movementIntentRef.current = null;
       setMovementModalType(null);
       setMovementAmountReais('');
       setMovementReason('');
@@ -708,7 +734,10 @@ export default function CashPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setOpenModalOpen(false)}
+                onClick={() => {
+                  openIntentRef.current = null;
+                  setOpenModalOpen(false);
+                }}
                 className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-5 w-5" />
@@ -749,7 +778,10 @@ export default function CashPage() {
             <div className="pt-2 flex justify-end gap-2">
               <Button
                 variant="outline"
-                onClick={() => setOpenModalOpen(false)}
+                onClick={() => {
+                  openIntentRef.current = null;
+                  setOpenModalOpen(false);
+                }}
                 disabled={openBusy}
               >
                 Cancelar
@@ -791,7 +823,10 @@ export default function CashPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setMovementModalType(null)}
+                onClick={() => {
+                  movementIntentRef.current = null;
+                  setMovementModalType(null);
+                }}
                 className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-5 w-5" />
@@ -843,7 +878,10 @@ export default function CashPage() {
             <div className="pt-2 flex justify-end gap-2">
               <Button
                 variant="outline"
-                onClick={() => setMovementModalType(null)}
+                onClick={() => {
+                  movementIntentRef.current = null;
+                  setMovementModalType(null);
+                }}
                 disabled={movementBusy}
               >
                 Cancelar

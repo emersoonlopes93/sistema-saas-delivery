@@ -290,12 +290,30 @@ test('MVP-05: Fluxo Integrado Completo de Pagamentos, Caixa, Concorrência e Est
   expect(current1.session.currentBalanceCents).toBe(13500);
   expect(current1.session.cashSalesCents).toBe(3500);
 
-  // 8. Registrar suprimento (+ R$ 50,00) e sangria (- R$ 20,00)
-  const supplyRes = await request.post(`${api}/cash/movements`, {
+  // 8. Registrar suprimento (+ R$ 50,00) com idempotência, retry concorrente pós-lock e rejeição de divergência
+  const supplyKey = crypto.randomUUID();
+  const [supplyRes1, supplyRes2] = await Promise.all([
+    request.post(`${api}/cash/movements`, {
+      headers,
+      data: { type: 'supply', amountCents: 5000, reason: 'Troco adicional moedas', idempotencyKey: supplyKey },
+    }),
+    request.post(`${api}/cash/movements`, {
+      headers,
+      data: { type: 'supply', amountCents: 5000, reason: 'Troco adicional moedas', idempotencyKey: supplyKey },
+    }),
+  ]);
+  expect(supplyRes1.status()).toBe(201);
+  expect(supplyRes2.status()).toBe(201);
+  const sData1 = await supplyRes1.json();
+  const sData2 = await supplyRes2.json();
+  expect(sData1.replayed !== sData2.replayed).toBe(true);
+
+  // 8.1. Reuso da mesma chave de suprimento com valor divergente deve falhar com 400 (idempotency_key_mismatch)
+  const supplyMismatch = await request.post(`${api}/cash/movements`, {
     headers,
-    data: { type: 'supply', amountCents: 5000, reason: 'Troco adicional moedas' },
+    data: { type: 'supply', amountCents: 9900, reason: 'Valor divergente', idempotencyKey: supplyKey },
   });
-  expect(supplyRes.status()).toBe(201);
+  expect(supplyMismatch.status()).toBe(400);
 
   const bleedRes = await request.post(`${api}/cash/movements`, {
     headers,
