@@ -34,6 +34,7 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
   const [available,setAvailable]=React.useState(false),[loading,setLoading]=React.useState(true),[busy,setBusy]=React.useState(false),[refresh,setRefresh]=React.useState(0);
   const [pointLng,setPointLng]=React.useState(''),[pointLat,setPointLat]=React.useState(''),[pickPoint,setPickPoint]=React.useState(false);
   const [decision,setDecision]=React.useState<ReturnType<typeof deliveryCoverageDecisionSchema.parse>|null>(null);
+  const [storeCenter,setStoreCenter]=React.useState<[number,number]|null>(null);
   const creationKey=`delivery-area-intents-v1:${userId}:${tenantId}:${storeId}`;
   const legacyKey=`delivery-area-pending:${userId}:${tenantId}:${storeId}`;
   type CreateIntent={key:string;area:DeliveryAreaInput};
@@ -54,6 +55,32 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
     apiClient<{mode:'LEGACY'|'SHADOW'}>('/delivery-areas/mode',{tenantId,storeId,signal:c.signal})
   ]).then(([list,current])=>{if(c.signal.aborted)return;setSaved(list.items.map(item=>deliveryAreaResponseSchema.parse(item)));setTotal(list.total);setMode(current.mode);setAvailable(true);setError('');})
     .catch(()=>{if(!c.signal.aborted){setSaved([]);setError('Não foi possível carregar as áreas da unidade. Tente novamente.');}}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();},[tenantId,storeId,offset,refresh]);
+  React.useEffect(()=>{
+    const c=new AbortController();
+    const num=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?v:typeof v==='string'&&v.trim()&&Number.isFinite(Number(v))?Number(v):null;
+    const coords=(obj:Record<string,unknown>|null|undefined):[number,number]|null=>{
+      if(!obj)return null;
+      const lng=num(obj.longitude??obj.lng),lat=num(obj.latitude??obj.lat);
+      return lng!==null&&lat!==null&&lng>=-180&&lng<=180&&lat>=-90&&lat<=90?[lng,lat]:null;
+    };
+    apiClient<{address?:Record<string,unknown>|null;settings?:Record<string,unknown>|null}>(`/stores/${storeId}`,{tenantId,storeId,signal:c.signal})
+      .then(async store=>{
+        if(c.signal.aborted||!store)return;
+        const direct=coords(store.address)||coords(store.settings);
+        if(direct){setStoreCenter(direct);return;}
+        const addr=store.address;
+        const parts=[addr?.street,addr?.number,addr?.neighborhood,addr?.city,addr?.state,addr?.zipCode,'Brasil'].filter((x):x is string=>typeof x==='string'&&x.trim().length>0);
+        if(!parts.length)return;
+        const res=await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(parts.join(', '))}`,{signal:c.signal});
+        if(!res.ok||c.signal.aborted)return;
+        const items=await res.json().catch(()=>[]);
+        const first=Array.isArray(items)?items[0]:null;
+        const lng=num(first?.lon),lat=num(first?.lat);
+        if(!c.signal.aborted&&lng!==null&&lat!==null)setStoreCenter([lng,lat]);
+      })
+      .catch(()=>{});
+    return()=>c.abort();
+  },[tenantId,storeId]);
   React.useEffect(() => { const warn = (e: BeforeUnloadEvent) => { if (dirty || drafts.length) e.preventDefault(); }; window.addEventListener('beforeunload',warn); return () => window.removeEventListener('beforeunload',warn); }, [dirty,drafts.length]);
   React.useEffect(()=>{const guard=(e:Event)=>{if((dirty||drafts.length||busy)&&!window.confirm(busy?'Há uma operação em andamento. Ela pode ser concluída na unidade anterior mesmo após a troca. Deseja continuar?':'Há rascunhos nesta unidade. Exporte-os antes de trocar. Deseja continuar?'))e.preventDefault();};window.addEventListener('saas:before-context-change',guard);return()=>window.removeEventListener('saas:before-context-change',guard);},[dirty,drafts.length,busy]);
   React.useEffect(() => {
@@ -157,7 +184,7 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
     <div className="grid min-w-0 gap-5 xl:grid-cols-[240px_minmax(0,1fr)]">
       <Card><CardContent className="space-y-3 p-4"><h2 className="font-semibold">Áreas salvas na unidade</h2>{loading&&<p>Carregando áreas…</p>}{available&&!saved.length&&<p className="text-sm text-muted-foreground">Nenhuma área salva nesta unidade.</p>}{saved.map(item=><Button key={item.id} variant="outline" disabled={busy} className="h-auto w-full justify-start whitespace-normal text-left" onClick={()=>loadDraft(item.area,null,item)}>{item.area.name} · {item.area.shape.kind} · {item.area.active?'Ativa':'Inativa'} · R$ {(item.area.feeCents/100).toFixed(2).replace('.',',')} · prioridade {item.area.priority} · v{item.version}</Button>)}<div className="flex gap-2"><Button variant="outline" disabled={offset===0||loading} onClick={()=>setOffset(Math.max(0,offset-20))}>Anterior</Button><Button variant="outline" disabled={offset+20>=total||loading} onClick={()=>setOffset(offset+20)}>Próxima</Button></div><Button variant="outline" onClick={()=>setRefresh(x=>x+1)}>Atualizar lista</Button><h2 className="font-semibold">Rascunhos desta sessão</h2><Button variant="outline" disabled={busy} onClick={newDraft}>Nova área</Button>{!drafts.length && <p className="text-sm text-muted-foreground">Nenhum rascunho validado. Comece pelas propriedades da área.</p>}{drafts.map((area,i)=><Button key={i} variant="outline" disabled={busy} className="h-auto w-full justify-start whitespace-normal text-left" onClick={()=>loadDraft(area,i)}>{area.effect==='exclude'?'Bloqueio':'Entrega'} · {area.name} · {area.active?'Ativa proposta':'Inativa'} · prioridade {area.priority}</Button>)}<Button variant="outline" disabled={!drafts.length} onClick={exportDrafts}>Exportar rascunhos</Button><Label htmlFor="draft-import">Recuperar arquivo de rascunhos</Label><Input id="draft-import" disabled={busy} type="file" accept="application/json" onChange={e=>void importDrafts(e.target.files?.[0])} /><p className="text-xs text-muted-foreground">Trocar de unidade descarta rascunhos em memória. Exporte antes de trocar.</p></CardContent></Card>
       <div className="min-w-0 space-y-5">
-        <AreaMap geometry={preview} areas={drafts} saved={saved} selectedId={selected?.id} previewEffect={effect} previewActive={active} picking={pickPoint} point={testPointCoordinates} onPoint={(lng,lat)=>{if(pickPoint){setPointLng(String(lng));setPointLat(String(lat));setDecision(null);setPickPoint(false);}else{setLongitude(String(lng));setLatitude(String(lat));changed();}}} onPolygon={geometry=>{setKind('polygon');setCoordinates(JSON.stringify(geometry,null,2));changed();}} />
+        <AreaMap geometry={preview} areas={drafts} saved={saved} selectedId={selected?.id} previewEffect={effect} previewActive={active} picking={pickPoint} point={testPointCoordinates} storeCenter={storeCenter} onPoint={(lng,lat)=>{if(pickPoint){setPointLng(String(lng));setPointLat(String(lat));setDecision(null);setPickPoint(false);}else{setLongitude(String(lng));setLatitude(String(lat));changed();}}} onPolygon={geometry=>{setKind('polygon');setCoordinates(JSON.stringify(geometry,null,2));changed();}} />
         <Card><CardContent className="space-y-3 p-4"><h2 className="font-semibold">Teste administrativo de cobertura</h2><p className="text-sm text-muted-foreground">Este teste não altera o checkout nem o valor dos pedidos.</p><div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="test-lng">Longitude do teste</Label><Input id="test-lng" value={pointLng} onChange={e=>{setPointLng(e.target.value);setDecision(null);}} /></div><div><Label htmlFor="test-lat">Latitude do teste</Label><Input id="test-lat" value={pointLat} onChange={e=>{setPointLat(e.target.value);setDecision(null);}} /></div></div><Button type="button" variant="outline" onClick={()=>{setPickPoint(true);setDecision(null);}}>Selecionar ponto no mapa</Button>{pickPoint&&<><p role="status">Clique no mapa para selecionar o ponto de teste.</p><Button type="button" variant="outline" onClick={()=>setPickPoint(false)}>Cancelar seleção</Button></>}<Button type="button" disabled={!available||busy||mode!=='SHADOW'} onClick={()=>void testPoint()}>Testar cobertura</Button>{mode==='LEGACY'&&<p className="text-sm text-muted-foreground">Ative SHADOW para testar cobertura.</p>}{decision&&<p role="status">{decision.decision==='allowed'?`Coberta: ${decision.areaName} · ${decision.ruleKind} · R$ ${(decision.feeCents/100).toFixed(2).replace('.',',')} · prioridade ${decision.priority} · versão ${decision.ruleVersion}`:decision.decision==='excluded'?`Região bloqueada · versão ${decision.ruleVersion}`:decision.decision==='outside'?'Fora da cobertura':decision.decision==='disabled'?'Simulação desabilitada no modo LEGACY.':'Teste indisponível.'}</p>}</CardContent></Card>
         <Card><CardContent className="p-4 sm:p-6"><form className="space-y-4" onChange={changed} onSubmit={e=>{e.preventDefault();validate();}}>
           <h2 className="font-semibold">Propriedades e alternativa sem mapa</h2>
