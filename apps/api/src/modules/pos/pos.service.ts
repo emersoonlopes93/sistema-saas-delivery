@@ -590,6 +590,14 @@ export class PosService {
     if (error?.message?.includes('customer_not_found')) {
       throw new NotFoundException('Cliente não encontrado para esta empresa.');
     }
+    if (error?.message?.includes('insufficient_inventory')) {
+      const detail = error.message.split('insufficient_inventory:')[1]?.trim();
+      throw new ConflictException(
+        detail
+          ? `Estoque insuficiente para o ingrediente "${detail}".`
+          : 'Estoque insuficiente para registrar o pedido no PDV.',
+      );
+    }
     if (error) {
       throw new BadRequestException(
         'Não foi possível registrar o pedido no PDV: ' + error.message,

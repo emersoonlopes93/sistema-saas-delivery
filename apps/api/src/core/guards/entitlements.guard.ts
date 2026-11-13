@@ -16,6 +16,7 @@ export const RequireModule = (moduleKey: ModuleKey) =>
 const MODULE_DEPENDENCIES: Partial<Record<ModuleKey, readonly ModuleKey[]>> = {
   pos: ['orders'],
   kds: ['orders'],
+  inventory: ['catalog'],
 };
 
 @Injectable()

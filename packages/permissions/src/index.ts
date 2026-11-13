@@ -52,6 +52,11 @@ export const Permissions = {
   // Clientes
   CUSTOMERS_VIEW: 'customers:view',
 
+  // Estoque & Ficha Técnica
+  INVENTORY_VIEW: 'inventory:view',
+  INVENTORY_MANAGE: 'inventory:manage',
+  INVENTORY_ADJUST: 'inventory:adjust',
+
   // Auditoria
   AUDIT_VIEW: 'audit:view',
 } as const;
@@ -95,6 +100,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.DELIVERIES_DISPATCH,
     Permissions.DELIVERIES_COMPLETE,
     Permissions.CUSTOMERS_VIEW,
+    Permissions.INVENTORY_VIEW,
+    Permissions.INVENTORY_MANAGE,
+    Permissions.INVENTORY_ADJUST,
     Permissions.AUDIT_VIEW,
   ],
   admin: [
@@ -124,6 +132,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.DELIVERIES_VIEW,
     Permissions.DELIVERIES_DISPATCH,
     Permissions.CUSTOMERS_VIEW,
+    Permissions.INVENTORY_VIEW,
+    Permissions.INVENTORY_MANAGE,
+    Permissions.INVENTORY_ADJUST,
     Permissions.AUDIT_VIEW,
   ],
   manager: [
@@ -147,6 +158,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.DELIVERIES_VIEW,
     Permissions.DELIVERIES_DISPATCH,
     Permissions.CUSTOMERS_VIEW,
+    Permissions.INVENTORY_VIEW,
+    Permissions.INVENTORY_MANAGE,
+    Permissions.INVENTORY_ADJUST,
   ],
   cashier: [
     Permissions.STORE_VIEW,

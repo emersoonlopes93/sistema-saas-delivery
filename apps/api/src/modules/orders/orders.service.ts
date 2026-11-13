@@ -724,6 +724,14 @@ export class OrdersService {
   private async applyTransition(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
     const { data, error } = await this.db.rpc('transition_order_status', { p_tenant_id: tenantId, p_store_id: storeId, p_order_id: id, p_expected_status: input.expectedStatus, p_next_status: input.nextStatus, p_actor_id: actorId, p_reason: input.reason ?? null });
     if (error?.code === 'PT409' || error?.message?.includes('stale_order_status')) throw new ConflictException('O pedido foi atualizado por outro operador. Atualize a central.');
+    if (error?.message?.includes('insufficient_inventory')) {
+      const detail = error.message.split('insufficient_inventory:')[1]?.trim();
+      throw new ConflictException(
+        detail
+          ? `Estoque insuficiente para o ingrediente "${detail}".`
+          : 'Estoque insuficiente para confirmar o pedido.',
+      );
+    }
     if (error?.message?.includes('order_not_found')) throw new NotFoundException('Pedido não encontrado');
     if (error) throw new BadRequestException('Transição de status não permitida');
     return data;
