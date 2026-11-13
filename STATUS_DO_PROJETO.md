@@ -29,7 +29,9 @@ Incremento concluído e auditado na branch local `feat/mvp05-payments-cash-manag
   - Gera UUID `crypto.randomUUID()` na intenção, reutiliza a mesma chave em retries de falha de rede/timeout, invalida e renova caso dados do formulário sejam alterados, e limpa a chave após sucesso ou cancelamento do modal.
 - **Auditoria de Migrations e Gate de Migrations:**
   - Migration: `supabase/migrations/20261112230000_payments_and_cash_management.sql`.
-  - Hash SHA-256 verificado: `0286F8B71CBCE8AD9F7E19835A0C89AD5D801B399C37E5F38F20C1229E0F02DC`.
+  - Transacionalidade comprovada: envolvida explicitamente em bloco atômico `BEGIN; ... COMMIT;` (comprovado em banco descartável com rollback integral de 100% dos artefatos em caso de erro).
+  - Escopo DDL: 3 tabelas (`cash_sessions`, `cash_movements`, `payment_events`) e exatamente **7 RPCs** (`confirm_order_payment`, `refund_order_payment`, `open_cash_session`, `add_cash_movement`, `close_cash_session`, `get_cash_session_metrics`, `transition_order_status`).
+  - Hash SHA-256 verificado: `C9385E8FEFF35C0AEC0DE63B22EC352916B7DB429A42E8D1443EAFBED856896E`.
   - Execução de `node scripts/migration-gate.cjs --target=dev`: 23 migrations no repositório, 22 aplicadas no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`), 1 pendente, 0 não rastreadas, status `[BLOQUEIO]` (exit code `1`), garantindo que nenhuma alteração não autorizada foi executada no banco remoto.
 - **Validações Completas do MVP-05:**
   - Builds de produção: `pnpm.cmd --filter api build` (exit 0), `pnpm.cmd --filter merchant-web build` (exit 0, 29 rotas), `pnpm.cmd --filter @saas/storefront build` (exit 0, 4 rotas).

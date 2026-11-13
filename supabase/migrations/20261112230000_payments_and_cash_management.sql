@@ -2,6 +2,8 @@
 -- Tabelas: cash_sessions, cash_movements, payment_events
 -- RPCs: confirm_order_payment, refund_order_payment, open_cash_session, add_cash_movement, close_cash_session, get_cash_session_metrics, transition_order_status
 
+BEGIN;
+
 -- 0. Garantir constraint única composta em orders para suporte a FKs multi-loja (tenant_id, store_id, id)
 DO $$
 BEGIN
@@ -1138,3 +1140,5 @@ $$;
 
 REVOKE ALL ON FUNCTION public.transition_order_status(uuid, uuid, uuid, text, text, uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.transition_order_status(uuid, uuid, uuid, text, text, uuid, text) TO service_role;
+
+COMMIT;
