@@ -37,7 +37,7 @@ import type {
   PaymentsListResponse,
   PaymentStatus,
 } from '@saas/contracts';
-import { formatCurrencyBRL } from '@saas/utils';
+import { formatCurrencyCentsBRL } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
@@ -319,7 +319,7 @@ export default function PaymentsPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-foreground">
-              {formatCurrencyBRL(overview?.paidTotalCents ?? 0)}
+              {formatCurrencyCentsBRL(overview?.paidTotalCents ?? 0)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
               {overview?.paidCount ?? 0} {overview?.paidCount === 1 ? 'recebimento confirmado' : 'recebimentos confirmados'}
@@ -338,7 +338,7 @@ export default function PaymentsPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-foreground">
-              {formatCurrencyBRL(overview?.pendingTotalCents ?? 0)}
+              {formatCurrencyCentsBRL(overview?.pendingTotalCents ?? 0)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
               {overview?.pendingCount ?? 0} {overview?.pendingCount === 1 ? 'pedido aguardando' : 'pedidos aguardando'}
@@ -357,7 +357,7 @@ export default function PaymentsPage() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tracking-tight text-foreground">
-              {formatCurrencyBRL(overview?.refundedTotalCents ?? 0)}
+              {formatCurrencyCentsBRL(overview?.refundedTotalCents ?? 0)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
               {overview?.refundedCount ?? 0} {overview?.refundedCount === 1 ? 'estorno registrado' : 'estornos registrados'}
@@ -378,15 +378,15 @@ export default function PaymentsPage() {
             <div className="space-y-1 text-xs">
               <div className="flex justify-between text-muted-foreground">
                 <span className="flex items-center gap-1.5"><Banknote className="h-3.5 w-3.5" /> Dinheiro:</span>
-                <span className="font-semibold text-foreground">{formatCurrencyBRL(overview?.cashPaidCents ?? 0)}</span>
+                <span className="font-semibold text-foreground">{formatCurrencyCentsBRL(overview?.cashPaidCents ?? 0)}</span>
               </div>
               <div className="flex justify-between text-muted-foreground">
                 <span className="flex items-center gap-1.5"><QrCode className="h-3.5 w-3.5" /> Pix:</span>
-                <span className="font-semibold text-foreground">{formatCurrencyBRL(overview?.pixPaidCents ?? 0)}</span>
+                <span className="font-semibold text-foreground">{formatCurrencyCentsBRL(overview?.pixPaidCents ?? 0)}</span>
               </div>
               <div className="flex justify-between text-muted-foreground">
                 <span className="flex items-center gap-1.5"><CreditCard className="h-3.5 w-3.5" /> Cartão:</span>
-                <span className="font-semibold text-foreground">{formatCurrencyBRL(overview?.cardPaidCents ?? 0)}</span>
+                <span className="font-semibold text-foreground">{formatCurrencyCentsBRL(overview?.cardPaidCents ?? 0)}</span>
               </div>
             </div>
           </CardContent>
@@ -527,7 +527,7 @@ export default function PaymentsPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 font-semibold text-foreground">
-                        {formatCurrencyBRL(item.amountCents)}
+                        {formatCurrencyCentsBRL(item.amountCents)}
                       </td>
                       <td className="px-4 py-3">
                         <Badge variant={PAYMENT_STATUS_BADGE_VARIANT[item.status] ?? 'outline'}>
@@ -651,7 +651,7 @@ export default function PaymentsPage() {
 
               <div className="space-y-1">
                 <p className="text-xs text-muted-foreground">Valor Total</p>
-                <p className="text-lg font-bold text-foreground">{formatCurrencyBRL(selectedPayment.amountCents)}</p>
+                <p className="text-lg font-bold text-foreground">{formatCurrencyCentsBRL(selectedPayment.amountCents)}</p>
               </div>
 
               <div className="space-y-1">
@@ -720,7 +720,7 @@ export default function PaymentsPage() {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Valor a receber:</span>
                   <span className="text-base font-bold text-emerald-600">
-                    {formatCurrencyBRL(confirmingPayment.amountCents)}
+                    {formatCurrencyCentsBRL(confirmingPayment.amountCents)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -736,7 +736,7 @@ export default function PaymentsPage() {
                   <Info className="h-4 w-4 shrink-0 mt-0.5" />
                   <div>
                     Pagamento em dinheiro exige que o caixa da loja esteja <strong>aberto</strong>. O valor de{' '}
-                    <strong>{formatCurrencyBRL(confirmingPayment.amountCents)}</strong> será somado ao saldo físico esperado.
+                    <strong>{formatCurrencyCentsBRL(confirmingPayment.amountCents)}</strong> será somado ao saldo físico esperado.
                   </div>
                 </div>
               )}
@@ -816,7 +816,7 @@ export default function PaymentsPage() {
               <div className="flex justify-between text-sm py-1">
                 <span className="text-muted-foreground">Valor a estornar:</span>
                 <span className="font-bold text-destructive">
-                  {formatCurrencyBRL(refundingPayment.amountCents)}
+                  {formatCurrencyCentsBRL(refundingPayment.amountCents)}
                 </span>
               </div>
 

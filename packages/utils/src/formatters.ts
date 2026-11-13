@@ -23,6 +23,10 @@ export function formatCurrencyBRL(value: number): string {
   }).format(value);
 }
 
+export function formatCurrencyCentsBRL(cents: number): string {
+  return formatCurrencyBRL((cents || 0) / 100);
+}
+
 export function formatPhoneBR(phone: string): string {
   const digits = phone.replace(/\D/g, '');
   if (digits.length === 11) {
