@@ -1,5 +1,35 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-05 (Gestão de Pagamentos e Fechamento de Caixa) — 12/11/2026
+
+Incremento concluído na branch local `feat/mvp05-payments-cash-management` em `C:\Projetos\Sistema-SaaS` (criada a partir da `main` no commit `bfcad765e588c471b25dd87a17f21f0f4708a8f0`):
+
+- **MVP-05A: Gestão de Pagamentos e Conciliação Operacional:**
+  - Estados financeiros operacionais: `pending`, `paid`, `canceled`, `refunded`. Pedido criado não é pagamento liquidado.
+  - Confirmação manual de recebimentos em dinheiro, Pix e cartão, exigindo estritamente sessão de caixa aberta para recebimentos em dinheiro e calculando o troco corretamente (líquido = `orders.total_cents` na gaveta física, sem inflar com troco devolvido).
+  - Transacionalidade atômica via RPCs no PostgreSQL (`confirm_order_payment`, `refund_order_payment`) sincronizando síncrona e consistentemente `orders.payment_status`, `payment_records.status` e gerando trilha auditável de auditoria em `payment_events`.
+  - Proteção contra confirmações e estornos concorrentes (`FOR UPDATE`) e idempotência protegida com conflito `409` no caso de reconfirmação de pedido já liquidado.
+  - Estorno auditável exigindo motivo detalhado (mínimo de 3 caracteres) e vínculo ao caixa quando efetuado em espécie.
+- **MVP-05B: Operação de Caixa e Movimentações Financeiras:**
+  - Tabelas versionadas: `public.cash_sessions`, `public.cash_movements`, `public.payment_events` com RLS ativado, integridade referencial com `stores` e isolamento multi-tenant/multi-loja.
+  - Garantia estrita no banco de dados de **no máximo uma sessão de caixa aberta por loja simultaneamente** via índice parcial `cash_sessions_single_open_idx` (`WHERE status = 'open'`).
+  - RPCs transacionais:
+    - `open_cash_session`: abertura com registro de operador, fundo de troco inicial e notas.
+    - `add_cash_movement`: suprimentos (`supply`) e sangrias (`bleed`), bloqueando sangria que exceda o saldo físico disponível em dinheiro no caixa.
+    - `close_cash_session`: cálculo soberano do saldo esperado no servidor (`abertura + vendas_dinheiro - estornos_dinheiro + suprimentos - sangrias`), conferência com valor contado pelo operador, apuração de diferença (`difference_cents`) e obrigatoriedade incondicional de justificativa (`difference_reason`) caso haja sobra ou quebra. Pix e cartão entram nas métricas eletrônicas consolidadas sem afetar o saldo físico.
+- **Central de Pagamentos (`/payments`) e Operação de Caixa (`/cash`) no `merchant-web`:**
+  - Desenvolvidas as páginas [`apps/merchant-web/src/app/payments/page.tsx`](apps/merchant-web/src/app/payments/page.tsx) e [`apps/merchant-web/src/app/cash/page.tsx`](apps/merchant-web/src/app/cash/page.tsx).
+  - Central de Pagamentos com cards de KPI (Confirmado, Pendente, Estornos, Métodos), filtros combinados (Status, Método, Período, Busca), tabela com paginação, modal de detalhes com histórico, confirmação de recebimento com NSU opcional e modal de estorno com motivo obrigatório.
+  - Operação de Caixa com distinção de estado Aberto/Fechado, modal de abertura com fundo de troco, cards de métricas (saldo físico em dinheiro, fundo inicial, suprimentos/sangrias, vendas eletrônicas), botões de ação rápida de suprimento e sangria com validação de saldo, tabela de movimentações da sessão atual, modal de fechamento com conferência cega/declarada e exigência de justificativa em caso de divergência, e tabela com histórico das sessões anteriores fechadas.
+  - Integração com a Sidebar em `merchant-admin-shell.tsx` sob permissões `CASH_VIEW` / `CASH_MANAGE`, rota protegida no `admin-layout-boundary.tsx`, e atalho direto no detalhe do pedido em `/orders`.
+- **Migration SQL e Gate de Migrations:**
+  - Criada migration versionada: `supabase/migrations/20261112230000_payments_and_cash_management.sql`.
+  - Execução de `node scripts/migration-gate.cjs --target=dev`: reportou 23 migrations no repositório, 22 aplicadas no Supabase Cloud DEV, 1 pendente (`20261112230000_payments_and_cash_management.sql`), status `[BLOQUEIO]` (exit code `1`), garantindo que nenhuma alteração não autorizada foi executada no banco remoto.
+- **Validações Completas:**
+  - `pnpm.cmd -r run build` aprovado com sucesso em todos os 11 pacotes e apps (`api`, `merchant-web`, `storefront`, `contracts`, `database`, `permissions`, `auth`, `tenant`, `utils`, `ui`).
+  - Suíte de testes unitários de contratos: **28/28 testes passando** (`exit 0`).
+  - Suíte de testes offline da API: **106/106 testes passando** (`exit 0`), incluindo cobertura exaustiva de pagamentos, conciliação, estornos, caixa único aberto, sangria bloqueada e fechamento com diferença justificada.
+
 ## MVP-04 (Gestão de Clientes e Histórico de Compras + Gate Permanente de Migrations) — 12/11/2026
 
 Incremento concluído na branch local `feat/mvp04-customer-management` em `C:\Projetos\Sistema-SaaS` (criada a partir da `main` atualizada por fast-forward `8bd2566d5b2f1eb71b701d19d531975076e9ae6d`):

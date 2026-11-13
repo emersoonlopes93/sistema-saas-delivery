@@ -1,0 +1,435 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PaymentsService } from './modules/payments/payments.service.js';
+import { CashService } from './modules/cash/cash.service.js';
+
+function createMockSupabase(options: {
+  orders?: any[];
+  paymentRecords?: any[];
+  cashSessions?: any[];
+  cashMovements?: any[];
+  paymentEvents?: any[];
+  rpcResponses?: Record<string, (args: any) => Promise<{ data: any; error: any }>>;
+}) {
+  const orders = options.orders || [];
+  const paymentRecords = options.paymentRecords || [];
+  const cashSessions = options.cashSessions || [];
+  const cashMovements = options.cashMovements || [];
+  const paymentEvents = options.paymentEvents || [];
+  const rpcs = options.rpcResponses || {};
+
+  return {
+    getAdminClient: () => ({
+      rpc: (fnName: string, args: any) => {
+        if (rpcs[fnName]) {
+          return rpcs[fnName](args);
+        }
+        return Promise.resolve({ data: null, error: { message: `Unhandled mock RPC: ${fnName}` } });
+      },
+      from: (table: string) => {
+        const filters: Record<string, any> = {};
+        let rangeSlice: [number, number] | null = null;
+        let gteFilter: { field: string; val: any } | null = null;
+
+        const getSource = () => {
+          if (table === 'orders') return orders;
+          if (table === 'payment_records') return paymentRecords;
+          if (table === 'cash_sessions') return cashSessions;
+          if (table === 'cash_movements') return cashMovements;
+          if (table === 'payment_events') return paymentEvents;
+          return [];
+        };
+
+        const execute = () => {
+          let rows = getSource().filter(row => {
+            const matchEq = Object.entries(filters).every(([k, v]) => row[k] === v);
+            const matchGte = gteFilter ? row[gteFilter.field] >= gteFilter.val : true;
+            return matchEq && matchGte;
+          });
+
+          if (rangeSlice) {
+            rows = rows.slice(rangeSlice[0], rangeSlice[1] + 1);
+          }
+
+          return { data: rows, error: null, count: rows.length };
+        };
+
+        const builder: any = {
+          select: () => builder,
+          eq: (field: string, val: any) => {
+            filters[field] = val;
+            return builder;
+          },
+          gte: (field: string, val: any) => {
+            gteFilter = { field, val };
+            return builder;
+          },
+          order: () => builder,
+          range: (from: number, to: number) => {
+            rangeSlice = [from, to];
+            return Promise.resolve(execute());
+          },
+          maybeSingle: () => {
+            const res = execute();
+            return Promise.resolve({ data: res.data[0] || null, error: null });
+          },
+          then: (resolve: any, reject: any) => {
+            return Promise.resolve(execute()).then(resolve, reject);
+          },
+        };
+        return builder;
+      },
+    }),
+  } as any;
+}
+
+test('PaymentsService.listAdmin: lists payments, calculates overview metrics, and separates cash, pix and card', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+
+  const mockOrders = [
+    {
+      id: 'ord-1',
+      tenant_id: tenantId,
+      store_id: storeId,
+      order_number: 101,
+      customer_name: 'Ana Silva',
+      customer_phone: '11988880001',
+      fulfillment_type: 'delivery',
+      operational_status: 'delivered',
+      total_cents: 5000,
+      payment_method: 'cash',
+      payment_status: 'paid',
+      created_at: '2026-11-12T10:00:00Z',
+      updated_at: '2026-11-12T10:30:00Z',
+      payment_records: [{ id: 'pr-1', status: 'paid', amount_cents: 5000 }],
+    },
+    {
+      id: 'ord-2',
+      tenant_id: tenantId,
+      store_id: storeId,
+      order_number: 102,
+      customer_name: 'Bruno Souza',
+      customer_phone: '11988880002',
+      fulfillment_type: 'pickup',
+      operational_status: 'ready',
+      total_cents: 3500,
+      payment_method: 'pix',
+      payment_status: 'paid',
+      created_at: '2026-11-12T11:00:00Z',
+      updated_at: '2026-11-12T11:05:00Z',
+      payment_records: [{ id: 'pr-2', status: 'paid', amount_cents: 3500 }],
+    },
+    {
+      id: 'ord-3',
+      tenant_id: tenantId,
+      store_id: storeId,
+      order_number: 103,
+      customer_name: 'Carlos Dias',
+      customer_phone: '11988880003',
+      fulfillment_type: 'delivery',
+      operational_status: 'pending',
+      total_cents: 4000,
+      payment_method: 'card',
+      payment_status: 'pending',
+      created_at: '2026-11-12T12:00:00Z',
+      updated_at: '2026-11-12T12:00:00Z',
+      payment_records: [{ id: 'pr-3', status: 'pending', amount_cents: 4000 }],
+    },
+    {
+      id: 'ord-4',
+      tenant_id: tenantId,
+      store_id: storeId,
+      order_number: 104,
+      customer_name: 'Daniel Lima',
+      customer_phone: '11988880004',
+      fulfillment_type: 'delivery',
+      operational_status: 'canceled',
+      total_cents: 2500,
+      payment_method: 'pix',
+      payment_status: 'refunded',
+      created_at: '2026-11-12T09:00:00Z',
+      updated_at: '2026-11-12T09:30:00Z',
+      payment_records: [{ id: 'pr-4', status: 'refunded', amount_cents: 2500 }],
+    },
+  ];
+
+  const service = new PaymentsService(
+    createMockSupabase({ orders: mockOrders }),
+  );
+
+  const res = await service.listAdmin(tenantId, storeId, {
+    limit: 20,
+    offset: 0,
+    status: 'all',
+    method: 'all',
+    period: 'all',
+  });
+
+  assert.equal(res.total, 4);
+  assert.equal(res.metrics.paidCount, 2);
+  assert.equal(res.metrics.paidTotalCents, 8500); // 5000 + 3500
+  assert.equal(res.metrics.pendingCount, 1);
+  assert.equal(res.metrics.pendingTotalCents, 4000);
+  assert.equal(res.metrics.refundedCount, 1);
+  assert.equal(res.metrics.refundedTotalCents, 2500);
+  assert.equal(res.metrics.cashPaidCents, 5000);
+  assert.equal(res.metrics.pixPaidCents, 3500);
+  assert.equal(res.metrics.cardPaidCents, 0);
+});
+
+test('PaymentsService.confirmPayment: invokes transactional RPC and maps conflicts', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const orderId = 'ord-101';
+  const actorId = 'u-operator-1';
+
+  let calledWith: any = null;
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      confirm_order_payment: async (args) => {
+        calledWith = args;
+        if (args.p_order_id === 'ord-already-paid') {
+          return { data: null, error: { code: 'PT409', message: 'payment_already_confirmed' } };
+        }
+        if (args.p_order_id === 'ord-no-cash-box') {
+          return { data: null, error: { message: 'cash_session_required' } };
+        }
+        return {
+          data: {
+            orderId: args.p_order_id,
+            paymentStatus: 'paid',
+            amountCents: 5000,
+            replayed: false,
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const service = new PaymentsService(mockSupabase);
+
+  // 1. Confirmação com sucesso
+  const res = await service.confirmPayment(tenantId, storeId, orderId, actorId, {
+    proofReference: 'COMP-7788',
+  });
+  assert.equal(res.paymentStatus, 'paid');
+  assert.equal(calledWith.p_tenant_id, tenantId);
+  assert.equal(calledWith.p_store_id, storeId);
+  assert.equal(calledWith.p_actor_id, actorId);
+  assert.equal(calledWith.p_proof_reference, 'COMP-7788');
+
+  // 2. Conflito: já pago -> ConflictException (409)
+  await assert.rejects(
+    () => service.confirmPayment(tenantId, storeId, 'ord-already-paid', actorId, {}),
+    { name: 'ConflictException' },
+  );
+
+  // 3. Regra de caixa: pagamento em dinheiro sem caixa aberto -> BadRequestException
+  await assert.rejects(
+    () => service.confirmPayment(tenantId, storeId, 'ord-no-cash-box', actorId, {}),
+    { name: 'BadRequestException' },
+  );
+});
+
+test('PaymentsService.recordRefund: validates prior paid status and records refund', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-operator-1';
+
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      refund_order_payment: async (args) => {
+        if (args.p_order_id === 'ord-unpaid') {
+          return { data: null, error: { code: 'PT409', message: 'cannot_refund_unpaid_order' } };
+        }
+        return {
+          data: {
+            orderId: args.p_order_id,
+            paymentStatus: 'refunded',
+            amountCents: 6000,
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const service = new PaymentsService(mockSupabase);
+
+  // 1. Sucesso no estorno
+  const res = await service.recordRefund(tenantId, storeId, 'ord-paid-1', actorId, {
+    reason: 'Cliente cancelou e solicitou estorno',
+  });
+  assert.equal(res.paymentStatus, 'refunded');
+
+  // 2. Não pode estornar pedido não pago
+  await assert.rejects(
+    () => service.recordRefund(tenantId, storeId, 'ord-unpaid', actorId, { reason: 'Estorno' }),
+    { name: 'ConflictException' },
+  );
+});
+
+test('CashService.openSession and getCurrentSession: enforces single open session and calculates live balance', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-cashier-1';
+
+  let hasOpenSession = false;
+  const mockSessions: any[] = [];
+  const mockEvents = [
+    { tenant_id: tenantId, store_id: storeId, cash_session_id: 'sess-1', action: 'confirm', method: 'cash', amount_cents: 8000 },
+    { tenant_id: tenantId, store_id: storeId, cash_session_id: 'sess-1', action: 'confirm', method: 'pix', amount_cents: 4500 }, // não entra no saldo físico
+    { tenant_id: tenantId, store_id: storeId, cash_session_id: 'sess-1', action: 'refund', method: 'cash', amount_cents: 1500 },
+  ];
+  const mockMovements = [
+    { id: 'm-1', tenant_id: tenantId, store_id: storeId, cash_session_id: 'sess-1', type: 'supply', amount_cents: 2000, reason: 'Troco inicial extra' },
+    { id: 'm-2', tenant_id: tenantId, store_id: storeId, cash_session_id: 'sess-1', type: 'bleed', amount_cents: 3000, reason: 'Sangria para cofre' },
+  ];
+
+  const mockSupabase = createMockSupabase({
+    cashSessions: mockSessions,
+    cashMovements: mockMovements,
+    paymentEvents: mockEvents,
+    rpcResponses: {
+      open_cash_session: async (args) => {
+        if (hasOpenSession) {
+          return { data: null, error: { code: 'PT409', message: 'cash_session_already_open' } };
+        }
+        hasOpenSession = true;
+        const newSess = {
+          id: 'sess-1',
+          tenant_id: args.p_tenant_id,
+          store_id: args.p_store_id,
+          status: 'open',
+          opened_at: new Date().toISOString(),
+          opened_by_user_id: args.p_actor_id,
+          opening_balance_cents: args.p_opening_balance_cents,
+        };
+        mockSessions.push(newSess);
+        return { data: newSess, error: null };
+      },
+    },
+  });
+
+  const service = new CashService(mockSupabase);
+
+  // 1. Inicialmente sem sessão aberta
+  const initial = await service.getCurrentSession(tenantId, storeId);
+  assert.equal(initial.session, null);
+
+  // 2. Abrir sessão com R$ 100,00 (10000 centavos)
+  const opened = await service.openSession(tenantId, storeId, actorId, {
+    openingBalanceCents: 10000,
+  });
+  assert.equal(opened.status, 'open');
+
+  // 3. Tentar abrir segunda sessão na mesma loja -> 409 Conflict
+  await assert.rejects(
+    () => service.openSession(tenantId, storeId, actorId, { openingBalanceCents: 5000 }),
+    { name: 'ConflictException' },
+  );
+
+  // 4. Consultar sessão ativa com saldo calculado em tempo real
+  // Saldo esperado = 10000 (abertura) + 8000 (vendas dinheiro) - 1500 (estorno dinheiro) + 2000 (suprimento) - 3000 (sangria)
+  // Saldo esperado = 15500 centavos (R$ 155,00)
+  const current = await service.getCurrentSession(tenantId, storeId);
+  assert.ok(current.session);
+  assert.equal(current.session.status, 'open');
+  assert.equal(current.session.openingBalanceCents, 10000);
+  assert.equal(current.session.cashSalesCents, 8000);
+  assert.equal(current.session.cashRefundsCents, 1500);
+  assert.equal(current.session.suppliesCents, 2000);
+  assert.equal(current.session.bleedsCents, 3000);
+  assert.equal(current.session.pixSalesCents, 4500);
+  assert.equal(current.session.currentBalanceCents, 15500);
+  assert.equal(current.session.movements.length, 2);
+});
+
+test('CashService.addMovement and closeSession: validates bleed limit and requires difference justification', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-cashier-1';
+
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      add_cash_movement: async (args) => {
+        if (args.p_amount_cents > 20000) {
+          return { data: null, error: { message: 'insufficient_cash_balance' } };
+        }
+        return {
+          data: {
+            id: 'mov-10',
+            cashSessionId: args.p_session_id,
+            type: args.p_type,
+            amountCents: args.p_amount_cents,
+            reason: args.p_reason,
+          },
+          error: null,
+        };
+      },
+      close_cash_session: async (args) => {
+        const expected = 15500;
+        const diff = args.p_closing_balance_cents - expected;
+        if (diff !== 0 && (!args.p_difference_reason || args.p_difference_reason.trim().length < 3)) {
+          return { data: null, error: { message: 'difference_reason_required' } };
+        }
+        return {
+          data: {
+            id: args.p_session_id,
+            status: 'closed',
+            closingBalanceCents: args.p_closing_balance_cents,
+            expectedBalanceCents: expected,
+            differenceCents: diff,
+            differenceReason: args.p_difference_reason,
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const service = new CashService(mockSupabase);
+
+  // 1. Suprimento com sucesso
+  const supply = await service.addMovement(tenantId, storeId, 'sess-1', actorId, {
+    type: 'supply',
+    amountCents: 5000,
+    reason: 'Reforço de moedas',
+  });
+  assert.equal(supply.type, 'supply');
+
+  // 2. Sangria superior ao saldo disponível -> BadRequestException
+  await assert.rejects(
+    () => service.addMovement(tenantId, storeId, 'sess-1', actorId, {
+      type: 'bleed',
+      amountCents: 999999,
+      reason: 'Sangria excessiva',
+    }),
+    { name: 'BadRequestException' },
+  );
+
+  // 3. Fechamento com divergência sem justificativa -> BadRequestException
+  await assert.rejects(
+    () => service.closeSession(tenantId, storeId, 'sess-1', actorId, {
+      closingBalanceCents: 15000, // diferença de -500 centavos
+    }),
+    { name: 'BadRequestException' },
+  );
+
+  // 4. Fechamento com divergência justificada -> sucesso
+  const closedWithDiff = await service.closeSession(tenantId, storeId, 'sess-1', actorId, {
+    closingBalanceCents: 15000,
+    differenceReason: 'Quebra de caixa de R$ 5,00 por troco incorreto',
+  });
+  assert.equal(closedWithDiff.status, 'closed');
+  assert.equal(closedWithDiff.differenceCents, -500);
+
+  // 5. Fechamento com saldo exato sem justificativa -> sucesso
+  const closedExact = await service.closeSession(tenantId, storeId, 'sess-1', actorId, {
+    closingBalanceCents: 15500,
+  });
+  assert.equal(closedExact.differenceCents, 0);
+});
+

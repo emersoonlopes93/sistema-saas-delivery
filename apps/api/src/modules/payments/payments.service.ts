@@ -1,0 +1,376 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  ConfirmPaymentInput,
+  PaymentDetail,
+  PaymentListItem,
+  PaymentsListResponse,
+  PaymentsOverviewMetrics,
+  PaymentsQuery,
+  RefundPaymentInput,
+} from '@saas/contracts';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+
+@Injectable()
+export class PaymentsService {
+  constructor(private readonly supabase: SupabaseService) {}
+
+  private get db() {
+    return this.supabase.getAdminClient();
+  }
+
+  async listAdmin(
+    tenantId: string,
+    storeId: string,
+    query: PaymentsQuery,
+  ): Promise<PaymentsListResponse> {
+    const PAGE_SIZE = 1000;
+    let batchOffset = 0;
+    const allPayments: PaymentListItem[] = [];
+
+    // Filtro de período direto no banco
+    const now = new Date();
+    let cutoffIso: string | null = null;
+    if (query.period === 'today') {
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      cutoffIso = today.toISOString();
+    } else if (query.period === '7d') {
+      cutoffIso = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    } else if (query.period === '30d') {
+      cutoffIso = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    while (true) {
+      let ordersQuery = this.db
+        .from('orders')
+        .select(`
+          id,
+          order_number,
+          customer_name,
+          customer_phone,
+          fulfillment_type,
+          operational_status,
+          total_cents,
+          payment_method,
+          payment_status,
+          created_at,
+          updated_at,
+          payment_records!inner(id, status, amount_cents)
+        `)
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId);
+
+      if (cutoffIso) {
+        ordersQuery = ordersQuery.gte('created_at', cutoffIso);
+      }
+
+      if (query.status !== 'all') {
+        ordersQuery = ordersQuery.eq('payment_status', query.status);
+      }
+
+      if (query.method !== 'all') {
+        ordersQuery = ordersQuery.eq('payment_method', query.method);
+      }
+
+      const { data, error } = await ordersQuery
+        .order('created_at', { ascending: false })
+        .range(batchOffset, batchOffset + PAGE_SIZE - 1);
+
+      if (error) {
+        throw new BadRequestException('Erro ao consultar pagamentos: ' + error.message);
+      }
+
+      const rows = data || [];
+      for (const row of rows) {
+        const pr = Array.isArray(row.payment_records) ? row.payment_records[0] : row.payment_records;
+        allPayments.push({
+          id: pr?.id || row.id,
+          orderId: row.id,
+          orderNumber: row.order_number,
+          customerName: row.customer_name,
+          customerPhone: row.customer_phone,
+          method: row.payment_method as any,
+          status: row.payment_status as any,
+          amountCents: Number(row.total_cents || 0),
+          operationalStatus: row.operational_status,
+          fulfillmentType: row.fulfillment_type as any,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        });
+      }
+
+      if (rows.length < PAGE_SIZE) break;
+      batchOffset += PAGE_SIZE;
+    }
+
+    // Filtro de busca por número do pedido ou nome do cliente
+    let filtered = allPayments;
+    if (query.search && query.search.trim().length > 0) {
+      const term = query.search.trim().toLowerCase();
+      const numTerm = term.replace(/\D/g, '');
+      filtered = filtered.filter(p => {
+        const matchName = p.customerName.toLowerCase().includes(term);
+        const matchNum = numTerm.length > 0 && String(p.orderNumber).includes(numTerm);
+        return matchName || matchNum;
+      });
+    }
+
+    // Calcular métricas operacionais consolidadas
+    let totalRevenueCents = 0;
+    let paidTotalCents = 0;
+    let paidCount = 0;
+    let pendingTotalCents = 0;
+    let pendingCount = 0;
+    let refundedTotalCents = 0;
+    let refundedCount = 0;
+    let canceledTotalCents = 0;
+    let canceledCount = 0;
+    let cashPaidCents = 0;
+    let pixPaidCents = 0;
+    let cardPaidCents = 0;
+
+    for (const p of filtered) {
+      if (p.status === 'paid') {
+        paidTotalCents += p.amountCents;
+        paidCount += 1;
+        totalRevenueCents += p.amountCents;
+        if (p.method === 'cash') cashPaidCents += p.amountCents;
+        if (p.method === 'pix') pixPaidCents += p.amountCents;
+        if (p.method === 'card') cardPaidCents += p.amountCents;
+      } else if (p.status === 'pending') {
+        pendingTotalCents += p.amountCents;
+        pendingCount += 1;
+      } else if (p.status === 'refunded') {
+        refundedTotalCents += p.amountCents;
+        refundedCount += 1;
+      } else if (p.status === 'canceled') {
+        canceledTotalCents += p.amountCents;
+        canceledCount += 1;
+      }
+    }
+
+    const metrics: PaymentsOverviewMetrics = {
+      totalRevenueCents,
+      paidTotalCents,
+      paidCount,
+      pendingTotalCents,
+      pendingCount,
+      refundedTotalCents,
+      refundedCount,
+      canceledTotalCents,
+      canceledCount,
+      cashPaidCents,
+      pixPaidCents,
+      cardPaidCents,
+    };
+
+    const total = filtered.length;
+    const paged = filtered.slice(query.offset, query.offset + query.limit);
+
+    return {
+      data: paged,
+      total,
+      limit: query.limit,
+      offset: query.offset,
+      metrics,
+    };
+  }
+
+  async getDetail(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+  ): Promise<PaymentDetail> {
+    const { data: order, error: orderError } = await this.db
+      .from('orders')
+      .select(`
+        id,
+        order_number,
+        customer_name,
+        customer_phone,
+        fulfillment_type,
+        delivery_zone_name,
+        subtotal_cents,
+        delivery_fee_cents,
+        total_cents,
+        change_for_cents,
+        payment_method,
+        payment_status,
+        operational_status,
+        created_at,
+        updated_at,
+        order_items(id, product_name, variant_name, quantity, unit_price_cents, total_cents),
+        payment_records(id, status, amount_cents)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (orderError) {
+      throw new BadRequestException('Erro ao consultar pedido: ' + orderError.message);
+    }
+    if (!order) {
+      throw new NotFoundException('Pedido não encontrado');
+    }
+
+    const { data: events, error: eventsError } = await this.db
+      .from('payment_events')
+      .select(`
+        id,
+        action,
+        method,
+        amount_cents,
+        change_cents,
+        performed_by_user_id,
+        cash_session_id,
+        proof_reference,
+        reason,
+        created_at,
+        profiles:performed_by_user_id(full_name)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('order_id', orderId)
+      .order('created_at', { ascending: false });
+
+    if (eventsError) {
+      throw new BadRequestException('Erro ao consultar eventos de pagamento: ' + eventsError.message);
+    }
+
+    const pr = Array.isArray(order.payment_records) ? order.payment_records[0] : order.payment_records;
+    const lastEvent = (events || [])[0];
+
+    const formattedEvents = (events || []).map((ev: any) => ({
+      id: ev.id,
+      action: ev.action,
+      method: ev.method,
+      amountCents: Number(ev.amount_cents || 0),
+      changeCents: Number(ev.change_cents || 0),
+      performedByUserId: ev.performed_by_user_id,
+      performedByName: ev.profiles?.full_name || null,
+      cashSessionId: ev.cash_session_id || null,
+      proofReference: ev.proof_reference || null,
+      reason: ev.reason || null,
+      createdAt: ev.created_at,
+    }));
+
+    return {
+      payment: {
+        id: pr?.id || order.id,
+        orderId: order.id,
+        orderNumber: order.order_number,
+        customerName: order.customer_name,
+        customerPhone: order.customer_phone,
+        method: order.payment_method as any,
+        status: order.payment_status as any,
+        amountCents: Number(order.total_cents || 0),
+        operationalStatus: order.operational_status,
+        fulfillmentType: order.fulfillment_type as any,
+        cashSessionId: lastEvent?.cash_session_id || null,
+        proofReference: lastEvent?.proof_reference || null,
+        createdAt: order.created_at,
+        updatedAt: order.updated_at,
+      },
+      order: {
+        id: order.id,
+        orderNumber: order.order_number,
+        subtotalCents: Number(order.subtotal_cents || 0),
+        deliveryFeeCents: Number(order.delivery_fee_cents || 0),
+        totalCents: Number(order.total_cents || 0),
+        changeForCents: order.change_for_cents != null ? Number(order.change_for_cents) : null,
+        operationalStatus: order.operational_status,
+        fulfillmentType: order.fulfillment_type as any,
+        customerName: order.customer_name,
+        customerPhone: order.customer_phone,
+        deliveryZoneName: order.delivery_zone_name || null,
+        createdAt: order.created_at,
+        items: (order.order_items || []).map((it: any) => ({
+          id: it.id,
+          productName: it.product_name,
+          variantName: it.variant_name,
+          quantity: it.quantity,
+          unitPriceCents: it.unit_price_cents,
+          totalCents: it.total_cents,
+        })),
+      },
+      events: formattedEvents,
+    };
+  }
+
+  async confirmPayment(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorId: string,
+    input: ConfirmPaymentInput,
+  ) {
+    const { data, error } = await this.db.rpc('confirm_order_payment', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_actor_id: actorId,
+      p_idempotency_key: input.idempotencyKey || null,
+      p_proof_reference: input.proofReference || null,
+    });
+
+    if (error?.code === 'PT409' || error?.message?.includes('payment_already_confirmed')) {
+      throw new ConflictException('Este pagamento já foi confirmado anteriormente');
+    }
+    if (error?.message?.includes('order_payment_canceled')) {
+      throw new ConflictException('O pagamento deste pedido foi cancelado e não pode ser confirmado');
+    }
+    if (error?.message?.includes('order_payment_refunded')) {
+      throw new ConflictException('O pagamento deste pedido foi estornado');
+    }
+    if (error?.message?.includes('cash_session_required')) {
+      throw new BadRequestException('É obrigatório ter uma sessão de caixa aberta para receber pagamentos em dinheiro');
+    }
+    if (error?.message?.includes('order_not_found')) {
+      throw new NotFoundException('Pedido não encontrado nesta unidade');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao confirmar pagamento: ' + error.message);
+    }
+
+    return data;
+  }
+
+  async recordRefund(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorId: string,
+    input: RefundPaymentInput,
+  ) {
+    const { data, error } = await this.db.rpc('refund_order_payment', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_actor_id: actorId,
+      p_reason: input.reason,
+      p_idempotency_key: input.idempotencyKey || null,
+    });
+
+    if (error?.code === 'PT409' || error?.message?.includes('cannot_refund_unpaid_order')) {
+      throw new ConflictException('Somente pedidos com pagamento confirmado podem ser estornados');
+    }
+    if (error?.message?.includes('cash_session_required_for_cash_refund')) {
+      throw new BadRequestException('É obrigatório ter uma sessão de caixa aberta para registrar estorno em dinheiro físico');
+    }
+    if (error?.message?.includes('order_not_found')) {
+      throw new NotFoundException('Pedido não encontrado nesta unidade');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao registrar estorno: ' + error.message);
+    }
+
+    return data;
+  }
+}
+

@@ -1,0 +1,367 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  AddCashMovementInput,
+  CashCurrentResponse,
+  CashMovementItem,
+  CashSessionDetail,
+  CashSessionsListResponse,
+  CashSessionsQuery,
+  CashSessionSummary,
+  CloseCashSessionInput,
+  OpenCashSessionInput,
+} from '@saas/contracts';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+
+@Injectable()
+export class CashService {
+  constructor(private readonly supabase: SupabaseService) {}
+
+  private get db() {
+    return this.supabase.getAdminClient();
+  }
+
+  async getCurrentSession(
+    tenantId: string,
+    storeId: string,
+  ): Promise<CashCurrentResponse> {
+    const { data: session, error } = await this.db
+      .from('cash_sessions')
+      .select(`
+        id,
+        status,
+        opened_at,
+        closed_at,
+        opened_by_user_id,
+        closed_by_user_id,
+        opening_balance_cents,
+        closing_balance_cents,
+        expected_balance_cents,
+        difference_cents,
+        difference_reason,
+        notes,
+        opened_by:opened_by_user_id(full_name),
+        closed_by:closed_by_user_id(full_name)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('status', 'open')
+      .maybeSingle();
+
+    if (error) {
+      throw new BadRequestException('Erro ao consultar sessão de caixa: ' + error.message);
+    }
+
+    if (!session) {
+      return { session: null };
+    }
+
+    const detail = await this.enrichSession(tenantId, storeId, session);
+    return { session: detail };
+  }
+
+  async openSession(
+    tenantId: string,
+    storeId: string,
+    actorId: string,
+    input: OpenCashSessionInput,
+  ) {
+    const { data, error } = await this.db.rpc('open_cash_session', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_actor_id: actorId,
+      p_opening_balance_cents: input.openingBalanceCents,
+      p_notes: input.notes || null,
+      p_idempotency_key: input.idempotencyKey || null,
+    });
+
+    if (error?.code === 'PT409' || error?.message?.includes('cash_session_already_open')) {
+      throw new ConflictException('Já existe uma sessão de caixa aberta para esta unidade');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao abrir caixa: ' + error.message);
+    }
+
+    return data;
+  }
+
+  async listSessions(
+    tenantId: string,
+    storeId: string,
+    query: CashSessionsQuery,
+  ): Promise<CashSessionsListResponse> {
+    let q = this.db
+      .from('cash_sessions')
+      .select(`
+        id,
+        status,
+        opened_at,
+        closed_at,
+        opened_by_user_id,
+        closed_by_user_id,
+        opening_balance_cents,
+        closing_balance_cents,
+        expected_balance_cents,
+        difference_cents,
+        difference_reason,
+        notes,
+        opened_by:opened_by_user_id(full_name),
+        closed_by:closed_by_user_id(full_name)
+      `, { count: 'exact' })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId);
+
+    if (query.status !== 'all') {
+      q = q.eq('status', query.status);
+    }
+
+    const now = new Date();
+    if (query.period === 'today') {
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      q = q.gte('opened_at', today.toISOString());
+    } else if (query.period === '7d') {
+      const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      q = q.gte('opened_at', cutoff.toISOString());
+    } else if (query.period === '30d') {
+      const cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      q = q.gte('opened_at', cutoff.toISOString());
+    }
+
+    const { data, error, count } = await q
+      .order('opened_at', { ascending: false })
+      .range(query.offset, query.offset + query.limit - 1);
+
+    if (error) {
+      throw new BadRequestException('Erro ao listar sessões de caixa: ' + error.message);
+    }
+
+    const summaries: CashSessionSummary[] = [];
+    for (const row of data || []) {
+      const enriched = await this.enrichSession(tenantId, storeId, row, false);
+      summaries.push(enriched);
+    }
+
+    return {
+      data: summaries,
+      total: count ?? summaries.length,
+      limit: query.limit,
+      offset: query.offset,
+    };
+  }
+
+  async getSessionDetail(
+    tenantId: string,
+    storeId: string,
+    sessionId: string,
+  ): Promise<CashSessionDetail> {
+    const { data: session, error } = await this.db
+      .from('cash_sessions')
+      .select(`
+        id,
+        status,
+        opened_at,
+        closed_at,
+        opened_by_user_id,
+        closed_by_user_id,
+        opening_balance_cents,
+        closing_balance_cents,
+        expected_balance_cents,
+        difference_cents,
+        difference_reason,
+        notes,
+        opened_by:opened_by_user_id(full_name),
+        closed_by:closed_by_user_id(full_name)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', sessionId)
+      .maybeSingle();
+
+    if (error) {
+      throw new BadRequestException('Erro ao consultar sessão: ' + error.message);
+    }
+    if (!session) {
+      throw new NotFoundException('Sessão de caixa não encontrada nesta unidade');
+    }
+
+    return this.enrichSession(tenantId, storeId, session, true);
+  }
+
+  async addMovement(
+    tenantId: string,
+    storeId: string,
+    sessionId: string,
+    actorId: string,
+    input: AddCashMovementInput,
+  ) {
+    const { data, error } = await this.db.rpc('add_cash_movement', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_session_id: sessionId,
+      p_actor_id: actorId,
+      p_type: input.type,
+      p_amount_cents: input.amountCents,
+      p_reason: input.reason,
+      p_idempotency_key: input.idempotencyKey || null,
+    });
+
+    if (error?.code === 'PT409' || error?.message?.includes('cash_session_closed')) {
+      throw new ConflictException('Não é possível movimentar uma sessão de caixa fechada');
+    }
+    if (error?.message?.includes('insufficient_cash_balance')) {
+      throw new BadRequestException('Saldo em dinheiro insuficiente no caixa para realizar esta sangria');
+    }
+    if (error?.message?.includes('cash_session_not_found')) {
+      throw new NotFoundException('Sessão de caixa não encontrada nesta unidade');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao registrar movimentação de caixa: ' + error.message);
+    }
+
+    return data;
+  }
+
+  async closeSession(
+    tenantId: string,
+    storeId: string,
+    sessionId: string,
+    actorId: string,
+    input: CloseCashSessionInput,
+  ) {
+    const { data, error } = await this.db.rpc('close_cash_session', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_session_id: sessionId,
+      p_actor_id: actorId,
+      p_closing_balance_cents: input.closingBalanceCents,
+      p_difference_reason: input.differenceReason || null,
+      p_notes: input.notes || null,
+    });
+
+    if (error?.code === 'PT409' || error?.message?.includes('cash_session_already_closed')) {
+      throw new ConflictException('Esta sessão de caixa já se encontra fechada');
+    }
+    if (error?.message?.includes('difference_reason_required')) {
+      throw new BadRequestException('É obrigatório justificar divergência entre o valor contado e o saldo esperado');
+    }
+    if (error?.message?.includes('cash_session_not_found')) {
+      throw new NotFoundException('Sessão de caixa não encontrada nesta unidade');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao fechar caixa: ' + error.message);
+    }
+
+    return data;
+  }
+
+  private async enrichSession(
+    tenantId: string,
+    storeId: string,
+    session: any,
+    includeMovements = true,
+  ): Promise<CashSessionDetail> {
+    const sessionId = session.id;
+
+    // 1. Consultar pagamentos e estornos da sessão
+    const { data: events } = await this.db
+      .from('payment_events')
+      .select('action, method, amount_cents')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('cash_session_id', sessionId);
+
+    let cashSalesCents = 0;
+    let cashRefundsCents = 0;
+    let pixSalesCents = 0;
+    let cardSalesCents = 0;
+
+    for (const ev of events || []) {
+      const amt = Number(ev.amount_cents || 0);
+      if (ev.action === 'confirm') {
+        if (ev.method === 'cash') cashSalesCents += amt;
+        if (ev.method === 'pix') pixSalesCents += amt;
+        if (ev.method === 'card') cardSalesCents += amt;
+      } else if (ev.action === 'refund') {
+        if (ev.method === 'cash') cashRefundsCents += amt;
+      }
+    }
+
+    // 2. Consultar movimentações de suprimento e sangria
+    const { data: movementsData } = await this.db
+      .from('cash_movements')
+      .select(`
+        id,
+        cash_session_id,
+        type,
+        amount_cents,
+        reason,
+        performed_by_user_id,
+        created_at,
+        profiles:performed_by_user_id(full_name)
+      `)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('cash_session_id', sessionId)
+      .order('created_at', { ascending: false });
+
+    let suppliesCents = 0;
+    let bleedsCents = 0;
+    const formattedMovements: CashMovementItem[] = [];
+
+    for (const m of movementsData || []) {
+      const amt = Number(m.amount_cents || 0);
+      if (m.type === 'supply') suppliesCents += amt;
+      if (m.type === 'bleed') bleedsCents += amt;
+
+      if (includeMovements) {
+        formattedMovements.push({
+          id: m.id,
+          cashSessionId: m.cash_session_id,
+          type: m.type,
+          amountCents: amt,
+          reason: m.reason,
+          performedByUserId: m.performed_by_user_id,
+          performedByName: (m.profiles as any)?.full_name || null,
+          createdAt: m.created_at,
+        });
+      }
+    }
+
+    const openingBalance = Number(session.opening_balance_cents || 0);
+    const expectedBalance = openingBalance + cashSalesCents - cashRefundsCents + suppliesCents - bleedsCents;
+    const currentBalance = session.status === 'closed' && session.closing_balance_cents != null
+      ? Number(session.closing_balance_cents)
+      : expectedBalance;
+
+    return {
+      id: session.id,
+      status: session.status,
+      openedAt: session.opened_at,
+      closedAt: session.closed_at,
+      openedByUserId: session.opened_by_user_id,
+      openedByName: (session.opened_by as any)?.full_name || null,
+      closedByUserId: session.closed_by_user_id || null,
+      closedByName: (session.closed_by as any)?.full_name || null,
+      openingBalanceCents: openingBalance,
+      closingBalanceCents: session.closing_balance_cents != null ? Number(session.closing_balance_cents) : null,
+      expectedBalanceCents: session.expected_balance_cents != null ? Number(session.expected_balance_cents) : expectedBalance,
+      differenceCents: session.difference_cents != null ? Number(session.difference_cents) : null,
+      differenceReason: session.difference_reason || null,
+      notes: session.notes || null,
+      cashSalesCents,
+      cashRefundsCents,
+      suppliesCents,
+      bleedsCents,
+      pixSalesCents,
+      cardSalesCents,
+      currentBalanceCents: currentBalance,
+      movements: formattedMovements,
+    };
+  }
+}
+

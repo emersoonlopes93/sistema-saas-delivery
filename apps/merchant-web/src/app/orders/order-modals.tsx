@@ -95,13 +95,21 @@ export function OrderDetailModal({
             {detail.notes && (
               <p className="text-xs text-foreground">Observações: {detail.notes}</p>
             )}
-            <p className="text-xs text-muted-foreground">
-              Pagamento:{' '}
-              {detail.payment_method
-                ? (PAYMENT_METHOD_LABELS[detail.payment_method] ?? detail.payment_method)
-                : 'Não informado'}{' '}
-              · {PAYMENT_STATUS_LABELS[detail.payment_status] ?? detail.payment_status}
-            </p>
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>
+                Pagamento:{' '}
+                {detail.payment_method
+                  ? (PAYMENT_METHOD_LABELS[detail.payment_method] ?? detail.payment_method)
+                  : 'Não informado'}{' '}
+                · {PAYMENT_STATUS_LABELS[detail.payment_status] ?? detail.payment_status}
+              </span>
+              <a
+                href={`/payments?search=${encodeURIComponent(detail.order_number)}`}
+                className="font-medium text-primary hover:underline"
+              >
+                Central de pagamentos &rarr;
+              </a>
+            </div>
             {detail.fulfillment_type === 'delivery' && (
               <p className="text-xs text-muted-foreground">
                 Entregador:{' '}
