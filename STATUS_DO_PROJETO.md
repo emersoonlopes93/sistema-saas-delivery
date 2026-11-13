@@ -36,10 +36,12 @@ Incremento concluído e auditado na branch local `feat/mvp05-payments-cash-manag
   - Aplicação remota controlada no Supabase DEV (`zuysaglsyixtxszmrlex`) executada com sucesso via `supabase db push --remote --skip-vault --yes` (exit code 0).
   - Execução pós-migração de `node scripts/migration-gate.cjs --target=dev`: **23 migrations no repositório, 23 aplicadas no Supabase Cloud DEV, 0 pendentes, 0 não rastreadas**, status `[OK] HISTÓRICO DE MIGRATIONS SINCRONIZADO` (exit code `0`).
   - Auditoria estrutural e de segurança pós-aplicação no DEV: RLS habilitado nas 3 tabelas financeiras, anon e authenticated com acesso revogado, service_role com acesso operacional, todas as 7 RPCs com SECURITY DEFINER e EXECUTE restrito a service_role (PUBLIC/anon/authenticated bloqueados). Preservada a integridade dos 598 pedidos anteriores e compatibilidade com os 408 pedidos legados sem `payment_records`.
-- **Validações Completas do MVP-05:**
+- **Validações Completas do MVP-05 e Draft PR:**
+  - Draft Pull Request: [#12 — feat(finance): MVP-05 — Pagamentos, Gestão de Caixa e Idempotência End-to-End](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/12).
+  - Estado de merge: `mergeable: true`, zero conflitos com a `main`.
   - Builds de produção: `pnpm.cmd --filter api build` (exit 0), `pnpm.cmd --filter merchant-web build` (exit 0, 29 rotas), `pnpm.cmd --filter @saas/storefront build` (exit 0, 4 rotas).
   - Suíte de testes offline da API: **113/113 testes passando** (`exit 0`), incluindo cobertura de concorrência com mesma chave pós-lock, pedidos legados sem `payment_records`, concorrência e estornos.
-  - Teste E2E integrado Playwright com PostGIS local descartável: **1/1 passed (`2.2m`)** (`P2_AUTH_LOCAL_E2E_EXIT_CODE=0`), validando o ciclo financeiro completo, pedidos legados, concorrência, idempotência e interface web.
+  - Teste E2E integrado Playwright com PostGIS local descartável: **1/1 passed (`2.0m`)** (`P2_AUTH_LOCAL_E2E_EXIT_CODE=0`), validando o ciclo financeiro completo, pedidos legados, concorrência, idempotência e interface web.
 - **Estado do Deploy do Storefront na Vercel:**
   - Deployment `dpl_5sBKFAJ7C2hpLiepfC81Xaxc2yNL` confirmado **READY** em produção na branch `main` (`bfcad765`).
   - Vercel detectou Next.js 15.5.28 e orquestração Turborepo, compilando `@saas/storefront` com sucesso mantendo Root Directory `null`.
