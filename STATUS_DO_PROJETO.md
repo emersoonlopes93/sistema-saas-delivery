@@ -1,13 +1,15 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-09 (Marketing, CRM e Fidelidade — Implementação Local) — 13/11/2026
+## MVP-09 (Marketing, CRM e Fidelidade) — 13/11/2026
 
-Implementação completa concluída na branch `feat/mvp09-marketing-crm-loyalty` (aguardando revisão de PR e aplicação controlada da migration no DEV):
+Incremento concluído, auditado e integrado à branch `main` via Pull Request #17 (merge commit `9cc812a1a5aa3e0a968a2f5e6ccefa7f501a84dc`):
 
-- **Migration Local (`supabase/migrations/20261114120000_marketing_crm_loyalty.sql` — 27ª migration, não aplicada no Supabase DEV remoto):**
-  - 9 tabelas multi-tenant/store com RLS e `REVOKE ALL FROM anon, authenticated`: `coupons`, `coupon_redemptions`, `cashback_settings`, `cashback_transactions`, `loyalty_points_settings`, `loyalty_rewards`, `loyalty_points_transactions`, `marketing_campaigns`, `marketing_audit_logs`.
-  - Extensão aditiva em `orders` (`coupon_id`, `coupon_code`, `cashback_redeemed_cents`, `points_reward_id`, `points_redeemed`, `promotion_snapshot`) preservando pedidos históricos e cálculo existente de DRE (`discount_cents`).
-  - Atualização das RPCs `create_public_order` e `create_pos_order` + novas RPCs `SECURITY DEFINER` `accrue_order_loyalty` e `reverse_order_loyalty` (crédito FIFO exclusivamente após pagamento confirmado e estorno automático em cancelamentos/reembolsos).
+- **Migration Aplicada no DEV (`supabase/migrations/20261114120000_marketing_crm_loyalty.sql`):**
+  - Aplicada no Supabase Cloud DEV `zuysaglsyixtxszmrlex` via Supabase CLI oficial (`supabase db push --remote`).
+  - Total de 27/27 migrations sincronizadas com zero pendências e zero drift auditadas pelo `migration-gate`.
+  - 9 tabelas multi-tenant/store criadas e ativas com RLS e `REVOKE ALL FROM PUBLIC, anon, authenticated`: `coupons`, `coupon_redemptions`, `cashback_settings`, `cashback_transactions`, `loyalty_points_settings`, `loyalty_rewards`, `loyalty_points_transactions`, `marketing_campaigns`, `marketing_audit_logs`.
+  - Extensão aditiva em `orders` (`coupon_id`, `coupon_code`, `cashback_redeemed_cents`, `points_reward_id`, `points_redeemed`, `promotion_snapshot`) e atualização de `orders_discount_cents_check` preservando os 598 pedidos históricos intactos.
+  - 4 RPCs `SECURITY DEFINER` ativas com acesso exclusivo para `service_role`: `create_public_order`, `create_pos_order`, `accrue_order_loyalty`, `reverse_order_loyalty` (crédito FIFO exclusivamente após pagamento confirmado e estorno automático em cancelamentos/reembolsos).
 - **Backend NestJS (`MarketingModule`), Contratos Zod e RBAC/Entitlements:**
   - Contratos compartilhados em `packages/contracts/src/{marketing.ts,orders.ts,pos.ts}`.
   - Permissões `crm:view`, `crm:manage`, `loyalty:view`, `loyalty:manage` em `packages/permissions/src/index.ts`.
