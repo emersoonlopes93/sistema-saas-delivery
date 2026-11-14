@@ -95,6 +95,11 @@ export function Nine9FoodConnectModal({
   } | null>(null);
   const [candidates, setCandidates] = React.useState<Nine9FoodAuthorizedShopCandidate[]>([]);
   const [selectedShopId, setSelectedShopId] = React.useState<string>('');
+  const [requiresShopIdInput, setRequiresShopIdInput] = React.useState(false);
+  const [confirmedShopId, setConfirmedShopId] = React.useState('');
+  const [selectedEnvironment, setSelectedEnvironment] = React.useState<'sandbox' | 'production'>(
+    connection?.environment === 'production' ? 'production' : 'sandbox',
+  );
   const [showConfig, setShowConfig] = React.useState(false);
   const [showSupportAssociate, setShowSupportAssociate] = React.useState(false);
 
@@ -110,6 +115,9 @@ export function Nine9FoodConnectModal({
   React.useEffect(() => {
     setAutoAcceptOrders(connection?.autoAcceptOrders ?? false);
     setSyncMenuAvailability(connection?.syncMenuAvailability ?? true);
+    if (connection?.environment === 'production' || connection?.environment === 'sandbox') {
+      setSelectedEnvironment(connection.environment);
+    }
   }, [connection]);
 
   React.useEffect(() => {
@@ -118,6 +126,8 @@ export function Nine9FoodConnectModal({
     setFeedback('');
     setCandidates([]);
     setSelectedShopId('');
+    setRequiresShopIdInput(false);
+    setConfirmedShopId('');
     setShowConfig(false);
     setShowSupportAssociate(false);
     setPendingAuth(loadPendingAuth(storeId));
@@ -151,17 +161,20 @@ export function Nine9FoodConnectModal({
 
   const modalTitle = isConnected
     ? '99Food conectada'
-    : candidates.length > 1
-      ? 'Escolha sua loja da 99Food'
-      : isAwaiting && !isError
-        ? 'Concluir autorização na 99Food'
-        : 'Conectar sua loja à 99Food';
+    : requiresShopIdInput
+      ? 'Confirmar ID do estabelecimento 99Food'
+      : candidates.length > 1
+        ? 'Escolha sua loja da 99Food'
+        : isAwaiting && !isError
+          ? 'Concluir autorização na 99Food'
+          : 'Conectar sua loja à 99Food';
 
   const handleStartAuthorization = async () => {
     setBusy(true);
     setErrorMsg('');
     setFeedback('');
     setCandidates([]);
+    setRequiresShopIdInput(false);
     try {
       const res = await apiClient<Start99FoodAuthorizationResponse>(
         '/integrations/99food/self-service/start',
@@ -169,7 +182,7 @@ export function Nine9FoodConnectModal({
           method: 'POST',
           tenantId,
           storeId,
-          body: JSON.stringify({ environment: 'production' }),
+          body: JSON.stringify({ environment: selectedEnvironment }),
         },
       );
       savePendingAuth(storeId, res.state, res.authorizationUrl);
@@ -197,6 +210,10 @@ export function Nine9FoodConnectModal({
   };
 
   const handleVerifyAuthorization = async () => {
+    if (!pendingAuth?.state) {
+      setErrorMsg('Sessão de autorização não encontrada nesta aba. Clique em Tentar novamente para gerar um novo link.');
+      return;
+    }
     setBusy(true);
     setErrorMsg('');
     setFeedback('');
@@ -207,19 +224,27 @@ export function Nine9FoodConnectModal({
           method: 'POST',
           tenantId,
           storeId,
-          body: JSON.stringify(pendingAuth?.state ? { state: pendingAuth.state } : {}),
+          body: JSON.stringify({ state: pendingAuth.state }),
         },
       );
       if (res.authorized && res.state === 'CONNECTED') {
         clearPendingAuth(storeId);
         setPendingAuth(null);
         setCandidates([]);
+        setRequiresShopIdInput(false);
         setFeedback(res.message || 'Loja conectada com sucesso à 99Food.');
         await onUpdated();
       } else if (res.state === 'AUTHORIZED_SHOP_SELECTION_REQUIRED') {
-        setCandidates(res.candidates);
-        setSelectedShopId(res.candidates[0]?.shopId ?? '');
-        setFeedback(res.message);
+        if (res.requiresShopIdConfirmation || res.candidates.length === 0) {
+          setCandidates([]);
+          setRequiresShopIdInput(true);
+          setFeedback(res.message);
+        } else {
+          setCandidates(res.candidates);
+          setSelectedShopId(res.candidates[0]?.shopId ?? '');
+          setRequiresShopIdInput(false);
+          setFeedback(res.message);
+        }
       } else {
         setFeedback(res.message);
       }
@@ -234,13 +259,18 @@ export function Nine9FoodConnectModal({
     }
   };
 
-  const handleBindSelectedShop = async () => {
-    if (!selectedShopId) return;
+  const handleBindSelectedShop = async (explicitShopId?: string) => {
+    const targetShopId = (explicitShopId ?? selectedShopId).trim();
+    if (!targetShopId) return;
+    if (!pendingAuth?.state) {
+      setErrorMsg('Sessão de autorização expirada ou ausente. Gere um novo link de conexão.');
+      return;
+    }
     setBusy(true);
     setErrorMsg('');
     setFeedback('');
     try {
-      const chosen = candidates.find((c) => c.shopId === selectedShopId);
+      const chosen = candidates.find((c) => c.shopId === targetShopId);
       const res = await apiClient<Verify99FoodAuthorizationResponse>(
         '/integrations/99food/self-service/bind',
         {
@@ -248,15 +278,17 @@ export function Nine9FoodConnectModal({
           tenantId,
           storeId,
           body: JSON.stringify({
-            shopId: selectedShopId,
+            shopId: targetShopId,
             shopName: chosen?.shopName ?? undefined,
-            ...(pendingAuth?.state ? { state: pendingAuth.state } : {}),
+            state: pendingAuth.state,
           }),
         },
       );
       clearPendingAuth(storeId);
       setPendingAuth(null);
       setCandidates([]);
+      setRequiresShopIdInput(false);
+      setConfirmedShopId('');
       setFeedback(res.message || 'Loja vinculada com sucesso.');
       await onUpdated();
     } catch (err) {
@@ -557,6 +589,46 @@ export function Nine9FoodConnectModal({
                 </form>
               )}
             </div>
+          ) : requiresShopIdInput ? (
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleBindSelectedShop(confirmedShopId);
+              }}
+            >
+              <p className="text-sm text-muted-foreground">
+                Para comprovar o controle da sua loja e proteger integrações existentes, informe o{' '}
+                <strong className="text-foreground">ID da loja (shop_id)</strong> exibido no seu
+                Portal de Parceiros da 99Food.
+              </p>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground" htmlFor="nine9food-confirm-shop-id">
+                  ID da loja na 99Food (shop_id)
+                </label>
+                <Input
+                  id="nine9food-confirm-shop-id"
+                  value={confirmedShopId}
+                  onChange={(e) => setConfirmedShopId(e.target.value)}
+                  placeholder="Ex.: 72057594037927999"
+                  required
+                />
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handleStartAuthorization()}
+                >
+                  Tentar novamente
+                </Button>
+                <Button type="submit" disabled={busy || !confirmedShopId.trim()}>
+                  {busy && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Comprovar e vincular loja
+                </Button>
+              </div>
+            </form>
           ) : candidates.length > 1 ? (
             <div className="space-y-4">
               <p className="text-sm text-muted-foreground">
@@ -676,6 +748,49 @@ export function Nine9FoodConnectModal({
                 <p className="text-xs text-muted-foreground">
                   Você será direcionado à 99Food para autorizar o acesso à sua loja.
                 </p>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">
+                <p className="text-xs font-semibold text-foreground">Ambiente de conexão</p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEnvironment('sandbox')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      selectedEnvironment === 'sandbox'
+                        ? 'border-primary bg-primary/10 text-primary'
+                        : 'border-border text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Sandbox / Homologação (padrão)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEnvironment('production')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                      selectedEnvironment === 'production'
+                        ? 'border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        : 'border-border text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    Produção
+                  </button>
+                </div>
+                {selectedEnvironment === 'sandbox' &&
+                  connection?.mode === 'live_api' &&
+                  connection?.sandboxEndpointConfigured === false && (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      Esta conta 99Food não possui endpoint sandbox separado configurado
+                      (NINE9FOOD_SANDBOX_BASE_URL). Chamadas sandbox permanecem bloqueadas para
+                      evitar acesso acidental à produção.
+                    </p>
+                  )}
+                {selectedEnvironment === 'production' && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300">
+                    Atenção: o ambiente de Produção conecta diretamente à API oficial de pedidos
+                    reais da 99Food.
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

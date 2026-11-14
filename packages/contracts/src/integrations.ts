@@ -79,14 +79,14 @@ export type Upsert99FoodConnectionInput = z.infer<typeof upsert99FoodConnectionS
 
 export const start99FoodAuthorizationSchema = z
   .object({
-    environment: integrationEnvironmentSchema.default('production'),
+    environment: integrationEnvironmentSchema.default('sandbox'),
   })
   .strict();
 export type Start99FoodAuthorizationInput = z.infer<typeof start99FoodAuthorizationSchema>;
 
 export const verify99FoodAuthorizationSchema = z
   .object({
-    state: z.string().trim().min(8).max(160).optional(),
+    state: z.string().trim().min(8).max(160),
     simulatedOutcome: z
       .enum(['single_shop', 'multiple_shops', 'denied', 'expired', 'api_error'])
       .optional(),
@@ -107,7 +107,7 @@ export const bind99FoodShopSchema = z
   .object({
     shopId: z.string().trim().min(1).max(120),
     shopName: z.string().trim().min(1).max(160).nullable().optional(),
-    state: z.string().trim().min(8).max(160).optional(),
+    state: z.string().trim().min(8).max(160),
   })
   .strict();
 export type Bind99FoodShopInput = z.infer<typeof bind99FoodShopSchema>;
@@ -371,6 +371,7 @@ export interface IntegrationConnectionSummary {
   lastSyncAt: string | null;
   lastError: string | null;
   updatedAt: string | null;
+  sandboxEndpointConfigured?: boolean;
 }
 
 export interface IntegrationsOverviewResponse {
@@ -412,6 +413,7 @@ export interface Start99FoodAuthorizationResponse {
 export interface Verify99FoodAuthorizationResponse {
   authorized: boolean;
   state: 'CONNECTED' | 'AUTHORIZED_SHOP_SELECTION_REQUIRED' | 'AWAITING_AUTHORIZATION';
+  requiresShopIdConfirmation?: boolean;
   candidates: Nine9FoodAuthorizedShopCandidate[];
   connection: IntegrationConnectionSummary;
   message: string;

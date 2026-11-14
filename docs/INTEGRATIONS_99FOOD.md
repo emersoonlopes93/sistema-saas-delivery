@@ -19,8 +19,10 @@ Fontes consultadas durante o desenho da arquitetura:
 > **Separação explícita de APIs:** Este conector trata exclusivamente de pedidos, cardápio e status de loja da **99Food Open Platform / Open Delivery** — não confundir com a API logística **99Entrega** (despacho avulso de corridas).
 
 ### O que segue a especificação pública documentada
-1. **Autenticação OAuth 2.0 (`client_credentials` + vínculo de loja):**
-   - Exige `Client ID` e `Client Secret` emitidos pela 99Food para o parceiro integrador, além da autorização explícita do lojista no portal da loja para vincular o `external_store_id`.
+1. **Autorização e Vínculo de Loja (99Food Open Platform v1/v3):**
+   - Utiliza as credenciais de plataforma configuradas exclusivamente no backend (`NINE9FOOD_APP_ID`, `NINE9FOOD_CLIENT_SECRET`, `INTEGRATIONS_ENCRYPTION_KEY`), com geração de link oficial via `POST /v1/auth/authorizationpage/getUrl`, consulta assinada de lojas autorizadas via `POST /v3/auth/authorization/getAuthorizedShops`, vínculo via `POST /v3/auth/authorization/shopBind` e emissão/renovação de `auth_token` via `GET /v1/auth/authtoken/get` e `/v1/auth/authtoken/refresh`.
+   - **Separação rigorosa de ambientes:** `NINE9FOOD_API_BASE_URL` e `NINE9FOOD_AUTHORIZATION_API_BASE_URL` apontam para `https://openapi.99food.com` em produção; chamadas marcadas como `sandbox` exigem `NINE9FOOD_SANDBOX_BASE_URL` explícito e são bloqueadas caso não configurado (nunca há fallback silencioso de sandbox para produção).
+   - **Comprovação de controle e proteção multi-tenant:** como `getAuthorizedShops` lista globalmente lojas autorizadas para o `app_id` sem retornar `state` por sessão, o SaaS nunca vincula automaticamente uma loja apenas por aparecer na lista global; exige confirmação explícita do `shop_id` pelo lojista, consumo atômico single-use da sessão (`state`), bloqueio de lojas já vinculadas a outra integração/projeto (`bound_flag = 1` com `app_shop_id` divergente) e bloqueio cross-tenant.
 2. **Recepção Híbrida (Webhook Push + Reconciliação por Polling):**
    - **Webhook Push:** Assinatura HMAC-SHA256 sobre `{timestamp}.{rawBody}` comparada em tempo constante, exigindo segredo configurado e rejeitando requisições não autenticadas (`401`/`403`).
    - **Polling & Acknowledgment (modelo Open Delivery):** Ciclo `GET /v1/events:polling` seguido de `POST /v1/events/acknowledgment` para garantir entrega em caso de instabilidade transitória de webhook.
@@ -57,9 +59,9 @@ Enquanto a loja operar com `mode = 'sandbox_simulation'`, o sistema exibe explic
 ## 5. Evolução MVP-10.1 — Onboarding Self-Service e Identificação Determinística
 
 ### 5.1 Autorização Oficial e Endpoints 99Food
-- Credenciais de plataforma (`NINE9FOOD_OPENPLATFORM_APP_ID`, `NINE9FOOD_OPENPLATFORM_APP_SECRET`, `NINE9FOOD_WEBHOOK_SIGNING_SECRET`) permanecem exclusivamente no servidor, sem solicitação de segredos ou URLs técnicas ao tenant.
-- `Nine9FoodAdapter.getBaseUrl` utiliza `https://openapi.99food.com` como endpoint oficial da API 99Food e ignora overrides legados apontando para `openplatform.99app.com`.
-- Fluxo self-service protegido por nonce (`start` -> autorização oficial -> `verify` -> `bind`), com bloqueio de replay e conflito cross-tenant (`409`).
+- Credenciais e chaves de plataforma (`NINE9FOOD_APP_ID`, `NINE9FOOD_CLIENT_SECRET`, `INTEGRATIONS_ENCRYPTION_KEY`, `NINE9FOOD_API_BASE_URL`, `NINE9FOOD_AUTHORIZATION_API_BASE_URL`, `NINE9FOOD_SANDBOX_BASE_URL`) permanecem exclusivamente no servidor, sem solicitação de segredos ou URLs técnicas ao tenant.
+- `Nine9FoodAdapter.getBaseUrl` e `getAuthorizationBaseUrl` utilizam `https://openapi.99food.com` em produção, ignoram overrides legados apontando para `openplatform.99app.com`, e bloqueiam operações `sandbox` quando `NINE9FOOD_SANDBOX_BASE_URL` não está configurado.
+- Fluxo self-service protegido por `state` single-use com consumo atômico (CAS), comprovação explícita de controle do `shop_id` em modo oficial, preservação de estabelecimentos já vinculados a projetos legados (`bound_flag = 1`) e bloqueio de conflito cross-tenant (`409`).
 
 ### 5.2 Identificação Automática Determinística (`IntegrationCatalogResolver`)
 - Aplicada em `IntegrationsService.importNewExternalOrder` (reutilizável por `99food` e futuros conectores como `ifood`) dentro do escopo estrito `(tenantId, storeId)`:

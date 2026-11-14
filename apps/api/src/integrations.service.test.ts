@@ -135,26 +135,36 @@ test('Nine9FoodAdapter maps internal order statuses and handles live_api OAuth &
     oauthTokenExpiresAt: null,
   };
 
-  const failingFetch: typeof fetch = async () =>
-    new Response(JSON.stringify({ message: 'Service Unavailable' }), { status: 503 });
+  const prevSandboxUrl = process.env.NINE9FOOD_SANDBOX_BASE_URL;
+  process.env.NINE9FOOD_SANDBOX_BASE_URL = 'https://sandbox.openapi.99food.com';
+  try {
+    const failingFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ message: 'Service Unavailable' }), { status: 503 });
 
-  const failRes = await adapter.dispatchOrderStatusSync(
-    creds,
-    { externalOrderId: '99F-100', internalStatus: 'accepted' },
-    failingFetch,
-  );
-  assert.equal(failRes.ok, false);
-  assert.equal(failRes.httpStatus, 503);
-  assert.equal(failRes.externalAction, 'confirm');
+    const failRes = await adapter.dispatchOrderStatusSync(
+      creds,
+      { externalOrderId: '99F-100', internalStatus: 'accepted' },
+      failingFetch,
+    );
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.httpStatus, 503);
+    assert.equal(failRes.externalAction, 'confirm');
 
-  const okFetch: typeof fetch = async () => new Response(null, { status: 204 });
-  const okRes = await adapter.dispatchOrderStatusSync(
-    creds,
-    { externalOrderId: '99F-100', internalStatus: 'ready' },
-    okFetch,
-  );
-  assert.equal(okRes.ok, true);
-  assert.equal(okRes.externalAction, 'readyForPickup');
+    const okFetch: typeof fetch = async (url) => {
+      assert.ok(String(url).startsWith('https://sandbox.openapi.99food.com/'));
+      return new Response(null, { status: 204 });
+    };
+    const okRes = await adapter.dispatchOrderStatusSync(
+      creds,
+      { externalOrderId: '99F-100', internalStatus: 'ready' },
+      okFetch,
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.externalAction, 'readyForPickup');
+  } finally {
+    if (prevSandboxUrl === undefined) delete process.env.NINE9FOOD_SANDBOX_BASE_URL;
+    else process.env.NINE9FOOD_SANDBOX_BASE_URL = prevSandboxUrl;
+  }
 });
 
 test('IntegrationsService never leaks secrets in sanitized connection responses and validates live_api requirements', async () => {
@@ -765,7 +775,7 @@ test('Nine9FoodAdapter signs openapi.99food.com MD5 contracts, preserves 64-bit 
     let capturedUrl = '';
     let capturedBody = '';
     const getUrlRes = await adapter.getAuthorizationUrl(
-      { appShopId: CONN_ID, state: 'nonce-12345678' },
+      { appShopId: CONN_ID, state: 'nonce-12345678', environment: 'production' },
       async (url, init) => {
         capturedUrl = String(url);
         capturedBody = String(init?.body ?? '');
@@ -988,10 +998,20 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
     environment: 'production',
   });
 
-  // D. Cross-tenant shop conflict blocked
+  // D. Cross-tenant shop conflict blocked on bind (verify never exposes or auto-binds global shops)
   mode = 'cross_tenant';
+  const crossVerifyRes = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    state: started2.state,
+  });
+  assert.equal(crossVerifyRes.authorized, false);
+  assert.equal(crossVerifyRes.state, 'AUTHORIZED_SHOP_SELECTION_REQUIRED');
+  assert.equal(crossVerifyRes.candidates.length, 0);
   await assert.rejects(
-    () => svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { state: started2.state }),
+    () =>
+      svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+        shopId: 'shop-owned-by-other-tenant',
+        state: started2.state,
+      }),
     ConflictException,
   );
 
@@ -1002,14 +1022,15 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
     BadRequestException,
   );
 
-  // F. Multiple authorized shops require explicit user selection
+  // F. Multiple authorized shops require explicit shop_id proof without leaking global list
   mode = 'multiple';
   const multiRes = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
     state: started2.state,
   });
   assert.equal(multiRes.authorized, false);
   assert.equal(multiRes.state, 'AUTHORIZED_SHOP_SELECTION_REQUIRED');
-  assert.equal(multiRes.candidates.length, 2);
+  assert.equal(multiRes.requiresShopIdConfirmation, true);
+  assert.equal(multiRes.candidates.length, 0);
 
   const boundRes = await svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
     shopId: 'shop-2',
@@ -1039,7 +1060,7 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
   assert.equal(reconnected.status, 'connected');
   assert.equal(reconnected.externalStoreName, 'Filial Sul');
 
-  // I. Single authorized shop auto-binds immediately on verify
+  // I. Single unbound shop in global app list NEVER auto-binds in live mode
   mode = 'single';
   const started3 = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
     environment: 'production',
@@ -1047,9 +1068,10 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
   const singleRes = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
     state: started3.state,
   });
-  assert.equal(singleRes.authorized, true);
-  assert.equal(singleRes.state, 'CONNECTED');
-  assert.equal(singleRes.connection.externalStoreName, 'Pizzaria Oficial');
+  assert.equal(singleRes.authorized, false);
+  assert.equal(singleRes.state, 'AUTHORIZED_SHOP_SELECTION_REQUIRED');
+  assert.equal(singleRes.requiresShopIdConfirmation, true);
+  assert.equal(singleRes.candidates.length, 0);
 
   // J. RBAC permissions enforced on new self-service controller endpoints
   const reflector = new Reflector();
@@ -1460,6 +1482,223 @@ test('CatalogService enforces case-insensitive uniqueness on product internal_co
       }),
     ConflictException,
   );
+});
+
+test('PR #19 security regressions: legacy project protection, single-use atomic CAS concurrency, expired/missing state, sandbox isolation, missing credentials, and legitimate reconnect', async () => {
+  // 1. Sandbox without configured endpoint NEVER falls back to production
+  const prevSandbox = process.env.NINE9FOOD_SANDBOX_BASE_URL;
+  const prevAuthSandbox = process.env.NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL;
+  const prevAppId = process.env.NINE9FOOD_APP_ID;
+  const prevSecret = process.env.NINE9FOOD_CLIENT_SECRET;
+  try {
+    delete process.env.NINE9FOOD_SANDBOX_BASE_URL;
+    delete process.env.NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL;
+    const realAdapter = new Nine9FoodAdapter();
+    assert.equal(realAdapter.hasSandboxEndpoint(), false);
+    assert.throws(() => realAdapter.getBaseUrl('sandbox'), ConflictException);
+    assert.throws(() => realAdapter.getAuthorizationBaseUrl('sandbox'), ConflictException);
+
+    // Missing platform credentials -> hasPlatformCredentials() is false (simulation mode only)
+    delete process.env.NINE9FOOD_APP_ID;
+    delete process.env.NINE9FOOD_CLIENT_SECRET;
+    assert.equal(realAdapter.hasPlatformCredentials(), false);
+    const simUrl = await realAdapter.getAuthorizationUrl({
+      appShopId: CONN_ID,
+      state: 'sim-state-1234',
+      environment: 'sandbox',
+    });
+    assert.equal(simUrl.ok, true);
+    assert.equal(simUrl.simulated, true);
+  } finally {
+    if (prevSandbox === undefined) delete process.env.NINE9FOOD_SANDBOX_BASE_URL;
+    else process.env.NINE9FOOD_SANDBOX_BASE_URL = prevSandbox;
+    if (prevAuthSandbox === undefined) delete process.env.NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL;
+    else process.env.NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL = prevAuthSandbox;
+    if (prevAppId === undefined) delete process.env.NINE9FOOD_APP_ID;
+    else process.env.NINE9FOOD_APP_ID = prevAppId;
+    if (prevSecret === undefined) delete process.env.NINE9FOOD_CLIENT_SECRET;
+    else process.env.NINE9FOOD_CLIENT_SECRET = prevSecret;
+  }
+
+  // 2. Live-mode service security harness with atomic CAS emulation
+  let connRow: any = null;
+  let bindCalls = 0;
+  let sandboxConfigured = false;
+  let shopsList: Array<{ shopId: string; shopName: string | null; boundFlag: 0 | 1; appShopId: string | null }> = [];
+
+  const casDb: any = {
+    from: (table: string) => {
+      if (table === 'integration_connections') {
+        let eqFilters: Array<[string, unknown]> = [];
+        let pendingPatch: Record<string, unknown> | null = null;
+        let isSelect = false;
+        const builder: any = {
+          select: () => {
+            isSelect = true;
+            return builder;
+          },
+          upsert: (payload: any) => {
+            connRow = {
+              id: CONN_ID,
+              client_id: null,
+              client_secret_enc: null,
+              webhook_secret_enc: null,
+              oauth_access_token_enc: null,
+              oauth_token_expires_at: null,
+              last_sync_at: null,
+              updated_at: new Date().toISOString(),
+              ...connRow,
+              ...payload,
+            };
+            return builder;
+          },
+          update: (patch: any) => {
+            pendingPatch = patch;
+            return builder;
+          },
+          eq: (col: string, val: unknown) => {
+            eqFilters.push([col, val]);
+            return builder;
+          },
+          limit: () => builder,
+          maybeSingle: async () => {
+            if (pendingPatch) {
+              if (!connRow) return { data: null, error: null };
+              const matches = eqFilters.every(([col, val]) => (connRow[col] ?? null) === (val ?? null));
+              if (!matches) return { data: null, error: null };
+              connRow = { ...connRow, ...pendingPatch, updated_at: new Date().toISOString() };
+              return { data: connRow, error: null };
+            }
+            return { data: connRow, error: null };
+          },
+          single: async () => {
+            if (pendingPatch && connRow) {
+              connRow = { ...connRow, ...pendingPatch, updated_at: new Date().toISOString() };
+            }
+            return { data: connRow, error: null };
+          },
+          then: (resolve: (val: any) => void) => {
+            if (isSelect && eqFilters.some(([col]) => col === 'provider')) {
+              resolve({ data: connRow ? [connRow] : [], error: null });
+              return;
+            }
+            resolve({ data: connRow, error: null });
+          },
+        };
+        return builder;
+      }
+      return createBuilder({ data: null, error: null });
+    },
+  };
+
+  const liveAdapterStub: any = {
+    hasPlatformCredentials: () => true,
+    hasSandboxEndpoint: () => sandboxConfigured,
+    getPlatformCredentials: () => ({ appId: 'app-id-123', appSecret: 'secret-123' }),
+    getAuthorizationUrl: async () => ({
+      ok: true,
+      simulated: false,
+      authorizationUrl: 'https://openapi.99food.com/auth',
+    }),
+    getAuthorizedShops: async () => ({
+      ok: true,
+      simulated: false,
+      shops: shopsList,
+    }),
+    bindShop: async ({ shopId }: { shopId: string }) => {
+      bindCalls += 1;
+      return {
+        ok: true,
+        shopId,
+        shopName: `Loja ${shopId}`,
+        authToken: `tok-${shopId}`,
+        tokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      };
+    },
+    getOrRefreshShopAuthToken: async () => ({
+      ok: true,
+      authToken: 'refreshed-legit-token',
+      tokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    }),
+  };
+
+  const svc = new IntegrationsService({ getAdminClient: () => casDb } as any, liveAdapterStub);
+
+  // 2a. Sandbox blocked when NINE9FOOD_SANDBOX_BASE_URL is not configured
+  sandboxConfigured = false;
+  await assert.rejects(
+    () => svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { environment: 'sandbox' }),
+    ConflictException,
+  );
+
+  // 2b. Start in production (or sandbox when configured)
+  const started = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    environment: 'production',
+  });
+
+  // 2c. Legacy project's bound shop (boundFlag=1, appShopId=null or other app_shop_id) is NEVER bound/reassigned
+  shopsList = [{ shopId: 'legacy-shop-999', shopName: 'Projeto Antigo', boundFlag: 1, appShopId: null }];
+  await assert.rejects(
+    () =>
+      svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+        shopId: 'legacy-shop-999',
+        state: started.state,
+      }),
+    ConflictException,
+  );
+  assert.equal(bindCalls, 0);
+
+  // 2d. Missing / expired state blocked
+  await assert.rejects(
+    () =>
+      svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+        state: '' as any,
+      }),
+    ForbiddenException,
+  );
+  const savedEnc = connRow.oauth_refresh_token_enc;
+  connRow.oauth_refresh_token_enc = encryptIntegrationSecret(
+    JSON.stringify({ state: started.state, expiresAt: new Date(Date.now() - 10_000).toISOString() }),
+    { tenantId: TENANT_ID, storeId: STORE_ID, provider: '99food', field: 'oauth_refresh_token_enc' },
+  );
+  await assert.rejects(
+    () =>
+      svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+        state: started.state,
+      }),
+    ConflictException,
+  );
+  connRow.oauth_refresh_token_enc = savedEnc;
+
+  // 2e. Concurrent bind attempts: only 1 succeeds atomically, the other fails with ConflictException
+  shopsList = [{ shopId: 'legit-shop-01', shopName: 'Minha Loja', boundFlag: 0, appShopId: null }];
+  const [res1, res2] = await Promise.allSettled([
+    svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+      shopId: 'legit-shop-01',
+      state: started.state,
+    }),
+    svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+      shopId: 'legit-shop-01',
+      state: started.state,
+    }),
+  ]);
+  const fulfilled = [res1, res2].filter((r) => r.status === 'fulfilled');
+  const rejected = [res1, res2].filter((r) => r.status === 'rejected');
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.equal(bindCalls, 1);
+
+  // 2f. Legitimate reconnection when 99Food already reports boundFlag=1 & appShopId=conn.id
+  const startedReauth = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    environment: 'production',
+  });
+  shopsList = [{ shopId: 'legit-shop-01', shopName: 'Minha Loja', boundFlag: 1, appShopId: CONN_ID }];
+  const reauthVerify = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    state: startedReauth.state,
+  });
+  assert.equal(reauthVerify.authorized, true);
+  assert.equal(reauthVerify.state, 'CONNECTED');
+  assert.equal(reauthVerify.connection.externalStoreId, 'legit-shop-01');
 });
 
 

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   IntegrationEnvironment,
@@ -106,9 +106,22 @@ export class Nine9FoodAdapter {
     return Boolean(appId && appSecret);
   }
 
+  hasSandboxEndpoint(): boolean {
+    return Boolean(
+      process.env.NINE9FOOD_SANDBOX_BASE_URL?.trim() ||
+        process.env.NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL?.trim(),
+    );
+  }
+
   getBaseUrl(environment: IntegrationEnvironment): string {
-    if (environment === 'sandbox' && process.env.NINE9FOOD_SANDBOX_BASE_URL?.trim()) {
-      return process.env.NINE9FOOD_SANDBOX_BASE_URL.trim().replace(/\/$/, '');
+    if (environment === 'sandbox') {
+      const sandboxUrl = process.env.NINE9FOOD_SANDBOX_BASE_URL?.trim();
+      if (!sandboxUrl) {
+        throw new ConflictException(
+          'Ambiente sandbox da 99Food não possui endpoint configurado (NINE9FOOD_SANDBOX_BASE_URL). Operação bloqueada para impedir chamadas acidentais à produção.',
+        );
+      }
+      return sandboxUrl.replace(/\/$/, '');
     }
     const legacyUrl = process.env.NINE9FOOD_OPENPLATFORM_BASE_URL?.trim();
     const configured =
@@ -119,12 +132,23 @@ export class Nine9FoodAdapter {
     return configured.replace(/\/$/, '');
   }
 
-  getAuthorizationBaseUrl(environment: IntegrationEnvironment = 'production'): string {
+  getAuthorizationBaseUrl(environment: IntegrationEnvironment = 'sandbox'): string {
+    if (environment === 'sandbox') {
+      const sandboxAuthUrl =
+        process.env.NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL?.trim() ||
+        process.env.NINE9FOOD_SANDBOX_BASE_URL?.trim();
+      if (!sandboxAuthUrl) {
+        throw new ConflictException(
+          'Ambiente sandbox da 99Food não possui endpoint de autorização configurado (NINE9FOOD_SANDBOX_BASE_URL). Operação bloqueada para impedir chamadas acidentais à produção.',
+        );
+      }
+      return sandboxAuthUrl.replace(/\/$/, '');
+    }
     const explicit =
       process.env.NINE9FOOD_AUTHORIZATION_API_BASE_URL?.trim() ||
       process.env.MARKETPLACE_99FOOD_AUTHORIZATION_API_BASE_URL?.trim();
     if (explicit) return explicit.replace(/\/$/, '');
-    return this.getBaseUrl(environment);
+    return this.getBaseUrl('production');
   }
 
   private jsonIdentifier(value: string): string {
@@ -310,7 +334,7 @@ export class Nine9FoodAdapter {
       };
     }
 
-    const baseUrl = this.getAuthorizationBaseUrl(input.environment ?? 'production');
+    const baseUrl = this.getAuthorizationBaseUrl(input.environment ?? 'sandbox');
     try {
       const response = await fetchFn(`${baseUrl}/v1/auth/authorizationpage/getUrl`, {
         method: 'POST',
@@ -380,7 +404,7 @@ export class Nine9FoodAdapter {
       };
     }
 
-    const baseUrl = this.getAuthorizationBaseUrl(input.environment ?? 'production');
+    const baseUrl = this.getAuthorizationBaseUrl(input.environment ?? 'sandbox');
     const timestamp = Math.floor(Date.now() / 1000).toString();
     const sign = this.signParameters({ app_id: appId, timestamp }, appSecret);
 
@@ -494,7 +518,7 @@ export class Nine9FoodAdapter {
       };
     }
 
-    const baseUrl = this.getAuthorizationBaseUrl(input.environment ?? 'production');
+    const baseUrl = this.getAuthorizationBaseUrl(input.environment ?? 'sandbox');
     const timestamp = Math.floor(Date.now() / 1000).toString();
     const sign = this.signParameters(
       {
@@ -604,7 +628,7 @@ export class Nine9FoodAdapter {
       };
     }
 
-    const baseUrl = this.getBaseUrl(input.environment ?? 'production');
+    const baseUrl = this.getBaseUrl(input.environment ?? 'sandbox');
     const callTokenEndpoint = async (path: '/v1/auth/authtoken/get' | '/v1/auth/authtoken/refresh') => {
       const url = new URL(`${baseUrl}${path}`);
       url.searchParams.set('app_id', appId);

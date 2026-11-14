@@ -137,6 +137,10 @@ export class IntegrationsService {
         lastSyncAt: null,
         lastError: null,
         updatedAt: null,
+        sandboxEndpointConfigured:
+          typeof this.nine9Food.hasSandboxEndpoint === 'function'
+            ? this.nine9Food.hasSandboxEndpoint()
+            : false,
       };
     }
 
@@ -166,6 +170,10 @@ export class IntegrationsService {
       lastSyncAt: row.last_sync_at ?? null,
       lastError: row.last_error ?? null,
       updatedAt: row.updated_at ?? null,
+      sandboxEndpointConfigured:
+        typeof this.nine9Food.hasSandboxEndpoint === 'function'
+          ? this.nine9Food.hasSandboxEndpoint()
+          : false,
     };
   }
 
@@ -380,6 +388,13 @@ export class IntegrationsService {
       );
     }
 
+    if (input.enabled && input.mode === 'live_api') {
+      this.assertEnvironmentReady(input.environment, true);
+    }
+    if (nextExternalStoreId) {
+      await this.assertNoCrossTenantShopConflict(tenantId, storeId, nextExternalStoreId);
+    }
+
     let nextStatus: IntegrationConnectionSummary['status'] = 'awaiting_authorization';
     let encryptedOAuthToken: string | null = existing?.oauth_access_token_enc ?? null;
     let tokenExpiresAt: string | null = existing?.oauth_token_expires_at ?? null;
@@ -542,7 +557,7 @@ export class IntegrationsService {
     const conflict = rows.find(
       (row: any) =>
         row &&
-        row.status === 'connected' &&
+        (row.status === 'connected' || row.status === 'awaiting_authorization') &&
         row.external_store_id === externalShopId &&
         (String(row.tenant_id) !== tenantId || String(row.store_id) !== storeId),
     );
@@ -552,6 +567,44 @@ export class IntegrationsService {
         'Este estabelecimento da 99Food já está vinculado a outra loja.',
       );
     }
+  }
+
+  private assertEnvironmentReady(environment: 'sandbox' | 'production', isLiveMode: boolean): void {
+    if (
+      environment === 'sandbox' &&
+      isLiveMode &&
+      typeof this.nine9Food.hasSandboxEndpoint === 'function' &&
+      !this.nine9Food.hasSandboxEndpoint()
+    ) {
+      throw new ConflictException(
+        'Ambiente sandbox da 99Food não possui endpoint configurado nesta conta (NINE9FOOD_SANDBOX_BASE_URL). Operação bloqueada para evitar chamadas acidentais à produção.',
+      );
+    }
+  }
+
+  private async consumePendingSessionAtomically(conn: any, tenantId: string): Promise<any> {
+    if (!conn?.oauth_refresh_token_enc) {
+      throw new ConflictException(
+        'Sessão de autorização já consumida ou ausente. Gere um novo link de conexão.',
+      );
+    }
+
+    const { data: claimed, error } = await this.db
+      .from('integration_connections')
+      .update({ oauth_refresh_token_enc: null })
+      .eq('id', conn.id)
+      .eq('tenant_id', tenantId)
+      .eq('oauth_refresh_token_enc', conn.oauth_refresh_token_enc)
+      .select('*')
+      .maybeSingle();
+
+    if (error || !claimed) {
+      throw new ConflictException(
+        'Sessão de autorização já consumida ou em processamento concorrente. Gere um novo link de conexão.',
+      );
+    }
+
+    return claimed;
   }
 
   private validateAndDecodePendingSession(
@@ -585,9 +638,9 @@ export class IntegrationsService {
       );
     }
 
-    if (suppliedState && suppliedState !== parsed.state) {
+    if (!suppliedState || suppliedState !== parsed.state) {
       throw new ForbiddenException(
-        'Falha na verificação de segurança (state divergente). Gere um novo link de conexão.',
+        'Falha na verificação de segurança (state ausente ou divergente). Gere um novo link de conexão.',
       );
     }
 
@@ -611,6 +664,7 @@ export class IntegrationsService {
     simulatedOverride?: boolean,
   ): Promise<Verify99FoodAuthorizationResponse> {
     await this.assertNoCrossTenantShopConflict(tenantId, storeId, shopId);
+    await this.consumePendingSessionAtomically(conn, tenantId);
 
     const bindRes = await this.nine9Food.bindShop({
       appShopId: String(conn.id),
@@ -680,6 +734,9 @@ export class IntegrationsService {
     actorUserId: string,
     input: Start99FoodAuthorizationInput,
   ): Promise<Start99FoodAuthorizationResponse> {
+    const mode = this.nine9Food.hasPlatformCredentials() ? 'live_api' : 'sandbox_simulation';
+    this.assertEnvironmentReady(input.environment, mode === 'live_api');
+
     const { data: existing } = await this.db
       .from('integration_connections')
       .select('*')
@@ -695,7 +752,6 @@ export class IntegrationsService {
       this.secretContext(tenantId, storeId, 'oauth_refresh_token_enc'),
     );
 
-    const mode = this.nine9Food.hasPlatformCredentials() ? 'live_api' : 'sandbox_simulation';
     const upsertPayload = {
       tenant_id: tenantId,
       store_id: storeId,
@@ -803,9 +859,11 @@ export class IntegrationsService {
     }
 
     this.validateAndDecodePendingSession(conn, tenantId, storeId, input.state);
+    const env = conn.environment === 'production' ? 'production' : 'sandbox';
+    this.assertEnvironmentReady(env, conn.mode === 'live_api' || this.nine9Food.hasPlatformCredentials());
 
     const shopsRes = await this.nine9Food.getAuthorizedShops({
-      environment: conn.environment === 'production' ? 'production' : 'sandbox',
+      environment: env,
     });
 
     if (!shopsRes.ok) {
@@ -857,12 +915,18 @@ export class IntegrationsService {
 
     const ownBound = shops.find((s) => s.boundFlag === 1 && s.appShopId === String(conn.id));
     if (ownBound) {
+      if (conn.external_store_id && String(conn.external_store_id) !== ownBound.shopId) {
+        throw new ConflictException(
+          'O estabelecimento retornado pela 99Food diverge do estabelecimento originalmente vinculado a esta loja.',
+        );
+      }
+      await this.assertNoCrossTenantShopConflict(tenantId, storeId, ownBound.shopId);
       const tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
         appShopId: String(conn.id),
-        environment: conn.environment === 'production' ? 'production' : 'sandbox',
+        environment: env,
       });
       if (tokRes.ok && tokRes.authToken) {
-        await this.assertNoCrossTenantShopConflict(tenantId, storeId, ownBound.shopId);
+        await this.consumePendingSessionAtomically(conn, tenantId);
         const enc = encryptIntegrationSecret(
           tokRes.authToken,
           this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
@@ -907,6 +971,31 @@ export class IntegrationsService {
     }
 
     const unbound = shops.filter((s) => s.boundFlag !== 1);
+    if (!shopsRes.simulated) {
+      if (unbound.length > 0) {
+        return {
+          authorized: false,
+          state: 'AUTHORIZED_SHOP_SELECTION_REQUIRED',
+          requiresShopIdConfirmation: true,
+          candidates: [],
+          connection: this.sanitizeConnection(conn),
+          message:
+            'A API da 99Food não vincula automaticamente a sessão ao estabelecimento. Para comprovar o controle da sua loja sem expor estabelecimentos de terceiros, informe o ID da loja (shop_id) exibido no seu Portal 99Food.',
+          simulated: false,
+        };
+      }
+
+      return {
+        authorized: false,
+        state: 'AWAITING_AUTHORIZATION',
+        candidates: [],
+        connection: this.sanitizeConnection(conn),
+        message:
+          'Ainda não identificamos a autorização na 99Food. Conclua a autorização na aba da 99Food e clique em Confirmar autorização.',
+        simulated: false,
+      };
+    }
+
     if (unbound.length === 1) {
       return this.completeShopBind(
         conn,
@@ -915,7 +1004,7 @@ export class IntegrationsService {
         actorUserId,
         unbound[0].shopId,
         unbound[0].shopName,
-        shopsRes.simulated,
+        true,
       );
     }
 
@@ -926,8 +1015,8 @@ export class IntegrationsService {
         candidates: unbound.map((s) => ({ shopId: s.shopId, shopName: s.shopName })),
         connection: this.sanitizeConnection(conn),
         message:
-          'Encontramos mais de um estabelecimento autorizado na sua conta. Escolha qual corresponde a esta loja.',
-        simulated: shopsRes.simulated,
+          'Encontramos mais de um estabelecimento autorizado na simulação local. Escolha qual corresponde a esta loja.',
+        simulated: true,
       };
     }
 
@@ -960,11 +1049,14 @@ export class IntegrationsService {
       throw new NotFoundException('Conexão 99Food não iniciada para esta loja.');
     }
 
+    const env = conn.environment === 'production' ? 'production' : 'sandbox';
+    this.assertEnvironmentReady(env, conn.mode === 'live_api' || this.nine9Food.hasPlatformCredentials());
     this.validateAndDecodePendingSession(conn, tenantId, storeId, input.state);
+    await this.assertNoCrossTenantShopConflict(tenantId, storeId, input.shopId);
 
     let resolvedShopName: string | null = input.shopName ?? null;
     const shopsRes = await this.nine9Food.getAuthorizedShops({
-      environment: conn.environment === 'production' ? 'production' : 'sandbox',
+      environment: env,
     });
 
     if (!shopsRes.ok) {
@@ -977,13 +1069,60 @@ export class IntegrationsService {
       const matched = shopsRes.shops.find((s) => s.shopId === input.shopId);
       if (!matched) {
         throw new ConflictException(
-          'O estabelecimento selecionado não aparece mais como autorizado. Atualize a lista e tente novamente.',
+          'O estabelecimento informado não aparece como autorizado para este aplicativo na 99Food. Conclua a autorização oficial e confira o shop_id no seu Portal 99Food.',
         );
       }
-      if (matched.boundFlag === 1 && matched.appShopId && matched.appShopId !== String(conn.id)) {
+      if (matched.boundFlag === 1 && matched.appShopId !== String(conn.id)) {
         throw new ConflictException(
-          'Este estabelecimento da 99Food já está vinculado a outra integração.',
+          'Este estabelecimento da 99Food já está vinculado a outra integração ou projeto.',
         );
+      }
+      if (matched.boundFlag === 1 && matched.appShopId === String(conn.id)) {
+        const tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
+          appShopId: String(conn.id),
+          environment: env,
+        });
+        if (!tokRes.ok || !tokRes.authToken) {
+          throw new ConflictException(
+            tokRes.errorMessage ?? 'Não foi possível obter token para o estabelecimento já vinculado.',
+          );
+        }
+        await this.consumePendingSessionAtomically(conn, tenantId);
+        const enc = encryptIntegrationSecret(
+          tokRes.authToken,
+          this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
+        );
+        const nextName = matched.shopName ?? resolvedShopName ?? conn.external_store_name ?? `Loja 99Food ${matched.shopId}`;
+        const { data: updated, error: updErr } = await this.db
+          .from('integration_connections')
+          .update({
+            status: 'connected',
+            enabled: true,
+            external_store_id: matched.shopId,
+            external_store_name: nextName,
+            oauth_access_token_enc: enc,
+            oauth_refresh_token_enc: null,
+            oauth_token_expires_at: tokRes.tokenExpiresAt ?? null,
+            last_sync_at: new Date().toISOString(),
+            last_error: null,
+          })
+          .eq('id', conn.id)
+          .eq('tenant_id', tenantId)
+          .select('*')
+          .single();
+
+        if (updErr || !updated) {
+          throw new InternalServerErrorException('Não foi possível concluir a reconexão da loja 99Food');
+        }
+
+        return {
+          authorized: true,
+          state: 'CONNECTED',
+          candidates: [],
+          connection: this.sanitizeConnection(updated),
+          message: 'Sua loja foi reconectada com sucesso à 99Food.',
+          simulated: false,
+        };
       }
       resolvedShopName = matched.shopName ?? resolvedShopName;
     }
@@ -1027,9 +1166,11 @@ export class IntegrationsService {
     let nextToken: string;
     let nextExpiresAt: string | null = conn.oauth_token_expires_at ?? null;
     if (this.nine9Food.hasPlatformCredentials() || conn.mode === 'live_api') {
+      const env = conn.environment === 'production' ? 'production' : 'sandbox';
+      this.assertEnvironmentReady(env, true);
       const tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
         appShopId: String(conn.id),
-        environment: conn.environment === 'production' ? 'production' : 'sandbox',
+        environment: env,
       });
       if (!tokRes.ok || !tokRes.authToken) {
         const msg =
@@ -1095,6 +1236,11 @@ export class IntegrationsService {
       .maybeSingle();
 
     if (input.externalStoreId) {
+      if (this.nine9Food.hasPlatformCredentials() || existing?.mode === 'live_api') {
+        throw new ForbiddenException(
+          'Em modo de API oficial, o estabelecimento deve ser vinculado exclusivamente pelo fluxo de autorização 99Food.',
+        );
+      }
       await this.assertNoCrossTenantShopConflict(tenantId, storeId, input.externalStoreId);
     }
 

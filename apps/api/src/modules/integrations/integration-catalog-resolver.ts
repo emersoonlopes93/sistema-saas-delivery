@@ -59,10 +59,10 @@ export interface ResolvedOrderItem {
   notes: string | null;
   isUnmapped: boolean;
   resolutionSource:
-    | 'explicit_mapping'
-    | 'auto_variant_sku'
-    | 'auto_product_code'
-    | 'unresolved';
+  | 'explicit_mapping'
+  | 'auto_variant_sku'
+  | 'auto_product_code'
+  | 'unresolved';
   resolutionReason: ResolutionReason | null;
   modifiers: ResolvedOrderModifier[];
 }
@@ -123,7 +123,7 @@ function normCode(value: unknown): string | null {
  * 4. Restringe toda resolução ao par `(tenantId, storeId)`.
  */
 export class IntegrationCatalogResolver {
-  constructor(private readonly db: any) {}
+  constructor(private readonly db: any) { }
 
   async resolveOrderItems(params: {
     tenantId: string;
@@ -529,9 +529,9 @@ export class IntegrationCatalogResolver {
     isVariantAvailableInStore: (variantId: string) => boolean;
   }):
     | {
-        matched: { product: CatalogProductRow; variant: CatalogVariantRow };
-        source: 'auto_variant_sku' | 'auto_product_code';
-      }
+      matched: { product: CatalogProductRow; variant: CatalogVariantRow };
+      source: 'auto_variant_sku' | 'auto_product_code';
+    }
     | { matched: null; reason: ResolutionReason } {
     const {
       productCode,
@@ -552,9 +552,9 @@ export class IntegrationCatalogResolver {
       const p = productById.get(String(v.product_id));
       return Boolean(
         p &&
-          p.status === 'active' &&
-          v.active === true &&
-          isVariantAvailableInStore(String(v.id)),
+        p.status === 'active' &&
+        v.active === true &&
+        isVariantAvailableInStore(String(v.id)),
       );
     };
 
@@ -567,9 +567,9 @@ export class IntegrationCatalogResolver {
         exactVarMatches.length > 0
           ? exactVarMatches
           : catalogVariants.filter(
-              (v) =>
-                v.sku?.trim().toLowerCase() === variantCode.toLowerCase() && isVariantEligible(v),
-            );
+            (v) =>
+              v.sku?.trim().toLowerCase() === variantCode.toLowerCase() && isVariantEligible(v),
+          );
 
       if (caseInsensitiveVarMatches.length > 1) {
         return { matched: null, reason: 'duplicate_code' };
@@ -625,8 +625,8 @@ export class IntegrationCatalogResolver {
       exactSkuVariants.length > 0
         ? exactSkuVariants
         : catalogVariants.filter(
-            (v) => v.sku?.trim().toLowerCase() === codeLower && isVariantEligible(v),
-          );
+          (v) => v.sku?.trim().toLowerCase() === codeLower && isVariantEligible(v),
+        );
 
     // Também verifica produtos cujo `internal_code` bate exatamente
     const exactCodeProducts = activeProducts.filter((p) => p.internal_code?.trim() === code);
@@ -753,4 +753,3 @@ export class IntegrationCatalogResolver {
     }
   }
 }
-
