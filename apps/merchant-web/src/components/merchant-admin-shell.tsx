@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Activity, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, GitMerge, LayoutDashboard, Link2, LogOut, Megaphone, Menu, Package, Plug, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X } from 'lucide-react';
+import { ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LogOut, Megaphone, Menu, Package, Plug, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import type { RoleCode } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -150,10 +150,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     { href: '/marketing/coupons', label: 'Cupons', icon: TicketPercent, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
     { href: '/marketing/loyalty', label: 'Cashback e pontos', icon: Award, show: crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW) },
     { href: '/marketing/segments', label: 'Segmentos e campanhas', icon: Megaphone, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
-    { href: '/integrations', label: 'Hub de integrações', icon: Plug, show: integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW) },
-    { href: '/integrations/99food', label: '99Food', icon: Link2, show: integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW) },
-    { href: '/integrations/events', label: 'Sincronizações', icon: Activity, show: integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW) },
-    { href: '/integrations/mappings', label: 'Mapeamentos', icon: GitMerge, show: integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW) },
+    { href: '/integrations', label: 'Integrações', icon: Plug, show: integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW) },
     { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
     { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
     { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },

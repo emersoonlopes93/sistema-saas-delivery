@@ -6,19 +6,24 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Put,
   Query,
   UseGuards,
 } from '@nestjs/common';
 import {
+  bind99FoodShopSchema,
   integrationEventsQuerySchema,
   integrationMappingsQuerySchema,
   simulate99FoodOrderSchema,
+  start99FoodAuthorizationSchema,
   syncAvailabilitySchema,
   trigger99FoodPollSchema,
+  update99FoodOperationalSettingsSchema,
   upsert99FoodConnectionSchema,
   upsertIntegrationProductMappingSchema,
+  verify99FoodAuthorizationSchema,
 } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
@@ -73,6 +78,88 @@ export class IntegrationsController {
     @CurrentUser() user: any,
   ) {
     return this.integrations.disconnect99Food(tenant.id, store.id, user.id);
+  }
+
+  @Post('99food/self-service/start')
+  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
+  async start99FoodSelfService(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+    @Body() body: unknown,
+  ) {
+    const parsed = start99FoodAuthorizationSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Parâmetros inválidos para iniciar conexão com a 99Food',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.integrations.start99FoodSelfService(tenant.id, store.id, user.id, parsed.data);
+  }
+
+  @Post('99food/self-service/verify')
+  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
+  async verify99FoodSelfService(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+    @Body() body: unknown,
+  ) {
+    const parsed = verify99FoodAuthorizationSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Parâmetros inválidos ao verificar autorização da 99Food',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.integrations.verify99FoodSelfService(tenant.id, store.id, user.id, parsed.data);
+  }
+
+  @Post('99food/self-service/bind')
+  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
+  async bind99FoodSelfServiceShop(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+    @Body() body: unknown,
+  ) {
+    const parsed = bind99FoodShopSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Seleção de loja 99Food inválida',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.integrations.bind99FoodSelfServiceShop(tenant.id, store.id, user.id, parsed.data);
+  }
+
+  @Post('99food/reconnect')
+  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
+  async reconnect99Food(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+  ) {
+    return this.integrations.reconnect99Food(tenant.id, store.id, user.id);
+  }
+
+  @Patch('99food/settings')
+  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
+  async update99FoodSettings(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+    @Body() body: unknown,
+  ) {
+    const parsed = update99FoodOperationalSettingsSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Configurações operacionais 99Food inválidas',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.integrations.update99FoodOperationalSettings(tenant.id, store.id, user.id, parsed.data);
   }
 
   @Post('99food/poll')

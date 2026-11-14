@@ -20,6 +20,7 @@ export class IntegrationsWebhookController {
   async receiveWebhook(
     @Param('connectionId', ParseUUIDPipe) connectionId: string,
     @Headers('x-99food-signature') nine9Sig: string | undefined,
+    @Headers('didi-header-sign') didiSig: string | undefined,
     @Headers('x-signature') genericSig: string | undefined,
     @Headers('x-99food-timestamp') nine9Ts: string | undefined,
     @Headers('x-timestamp') genericTs: string | undefined,
@@ -36,6 +37,7 @@ export class IntegrationsWebhookController {
       connectionId,
       rawBody,
       signatureHeader: nine9Sig ?? genericSig,
+      didiSignatureHeader: didiSig,
       timestampHeader: nine9Ts ?? genericTs,
       body: req.body,
     });

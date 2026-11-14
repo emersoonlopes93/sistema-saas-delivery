@@ -655,6 +655,7 @@ test('IntegrationsService persists encrypted secrets at rest (never plaintext) a
   };
 
   const adapterStub: any = {
+    hasPlatformCredentials: () => false,
     obtainOAuthToken: async () => ({
       ok: true,
       simulated: false,
@@ -712,5 +713,359 @@ test('IntegrationsService persists encrypted secrets at rest (never plaintext) a
   });
 
   assert.equal(resConnected.status, 'connected');
+});
+
+test('Nine9FoodAdapter signs openapi.99food.com MD5 contracts, preserves 64-bit shop_id, validates didi-header-sign and handles getUrl/getAuthorizedShops/shopBind', async () => {
+  const prevAppId = process.env.NINE9FOOD_APP_ID;
+  const prevSecret = process.env.NINE9FOOD_CLIENT_SECRET;
+  const prevBase = process.env.NINE9FOOD_AUTHORIZATION_API_BASE_URL;
+  process.env.NINE9FOOD_APP_ID = '900123456789012345';
+  process.env.NINE9FOOD_CLIENT_SECRET = 'platform-app-secret-never-exposed';
+  process.env.NINE9FOOD_AUTHORIZATION_API_BASE_URL = 'https://openapi.99food.com';
+
+  try {
+    const adapter = new Nine9FoodAdapter();
+    assert.equal(adapter.hasPlatformCredentials(), true);
+
+    // 1. Parameter MD5 signing with ASCII sort and Array literal
+    const sign = adapter.signParameters(
+      {
+        timestamp: '1700000000',
+        app_id: '900123456789012345',
+        shop_infos: [{ shop_id: '72057594037927999', app_shop_id: CONN_ID }],
+        empty_ignored: '',
+      },
+      'platform-app-secret-never-exposed',
+    );
+    assert.match(sign, /^[0-9a-f]{32}$/);
+
+    // 2. Official webhook signature verification (didi-header-sign MD5)
+    const rawWebhook = JSON.stringify({ order_id: '1234567890123456789', type: 'orderNew' });
+    const didiSig = adapter.computeDidiWebhookSignature(rawWebhook, 'platform-app-secret-never-exposed');
+    assert.deepEqual(
+      adapter.verifyWebhookSignature({
+        rawBody: rawWebhook,
+        didiSignatureHeader: didiSig,
+        secret: 'platform-app-secret-never-exposed',
+      }),
+      { valid: true },
+    );
+    assert.deepEqual(
+      adapter.verifyWebhookSignature({
+        rawBody: rawWebhook.replace('orderNew', 'orderCancel'),
+        didiSignatureHeader: didiSig,
+        secret: 'platform-app-secret-never-exposed',
+      }),
+      { valid: false, reason: 'signature_mismatch' },
+    );
+
+    // 3. getUrl on openapi.99food.com
+    let capturedUrl = '';
+    let capturedBody = '';
+    const getUrlRes = await adapter.getAuthorizationUrl(
+      { appShopId: CONN_ID, state: 'nonce-12345678' },
+      async (url, init) => {
+        capturedUrl = String(url);
+        capturedBody = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({ errno: 0, errmsg: 'ok', data: 'https://open.99food.com/auth?t=xyz' }),
+          { status: 200 },
+        );
+      },
+    );
+    assert.equal(capturedUrl, 'https://openapi.99food.com/v1/auth/authorizationpage/getUrl');
+    assert.equal(capturedBody, '{"app_id":900123456789012345}');
+    assert.equal(getUrlRes.ok, true);
+    assert.equal(getUrlRes.simulated, false);
+    assert.equal(getUrlRes.authorizationUrl, 'https://open.99food.com/auth?t=xyz');
+
+    // 4. getAuthorizedShops preserves 64-bit shop_id precision
+    const shopsRes = await adapter.getAuthorizedShops({ environment: 'production' }, async (url) => {
+      assert.equal(String(url), 'https://openapi.99food.com/v3/auth/authorization/getAuthorizedShops');
+      return new Response(
+        '{"errno":0,"errmsg":"ok","data":{"shops":[{"shop_id":72057594037927999,"shop_name":"Kigula Pizza 99","bound_flag":0}]}}',
+        { status: 200 },
+      );
+    });
+    assert.equal(shopsRes.ok, true);
+    assert.equal(shopsRes.shops.length, 1);
+    assert.equal(shopsRes.shops[0].shopId, '72057594037927999');
+    assert.equal(shopsRes.shops[0].shopName, 'Kigula Pizza 99');
+
+    // 5. shopBind returns encrypted-ready auth_token
+    const bindRes = await adapter.bindShop(
+      { appShopId: CONN_ID, shopId: '72057594037927999', environment: 'production' },
+      async (url) => {
+        assert.equal(String(url), 'https://openapi.99food.com/v3/auth/authorization/shopBind');
+        return new Response(
+          '{"errno":0,"errmsg":"ok","data":{"success_list":[{"shop_id":72057594037927999,"shop_name":"Kigula Pizza 99","auth_token":"shop-live-auth-tok-77","token_expiration_time":1893456000}]}}',
+          { status: 200 },
+        );
+      },
+    );
+    assert.equal(bindRes.ok, true);
+    assert.equal(bindRes.shopId, '72057594037927999');
+    assert.equal(bindRes.authToken, 'shop-live-auth-tok-77');
+  } finally {
+    if (prevAppId === undefined) delete process.env.NINE9FOOD_APP_ID;
+    else process.env.NINE9FOOD_APP_ID = prevAppId;
+    if (prevSecret === undefined) delete process.env.NINE9FOOD_CLIENT_SECRET;
+    else process.env.NINE9FOOD_CLIENT_SECRET = prevSecret;
+    if (prevBase === undefined) delete process.env.NINE9FOOD_AUTHORIZATION_API_BASE_URL;
+    else process.env.NINE9FOOD_AUTHORIZATION_API_BASE_URL = prevBase;
+  }
+});
+
+test('IntegrationsService self-service 1-click flow supports auto-bind, multi-shop selection, denied/expired/CSRF/replay/cross-tenant guards, reconnect & disconnect without leaking platform secrets', async () => {
+  const rows: any[] = [];
+  let mode: 'single' | 'multiple' | 'cross_tenant' | 'api_error' = 'single';
+
+  const makeRow = (patch: any) => ({
+    id: CONN_ID,
+    tenant_id: TENANT_ID,
+    store_id: STORE_ID,
+    provider: '99food',
+    status: 'not_configured',
+    environment: 'production',
+    mode: 'live_api',
+    enabled: true,
+    external_store_id: null,
+    external_store_name: null,
+    client_id: null,
+    client_secret_enc: null,
+    webhook_secret_enc: null,
+    oauth_access_token_enc: null,
+    oauth_refresh_token_enc: null,
+    oauth_token_expires_at: null,
+    auto_accept_orders: false,
+    polling_enabled: true,
+    sync_menu_availability: true,
+    default_delivery_fee_cents: 0,
+    provider_fee_rate_bps: 1200,
+    last_sync_at: null,
+    last_error: null,
+    updated_at: new Date().toISOString(),
+    ...patch,
+  });
+
+  const otherTenantRow = makeRow({
+    id: '99999999-9999-4999-8999-999999999999',
+    tenant_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    store_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    status: 'connected',
+    external_store_id: 'shop-owned-by-other-tenant',
+    external_store_name: 'Concorrente 99Food',
+  });
+
+  const db: any = {
+    from: (table: string) => {
+      if (table === 'integration_connections') {
+        return {
+          select: (cols?: string) => {
+            if (cols && cols.includes('tenant_id') && cols.includes('external_store_id')) {
+              return createBuilder({
+                data: mode === 'cross_tenant' ? [otherTenantRow] : rows,
+                error: null,
+              });
+            }
+            return createBuilder({ data: rows[0] ?? null, error: null });
+          },
+          upsert: (payload: any) => {
+            const next = rows[0] ? { ...rows[0], ...payload } : makeRow(payload);
+            rows[0] = next;
+            return createBuilder({ data: next, error: null });
+          },
+          update: (patch: any) => {
+            rows[0] = { ...rows[0], ...patch, updated_at: new Date().toISOString() };
+            return createBuilder({ data: rows[0], error: null });
+          },
+        };
+      }
+      return createBuilder({ data: null, error: null });
+    },
+  };
+
+  const adapterStub: any = {
+    hasPlatformCredentials: () => true,
+    getPlatformCredentials: () => ({ appId: 'app-id-secret', appSecret: 'app-secret-platform' }),
+    getAuthorizationUrl: async ({ state }: { state: string }) => ({
+      ok: true,
+      simulated: false,
+      authorizationUrl: `https://openapi.99food.com/auth?state=${state}`,
+    }),
+    getAuthorizedShops: async () => {
+      if (mode === 'api_error') {
+        return { ok: false, simulated: false, shops: [], errorMessage: '99Food indisponível' };
+      }
+      if (mode === 'multiple') {
+        return {
+          ok: true,
+          simulated: false,
+          shops: [
+            { shopId: 'shop-1', shopName: 'Matriz Centro', boundFlag: 0, appShopId: null },
+            { shopId: 'shop-2', shopName: 'Filial Sul', boundFlag: 0, appShopId: null },
+          ],
+        };
+      }
+      if (mode === 'cross_tenant') {
+        return {
+          ok: true,
+          simulated: false,
+          shops: [
+            {
+              shopId: 'shop-owned-by-other-tenant',
+              shopName: 'Concorrente 99Food',
+              boundFlag: 0,
+              appShopId: null,
+            },
+          ],
+        };
+      }
+      return {
+        ok: true,
+        simulated: false,
+        shops: [{ shopId: 'shop-single-1', shopName: 'Pizzaria Oficial', boundFlag: 0, appShopId: null }],
+      };
+    },
+    bindShop: async ({ shopId }: { shopId: string }) => ({
+      ok: true,
+      shopId,
+      shopName: shopId === 'shop-2' ? 'Filial Sul' : 'Pizzaria Oficial',
+      authToken: `shop-token-${shopId}`,
+      tokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    }),
+    getOrRefreshShopAuthToken: async () => ({
+      ok: true,
+      authToken: 'refreshed-shop-token-ok',
+      tokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    }),
+  };
+
+  const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapterStub);
+
+  // A. Start link generation
+  const started = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    environment: 'production',
+  });
+  assert.equal(started.simulated, false);
+  assert.ok(started.state.length >= 16);
+  assert.ok(started.authorizationUrl.includes('https://openapi.99food.com/auth'));
+  assert.equal(started.connection.status, 'awaiting_authorization');
+  assert.equal(JSON.stringify(started).includes('app-id-secret'), false);
+  assert.equal(JSON.stringify(started).includes('app-secret-platform'), false);
+
+  // B. CSRF state mismatch blocked
+  await assert.rejects(
+    () =>
+      svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+        state: 'tampered-state-value-1234',
+      }),
+    ForbiddenException,
+  );
+
+  // C. Denied & expired link errors
+  await assert.rejects(
+    () =>
+      svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+        state: started.state,
+        simulatedOutcome: 'expired',
+      }),
+    ConflictException,
+  );
+  await assert.rejects(
+    () =>
+      svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+        state: started.state,
+        simulatedOutcome: 'denied',
+      }),
+    ConflictException,
+  );
+
+  // Re-start after denied cleared nonce
+  const started2 = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    environment: 'production',
+  });
+
+  // D. Cross-tenant shop conflict blocked
+  mode = 'cross_tenant';
+  await assert.rejects(
+    () => svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { state: started2.state }),
+    ConflictException,
+  );
+
+  // E. API error handled gracefully
+  mode = 'api_error';
+  await assert.rejects(
+    () => svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { state: started2.state }),
+    BadRequestException,
+  );
+
+  // F. Multiple authorized shops require explicit user selection
+  mode = 'multiple';
+  const multiRes = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    state: started2.state,
+  });
+  assert.equal(multiRes.authorized, false);
+  assert.equal(multiRes.state, 'AUTHORIZED_SHOP_SELECTION_REQUIRED');
+  assert.equal(multiRes.candidates.length, 2);
+
+  const boundRes = await svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+    shopId: 'shop-2',
+    state: started2.state,
+  });
+  assert.equal(boundRes.authorized, true);
+  assert.equal(boundRes.state, 'CONNECTED');
+  assert.equal(boundRes.connection.externalStoreName, 'Filial Sul');
+  assert.ok(isEncryptedIntegrationSecret(rows[0].oauth_access_token_enc));
+  assert.equal(JSON.stringify(boundRes).includes('shop-token-shop-2'), false);
+
+  // G. Replay blocked after bind consumes nonce
+  await assert.rejects(
+    () =>
+      svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+        shopId: 'shop-2',
+        state: started2.state,
+      }),
+    ConflictException,
+  );
+
+  // H. Disconnect & reconnect without re-entering credentials
+  const disconnected = await svc.disconnect99Food(TENANT_ID, STORE_ID, USER_ID);
+  assert.equal(disconnected.status, 'disconnected');
+
+  const reconnected = await svc.reconnect99Food(TENANT_ID, STORE_ID, USER_ID);
+  assert.equal(reconnected.status, 'connected');
+  assert.equal(reconnected.externalStoreName, 'Filial Sul');
+
+  // I. Single authorized shop auto-binds immediately on verify
+  mode = 'single';
+  const started3 = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    environment: 'production',
+  });
+  const singleRes = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+    state: started3.state,
+  });
+  assert.equal(singleRes.authorized, true);
+  assert.equal(singleRes.state, 'CONNECTED');
+  assert.equal(singleRes.connection.externalStoreName, 'Pizzaria Oficial');
+
+  // J. RBAC permissions enforced on new self-service controller endpoints
+  const reflector = new Reflector();
+  const proto = IntegrationsController.prototype;
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.start99FoodSelfService), [
+    Permissions.INTEGRATIONS_MANAGE,
+  ]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.verify99FoodSelfService), [
+    Permissions.INTEGRATIONS_MANAGE,
+  ]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.bind99FoodSelfServiceShop), [
+    Permissions.INTEGRATIONS_MANAGE,
+  ]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.reconnect99Food), [
+    Permissions.INTEGRATIONS_MANAGE,
+  ]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.update99FoodSettings), [
+    Permissions.INTEGRATIONS_MANAGE,
+  ]);
 });
 

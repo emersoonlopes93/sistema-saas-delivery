@@ -62,7 +62,7 @@ export const upsert99FoodConnectionSchema = z
     enabled: z.boolean().default(true),
     environment: integrationEnvironmentSchema.default('sandbox'),
     mode: integrationOperationModeSchema.default('sandbox_simulation'),
-    externalStoreId: z.string().trim().min(2).max(120),
+    externalStoreId: z.string().trim().min(2).max(120).optional(),
     externalStoreName: z.string().trim().min(2).max(160).optional(),
     clientId: z.string().trim().min(2).max(160).optional(),
     clientSecret: z.string().trim().min(4).max(255).optional(),
@@ -76,6 +76,51 @@ export const upsert99FoodConnectionSchema = z
   })
   .strict();
 export type Upsert99FoodConnectionInput = z.infer<typeof upsert99FoodConnectionSchema>;
+
+export const start99FoodAuthorizationSchema = z
+  .object({
+    environment: integrationEnvironmentSchema.default('production'),
+  })
+  .strict();
+export type Start99FoodAuthorizationInput = z.infer<typeof start99FoodAuthorizationSchema>;
+
+export const verify99FoodAuthorizationSchema = z
+  .object({
+    state: z.string().trim().min(8).max(160).optional(),
+    simulatedOutcome: z
+      .enum(['single_shop', 'multiple_shops', 'denied', 'expired', 'api_error'])
+      .optional(),
+    simulatedCandidates: z
+      .array(
+        z.object({
+          shopId: z.string().trim().min(1).max(120),
+          shopName: z.string().trim().min(1).max(160).nullable().optional(),
+        }),
+      )
+      .max(20)
+      .optional(),
+  })
+  .strict();
+export type Verify99FoodAuthorizationInput = z.infer<typeof verify99FoodAuthorizationSchema>;
+
+export const bind99FoodShopSchema = z
+  .object({
+    shopId: z.string().trim().min(1).max(120),
+    shopName: z.string().trim().min(1).max(160).nullable().optional(),
+    state: z.string().trim().min(8).max(160).optional(),
+  })
+  .strict();
+export type Bind99FoodShopInput = z.infer<typeof bind99FoodShopSchema>;
+
+export const update99FoodOperationalSettingsSchema = z
+  .object({
+    autoAcceptOrders: z.boolean().optional(),
+    syncMenuAvailability: z.boolean().optional(),
+    externalStoreId: z.string().trim().min(2).max(120).optional(),
+    externalStoreName: z.string().trim().min(2).max(160).optional(),
+  })
+  .strict();
+export type Update99FoodOperationalSettingsInput = z.infer<typeof update99FoodOperationalSettingsSchema>;
 
 export const upsertIntegrationProductMappingSchema = z
   .object({
@@ -314,6 +359,28 @@ export interface IntegrationsOverviewResponse {
     failedEventsCount: number;
   };
   officialPrerequisites: string[];
+}
+
+export interface Nine9FoodAuthorizedShopCandidate {
+  shopId: string;
+  shopName: string | null;
+}
+
+export interface Start99FoodAuthorizationResponse {
+  connection: IntegrationConnectionSummary;
+  authorizationUrl: string;
+  state: string;
+  expiresAt: string;
+  simulated: boolean;
+}
+
+export interface Verify99FoodAuthorizationResponse {
+  authorized: boolean;
+  state: 'CONNECTED' | 'AUTHORIZED_SHOP_SELECTION_REQUIRED' | 'AWAITING_AUTHORIZATION';
+  candidates: Nine9FoodAuthorizedShopCandidate[];
+  connection: IntegrationConnectionSummary;
+  message: string;
+  simulated?: boolean;
 }
 
 export interface IntegrationMappingRecord {

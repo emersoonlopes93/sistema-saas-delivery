@@ -280,11 +280,62 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
     [tenantId, storeId],
   );
 
-  // 8a. Hub Overview + Prioridades
+  // 8a. Hub Redesenhado + Modal 99Food acessível (sem segredos/campos técnicos expostos)
   await page.goto('http://127.0.0.1:3000/integrations');
-  await expect(page.getByText('Hub de Integrações Externas')).toBeVisible({ timeout: 60000 });
-  await expect(page.getByText('Integração Oficial 99Food')).toBeVisible({ timeout: 60000 });
-  await expect(page.getByText('iFood (Roadmap Próxima Etapa)')).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole('heading', { name: 'Integrações' })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole('heading', { name: '99Food' })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole('heading', { name: 'iFood' })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole('button', { name: 'Em breve' }).first()).toBeDisabled();
+
+  await page.getByRole('button', { name: 'Gerenciar' }).click();
+  const modal = page.getByRole('dialog');
+  await expect(modal).toBeVisible({ timeout: 15000 });
+  await expect(modal.getByText('Pizzaria 99Food Oficial')).toBeVisible();
+  await expect(modal.getByText('Recebimento de pedidos')).toBeVisible();
+  await expect(modal.getByText('Sincronização de status')).toBeVisible();
+  await expect(modal.getByText(/Client Secret/i)).toHaveCount(0);
+  await expect(modal.getByText(/Webhook Secret/i)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden({ timeout: 15000 });
+
+  // 8a-2. Self-service 1 clique (Tenant B) + bloqueio cross-tenant do shopId do Tenant A
+  await upgradeTenantPlanToEnterprise(request, obB.tenant.id);
+  const startB = await request.post(`${api}/integrations/99food/self-service/start`, {
+    headers: authHeaders(secondOwnerToken, obB.tenant.id, obB.store.id),
+    data: { environment: 'sandbox' },
+  });
+  expect(startB.status()).toBe(201);
+  const startBJson = await startB.json();
+  expect(startBJson.authorizationUrl).toContain('99app.com');
+  expect(startBJson.state).toBeTruthy();
+
+  const crossTenantBindRes = await request.post(`${api}/integrations/99food/self-service/bind`, {
+    headers: authHeaders(secondOwnerToken, obB.tenant.id, obB.store.id),
+    data: { shopId: externalStoreId, state: startBJson.state },
+  });
+  expect(crossTenantBindRes.status()).toBe(409);
+
+  const verifyMultiB = await request.post(`${api}/integrations/99food/self-service/verify`, {
+    headers: authHeaders(secondOwnerToken, obB.tenant.id, obB.store.id),
+    data: { state: startBJson.state, simulatedOutcome: 'multiple_shops' },
+  });
+  expect(verifyMultiB.status()).toBe(201);
+  const multiBJson = await verifyMultiB.json();
+  expect(multiBJson.state).toBe('AUTHORIZED_SHOP_SELECTION_REQUIRED');
+  expect(multiBJson.candidates.length).toBe(2);
+
+  const bindOwnB = await request.post(`${api}/integrations/99food/self-service/bind`, {
+    headers: authHeaders(secondOwnerToken, obB.tenant.id, obB.store.id),
+    data: {
+      shopId: multiBJson.candidates[1].shopId,
+      shopName: multiBJson.candidates[1].shopName,
+      state: startBJson.state,
+    },
+  });
+  expect(bindOwnB.status()).toBe(201);
+  const bindOwnBJson = await bindOwnB.json();
+  expect(bindOwnBJson.state).toBe('CONNECTED');
+  expect(bindOwnBJson.connection.status).toBe('connected');
 
   // 8b. Central Kanban -> Badge 99Food + Aceitar pedido
   await page.goto('http://127.0.0.1:3000/orders');
