@@ -53,41 +53,65 @@ export default function IntegrationsHubPage() {
 
   const [data, setData] = React.useState<IntegrationsOverviewResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState('');
   const [modalOpen, setModalOpen] = React.useState(false);
   const [resolveModalOpen, setResolveModalOpen] = React.useState(false);
   const [showAdvanced, setShowAdvanced] = React.useState(false);
+  const hasLoadedRef = React.useRef(false);
 
   const canView = integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW);
   const canManage = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
   const canSync = integrationsEnabled && can(Permissions.INTEGRATIONS_SYNC);
 
-  const load = React.useCallback(async () => {
-    if (!tenantId || !storeId || !canView) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      const res = await apiClient<IntegrationsOverviewResponse>('/integrations/overview', {
-        tenantId,
-        storeId,
-      });
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar integrações.');
-    } finally {
-      setLoading(false);
-    }
-  }, [tenantId, storeId, canView]);
+  const load = React.useCallback(
+    async (options?: { background?: boolean }) => {
+      if (!tenantId || !storeId || !canView) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+      const isBackground = Boolean(options?.background) || hasLoadedRef.current;
+      if (isBackground) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setError('');
+      }
+      try {
+        const res = await apiClient<IntegrationsOverviewResponse>('/integrations/overview', {
+          tenantId,
+          storeId,
+        });
+        hasLoadedRef.current = true;
+        setData(res);
+        setError('');
+      } catch (err) {
+        if (!hasLoadedRef.current) {
+          setError(err instanceof Error ? err.message : 'Erro ao carregar integrações.');
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [tenantId, storeId, canView],
+  );
+
+  const handleBackgroundRefresh = React.useCallback(() => load({ background: true }), [load]);
+  const handleCloseModal = React.useCallback(() => setModalOpen(false), []);
+  const handleCloseResolveModal = React.useCallback(() => setResolveModalOpen(false), []);
+
+  React.useEffect(() => {
+    hasLoadedRef.current = false;
+  }, [tenantId, storeId]);
 
   React.useEffect(() => {
     if (!shellLoading) void load();
   }, [shellLoading, load]);
 
   React.useEffect(() => {
-    const onStoreChange = () => void load();
+    const onStoreChange = () => void load({ background: true });
     window.addEventListener('saas:store-change', onStoreChange);
     return () => window.removeEventListener('saas:store-change', onStoreChange);
   }, [load]);
@@ -129,8 +153,13 @@ export default function IntegrationsHubPage() {
         title="Hub de Integrações"
         description="Conecte os canais de venda e ferramentas operacionais da sua loja com segurança."
         action={
-          <Button variant="outline" size="sm" onClick={() => void load()}>
-            <RefreshCw className="mr-1.5 h-4 w-4" />
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void handleBackgroundRefresh()}
+          >
+            <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
             Atualizar
           </Button>
         }
@@ -368,24 +397,24 @@ export default function IntegrationsHubPage() {
       {tenantId && storeId && (
         <Nine9FoodConnectModal
           open={modalOpen}
-          onClose={() => setModalOpen(false)}
+          onClose={handleCloseModal}
           tenantId={tenantId}
           storeId={storeId}
           connection={nine9}
           canManage={canManage}
           canSync={canSync}
-          onUpdated={load}
+          onUpdated={handleBackgroundRefresh}
         />
       )}
 
       {tenantId && storeId && (
         <ResolveUnmappedProductModal
           open={resolveModalOpen}
-          onClose={() => setResolveModalOpen(false)}
+          onClose={handleCloseResolveModal}
           tenantId={tenantId}
           storeId={storeId}
           canManage={canManage}
-          onResolved={load}
+          onResolved={handleBackgroundRefresh}
         />
       )}
     </div>

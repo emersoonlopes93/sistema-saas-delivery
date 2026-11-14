@@ -72,6 +72,116 @@ function clearPendingAuth(storeId: string): void {
   }
 }
 
+function sanitizeErrorMessage(raw: string): string {
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/(token|secret|password|apikey)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .trim();
+}
+
+function formatNine9FoodError(
+  err: unknown,
+  context: 'start' | 'verify' | 'bind' | 'reconnect' | 'sync' | 'settings' | 'disconnect',
+): string {
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : undefined;
+  const rawMessage = err instanceof Error ? err.message : '';
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    (err instanceof Error && err.name === 'AbortError') ||
+    status === 408 ||
+    status === 504 ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('tempo limite') ||
+    lower.includes('etimedout')
+  ) {
+    return 'A 99Food demorou para responder (tempo limite excedido). Sua sessão foi mantida; aguarde alguns segundos e tente novamente.';
+  }
+
+  if (
+    err instanceof TypeError ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('err_network') ||
+    lower.includes('econnrefused') ||
+    lower.includes('network request failed')
+  ) {
+    return 'Falha de rede ao comunicar com o servidor. Verifique sua conexão e tente novamente.';
+  }
+
+  if (
+    status === 429 ||
+    lower.includes('rate limit') ||
+    lower.includes('too many requests') ||
+    lower.includes('muitas requisições') ||
+    lower.includes('limite de requisições')
+  ) {
+    return 'Muitas tentativas em sequência. Aguarde alguns segundos antes de tentar novamente.';
+  }
+
+  if (lower.includes('10101') || lower.includes('ainda não disponibilizou o token')) {
+    return 'A 99Food ainda não disponibilizou o token da loja (código 10101). Conclua a autorização no portal da 99Food e clique em Confirmar autorização novamente.';
+  }
+
+  if (
+    lower.includes('sessão') && lower.includes('expirad') ||
+    lower.includes('state') && lower.includes('expirad') ||
+    lower.includes('session expired')
+  ) {
+    return 'Sessão de autorização expirada. Clique em "Tentar novamente" para gerar um novo link de conexão.';
+  }
+
+  if (
+    lower.includes('autorização pendente') ||
+    lower.includes('awaiting_authorization') ||
+    lower.includes('ainda não autoriz')
+  ) {
+    return 'Autorização ainda pendente na 99Food. Conclua a aprovação na página oficial e tente confirmar novamente.';
+  }
+
+  if (
+    status === 404 ||
+    lower.includes('não encontrad') ||
+    lower.includes('not found')
+  ) {
+    return 'Loja não encontrada entre os estabelecimentos autorizados da 99Food. Confira o shop_id informado e tente novamente.';
+  }
+
+  if (
+    status === 409 ||
+    lower.includes('já está vinculad') ||
+    lower.includes('vínculo existente') ||
+    lower.includes('already bound')
+  ) {
+    const safe = sanitizeErrorMessage(rawMessage);
+    return safe || 'Este estabelecimento já possui um vínculo existente. Verifique o shop_id ou desconecte a integração anterior.';
+  }
+
+  const safe = sanitizeErrorMessage(rawMessage);
+  if (safe) return safe;
+
+  switch (context) {
+    case 'start':
+      return 'Não foi possível iniciar a conexão com a 99Food. Tente novamente.';
+    case 'verify':
+      return 'Não conseguimos confirmar a autorização ainda. Tente novamente.';
+    case 'bind':
+      return 'Erro ao vincular estabelecimento selecionado.';
+    case 'reconnect':
+      return 'Não foi possível reconectar automaticamente. Tente conectar novamente.';
+    case 'sync':
+      return 'Falha ao sincronizar com a 99Food.';
+    case 'settings':
+      return 'Não foi possível salvar preferências.';
+    case 'disconnect':
+      return 'Erro ao desconectar 99Food.';
+  }
+}
+
 export function Nine9FoodConnectModal({
   open,
   onClose,
@@ -103,6 +213,20 @@ export function Nine9FoodConnectModal({
   const [showConfig, setShowConfig] = React.useState(false);
   const [showSupportAssociate, setShowSupportAssociate] = React.useState(false);
 
+  const [localConnection, setLocalConnection] = React.useState<IntegrationConnectionSummary | null>(
+    connection,
+  );
+  const busyRef = React.useRef(busy);
+  const onCloseRef = React.useRef(onClose);
+
+  React.useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  React.useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   const [autoAcceptOrders, setAutoAcceptOrders] = React.useState(
     connection?.autoAcceptOrders ?? false,
   );
@@ -113,13 +237,18 @@ export function Nine9FoodConnectModal({
   const [manualStoreName, setManualStoreName] = React.useState('');
 
   React.useEffect(() => {
+    setLocalConnection(connection);
+  }, [connection]);
+
+  React.useEffect(() => {
     setAutoAcceptOrders(connection?.autoAcceptOrders ?? false);
     setSyncMenuAvailability(connection?.syncMenuAvailability ?? true);
     if (connection?.environment === 'production' || connection?.environment === 'sandbox') {
       setSelectedEnvironment(connection.environment);
     }
-  }, [connection]);
+  }, [connection?.autoAcceptOrders, connection?.syncMenuAvailability, connection?.environment]);
 
+  // Inicializa ou restaura a sessão apenas ao abrir o modal ou trocar a loja ativa.
   React.useEffect(() => {
     if (!open) return;
     setErrorMsg('');
@@ -130,7 +259,14 @@ export function Nine9FoodConnectModal({
     setConfirmedShopId('');
     setShowConfig(false);
     setShowSupportAssociate(false);
+    setLocalConnection(connection);
     setPendingAuth(loadPendingAuth(storeId));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, storeId]);
+
+  // Gerencia foco, bloqueio de scroll e tecla Escape sem reiniciar o estado da autorização.
+  React.useEffect(() => {
+    if (!open) return;
 
     restoreFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -139,9 +275,9 @@ export function Nine9FoodConnectModal({
     dialogRef.current?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
+      if (event.key === 'Escape' && !busyRef.current) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -150,11 +286,12 @@ export function Nine9FoodConnectModal({
       document.body.style.overflow = prevOverflow;
       restoreFocusRef.current?.focus();
     };
-  }, [open, storeId, busy, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
-  const status = connection?.status ?? 'not_configured';
+  const effectiveConnection = localConnection ?? connection;
+  const status = effectiveConnection?.status ?? 'not_configured';
   const isConnected = status === 'connected';
   const isAwaiting = status === 'awaiting_authorization' || Boolean(pendingAuth);
   const isError = status === 'error';
@@ -187,6 +324,7 @@ export function Nine9FoodConnectModal({
       );
       savePendingAuth(storeId, res.state, res.authorizationUrl);
       setPendingAuth({ state: res.state, authorizationUrl: res.authorizationUrl });
+      setLocalConnection(res.connection);
       setFeedback(
         'Abrimos a página oficial da 99Food. Autorize o acesso e depois clique em Confirmar autorização.',
       );
@@ -199,11 +337,7 @@ export function Nine9FoodConnectModal({
       }
       await onUpdated();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível iniciar a conexão com a 99Food. Tente novamente.',
-      );
+      setErrorMsg(formatNine9FoodError(err, 'start'));
     } finally {
       setBusy(false);
     }
@@ -232,9 +366,12 @@ export function Nine9FoodConnectModal({
         setPendingAuth(null);
         setCandidates([]);
         setRequiresShopIdInput(false);
+        setConfirmedShopId('');
+        setLocalConnection(res.connection);
         setFeedback(res.message || 'Loja conectada com sucesso à 99Food.');
         await onUpdated();
       } else if (res.state === 'AUTHORIZED_SHOP_SELECTION_REQUIRED') {
+        setLocalConnection(res.connection);
         if (res.requiresShopIdConfirmation || res.candidates.length === 0) {
           setCandidates([]);
           setRequiresShopIdInput(true);
@@ -246,14 +383,11 @@ export function Nine9FoodConnectModal({
           setFeedback(res.message);
         }
       } else {
+        setLocalConnection(res.connection);
         setFeedback(res.message);
       }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Não conseguimos confirmar a autorização ainda. Tente novamente.',
-      );
+      setErrorMsg(formatNine9FoodError(err, 'verify'));
     } finally {
       setBusy(false);
     }
@@ -289,12 +423,11 @@ export function Nine9FoodConnectModal({
       setCandidates([]);
       setRequiresShopIdInput(false);
       setConfirmedShopId('');
+      setLocalConnection(res.connection);
       setFeedback(res.message || 'Loja vinculada com sucesso.');
       await onUpdated();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Erro ao vincular estabelecimento selecionado.',
-      );
+      setErrorMsg(formatNine9FoodError(err, 'bind'));
     } finally {
       setBusy(false);
     }
@@ -305,19 +438,16 @@ export function Nine9FoodConnectModal({
     setErrorMsg('');
     setFeedback('');
     try {
-      await apiClient('/integrations/99food/reconnect', {
+      const res = await apiClient<IntegrationConnectionSummary>('/integrations/99food/reconnect', {
         method: 'POST',
         tenantId,
         storeId,
       });
+      setLocalConnection(res);
       setFeedback('Conexão com a 99Food restaurada com sucesso.');
       await onUpdated();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível reconectar automaticamente. Tente conectar novamente.',
-      );
+      setErrorMsg(formatNine9FoodError(err, 'reconnect'));
     } finally {
       setBusy(false);
     }
@@ -344,9 +474,7 @@ export function Nine9FoodConnectModal({
       );
       await onUpdated();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Falha ao sincronizar com a 99Food.',
-      );
+      setErrorMsg(formatNine9FoodError(err, 'sync'));
     } finally {
       setBusy(false);
     }
@@ -374,9 +502,7 @@ export function Nine9FoodConnectModal({
       setShowSupportAssociate(false);
       await onUpdated();
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível salvar preferências.',
-      );
+      setErrorMsg(formatNine9FoodError(err, 'settings'));
     } finally {
       setBusy(false);
     }
@@ -401,10 +527,13 @@ export function Nine9FoodConnectModal({
       clearPendingAuth(storeId);
       setPendingAuth(null);
       setCandidates([]);
+      setRequiresShopIdInput(false);
+      setConfirmedShopId('');
+      setLocalConnection(null);
       setFeedback('Sua loja foi desconectada da 99Food.');
       await onUpdated();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao desconectar 99Food.');
+      setErrorMsg(formatNine9FoodError(err, 'disconnect'));
     } finally {
       setBusy(false);
     }
@@ -470,20 +599,20 @@ export function Nine9FoodConnectModal({
             </div>
           )}
 
-          {isConnected && connection ? (
+          {isConnected && effectiveConnection ? (
             <div className="space-y-5">
               <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <Store className="h-4 w-4 shrink-0 text-amber-500" />
                     <span className="truncate font-semibold text-foreground">
-                      {connection.externalStoreName || 'Loja vinculada na 99Food'}
+                      {effectiveConnection.externalStoreName || 'Loja vinculada na 99Food'}
                     </span>
                   </div>
                   <Badge variant="success">Conectado</Badge>
                 </div>
 
-                {connection.mode === 'sandbox_simulation' && (
+                {effectiveConnection.mode === 'sandbox_simulation' && (
                   <p className="text-xs text-amber-700 dark:text-amber-300">
                     Ambiente em validação controlada antes da homologação comercial.
                   </p>
@@ -497,13 +626,15 @@ export function Nine9FoodConnectModal({
                   <div>
                     <span className="block font-medium text-foreground">Sincronização de status</span>
                     <span>
-                      {connection.autoAcceptOrders ? 'Com aceite automático' : 'Aceite manual na central'}
+                      {effectiveConnection.autoAcceptOrders
+                        ? 'Com aceite automático'
+                        : 'Aceite manual na central'}
                     </span>
                   </div>
                   <div className="sm:col-span-2">
                     <span className="font-medium text-foreground">Última sincronização: </span>
-                    {connection.lastSyncAt
-                      ? new Date(connection.lastSyncAt).toLocaleString('pt-BR')
+                    {effectiveConnection.lastSyncAt
+                      ? new Date(effectiveConnection.lastSyncAt).toLocaleString('pt-BR')
                       : 'Aguardando primeiro pedido ou sincronização'}
                   </div>
                 </div>
@@ -698,7 +829,7 @@ export function Nine9FoodConnectModal({
                       : 'Aguardando confirmação da 99Food'}
                   </p>
                   <p className="text-muted-foreground">
-                    {connection?.lastError ||
+                    {effectiveConnection?.lastError ||
                       'Conclua a autorização da sua loja no site da 99Food e depois clique no botão abaixo para ativar.'}
                   </p>
                 </div>
@@ -777,8 +908,8 @@ export function Nine9FoodConnectModal({
                   </button>
                 </div>
                 {selectedEnvironment === 'sandbox' &&
-                  connection?.mode === 'live_api' &&
-                  connection?.sandboxEndpointConfigured === false && (
+                  effectiveConnection?.mode === 'live_api' &&
+                  effectiveConnection?.sandboxEndpointConfigured === false && (
                     <p className="text-xs text-amber-700 dark:text-amber-300">
                       Esta conta 99Food não possui endpoint sandbox separado configurado
                       (NINE9FOOD_SANDBOX_BASE_URL). Chamadas sandbox permanecem bloqueadas para
@@ -810,7 +941,7 @@ export function Nine9FoodConnectModal({
                   </Button>
                 )}
 
-                {canManage && connection?.externalStoreId && (
+                {canManage && effectiveConnection?.externalStoreId && (
                   <Button
                     type="button"
                     variant="outline"

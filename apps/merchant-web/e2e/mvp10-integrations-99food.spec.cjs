@@ -490,3 +490,187 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   expect(obB.tenant.id).not.toBe(tenantId);
 });
 
+test('MVP-10.1 E2E: Modal 99Food preserva estado AUTHORIZED_SHOP_SELECTION_REQUIRED durante refresh em segundo plano e conclui /bind no Hub e em /integrations/99food', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(300000);
+  const users = JSON.parse(fs.readFileSync(process.env.MVP_P1_USERS_FILE, 'utf8'));
+  const owner = users[0];
+  const ownerToken = await passwordLogin(request, owner.email, owner.password);
+
+  const createTenantAndEnterprise = async (prefix) => {
+    const obRes = await request.post(`${api}/onboarding`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+      data: {
+        tenant: { name: `Loja Modal ${prefix}`, slug: unique(prefix) },
+        store: {
+          name: `Matriz ${prefix}`,
+          slug: unique(`matriz-${prefix}`),
+          phone: '11988887777',
+          address: { city: 'São Paulo', state: 'SP' },
+        },
+      },
+    });
+    expect(obRes.status()).toBe(201);
+    const ob = await obRes.json();
+    await upgradeTenantPlanToEnterprise(request, ob.tenant.id);
+    return { tenantId: ob.tenant.id, storeId: ob.store.id };
+  };
+
+  const storeHub = await createTenantAndEnterprise('hub-modal');
+  const storeDedicated = await createTenantAndEnterprise('page-modal');
+
+  await page.route('**/*', localOnly);
+  await page.goto('http://127.0.0.1:3000/login');
+  await page.getByLabel('E-mail').fill(owner.email);
+  await page.getByLabel('Senha').fill(owner.password);
+  await page.getByRole('button', { name: /Entrar/i }).click();
+  await page.waitForURL('**/dashboard', { timeout: 90000 });
+
+  const runModalFlow = async ({ targetUrl, openButtonName, tenantId, storeId, shopId }) => {
+    await page.evaluate(
+      ([t, s]) => {
+        localStorage.setItem('saas_tenant_id', t);
+        localStorage.setItem('saas_store_id', s);
+      },
+      [tenantId, storeId],
+    );
+
+    let overviewCalls = 0;
+    let connCalls = 0;
+    let verifyIntercepted = false;
+
+    const overviewHandler = async (route) => {
+      overviewCalls += 1;
+      if (overviewCalls > 1) {
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+      await route.continue();
+    };
+    const connHandler = async (route) => {
+      connCalls += 1;
+      if (connCalls > 1) {
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+      await route.continue();
+    };
+    const verifyHandler = async (route) => {
+      if (!verifyIntercepted) {
+        verifyIntercepted = true;
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            authorized: false,
+            state: 'AUTHORIZED_SHOP_SELECTION_REQUIRED',
+            requiresShopIdConfirmation: true,
+            candidates: [],
+            connection: {
+              id: '00000000-0000-4000-8000-000000000001',
+              provider: '99food',
+              status: 'awaiting_authorization',
+              environment: 'sandbox',
+              mode: 'sandbox_simulation',
+              externalStoreId: null,
+              externalStoreName: null,
+              autoAcceptOrders: false,
+              syncMenuAvailability: true,
+              lastSyncAt: null,
+              lastError: null,
+            },
+            message:
+              'A API da 99Food não vincula automaticamente a sessão ao estabelecimento. Informe o shop_id da sua loja para comprovar e vincular.',
+            simulated: true,
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    };
+
+    await page.route('**/api/integrations/overview', overviewHandler);
+    await page.route('**/api/integrations/99food/connection', connHandler);
+    await page.route('**/api/integrations/99food/self-service/verify', verifyHandler);
+
+    try {
+      await page.goto(targetUrl);
+      await page.getByRole('button', { name: openButtonName }).click();
+      const modal = page.getByRole('dialog');
+      await expect(modal).toBeVisible({ timeout: 15000 });
+
+      // Inicia autorização (chama /self-service/start real -> onUpdated com latência simulada de 2.5s)
+      await modal.getByRole('button', { name: 'Conectar com 99Food' }).click();
+      await expect(modal.getByRole('button', { name: 'Confirmar autorização' })).toBeVisible({
+        timeout: 15000,
+      });
+
+      // Executa Confirmar autorização -> recebe AUTHORIZED_SHOP_SELECTION_REQUIRED
+      await modal.getByRole('button', { name: 'Confirmar autorização' }).click();
+      const shopInput = modal.locator('#nine9food-confirm-shop-id');
+      await expect(shopInput).toBeVisible({ timeout: 15000 });
+
+      // Dispara refresh em segundo plano (2.5s) e confirma que o modal não desmonta nem perde o campo
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('saas:store-change'));
+      });
+      await page.waitForTimeout(1200);
+      await expect(modal).toBeVisible();
+      await expect(shopInput).toBeVisible();
+      await page.waitForTimeout(1600);
+      await expect(modal).toBeVisible();
+      await expect(shopInput).toBeVisible();
+
+      // Preenche shop_id, executa /self-service/bind real e confirma persistência
+      await shopInput.fill(shopId);
+      const bindPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/integrations/99food/self-service/bind') &&
+          res.request().method() === 'POST',
+      );
+      await modal.getByRole('button', { name: 'Comprovar e vincular loja' }).click();
+      const bindRes = await bindPromise;
+      expect(bindRes.status()).toBe(201);
+
+      await expect(modal.getByText('Conectado', { exact: true })).toBeVisible({ timeout: 15000 });
+
+      // Fecha e reabre o modal para confirmar persistência da loja conectada
+      await modal.getByRole('button', { name: 'Fechar janela' }).click();
+      await expect(modal).toBeHidden({ timeout: 15000 });
+
+      const reopenBtn =
+        targetUrl.endsWith('/integrations/99food')
+          ? page.getByRole('button', { name: 'Gerenciar conexão' })
+          : page.getByRole('button', { name: 'Gerenciar' });
+      await expect(reopenBtn).toBeVisible({ timeout: 15000 });
+      await reopenBtn.click();
+      await expect(modal).toBeVisible({ timeout: 15000 });
+      await expect(modal.getByText('Conectado', { exact: true })).toBeVisible({ timeout: 15000 });
+      await modal.getByRole('button', { name: 'Fechar janela' }).click();
+    } finally {
+      await page.unroute('**/api/integrations/overview', overviewHandler);
+      await page.unroute('**/api/integrations/99food/connection', connHandler);
+      await page.unroute('**/api/integrations/99food/self-service/verify', verifyHandler);
+    }
+  };
+
+  // 1. Fluxo no Hub principal (/integrations)
+  await runModalFlow({
+    targetUrl: 'http://127.0.0.1:3000/integrations',
+    openButtonName: 'Conectar',
+    tenantId: storeHub.tenantId,
+    storeId: storeHub.storeId,
+    shopId: `72057594037${crypto.randomInt(100000, 999999)}`,
+  });
+
+  // 2. Fluxo na página dedicada (/integrations/99food)
+  await runModalFlow({
+    targetUrl: 'http://127.0.0.1:3000/integrations/99food',
+    openButtonName: 'Conectar 99Food',
+    tenantId: storeDedicated.tenantId,
+    storeId: storeDedicated.storeId,
+    shopId: `72057594038${crypto.randomInt(100000, 999999)}`,
+  });
+});
+
+
