@@ -452,12 +452,89 @@ export class Nine9FoodAdapter {
           errorMessage: `99Food retornou HTTP ${res.status} ao atualizar disponibilidade da loja`,
         };
       }
-      return { ok: true, simulated: false };
+      return {
+        ok: true,
+        simulated: false,
+        errorMessage: undefined,
+      };
     } catch (err) {
       return {
         ok: false,
         simulated: false,
         errorMessage: err instanceof Error ? err.message : 'Erro ao atualizar disponibilidade 99Food',
+      };
+    }
+  }
+
+  async verifyStoreAuthorization(
+    creds: Nine9FoodConnectionCredentials,
+    fetchFn: typeof fetch = fetch,
+  ): Promise<{ authorized: boolean; simulated: boolean; errorMessage?: string }> {
+    if (creds.mode === 'sandbox_simulation') {
+      return {
+        authorized: Boolean(creds.externalStoreId),
+        simulated: true,
+        errorMessage: creds.externalStoreId
+          ? undefined
+          : 'Informe o externalStoreId para concluir a simulação local.',
+      };
+    }
+
+    if (!creds.externalStoreId) {
+      return {
+        authorized: false,
+        simulated: false,
+        errorMessage: 'OAuth validado, porém externalStoreId da loja ainda não foi vinculado.',
+      };
+    }
+
+    if (!creds.oauthAccessToken) {
+      return {
+        authorized: false,
+        simulated: false,
+        errorMessage: 'Token OAuth ausente para validar autorização da loja.',
+      };
+    }
+
+    const baseUrl = this.getBaseUrl(creds.environment).replace(/\/$/, '');
+    try {
+      const res = await fetchFn(
+        `${baseUrl}/v1/merchants/${encodeURIComponent(creds.externalStoreId)}/status`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${creds.oauthAccessToken}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+
+      if (res.status === 401 || res.status === 403) {
+        return {
+          authorized: false,
+          simulated: false,
+          errorMessage: `Loja ${creds.externalStoreId} ainda não autorizada na 99Food (HTTP ${res.status}).`,
+        };
+      }
+
+      if (!res.ok) {
+        return {
+          authorized: false,
+          simulated: false,
+          errorMessage: `Falha ao verificar autorização da loja na 99Food (HTTP ${res.status}).`,
+        };
+      }
+
+      return { authorized: true, simulated: false };
+    } catch (err) {
+      return {
+        authorized: false,
+        simulated: false,
+        errorMessage:
+          err instanceof Error
+            ? `Erro ao verificar autorização da loja na 99Food: ${err.message}`
+            : 'Erro ao verificar autorização da loja na 99Food',
       };
     }
   }

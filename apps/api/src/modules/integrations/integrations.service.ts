@@ -22,6 +22,11 @@ import {
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
+  decryptIntegrationSecret,
+  encryptIntegrationSecret,
+  IntegrationSecretField,
+} from './integration-secrets.crypto.js';
+import {
   Inbound99FoodEventType,
   Nine9FoodAdapter,
   Nine9FoodConnectionCredentials,
@@ -60,16 +65,36 @@ export class IntegrationsService {
     return this.supabase.getAdminClient();
   }
 
+  private secretContext(tenantId: string, storeId: string, field: IntegrationSecretField) {
+    return {
+      tenantId,
+      storeId,
+      provider: '99food',
+      field,
+    };
+  }
+
   private toConnectionCreds(row: any): Nine9FoodConnectionCredentials {
+    const tenantId = String(row.tenant_id);
+    const storeId = String(row.store_id);
     return {
       id: String(row.id),
       environment: row.environment === 'production' ? 'production' : 'sandbox',
       mode: row.mode === 'live_api' ? 'live_api' : 'sandbox_simulation',
       externalStoreId: row.external_store_id ?? null,
       clientId: row.client_id ?? null,
-      clientSecret: row.client_secret_enc ?? null,
-      webhookSecret: row.webhook_secret_enc ?? null,
-      oauthAccessToken: row.oauth_access_token_enc ?? null,
+      clientSecret: decryptIntegrationSecret(
+        row.client_secret_enc ?? null,
+        this.secretContext(tenantId, storeId, 'client_secret_enc'),
+      ),
+      webhookSecret: decryptIntegrationSecret(
+        row.webhook_secret_enc ?? null,
+        this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+      ),
+      oauthAccessToken: decryptIntegrationSecret(
+        row.oauth_access_token_enc ?? null,
+        this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
+      ),
       oauthTokenExpiresAt: row.oauth_token_expires_at ?? null,
     };
   }
@@ -289,19 +314,51 @@ export class IntegrationsService {
       .maybeSingle();
 
     const nextClientId = input.clientId !== undefined ? input.clientId : existing?.client_id ?? null;
-    const nextClientSecret =
-      input.clientSecret !== undefined ? input.clientSecret : existing?.client_secret_enc ?? null;
-    const nextWebhookSecret =
-      input.webhookSecret !== undefined ? input.webhookSecret : existing?.webhook_secret_enc ?? null;
 
-    if (input.mode === 'live_api' && input.enabled && (!nextClientId || !nextClientSecret)) {
+    const plainClientSecret =
+      input.clientSecret !== undefined
+        ? input.clientSecret?.trim()
+          ? input.clientSecret
+          : null
+        : decryptIntegrationSecret(
+            existing?.client_secret_enc ?? null,
+            this.secretContext(tenantId, storeId, 'client_secret_enc'),
+          );
+
+    const plainWebhookSecret =
+      input.webhookSecret !== undefined
+        ? input.webhookSecret?.trim()
+          ? input.webhookSecret
+          : null
+        : decryptIntegrationSecret(
+            existing?.webhook_secret_enc ?? null,
+            this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+          );
+
+    const encryptedClientSecret =
+      input.clientSecret !== undefined
+        ? encryptIntegrationSecret(
+            plainClientSecret,
+            this.secretContext(tenantId, storeId, 'client_secret_enc'),
+          )
+        : existing?.client_secret_enc ?? null;
+
+    const encryptedWebhookSecret =
+      input.webhookSecret !== undefined
+        ? encryptIntegrationSecret(
+            plainWebhookSecret,
+            this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+          )
+        : existing?.webhook_secret_enc ?? null;
+
+    if (input.mode === 'live_api' && input.enabled && (!nextClientId || !plainClientSecret)) {
       throw new BadRequestException(
         'Modo live_api ativo exige Client ID e Client Secret oficiais da 99Food.',
       );
     }
 
     let nextStatus: IntegrationConnectionSummary['status'] = 'awaiting_authorization';
-    let oauthToken: string | null = existing?.oauth_access_token_enc ?? null;
+    let encryptedOAuthToken: string | null = existing?.oauth_access_token_enc ?? null;
     let tokenExpiresAt: string | null = existing?.oauth_token_expires_at ?? null;
     let lastError: string | null = null;
 
@@ -309,28 +366,44 @@ export class IntegrationsService {
       nextStatus = existing ? 'disconnected' : 'not_configured';
     } else if (input.mode === 'sandbox_simulation') {
       nextStatus =
-        input.markAuthorized !== false && nextWebhookSecret
+        input.markAuthorized !== false && plainWebhookSecret
           ? 'connected'
           : 'awaiting_authorization';
-    } else if (nextClientId && nextClientSecret && input.markAuthorized) {
-      const oauthRes = await this.nine9Food.obtainOAuthToken({
+    } else if (nextClientId && plainClientSecret && input.markAuthorized) {
+      const credsForAuth = {
         id: existing?.id ?? tenantId,
         environment: input.environment,
         mode: input.mode,
         externalStoreId: input.externalStoreId,
         clientId: nextClientId,
-        clientSecret: nextClientSecret,
-        webhookSecret: nextWebhookSecret,
+        clientSecret: plainClientSecret,
+        webhookSecret: plainWebhookSecret,
         oauthAccessToken: null,
         oauthTokenExpiresAt: null,
-      });
+      };
+      const oauthRes = await this.nine9Food.obtainOAuthToken(credsForAuth);
 
       if (oauthRes.ok && oauthRes.accessToken) {
-        nextStatus = 'connected';
-        oauthToken = oauthRes.accessToken;
+        encryptedOAuthToken = encryptIntegrationSecret(
+          oauthRes.accessToken,
+          this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
+        );
         tokenExpiresAt = new Date(
           Date.now() + (oauthRes.expiresInSeconds ?? 3600) * 1000,
         ).toISOString();
+
+        const storeAuth = await this.nine9Food.verifyStoreAuthorization({
+          ...credsForAuth,
+          oauthAccessToken: oauthRes.accessToken,
+          oauthTokenExpiresAt: tokenExpiresAt,
+        });
+        if (storeAuth.authorized) {
+          nextStatus = 'connected';
+        } else {
+          nextStatus = 'awaiting_authorization';
+          lastError =
+            storeAuth.errorMessage ?? 'OAuth obtido, aguardando autorização da loja na 99Food.';
+        }
       } else {
         nextStatus = 'error';
         lastError = oauthRes.errorMessage ?? 'Falha ao autorizar credenciais OAuth 99Food.';
@@ -348,9 +421,9 @@ export class IntegrationsService {
       external_store_id: input.externalStoreId,
       external_store_name: input.externalStoreName ?? existing?.external_store_name ?? null,
       client_id: nextClientId,
-      client_secret_enc: nextClientSecret,
-      webhook_secret_enc: nextWebhookSecret,
-      oauth_access_token_enc: oauthToken,
+      client_secret_enc: encryptedClientSecret,
+      webhook_secret_enc: encryptedWebhookSecret,
+      oauth_access_token_enc: encryptedOAuthToken,
       oauth_token_expires_at: tokenExpiresAt,
       auto_accept_orders: input.autoAcceptOrders,
       polling_enabled: input.pollingEnabled,
@@ -377,8 +450,8 @@ export class IntegrationsService {
       enabled: input.enabled,
       status: nextStatus,
       externalStoreId: input.externalStoreId,
-      hasClientSecret: Boolean(nextClientSecret),
-      hasWebhookSecret: Boolean(nextWebhookSecret),
+      hasClientSecret: Boolean(encryptedClientSecret),
+      hasWebhookSecret: Boolean(encryptedWebhookSecret),
     });
 
     return this.sanitizeConnection(saved);
@@ -637,11 +710,16 @@ export class IntegrationsService {
       throw new ForbiddenException('Integração 99Food desativada para esta loja');
     }
 
+    const decryptedWebhookSecret = decryptIntegrationSecret(
+      conn.webhook_secret_enc ?? null,
+      this.secretContext(String(conn.tenant_id), String(conn.store_id), 'webhook_secret_enc'),
+    );
+
     const sigCheck = this.nine9Food.verifyWebhookSignature({
       rawBody: input.rawBody,
       signatureHeader: input.signatureHeader,
       timestampHeader: input.timestampHeader,
-      secret: conn.webhook_secret_enc,
+      secret: decryptedWebhookSecret,
     });
 
     if (!sigCheck.valid) {

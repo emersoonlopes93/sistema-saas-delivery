@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  InternalServerErrorException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -11,8 +12,18 @@ import { Permissions } from '@saas/permissions';
 import { Nine9FoodAdapter } from './modules/integrations/nine9food.adapter.js';
 import { IntegrationsService } from './modules/integrations/integrations.service.js';
 import { IntegrationsController } from './modules/integrations/integrations.controller.js';
+import {
+  decryptIntegrationSecret,
+  encryptIntegrationSecret,
+  isEncryptedIntegrationSecret,
+  reencryptIntegrationSecret,
+} from './modules/integrations/integration-secrets.crypto.js';
 import { MODULE_KEY } from './core/guards/entitlements.guard.js';
 import { PERMISSIONS_KEY } from './core/guards/permissions.guard.js';
+
+const TEST_ENC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const TEST_ENC_KEY_NEXT = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+process.env.INTEGRATIONS_ENCRYPTION_KEY = TEST_ENC_KEY;
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const STORE_ID = '22222222-2222-4222-8222-222222222222';
@@ -243,7 +254,12 @@ test('IntegrationsService webhook enforces HMAC signature, rejects disabled conn
     mode: 'sandbox_simulation',
     enabled: true,
     external_store_id: '99f-store-01',
-    webhook_secret_enc: webhookSecret,
+    webhook_secret_enc: encryptIntegrationSecret(webhookSecret, {
+      tenantId: TENANT_ID,
+      storeId: STORE_ID,
+      provider: '99food',
+      field: 'webhook_secret_enc',
+    }),
     auto_accept_orders: false,
     provider_fee_rate_bps: 1200,
   };
@@ -551,5 +567,150 @@ test('IntegrationsController enforces @RequireModule("integrations") and granula
   assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.upsert99FoodConnection), [Permissions.INTEGRATIONS_MANAGE]);
   assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.trigger99FoodPoll), [Permissions.INTEGRATIONS_SYNC]);
   assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.retrySyncJob), [Permissions.INTEGRATIONS_SYNC]);
+});
+
+test('AES-256-GCM integration secrets: encrypts, decrypts, detects tampering/wrong key/AAD mismatch, fails closed without key, and supports rotation', () => {
+  const ctx = {
+    tenantId: TENANT_ID,
+    storeId: STORE_ID,
+    provider: '99food',
+    field: 'client_secret_enc' as const,
+  };
+  const plaintext = '99food-real-client-secret-abc123';
+  const encrypted = encryptIntegrationSecret(plaintext, ctx);
+  assert.ok(encrypted);
+  assert.ok(isEncryptedIntegrationSecret(encrypted));
+  assert.equal(encrypted.includes(plaintext), false);
+  assert.equal(decryptIntegrationSecret(encrypted, ctx), plaintext);
+
+  // Tampering ciphertext fails
+  const parts = encrypted.split(':');
+  const tamperedCt = `${parts[0]}:${parts[1]}:${parts[2]}:${Buffer.from('tampered').toString('base64')}`;
+  assert.throws(() => decryptIntegrationSecret(tamperedCt, ctx), InternalServerErrorException);
+
+  // AAD mismatch (different tenant/field) fails
+  assert.throws(
+    () => decryptIntegrationSecret(encrypted, { ...ctx, field: 'webhook_secret_enc' }),
+    InternalServerErrorException,
+  );
+  assert.throws(
+    () => decryptIntegrationSecret(encrypted, { ...ctx, tenantId: '99999999-9999-4999-8999-999999999999' }),
+    InternalServerErrorException,
+  );
+
+  // Plaintext stored without v1 envelope is rejected (fail-closed)
+  assert.throws(() => decryptIntegrationSecret(plaintext, ctx), InternalServerErrorException);
+
+  // Missing key fails closed
+  delete process.env.INTEGRATIONS_ENCRYPTION_KEY;
+  assert.throws(() => encryptIntegrationSecret(plaintext, ctx), InternalServerErrorException);
+  assert.throws(() => decryptIntegrationSecret(encrypted, ctx), InternalServerErrorException);
+
+  // Wrong key fails
+  process.env.INTEGRATIONS_ENCRYPTION_KEY = TEST_ENC_KEY_NEXT;
+  assert.throws(() => decryptIntegrationSecret(encrypted, ctx), InternalServerErrorException);
+
+  // Key rotation via INTEGRATIONS_ENCRYPTION_PREVIOUS_KEYS + reencrypt
+  process.env.INTEGRATIONS_ENCRYPTION_PREVIOUS_KEYS = TEST_ENC_KEY;
+  assert.equal(decryptIntegrationSecret(encrypted, ctx), plaintext);
+  const rotated = reencryptIntegrationSecret(encrypted, ctx);
+  assert.ok(rotated && rotated !== encrypted);
+  delete process.env.INTEGRATIONS_ENCRYPTION_PREVIOUS_KEYS;
+  assert.equal(decryptIntegrationSecret(rotated, ctx), plaintext);
+
+  // Restore primary test key
+  process.env.INTEGRATIONS_ENCRYPTION_KEY = TEST_ENC_KEY;
+});
+
+test('IntegrationsService persists encrypted secrets at rest (never plaintext) and requires store authorization in live_api', async () => {
+  let savedRow: any = null;
+  let auditPayload: any = null;
+
+  const db: any = {
+    from: (table: string) => {
+      if (table === 'integration_connections') {
+        return {
+          select: () => createBuilder({ data: savedRow, error: null }),
+          upsert: (row: any) => {
+            savedRow = {
+              id: CONN_ID,
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              ...row,
+            };
+            return createBuilder({ data: savedRow, error: null });
+          },
+        };
+      }
+      if (table === 'integration_audit_logs') {
+        return {
+          insert: (row: any) => {
+            auditPayload = row;
+            return createBuilder({ data: row, error: null });
+          },
+        };
+      }
+      return createBuilder({ data: null, error: null });
+    },
+  };
+
+  const adapterStub: any = {
+    obtainOAuthToken: async () => ({
+      ok: true,
+      simulated: false,
+      accessToken: 'live-oauth-token-xyz',
+      expiresInSeconds: 3600,
+    }),
+    verifyStoreAuthorization: async (creds: any) => ({
+      authorized: creds.externalStoreId === '99food-authorized-store',
+      simulated: false,
+      errorMessage:
+        creds.externalStoreId === '99food-authorized-store'
+          ? undefined
+          : 'Loja ainda não autorizada na 99Food',
+    }),
+  };
+
+  const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapterStub);
+  const resPending = await svc.upsert99FoodConnection(TENANT_ID, STORE_ID, USER_ID, {
+    environment: 'sandbox',
+    mode: 'live_api',
+    enabled: true,
+    externalStoreId: '99food-unverified-store',
+    clientId: 'client-id-123456',
+    clientSecret: 'plain-client-secret-999',
+    webhookSecret: 'plain-webhook-secret-888',
+    markAuthorized: true,
+    autoAcceptOrders: false,
+    pollingEnabled: true,
+    syncMenuAvailability: true,
+    defaultDeliveryFeeCents: 0,
+    providerFeeRateBps: 1200,
+  });
+
+  assert.equal(resPending.status, 'awaiting_authorization');
+  assert.ok(isEncryptedIntegrationSecret(savedRow.client_secret_enc));
+  assert.ok(isEncryptedIntegrationSecret(savedRow.webhook_secret_enc));
+  assert.ok(isEncryptedIntegrationSecret(savedRow.oauth_access_token_enc));
+  assert.equal(JSON.stringify(resPending).includes('plain-client-secret-999'), false);
+  assert.equal(JSON.stringify(resPending).includes('plain-webhook-secret-888'), false);
+  assert.equal(JSON.stringify(resPending).includes('live-oauth-token-xyz'), false);
+  assert.equal(JSON.stringify(auditPayload).includes('plain-client-secret-999'), false);
+
+  // Now authorize with verified store ID without re-sending secrets (keeps encrypted secrets!)
+  const resConnected = await svc.upsert99FoodConnection(TENANT_ID, STORE_ID, USER_ID, {
+    environment: 'sandbox',
+    mode: 'live_api',
+    enabled: true,
+    externalStoreId: '99food-authorized-store',
+    markAuthorized: true,
+    autoAcceptOrders: false,
+    pollingEnabled: true,
+    syncMenuAvailability: true,
+    defaultDeliveryFeeCents: 0,
+    providerFeeRateBps: 1200,
+  });
+
+  assert.equal(resConnected.status, 'connected');
 });
 

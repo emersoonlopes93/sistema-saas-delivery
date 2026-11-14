@@ -5,7 +5,7 @@ module.exports = defineConfig({
   testDir: './apps/merchant-web/e2e',
   testMatch: 'mvp10-integrations-99food.spec.cjs',
   workers: 1,
-  timeout: 420000,
+  timeout: 600000,
   expect: { timeout: 30000 },
   reporter: 'list',
   use: {

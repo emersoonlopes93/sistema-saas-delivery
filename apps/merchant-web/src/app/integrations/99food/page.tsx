@@ -282,9 +282,36 @@ export default function Nine9FoodIntegrationPage() {
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge className="bg-amber-400 text-slate-950 font-bold">99Food</Badge>
-                <Badge variant={conn.status === 'connected' ? 'success' : conn.status === 'error' ? 'destructive' : 'outline'}>
-                  Estado: {conn.status}
-                </Badge>
+                {conn.mode === 'sandbox_simulation' ? (
+                  <Badge
+                    variant="outline"
+                    className="border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                  >
+                    Simulação Local — sem conexão real
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant={
+                      conn.status === 'connected'
+                        ? 'success'
+                        : conn.status === 'error'
+                          ? 'destructive'
+                          : 'outline'
+                    }
+                  >
+                    {conn.status === 'connected'
+                      ? conn.environment === 'production'
+                        ? 'Produção Autorizada'
+                        : 'Sandbox Oficial Conectado'
+                      : conn.status === 'awaiting_authorization'
+                        ? 'Aguardando Autorização'
+                        : conn.status === 'error'
+                          ? 'Erro de Conexão'
+                          : conn.status === 'disconnected'
+                            ? 'Desconectado'
+                            : 'Não Configurado'}
+                  </Badge>
+                )}
                 <Badge variant="outline">Ambiente: {conn.environment}</Badge>
                 <Badge variant="outline">
                   {conn.mode === 'live_api' ? 'Live API Oficial' : 'Simulação Local'}
