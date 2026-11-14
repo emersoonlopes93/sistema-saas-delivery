@@ -1578,6 +1578,12 @@ test('PR #19 security regressions: legacy project protection, single-use atomic 
             return { data: connRow, error: null };
           },
           then: (resolve: (val: any) => void) => {
+            if (!isSelect && pendingPatch && connRow) {
+              const matches = eqFilters.every(([col, val]) => (connRow[col] ?? null) === (val ?? null));
+              if (matches) {
+                connRow = { ...connRow, ...pendingPatch, updated_at: new Date().toISOString() };
+              }
+            }
             if (isSelect && eqFilters.some(([col]) => col === 'provider')) {
               resolve({ data: connRow ? [connRow] : [], error: null });
               return;
@@ -1699,6 +1705,234 @@ test('PR #19 security regressions: legacy project protection, single-use atomic 
   assert.equal(reauthVerify.authorized, true);
   assert.equal(reauthVerify.state, 'CONNECTED');
   assert.equal(reauthVerify.connection.externalStoreId, 'legit-shop-01');
+});
+
+test('99Food stable app_shop_id recovery after local deletion, 10101 session preservation, 10102/10103 token handling, and historical audit recovery', async () => {
+  let connRow: any = null;
+  let currentConnId = '11111111-1111-4111-8111-111111111111';
+  const auditRows: any[] = [];
+  let shopsList: Array<{ shopId: string; shopName: string | null; boundFlag: 0 | 1; appShopId: string | null }> = [];
+  let boundAppShopIds: string[] = [];
+  let tokenOutcome: 'ok' | '10101' | '10102_refresh' | '10103_revoked' = 'ok';
+  let bindFailsOnce = false;
+
+  const db: any = {
+    from: (table: string) => {
+      if (table === 'integration_connections') {
+        let eqFilters: Array<[string, unknown]> = [];
+        let pendingPatch: Record<string, unknown> | null = null;
+        let isSelect = false;
+        const builder: any = {
+          select: () => {
+            isSelect = true;
+            return builder;
+          },
+          upsert: (payload: any) => {
+            connRow = {
+              id: currentConnId,
+              client_id: null,
+              client_secret_enc: null,
+              webhook_secret_enc: null,
+              oauth_access_token_enc: null,
+              oauth_token_expires_at: null,
+              last_sync_at: null,
+              updated_at: new Date().toISOString(),
+              ...connRow,
+              ...payload,
+            };
+            return builder;
+          },
+          update: (patch: any) => {
+            pendingPatch = patch;
+            return builder;
+          },
+          eq: (col: string, val: unknown) => {
+            eqFilters.push([col, val]);
+            return builder;
+          },
+          limit: () => builder,
+          maybeSingle: async () => {
+            if (pendingPatch) {
+              if (!connRow) return { data: null, error: null };
+              const matches = eqFilters.every(([col, val]) => (connRow[col] ?? null) === (val ?? null));
+              if (!matches) return { data: null, error: null };
+              connRow = { ...connRow, ...pendingPatch, updated_at: new Date().toISOString() };
+              return { data: connRow, error: null };
+            }
+            return { data: connRow, error: null };
+          },
+          single: async () => {
+            if (pendingPatch && connRow) {
+              connRow = { ...connRow, ...pendingPatch, updated_at: new Date().toISOString() };
+            }
+            return { data: connRow, error: null };
+          },
+          then: (resolve: (val: any) => void) => {
+            if (!isSelect && pendingPatch && connRow) {
+              const matches = eqFilters.every(([col, val]) => (connRow[col] ?? null) === (val ?? null));
+              if (matches) {
+                connRow = { ...connRow, ...pendingPatch, updated_at: new Date().toISOString() };
+              }
+            }
+            if (isSelect && eqFilters.some(([col]) => col === 'provider')) {
+              resolve({ data: connRow ? [connRow] : [], error: null });
+              return;
+            }
+            resolve({ data: connRow, error: null });
+          },
+        };
+        return builder;
+      }
+
+      if (table === 'integration_audit_logs') {
+        const filters: Array<[string, unknown]> = [];
+        const builder: any = {
+          insert: async (row: any) => {
+            auditRows.push(row);
+            return { error: null };
+          },
+          select: () => builder,
+          eq: (col: string, val: unknown) => {
+            filters.push([col, val]);
+            return builder;
+          },
+          limit: () => builder,
+          then: (resolve: (val: any) => void) => {
+            const matched = auditRows.filter((r) => filters.every(([c, v]) => r[c] === v));
+            resolve({ data: matched, error: null });
+          },
+        };
+        return builder;
+      }
+
+      return createBuilder({ data: null, error: null });
+    },
+  };
+
+  const adapterStub: any = {
+    hasPlatformCredentials: () => true,
+    hasSandboxEndpoint: () => false,
+    getPlatformCredentials: () => ({ appId: 'app-id-123', appSecret: 'secret-123' }),
+    getAuthorizationUrl: async () => ({
+      ok: true,
+      simulated: false,
+      authorizationUrl: 'https://openapi.99food.com/auth',
+    }),
+    getAuthorizedShops: async () => ({
+      ok: true,
+      simulated: false,
+      shops: shopsList,
+    }),
+    bindShop: async ({ appShopId, shopId }: { appShopId: string; shopId: string }) => {
+      if (bindFailsOnce) {
+        bindFailsOnce = false;
+        return { ok: false, errorCode: 'SHOP_BIND_UNAVAILABLE', errorMessage: 'Timeout temporário 99Food' };
+      }
+      boundAppShopIds.push(appShopId);
+      return {
+        ok: true,
+        shopId,
+        shopName: 'Kigula Delivery',
+        authToken: `tok-${appShopId}`,
+        tokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      };
+    },
+    getOrRefreshShopAuthToken: async ({ appShopId }: { appShopId: string }) => {
+      if (tokenOutcome === '10101') {
+        return {
+          ok: false,
+          errorCode: 'AUTH_TOKEN_NOT_AVAILABLE',
+          errorMessage: 'A 99Food ainda não disponibilizou o token da loja. Conclua a autorização e tente novamente.',
+        };
+      }
+      if (tokenOutcome === '10103_revoked') {
+        return {
+          ok: false,
+          errorCode: 'AUTH_TOKEN_REVOKED',
+          errorMessage: 'Não foi possível validar o token da loja na 99Food.',
+        };
+      }
+      return {
+        ok: true,
+        authToken: tokenOutcome === '10102_refresh' ? `refreshed-${appShopId}` : `tok-${appShopId}`,
+        tokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      };
+    },
+  };
+
+  const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapterStub);
+
+  // 1. Initial connection uses stable STORE_ID as app_shop_id (not transient conn.id)
+  const s1 = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { environment: 'production' });
+  shopsList = [{ shopId: '5764608533723874210', shopName: 'Kigula Delivery', boundFlag: 0, appShopId: null }];
+
+  // Recoverable bind failure preserves session for retry
+  bindFailsOnce = true;
+  await assert.rejects(
+    () =>
+      svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+        shopId: '5764608533723874210',
+        state: s1.state,
+      }),
+    ConflictException,
+  );
+  assert.ok(connRow.oauth_refresh_token_enc, 'session must be restored after recoverable bind failure');
+
+  // Retry succeeds with stable STORE_ID
+  const b1 = await svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+    shopId: '5764608533723874210',
+    state: s1.state,
+  });
+  assert.equal(b1.state, 'CONNECTED');
+  assert.equal(boundAppShopIds[0], STORE_ID);
+
+  // 2. Delete local integration_connections row and recreate with a brand new conn.id
+  connRow = null;
+  currentConnId = '22222222-2222-4222-8222-222222222222';
+  const s2 = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { environment: 'production' });
+
+  // 99Food still reports shop bound to stable STORE_ID -> verify recovers seamlessly
+  shopsList = [{ shopId: '5764608533723874210', shopName: 'Kigula Delivery', boundFlag: 1, appShopId: STORE_ID }];
+
+  // Simulate 10101 on verify -> preserves session and returns AWAITING_AUTHORIZATION
+  tokenOutcome = '10101';
+  const v10101 = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { state: s2.state });
+  assert.equal(v10101.authorized, false);
+  assert.equal(v10101.state, 'AWAITING_AUTHORIZATION');
+  assert.ok(connRow.oauth_refresh_token_enc, 'session must stay valid after 10101');
+
+  // Next retry succeeds (including refreshed token)
+  tokenOutcome = '10102_refresh';
+  const vOk = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { state: s2.state });
+  assert.equal(vOk.authorized, true);
+  assert.equal(vOk.state, 'CONNECTED');
+  assert.equal(vOk.connection.externalStoreId, '5764608533723874210');
+
+  // 3. Historical audit recovery when an old deleted conn.id was used as app_shop_id
+  connRow = null;
+  currentConnId = '33333333-3333-4333-8333-333333333333';
+  const OLD_DELETED_CONN_ID = '99999999-0000-4000-8000-000000000000';
+  auditRows.push({
+    tenant_id: TENANT_ID,
+    store_id: STORE_ID,
+    provider: '99food',
+    action: 'self_service_shop_bound',
+    details: { externalStoreId: '5764608533723874210', appShopId: OLD_DELETED_CONN_ID },
+  });
+  const s3 = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, { environment: 'production' });
+  shopsList = [{ shopId: '5764608533723874210', shopName: 'Kigula Delivery', boundFlag: 1, appShopId: OLD_DELETED_CONN_ID }];
+  tokenOutcome = 'ok';
+  const recoveredHistorical = await svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
+    shopId: '5764608533723874210',
+    state: s3.state,
+  });
+  assert.equal(recoveredHistorical.authorized, true);
+  assert.equal(recoveredHistorical.state, 'CONNECTED');
+
+  // 4. Revoked authorization (10103) rejects reconnect without marking connected
+  tokenOutcome = '10103_revoked';
+  await assert.rejects(() => svc.reconnect99Food(TENANT_ID, STORE_ID, USER_ID), ConflictException);
+  assert.equal(connRow.status, 'error');
 });
 
 

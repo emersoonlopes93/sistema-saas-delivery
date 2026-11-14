@@ -9,6 +9,7 @@ import {
 
 export interface Nine9FoodConnectionCredentials {
   id: string;
+  appShopId?: string | null;
   environment: IntegrationEnvironment;
   mode: IntegrationOperationMode;
   externalStoreId: string | null;
@@ -713,7 +714,7 @@ export class Nine9FoodAdapter {
     const platform = this.getPlatformCredentials();
     if (platform.appId && platform.appSecret) {
       const shopRes = await this.getOrRefreshShopAuthToken(
-        { appShopId: creds.id, environment: creds.environment },
+        { appShopId: creds.appShopId || creds.id, environment: creds.environment },
         fetchFn,
       );
       if (shopRes.ok && shopRes.authToken) {

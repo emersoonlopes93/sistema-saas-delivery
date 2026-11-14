@@ -89,6 +89,7 @@ export class IntegrationsService {
     const storeId = String(row.store_id);
     return {
       id: String(row.id),
+      appShopId: storeId,
       environment: row.environment === 'production' ? 'production' : 'sandbox',
       mode: row.mode === 'live_api' ? 'live_api' : 'sandbox_simulation',
       externalStoreId: row.external_store_id ?? null,
@@ -413,6 +414,7 @@ export class IntegrationsService {
     ) {
       const credsForAuth = {
         id: existing?.id ?? tenantId,
+        appShopId: storeId,
         environment: input.environment,
         mode: input.mode,
         externalStoreId: nextExternalStoreId,
@@ -582,16 +584,73 @@ export class IntegrationsService {
     }
   }
 
-  private async consumePendingSessionAtomically(conn: any, tenantId: string): Promise<any> {
+  private getCanonicalAppShopId(storeId: string): string {
+    // Identidade estável por loja (stores.id), independente de exclusão/recriação de integration_connections
+    return String(storeId);
+  }
+
+  private isOwnedAppShopId(
+    candidateAppShopId: string | null | undefined,
+    conn: any,
+    storeId: string,
+  ): boolean {
+    if (!candidateAppShopId) return false;
+    return (
+      candidateAppShopId === this.getCanonicalAppShopId(storeId) ||
+      candidateAppShopId === String(conn.id)
+    );
+  }
+
+  private async hasHistoricalStoreOwnership(
+    tenantId: string,
+    storeId: string,
+    shopId: string,
+    externalAppShopId: string | null,
+  ): Promise<boolean> {
+    try {
+      const { data, error } = await this.db
+        .from('integration_audit_logs')
+        .select('action,details')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food')
+        .eq('action', 'self_service_shop_bound')
+        .limit(20);
+
+      if (error || !Array.isArray(data)) return false;
+      return data.some((row: any) => {
+        const d = row?.details ?? {};
+        if (String(d.externalStoreId ?? '') !== shopId) return false;
+        if (d.appShopId && externalAppShopId) {
+          return String(d.appShopId) === externalAppShopId;
+        }
+        return Boolean(externalAppShopId);
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  private async claimPendingSessionAtomically(
+    conn: any,
+    tenantId: string,
+    storeId: string,
+    parsed: { state: string; expiresAt: string },
+  ): Promise<any> {
     if (!conn?.oauth_refresh_token_enc) {
       throw new ConflictException(
         'Sessão de autorização já consumida ou ausente. Gere um novo link de conexão.',
       );
     }
 
+    const claimingPayload = encryptIntegrationSecret(
+      JSON.stringify({ state: parsed.state, expiresAt: parsed.expiresAt, claiming: true }),
+      this.secretContext(tenantId, storeId, 'oauth_refresh_token_enc'),
+    );
+
     const { data: claimed, error } = await this.db
       .from('integration_connections')
-      .update({ oauth_refresh_token_enc: null })
+      .update({ oauth_refresh_token_enc: claimingPayload })
       .eq('id', conn.id)
       .eq('tenant_id', tenantId)
       .eq('oauth_refresh_token_enc', conn.oauth_refresh_token_enc)
@@ -605,6 +664,33 @@ export class IntegrationsService {
     }
 
     return claimed;
+  }
+
+  private async restorePendingSession(
+    connId: string,
+    tenantId: string,
+    storeId: string,
+    parsed: { state: string; expiresAt: string },
+  ): Promise<void> {
+    const expMs = new Date(parsed.expiresAt).getTime();
+    if (!Number.isFinite(expMs) || Date.now() > expMs) {
+      await this.db
+        .from('integration_connections')
+        .update({ oauth_refresh_token_enc: null })
+        .eq('id', connId)
+        .eq('tenant_id', tenantId);
+      return;
+    }
+
+    const restored = encryptIntegrationSecret(
+      JSON.stringify({ state: parsed.state, expiresAt: parsed.expiresAt }),
+      this.secretContext(tenantId, storeId, 'oauth_refresh_token_enc'),
+    );
+    await this.db
+      .from('integration_connections')
+      .update({ oauth_refresh_token_enc: restored })
+      .eq('id', connId)
+      .eq('tenant_id', tenantId);
   }
 
   private validateAndDecodePendingSession(
@@ -625,7 +711,7 @@ export class IntegrationsService {
       this.secretContext(tenantId, storeId, 'oauth_refresh_token_enc'),
     );
 
-    let parsed: { state?: string; expiresAt?: string; used?: boolean } | null = null;
+    let parsed: { state?: string; expiresAt?: string; used?: boolean; claiming?: boolean } | null = null;
     try {
       parsed = rawJson ? (JSON.parse(rawJson) as any) : null;
     } catch {
@@ -635,6 +721,12 @@ export class IntegrationsService {
     if (!parsed || parsed.used || !parsed.state || !parsed.expiresAt) {
       throw new ConflictException(
         'Sessão de autorização inválida ou já consumida. Gere um novo link de autorização.',
+      );
+    }
+
+    if (parsed.claiming) {
+      throw new ConflictException(
+        'Solicitação de vínculo já está em processamento concorrente. Aguarde instantes.',
       );
     }
 
@@ -661,18 +753,21 @@ export class IntegrationsService {
     actorUserId: string,
     shopId: string,
     fallbackShopName: string | null,
+    parsedSession: { state: string; expiresAt: string },
     simulatedOverride?: boolean,
   ): Promise<Verify99FoodAuthorizationResponse> {
     await this.assertNoCrossTenantShopConflict(tenantId, storeId, shopId);
-    await this.consumePendingSessionAtomically(conn, tenantId);
+    await this.claimPendingSessionAtomically(conn, tenantId, storeId, parsedSession);
 
+    const appShopId = this.getCanonicalAppShopId(storeId);
     const bindRes = await this.nine9Food.bindShop({
-      appShopId: String(conn.id),
+      appShopId,
       shopId,
       environment: conn.environment === 'production' ? 'production' : 'sandbox',
     });
 
     if (!bindRes.ok || !bindRes.authToken) {
+      await this.restorePendingSession(conn.id, tenantId, storeId, parsedSession);
       const msg = bindRes.errorMessage ?? 'Não foi possível concluir o vínculo da loja na 99Food.';
       await this.db
         .from('integration_connections')
@@ -716,6 +811,7 @@ export class IntegrationsService {
     await this.logAudit(tenantId, storeId, '99food', actorUserId, 'self_service_shop_bound', {
       externalStoreId: bindRes.shopId ?? shopId,
       externalStoreName: nextStoreName,
+      appShopId,
     });
 
     return {
@@ -783,7 +879,7 @@ export class IntegrationsService {
     }
 
     const urlRes = await this.nine9Food.getAuthorizationUrl({
-      appShopId: String(saved.id),
+      appShopId: this.getCanonicalAppShopId(storeId),
       state,
       environment: input.environment,
     });
@@ -858,7 +954,7 @@ export class IntegrationsService {
       );
     }
 
-    this.validateAndDecodePendingSession(conn, tenantId, storeId, input.state);
+    const parsedSession = this.validateAndDecodePendingSession(conn, tenantId, storeId, input.state);
     const env = conn.environment === 'production' ? 'production' : 'sandbox';
     this.assertEnvironmentReady(env, conn.mode === 'live_api' || this.nine9Food.hasPlatformCredentials());
 
@@ -913,20 +1009,22 @@ export class IntegrationsService {
       }
     }
 
-    const ownBound = shops.find((s) => s.boundFlag === 1 && s.appShopId === String(conn.id));
-    if (ownBound) {
+    const ownBound = shops.find(
+      (s) => s.boundFlag === 1 && this.isOwnedAppShopId(s.appShopId, conn, storeId),
+    );
+    if (ownBound && ownBound.appShopId) {
       if (conn.external_store_id && String(conn.external_store_id) !== ownBound.shopId) {
         throw new ConflictException(
           'O estabelecimento retornado pela 99Food diverge do estabelecimento originalmente vinculado a esta loja.',
         );
       }
       await this.assertNoCrossTenantShopConflict(tenantId, storeId, ownBound.shopId);
+      await this.claimPendingSessionAtomically(conn, tenantId, storeId, parsedSession);
       const tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
-        appShopId: String(conn.id),
+        appShopId: ownBound.appShopId,
         environment: env,
       });
       if (tokRes.ok && tokRes.authToken) {
-        await this.consumePendingSessionAtomically(conn, tenantId);
         const enc = encryptIntegrationSecret(
           tokRes.authToken,
           this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
@@ -949,6 +1047,12 @@ export class IntegrationsService {
           .select('*')
           .single();
 
+        await this.logAudit(tenantId, storeId, '99food', actorUserId, 'self_service_shop_bound', {
+          externalStoreId: ownBound.shopId,
+          externalStoreName: ownBound.shopName ?? conn.external_store_name ?? null,
+          appShopId: ownBound.appShopId,
+        });
+
         return {
           authorized: true,
           state: 'CONNECTED',
@@ -959,12 +1063,15 @@ export class IntegrationsService {
         };
       }
 
+      // Falha recuperável (ex.: 10101): restaura sessão para o lojista tentar novamente sem refazer OAuth
+      await this.restorePendingSession(conn.id, tenantId, storeId, parsedSession);
       return {
         authorized: false,
         state: 'AWAITING_AUTHORIZATION',
         candidates: [],
         connection: this.sanitizeConnection(conn),
         message:
+          tokRes.errorMessage ??
           'A 99Food confirmou o estabelecimento e está finalizando a liberação do token. Verifique novamente em instantes.',
         simulated: shopsRes.simulated,
       };
@@ -972,7 +1079,7 @@ export class IntegrationsService {
 
     const unbound = shops.filter((s) => s.boundFlag !== 1);
     if (!shopsRes.simulated) {
-      if (unbound.length > 0) {
+      if (unbound.length > 0 || shops.length > 0) {
         return {
           authorized: false,
           state: 'AUTHORIZED_SHOP_SELECTION_REQUIRED',
@@ -1004,6 +1111,7 @@ export class IntegrationsService {
         actorUserId,
         unbound[0].shopId,
         unbound[0].shopName,
+        parsedSession,
         true,
       );
     }
@@ -1051,7 +1159,7 @@ export class IntegrationsService {
 
     const env = conn.environment === 'production' ? 'production' : 'sandbox';
     this.assertEnvironmentReady(env, conn.mode === 'live_api' || this.nine9Food.hasPlatformCredentials());
-    this.validateAndDecodePendingSession(conn, tenantId, storeId, input.state);
+    const parsedSession = this.validateAndDecodePendingSession(conn, tenantId, storeId, input.state);
     await this.assertNoCrossTenantShopConflict(tenantId, storeId, input.shopId);
 
     let resolvedShopName: string | null = input.shopName ?? null;
@@ -1072,27 +1180,41 @@ export class IntegrationsService {
           'O estabelecimento informado não aparece como autorizado para este aplicativo na 99Food. Conclua a autorização oficial e confira o shop_id no seu Portal 99Food.',
         );
       }
-      if (matched.boundFlag === 1 && matched.appShopId !== String(conn.id)) {
-        throw new ConflictException(
-          'Este estabelecimento da 99Food já está vinculado a outra integração ou projeto.',
-        );
-      }
-      if (matched.boundFlag === 1 && matched.appShopId === String(conn.id)) {
+      if (matched.boundFlag === 1) {
+        const directOwn = this.isOwnedAppShopId(matched.appShopId, conn, storeId);
+        const historicalOwn = directOwn
+          ? true
+          : await this.hasHistoricalStoreOwnership(tenantId, storeId, matched.shopId, matched.appShopId);
+
+        if (!historicalOwn || !matched.appShopId) {
+          throw new ConflictException(
+            'Este estabelecimento da 99Food já está vinculado a outra integração ou projeto. Para migrar para esta loja, revogue/desvincule o vínculo anterior no Portal 99Food e autorize novamente.',
+          );
+        }
+
+        await this.claimPendingSessionAtomically(conn, tenantId, storeId, parsedSession);
         const tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
-          appShopId: String(conn.id),
+          appShopId: matched.appShopId,
           environment: env,
         });
         if (!tokRes.ok || !tokRes.authToken) {
-          throw new ConflictException(
-            tokRes.errorMessage ?? 'Não foi possível obter token para o estabelecimento já vinculado.',
-          );
+          await this.restorePendingSession(conn.id, tenantId, storeId, parsedSession);
+          const msg =
+            tokRes.errorMessage ??
+            'Não foi possível obter token para o estabelecimento já vinculado.';
+          await this.db
+            .from('integration_connections')
+            .update({ last_error: msg })
+            .eq('id', conn.id)
+            .eq('tenant_id', tenantId);
+          throw new ConflictException(msg);
         }
-        await this.consumePendingSessionAtomically(conn, tenantId);
         const enc = encryptIntegrationSecret(
           tokRes.authToken,
           this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
         );
-        const nextName = matched.shopName ?? resolvedShopName ?? conn.external_store_name ?? `Loja 99Food ${matched.shopId}`;
+        const nextName =
+          matched.shopName ?? resolvedShopName ?? conn.external_store_name ?? `Loja 99Food ${matched.shopId}`;
         const { data: updated, error: updErr } = await this.db
           .from('integration_connections')
           .update({
@@ -1115,6 +1237,13 @@ export class IntegrationsService {
           throw new InternalServerErrorException('Não foi possível concluir a reconexão da loja 99Food');
         }
 
+        await this.logAudit(tenantId, storeId, '99food', actorUserId, 'self_service_shop_bound', {
+          externalStoreId: matched.shopId,
+          externalStoreName: nextName,
+          appShopId: matched.appShopId,
+          recoveredFromExistingBind: true,
+        });
+
         return {
           authorized: true,
           state: 'CONNECTED',
@@ -1134,6 +1263,7 @@ export class IntegrationsService {
       actorUserId,
       input.shopId,
       resolvedShopName,
+      parsedSession,
       shopsRes.simulated,
     );
   }
@@ -1168,10 +1298,18 @@ export class IntegrationsService {
     if (this.nine9Food.hasPlatformCredentials() || conn.mode === 'live_api') {
       const env = conn.environment === 'production' ? 'production' : 'sandbox';
       this.assertEnvironmentReady(env, true);
-      const tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
-        appShopId: String(conn.id),
+      const canonicalAppShopId = this.getCanonicalAppShopId(storeId);
+      let tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
+        appShopId: canonicalAppShopId,
         environment: env,
       });
+      if ((!tokRes.ok || !tokRes.authToken) && canonicalAppShopId !== String(conn.id)) {
+        // Fallback compatível para lojas vinculadas com conn.id antes da estabilização de app_shop_id
+        tokRes = await this.nine9Food.getOrRefreshShopAuthToken({
+          appShopId: String(conn.id),
+          environment: env,
+        });
+      }
       if (!tokRes.ok || !tokRes.authToken) {
         const msg =
           tokRes.errorMessage ??
