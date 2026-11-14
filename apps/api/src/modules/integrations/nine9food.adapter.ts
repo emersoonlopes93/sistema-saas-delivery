@@ -148,6 +148,7 @@ export interface Nine9FoodNormalizedOrderPayload {
   displayId?: string | null;
   externalStatus?: string | null;
   fulfillmentType: 'delivery' | 'pickup';
+  deliveryOwnership?: 'platform' | 'merchant' | 'unknown';
   paymentType: 'platform_online' | 'store_cash' | 'store_pos_card';
   paymentMethod: 'cash' | 'card' | 'pix';
   customerName: string;
@@ -174,6 +175,10 @@ export interface Parsed99FoodInboundEvent {
   eventId: string;
   eventType: Inbound99FoodEventType;
   nativeType?: string | null;
+  deliveryStatusCode?: string | null;
+  deliveryOwnership?: 'platform' | 'merchant' | 'unknown';
+  courierArrivedAtStore?: boolean;
+  isInformationalOrderEvent?: boolean;
   occurredAt: string;
   appId?: string | null;
   appShopId?: string | null;
@@ -1905,6 +1910,13 @@ export class Nine9FoodAdapter {
       const deliveryAddr = this.asRecord(delivery?.deliveryAddress);
       const payment = this.mapNativePaymentFields(order);
       const typeStr = this.readString(order, ['type'])?.toUpperCase();
+      const deliveredBy = this.readString(delivery, ['deliveredBy', 'delivered_by'])?.toUpperCase();
+      const odDeliveryOwnership: 'platform' | 'merchant' | 'unknown' =
+        deliveredBy === 'MERCHANT' || deliveredBy === 'STORE'
+          ? 'merchant'
+          : deliveredBy === 'MARKETPLACE' || deliveredBy === 'PLATFORM'
+            ? 'platform'
+            : 'unknown';
       const rawCustomerName =
         [this.readString(customer, ['firstName', 'name']), this.readString(customer, ['lastName'])]
           .filter((v): v is string => Boolean(v && !this.isPrivacyProtectedName(v)))
@@ -1916,6 +1928,7 @@ export class Nine9FoodAdapter {
         displayId: this.readString(order, ['displayId', 'order_index']),
         externalStatus: this.readIdentifier(order, ['status']),
         fulfillmentType: typeStr === 'TAKEOUT' || typeStr === 'PICKUP' ? 'pickup' : 'delivery',
+        deliveryOwnership: odDeliveryOwnership,
         paymentType: payment.paymentType,
         paymentMethod: payment.paymentMethod,
         customerName: rawCustomerName,
@@ -1938,6 +1951,8 @@ export class Nine9FoodAdapter {
     const address = this.asRecord(order.receive_address);
     const customerObj = this.asRecord(order.customer);
     const deliveryType = this.numberValue(order.delivery_type);
+    const deliveryOwnership: 'platform' | 'merchant' | 'unknown' =
+      deliveryType === 1 ? 'platform' : deliveryType === 2 ? 'merchant' : 'unknown';
     const typeUpper = this.readString(order, ['type'])?.toUpperCase();
     const fulfillmentType: 'delivery' | 'pickup' =
       deliveryType === 3 || typeUpper === 'TAKEOUT' || typeUpper === 'PICKUP'
@@ -2056,6 +2071,7 @@ export class Nine9FoodAdapter {
       displayId: orderIndex,
       externalStatus: this.readIdentifier(order, ['status']),
       fulfillmentType,
+      deliveryOwnership,
       paymentType: payment.paymentType,
       paymentMethod: payment.paymentMethod,
       customerName,
@@ -2136,6 +2152,9 @@ export class Nine9FoodAdapter {
           ? (orderObj as unknown as Nine9FoodNormalizedOrderPayload)
           : this.normalize99FoodOrderPayload(orderObj)
         : null;
+      const internalExternalOrderId =
+        normalizedOrder?.externalOrderId ??
+        this.readIdentifier(payload, ['externalOrderId', 'orderId', 'order_id']);
       return {
         kind:
           rawInternalEventType === 'STORE_AVAILABILITY_CHECK'
@@ -2146,8 +2165,7 @@ export class Nine9FoodAdapter {
         eventType: rawInternalEventType as Inbound99FoodEventType,
         occurredAt: this.readString(payload, ['occurredAt']) ?? new Date().toISOString(),
         externalStoreId: this.readString(payload, ['externalStoreId']),
-        externalOrderId:
-          normalizedOrder?.externalOrderId ?? this.readIdentifier(payload, ['orderId']),
+        externalOrderId: internalExternalOrderId,
         order: normalizedOrder,
         rawPayload: payload,
       };
@@ -2332,6 +2350,9 @@ export class Nine9FoodAdapter {
       const hasOrderItems =
         Boolean(odOrderObj) &&
         (Array.isArray(odOrderObj?.order_items) || Array.isArray(odOrderObj?.items));
+      const normalizedOdOrder = odOrderObj
+        ? this.normalize99FoodOrderPayload(odOrderObj, odOrderId)
+        : null;
 
       return {
         kind,
@@ -2339,18 +2360,23 @@ export class Nine9FoodAdapter {
         eventId,
         eventType: mappedEventType,
         nativeType: odRawType,
+        deliveryStatusCode: null,
+        deliveryOwnership: normalizedOdOrder?.deliveryOwnership ?? 'unknown',
+        courierArrivedAtStore: false,
+        isInformationalOrderEvent: kind === 'informational_event' && Boolean(odOrderId),
         occurredAt:
           this.readString(payload, ['createdAt', 'occurredAt']) ?? occurredAt,
         externalStoreId: odStoreId,
         externalOrderId: odOrderId,
         needsOrderDetailFetch:
           mappedEventType === 'ORDER_CREATED' && !hasOrderItems && Boolean(odOrderId),
-        order: odOrderObj
-          ? this.normalize99FoodOrderPayload(odOrderObj, odOrderId)
+        order: normalizedOdOrder
+          ? normalizedOdOrder
           : odOrderId
             ? {
                 externalOrderId: odOrderId,
                 fulfillmentType: 'delivery',
+                deliveryOwnership: 'unknown',
                 paymentType: 'platform_online',
                 paymentMethod: 'pix',
                 customerName: 'Cliente 99Food',
@@ -2370,9 +2396,16 @@ export class Nine9FoodAdapter {
       return null;
     }
 
-    // Mapeia evento nativo de pedido
+    // Mapeia evento nativo de pedido e preserva metadados de logística/cancelamento parcial
     let mappedType: Inbound99FoodEventType = 'STORE_AVAILABILITY_CHECK';
     let kind: Parsed99FoodInboundEvent['kind'] = 'order_event';
+    let deliveryStatusCode: string | null = null;
+    let courierArrivedAtStore = false;
+    let isInformationalOrderEvent = false;
+
+    const rawDeliveryType = this.numberValue(extractedOrder?.delivery_type ?? data.delivery_type);
+    const nativeDeliveryOwnership: 'platform' | 'merchant' | 'unknown' =
+      rawDeliveryType === 1 ? 'platform' : rawDeliveryType === 2 ? 'merchant' : 'unknown';
 
     if (rawTypeLower === 'ordernew') {
       mappedType = 'ORDER_CREATED';
@@ -2384,25 +2417,48 @@ export class Nine9FoodAdapter {
       mappedType = 'ORDER_DELIVERED';
     } else if (rawTypeLower === 'ordercancel') {
       mappedType = 'ORDER_CANCELLED';
-    } else if (rawTypeLower === 'deliverystatus') {
-      const dsNum = this.numberValue(data.status ?? data.delivery_status ?? extractedOrder?.status);
+    } else if (rawTypeLower === 'deliverystatus' || rawTypeLower === 'orderstatuschange') {
+      const rawDsValue =
+        data.deliveryStatus ??
+        data.delivery_status ??
+        data.status ??
+        extractedOrder?.delivery_status ??
+        extractedOrder?.deliveryStatus ??
+        extractedOrder?.status;
+      const dsNum = this.numberValue(rawDsValue);
       const dsStr = (
-        this.readString(data, ['status', 'delivery_status', 'event']) ?? ''
+        this.readString(data, ['deliveryStatus', 'delivery_status', 'status', 'event']) ??
+        (dsNum !== null ? String(dsNum) : '')
       ).toUpperCase();
-      if (dsNum === 400 || /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT/.test(dsStr)) {
+      deliveryStatusCode = dsNum !== null ? String(dsNum) : dsStr || null;
+      courierArrivedAtStore =
+        (dsNum === 130 || dsStr === '130' || /ARRIVED_AT_SHOP|COURIER_ARRIVED/.test(dsStr)) &&
+        nativeDeliveryOwnership !== 'merchant';
+
+      const osNum = this.numberValue(data.order_status ?? data.orderStatus ?? extractedOrder?.order_status);
+      if (osNum === 120) {
+        mappedType = 'ORDER_CONFIRMED';
+      } else if (osNum === 130 || osNum === 140) {
+        mappedType = 'ORDER_READY';
+      } else if (osNum === 150 || dsNum === 400 || /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT/.test(dsStr)) {
         mappedType = 'ORDER_DISPATCHED';
-      } else if (dsNum === 600 || /DELIVERED|CONCLUDED|COMPLETED|FINISH/.test(dsStr)) {
+      } else if (osNum === 160 || dsNum === 600 || /DELIVERED|CONCLUDED|COMPLETED|FINISH/.test(dsStr)) {
         mappedType = 'ORDER_DELIVERED';
+      } else if (osNum === 170 || osNum === 180) {
+        mappedType = 'ORDER_CANCELLED';
       } else {
         mappedType = 'STORE_AVAILABILITY_CHECK';
         kind = 'informational_event';
+        isInformationalOrderEvent = Boolean(externalOrderId);
       }
     } else if (rawTypeLower === 'orderpartialcancel') {
       mappedType = 'STORE_AVAILABILITY_CHECK';
       kind = 'informational_event';
+      isInformationalOrderEvent = Boolean(externalOrderId);
     } else {
       mappedType = 'STORE_AVAILABILITY_CHECK';
       kind = 'informational_event';
+      isInformationalOrderEvent = Boolean(externalOrderId);
     }
 
     const cancelReason =
@@ -2420,6 +2476,7 @@ export class Nine9FoodAdapter {
             rawType ?? mappedType,
             ts ?? '',
             externalOrderId ?? '',
+            ...(deliveryStatusCode ? [deliveryStatusCode] : []),
           ]),
         )
         .digest('hex')}`;
@@ -2434,6 +2491,7 @@ export class Nine9FoodAdapter {
         ? {
             externalOrderId,
             fulfillmentType: 'delivery',
+            deliveryOwnership: nativeDeliveryOwnership,
             paymentType: 'platform_online',
             paymentMethod: 'pix',
             customerName: 'Cliente 99Food',
@@ -2453,6 +2511,10 @@ export class Nine9FoodAdapter {
       eventId: deterministicEventId,
       eventType: mappedType,
       nativeType: rawType,
+      deliveryStatusCode,
+      deliveryOwnership: orderPayload?.deliveryOwnership ?? nativeDeliveryOwnership,
+      courierArrivedAtStore,
+      isInformationalOrderEvent,
       occurredAt,
       appId,
       appShopId,

@@ -5,6 +5,7 @@ import {
   canAssignDriverToOrder,
   deliveryStatusTransitionSchema,
   getNextDeliveryAction,
+  isMarketplacePlatformDelivery,
   isTerminalOrderStatus,
   sanitizeDriverPublicDisplayName,
 } from './index.js';
@@ -75,6 +76,48 @@ test('deliveries contracts enforce ready -> dispatched -> delivered transitions 
 
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'ready' }), true);
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'accepted' }), true);
+  assert.equal(
+    canAssignDriverToOrder({
+      fulfillment_type: 'delivery',
+      operational_status: 'ready',
+      source: '99food',
+      delivery_zone_name: 'Entrega 99Food',
+    }),
+    false,
+  );
+  assert.equal(
+    canAssignDriverToOrder({
+      fulfillment_type: 'delivery',
+      operational_status: 'ready',
+      source: '99food',
+      delivery_zone_name: 'Entrega própria 99Food',
+    }),
+    true,
+  );
+  assert.equal(
+    isMarketplacePlatformDelivery({
+      fulfillment_type: 'delivery',
+      source: '99food',
+      delivery_zone_name: 'Entrega 99Food',
+    }),
+    true,
+  );
+  assert.equal(
+    isMarketplacePlatformDelivery({
+      fulfillment_type: 'delivery',
+      source: '99food',
+      delivery_zone_name: 'Entrega própria 99Food',
+    }),
+    false,
+  );
+  assert.equal(
+    isMarketplacePlatformDelivery({
+      fulfillment_type: 'pickup',
+      source: '99food',
+      delivery_zone_name: null,
+    }),
+    false,
+  );
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'pickup', operational_status: 'ready' }), false);
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'pending' }), false);
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'delivered' }), false);

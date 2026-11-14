@@ -3,7 +3,11 @@
 import * as React from 'react';
 import { Clock, Truck } from 'lucide-react';
 import { Badge, Button, Card, CardContent, cn } from '@saas/ui';
-import { canAssignDriverToOrder, type OrderOperationalStatus } from '@saas/contracts';
+import {
+  canAssignDriverToOrder,
+  isMarketplacePlatformDelivery,
+  type OrderOperationalStatus,
+} from '@saas/contracts';
 import {
   canCancelOrder,
   formatElapsedTime,
@@ -57,6 +61,7 @@ export function OrderCard({
   const action = getNextActionMeta(order);
   const cancellable = canCancelOrder(order);
   const assignable = canAssignDriverToOrder(order);
+  const platformDelivery = isMarketplacePlatformDelivery(order);
   const assignedDriverLabel =
     order.assigned_driver?.full_name || order.assigned_driver?.email || null;
   const canDrag =
@@ -72,20 +77,53 @@ export function OrderCard({
       ? order.order_items.map((item) => `${item.quantity}× ${item.product_name}`).join(' · ')
       : 'Ver detalhes';
 
+  const recentlyDraggedRef = React.useRef(false);
+
+  const handleCardClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (recentlyDraggedRef.current) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, textarea, [data-prevent-card-open="true"]')) {
+      return;
+    }
+    const selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() : '';
+    if (selectedText) return;
+    onDismissHighlight?.(order.id);
+    onOpenDetail(order);
+  };
+
+  const handleCardKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onDismissHighlight?.(order.id);
+      onOpenDetail(order);
+    }
+  };
+
   return (
     <Card
       data-testid={`order-card-${order.order_number}`}
+      tabIndex={0}
+      aria-label={`Pedido #${order.order_number} — clique ou pressione Enter para abrir detalhes`}
+      onClick={handleCardClick}
+      onKeyDown={handleCardKeyDown}
       draggable={canDrag}
       onDragStart={(event) => {
         if (!canDrag || !onDragStartOrder) return;
+        recentlyDraggedRef.current = true;
         event.dataTransfer.setData('text/plain', order.id);
         event.dataTransfer.effectAllowed = 'move';
         onDragStartOrder(order);
       }}
-      onDragEnd={() => onDragEndOrder?.()}
+      onDragEnd={() => {
+        setTimeout(() => {
+          recentlyDraggedRef.current = false;
+        }, 120);
+        onDragEndOrder?.();
+      }}
       className={cn(
-        'transition-shadow',
-        canDrag && 'cursor-grab active:cursor-grabbing',
+        'cursor-pointer transition-all hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        canDrag && 'active:cursor-grabbing',
         isNewArrival
           ? 'border-amber-500/80 bg-amber-500/[0.06] ring-2 ring-amber-500/60 shadow-md'
           : order.operational_status === 'pending'
@@ -101,7 +139,8 @@ export function OrderCard({
               <Badge
                 variant="default"
                 data-testid={`order-source-99food-${order.order_number}`}
-                className="bg-amber-400 text-slate-950 hover:bg-amber-400 font-bold"
+                title={order.external_display_id ? `Pedido 99Food #${order.external_display_id}` : 'Pedido 99Food'}
+                className="shrink-0 whitespace-nowrap bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
               >
                 99Food{order.external_display_id ? ` · ${order.external_display_id}` : ''}
               </Badge>
@@ -145,11 +184,18 @@ export function OrderCard({
               : ''}
           </p>
           <p className="line-clamp-2 text-xs text-muted-foreground">{itemSummary}</p>
-          {order.fulfillment_type === 'delivery' && (assignedDriverLabel || assignable) && (
+          {order.fulfillment_type === 'delivery' && (assignedDriverLabel || assignable || platformDelivery) && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
               <Truck className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               {assignedDriverLabel ? (
                 <Badge variant="secondary">Entregador: {assignedDriverLabel}</Badge>
+              ) : platformDelivery ? (
+                <Badge
+                  data-testid={`order-platform-delivery-${order.order_number}`}
+                  variant="secondary"
+                >
+                  Logística 99Food
+                </Badge>
               ) : (
                 <Badge variant="outline">Sem entregador</Badge>
               )}
@@ -169,7 +215,8 @@ export function OrderCard({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => {
+            onClick={(event) => {
+              event.stopPropagation();
               onDismissHighlight?.(order.id);
               onOpenDetail(order);
             }}
@@ -181,7 +228,8 @@ export function OrderCard({
               type="button"
               size="sm"
               disabled={busy}
-              onClick={() => {
+              onClick={(event) => {
+                event.stopPropagation();
                 onDismissHighlight?.(order.id);
                 onTransition(order, action.nextStatus);
               }}
@@ -195,7 +243,8 @@ export function OrderCard({
               size="sm"
               variant="outline"
               disabled={busy}
-              onClick={() => {
+              onClick={(event) => {
+                event.stopPropagation();
                 onDismissHighlight?.(order.id);
                 onRequestAssignDriver(order);
               }}
@@ -209,7 +258,8 @@ export function OrderCard({
               size="sm"
               variant="outline"
               disabled={busy}
-              onClick={() => {
+              onClick={(event) => {
+                event.stopPropagation();
                 onDismissHighlight?.(order.id);
                 onRequestResolveUnmapped(order);
               }}
@@ -223,7 +273,8 @@ export function OrderCard({
               size="sm"
               variant="ghost"
               disabled={busy}
-              onClick={() => {
+              onClick={(event) => {
+                event.stopPropagation();
                 onDismissHighlight?.(order.id);
                 onRequestCancel(order);
               }}

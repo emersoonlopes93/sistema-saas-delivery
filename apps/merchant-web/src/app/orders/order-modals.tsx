@@ -4,6 +4,7 @@ import * as React from 'react';
 import { Badge, Button, Input, Label, ModalForm } from '@saas/ui';
 import {
   canAssignDriverToOrder,
+  isMarketplacePlatformDelivery,
   DELIVERY_AVAILABILITY_LABELS,
   type DeliveryDriverSummary,
   type OrderOperationalStatus,
@@ -118,7 +119,10 @@ export function OrderDetailModal({
               <p className="text-xs text-muted-foreground">
                 Entregador:{' '}
                 <strong className="text-foreground">
-                  {assignedDriverName || 'Aguardando atribuição'}
+                  {assignedDriverName ||
+                    (isMarketplacePlatformDelivery(detail)
+                      ? 'Entrega parceira 99Food (logística da plataforma)'
+                      : 'Aguardando atribuição')}
                 </strong>
               </p>
             )}

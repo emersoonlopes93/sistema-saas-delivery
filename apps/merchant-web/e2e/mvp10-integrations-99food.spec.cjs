@@ -455,13 +455,31 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   expect(bindOwnBJson.state).toBe('CONNECTED');
   expect(bindOwnBJson.connection.status).toBe('connected');
 
-  // 8b. Central Kanban -> Badge 99Food + Aceitar pedido exato resolvido por SKU
+  // 8b. Central Kanban -> Badge 99Food, Logística 99Food, Card clicável + teclado, botões isolados e Aceitar
   await page.goto('http://127.0.0.1:3000/orders');
   await expect(page.getByTestId(`order-source-99food-${importedOrderNumber}`)).toBeVisible({ timeout: 60000 });
-  await page
-    .getByTestId(`order-card-${importedOrderNumber}`)
-    .getByRole('button', { name: 'Aceitar' })
-    .click();
+  const importedCard = page.getByTestId(`order-card-${importedOrderNumber}`);
+  await expect(page.getByTestId(`order-platform-delivery-${importedOrderNumber}`)).toHaveText('Logística 99Food');
+  await expect(importedCard.getByRole('button', { name: /Atribuir entregador|Reatribuir/ })).toHaveCount(0);
+
+  // Clique no corpo do card abre detalhe exibindo logística da plataforma
+  await importedCard.getByText('1× Pizza Calabresa 99Food').click();
+  const detailDialog = page.getByRole('dialog');
+  await expect(detailDialog).toBeVisible({ timeout: 15000 });
+  await expect(detailDialog.getByText('Entrega parceira 99Food (logística da plataforma)')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(detailDialog).toBeHidden({ timeout: 15000 });
+
+  // Teclado (Enter) no card focado também abre o detalhe
+  await importedCard.focus();
+  await page.keyboard.press('Enter');
+  await expect(detailDialog).toBeVisible({ timeout: 15000 });
+  await page.keyboard.press('Escape');
+  await expect(detailDialog).toBeHidden({ timeout: 15000 });
+
+  // Botão de ação no card não deve abrir modal indevidamente
+  await importedCard.getByRole('button', { name: 'Aceitar' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 
   // 8c. KDS Cozinha -> Badge 99Food + Iniciar preparo -> Pronto
   await page.goto('http://127.0.0.1:3000/kds');
@@ -485,6 +503,126 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   // 10. Verificar /integrations/events na UI
   await page.goto('http://127.0.0.1:3000/integrations/events');
   await expect(page.getByText(extEventId)).toBeVisible({ timeout: 60000 });
+
+  // 11. MVP-10.2: Persistência de preferências por loja/usuário + isolamento + salto accepted -> delivered via webhook
+  const secondStoreRes = await request.post(`${api}/stores`, {
+    headers: authHeaders(ownerToken, tenantId),
+    data: {
+      name: 'Filial E2E Orders',
+      slug: unique('filial-e2e'),
+      phone: '11977776666',
+      address: { city: 'São Paulo', state: 'SP' },
+    },
+  });
+  expect(secondStoreRes.status()).toBe(201);
+  const secondStore = await secondStoreRes.json();
+
+  await page.goto('http://127.0.0.1:3000/orders');
+  await expect(page.getByTestId('orders-sound-test')).toBeVisible({ timeout: 60000 });
+
+  await page.getByRole('button', { name: 'Lista' }).click();
+  await page.getByRole('button', { name: 'Ocultar finalizados' }).click();
+  await page.getByTestId('orders-auto-refresh-toggle').click();
+  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveText(/Auto pausado/);
+  await page.getByTestId('orders-sound-volume').fill('0.45');
+  await page.getByTestId('orders-sound-test').click();
+  await page.getByTestId('orders-sound-toggle').click();
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Mostrar finalizados' })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveText(/Auto pausado/);
+  await expect(page.getByTestId('orders-sound-volume')).toHaveValue('0.45');
+  await expect(page.getByTestId('orders-sound-toggle')).not.toHaveText(/Ativar som/);
+
+  // Trocar para Filial não vaza preferências da Matriz
+  await page.locator('#shell-store').selectOption(secondStore.id);
+  await expect(page.getByRole('button', { name: 'Ocultar finalizados' })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveText(/Auto 5s/);
+  await expect(page.getByTestId('orders-sound-volume')).toHaveValue('0.8');
+  await expect(page.getByTestId('orders-sound-toggle')).toHaveText(/Ativar som/);
+
+  // Voltar para Matriz e reexibir Kanban com finalizados
+  await page.locator('#shell-store').selectOption(storeId);
+  await expect(page.getByRole('button', { name: 'Mostrar finalizados' })).toBeVisible({ timeout: 60000 });
+  await page.getByRole('button', { name: 'Kanban' }).click();
+  await page.getByRole('button', { name: 'Mostrar finalizados' }).click();
+
+  // Simular ciclo real 99Food: ORDER_CREATED -> ORDER_CONFIRMED (accepted) -> ORDER_DELIVERED (delivered)
+  const postSignedWebhook = async (payload) => {
+    const body = JSON.stringify(payload);
+    const stamp = String(Math.floor(Date.now() / 1000));
+    const hmac =
+      'sha256=' +
+      crypto.createHmac('sha256', webhookSecret).update(`${stamp}.${body}`, 'utf8').digest('hex');
+    const resp = await request.post(`${api}/public/integrations/99food/webhook/${conn.id}`, {
+      headers: {
+        'content-type': 'application/json',
+        'x-99food-timestamp': stamp,
+        'x-99food-signature': hmac,
+      },
+      data: body,
+    });
+    expect(resp.status()).toBe(200);
+    return resp.json();
+  };
+
+  const jumpExtOrderId = `99F-JUMP-${unique('e2e')}`;
+  const createdJump = await postSignedWebhook({
+    eventId: `evt-jump-created-${unique('e2e')}`,
+    eventType: 'ORDER_CREATED',
+    externalStoreId,
+    occurredAt: new Date().toISOString(),
+    order: {
+      externalOrderId: jumpExtOrderId,
+      displayId: '99F-JMP',
+      fulfillmentType: 'delivery',
+      deliveryOwnership: 'platform',
+      paymentType: 'platform_online',
+      paymentMethod: 'pix',
+      customerName: 'Cliente Salto Entregue',
+      deliveryAddressText: 'Rua Salto Direto, 10',
+      subtotalCents: 4990,
+      deliveryFeeCents: 600,
+      discountCents: 0,
+      totalCents: 5590,
+      items: [
+        {
+          externalProductId: '99F-PIZZA-CAL-G',
+          name: 'Calabresa Especial (99Food)',
+          quantity: 1,
+          unitPriceCents: 4990,
+          totalCents: 4990,
+          modifiers: [],
+        },
+      ],
+    },
+  });
+  expect(createdJump.status).toBe('processed');
+  const jumpOrderNumber = createdJump.orderNumber;
+
+  const confirmedJump = await postSignedWebhook({
+    eventId: `evt-jump-conf-${unique('e2e')}`,
+    eventType: 'ORDER_CONFIRMED',
+    externalStoreId,
+    externalOrderId: jumpExtOrderId,
+    occurredAt: new Date(Date.now() + 1000).toISOString(),
+  });
+  expect(confirmedJump.status).toBe('processed');
+
+  const deliveredJump = await postSignedWebhook({
+    eventId: `evt-jump-deliv-${unique('e2e')}`,
+    eventType: 'ORDER_DELIVERED',
+    externalStoreId,
+    externalOrderId: jumpExtOrderId,
+    occurredAt: new Date(Date.now() + 2000).toISOString(),
+  });
+  expect(deliveredJump.status).toBe('processed');
+
+  await page.getByRole('button', { name: 'Atualizar' }).click();
+  const deliveredColumn = page.getByRole('region', { name: 'Coluna Concluídos' });
+  await expect(deliveredColumn.getByTestId(`order-card-${jumpOrderNumber}`)).toBeVisible({
+    timeout: 60000,
+  });
 
   // Silenciar variável obB se não usada além de isolamento
   expect(obB.tenant.id).not.toBe(tenantId);

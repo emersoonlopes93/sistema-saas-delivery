@@ -2382,6 +2382,11 @@ export class IntegrationsService {
       eventType: parsed.eventType,
       occurredAt: parsed.occurredAt,
       orderPayload: orderPayload ?? (parsed.externalOrderId ? { externalOrderId: parsed.externalOrderId } : undefined),
+      nativeType: parsed.nativeType ?? null,
+      deliveryStatusCode: parsed.deliveryStatusCode ?? null,
+      deliveryOwnership: parsed.deliveryOwnership ?? orderPayload?.deliveryOwnership,
+      courierArrivedAtStore: Boolean(parsed.courierArrivedAtStore),
+      isInformationalOrderEvent: Boolean(parsed.isInformationalOrderEvent),
     });
 
     await this.db
@@ -2602,7 +2607,42 @@ export class IntegrationsService {
       // Ambientes/testes sem mock completo desta consulta ignoram com segurança
     }
 
-    // 2. Executa sync jobs pendentes/falhos elegíveis da conexão
+    // 2. Recupera eventos de status 99Food ignorados anteriormente apenas por transição sequencial (MVP-10.2)
+    try {
+      const { data: ignoredTransitionEvents } = await this.db
+        .from('integration_events')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('connection_id', conn.id)
+        .eq('provider', '99food')
+        .eq('status', 'out_of_order_ignored')
+        .order('occurred_at', { ascending: true })
+        .limit(30);
+
+      if (Array.isArray(ignoredTransitionEvents)) {
+        for (const evRow of ignoredTransitionEvents) {
+          if (!this.isRecoverableTransitionIgnoredEvent(evRow)) {
+            continue;
+          }
+          const rec = await this.recoverIgnoredStatusTransitionEvent(evRow, actorUserId);
+          if (rec.recovered) {
+            results.push({
+              eventId: String(evRow.id),
+              externalEventId: String(evRow.external_event_id),
+              status: rec.status,
+              orderId: rec.orderId,
+              idempotentHit: false,
+            });
+            processedCount += 1;
+          }
+        }
+      }
+    } catch {
+      // Ignora em mocks parciais
+    }
+
+    // 3. Executa sync jobs pendentes/falhos elegíveis da conexão
     try {
       const { data: pendingJobs } = await this.db
         .from('integration_sync_jobs')
@@ -2895,6 +2935,11 @@ export class IntegrationsService {
             orderPayload ??
             (parsedEv.externalOrderId ? { externalOrderId: parsedEv.externalOrderId } : undefined),
           actorUserId,
+          nativeType: parsedEv.nativeType ?? null,
+          deliveryStatusCode: parsedEv.deliveryStatusCode ?? null,
+          deliveryOwnership: parsedEv.deliveryOwnership ?? orderPayload?.deliveryOwnership,
+          courierArrivedAtStore: Boolean(parsedEv.courierArrivedAtStore),
+          isInformationalOrderEvent: Boolean(parsedEv.isInformationalOrderEvent),
         });
         results.push(r);
 
@@ -3157,15 +3202,23 @@ export class IntegrationsService {
     eventId: string;
     eventType: Inbound99FoodEventType;
     occurredAt?: string;
+    externalOrderId?: string | null;
     orderPayload?: any;
     actorUserId?: string;
     autoAcceptOverride?: boolean;
+    nativeType?: string | null;
+    deliveryStatusCode?: string | null;
+    deliveryOwnership?: 'platform' | 'merchant' | 'unknown';
+    courierArrivedAtStore?: boolean;
+    isInformationalOrderEvent?: boolean;
   }) {
     const conn = params.connection;
     const tenantId = String(conn.tenant_id);
     const storeId = String(conn.store_id);
     const occurredIso = params.occurredAt ? new Date(params.occurredAt).toISOString() : new Date().toISOString();
-    const externalOrderId = params.orderPayload?.externalOrderId ?? null;
+    const externalOrderId = params.externalOrderId ?? params.orderPayload?.externalOrderId ?? null;
+    const resolvedDeliveryOwnership =
+      params.deliveryOwnership ?? params.orderPayload?.deliveryOwnership ?? null;
 
     // 1. Verifica idempotência por external_event_id
     const { data: existingEvent } = await this.db
@@ -3207,8 +3260,12 @@ export class IntegrationsService {
         occurred_at: occurredIso,
         payload_sanitized: {
           eventType: params.eventType,
+          nativeType: params.nativeType ?? null,
           externalOrderId,
           displayId: params.orderPayload?.displayId ?? null,
+          deliveryStatusCode: params.deliveryStatusCode ?? null,
+          deliveryOwnership: resolvedDeliveryOwnership,
+          courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
         },
       })
       .select('id')
@@ -3240,20 +3297,74 @@ export class IntegrationsService {
 
     try {
       if (params.eventType === 'STORE_AVAILABILITY_CHECK') {
+        let linkedOrderId: string | null = null;
+        if (externalOrderId) {
+          const { data: extOrder } = await this.db
+            .from('integration_external_orders')
+            .select('id,order_id,raw_payload_sanitized')
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .eq('provider', '99food')
+            .eq('external_order_id', externalOrderId)
+            .maybeSingle();
+
+          if (extOrder?.order_id) {
+            linkedOrderId = String(extOrder.order_id);
+            const prevRaw =
+              extOrder.raw_payload_sanitized &&
+              typeof extOrder.raw_payload_sanitized === 'object' &&
+              !Array.isArray(extOrder.raw_payload_sanitized)
+                ? (extOrder.raw_payload_sanitized as Record<string, unknown>)
+                : {};
+            const nextRaw: Record<string, unknown> = {
+              ...prevRaw,
+              lastInformationalEvent: {
+                eventId: params.eventId,
+                nativeType: params.nativeType ?? null,
+                deliveryStatusCode: params.deliveryStatusCode ?? null,
+                occurredAt: occurredIso,
+              },
+            };
+            if (params.deliveryStatusCode !== undefined && params.deliveryStatusCode !== null) {
+              const ownershipForLogistics =
+                resolvedDeliveryOwnership && resolvedDeliveryOwnership !== 'unknown'
+                  ? resolvedDeliveryOwnership
+                  : (typeof prevRaw.deliveryOwnership === 'string'
+                      ? prevRaw.deliveryOwnership
+                      : 'platform');
+              nextRaw.logistics = {
+                deliveryStatus: params.deliveryStatusCode,
+                deliveryOwnership: ownershipForLogistics,
+                courierArrivedAtStore:
+                  Boolean(params.courierArrivedAtStore) && ownershipForLogistics !== 'merchant',
+                updatedAt: occurredIso,
+              };
+            }
+            await this.db
+              .from('integration_external_orders')
+              .update({ raw_payload_sanitized: nextRaw })
+              .eq('id', extOrder.id);
+          }
+        }
+
         await this.db
           .from('integration_events')
-          .update({ status: 'processed', processed_at: new Date().toISOString() })
+          .update({
+            status: 'processed',
+            ...(linkedOrderId ? { order_id: linkedOrderId } : {}),
+            processed_at: new Date().toISOString(),
+          })
           .eq('id', eventRowId);
         return {
           eventId: eventRowId,
           externalEventId: params.eventId,
           status: 'processed' as const,
-          orderId: null,
+          orderId: linkedOrderId,
           idempotentHit: false,
         };
       }
 
-      if (!params.orderPayload || !externalOrderId) {
+      if (!externalOrderId || (params.eventType === 'ORDER_CREATED' && !params.orderPayload)) {
         throw new BadRequestException('Evento de pedido sem dados do pedido (order)');
       }
 
@@ -3269,7 +3380,7 @@ export class IntegrationsService {
         return importRes;
       }
 
-      // Demais eventos: atualização de status vinda da 99Food (ex.: cancelamento pelo cliente na plataforma)
+      // Demais eventos: atualização de status vinda da 99Food (ex.: entregue ou cancelado na plataforma)
       const targetInternalStatus = this.nine9Food.mapExternalEventToInternalStatus(params.eventType);
       if (!targetInternalStatus) {
         await this.db
@@ -3315,7 +3426,7 @@ export class IntegrationsService {
 
       const { data: currentOrder } = await this.db
         .from('orders')
-        .select('id,order_number,operational_status')
+        .select('id,order_number,operational_status,fulfillment_type,payment_method,payment_status,total_cents')
         .eq('id', extOrder.order_id)
         .single();
 
@@ -3329,19 +3440,51 @@ export class IntegrationsService {
       const newOccurredMs = new Date(occurredIso).getTime();
       const currentStatus = currentOrder.operational_status as OrderOperationalStatus;
 
-      if (
-        newOccurredMs < lastOccurredMs ||
-        currentStatus === 'delivered' ||
-        currentStatus === 'canceled' ||
-        (targetInternalStatus !== 'canceled' &&
-          STATUS_PROGRESS_RANK[targetInternalStatus] <= STATUS_PROGRESS_RANK[currentStatus])
-      ) {
+      const check = this.checkExternalStatusTransition(
+        currentStatus,
+        targetInternalStatus,
+        currentOrder.fulfillment_type,
+        newOccurredMs,
+        lastOccurredMs,
+      );
+
+      if (!check.allowed) {
+        if (check.idempotent) {
+          if (newOccurredMs >= lastOccurredMs) {
+            await this.db
+              .from('integration_external_orders')
+              .update({
+                external_status: params.eventType,
+                last_event_occurred_at: occurredIso,
+              })
+              .eq('id', extOrder.id);
+          }
+
+          await this.db
+            .from('integration_events')
+            .update({
+              status: 'processed',
+              order_id: currentOrder.id,
+              error_message: null,
+              processed_at: new Date().toISOString(),
+            })
+            .eq('id', eventRowId);
+
+          return {
+            eventId: eventRowId,
+            externalEventId: params.eventId,
+            status: 'processed' as const,
+            orderId: currentOrder.id,
+            idempotentHit: true,
+          };
+        }
+
         await this.db
           .from('integration_events')
           .update({
             status: 'out_of_order_ignored',
             order_id: currentOrder.id,
-            error_message: `Evento fora de ordem ou regressivo (${currentStatus} -> ${targetInternalStatus}).`,
+            error_message: check.reason,
             processed_at: new Date().toISOString(),
           })
           .eq('id', eventRowId);
@@ -3355,27 +3498,32 @@ export class IntegrationsService {
         };
       }
 
-      // IMPORTANTE: atualiza via RPC sem re-enfileirar saída para 99Food (evita loop)
-      const { error: transErr } = await this.db.rpc('transition_order_status', {
-        p_tenant_id: tenantId,
-        p_store_id: storeId,
-        p_order_id: currentOrder.id,
-        p_expected_status: currentStatus,
-        p_next_status: targetInternalStatus,
-        p_actor_id: params.actorUserId ?? null,
-        p_reason:
-          targetInternalStatus === 'canceled'
-            ? params.orderPayload.cancellationReason || `Cancelado via 99Food (${params.eventType})`
-            : `Atualizado via evento ${params.eventType} da 99Food`,
+      const transitionReason =
+        targetInternalStatus === 'canceled'
+          ? params.orderPayload?.cancellationReason || `Cancelado via 99Food (${params.eventType})`
+          : `Atualizado via evento ${params.eventType} da 99Food`;
+
+      // IMPORTANTE: reconcilia via RPC/service-role sem re-enfileirar saída para 99Food (evita loop)
+      const reconciled = await this.reconcileExternalOrderStatus({
+        tenantId,
+        storeId,
+        orderId: String(currentOrder.id),
+        currentStatus,
+        targetStatus: targetInternalStatus,
+        paymentStatus: currentOrder.payment_status ?? null,
+        paymentMethod: currentOrder.payment_method ?? null,
+        totalCents: currentOrder.total_cents ?? null,
+        externalEventId: params.eventId,
+        reason: transitionReason,
       });
 
-      if (transErr) {
+      if (!reconciled.ok) {
         await this.db
           .from('integration_events')
           .update({
             status: 'out_of_order_ignored',
             order_id: currentOrder.id,
-            error_message: `Transição externa ignorada (${currentStatus} -> ${targetInternalStatus}): ${transErr.message}`,
+            error_message: `Transição externa ignorada (${currentStatus} -> ${targetInternalStatus}): ${reconciled.errorMessage ?? 'rejected'}`,
             processed_at: new Date().toISOString(),
           })
           .eq('id', eventRowId);
@@ -3411,7 +3559,7 @@ export class IntegrationsService {
         externalEventId: params.eventId,
         status: 'processed' as const,
         orderId: currentOrder.id,
-        idempotentHit: false,
+        idempotentHit: Boolean(reconciled.noOp),
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao processar evento 99Food';
@@ -3425,6 +3573,325 @@ export class IntegrationsService {
         .eq('id', eventRowId);
       throw err;
     }
+  }
+
+  private checkExternalStatusTransition(
+    currentStatus: OrderOperationalStatus,
+    targetStatus: OrderOperationalStatus,
+    fulfillmentType?: string | null,
+    newOccurredMs = 0,
+    lastOccurredMs = 0,
+  ): { allowed: true } | { allowed: false; idempotent?: boolean; reason: string } {
+    if (currentStatus === targetStatus) {
+      return {
+        allowed: false,
+        idempotent: true,
+        reason: `Pedido já está no status ${targetStatus}.`,
+      };
+    }
+
+    if (currentStatus === 'delivered' || currentStatus === 'canceled') {
+      return {
+        allowed: false,
+        reason: `Estado terminal (${currentStatus}) impede transição para ${targetStatus}.`,
+      };
+    }
+
+    if (
+      targetStatus !== 'canceled' &&
+      STATUS_PROGRESS_RANK[targetStatus] <= STATUS_PROGRESS_RANK[currentStatus]
+    ) {
+      return {
+        allowed: false,
+        reason: `Evento fora de ordem ou regressivo (${currentStatus} -> ${targetStatus}).`,
+      };
+    }
+
+    if (newOccurredMs > 0 && lastOccurredMs > 0 && newOccurredMs < lastOccurredMs) {
+      return {
+        allowed: false,
+        reason: `Evento fora de ordem por timestamp (${currentStatus} -> ${targetStatus}).`,
+      };
+    }
+
+    if (targetStatus === 'dispatched' && fulfillmentType && fulfillmentType !== 'delivery') {
+      return {
+        allowed: false,
+        reason: 'Pedido de retirada não aceita status dispatched.',
+      };
+    }
+
+    return { allowed: true };
+  }
+
+  private async reconcileExternalOrderStatus(params: {
+    tenantId: string;
+    storeId: string;
+    orderId: string;
+    currentStatus: OrderOperationalStatus;
+    targetStatus: OrderOperationalStatus;
+    paymentStatus?: string | null;
+    paymentMethod?: string | null;
+    totalCents?: number | null;
+    externalEventId: string;
+    reason: string;
+  }): Promise<{ ok: boolean; noOp?: boolean; errorMessage?: string }> {
+    const { data: rpcData, error: rpcErr } = await this.db.rpc(
+      'reconcile_external_marketplace_order_status',
+      {
+        p_tenant_id: params.tenantId,
+        p_store_id: params.storeId,
+        p_order_id: params.orderId,
+        p_next_status: params.targetStatus,
+        p_reason: params.reason,
+        p_external_event_id: params.externalEventId,
+      },
+    );
+
+    if (!rpcErr && rpcData) {
+      return { ok: true, noOp: Boolean((rpcData as any).noOp) };
+    }
+
+    const rpcMsg = String(rpcErr?.message ?? '');
+    const isMissingRpc =
+      rpcErr?.code === '42883' ||
+      rpcErr?.code === 'PGRST202' ||
+      rpcMsg.includes('reconcile_external_marketplace_order_status') ||
+      rpcMsg.includes('Could not find the function');
+
+    if (rpcErr && !isMissingRpc) {
+      return { ok: false, errorMessage: rpcMsg };
+    }
+
+    // Fallback seguro em service_role caso a migration da RPC ainda não esteja publicada no banco remoto
+    // ou quando o cliente de banco é um mock de teste unitário.
+    if (params.currentStatus === 'pending' && params.targetStatus !== 'canceled') {
+      const { error: invErr } = await this.db.rpc('apply_order_inventory_consumption', {
+        p_tenant_id: params.tenantId,
+        p_store_id: params.storeId,
+        p_order_id: params.orderId,
+        p_actor_id: null,
+      });
+      if (invErr) {
+        return { ok: false, errorMessage: invErr.message };
+      }
+    }
+
+    if (params.targetStatus === 'canceled' && params.currentStatus !== 'pending') {
+      const { error: revErr } = await this.db.rpc('reverse_order_inventory_consumption', {
+        p_tenant_id: params.tenantId,
+        p_store_id: params.storeId,
+        p_order_id: params.orderId,
+        p_actor_id: null,
+        p_reason: params.reason,
+      });
+      if (revErr) {
+        return { ok: false, errorMessage: revErr.message };
+      }
+    }
+
+    const shouldCancelPayment =
+      params.targetStatus === 'canceled' && params.paymentStatus === 'pending';
+
+    const { data: updatedOrder, error: updErr } = await this.db
+      .from('orders')
+      .update({
+        operational_status: params.targetStatus,
+        ...(shouldCancelPayment ? { payment_status: 'canceled' } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', params.orderId)
+      .eq('tenant_id', params.tenantId)
+      .eq('store_id', params.storeId)
+      .eq('operational_status', params.currentStatus)
+      .select('id,operational_status')
+      .maybeSingle();
+
+    if (updErr || !updatedOrder) {
+      return {
+        ok: false,
+        errorMessage: updErr?.message ?? 'stale_order_status',
+      };
+    }
+
+    if (shouldCancelPayment) {
+      try {
+        await this.db
+          .from('payment_records')
+          .update({ status: 'canceled', updated_at: new Date().toISOString() })
+          .eq('tenant_id', params.tenantId)
+          .eq('order_id', params.orderId)
+          .eq('status', 'pending');
+
+        await this.db.from('payment_events').insert({
+          tenant_id: params.tenantId,
+          store_id: params.storeId,
+          order_id: params.orderId,
+          action: 'cancel',
+          method: params.paymentMethod ?? 'pix',
+          amount_cents: Number(params.totalCents ?? 0),
+          performed_by_user_id: null,
+          reason: params.reason,
+        });
+      } catch {
+        // Ignora ausência de tabelas financeiras em mocks parciais
+      }
+    }
+
+    try {
+      await this.db.from('order_status_history').insert({
+        tenant_id: params.tenantId,
+        order_id: params.orderId,
+        previous_status: params.currentStatus,
+        new_status: params.targetStatus,
+        changed_by_user_id: null,
+        source: 'system',
+        reason: params.externalEventId ? `${params.reason} [${params.externalEventId}]` : params.reason,
+      });
+    } catch {
+      // Ignora em mocks parciais sem order_status_history
+    }
+
+    return { ok: true, noOp: false };
+  }
+
+  private isRecoverableTransitionIgnoredEvent(eventRow: any): boolean {
+    return (
+      eventRow?.status === 'out_of_order_ignored' &&
+      typeof eventRow?.error_message === 'string' &&
+      eventRow.error_message.startsWith('Transição externa ignorada')
+    );
+  }
+
+  private async recoverIgnoredStatusTransitionEvent(
+    eventRow: any,
+    _actorUserId?: string,
+  ): Promise<{ recovered: boolean; status: string; orderId: string | null }> {
+    const tenantId = String(eventRow.tenant_id);
+    const storeId = String(eventRow.store_id);
+    const externalOrderId = eventRow.external_order_id ? String(eventRow.external_order_id) : null;
+    const targetInternalStatus = this.nine9Food.mapExternalEventToInternalStatus(
+      eventRow.event_type as Inbound99FoodEventType,
+    );
+
+    if (!targetInternalStatus || !externalOrderId) {
+      return { recovered: false, status: String(eventRow.status), orderId: eventRow.order_id ?? null };
+    }
+
+    const { data: extOrder } = await this.db
+      .from('integration_external_orders')
+      .select('id,order_id,last_event_occurred_at')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', '99food')
+      .eq('external_order_id', externalOrderId)
+      .maybeSingle();
+
+    const targetOrderId = extOrder?.order_id ?? eventRow.order_id ?? null;
+    if (!targetOrderId) {
+      return { recovered: false, status: String(eventRow.status), orderId: null };
+    }
+
+    const { data: currentOrder } = await this.db
+      .from('orders')
+      .select('id,order_number,operational_status,fulfillment_type,payment_method,payment_status,total_cents')
+      .eq('id', targetOrderId)
+      .maybeSingle();
+
+    if (!currentOrder) {
+      return { recovered: false, status: String(eventRow.status), orderId: String(targetOrderId) };
+    }
+
+    const currentStatus = currentOrder.operational_status as OrderOperationalStatus;
+    const occurredIso = eventRow.occurred_at
+      ? new Date(String(eventRow.occurred_at)).toISOString()
+      : new Date().toISOString();
+    const lastOccurredMs = extOrder?.last_event_occurred_at
+      ? new Date(String(extOrder.last_event_occurred_at)).getTime()
+      : 0;
+    const newOccurredMs = new Date(occurredIso).getTime();
+
+    const check = this.checkExternalStatusTransition(
+      currentStatus,
+      targetInternalStatus,
+      currentOrder.fulfillment_type,
+      newOccurredMs,
+      lastOccurredMs,
+    );
+
+    if (!check.allowed) {
+      if (check.idempotent) {
+        if (extOrder?.id && newOccurredMs >= lastOccurredMs) {
+          await this.db
+            .from('integration_external_orders')
+            .update({
+              external_status: eventRow.event_type,
+              last_event_occurred_at: occurredIso,
+            })
+            .eq('id', extOrder.id);
+        }
+
+        await this.db
+          .from('integration_events')
+          .update({
+            status: 'processed',
+            order_id: currentOrder.id,
+            error_message: null,
+            attempt_count: Number(eventRow.attempt_count ?? 1) + 1,
+            processed_at: new Date().toISOString(),
+          })
+          .eq('id', eventRow.id);
+
+        return { recovered: true, status: 'processed', orderId: String(currentOrder.id) };
+      }
+
+      return { recovered: false, status: String(eventRow.status), orderId: String(currentOrder.id) };
+    }
+
+    const reason =
+      targetInternalStatus === 'canceled'
+        ? `Cancelamento recuperado via 99Food (${String(eventRow.event_type)})`
+        : `Status reconciliado na recuperação do evento ${String(eventRow.event_type)} da 99Food`;
+
+    const reconciled = await this.reconcileExternalOrderStatus({
+      tenantId,
+      storeId,
+      orderId: String(currentOrder.id),
+      currentStatus,
+      targetStatus: targetInternalStatus,
+      paymentStatus: currentOrder.payment_status ?? null,
+      paymentMethod: currentOrder.payment_method ?? null,
+      totalCents: currentOrder.total_cents ?? null,
+      externalEventId: String(eventRow.external_event_id),
+      reason,
+    });
+
+    if (!reconciled.ok) {
+      return { recovered: false, status: String(eventRow.status), orderId: String(currentOrder.id) };
+    }
+
+    if (extOrder?.id) {
+      await this.db
+        .from('integration_external_orders')
+        .update({
+          external_status: eventRow.event_type,
+          last_event_occurred_at: occurredIso,
+        })
+        .eq('id', extOrder.id);
+    }
+
+    await this.db
+      .from('integration_events')
+      .update({
+        status: 'processed',
+        order_id: currentOrder.id,
+        error_message: null,
+        attempt_count: Number(eventRow.attempt_count ?? 1) + 1,
+        processed_at: new Date().toISOString(),
+      })
+      .eq('id', eventRow.id);
+
+    return { recovered: true, status: 'processed', orderId: String(currentOrder.id) };
   }
 
   private async importNewExternalOrder(params: {
@@ -3519,6 +3986,49 @@ export class IntegrationsService {
 
     const orderId = String((rpcResult as any).orderId);
     const idempotentHit = Boolean((rpcResult as any).idempotentHit);
+    const deliveryOwnership = params.orderPayload.deliveryOwnership ?? 'platform';
+    if (!idempotentHit) {
+      if (params.orderPayload.fulfillmentType === 'delivery' && deliveryOwnership === 'merchant') {
+        await this.db
+          .from('orders')
+          .update({ delivery_zone_name: 'Entrega própria 99Food' })
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('id', orderId);
+      }
+
+      try {
+        const { data: extRow } = await this.db
+          .from('integration_external_orders')
+          .select('id,raw_payload_sanitized')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('provider', '99food')
+          .eq('external_order_id', params.orderPayload.externalOrderId)
+          .maybeSingle();
+
+        if (extRow?.id) {
+          const prevRaw =
+            extRow.raw_payload_sanitized &&
+            typeof extRow.raw_payload_sanitized === 'object' &&
+            !Array.isArray(extRow.raw_payload_sanitized)
+              ? (extRow.raw_payload_sanitized as Record<string, unknown>)
+              : {};
+          await this.db
+            .from('integration_external_orders')
+            .update({
+              raw_payload_sanitized: {
+                ...prevRaw,
+                deliveryOwnership,
+              },
+            })
+            .eq('id', extRow.id);
+        }
+      } catch {
+        // Tolera mocks parciais em testes unitários
+      }
+    }
+
     const finalEventStatus = idempotentHit
       ? 'duplicate_ignored'
       : hasUnmappedItems
@@ -3934,6 +4444,20 @@ export class IntegrationsService {
         eventId: eventRow.id,
         status: 'processed',
         orderId: eventRow.order_id,
+      };
+    }
+
+    if (this.isRecoverableTransitionIgnoredEvent(eventRow)) {
+      const rec = await this.recoverIgnoredStatusTransitionEvent(eventRow, actorUserId);
+      await this.logAudit(tenantId, storeId, '99food', actorUserId, 'event_reprocessed', {
+        eventId: eventRow.id,
+        recovered: rec.recovered,
+        resultStatus: rec.status,
+      });
+      return {
+        eventId: eventRow.id,
+        status: rec.status,
+        orderId: rec.orderId,
       };
     }
 

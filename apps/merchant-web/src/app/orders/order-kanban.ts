@@ -2,6 +2,7 @@ import {
   getNextOrderStatus,
   isValidOrderTransition,
   type OrderFulfillmentType,
+  isMarketplacePlatformDelivery,
   type OrderOperationalStatus,
 } from '@saas/contracts';
 
@@ -186,12 +187,16 @@ const ACTION_LABELS: Record<OrderOperationalStatus, string> = {
 };
 
 export function getNextActionMeta(
-  order: Pick<OrderRecord, 'operational_status' | 'fulfillment_type'>,
+  order: Pick<OrderRecord, 'operational_status' | 'fulfillment_type'> &
+    Partial<Pick<OrderRecord, 'source' | 'delivery_zone_name'>>,
 ): { nextStatus: OrderOperationalStatus; label: string } | null {
   const nextStatus = getNextOrderStatus(order.operational_status, order.fulfillment_type);
   if (!nextStatus) return null;
   if (nextStatus === 'delivered' && order.fulfillment_type === 'pickup') {
     return { nextStatus, label: 'Finalizar retirada' };
+  }
+  if (nextStatus === 'dispatched' && isMarketplacePlatformDelivery(order)) {
+    return { nextStatus, label: 'Despachar 99Food' };
   }
   return { nextStatus, label: ACTION_LABELS[nextStatus] };
 }

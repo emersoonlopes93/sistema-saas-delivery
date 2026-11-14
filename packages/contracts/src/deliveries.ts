@@ -55,10 +55,27 @@ export const deliveryStatusTransitionSchema = z
 
 export type DeliveryStatusTransitionInput = z.infer<typeof deliveryStatusTransitionSchema>;
 
+export function isMarketplacePlatformDelivery(order: {
+  fulfillment_type?: OrderFulfillmentType | string | null;
+  source?: string | null;
+  delivery_zone_name?: string | null;
+}): boolean {
+  if (order.fulfillment_type !== 'delivery') return false;
+  const zone = typeof order.delivery_zone_name === 'string' ? order.delivery_zone_name.trim() : '';
+  if (zone === 'Entrega própria 99Food') return false;
+  if (zone === 'Entrega 99Food' || zone.startsWith('Logística 99Food') || zone.startsWith('Entrega parceira')) {
+    return true;
+  }
+  return order.source === '99food';
+}
+
 export function canAssignDriverToOrder(order: {
   fulfillment_type: OrderFulfillmentType;
   operational_status: OrderOperationalStatus | string;
+  source?: string | null;
+  delivery_zone_name?: string | null;
 }): boolean {
+  if (isMarketplacePlatformDelivery(order)) return false;
   return (
     order.fulfillment_type === 'delivery' &&
     (DELIVERY_ASSIGNABLE_ORDER_STATUSES as readonly string[]).includes(order.operational_status)
@@ -95,6 +112,7 @@ export interface DeliveryOrderItem {
   customerName: string;
   customerPhone: string;
   fulfillmentType: OrderFulfillmentType;
+  source?: string | null;
   deliveryZoneName: string | null;
   deliveryAddress: Record<string, unknown> | null;
   deliveryFeeCents: number;

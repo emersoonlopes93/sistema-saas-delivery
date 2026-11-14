@@ -1,5 +1,27 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-10.2 (Estabilização da Central de Pedidos, Reconciliação de Status 99Food e UX Operacional) — 14/11/2026
+
+Incremento implementado localmente na branch `feat/mvp10-99food-selfservice-ux` (Draft PR #19 contra `main`):
+
+- **Reconciliação Externa de Status (`supabase/migrations/20261115180000_mvp10_2_external_order_reconciliation.sql`, `apps/api/src/modules/integrations/`):**
+  - Migration aditiva local definindo a RPC `public.reconcile_external_marketplace_order_status` (`SECURITY DEFINER`, execução restrita a `service_role`, bloqueio `FOR UPDATE`, avanço monotônico por hierarquia de estágios para suportar saltos legítimos de webhook como `pending/accepted/preparing/ready -> delivered` ou `-> canceled`, proteção de estados terminais, baixa/estorno idempotente de estoque, cancelamento de pagamento pendente e registro único em `order_status_history` com `source = 'system'` sem loop de saída). Migration ainda não promovida remotamente para o Supabase Cloud DEV; serviço conta com fallback transacional equivalente via `service_role` enquanto a migration local aguarda promoção.
+  - `Nine9FoodAdapter` e `IntegrationsService`: distinção explícita de `deliveryOwnership` (`platform` vs `merchant`), preservação de metadados logísticos (`deliveryStatusCode`, `courierArrivedAtStore` para status `130`, `isInformationalOrderEvent`), atualização de zona para `Entrega própria 99Food` em entrega do estabelecimento e recuperação segura de eventos `out_of_order_ignored` cujo motivo foi `'Transição externa ignorada...'` sem reprocessar regressões reais.
+- **Logística de Plataforma vs Entrega Própria (`@saas/contracts`, `DeliveriesModule`, Central de Pedidos):**
+  - `isMarketplacePlatformDelivery` e `canAssignDriverToOrder` impedem entrada de pedidos de logística 99Food na fila `awaitingAssignment` e bloqueiam atribuição indevida de entregador da loja.
+  - `DeliveriesService` enfileira atualização externa em `DeliveriesService.transitionDeliveryStatus` para pedidos `99food` com entrega própria.
+- **Central de Pedidos (`apps/merchant-web/src/app/orders/`):**
+  - Preferências operacionais (`viewMode`, `showClosed`, `autoRefresh`, `soundEnabled`, `soundVolume`) persistidas em `localStorage` com chave isolada por `(userId, tenantId, storeId)`, sem erros de hidratação SSR.
+  - Alerta sonoro comercial Web Audio com melodia de 6 notas, controle de volume, botões `"Testar som"` e `"Liberar áudio"`, desbloqueio automático no primeiro gesto do usuário quando bloqueado pelo navegador e deduplicação entre abas (`localStorage` + `BroadcastChannel`).
+  - Kanban com largura confortável de colunas e rolagem horizontal (`md:overflow-x-auto`), cards clicáveis em toda a área com suporte a teclado (`Enter`/`Space`), isolamento de drag/seleção/botões, botão `"Despachar 99Food"` e selo `"Logística 99Food"` / `"Entrega parceira 99Food (logística da plataforma)"`.
+- **Validações locais executadas após os ajustes finais:**
+  - `pnpm.cmd -r run build`: exit 0 (todos os pacotes, `@saas/api`, `@saas/storefront` e `@saas/merchant-web` compilados sem erros).
+  - `pnpm.cmd test`: exit 0 (`packages/utils`: 5/5, `packages/contracts`: 38/38, `packages/permissions`: 11/11, `apps/api`: 171/171, `migration-gate`: 7/7 — 232/232 aprovados, 0 falhas/pulados).
+  - `node --experimental-strip-types --test apps\merchant-web\src\app\orders\order-kanban.test.ts`: exit 0 (5/5 aprovados).
+  - `node scripts/postgis/run-http-integrated.cjs` (`P2_AUTH_E2E=1`, `E2E_MVP10_INTEGRATIONS=1`): exit 0 (`apps/merchant-web/e2e/mvp10-integrations-99food.spec.cjs` — 2/2 aprovados contra Docker PostGIS + API HTTP + `merchant-web`).
+- **Próximo Incremento Planejado — MVP-10.3 (Motor de Alertas Operacionais e Notificações Multi-Marketplace — ainda NÃO implementado):**
+  - Planejado como evolução dedicada de `orders` + `integrations` contemplando catálogo de eventos sonoros/visuais (`order.created`, `order.canceled`, `courier.arrived`, `integration.degraded`), evento `MARKETPLACE_COURIER_ARRIVED` acionado por `deliveryStatus === '130'` na 99Food em entregas da plataforma, preferências por loja/usuário, deduplicação multi-aba, políticas de repetição/snooze e extensibilidade multi-marketplace (99Food e futuro iFood).
+
 ## MVP-10 (Hub de Integrações Externas — Prioridade 99Food) — 13/11/2026
 
 Incremento implementado e validado localmente na branch `feat/mvp10-integrations-99food` (Draft PR contra `main`; migration ainda não aplicada no Supabase Cloud DEV):

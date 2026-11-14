@@ -28,7 +28,7 @@ Cada funcionalidade de alto nível do sistema é governada por um identificador 
 |---|---|---|---|---|
 | `core_saas` | Núcleo Básico | Gestão de Tenant, Lojas, Usuários e Perfis | Essencial | Nenhuma |
 | `catalog` | Cardápio & Produtos | Categorias, produtos, variações, complementos | Essencial | `core_saas` |
-| `orders` | Gestão de Pedidos | Painel Kanban, alteração de status e notificações | Essencial | `catalog` |
+| `orders` | Gestão de Pedidos | Painel Kanban, alteração de status, preferências por loja/usuário e notificações sonoras | Essencial | `catalog` |
 | `storefront` | Cardápio Público | Vitrine web para pedidos diretos do cliente | Essencial | `catalog`, `orders` |
 | `pos` | PDV de Balcão | Operação rápida de venda presencial e balcão | Avançado | `orders` |
 | `kds` | Sistema de Cozinha | Monitor de pedidos em tempo real na cozinha | Avançado | `orders` |
@@ -67,3 +67,13 @@ export class KdsController {
 ## Storefront público 02B
 
 Aplicação independente para descoberta de produtos, personalização e carrinho local. Consome exclusivamente a API pública e não possui chaves administrativas. Pagamento e pedidos permanecem fora do escopo.
+
+---
+
+## 4. EVOLUÇÃO PLANEJADA — MOTOR DE ALERTAS OPERACIONAIS (MVP-10.3)
+
+Incremento **planejado** (ainda não implementado) acoplado aos módulos `orders` e `integrations`:
+
+- **Catálogo de eventos:** `order.created`, `order.canceled`, `courier.arrived` e `integration.degraded`, com perfis sonoros e visuais configuráveis.
+- **Sinalização de entregador de plataforma (`MARKETPLACE_COURIER_ARRIVED`):** disparo previsto quando `deliveryOwnership === 'platform'` e o gateway externo sinalizar `deliveryStatus === '130'` (entregador no local/coleta da 99Food). Os metadados logísticos já estão preservados pelo MVP-10.2 em `integration_external_orders.raw_payload_sanitized.logistics`.
+- **Governança operacional:** preferências persistidas por loja/usuário, deduplicação multi-aba, políticas configuráveis de repetição e *snooze*, e contratos agnósticos prontos para 99Food e futuro conector iFood.

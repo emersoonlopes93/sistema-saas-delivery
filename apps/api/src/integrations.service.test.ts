@@ -12,6 +12,7 @@ import { Permissions } from '@saas/permissions';
 import { Nine9FoodAdapter } from './modules/integrations/nine9food.adapter.js';
 import { IntegrationCatalogResolver } from './modules/integrations/integration-catalog-resolver.js';
 import { IntegrationsService } from './modules/integrations/integrations.service.js';
+import { DeliveriesService } from './modules/deliveries/deliveries.service.js';
 import { IntegrationsController } from './modules/integrations/integrations.controller.js';
 import { IntegrationsWebhookController } from './modules/integrations/integrations-webhook.controller.js';
 import { CatalogService } from './modules/catalog/catalog.service.js';
@@ -3031,5 +3032,755 @@ test('MVP-10.1 (19-20): authorizationBindStatus webhook enables 1-click self-ser
     restoreEnv();
   }
 });
+
+function createMvp102MockDb(options?: { useReconcileRpc?: boolean; initialOrders?: any[] }) {
+  const useReconcileRpc = options?.useReconcileRpc ?? false;
+  const tables: Record<string, any[]> = {
+    integration_connections: [
+      {
+        id: CONN_ID,
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        provider: '99food',
+        status: 'connected',
+        environment: 'sandbox',
+        mode: 'sandbox_simulation',
+        enabled: true,
+        external_store_id: 'shop-99f-mvp102',
+        external_store_name: 'Kigula Delivery',
+        client_id: null,
+        client_secret_enc: null,
+        webhook_secret_enc: null,
+        oauth_access_token_enc: null,
+        oauth_refresh_token_enc: null,
+        oauth_token_expires_at: null,
+        auto_accept_orders: false,
+        polling_enabled: true,
+        sync_menu_availability: true,
+        default_delivery_fee_cents: 500,
+        provider_fee_rate_bps: 1200,
+        last_sync_at: '2026-11-14T10:00:00.000Z',
+        last_error: null,
+        updated_at: new Date().toISOString(),
+      },
+    ],
+    integration_events: [],
+    integration_external_orders: [],
+    orders: [...(options?.initialOrders ?? [])],
+    order_items: [],
+    order_status_history: [],
+    payment_records: [],
+    payment_events: [],
+    integration_sync_jobs: [],
+    integration_audit_logs: [],
+    integration_product_mappings: [],
+    catalog_products: [],
+    catalog_variants: [],
+    store_variant_inventory: [],
+    integration_modifier_mappings: [],
+    catalog_modifier_options: [],
+    catalog_product_modifier_groups: [],
+    tenant_memberships: [],
+    store_memberships: [],
+    profiles: [],
+    order_driver_assignments: [],
+  };
+
+  const rpcCalls: Array<{ fn: string; args: any }> = [];
+
+  const getRows = (table: string) => {
+    if (!tables[table]) tables[table] = [];
+    return tables[table];
+  };
+
+  const makeQuery = (table: string) => {
+    const filters: Array<(row: any) => boolean> = [];
+    let pendingInsert: any[] | null = null;
+    let pendingUpdate: Record<string, unknown> | null = null;
+    let limitCount: number | null = null;
+
+    const applyFilters = () => getRows(table).filter((r) => filters.every((fn) => fn(r)));
+
+    const execute = (singleMode: 'none' | 'single' | 'maybeSingle' = 'none') => {
+      if (pendingInsert) {
+        const inserted: any[] = [];
+        for (const item of pendingInsert) {
+          if (table === 'integration_events') {
+            const dup = getRows(table).find(
+              (e) =>
+                e.tenant_id === item.tenant_id &&
+                e.store_id === item.store_id &&
+                e.provider === item.provider &&
+                e.external_event_id === item.external_event_id,
+            );
+            if (dup) {
+              return { data: null, error: { code: '23505', message: 'duplicate' } };
+            }
+          }
+          const created = {
+            id: item.id ?? `${table}-${getRows(table).length + 1}`,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            ...item,
+          };
+          getRows(table).push(created);
+          inserted.push(created);
+        }
+        return {
+          data: singleMode === 'none' ? inserted : inserted[0] ?? null,
+          error: null,
+        };
+      }
+
+      if (pendingUpdate) {
+        const rows = applyFilters();
+        for (const r of rows) {
+          Object.assign(r, pendingUpdate, { updated_at: new Date().toISOString() });
+        }
+        return {
+          data: singleMode === 'none' ? rows : rows[0] ?? null,
+          error: null,
+        };
+      }
+
+      let rows = applyFilters();
+      if (limitCount !== null) rows = rows.slice(0, limitCount);
+      return {
+        data: singleMode === 'none' ? rows : rows[0] ?? null,
+        error: null,
+      };
+    };
+
+    const q: any = {
+      select: () => q,
+      insert: (payload: any) => {
+        pendingInsert = Array.isArray(payload) ? payload : [payload];
+        return q;
+      },
+      update: (patch: Record<string, unknown>) => {
+        pendingUpdate = patch;
+        return q;
+      },
+      upsert: (payload: any) => q.insert(payload),
+      eq: (col: string, val: unknown) => {
+        filters.push((r) => r[col] === val);
+        return q;
+      },
+      neq: (col: string, val: unknown) => {
+        filters.push((r) => r[col] !== val);
+        return q;
+      },
+      in: (col: string, vals: unknown[]) => {
+        filters.push((r) => vals.includes(r[col]));
+        return q;
+      },
+      is: (col: string, val: unknown) => {
+        filters.push((r) => (r[col] ?? null) === val);
+        return q;
+      },
+      or: () => q,
+      order: () => q,
+      range: () => q,
+      limit: (n: number) => {
+        limitCount = n;
+        return q;
+      },
+      maybeSingle: async () => execute('maybeSingle'),
+      single: async () => execute('single'),
+      then: (resolve: (v: any) => void) => resolve(execute('none')),
+    };
+    return q;
+  };
+
+  return {
+    tables,
+    rpcCalls,
+    from: (table: string) => makeQuery(table),
+    rpc: async (fn: string, args: any) => {
+      rpcCalls.push({ fn, args });
+      if (fn === 'reconcile_external_marketplace_order_status') {
+        if (!useReconcileRpc) {
+          return {
+            data: null,
+            error: {
+              code: 'PGRST202',
+              message: 'Could not find the function public.reconcile_external_marketplace_order_status in the schema cache',
+            },
+          };
+        }
+        const order = tables.orders.find(
+          (o) => o.id === args.p_order_id && o.tenant_id === args.p_tenant_id && o.store_id === args.p_store_id,
+        );
+        if (!order) return { data: { transitioned: false, reason: 'order_not_found' }, error: null };
+        const rank: Record<string, number> = { pending: 1, accepted: 2, preparing: 3, ready: 4, dispatched: 5, delivered: 6 };
+        if (order.operational_status === 'delivered' || order.operational_status === 'canceled') {
+          return { data: { transitioned: false, reason: 'terminal_status_locked', previousStatus: order.operational_status }, error: null };
+        }
+        if (order.operational_status === args.p_next_status) {
+          return { data: { transitioned: false, idempotent: true, previousStatus: order.operational_status, newStatus: order.operational_status }, error: null };
+        }
+        if (args.p_next_status !== 'canceled' && (rank[args.p_next_status] ?? 0) < (rank[order.operational_status] ?? 0)) {
+          return { data: { transitioned: false, reason: 'regression_blocked', previousStatus: order.operational_status }, error: null };
+        }
+        const prev = order.operational_status;
+        order.operational_status = args.p_next_status;
+        tables.order_status_history.push({
+          id: `hist-${tables.order_status_history.length + 1}`,
+          order_id: order.id,
+          tenant_id: TENANT_ID,
+          store_id: STORE_ID,
+          previous_status: prev,
+          new_status: args.p_next_status,
+          source: 'system',
+          performed_by_user_id: null,
+          reason: args.p_reason ?? null,
+        });
+        return {
+          data: {
+            transitioned: true,
+            orderId: order.id,
+            previousStatus: prev,
+            newStatus: args.p_next_status,
+            appliedAt: new Date().toISOString(),
+          },
+          error: null,
+        };
+      }
+
+      if (fn === 'apply_order_inventory_consumption' || fn === 'reverse_order_inventory_consumption') {
+        return { data: { applied: true }, error: null };
+      }
+      if (fn === 'assign_order_driver') {
+        const order = tables.orders.find((o) => o.id === args.p_order_id);
+        if (!order) return { data: { assigned: false, reason: 'order_not_found' }, error: null };
+        order.assigned_driver_id = args.p_driver_id;
+        order.assignment_version = (order.assignment_version ?? 0) + 1;
+        return {
+          data: {
+            assigned: true,
+            assignmentId: 'assign-1',
+            orderId: order.id,
+            orderNumber: order.order_number,
+            previousDriverId: null,
+            driverId: args.p_driver_id,
+            driverName: 'Entregador Loja',
+            driverEmail: 'driver@loja.local',
+            assignmentVersion: order.assignment_version,
+            assignedAt: new Date().toISOString(),
+            isReassignment: false,
+            operationalStatus: order.operational_status,
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    },
+  };
+}
+
+test('MVP-10.2: Nine9FoodAdapter distingue deliveryOwnership (platform vs merchant) e preserva deliveryStatus 130', () => {
+  const adapter = new Nine9FoodAdapter();
+
+  const platformOrder = adapter.normalize99FoodOrderPayload({
+    order_id: '991000001',
+    delivery_type: 1,
+    pay_channel: 212,
+    price: { order_price: 4000, delivery_price: 500, real_pay_price: 4500 },
+    order_items: [{ app_item_id: 'SKU-1', name: 'X-Tudo', amount: 1, sku_price: 4000, total_price: 4000 }],
+  });
+  assert.equal(platformOrder.fulfillmentType, 'delivery');
+  assert.equal(platformOrder.deliveryOwnership, 'platform');
+
+  const merchantOrder = adapter.normalize99FoodOrderPayload({
+    order_id: '991000002',
+    delivery_type: 2,
+    pay_channel: 212,
+    price: { order_price: 4000, delivery_price: 500, real_pay_price: 4500 },
+    order_items: [{ app_item_id: 'SKU-1', name: 'X-Tudo', amount: 1, sku_price: 4000, total_price: 4000 }],
+  });
+  assert.equal(merchantOrder.fulfillmentType, 'delivery');
+  assert.equal(merchantOrder.deliveryOwnership, 'merchant');
+
+  const arrivedEvent = adapter.parseWebhookOrPollingPayload({
+    eventId: 'evt-courier-130',
+    type: 'orderStatusChange',
+    data: {
+      order_id: '991000001',
+      delivery_status: 130,
+      delivery_type: 1,
+    },
+  });
+  assert.ok(arrivedEvent);
+  assert.equal(arrivedEvent.deliveryStatusCode, '130');
+  assert.equal(arrivedEvent.courierArrivedAtStore, true);
+  assert.equal(arrivedEvent.deliveryOwnership, 'platform');
+});
+
+test('MVP-10.2: reconciliação externa (RPC e fallback service_role) suporta saltos, bloqueia terminais/regressões, preserva histórico único sem loop e recupera backlog', async () => {
+  const restoreEnv = withEnv({ INTEGRATIONS_ENCRYPTION_KEY: TEST_ENC_KEY });
+  try {
+    const adapter = new Nine9FoodAdapter();
+
+    // A) Caminho RPC: salta pending -> accepted, accepted -> delivered, pending -> delivered, preparing -> delivered, ready -> delivered, accepted -> canceled
+    const jumpCases: Array<{ from: string; eventType: string; expected: string }> = [
+      { from: 'pending', eventType: 'ORDER_CONFIRMED', expected: 'accepted' },
+      { from: 'accepted', eventType: 'ORDER_DELIVERED', expected: 'delivered' },
+      { from: 'pending', eventType: 'ORDER_DELIVERED', expected: 'delivered' },
+      { from: 'preparing', eventType: 'ORDER_DELIVERED', expected: 'delivered' },
+      { from: 'ready', eventType: 'ORDER_DELIVERED', expected: 'delivered' },
+      { from: 'accepted', eventType: 'ORDER_CANCELLED', expected: 'canceled' },
+    ];
+
+    for (let i = 0; i < jumpCases.length; i++) {
+      const c = jumpCases[i];
+      const orderId = `ord-rpc-${i}`;
+      const extOrderId = `ext-rpc-${i}`;
+      const dbRpc = createMvp102MockDb({
+        useReconcileRpc: true,
+        initialOrders: [
+          {
+            id: orderId,
+            tenant_id: TENANT_ID,
+            store_id: STORE_ID,
+            order_number: 500 + i,
+            fulfillment_type: 'delivery',
+            operational_status: c.from,
+            payment_status: 'paid',
+            source: '99food',
+          },
+        ],
+      });
+      dbRpc.tables.integration_external_orders.push({
+        id: `ext-row-${i}`,
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        connection_id: CONN_ID,
+        provider: '99food',
+        external_order_id: extOrderId,
+        order_id: orderId,
+        external_status: c.from,
+        raw_payload_sanitized: {},
+        last_event_occurred_at: '2026-11-14T10:00:00.000Z',
+      });
+
+      const svcRpc = new IntegrationsService({ getAdminClient: () => dbRpc } as any, adapter);
+      const res: any = await svcRpc.processInboundEvent({
+        connection: dbRpc.tables.integration_connections[0],
+        sourceChannel: 'webhook',
+        eventId: `evt-rpc-${i}`,
+        eventType: c.eventType as any,
+        externalOrderId: extOrderId,
+        occurredAt: '2026-11-14T11:00:00.000Z',
+      });
+
+      assert.equal(res.status, 'processed');
+      assert.equal(dbRpc.tables.orders[0].operational_status, c.expected);
+      assert.equal(dbRpc.tables.order_status_history.length, 1);
+      assert.equal(dbRpc.tables.order_status_history[0].source, 'system');
+      assert.equal(dbRpc.tables.integration_sync_jobs.length, 0);
+      assert.ok(
+        dbRpc.rpcCalls.some(
+          (call) =>
+            call.fn === 'reconcile_external_marketplace_order_status' &&
+            call.args.p_order_id === orderId &&
+            call.args.p_next_status === c.expected &&
+            call.args.p_external_event_id === `evt-rpc-${i}`,
+        ),
+      );
+    }
+
+    // B) Fallback service_role (simulando DEV antes da migration remota: RPC retorna PGRST202)
+    const dbFallback = createMvp102MockDb({
+      useReconcileRpc: false,
+      initialOrders: [
+        {
+          id: 'ord-fb-delivered',
+          tenant_id: TENANT_ID,
+          store_id: STORE_ID,
+          order_number: 601,
+          fulfillment_type: 'delivery',
+          operational_status: 'accepted',
+          payment_status: 'paid',
+          source: '99food',
+        },
+        {
+          id: 'ord-fb-cancel',
+          tenant_id: TENANT_ID,
+          store_id: STORE_ID,
+          order_number: 602,
+          fulfillment_type: 'delivery',
+          operational_status: 'accepted',
+          payment_status: 'pending',
+          source: '99food',
+        },
+      ],
+    });
+    dbFallback.tables.payment_records.push({
+      id: 'pay-fb-2',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      order_id: 'ord-fb-cancel',
+      status: 'pending',
+    });
+    dbFallback.tables.integration_external_orders.push(
+      {
+        id: 'ext-fb-1',
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        connection_id: CONN_ID,
+        provider: '99food',
+        external_order_id: 'ext-fb-delivered',
+        order_id: 'ord-fb-delivered',
+        external_status: 'ORDER_CONFIRMED',
+        raw_payload_sanitized: { deliveryOwnership: 'platform' },
+        last_event_occurred_at: '2026-11-14T10:00:00.000Z',
+      },
+      {
+        id: 'ext-fb-2',
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        connection_id: CONN_ID,
+        provider: '99food',
+        external_order_id: 'ext-fb-cancel',
+        order_id: 'ord-fb-cancel',
+        external_status: 'ORDER_CONFIRMED',
+        raw_payload_sanitized: { deliveryOwnership: 'platform' },
+        last_event_occurred_at: '2026-11-14T10:00:00.000Z',
+      },
+    );
+
+    const svcFb = new IntegrationsService({ getAdminClient: () => dbFallback } as any, adapter);
+
+    // 1. accepted -> delivered via fallback
+    const deliveredRes: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-del-1',
+      eventType: 'ORDER_DELIVERED',
+      externalOrderId: 'ext-fb-delivered',
+      occurredAt: '2026-11-14T11:00:00.000Z',
+      deliveryStatusCode: '160',
+    });
+    assert.equal(deliveredRes.status, 'processed');
+    assert.equal(dbFallback.tables.orders[0].operational_status, 'delivered');
+    assert.equal(
+      dbFallback.tables.order_status_history.filter((h) => h.order_id === 'ord-fb-delivered').length,
+      1,
+    );
+    // Transição accepted -> delivered NÃO re-consome estoque (já consumido ao sair de pending)
+    assert.equal(
+      dbFallback.rpcCalls.filter(
+        (c) => c.fn === 'apply_order_inventory_consumption' && c.args.p_order_id === 'ord-fb-delivered',
+      ).length,
+      0,
+    );
+    assert.equal(dbFallback.tables.integration_sync_jobs.length, 0);
+
+    // 1b. Salto pending -> delivered via fallback consome estoque exatamente 1 vez
+    dbFallback.tables.orders.push({
+      id: 'ord-fb-pending-del',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      order_number: 600,
+      fulfillment_type: 'delivery',
+      operational_status: 'pending',
+      payment_status: 'paid',
+      source: '99food',
+    });
+    dbFallback.tables.integration_external_orders.push({
+      id: 'ext-fb-0',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      connection_id: CONN_ID,
+      provider: '99food',
+      external_order_id: 'ext-fb-pending-del',
+      order_id: 'ord-fb-pending-del',
+      external_status: 'ORDER_CREATED',
+      raw_payload_sanitized: { deliveryOwnership: 'platform' },
+      last_event_occurred_at: '2026-11-14T10:00:00.000Z',
+    });
+    const pendingJumpRes: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-pend-del',
+      eventType: 'ORDER_DELIVERED',
+      externalOrderId: 'ext-fb-pending-del',
+      occurredAt: '2026-11-14T11:00:30.000Z',
+    });
+    assert.equal(pendingJumpRes.status, 'processed');
+    assert.equal(
+      dbFallback.rpcCalls.filter(
+        (c) => c.fn === 'apply_order_inventory_consumption' && c.args.p_order_id === 'ord-fb-pending-del',
+      ).length,
+      1,
+    );
+
+    // 2. Evento no mesmo status (idempotente) NÃO duplica histórico nem consumo de estoque
+    const replaySameStatus: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-del-2',
+      eventType: 'ORDER_DELIVERED',
+      externalOrderId: 'ext-fb-delivered',
+      occurredAt: '2026-11-14T11:01:00.000Z',
+    });
+    assert.equal(replaySameStatus.status, 'processed');
+    assert.equal(replaySameStatus.idempotentHit, true);
+    assert.equal(
+      dbFallback.tables.order_status_history.filter((h) => h.order_id === 'ord-fb-delivered').length,
+      1,
+    );
+    assert.equal(
+      dbFallback.rpcCalls.filter(
+        (c) => c.fn === 'apply_order_inventory_consumption' && c.args.p_order_id === 'ord-fb-delivered',
+      ).length,
+      0,
+    );
+
+    // 3. Bloqueio de saída terminal (delivered -> canceled) e regressão (delivered -> accepted)
+    const terminalBlocked: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-term-cancel',
+      eventType: 'ORDER_CANCELLED',
+      externalOrderId: 'ext-fb-delivered',
+      occurredAt: '2026-11-14T11:05:00.000Z',
+    });
+    assert.equal(terminalBlocked.status, 'out_of_order_ignored');
+    assert.equal(dbFallback.tables.orders[0].operational_status, 'delivered');
+
+    const regressionBlocked: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-regress',
+      eventType: 'ORDER_CONFIRMED',
+      externalOrderId: 'ext-fb-delivered',
+      occurredAt: '2026-11-14T11:06:00.000Z',
+    });
+    assert.equal(regressionBlocked.status, 'out_of_order_ignored');
+    assert.equal(dbFallback.tables.orders[0].operational_status, 'delivered');
+
+    // 4. Cancelamento externo via fallback cancela pagamento pendente e estorna estoque
+    const cancelRes: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-cancel-1',
+      eventType: 'ORDER_CANCELLED',
+      externalOrderId: 'ext-fb-cancel',
+      occurredAt: '2026-11-14T11:10:00.000Z',
+    });
+    assert.equal(cancelRes.status, 'processed');
+    assert.equal(dbFallback.tables.orders[1].operational_status, 'canceled');
+    assert.equal(dbFallback.tables.payment_records[0].status, 'canceled');
+    assert.equal(dbFallback.tables.payment_events.length, 1);
+    assert.ok(
+      dbFallback.rpcCalls.some(
+        (c) => c.fn === 'reverse_order_inventory_consumption' && c.args.p_order_id === 'ord-fb-cancel',
+      ),
+    );
+    // Tentar reabrir pedido cancelado para delivered fica bloqueado
+    const reopenBlocked: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-reopen',
+      eventType: 'ORDER_DELIVERED',
+      externalOrderId: 'ext-fb-cancel',
+      occurredAt: '2026-11-14T11:12:00.000Z',
+    });
+    assert.equal(reopenBlocked.status, 'out_of_order_ignored');
+    assert.equal(dbFallback.tables.orders[1].operational_status, 'canceled');
+
+    // 5. Preservação de metadados logísticos (deliveryStatus === '130' / courierArrivedAtStore) sem quebrar status operacional
+    dbFallback.tables.orders.push({
+      id: 'ord-fb-active',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      order_number: 603,
+      fulfillment_type: 'delivery',
+      operational_status: 'accepted',
+      payment_status: 'paid',
+      source: '99food',
+    });
+    dbFallback.tables.integration_external_orders.push({
+      id: 'ext-fb-3',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      connection_id: CONN_ID,
+      provider: '99food',
+      external_order_id: 'ext-fb-active',
+      order_id: 'ord-fb-active',
+      external_status: 'ORDER_CONFIRMED',
+      raw_payload_sanitized: { deliveryOwnership: 'platform' },
+      last_event_occurred_at: '2026-11-14T10:00:00.000Z',
+    });
+    const courier130Res: any = await svcFb.processInboundEvent({
+      connection: dbFallback.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-fb-courier-130',
+      eventType: 'STORE_AVAILABILITY_CHECK',
+      externalOrderId: 'ext-fb-active',
+      nativeType: 'orderStatusChange',
+      deliveryStatusCode: '130',
+      courierArrivedAtStore: true,
+      deliveryOwnership: 'platform',
+      occurredAt: '2026-11-14T11:15:00.000Z',
+    });
+    assert.equal(courier130Res.status, 'processed');
+    const activeOrderAfter130 = dbFallback.tables.orders.find((o) => o.id === 'ord-fb-active');
+    const activeExtAfter130 = dbFallback.tables.integration_external_orders.find(
+      (o) => o.external_order_id === 'ext-fb-active',
+    );
+    assert.equal(activeOrderAfter130?.operational_status, 'accepted');
+    assert.equal(activeExtAfter130?.raw_payload_sanitized?.logistics?.deliveryStatus, '130');
+    assert.equal(activeExtAfter130?.raw_payload_sanitized?.logistics?.courierArrivedAtStore, true);
+
+    // 6. Recuperação de backlog out_of_order_ignored por 'Transição externa ignorada' vs regressão legítima
+    dbFallback.tables.integration_events.push(
+      {
+        id: 'ev-recover-jump',
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        connection_id: CONN_ID,
+        provider: '99food',
+        external_event_id: 'ext-ev-jump-1',
+        event_type: 'ORDER_DELIVERED',
+        direction: 'inbound',
+        external_order_id: 'ext-fb-active',
+        status: 'out_of_order_ignored',
+        error_message: 'Transição externa ignorada (accepted -> delivered): invalid_order_transition',
+        payload_sanitized: {
+          order_id: 'ext-fb-active',
+          type: 'orderStatusChange',
+          data: { order_id: 'ext-fb-active', order_status: 160 },
+        },
+        occurred_at: '2026-11-14T11:20:00.000Z',
+      },
+      {
+        id: 'ev-ignore-regression',
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        connection_id: CONN_ID,
+        provider: '99food',
+        external_event_id: 'ext-ev-reg-1',
+        event_type: 'ORDER_CONFIRMED',
+        direction: 'inbound',
+        external_order_id: 'ext-fb-delivered',
+        status: 'out_of_order_ignored',
+        error_message: 'Transição externa ignorada (delivered -> accepted): regression_blocked',
+        payload_sanitized: {
+          order_id: 'ext-fb-delivered',
+          type: 'orderStatusChange',
+          data: { order_id: 'ext-fb-delivered', order_status: 120 },
+        },
+        occurred_at: '2026-11-14T10:30:00.000Z',
+      },
+    );
+
+    const recoverRes: any = await svcFb.reprocessEvent(TENANT_ID, STORE_ID, USER_ID, 'ev-recover-jump');
+    assert.equal(recoverRes.status, 'processed');
+    assert.equal(dbFallback.tables.orders.find((o) => o.id === 'ord-fb-active')?.operational_status, 'delivered');
+
+    const ignoreRegRes: any = await svcFb.reprocessEvent(TENANT_ID, STORE_ID, USER_ID, 'ev-ignore-regression');
+    assert.equal(ignoreRegRes.status, 'out_of_order_ignored');
+    assert.equal(dbFallback.tables.orders[0].operational_status, 'delivered');
+  } finally {
+    restoreEnv();
+  }
+});
+
+test('MVP-10.2: DeliveriesService oculta entregas de plataforma 99Food da fila e bloqueia atribuição manual mantendo entrega própria elegível', async () => {
+  const driverId = '99999999-9999-4999-8999-999999999999';
+  const platformOrderId = '77777777-0000-4000-8000-000000000001';
+  const merchantOrderId = '77777777-0000-4000-8000-000000000002';
+  const db = createMvp102MockDb({
+    initialOrders: [
+      {
+        id: platformOrderId,
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        order_number: 701,
+        customer_name: 'Cliente Plataforma',
+        customer_phone: '11999990001',
+        fulfillment_type: 'delivery',
+        source: '99food',
+        delivery_zone_name: 'Entrega 99Food',
+        delivery_address: { street: 'Rua X' },
+        delivery_fee_cents: 500,
+        total_cents: 4500,
+        payment_method: 'pix',
+        payment_status: 'paid',
+        operational_status: 'ready',
+        assigned_driver_id: null,
+        assigned_at: null,
+        assignment_version: 0,
+        notes: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      {
+        id: merchantOrderId,
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        order_number: 702,
+        customer_name: 'Cliente Própria',
+        customer_phone: '11999990002',
+        fulfillment_type: 'delivery',
+        source: '99food',
+        delivery_zone_name: 'Entrega própria 99Food',
+        delivery_address: { street: 'Rua Y' },
+        delivery_fee_cents: 600,
+        total_cents: 5000,
+        payment_method: 'card',
+        payment_status: 'paid',
+        operational_status: 'ready',
+        assigned_driver_id: null,
+        assigned_at: null,
+        assignment_version: 0,
+        notes: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ],
+  });
+  db.tables.profiles.push({ id: driverId, email: 'driver@loja.local', full_name: 'Entregador Loja' });
+  db.tables.tenant_memberships.push({
+    tenant_id: TENANT_ID,
+    user_id: driverId,
+    status: 'active',
+    roles: { code: 'driver' },
+  });
+  db.tables.store_memberships.push({
+    store_id: STORE_ID,
+    user_id: driverId,
+    status: 'active',
+  });
+
+  const integrationsSpy = {
+    enqueueOutboundOrderStatusSync: async () => {},
+  };
+  const deliveriesService = new DeliveriesService({ getAdminClient: () => db } as any, integrationsSpy as any);
+
+  const overview = await deliveriesService.getOverview(TENANT_ID, STORE_ID, USER_ID, 'owner');
+  assert.equal(overview.awaitingAssignment.some((o) => o.id === platformOrderId), false);
+  assert.equal(overview.awaitingAssignment.some((o) => o.id === merchantOrderId), true);
+
+  await assert.rejects(
+    () =>
+      deliveriesService.assignDriver(TENANT_ID, STORE_ID, platformOrderId, USER_ID, {
+        driverId,
+        expectedAssignmentVersion: 0,
+      }),
+    BadRequestException,
+  );
+
+  const assignedMerchant = await deliveriesService.assignDriver(TENANT_ID, STORE_ID, merchantOrderId, USER_ID, {
+    driverId,
+    expectedAssignmentVersion: 0,
+  });
+  assert.equal(assignedMerchant.orderId, merchantOrderId);
+  assert.equal(assignedMerchant.driverId, driverId);
+  assert.equal(assignedMerchant.assignmentVersion, 1);
+});
+
 
 

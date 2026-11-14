@@ -6,11 +6,13 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { z } from 'zod';
 import {
   assignOrderDriverSchema,
   deliveryStatusTransitionSchema,
+  isMarketplacePlatformDelivery,
   type DeliveriesOverviewResponse,
   type DeliveryAssignmentHistoryItem,
   type DeliveryDriverRef,
@@ -23,6 +25,7 @@ import {
 } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { IntegrationsService } from '../integrations/integrations.service.js';
 
 const ACTIVE_DELIVERY_STATUSES = ['accepted', 'preparing', 'ready', 'dispatched'] as const;
 const AWAITING_ASSIGNMENT_STATUSES = ['accepted', 'preparing', 'ready'] as const;
@@ -38,7 +41,10 @@ const STATUS_PRIORITY: Record<string, number> = {
 export class DeliveriesService {
   private readonly logger = new Logger(DeliveriesService.name);
 
-  constructor(private readonly supabaseService: SupabaseService) {}
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    @Optional() private readonly integrations?: IntegrationsService,
+  ) {}
 
   private get db() {
     return this.supabaseService.getAdminClient();
@@ -91,6 +97,7 @@ export class DeliveriesService {
       customerName: String(row.customer_name || ''),
       customerPhone: String(row.customer_phone || ''),
       fulfillmentType: row.fulfillment_type as OrderFulfillmentType,
+      source: (row.source as string | null) ?? null,
       deliveryZoneName: (row.delivery_zone_name as string | null) ?? null,
       deliveryAddress: (row.delivery_address as Record<string, unknown> | null) ?? null,
       deliveryFeeCents: Number(row.delivery_fee_cents ?? 0),
@@ -192,7 +199,7 @@ export class DeliveriesService {
         this.db
           .from('orders')
           .select(
-            'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+            'id,order_number,source,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
           )
           .eq('tenant_id', tenantId)
           .eq('store_id', storeId)
@@ -257,6 +264,11 @@ export class DeliveriesService {
           .filter(
             (o) =>
               !o.assignedDriverId &&
+              !isMarketplacePlatformDelivery({
+                fulfillment_type: o.fulfillmentType,
+                source: o.source,
+                delivery_zone_name: o.deliveryZoneName,
+              }) &&
               (AWAITING_ASSIGNMENT_STATUSES as readonly string[]).includes(o.operationalStatus),
           )
           .sort((a, b) => {
@@ -473,6 +485,27 @@ export class DeliveriesService {
       'Dados de atribuição de entregador inválidos.',
     );
 
+    const { data: orderMeta } = await this.db
+      .from('orders')
+      .select('id,fulfillment_type,source,delivery_zone_name')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (
+      orderMeta &&
+      isMarketplacePlatformDelivery({
+        fulfillment_type: orderMeta.fulfillment_type,
+        source: orderMeta.source,
+        delivery_zone_name: orderMeta.delivery_zone_name,
+      })
+    ) {
+      throw new BadRequestException(
+        'Pedidos com entrega gerida pela plataforma (99Food) não utilizam entregador próprio da loja.',
+      );
+    }
+
     const { data, error } = await this.db.rpc('assign_order_driver', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
@@ -621,6 +654,18 @@ export class DeliveriesService {
         assignedDriverId: result.assignedDriverId,
       },
     );
+
+    if (this.integrations) {
+      await this.integrations
+        .enqueueOutboundOrderStatusSync(
+          tenantId,
+          storeId,
+          orderId,
+          input.nextStatus,
+          input.reason,
+        )
+        .catch(() => undefined);
+    }
 
     return {
       id: result.id,

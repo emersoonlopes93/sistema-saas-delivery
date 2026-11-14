@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_ORDER_CENTER_PREFERENCES,
+  getOrderPrefsStorageKey,
+  loadOrderCenterPreferences,
+  saveOrderCenterPreferences,
+  type StorageLike,
+} from './order-alerts.ts';
+import {
   canCancelOrder,
   canMoveOrderToStage,
   detectNewPendingOrderIds,
@@ -76,4 +83,88 @@ test('order formatting helpers format elapsed times and addresses cleanly', () =
     }),
     'Rua Augusta, 100 — Consolação · São Paulo — CEP 01305-000',
   );
+});
+
+test('getNextActionMeta differentiates 99Food platform dispatch from internal delivery', () => {
+  const platform99FoodReady = {
+    operational_status: 'ready' as const,
+    fulfillment_type: 'delivery' as const,
+    source: '99food',
+    delivery_zone_name: 'Entrega 99Food',
+  };
+  assert.deepEqual(getNextActionMeta(platform99FoodReady), {
+    nextStatus: 'dispatched',
+    label: 'Despachar 99Food',
+  });
+
+  const merchant99FoodReady = {
+    operational_status: 'ready' as const,
+    fulfillment_type: 'delivery' as const,
+    source: '99food',
+    delivery_zone_name: 'Entrega própria 99Food',
+  };
+  assert.deepEqual(getNextActionMeta(merchant99FoodReady), {
+    nextStatus: 'dispatched',
+    label: 'Saiu para entrega',
+  });
+});
+
+test('order center preferences persist scoped by userId/tenantId/storeId with safe fallbacks', () => {
+  const backing = new Map<string, string>();
+  const mockStorage: StorageLike = {
+    getItem: (key) => backing.get(key) ?? null,
+    setItem: (key, value) => {
+      backing.set(key, value);
+    },
+    removeItem: (key) => {
+      backing.delete(key);
+    },
+  };
+
+  assert.equal(getOrderPrefsStorageKey({ userId: 'u1', tenantId: '', storeId: 's1' }), null);
+  assert.equal(
+    getOrderPrefsStorageKey({ userId: 'u1', tenantId: 't1', storeId: 's1' }),
+    'saas:merchant:orders:prefs:v1:u1:t1:s1',
+  );
+
+  // SSR / absent storage safely returns defaults
+  assert.deepEqual(
+    loadOrderCenterPreferences({ userId: 'u1', tenantId: 't1', storeId: 's1' }, null),
+    DEFAULT_ORDER_CENTER_PREFERENCES,
+  );
+
+  const scopeStore1 = { userId: 'u1', tenantId: 't1', storeId: 's1' };
+  const scopeStore2 = { userId: 'u1', tenantId: 't1', storeId: 's2' };
+  const scopeOtherUser = { userId: 'u2', tenantId: 't1', storeId: 's1' };
+
+  saveOrderCenterPreferences(
+    scopeStore1,
+    {
+      viewMode: 'list',
+      showClosed: false,
+      autoRefresh: false,
+      soundEnabled: true,
+      soundVolume: 0.35,
+    },
+    mockStorage,
+  );
+
+  assert.deepEqual(loadOrderCenterPreferences(scopeStore1, mockStorage), {
+    version: 1,
+    viewMode: 'list',
+    showClosed: false,
+    autoRefresh: false,
+    soundEnabled: true,
+    soundVolume: 0.35,
+  });
+  // Different store or different user does NOT inherit store 1's state
+  assert.deepEqual(loadOrderCenterPreferences(scopeStore2, mockStorage), DEFAULT_ORDER_CENTER_PREFERENCES);
+  assert.deepEqual(loadOrderCenterPreferences(scopeOtherUser, mockStorage), DEFAULT_ORDER_CENTER_PREFERENCES);
+
+  // Corrupt JSON or out-of-range volume falls back safely
+  backing.set('saas:merchant:orders:prefs:v1:u1:t1:s1', '{invalid-json');
+  assert.deepEqual(loadOrderCenterPreferences(scopeStore1, mockStorage), DEFAULT_ORDER_CENTER_PREFERENCES);
+
+  const clamped = saveOrderCenterPreferences(scopeStore1, { soundVolume: 4.2 }, mockStorage);
+  assert.equal(clamped.soundVolume, 1);
 });

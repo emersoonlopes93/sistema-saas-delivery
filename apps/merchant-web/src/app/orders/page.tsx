@@ -27,7 +27,13 @@ import type { DeliveryDriverSummary, OrderOperationalStatus } from '@saas/contra
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 import { PageHeader } from '@/components/page-header';
-import { OrderAlertController, type OrderAudioState } from './order-alerts';
+import {
+  DEFAULT_ORDER_CENTER_PREFERENCES,
+  loadOrderCenterPreferences,
+  OrderAlertController,
+  saveOrderCenterPreferences,
+  type OrderAudioState,
+} from './order-alerts';
 import { OrderCard } from './order-card';
 import {
   canMoveOrderToStage,
@@ -52,6 +58,7 @@ export default function OrdersPage() {
   const {
     tenantId,
     storeId,
+    userId,
     integrationsEnabled,
     loading: contextLoading,
     error: contextError,
@@ -63,9 +70,10 @@ export default function OrdersPage() {
   const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
   const canResolveUnmapped = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
 
-  const [viewMode, setViewMode] = React.useState<ViewMode>('kanban');
-  const [showClosed, setShowClosed] = React.useState(true);
-  const [autoRefresh, setAutoRefresh] = React.useState(true);
+  const [viewMode, setViewMode] = React.useState<ViewMode>(DEFAULT_ORDER_CENTER_PREFERENCES.viewMode);
+  const [showClosed, setShowClosed] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.showClosed);
+  const [autoRefresh, setAutoRefresh] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.autoRefresh);
+  const [hydratedPrefsScope, setHydratedPrefsScope] = React.useState('');
 
   const [items, setItems] = React.useState<OrderRecord[]>([]);
   const [total, setTotal] = React.useState(0);
@@ -95,11 +103,13 @@ export default function OrdersPage() {
   const [draggingOrder, setDraggingOrder] = React.useState<OrderRecord | null>(null);
   const [dragOverStage, setDragOverStage] = React.useState<OrderOperationalStatus | null>(null);
 
-  const [soundEnabled, setSoundEnabled] = React.useState(false);
+  const [soundEnabled, setSoundEnabled] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.soundEnabled);
+  const [soundVolume, setSoundVolume] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.soundVolume);
   const [audioState, setAudioState] = React.useState<OrderAudioState>('off');
   const [nowMs, setNowMs] = React.useState(() => Date.now());
 
   const scopeKey = `${tenantId}:${storeId}`;
+  const prefsScopeKey = !contextLoading && tenantId && storeId ? `${userId || 'anon'}:${tenantId}:${storeId}` : '';
   const activeScopeRef = React.useRef(scopeKey);
   activeScopeRef.current = scopeKey;
 
@@ -118,6 +128,43 @@ export default function OrdersPage() {
       alertControllerRef.current?.dispose();
     };
   }, []);
+
+  React.useEffect(() => {
+    if (!prefsScopeKey) {
+      setHydratedPrefsScope('');
+      return;
+    }
+    const loaded = loadOrderCenterPreferences({ userId, tenantId, storeId });
+    setViewMode(loaded.viewMode);
+    setShowClosed(loaded.showClosed);
+    setAutoRefresh(loaded.autoRefresh);
+    setSoundEnabled(loaded.soundEnabled);
+    setSoundVolume(loaded.soundVolume);
+    const nextAudioState = alertControllerRef.current!.syncPreference(
+      loaded.soundEnabled,
+      loaded.soundVolume,
+    );
+    setAudioState(nextAudioState);
+    setHydratedPrefsScope(prefsScopeKey);
+  }, [prefsScopeKey, userId, tenantId, storeId]);
+
+  React.useEffect(() => {
+    if (!prefsScopeKey || hydratedPrefsScope !== prefsScopeKey) return;
+    saveOrderCenterPreferences(
+      { userId, tenantId, storeId },
+      { viewMode, showClosed, autoRefresh, soundEnabled, soundVolume },
+    );
+    const nextAudioState = alertControllerRef.current!.syncPreference(soundEnabled, soundVolume);
+    setAudioState(nextAudioState);
+  }, [prefsScopeKey, hydratedPrefsScope, userId, tenantId, storeId, viewMode, showClosed, autoRefresh, soundEnabled, soundVolume]);
+
+  React.useEffect(() => {
+    const controller = alertControllerRef.current;
+    if (!controller || !soundEnabled || audioState !== 'blocked') return;
+    return controller.attachGestureUnlock((nextState) => {
+      setAudioState(nextState);
+    });
+  }, [soundEnabled, audioState]);
 
   React.useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30000);
@@ -253,7 +300,8 @@ export default function OrdersPage() {
             for (const newId of newlyArrivedIds) next.add(newId);
             return next;
           });
-          const audioResult = await alertControllerRef.current!.playNewOrderAlert();
+          const dedupeKey = `${tenantId}:${storeId}:${[...newlyArrivedIds].sort().join(',')}`;
+          const audioResult = await alertControllerRef.current!.playNewOrderAlert(dedupeKey);
           setAudioState(audioResult.state);
           if (soundEnabled && !audioResult.played && audioResult.state === 'blocked') {
             setNotice(
@@ -329,8 +377,30 @@ export default function OrdersPage() {
     });
   }, []);
 
+  const handleUnlockSound = async () => {
+    const res = await alertControllerRef.current!.unlockFromGesture(true);
+    setAudioState(res.state);
+    if (res.unlocked) {
+      setNotice('Áudio liberado no navegador para novos pedidos.');
+    } else if (res.message) {
+      setNotice(res.message);
+    }
+  };
+
+  const handleTestSound = async () => {
+    const res = await alertControllerRef.current!.testSound();
+    setAudioState(res.state);
+    if (!res.played && res.message) {
+      setNotice(res.message);
+    }
+  };
+
   const handleToggleSound = async () => {
     const controller = alertControllerRef.current!;
+    if (soundEnabled && audioState === 'blocked') {
+      await handleUnlockSound();
+      return;
+    }
     if (soundEnabled) {
       const result = controller.disable();
       setSoundEnabled(result.enabled);
@@ -505,22 +575,71 @@ export default function OrdersPage() {
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant={soundEnabled ? 'secondary' : 'outline'}
-              disabled={audioState === 'unsupported'}
-              onClick={() => void handleToggleSound()}
-            >
-              {soundEnabled ? (
-                <Volume2 className="mr-2 h-4 w-4" aria-hidden="true" />
-              ) : (
-                <VolumeX className="mr-2 h-4 w-4" aria-hidden="true" />
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={soundEnabled ? 'secondary' : 'outline'}
+                disabled={audioState === 'unsupported'}
+                data-testid="orders-sound-toggle"
+                onClick={() => void handleToggleSound()}
+              >
+                {soundEnabled ? (
+                  <Volume2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                )}
+                {soundLabel}
+              </Button>
+              <label htmlFor="orders-sound-volume" className="sr-only">
+                Volume do alerta sonoro
+              </label>
+              <input
+                id="orders-sound-volume"
+                data-testid="orders-sound-volume"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={soundVolume}
+                aria-label="Volume do alerta sonoro"
+                title={`Volume: ${Math.round(soundVolume * 100)}%`}
+                disabled={audioState === 'unsupported'}
+                onChange={(event) => {
+                  const clamped = alertControllerRef.current!.setVolume(Number(event.target.value));
+                  setSoundVolume(clamped);
+                }}
+                className="h-1.5 w-20 cursor-pointer accent-primary"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={audioState === 'unsupported'}
+                data-testid="orders-sound-test"
+                onClick={() => void handleTestSound()}
+              >
+                Testar som
+              </Button>
+              {soundEnabled && audioState === 'blocked' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  data-testid="orders-sound-unlock"
+                  onClick={() => void handleUnlockSound()}
+                >
+                  Liberar áudio
+                </Button>
               )}
-              {soundLabel}
-            </Button>
+            </div>
             <Button
               type="button"
-              variant="outline"
+              variant={autoRefresh ? 'outline' : 'secondary'}
+              data-testid="orders-auto-refresh-toggle"
+              className={cn(
+                !autoRefresh && 'border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300',
+              )}
               onClick={() => setAutoRefresh((v) => !v)}
               title="Alternar atualização automática a cada 5 segundos"
             >
@@ -719,11 +838,12 @@ export default function OrdersPage() {
             })}
           </div>
 
-          <div className="md:overflow-x-auto md:pb-2">
+          <div className="md:overflow-x-auto md:pb-3">
             <div
+              data-testid="orders-kanban-board"
               className={cn(
                 'grid gap-4',
-                showClosed ? 'md:min-w-[1680px] md:grid-cols-7' : 'md:min-w-[1250px] md:grid-cols-5',
+                showClosed ? 'md:min-w-[2170px] md:grid-cols-7' : 'md:min-w-[1550px] md:grid-cols-5',
               )}
             >
               {visibleColumns.map((col) => {
