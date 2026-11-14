@@ -1,0 +1,1759 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import {
+  IntegrationConnectionSummary,
+  IntegrationEventRecord,
+  IntegrationMappingRecord,
+  IntegrationsOverviewResponse,
+  IntegrationSyncJobRecord,
+  OrderOperationalStatus,
+  Simulate99FoodOrderInput,
+  Trigger99FoodPollInput,
+  Upsert99FoodConnectionInput,
+  UpsertIntegrationProductMappingInput,
+  nine9FoodWebhookPayloadSchema,
+} from '@saas/contracts';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import {
+  decryptIntegrationSecret,
+  encryptIntegrationSecret,
+  IntegrationSecretField,
+} from './integration-secrets.crypto.js';
+import {
+  Inbound99FoodEventType,
+  Nine9FoodAdapter,
+  Nine9FoodConnectionCredentials,
+} from './nine9food.adapter.js';
+
+const STATUS_PROGRESS_RANK: Record<OrderOperationalStatus, number> = {
+  pending: 1,
+  accepted: 2,
+  preparing: 3,
+  ready: 4,
+  dispatched: 5,
+  delivered: 6,
+  canceled: 6,
+};
+
+function maskSecretPreview(value?: string | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (trimmed.length <= 6) return '***';
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-3)}`;
+}
+
+function defaultWebhookBaseUrl(): string {
+  const apiUrl = process.env.PUBLIC_API_URL || process.env.API_PUBLIC_URL || 'http://localhost:3001/api';
+  return apiUrl.replace(/\/$/, '');
+}
+
+@Injectable()
+export class IntegrationsService {
+  constructor(
+    private readonly supabase: SupabaseService,
+    private readonly nine9Food: Nine9FoodAdapter,
+  ) {}
+
+  private get db() {
+    return this.supabase.getAdminClient();
+  }
+
+  private secretContext(tenantId: string, storeId: string, field: IntegrationSecretField) {
+    return {
+      tenantId,
+      storeId,
+      provider: '99food',
+      field,
+    };
+  }
+
+  private toConnectionCreds(row: any): Nine9FoodConnectionCredentials {
+    const tenantId = String(row.tenant_id);
+    const storeId = String(row.store_id);
+    return {
+      id: String(row.id),
+      environment: row.environment === 'production' ? 'production' : 'sandbox',
+      mode: row.mode === 'live_api' ? 'live_api' : 'sandbox_simulation',
+      externalStoreId: row.external_store_id ?? null,
+      clientId: row.client_id ?? null,
+      clientSecret: decryptIntegrationSecret(
+        row.client_secret_enc ?? null,
+        this.secretContext(tenantId, storeId, 'client_secret_enc'),
+      ),
+      webhookSecret: decryptIntegrationSecret(
+        row.webhook_secret_enc ?? null,
+        this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+      ),
+      oauthAccessToken: decryptIntegrationSecret(
+        row.oauth_access_token_enc ?? null,
+        this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
+      ),
+      oauthTokenExpiresAt: row.oauth_token_expires_at ?? null,
+    };
+  }
+
+  private sanitizeConnection(row: any | null): IntegrationConnectionSummary {
+    if (!row) {
+      return {
+        id: '00000000-0000-0000-0000-000000000000',
+        provider: '99food',
+        priorityOrder: 1,
+        label: '99Food Marketplace',
+        availableInMvp10: true,
+        status: 'not_configured',
+        environment: 'sandbox',
+        mode: 'sandbox_simulation',
+        enabled: false,
+        externalStoreId: null,
+        externalStoreName: null,
+        clientIdPreview: null,
+        hasClientSecret: false,
+        hasWebhookSecret: false,
+        hasOAuthToken: false,
+        tokenExpiresAt: null,
+        webhookUrl: null,
+        autoAcceptOrders: false,
+        pollingEnabled: true,
+        syncMenuAvailability: true,
+        defaultDeliveryFeeCents: 0,
+        providerFeeRateBps: 1200,
+        lastSyncAt: null,
+        lastError: null,
+        updatedAt: null,
+      };
+    }
+
+    return {
+      id: String(row.id),
+      provider: '99food',
+      priorityOrder: 1,
+      label: '99Food Marketplace',
+      availableInMvp10: true,
+      status: row.status,
+      environment: row.environment,
+      mode: row.mode,
+      enabled: Boolean(row.enabled),
+      externalStoreId: row.external_store_id ?? null,
+      externalStoreName: row.external_store_name ?? null,
+      clientIdPreview: maskSecretPreview(row.client_id),
+      hasClientSecret: Boolean(row.client_secret_enc),
+      hasWebhookSecret: Boolean(row.webhook_secret_enc),
+      hasOAuthToken: Boolean(row.oauth_access_token_enc),
+      tokenExpiresAt: row.oauth_token_expires_at ?? null,
+      webhookUrl: `${defaultWebhookBaseUrl()}/public/integrations/99food/webhook/${row.id}`,
+      autoAcceptOrders: Boolean(row.auto_accept_orders),
+      pollingEnabled: Boolean(row.polling_enabled),
+      syncMenuAvailability: Boolean(row.sync_menu_availability),
+      defaultDeliveryFeeCents: Number(row.default_delivery_fee_cents ?? 0),
+      providerFeeRateBps: Number(row.provider_fee_rate_bps ?? 1200),
+      lastSyncAt: row.last_sync_at ?? null,
+      lastError: row.last_error ?? null,
+      updatedAt: row.updated_at ?? null,
+    };
+  }
+
+  private async logAudit(
+    tenantId: string,
+    storeId: string,
+    provider: '99food' | 'ifood' | 'pix_gateway' | 'escpos_printer',
+    actorUserId: string | null,
+    action: string,
+    details: Record<string, unknown>,
+  ) {
+    await this.db.from('integration_audit_logs').insert({
+      tenant_id: tenantId,
+      store_id: storeId,
+      provider,
+      actor_user_id: actorUserId,
+      action,
+      details,
+    });
+  }
+
+  async getOverview(tenantId: string, storeId: string): Promise<IntegrationsOverviewResponse> {
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    const [connRes, extOrdersRes, mappingsRes, jobsRes, eventsRes] = await Promise.all([
+      this.db
+        .from('integration_connections')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food')
+        .maybeSingle(),
+      this.db
+        .from('integration_external_orders')
+        .select('id,has_unmapped_items,created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food'),
+      this.db
+        .from('integration_product_mappings')
+        .select('id', { count: 'exact', head: true })
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food')
+        .eq('active', true),
+      this.db
+        .from('integration_sync_jobs')
+        .select('id,status')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food'),
+      this.db
+        .from('integration_events')
+        .select('id,status')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food')
+        .eq('status', 'failed'),
+    ]);
+
+    const nine9Summary = this.sanitizeConnection(connRes.data);
+    const extOrders = extOrdersRes.data ?? [];
+    const jobs = jobsRes.data ?? [];
+    const failedEvents = eventsRes.data ?? [];
+
+    return {
+      priorityOrder: [
+        {
+          rank: 1,
+          provider: '99food',
+          name: '99Food (Prioridade Oficial)',
+          description:
+            'Conector principal de marketplace sobre o Hub: recepção via webhook HMAC/polling Open Delivery, mapeamento de cardápio e fila transacional de status.',
+          status: 'active_priority',
+          connectionStatus: nine9Summary.status,
+          mode: nine9Summary.mode,
+        },
+        {
+          rank: 2,
+          provider: 'ifood',
+          name: 'iFood (Roadmap Próxima Etapa)',
+          description:
+            'Previsto na mesma arquitetura do Hub após homologação completa e operação estável da 99Food.',
+          status: 'planned_roadmap',
+          connectionStatus: 'not_configured',
+          mode: null,
+        },
+        {
+          rank: 3,
+          provider: 'pix_gateway',
+          name: 'Gateways de Pagamento / Pix Dinâmico',
+          description:
+            'Geração e baixa automática de Pix via webhook bancário/PSP sobre o barramento do Hub.',
+          status: 'planned_roadmap',
+          connectionStatus: 'not_configured',
+          mode: null,
+        },
+        {
+          rank: 4,
+          provider: 'escpos_printer',
+          name: 'Impressoras Térmicas ESC/POS',
+          description:
+            'Fila de impressão automática de comandas de cozinha/balcão após consolidação dos conectores prioritários.',
+          status: 'planned_roadmap',
+          connectionStatus: 'not_configured',
+          mode: null,
+        },
+      ],
+      nine9Food: nine9Summary,
+      metrics: {
+        totalExternalOrders: extOrders.length,
+        ordersLast24h: extOrders.filter((o: any) => String(o.created_at) >= since24h).length,
+        unmappedOrdersCount: extOrders.filter((o: any) => Boolean(o.has_unmapped_items)).length,
+        mappedProductsCount: mappingsRes.count ?? 0,
+        pendingSyncJobsCount: jobs.filter((j: any) => j.status === 'pending' || j.status === 'processing').length,
+        failedSyncJobsCount: jobs.filter((j: any) => j.status === 'failed' || j.status === 'dead_letter').length,
+        failedEventsCount: failedEvents.length,
+      },
+      officialPrerequisites: [
+        'Cadastro de desenvolvedor aprovado no portal 99Food Open Platform (developer-food.99app.com).',
+        'Credenciais OAuth 2.0 (Client ID e Client Secret) emitidas para o aplicativo parceiro.',
+        'Vínculo autorizado da loja (externalStoreId) e segredo HMAC-SHA256 configurado para webhooks HTTPS.',
+        'Homologação prévia em ambiente Sandbox 99Food com cardápio e eventos de pedido antes da ativação em produção.',
+      ],
+    };
+  }
+
+  async get99FoodConnection(tenantId: string, storeId: string): Promise<IntegrationConnectionSummary> {
+    const { data, error } = await this.db
+      .from('integration_connections')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', '99food')
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar conexão 99Food');
+    }
+
+    return this.sanitizeConnection(data);
+  }
+
+  async upsert99FoodConnection(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: Upsert99FoodConnectionInput,
+  ): Promise<IntegrationConnectionSummary> {
+    const { data: existing } = await this.db
+      .from('integration_connections')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', '99food')
+      .maybeSingle();
+
+    const nextClientId = input.clientId !== undefined ? input.clientId : existing?.client_id ?? null;
+
+    const plainClientSecret =
+      input.clientSecret !== undefined
+        ? input.clientSecret?.trim()
+          ? input.clientSecret
+          : null
+        : decryptIntegrationSecret(
+            existing?.client_secret_enc ?? null,
+            this.secretContext(tenantId, storeId, 'client_secret_enc'),
+          );
+
+    const plainWebhookSecret =
+      input.webhookSecret !== undefined
+        ? input.webhookSecret?.trim()
+          ? input.webhookSecret
+          : null
+        : decryptIntegrationSecret(
+            existing?.webhook_secret_enc ?? null,
+            this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+          );
+
+    const encryptedClientSecret =
+      input.clientSecret !== undefined
+        ? encryptIntegrationSecret(
+            plainClientSecret,
+            this.secretContext(tenantId, storeId, 'client_secret_enc'),
+          )
+        : existing?.client_secret_enc ?? null;
+
+    const encryptedWebhookSecret =
+      input.webhookSecret !== undefined
+        ? encryptIntegrationSecret(
+            plainWebhookSecret,
+            this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+          )
+        : existing?.webhook_secret_enc ?? null;
+
+    if (input.mode === 'live_api' && input.enabled && (!nextClientId || !plainClientSecret)) {
+      throw new BadRequestException(
+        'Modo live_api ativo exige Client ID e Client Secret oficiais da 99Food.',
+      );
+    }
+
+    let nextStatus: IntegrationConnectionSummary['status'] = 'awaiting_authorization';
+    let encryptedOAuthToken: string | null = existing?.oauth_access_token_enc ?? null;
+    let tokenExpiresAt: string | null = existing?.oauth_token_expires_at ?? null;
+    let lastError: string | null = null;
+
+    if (!input.enabled) {
+      nextStatus = existing ? 'disconnected' : 'not_configured';
+    } else if (input.mode === 'sandbox_simulation') {
+      nextStatus =
+        input.markAuthorized !== false && plainWebhookSecret
+          ? 'connected'
+          : 'awaiting_authorization';
+    } else if (nextClientId && plainClientSecret && input.markAuthorized) {
+      const credsForAuth = {
+        id: existing?.id ?? tenantId,
+        environment: input.environment,
+        mode: input.mode,
+        externalStoreId: input.externalStoreId,
+        clientId: nextClientId,
+        clientSecret: plainClientSecret,
+        webhookSecret: plainWebhookSecret,
+        oauthAccessToken: null,
+        oauthTokenExpiresAt: null,
+      };
+      const oauthRes = await this.nine9Food.obtainOAuthToken(credsForAuth);
+
+      if (oauthRes.ok && oauthRes.accessToken) {
+        encryptedOAuthToken = encryptIntegrationSecret(
+          oauthRes.accessToken,
+          this.secretContext(tenantId, storeId, 'oauth_access_token_enc'),
+        );
+        tokenExpiresAt = new Date(
+          Date.now() + (oauthRes.expiresInSeconds ?? 3600) * 1000,
+        ).toISOString();
+
+        const storeAuth = await this.nine9Food.verifyStoreAuthorization({
+          ...credsForAuth,
+          oauthAccessToken: oauthRes.accessToken,
+          oauthTokenExpiresAt: tokenExpiresAt,
+        });
+        if (storeAuth.authorized) {
+          nextStatus = 'connected';
+        } else {
+          nextStatus = 'awaiting_authorization';
+          lastError =
+            storeAuth.errorMessage ?? 'OAuth obtido, aguardando autorização da loja na 99Food.';
+        }
+      } else {
+        nextStatus = 'error';
+        lastError = oauthRes.errorMessage ?? 'Falha ao autorizar credenciais OAuth 99Food.';
+      }
+    }
+
+    const rowPayload = {
+      tenant_id: tenantId,
+      store_id: storeId,
+      provider: '99food',
+      status: nextStatus,
+      environment: input.environment,
+      mode: input.mode,
+      enabled: input.enabled,
+      external_store_id: input.externalStoreId,
+      external_store_name: input.externalStoreName ?? existing?.external_store_name ?? null,
+      client_id: nextClientId,
+      client_secret_enc: encryptedClientSecret,
+      webhook_secret_enc: encryptedWebhookSecret,
+      oauth_access_token_enc: encryptedOAuthToken,
+      oauth_token_expires_at: tokenExpiresAt,
+      auto_accept_orders: input.autoAcceptOrders,
+      polling_enabled: input.pollingEnabled,
+      sync_menu_availability: input.syncMenuAvailability,
+      default_delivery_fee_cents: input.defaultDeliveryFeeCents,
+      provider_fee_rate_bps: input.providerFeeRateBps,
+      last_error: lastError,
+      created_by_user_id: existing?.created_by_user_id ?? actorUserId,
+    };
+
+    const { data: saved, error } = await this.db
+      .from('integration_connections')
+      .upsert(rowPayload, { onConflict: 'tenant_id,store_id,provider' })
+      .select('*')
+      .single();
+
+    if (error || !saved) {
+      throw new InternalServerErrorException('Não foi possível salvar configuração da integração 99Food');
+    }
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'connection_upserted', {
+      environment: input.environment,
+      mode: input.mode,
+      enabled: input.enabled,
+      status: nextStatus,
+      externalStoreId: input.externalStoreId,
+      hasClientSecret: Boolean(encryptedClientSecret),
+      hasWebhookSecret: Boolean(encryptedWebhookSecret),
+    });
+
+    return this.sanitizeConnection(saved);
+  }
+
+  async disconnect99Food(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+  ): Promise<IntegrationConnectionSummary> {
+    const { data: existing } = await this.db
+      .from('integration_connections')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', '99food')
+      .maybeSingle();
+
+    if (!existing) {
+      throw new NotFoundException('Conexão 99Food não configurada para esta loja');
+    }
+
+    const { data: updated, error } = await this.db
+      .from('integration_connections')
+      .update({
+        enabled: false,
+        status: 'disconnected',
+        oauth_access_token_enc: null,
+        oauth_refresh_token_enc: null,
+        oauth_token_expires_at: null,
+      })
+      .eq('id', existing.id)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
+
+    if (error || !updated) {
+      throw new InternalServerErrorException('Não foi possível desconectar integração 99Food');
+    }
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'connection_disconnected', {
+      externalStoreId: existing.external_store_id ?? null,
+    });
+
+    return this.sanitizeConnection(updated);
+  }
+
+  async listMappings(
+    tenantId: string,
+    storeId: string,
+    query: { provider?: string; activeOnly?: boolean; search?: string },
+  ): Promise<IntegrationMappingRecord[]> {
+    let q = this.db
+      .from('integration_product_mappings')
+      .select(
+        'id,provider,external_product_id,external_product_name,external_variant_id,external_variant_name,external_modifier_option_id,external_modifier_name,product_id,variant_id,modifier_option_id,active,updated_at,catalog_products(name),catalog_variants(name),catalog_modifier_options(name)',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId);
+
+    if (query.provider) {
+      q = q.eq('provider', query.provider);
+    }
+    if (query.activeOnly) {
+      q = q.eq('active', true);
+    }
+    if (query.search?.trim()) {
+      const term = `%${query.search.trim()}%`;
+      q = q.or(`external_product_id.ilike.${term},external_product_name.ilike.${term}`);
+    }
+
+    const { data, error } = await q.order('updated_at', { ascending: false }).limit(200);
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível listar mapeamentos de produtos');
+    }
+
+    return (data ?? []).map((row: any) => ({
+      id: String(row.id),
+      provider: row.provider,
+      externalProductId: row.external_product_id,
+      externalProductName: row.external_product_name,
+      externalVariantId: row.external_variant_id ?? null,
+      externalVariantName: row.external_variant_name ?? null,
+      externalModifierOptionId: row.external_modifier_option_id ?? null,
+      externalModifierName: row.external_modifier_name ?? null,
+      productId: row.product_id,
+      productName: row.catalog_products?.name ?? null,
+      variantId: row.variant_id,
+      variantName: row.catalog_variants?.name ?? null,
+      modifierOptionId: row.modifier_option_id ?? null,
+      modifierOptionName: row.catalog_modifier_options?.name ?? null,
+      active: Boolean(row.active),
+      updatedAt: String(row.updated_at),
+    }));
+  }
+
+  async upsertMapping(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: UpsertIntegrationProductMappingInput,
+  ): Promise<IntegrationMappingRecord> {
+    if (input.provider !== '99food') {
+      throw new BadRequestException('Apenas o provedor prioritário 99Food aceita novos mapeamentos neste MVP.');
+    }
+
+    const { data: variant, error: variantErr } = await this.db
+      .from('catalog_variants')
+      .select('id,product_id,name,catalog_products!inner(id,tenant_id,name)')
+      .eq('id', input.variantId)
+      .eq('product_id', input.productId)
+      .eq('catalog_products.tenant_id', tenantId)
+      .maybeSingle();
+
+    if (variantErr || !variant) {
+      throw new BadRequestException('Produto/variação não pertence ao catálogo deste tenant.');
+    }
+
+    if (input.modifierOptionId) {
+      const { data: modOpt, error: modErr } = await this.db
+        .from('catalog_modifier_options')
+        .select('id,tenant_id')
+        .eq('id', input.modifierOptionId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+
+      if (modErr || !modOpt) {
+        throw new BadRequestException('Complemento informado não pertence a este tenant.');
+      }
+    }
+
+    const extVar = input.externalVariantId?.trim() || null;
+    const extMod = input.externalModifierOptionId?.trim() || null;
+
+    let existingQuery = this.db
+      .from('integration_product_mappings')
+      .select('id')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', input.provider)
+      .eq('external_product_id', input.externalProductId);
+
+    existingQuery = extVar
+      ? existingQuery.eq('external_variant_id', extVar)
+      : existingQuery.is('external_variant_id', null);
+    existingQuery = extMod
+      ? existingQuery.eq('external_modifier_option_id', extMod)
+      : existingQuery.is('external_modifier_option_id', null);
+
+    const { data: existing } = await existingQuery.maybeSingle();
+
+    const payload = {
+      tenant_id: tenantId,
+      store_id: storeId,
+      provider: input.provider,
+      external_product_id: input.externalProductId,
+      external_product_name: input.externalProductName,
+      external_variant_id: extVar,
+      external_variant_name: input.externalVariantName ?? null,
+      external_modifier_option_id: extMod,
+      external_modifier_name: input.externalModifierName ?? null,
+      product_id: input.productId,
+      variant_id: input.variantId,
+      modifier_option_id: input.modifierOptionId ?? null,
+      active: input.active,
+      created_by_user_id: actorUserId,
+    };
+
+    const mutation = existing?.id
+      ? this.db
+          .from('integration_product_mappings')
+          .update(payload)
+          .eq('id', existing.id)
+          .eq('tenant_id', tenantId)
+      : this.db.from('integration_product_mappings').insert(payload);
+
+    const { data: saved, error } = await mutation
+      .select(
+        'id,provider,external_product_id,external_product_name,external_variant_id,external_variant_name,external_modifier_option_id,external_modifier_name,product_id,variant_id,modifier_option_id,active,updated_at,catalog_products(name),catalog_variants(name),catalog_modifier_options(name)',
+      )
+      .single();
+
+    if (error || !saved) {
+      throw new InternalServerErrorException('Não foi possível salvar mapeamento de produto');
+    }
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'product_mapping_saved', {
+      externalProductId: input.externalProductId,
+      productId: input.productId,
+      variantId: input.variantId,
+    });
+
+    return {
+      id: String(saved.id),
+      provider: (saved as any).provider,
+      externalProductId: (saved as any).external_product_id,
+      externalProductName: (saved as any).external_product_name,
+      externalVariantId: (saved as any).external_variant_id ?? null,
+      externalVariantName: (saved as any).external_variant_name ?? null,
+      externalModifierOptionId: (saved as any).external_modifier_option_id ?? null,
+      externalModifierName: (saved as any).external_modifier_name ?? null,
+      productId: (saved as any).product_id,
+      productName: (saved as any).catalog_products?.name ?? null,
+      variantId: (saved as any).variant_id,
+      variantName: (saved as any).catalog_variants?.name ?? null,
+      modifierOptionId: (saved as any).modifier_option_id ?? null,
+      modifierOptionName: (saved as any).catalog_modifier_options?.name ?? null,
+      active: Boolean((saved as any).active),
+      updatedAt: String((saved as any).updated_at),
+    };
+  }
+
+  async deleteMapping(tenantId: string, storeId: string, actorUserId: string, mappingId: string) {
+    const { data, error } = await this.db
+      .from('integration_product_mappings')
+      .delete()
+      .eq('id', mappingId)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .select('id,external_product_id')
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Erro ao remover mapeamento');
+    }
+    if (!data) {
+      throw new NotFoundException('Mapeamento não encontrado');
+    }
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'product_mapping_deleted', {
+      mappingId,
+      externalProductId: data.external_product_id,
+    });
+
+    return { deleted: true, id: mappingId };
+  }
+
+  async ingest99FoodWebhook(input: {
+    connectionId: string;
+    rawBody: string;
+    signatureHeader?: string;
+    timestampHeader?: string;
+    body: unknown;
+  }) {
+    const { data: conn, error } = await this.db
+      .from('integration_connections')
+      .select('*')
+      .eq('id', input.connectionId)
+      .eq('provider', '99food')
+      .maybeSingle();
+
+    if (error || !conn) {
+      throw new NotFoundException('Conexão webhook 99Food não encontrada');
+    }
+    if (!conn.enabled || conn.status === 'disconnected') {
+      throw new ForbiddenException('Integração 99Food desativada para esta loja');
+    }
+
+    const decryptedWebhookSecret = decryptIntegrationSecret(
+      conn.webhook_secret_enc ?? null,
+      this.secretContext(String(conn.tenant_id), String(conn.store_id), 'webhook_secret_enc'),
+    );
+
+    const sigCheck = this.nine9Food.verifyWebhookSignature({
+      rawBody: input.rawBody,
+      signatureHeader: input.signatureHeader,
+      timestampHeader: input.timestampHeader,
+      secret: decryptedWebhookSecret,
+    });
+
+    if (!sigCheck.valid) {
+      throw new UnauthorizedException(
+        `Assinatura HMAC webhook 99Food inválida (${sigCheck.reason ?? 'unauthorized'})`,
+      );
+    }
+
+    const parsed = nine9FoodWebhookPayloadSchema.safeParse(input.body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Payload webhook 99Food inválido',
+        issues: parsed.error.issues,
+      });
+    }
+
+    if (
+      conn.external_store_id &&
+      parsed.data.externalStoreId &&
+      parsed.data.externalStoreId !== conn.external_store_id
+    ) {
+      throw new ForbiddenException('externalStoreId não corresponde à loja configurada');
+    }
+
+    const result = await this.processInboundEvent({
+      connection: conn,
+      sourceChannel: 'webhook',
+      eventId: parsed.data.eventId,
+      eventType: parsed.data.eventType,
+      occurredAt: parsed.data.occurredAt,
+      orderPayload: parsed.data.order,
+    });
+
+    await this.db
+      .from('integration_connections')
+      .update({ last_sync_at: new Date().toISOString(), last_error: null })
+      .eq('id', conn.id);
+
+    return result;
+  }
+
+  async triggerPolling(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: Trigger99FoodPollInput,
+  ) {
+    const conn = await this.requireEnabledConnection(tenantId, storeId, '99food');
+    let eventsToProcess = input.events ?? [];
+    let remoteMeta: { simulated: boolean; fetchedCount: number; errorMessage?: string } = {
+      simulated: conn.mode === 'sandbox_simulation',
+      fetchedCount: eventsToProcess.length,
+    };
+
+    if (eventsToProcess.length === 0) {
+      const pollRes = await this.nine9Food.pollRemoteEvents(this.toConnectionCreds(conn));
+      if (!pollRes.ok) {
+        await this.db
+          .from('integration_connections')
+          .update({ last_error: pollRes.errorMessage ?? 'Erro no polling 99Food' })
+          .eq('id', conn.id);
+        throw new BadRequestException(pollRes.errorMessage ?? 'Falha ao consultar eventos na 99Food');
+      }
+      remoteMeta = {
+        simulated: pollRes.simulated,
+        fetchedCount: pollRes.events.length,
+      };
+      eventsToProcess = pollRes.events as Trigger99FoodPollInput['events'] & any[];
+    }
+
+    const results = [];
+    for (const ev of eventsToProcess) {
+      const r = await this.processInboundEvent({
+        connection: conn,
+        sourceChannel: 'polling',
+        eventId: ev.eventId,
+        eventType: ev.eventType,
+        occurredAt: ev.occurredAt,
+        orderPayload: ev.order,
+        actorUserId,
+      });
+      results.push(r);
+    }
+
+    const nowIso = new Date().toISOString();
+    await this.db
+      .from('integration_connections')
+      .update({ last_sync_at: nowIso, last_error: null })
+      .eq('id', conn.id);
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'manual_polling_executed', {
+      mode: conn.mode,
+      processedCount: results.length,
+      simulated: remoteMeta.simulated,
+    });
+
+    return {
+      mode: conn.mode,
+      simulated: remoteMeta.simulated,
+      syncedAt: nowIso,
+      processedCount: results.length,
+      results,
+    };
+  }
+
+  async simulate99FoodOrder(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: Simulate99FoodOrderInput,
+  ) {
+    const conn = await this.requireEnabledConnection(tenantId, storeId, '99food');
+    if (conn.environment === 'production' && conn.mode === 'live_api') {
+      throw new ForbiddenException(
+        'Simulação de pedidos é bloqueada em conexão live_api de produção.',
+      );
+    }
+
+    const { data: mappings } = await this.db
+      .from('integration_product_mappings')
+      .select(
+        'external_product_id,external_product_name,external_variant_id,external_variant_name,product_id,variant_id,catalog_products(name),catalog_variants(name,price_cents)',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', '99food')
+      .eq('active', true)
+      .is('modifier_option_id', null)
+      .limit(2);
+
+    const firstMap = (mappings ?? [])[0] as any;
+    const extOrderId = input.externalOrderId || `99F-SIM-${Date.now()}`;
+    const extEventId = `evt-sim-${extOrderId}`;
+    const displayId = input.displayId || extOrderId.slice(-6).toUpperCase();
+
+    const unitPrice =
+      firstMap?.catalog_variants?.price_cents !== undefined
+        ? Number(firstMap.catalog_variants.price_cents)
+        : 3290;
+
+    const items: NonNullable<Trigger99FoodPollInput['events']>[number]['order'] extends infer O
+      ? O extends { items: infer I }
+        ? I
+        : never
+      : never = [
+      {
+        externalProductId: firstMap?.external_product_id || '99F-ITEM-UNMAPPED-01',
+        externalVariantId: firstMap?.external_variant_id ?? null,
+        name: firstMap?.external_product_name || 'Combo Simulado 99Food',
+        variantName: firstMap?.external_variant_name ?? firstMap?.catalog_variants?.name ?? 'Padrão',
+        quantity: 1,
+        unitPriceCents: unitPrice,
+        totalCents: unitPrice,
+        notes: input.notes ?? null,
+        modifiers: [],
+      },
+    ];
+
+    if (input.includeUnmappedItem) {
+      items.push({
+        externalProductId: `99F-UNMAPPED-${Date.now().toString().slice(-4)}`,
+        externalVariantId: null,
+        name: 'Item Externo Sem Vínculo',
+        variantName: 'Padrão',
+        quantity: 1,
+        unitPriceCents: 1200,
+        totalCents: 1200,
+        notes: null,
+        modifiers: [],
+      });
+    }
+
+    const subtotalCents = items.reduce((s, item) => s + item.totalCents, 0);
+    const deliveryFeeCents =
+      input.fulfillmentType === 'delivery' ? Number(conn.default_delivery_fee_cents ?? 0) : 0;
+    const totalCents = subtotalCents + deliveryFeeCents;
+    const feeRate = Number(conn.provider_fee_rate_bps ?? 1200);
+    const platformFeeCents = Math.round((totalCents * feeRate) / 10000);
+
+    const result = await this.processInboundEvent({
+      connection: conn,
+      sourceChannel: 'simulation',
+      eventId: extEventId,
+      eventType: 'ORDER_CREATED',
+      occurredAt: new Date().toISOString(),
+      actorUserId,
+      autoAcceptOverride: input.autoAccept,
+      orderPayload: {
+        externalOrderId: extOrderId,
+        displayId,
+        fulfillmentType: input.fulfillmentType,
+        paymentType: input.paymentType,
+        paymentMethod: input.paymentType === 'store_cash' ? 'cash' : input.paymentType === 'store_pos_card' ? 'card' : 'pix',
+        customerName: input.customerName,
+        customerPhone: input.customerPhone ?? null,
+        deliveryAddressText:
+          input.fulfillmentType === 'delivery'
+            ? input.deliveryAddressText || 'Av. Paulista, 1000 - São Paulo (Simulação 99Food)'
+            : null,
+        notes: input.notes ?? null,
+        subtotalCents,
+        deliveryFeeCents,
+        discountCents: 0,
+        totalCents,
+        platformFeeCents,
+        items,
+      },
+    });
+
+    await this.db
+      .from('integration_connections')
+      .update({ last_sync_at: new Date().toISOString(), last_error: null })
+      .eq('id', conn.id);
+
+    return {
+      simulated: true,
+      mode: conn.mode,
+      externalOrderId: extOrderId,
+      ...result,
+    };
+  }
+
+  async processInboundEvent(params: {
+    connection: any;
+    sourceChannel: 'webhook' | 'polling' | 'simulation';
+    eventId: string;
+    eventType: Inbound99FoodEventType;
+    occurredAt?: string;
+    orderPayload?: any;
+    actorUserId?: string;
+    autoAcceptOverride?: boolean;
+  }) {
+    const conn = params.connection;
+    const tenantId = String(conn.tenant_id);
+    const storeId = String(conn.store_id);
+    const occurredIso = params.occurredAt ? new Date(params.occurredAt).toISOString() : new Date().toISOString();
+    const externalOrderId = params.orderPayload?.externalOrderId ?? null;
+
+    // 1. Verifica idempotência por external_event_id
+    const { data: existingEvent } = await this.db
+      .from('integration_events')
+      .select('id,status,order_id,attempt_count')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', '99food')
+      .eq('external_event_id', params.eventId)
+      .maybeSingle();
+
+    if (existingEvent) {
+      await this.db
+        .from('integration_events')
+        .update({ attempt_count: Number(existingEvent.attempt_count ?? 1) + 1 })
+        .eq('id', existingEvent.id);
+
+      return {
+        eventId: existingEvent.id,
+        externalEventId: params.eventId,
+        status: 'duplicate_ignored' as const,
+        orderId: existingEvent.order_id ?? null,
+        idempotentHit: true,
+      };
+    }
+
+    const { data: createdEvent, error: insertEvErr } = await this.db
+      .from('integration_events')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        connection_id: conn.id,
+        provider: '99food',
+        external_event_id: params.eventId,
+        external_order_id: externalOrderId,
+        event_type: params.eventType,
+        source_channel: params.sourceChannel,
+        status: 'received',
+        occurred_at: occurredIso,
+        payload_sanitized: {
+          eventType: params.eventType,
+          externalOrderId,
+          displayId: params.orderPayload?.displayId ?? null,
+        },
+      })
+      .select('id')
+      .single();
+
+    if (insertEvErr || !createdEvent) {
+      // Colisão concorrente de mesmo external_event_id
+      const { data: raced } = await this.db
+        .from('integration_events')
+        .select('id,order_id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food')
+        .eq('external_event_id', params.eventId)
+        .maybeSingle();
+      if (raced) {
+        return {
+          eventId: raced.id,
+          externalEventId: params.eventId,
+          status: 'duplicate_ignored' as const,
+          orderId: raced.order_id ?? null,
+          idempotentHit: true,
+        };
+      }
+      throw new InternalServerErrorException('Não foi possível registrar evento de integração');
+    }
+
+    const eventRowId = String(createdEvent.id);
+
+    try {
+      if (params.eventType === 'STORE_AVAILABILITY_CHECK') {
+        await this.db
+          .from('integration_events')
+          .update({ status: 'processed', processed_at: new Date().toISOString() })
+          .eq('id', eventRowId);
+        return {
+          eventId: eventRowId,
+          externalEventId: params.eventId,
+          status: 'processed' as const,
+          orderId: null,
+          idempotentHit: false,
+        };
+      }
+
+      if (!params.orderPayload || !externalOrderId) {
+        throw new BadRequestException('Evento de pedido sem dados do pedido (order)');
+      }
+
+      if (params.eventType === 'ORDER_CREATED') {
+        const importRes = await this.importNewExternalOrder({
+          connection: conn,
+          eventRowId,
+          externalEventId: params.eventId,
+          orderPayload: params.orderPayload,
+          actorUserId: params.actorUserId,
+          autoAcceptOverride: params.autoAcceptOverride,
+        });
+        return importRes;
+      }
+
+      // Demais eventos: atualização de status vinda da 99Food (ex.: cancelamento pelo cliente na plataforma)
+      const targetInternalStatus = this.nine9Food.mapExternalEventToInternalStatus(params.eventType);
+      if (!targetInternalStatus) {
+        await this.db
+          .from('integration_events')
+          .update({ status: 'processed', processed_at: new Date().toISOString() })
+          .eq('id', eventRowId);
+        return {
+          eventId: eventRowId,
+          externalEventId: params.eventId,
+          status: 'processed' as const,
+          orderId: null,
+          idempotentHit: false,
+        };
+      }
+
+      const { data: extOrder } = await this.db
+        .from('integration_external_orders')
+        .select('id,order_id,last_event_occurred_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', '99food')
+        .eq('external_order_id', externalOrderId)
+        .maybeSingle();
+
+      if (!extOrder) {
+        await this.db
+          .from('integration_events')
+          .update({
+            status: 'out_of_order_ignored',
+            error_message: 'Evento de status recebido antes da criação do pedido.',
+            processed_at: new Date().toISOString(),
+          })
+          .eq('id', eventRowId);
+
+        return {
+          eventId: eventRowId,
+          externalEventId: params.eventId,
+          status: 'out_of_order_ignored' as const,
+          orderId: null,
+          idempotentHit: false,
+        };
+      }
+
+      const { data: currentOrder } = await this.db
+        .from('orders')
+        .select('id,order_number,operational_status')
+        .eq('id', extOrder.order_id)
+        .single();
+
+      if (!currentOrder) {
+        throw new NotFoundException('Pedido vinculado não encontrado');
+      }
+
+      const lastOccurredMs = extOrder.last_event_occurred_at
+        ? new Date(extOrder.last_event_occurred_at).getTime()
+        : 0;
+      const newOccurredMs = new Date(occurredIso).getTime();
+      const currentStatus = currentOrder.operational_status as OrderOperationalStatus;
+
+      if (
+        newOccurredMs < lastOccurredMs ||
+        currentStatus === 'delivered' ||
+        currentStatus === 'canceled' ||
+        (targetInternalStatus !== 'canceled' &&
+          STATUS_PROGRESS_RANK[targetInternalStatus] <= STATUS_PROGRESS_RANK[currentStatus])
+      ) {
+        await this.db
+          .from('integration_events')
+          .update({
+            status: 'out_of_order_ignored',
+            order_id: currentOrder.id,
+            error_message: `Evento fora de ordem ou regressivo (${currentStatus} -> ${targetInternalStatus}).`,
+            processed_at: new Date().toISOString(),
+          })
+          .eq('id', eventRowId);
+
+        return {
+          eventId: eventRowId,
+          externalEventId: params.eventId,
+          status: 'out_of_order_ignored' as const,
+          orderId: currentOrder.id,
+          idempotentHit: false,
+        };
+      }
+
+      // IMPORTANTE: atualiza via RPC sem re-enfileirar saída para 99Food (evita loop)
+      const { error: transErr } = await this.db.rpc('transition_order_status', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_order_id: currentOrder.id,
+        p_expected_status: currentStatus,
+        p_next_status: targetInternalStatus,
+        p_actor_id: params.actorUserId ?? null,
+        p_reason:
+          targetInternalStatus === 'canceled'
+            ? params.orderPayload.cancellationReason || `Cancelado via 99Food (${params.eventType})`
+            : `Atualizado via evento ${params.eventType} da 99Food`,
+      });
+
+      if (transErr) {
+        await this.db
+          .from('integration_events')
+          .update({
+            status: 'out_of_order_ignored',
+            order_id: currentOrder.id,
+            error_message: `Transição externa ignorada (${currentStatus} -> ${targetInternalStatus}): ${transErr.message}`,
+            processed_at: new Date().toISOString(),
+          })
+          .eq('id', eventRowId);
+
+        return {
+          eventId: eventRowId,
+          externalEventId: params.eventId,
+          status: 'out_of_order_ignored' as const,
+          orderId: currentOrder.id,
+          idempotentHit: false,
+        };
+      }
+
+      await this.db
+        .from('integration_external_orders')
+        .update({
+          external_status: params.eventType,
+          last_event_occurred_at: occurredIso,
+        })
+        .eq('id', extOrder.id);
+
+      await this.db
+        .from('integration_events')
+        .update({
+          status: 'processed',
+          order_id: currentOrder.id,
+          processed_at: new Date().toISOString(),
+        })
+        .eq('id', eventRowId);
+
+      return {
+        eventId: eventRowId,
+        externalEventId: params.eventId,
+        status: 'processed' as const,
+        orderId: currentOrder.id,
+        idempotentHit: false,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao processar evento 99Food';
+      await this.db
+        .from('integration_events')
+        .update({
+          status: 'failed',
+          error_message: msg.slice(0, 500),
+          processed_at: new Date().toISOString(),
+        })
+        .eq('id', eventRowId);
+      throw err;
+    }
+  }
+
+  private async importNewExternalOrder(params: {
+    connection: any;
+    eventRowId: string;
+    externalEventId: string;
+    orderPayload: any;
+    actorUserId?: string;
+    autoAcceptOverride?: boolean;
+  }) {
+    const conn = params.connection;
+    const tenantId = String(conn.tenant_id);
+    const storeId = String(conn.store_id);
+
+    const { data: mappings } = await this.db
+      .from('integration_product_mappings')
+      .select(
+        'external_product_id,external_variant_id,external_modifier_option_id,product_id,variant_id,modifier_option_id,catalog_products(name),catalog_variants(name),catalog_modifier_options(name)',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', '99food')
+      .eq('active', true);
+
+    const productMaps = new Map<string, any>();
+    const modifierMaps = new Map<string, any>();
+    for (const m of mappings ?? []) {
+      if ((m as any).external_modifier_option_id || (m as any).modifier_option_id) {
+        const mKey = `${(m as any).external_product_id}::${(m as any).external_modifier_option_id ?? ''}`;
+        modifierMaps.set(mKey, m);
+      } else {
+        const key = `${(m as any).external_product_id}::${(m as any).external_variant_id ?? ''}`;
+        productMaps.set(key, m);
+      }
+    }
+
+    let hasUnmappedItems = false;
+    const resolvedItems = (params.orderPayload.items ?? []).map((item: any) => {
+      const exactKey = `${item.externalProductId}::${item.externalVariantId ?? ''}`;
+      const fallbackKey = `${item.externalProductId}::`;
+      const matched = productMaps.get(exactKey) ?? productMaps.get(fallbackKey) ?? null;
+
+      if (!matched) {
+        hasUnmappedItems = true;
+      }
+
+      const resolvedModifiers = (item.modifiers ?? []).map((mod: any) => {
+        const modMatch = mod.externalModifierOptionId
+          ? modifierMaps.get(`${item.externalProductId}::${mod.externalModifierOptionId}`)
+          : null;
+        return {
+          externalModifierOptionId: mod.externalModifierOptionId ?? null,
+          optionId: modMatch?.modifier_option_id ?? null,
+          name: modMatch?.catalog_modifier_options?.name ?? mod.name,
+          quantity: Number(mod.quantity ?? 1),
+          unitPriceCents: Number(mod.unitPriceCents ?? 0),
+        };
+      });
+
+      return {
+        externalProductId: item.externalProductId,
+        productId: matched?.product_id ?? null,
+        variantId: matched?.variant_id ?? null,
+        productName: matched?.catalog_products?.name ?? item.name,
+        variantName: matched?.catalog_variants?.name ?? item.variantName ?? 'Padrão',
+        quantity: Number(item.quantity ?? 1),
+        unitPriceCents: Number(item.unitPriceCents ?? 0),
+        totalCents: Number(item.totalCents ?? Number(item.quantity ?? 1) * Number(item.unitPriceCents ?? 0)),
+        notes: item.notes ?? null,
+        isUnmapped: !matched,
+        modifiers: resolvedModifiers,
+      };
+    });
+
+    const totalCents = Number(params.orderPayload.totalCents ?? 0);
+    const feeRate = Number(conn.provider_fee_rate_bps ?? 1200);
+    const platformFeeCents =
+      params.orderPayload.platformFeeCents !== undefined
+        ? Number(params.orderPayload.platformFeeCents)
+        : Math.round((totalCents * feeRate) / 10000);
+
+    const autoAccept =
+      params.autoAcceptOverride !== undefined
+        ? params.autoAcceptOverride
+        : Boolean(conn.auto_accept_orders);
+
+    const { data: rpcResult, error: rpcErr } = await this.db.rpc(
+      'import_external_marketplace_order',
+      {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_connection_id: conn.id,
+        p_provider: '99food',
+        p_external_order_id: params.orderPayload.externalOrderId,
+        p_external_event_id: params.externalEventId,
+        p_payload: {
+          displayId: params.orderPayload.displayId ?? null,
+          fulfillmentType: params.orderPayload.fulfillmentType ?? 'delivery',
+          paymentType: params.orderPayload.paymentType ?? 'platform_online',
+          paymentMethod: params.orderPayload.paymentMethod ?? 'pix',
+          customerName: params.orderPayload.customerName ?? 'Cliente 99Food',
+          customerPhone: params.orderPayload.customerPhone ?? null,
+          deliveryAddressText: params.orderPayload.deliveryAddressText ?? null,
+          notes: params.orderPayload.notes ?? null,
+          subtotalCents: Number(params.orderPayload.subtotalCents ?? totalCents),
+          deliveryFeeCents: Number(params.orderPayload.deliveryFeeCents ?? 0),
+          discountCents: Number(params.orderPayload.discountCents ?? 0),
+          platformFeeCents,
+          autoAccept,
+          hasUnmappedItems,
+          actorUserId: params.actorUserId ?? null,
+          items: resolvedItems,
+        },
+      },
+    );
+
+    if (rpcErr || !rpcResult) {
+      throw new InternalServerErrorException(
+        `Falha transacional ao importar pedido 99Food: ${rpcErr?.message ?? 'erro_rpc'}`,
+      );
+    }
+
+    const orderId = String((rpcResult as any).orderId);
+    const idempotentHit = Boolean((rpcResult as any).idempotentHit);
+    const finalEventStatus = idempotentHit
+      ? 'duplicate_ignored'
+      : hasUnmappedItems
+        ? 'unmapped_pending'
+        : 'processed';
+
+    await this.db
+      .from('integration_events')
+      .update({
+        status: finalEventStatus,
+        order_id: orderId,
+        processed_at: new Date().toISOString(),
+        error_message: hasUnmappedItems
+          ? 'Pedido importado com itens sem vínculo no catálogo. Realize o mapeamento em Integrações > Mapeamentos.'
+          : null,
+      })
+      .eq('id', params.eventRowId);
+
+    // Se autoAccept foi aplicado e pedido acabou de nascer aceito, enfileira confirmação na 99Food
+    if (autoAccept && !idempotentHit) {
+      await this.enqueueOutboundOrderStatusSync(tenantId, storeId, orderId, 'accepted');
+    }
+
+    return {
+      eventId: params.eventRowId,
+      externalEventId: params.externalEventId,
+      status: finalEventStatus,
+      orderId,
+      orderNumber: Number((rpcResult as any).orderNumber),
+      hasUnmappedItems,
+      idempotentHit,
+    };
+  }
+
+  /**
+   * Chamado APÓS commit local de OrdersService / KdsService.
+   * Nunca reverte a operação interna da loja se a plataforma externa falhar:
+   * grava em integration_sync_jobs para retry seguro.
+   */
+  async enqueueOutboundOrderStatusSync(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    nextStatus: OrderOperationalStatus,
+    reason?: string,
+  ): Promise<IntegrationSyncJobRecord | null> {
+    const { data: extOrder } = await this.db
+      .from('integration_external_orders')
+      .select('id,connection_id,provider,external_order_id')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('order_id', orderId)
+      .maybeSingle();
+
+    if (!extOrder || extOrder.provider !== '99food') {
+      return null;
+    }
+
+    const action = this.nine9Food.mapInternalStatusTo99FoodAction(nextStatus);
+    if (!action) {
+      return null;
+    }
+
+    const idempotencyKey = `status_sync:${orderId}:${nextStatus}`;
+    const { data: existingJob } = await this.db
+      .from('integration_sync_jobs')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle();
+
+    if (existingJob) {
+      return this.mapSyncJobRow(existingJob, null);
+    }
+
+    const { data: conn } = await this.db
+      .from('integration_connections')
+      .select('*')
+      .eq('id', extOrder.connection_id)
+      .maybeSingle();
+
+    const { data: inserted, error } = await this.db
+      .from('integration_sync_jobs')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        connection_id: extOrder.connection_id,
+        provider: '99food',
+        order_id: orderId,
+        external_order_id: extOrder.external_order_id,
+        job_type: 'status_sync',
+        target_external_status: action,
+        internal_status: nextStatus,
+        idempotency_key: idempotencyKey,
+        status: 'pending',
+        attempt_count: 0,
+        max_attempts: 5,
+        payload_json: { reason: reason ?? null },
+      })
+      .select('*')
+      .single();
+
+    if (error || !inserted) {
+      return null;
+    }
+
+    if (!conn || !conn.enabled || conn.status === 'disconnected') {
+      const { data: skipped } = await this.db
+        .from('integration_sync_jobs')
+        .update({
+          status: 'skipped',
+          last_error: 'Conexão 99Food desabilitada no momento da transição.',
+        })
+        .eq('id', inserted.id)
+        .select('*')
+        .single();
+      return this.mapSyncJobRow(skipped ?? inserted, null);
+    }
+
+    return this.executeSyncJob(inserted, conn);
+  }
+
+  private async executeSyncJob(job: any, conn: any): Promise<IntegrationSyncJobRecord> {
+    const attempts = Number(job.attempt_count ?? 0) + 1;
+    const reason = job.payload_json?.reason ? String(job.payload_json.reason) : undefined;
+
+    const dispatch = await this.nine9Food.dispatchOrderStatusSync(
+      this.toConnectionCreds(conn),
+      {
+        externalOrderId: String(job.external_order_id ?? ''),
+        internalStatus: job.internal_status as OrderOperationalStatus,
+        reason,
+      },
+    );
+
+    if (dispatch.ok) {
+      const { data: updated } = await this.db
+        .from('integration_sync_jobs')
+        .update({
+          status: 'completed',
+          attempt_count: attempts,
+          last_error: null,
+          next_retry_at: null,
+          completed_at: new Date().toISOString(),
+        })
+        .eq('id', job.id)
+        .select('*')
+        .single();
+      return this.mapSyncJobRow(updated ?? job, null);
+    }
+
+    const maxAttempts = Number(job.max_attempts ?? 5);
+    const exhausted = attempts >= maxAttempts;
+    const retryDelayMs = Math.min(60_000 * Math.pow(2, attempts - 1), 15 * 60_000);
+    const { data: failed } = await this.db
+      .from('integration_sync_jobs')
+      .update({
+        status: exhausted ? 'dead_letter' : 'failed',
+        attempt_count: attempts,
+        last_error: dispatch.errorMessage ?? 'Falha ao sincronizar com 99Food',
+        next_retry_at: exhausted ? null : new Date(Date.now() + retryDelayMs).toISOString(),
+      })
+      .eq('id', job.id)
+      .select('*')
+      .single();
+
+    return this.mapSyncJobRow(failed ?? job, null);
+  }
+
+  async retrySyncJob(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    jobId: string,
+  ): Promise<IntegrationSyncJobRecord> {
+    const { data: job, error } = await this.db
+      .from('integration_sync_jobs')
+      .select('*')
+      .eq('id', jobId)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .maybeSingle();
+
+    if (error || !job) {
+      throw new NotFoundException('Job de sincronização não encontrado');
+    }
+
+    if (job.status === 'completed') {
+      return this.mapSyncJobRow(job, null);
+    }
+
+    const conn = await this.requireEnabledConnection(tenantId, storeId, '99food');
+    const updated = await this.executeSyncJob(job, conn);
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'sync_job_retried', {
+      jobId,
+      resultStatus: updated.status,
+      attemptCount: updated.attemptCount,
+    });
+
+    return updated;
+  }
+
+  async reprocessEvent(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    eventId: string,
+  ) {
+    const { data: eventRow, error } = await this.db
+      .from('integration_events')
+      .select('*')
+      .eq('id', eventId)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .maybeSingle();
+
+    if (error || !eventRow) {
+      throw new NotFoundException('Evento de integração não encontrado');
+    }
+
+    if (eventRow.order_id && eventRow.status === 'unmapped_pending') {
+      // Verifica se todos os itens do pedido já foram mapeados agora para limpar flag informativa
+      const { data: extOrder } = await this.db
+        .from('integration_external_orders')
+        .select('id')
+        .eq('order_id', eventRow.order_id)
+        .maybeSingle();
+
+      await this.db
+        .from('integration_events')
+        .update({
+          attempt_count: Number(eventRow.attempt_count ?? 1) + 1,
+          status: 'processed',
+          error_message: null,
+          processed_at: new Date().toISOString(),
+        })
+        .eq('id', eventRow.id);
+
+      await this.logAudit(tenantId, storeId, '99food', actorUserId, 'event_reprocessed', {
+        eventId: eventRow.id,
+        externalOrderFound: Boolean(extOrder),
+      });
+
+      return {
+        eventId: eventRow.id,
+        status: 'processed',
+        orderId: eventRow.order_id,
+      };
+    }
+
+    await this.db
+      .from('integration_events')
+      .update({
+        attempt_count: Number(eventRow.attempt_count ?? 1) + 1,
+      })
+      .eq('id', eventRow.id);
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'event_reprocessed', {
+      eventId: eventRow.id,
+      status: eventRow.status,
+    });
+
+    return {
+      eventId: eventRow.id,
+      status: eventRow.status,
+      orderId: eventRow.order_id ?? null,
+    };
+  }
+
+  async syncStoreAvailability(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: { storeOpen: boolean; reason?: string },
+  ) {
+    const conn = await this.requireEnabledConnection(tenantId, storeId, '99food');
+    const res = await this.nine9Food.syncStoreAvailability(
+      this.toConnectionCreds(conn),
+      input.storeOpen,
+    );
+
+    if (!res.ok) {
+      throw new BadRequestException(res.errorMessage ?? 'Falha ao sincronizar disponibilidade da loja');
+    }
+
+    await this.logAudit(tenantId, storeId, '99food', actorUserId, 'store_availability_synced', {
+      storeOpen: input.storeOpen,
+      reason: input.reason ?? null,
+      simulated: res.simulated,
+    });
+
+    return {
+      ok: true,
+      storeOpen: input.storeOpen,
+      simulated: res.simulated,
+      mode: conn.mode,
+      syncedAt: new Date().toISOString(),
+    };
+  }
+
+  async listEvents(
+    tenantId: string,
+    storeId: string,
+    query: { provider?: string; status?: string; limit: number; offset: number },
+  ): Promise<{ items: IntegrationEventRecord[]; total: number }> {
+    let q = this.db
+      .from('integration_events')
+      .select(
+        'id,provider,external_event_id,external_order_id,event_type,source_channel,status,order_id,attempt_count,error_message,occurred_at,processed_at,created_at,orders(order_number)',
+        { count: 'exact' },
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId);
+
+    if (query.provider) q = q.eq('provider', query.provider);
+    if (query.status) q = q.eq('status', query.status);
+
+    const { data, count, error } = await q
+      .order('created_at', { ascending: false })
+      .range(query.offset, query.offset + query.limit - 1);
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível listar eventos de integração');
+    }
+
+    return {
+      total: count ?? 0,
+      items: (data ?? []).map((row: any) => ({
+        id: String(row.id),
+        provider: row.provider,
+        externalEventId: row.external_event_id,
+        externalOrderId: row.external_order_id ?? null,
+        eventType: row.event_type,
+        sourceChannel: row.source_channel,
+        status: row.status,
+        orderId: row.order_id ?? null,
+        orderNumber: row.orders?.order_number !== undefined ? Number(row.orders.order_number) : null,
+        attemptCount: Number(row.attempt_count ?? 1),
+        errorMessage: row.error_message ?? null,
+        occurredAt: String(row.occurred_at),
+        processedAt: row.processed_at ?? null,
+        createdAt: String(row.created_at),
+      })),
+    };
+  }
+
+  async listSyncJobs(
+    tenantId: string,
+    storeId: string,
+    query: { provider?: string; limit: number; offset: number },
+  ): Promise<{ items: IntegrationSyncJobRecord[]; total: number }> {
+    let q = this.db
+      .from('integration_sync_jobs')
+      .select('*,orders(order_number)', { count: 'exact' })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId);
+
+    if (query.provider) q = q.eq('provider', query.provider);
+
+    const { data, count, error } = await q
+      .order('created_at', { ascending: false })
+      .range(query.offset, query.offset + query.limit - 1);
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível listar fila de sincronização');
+    }
+
+    return {
+      total: count ?? 0,
+      items: (data ?? []).map((row: any) =>
+        this.mapSyncJobRow(row, row.orders?.order_number ?? null),
+      ),
+    };
+  }
+
+  private mapSyncJobRow(row: any, orderNumber: number | null): IntegrationSyncJobRecord {
+    return {
+      id: String(row.id),
+      provider: row.provider,
+      orderId: row.order_id ?? null,
+      orderNumber: orderNumber !== null ? Number(orderNumber) : null,
+      externalOrderId: row.external_order_id ?? null,
+      jobType: row.job_type,
+      targetExternalStatus: row.target_external_status ?? null,
+      internalStatus: row.internal_status ?? null,
+      status: row.status,
+      attemptCount: Number(row.attempt_count ?? 0),
+      maxAttempts: Number(row.max_attempts ?? 5),
+      lastError: row.last_error ?? null,
+      nextRetryAt: row.next_retry_at ?? null,
+      completedAt: row.completed_at ?? null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private async requireEnabledConnection(tenantId: string, storeId: string, provider: '99food') {
+    const { data: conn, error } = await this.db
+      .from('integration_connections')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider', provider)
+      .maybeSingle();
+
+    if (error || !conn) {
+      throw new NotFoundException('Conexão 99Food não configurada para esta loja');
+    }
+    if (!conn.enabled || conn.status === 'disconnected') {
+      throw new ConflictException('Ative a conexão 99Food antes de executar sincronizações');
+    }
+    return conn;
+  }
+}
+

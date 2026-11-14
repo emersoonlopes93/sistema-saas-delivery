@@ -43,6 +43,14 @@ export type OrderAddress = {
 export type OrderRecord = {
   id: string;
   order_number: number;
+  source?: 'storefront' | 'pos' | '99food';
+  external_provider?: string | null;
+  external_order_id?: string | null;
+  external_display_id?: string | null;
+  external_payment_type?: string | null;
+  platform_fee_cents?: number | null;
+  platform_net_cents?: number | null;
+  has_unmapped_items?: boolean;
   customer_name: string;
   customer_phone?: string | null;
   fulfillment_type: OrderFulfillmentType;

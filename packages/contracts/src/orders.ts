@@ -250,6 +250,10 @@ export const ACTIVE_ORDER_STATUSES = [
   'dispatched',
 ] as const;
 
+export const ORDER_SOURCES = ['storefront', 'pos', '99food'] as const;
+export const orderSourceSchema = z.enum(ORDER_SOURCES);
+export type OrderSource = z.infer<typeof orderSourceSchema>;
+
 export const orderOperationalStatusSchema = z.enum(ORDER_OPERATIONAL_STATUSES);
 export type OrderOperationalStatus = z.infer<typeof orderOperationalStatusSchema>;
 export type OrderFulfillmentType = 'delivery' | 'pickup';

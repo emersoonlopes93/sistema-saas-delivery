@@ -19,6 +19,7 @@ const MODULE_DEPENDENCIES: Partial<Record<ModuleKey, readonly ModuleKey[]>> = {
   inventory: ['catalog'],
   finance: ['orders'],
   crm_loyalty: ['orders'],
+  integrations: ['orders'],
 };
 
 @Injectable()

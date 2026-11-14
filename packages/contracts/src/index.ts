@@ -19,3 +19,4 @@ export * from './kds.js';
 export * from './inventory.js';
 export * from './finance.js';
 export * from './marketing.js';
+export * from './integrations.js';

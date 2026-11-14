@@ -6,8 +6,8 @@
 | --- | --- |
 | Concluída e integrada na `main` | Fundação multi-tenant/Auth/SSR/PKCE/onboarding, catálogo (03C.2), configurações de empresa/loja/pedidos (03C.3), vitrine/carrinho, checkout/pedidos, Central Kanban e alertas, P0/P1/P2, áreas geográficas (03C.4), gestão de equipe/convites (P3A), entregadores/atribuição (P3B), acompanhamento público do cliente (P3C), Dashboard Comercial (03C.6), fundação do checkout geográfico (03C.5A), provedor Geoapify (03C.5B), Gestão de Clientes + Gate Permanente de Migrations (MVP-04), Gestão de Pagamentos, Fechamento de Caixa e Idempotência (MVP-05, PR #12), Operações de Loja: PDV e KDS (MVP-06, PR #13), Controle de Estoque e Ficha Técnica (MVP-07, PR #14), Gestão Financeira Avançada e DRE Operacional (MVP-08, PR #15) e **Marketing, CRM e Fidelidade (MVP-09, PR #17)**. |
 | Banco Supabase DEV (`zuysaglsyixtxszmrlex`) | **27 migrations aplicadas** e sincronizadas (incluindo migration do MVP-09 `20261114120000_marketing_crm_loyalty.sql`). Gate de Migrations validou 27/27 sincronizadas, 0 pendências e 0 drift. |
-| Próximo Incremento Oficial | **Fase 06 — Integrações Externas (`integrations`)** (gateways de pagamento/Pix dinâmico, iFood e impressão térmica ESC/POS). |
-| Futuro (pós-MVP) | Gestão financeira avançada (contas a pagar/receber, DRE, conciliação bancária), CRM/fidelidade/cupons, app mobile de entregador e integrações externas (iFood, impressoras térmicas, gateways de pagamento). |
+| Próximo Incremento Oficial | **MVP-10 — Hub de Integrações Externas (`integrations`) com prioridade oficial: (1) 99Food, (2) iFood, (3) Gateways/Pix dinâmico, (4) Impressoras térmicas ESC/POS.** |
+| Futuro (pós-MVP) | Expansão do Hub de Integrações (`integrations`): conector completo iFood, gateways Pix dinâmico, impressoras térmicas ESC/POS, e app mobile de entregador. |
 
 ---
 
@@ -103,10 +103,11 @@ Dependências principais: contratos tenant/store e permissões existentes; PostG
 
 ---
 
-## FASE 06 — INTEGRAÇÕES EXTERNAS
-- Integração bidirecional com iFood (recebimento e sincronização de status).
-- Integração com impressoras térmicas (protocolo ESC/POS e spooler).
-- Integração com gateways de pagamento (Pix dinâmico com confirmação via webhook).
+## FASE 06 — INTEGRAÇÕES EXTERNAS (ORDEM OFICIAL DE PRIORIDADE)
+1. **99Food (Prioridade 1 — MVP-10):** Integração oficial via Hub Multi-Provider (`integrations` dependente de `orders`), recepção por webhook HMAC/polling Open Delivery (`events:polling` + `acknowledgment`), mapeamento de produtos/variações/complementos, importação idempotente e fila de sincronização de status.
+2. **iFood (Prioridade 2 — Futuro):** Conector adicional sobre a mesma arquitetura do Hub após consolidação da 99Food.
+3. **Gateways de pagamento / Pix dinâmico (Prioridade 3 — Futuro):** Conciliação automática via webhook de pagamento.
+4. **Impressoras térmicas ESC/POS (Prioridade 4 — Futuro):** Spooler e impressão automática de comandas e cupons fiscais/não fiscais.
 
 ---
 
