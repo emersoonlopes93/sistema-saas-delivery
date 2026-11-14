@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import {
@@ -16,10 +18,14 @@ import {
   RefundPaymentInput,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { MarketingService } from '../marketing/marketing.service.js';
 
 @Injectable()
 export class PaymentsService {
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
+  ) {}
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -360,6 +366,10 @@ export class PaymentsService {
       throw new InternalServerErrorException('Falha ao confirmar pagamento: ' + error.message);
     }
 
+    if (this.marketing) {
+      await this.marketing.accrueOrderLoyalty(tenantId, storeId, orderId, actorId).catch(() => null);
+    }
+
     return data;
   }
 
@@ -403,6 +413,12 @@ export class PaymentsService {
     }
     if (error) {
       throw new InternalServerErrorException('Falha ao registrar estorno: ' + error.message);
+    }
+
+    if (this.marketing) {
+      await this.marketing
+        .reverseOrderLoyalty(tenantId, storeId, orderId, actorId, input.reason)
+        .catch(() => null);
     }
 
     return data;

@@ -52,6 +52,12 @@ export const Permissions = {
   // Clientes
   CUSTOMERS_VIEW: 'customers:view',
 
+  // Marketing, CRM & Fidelidade
+  CRM_VIEW: 'crm:view',
+  CRM_MANAGE: 'crm:manage',
+  LOYALTY_VIEW: 'loyalty:view',
+  LOYALTY_MANAGE: 'loyalty:manage',
+
   // Estoque & Ficha Técnica
   INVENTORY_VIEW: 'inventory:view',
   INVENTORY_MANAGE: 'inventory:manage',
@@ -100,6 +106,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.DELIVERIES_DISPATCH,
     Permissions.DELIVERIES_COMPLETE,
     Permissions.CUSTOMERS_VIEW,
+    Permissions.CRM_VIEW,
+    Permissions.CRM_MANAGE,
+    Permissions.LOYALTY_VIEW,
+    Permissions.LOYALTY_MANAGE,
     Permissions.INVENTORY_VIEW,
     Permissions.INVENTORY_MANAGE,
     Permissions.INVENTORY_ADJUST,
@@ -133,6 +143,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.DELIVERIES_VIEW,
     Permissions.DELIVERIES_DISPATCH,
     Permissions.CUSTOMERS_VIEW,
+    Permissions.CRM_VIEW,
+    Permissions.CRM_MANAGE,
+    Permissions.LOYALTY_VIEW,
+    Permissions.LOYALTY_MANAGE,
     Permissions.INVENTORY_VIEW,
     Permissions.INVENTORY_MANAGE,
     Permissions.INVENTORY_ADJUST,
@@ -161,6 +175,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.DELIVERIES_VIEW,
     Permissions.DELIVERIES_DISPATCH,
     Permissions.CUSTOMERS_VIEW,
+    Permissions.CRM_VIEW,
+    Permissions.CRM_MANAGE,
+    Permissions.LOYALTY_VIEW,
+    Permissions.LOYALTY_MANAGE,
     Permissions.INVENTORY_VIEW,
     Permissions.INVENTORY_MANAGE,
     Permissions.INVENTORY_ADJUST,

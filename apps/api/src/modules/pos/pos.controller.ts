@@ -49,6 +49,21 @@ export class PosController {
     return this.pos.searchCustomers(req.tenant.id, parsed.data);
   }
 
+  @Get('customers/:customerId/loyalty')
+  @RequirePermissions(Permissions.POS_ACCESS)
+  async customerLoyalty(
+    @Req() req: any,
+    @Param('customerId', ParseUUIDPipe) customerId: string,
+  ) {
+    return this.pos.getCustomerLoyaltyForPos(req.tenant.id, req.store.id, customerId);
+  }
+
+  @Get('rewards')
+  @RequirePermissions(Permissions.POS_ACCESS)
+  async rewards(@Req() req: any) {
+    return this.pos.getRewardsForPos(req.tenant.id, req.store.id);
+  }
+
   @Post('quote')
   @RequirePermissions(Permissions.POS_ACCESS)
   async quote(@Req() req: any, @Body() body: unknown) {

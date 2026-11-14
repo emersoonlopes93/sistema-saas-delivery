@@ -76,6 +76,17 @@ export function CheckoutPanel({
   const [attributionText, setAttributionText] = useState(
     "Powered by Geoapify · © OpenStreetMap contributors",
   );
+  const [couponInput, setCouponInput] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    name: string | null;
+    discountCents: number;
+  } | null>(null);
+  const [couponFeedback, setCouponFeedback] = useState<{
+    valid: boolean;
+    message: string;
+  } | null>(null);
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
 
   const formRef = useRef<HTMLFormElement>(null);
   const autocompleteAbortRef = useRef<AbortController | null>(null);
@@ -103,6 +114,9 @@ export function CheckoutPanel({
     setSuggestions([]);
     setSelectedSuggestion(null);
     setPrecisionWarning("");
+    setCouponInput("");
+    setAppliedCoupon(null);
+    setCouponFeedback(null);
     key.current = crypto.randomUUID();
     fetch(`${path}/checkout`, { cache: "no-store" })
       .then(async (response) => {
@@ -135,7 +149,73 @@ export function CheckoutPanel({
         ? (activeGeoQuote?.feeCents ?? 0)
         : (selectedZone?.fee_cents ?? 0)
       : 0;
-  const total = subtotal + deliveryFee;
+  const discountCents = appliedCoupon?.discountCents ?? 0;
+  const total = Math.max(0, subtotal + deliveryFee - discountCents);
+
+  async function applyCoupon() {
+    const code = couponInput.trim().toUpperCase();
+    if (!code || applyingCoupon) return;
+    setApplyingCoupon(true);
+    setCouponFeedback(null);
+    const phoneVal = formRef.current
+      ? String(new FormData(formRef.current).get("phone") || "").trim()
+      : "";
+    try {
+      const res = await fetch(`${path}/coupons/validate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code,
+          fulfillmentType: fulfillment,
+          customerPhone: phoneVal || undefined,
+          items: cart.map((line) => ({
+            productId: line.productId,
+            lineTotalCents: line.price * line.quantity,
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setAppliedCoupon(null);
+        setCouponFeedback({
+          valid: false,
+          message: data?.message || "Não foi possível validar o cupom.",
+        });
+        return;
+      }
+      if (!data?.valid) {
+        setAppliedCoupon(null);
+        setCouponFeedback({
+          valid: false,
+          message: data?.reason || "Cupom inválido ou não aplicável.",
+        });
+        return;
+      }
+      setAppliedCoupon({
+        code: data.code,
+        name: data.name ?? null,
+        discountCents: Number(data.discountCents || 0),
+      });
+      setCouponFeedback({
+        valid: true,
+        message: `Cupom ${data.code} aplicado (-${money(Number(data.discountCents || 0))}).`,
+      });
+    } catch {
+      setAppliedCoupon(null);
+      setCouponFeedback({
+        valid: false,
+        message: "Erro ao validar cupom. Tente novamente.",
+      });
+    } finally {
+      setApplyingCoupon(false);
+    }
+  }
+
+  function removeCoupon() {
+    setAppliedCoupon(null);
+    setCouponFeedback(null);
+    setCouponInput("");
+  }
 
   async function fetchAddressSuggestions(rawText: string) {
     const trimmed = rawText.trim();
@@ -322,6 +402,7 @@ export function CheckoutPanel({
       },
       fulfillmentType: fulfillment,
       paymentMethod: payment,
+      couponCode: appliedCoupon?.code || undefined,
       notes: String(values.get("notes") || "").trim() || undefined,
       items: cart.map((line) => ({
         productId: line.productId,
@@ -729,6 +810,58 @@ export function CheckoutPanel({
                     <span>Subtotal</span>
                     <b>{money(subtotal)}</b>
                   </div>
+                  <div style={{ margin: "10px 0", display: "grid", gap: "6px" }}>
+                    <label style={{ fontSize: "0.875rem", fontWeight: 500 }}>
+                      Cupom promocional
+                      <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
+                        <input
+                          type="text"
+                          value={couponInput}
+                          onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                          placeholder="Ex.: BEMVINDO10"
+                          maxLength={32}
+                          disabled={Boolean(appliedCoupon)}
+                          style={{ flex: 1 }}
+                        />
+                        {appliedCoupon ? (
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={removeCoupon}
+                          >
+                            Remover
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="secondary"
+                            disabled={applyingCoupon || !couponInput.trim()}
+                            onClick={() => void applyCoupon()}
+                          >
+                            {applyingCoupon ? "..." : "Aplicar"}
+                          </button>
+                        )}
+                      </div>
+                    </label>
+                    {couponFeedback && (
+                      <p
+                        role="status"
+                        style={{
+                          margin: 0,
+                          fontSize: "0.8rem",
+                          color: couponFeedback.valid ? "#15803d" : "#b91c1c",
+                        }}
+                      >
+                        {couponFeedback.message}
+                      </p>
+                    )}
+                  </div>
+                  {discountCents > 0 && (
+                    <div className="review-line" style={{ color: "#15803d" }}>
+                      <span>Desconto ({appliedCoupon?.code})</span>
+                      <b>-{money(discountCents)}</b>
+                    </div>
+                  )}
                   {fulfillment === "delivery" && (
                     <div className="review-line">
                       <span>Taxa de entrega</span>
