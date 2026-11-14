@@ -24,6 +24,8 @@ export interface ExternalOrderItemInput {
   externalVariantId?: string | null;
   externalCode?: string | null;
   sku?: string | null;
+  appItemId?: string | null;
+  itemId?: string | null;
   app_item_id?: string | null;
   app_spu_id?: string | null;
   sku_id?: string | null;
@@ -288,9 +290,11 @@ export class IntegrationCatalogResolver {
     for (const item of items) {
       const rawExternalProduct =
         normCode(item.externalProductId) ??
+        normCode(item.appItemId) ??
         normCode(item.externalCode) ??
         normCode(item.app_item_id) ??
         normCode(item.app_spu_id) ??
+        normCode(item.itemId) ??
         normCode(item.item_id) ??
         normCode(item.sku) ??
         normCode(item.externalVariantId) ??
@@ -298,9 +302,11 @@ export class IntegrationCatalogResolver {
 
       const productCode =
         normCode(item.externalProductId) ??
+        normCode(item.appItemId) ??
         normCode(item.externalCode) ??
         normCode(item.app_spu_id) ??
         normCode(item.app_item_id) ??
+        normCode(item.itemId) ??
         normCode(item.item_id);
 
       const variantCode =
@@ -309,6 +315,33 @@ export class IntegrationCatalogResolver {
         normCode(item.app_sku_id) ??
         normCode(item.sku_id);
 
+      const candidateProductCodes = Array.from(
+        new Set(
+          [
+            productCode,
+            normCode(item.appItemId),
+            normCode(item.app_item_id),
+            normCode(item.app_spu_id),
+            normCode(item.externalProductId),
+            normCode(item.externalCode),
+            normCode(item.itemId),
+            normCode(item.item_id),
+            normCode(item.sku),
+            rawExternalProduct || null,
+          ].filter((v): v is string => Boolean(v)),
+        ),
+      );
+      const candidateVariantCodes = Array.from(
+        new Set(
+          [
+            variantCode,
+            normCode(item.sku),
+            normCode(item.app_sku_id),
+            normCode(item.sku_id),
+          ].filter((v): v is string => Boolean(v)),
+        ),
+      );
+
       let matchedProductId: string | null = null;
       let matchedVariantId: string | null = null;
       let matchedProductName: string = item.name;
@@ -316,13 +349,27 @@ export class IntegrationCatalogResolver {
       let resolutionSource: ResolvedOrderItem['resolutionSource'] = 'unresolved';
       let resolutionReason: ResolutionReason | null = null;
 
-      // 1. Associação explícita previamente válida
-      const explicitExactKey = `${productCode ?? rawExternalProduct}::${variantCode ?? ''}`;
-      const explicitProductOnlyKey = `${productCode ?? rawExternalProduct}::`;
-      const explicitMap =
-        productMaps.get(explicitExactKey) ??
-        (!variantCode ? productMaps.get(explicitProductOnlyKey) : null) ??
-        null;
+      // 1. Associação explícita previamente válida (suporta app_item_id, item_id, app_spu_id e sku)
+      let explicitMap: any = null;
+      for (const pCand of candidateProductCodes) {
+        for (const vCand of candidateVariantCodes) {
+          const hit = productMaps.get(`${pCand}::${vCand}`);
+          if (hit) {
+            explicitMap = hit;
+            break;
+          }
+        }
+        if (explicitMap) break;
+      }
+      if (!explicitMap) {
+        for (const pCand of candidateProductCodes) {
+          const hit = productMaps.get(`${pCand}::`);
+          if (hit) {
+            explicitMap = hit;
+            break;
+          }
+        }
+      }
 
       if (explicitMap) {
         const expProdId = String(explicitMap.product_id);
@@ -359,7 +406,7 @@ export class IntegrationCatalogResolver {
 
       // 2. Correspondência automática determinística por código exato (SKU da variação / internal_code do produto)
       if (!matchedProductId && resolutionReason === null) {
-        const auto = this.matchCatalogByExactCode({
+        let auto = this.matchCatalogByExactCode({
           productCode,
           variantCode,
           catalogProducts,
@@ -368,6 +415,25 @@ export class IntegrationCatalogResolver {
           variantsByProductId,
           isVariantAvailableInStore,
         });
+
+        if (!auto.matched && auto.reason === 'code_not_found') {
+          for (const altProdCode of candidateProductCodes) {
+            if (altProdCode === productCode) continue;
+            const retryAuto = this.matchCatalogByExactCode({
+              productCode: altProdCode,
+              variantCode,
+              catalogProducts,
+              catalogVariants,
+              productById,
+              variantsByProductId,
+              isVariantAvailableInStore,
+            });
+            auto = retryAuto;
+            if (retryAuto.matched || retryAuto.reason !== 'code_not_found') {
+              break;
+            }
+          }
+        }
 
         if (auto.matched) {
           matchedProductId = auto.matched.product.id;

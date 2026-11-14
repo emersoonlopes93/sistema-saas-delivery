@@ -458,7 +458,12 @@ export function Nine9FoodConnectModal({
     setErrorMsg('');
     setFeedback('');
     try {
-      const res = await apiClient<{ importedCount: number }>(
+      const res = await apiClient<{
+        importedCount?: number;
+        processedCount?: number;
+        mode?: string;
+        message?: string;
+      }>(
         '/integrations/99food/poll',
         {
           method: 'POST',
@@ -467,11 +472,14 @@ export function Nine9FoodConnectModal({
           body: JSON.stringify({}),
         },
       );
-      setFeedback(
-        res.importedCount > 0
-          ? `Sincronização concluída: ${res.importedCount} pedido(s) atualizado(s).`
-          : 'Sincronização concluída. Nenhum pedido pendente no momento.',
-      );
+      const count = Number(res.importedCount ?? res.processedCount ?? 0);
+      if (count > 0) {
+        setFeedback(`Sincronização concluída: ${count} pedido(s)/evento(s) atualizado(s).`);
+      } else if (res.message) {
+        setFeedback(res.message);
+      } else {
+        setFeedback('Sincronização concluída. Nenhum pedido pendente no momento.');
+      }
       await onUpdated();
     } catch (err) {
       setErrorMsg(formatNine9FoodError(err, 'sync'));
@@ -729,9 +737,9 @@ export function Nine9FoodConnectModal({
               }}
             >
               <p className="text-sm text-muted-foreground">
-                Para comprovar o controle da sua loja e proteger integrações existentes, informe o{' '}
-                <strong className="text-foreground">ID da loja (shop_id)</strong> exibido no seu
-                Portal de Parceiros da 99Food.
+                Quando a 99Food não envia a confirmação automática para esta sessão, basta informar o{' '}
+                <strong className="text-foreground">ID da loja (shop_id)</strong> visível no Portal
+                de Parceiros da 99Food para concluir o vínculo com segurança.
               </p>
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-foreground" htmlFor="nine9food-confirm-shop-id">

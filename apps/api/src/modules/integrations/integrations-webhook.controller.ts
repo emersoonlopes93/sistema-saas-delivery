@@ -15,6 +15,35 @@ import { IntegrationsService } from './integrations.service.js';
 export class IntegrationsWebhookController {
   constructor(private readonly integrations: IntegrationsService) {}
 
+  private extractRawBody(req: RawBodyRequest<Request>): string {
+    if (req.rawBody instanceof Buffer) {
+      return req.rawBody.toString('utf8');
+    }
+    if (typeof req.rawBody === 'string') {
+      return req.rawBody;
+    }
+    return JSON.stringify(req.body ?? {});
+  }
+
+  @Post('webhook')
+  @HttpCode(200)
+  async receiveGlobalWebhook(
+    @Headers('x-99food-signature') nine9Sig: string | undefined,
+    @Headers('didi-header-sign') didiSig: string | undefined,
+    @Headers('x-signature') genericSig: string | undefined,
+    @Headers('x-99food-timestamp') nine9Ts: string | undefined,
+    @Headers('x-timestamp') genericTs: string | undefined,
+    @Req() req: RawBodyRequest<Request>,
+  ) {
+    return this.integrations.ingest99FoodGlobalWebhook({
+      rawBody: this.extractRawBody(req),
+      signatureHeader: nine9Sig ?? genericSig,
+      didiSignatureHeader: didiSig,
+      timestampHeader: nine9Ts ?? genericTs,
+      body: req.body,
+    });
+  }
+
   @Post('webhook/:connectionId')
   @HttpCode(200)
   async receiveWebhook(
@@ -26,16 +55,9 @@ export class IntegrationsWebhookController {
     @Headers('x-timestamp') genericTs: string | undefined,
     @Req() req: RawBodyRequest<Request>,
   ) {
-    const rawBody =
-      req.rawBody instanceof Buffer
-        ? req.rawBody.toString('utf8')
-        : typeof req.rawBody === 'string'
-          ? req.rawBody
-          : JSON.stringify(req.body ?? {});
-
     return this.integrations.ingest99FoodWebhook({
       connectionId,
-      rawBody,
+      rawBody: this.extractRawBody(req),
       signatureHeader: nine9Sig ?? genericSig,
       didiSignatureHeader: didiSig,
       timestampHeader: nine9Ts ?? genericTs,

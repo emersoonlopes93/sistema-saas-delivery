@@ -13,6 +13,7 @@ import { Nine9FoodAdapter } from './modules/integrations/nine9food.adapter.js';
 import { IntegrationCatalogResolver } from './modules/integrations/integration-catalog-resolver.js';
 import { IntegrationsService } from './modules/integrations/integrations.service.js';
 import { IntegrationsController } from './modules/integrations/integrations.controller.js';
+import { IntegrationsWebhookController } from './modules/integrations/integrations-webhook.controller.js';
 import { CatalogService } from './modules/catalog/catalog.service.js';
 import {
   decryptIntegrationSecret,
@@ -1933,6 +1934,1102 @@ test('99Food stable app_shop_id recovery after local deletion, 10101 session pre
   tokenOutcome = '10103_revoked';
   await assert.rejects(() => svc.reconnect99Food(TENANT_ID, STORE_ID, USER_ID), ConflictException);
   assert.equal(connRow.status, 'error');
+});
+
+function withEnv(overrides: Record<string, string | undefined>): () => void {
+  const previous: Record<string, string | undefined> = {};
+  for (const [key, val] of Object.entries(overrides)) {
+    previous[key] = process.env[key];
+    if (val === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = val;
+    }
+  }
+  return () => {
+    for (const [key, prev] of Object.entries(previous)) {
+      if (prev === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = prev;
+      }
+    }
+  };
+}
+
+function createOperationalMockDb(initialConn?: Partial<any>) {
+  const connId = initialConn?.id ?? CONN_ID;
+  const tenantId = initialConn?.tenant_id ?? TENANT_ID;
+  const storeId = initialConn?.store_id ?? STORE_ID;
+  const connections: any[] = [
+    {
+      id: connId,
+      tenant_id: tenantId,
+      store_id: storeId,
+      provider: '99food',
+      status: 'connected',
+      environment: 'production',
+      mode: 'live_api',
+      enabled: true,
+      external_store_id: '5764608533723874210',
+      external_store_name: 'Kigula Delivery',
+      client_id: null,
+      client_secret_enc: null,
+      webhook_secret_enc: null,
+      oauth_access_token_enc: encryptIntegrationSecret('initial-valid-token', {
+        tenantId,
+        storeId,
+        provider: '99food',
+        field: 'oauth_access_token_enc',
+      }),
+      oauth_refresh_token_enc: null,
+      oauth_token_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      auto_accept_orders: false,
+      polling_enabled: true,
+      sync_menu_availability: true,
+      default_delivery_fee_cents: 500,
+      provider_fee_rate_bps: 1200,
+      last_sync_at: '2026-11-14T10:00:00.000Z',
+      last_error: null,
+      updated_at: new Date().toISOString(),
+      ...initialConn,
+    },
+  ];
+  const integrationEvents: any[] = [];
+  const externalOrders: any[] = [];
+  const orders: any[] = [];
+  const syncJobs: any[] = [];
+  const auditLogs: any[] = [];
+  const productMappings: any[] = [];
+  const catalogProducts: any[] = [];
+  const catalogVariants: any[] = [];
+  const storeInventory: any[] = [];
+  const modifierMappings: any[] = [];
+  const modifierOptions: any[] = [];
+  const productModGroups: any[] = [];
+  const rpcCalls: Array<{ fn: string; args: any }> = [];
+
+  const getRows = (table: string): any[] => {
+    switch (table) {
+      case 'integration_connections':
+        return connections;
+      case 'integration_events':
+        return integrationEvents;
+      case 'integration_external_orders':
+        return externalOrders;
+      case 'orders':
+        return orders;
+      case 'integration_sync_jobs':
+        return syncJobs;
+      case 'integration_audit_logs':
+        return auditLogs;
+      case 'integration_product_mappings':
+        return productMappings;
+      case 'catalog_products':
+        return catalogProducts;
+      case 'catalog_variants':
+        return catalogVariants;
+      case 'store_variant_inventory':
+        return storeInventory;
+      case 'integration_modifier_mappings':
+        return modifierMappings;
+      case 'catalog_modifier_options':
+        return modifierOptions;
+      case 'catalog_product_modifier_groups':
+        return productModGroups;
+      default:
+        return [];
+    }
+  };
+
+  const makeQuery = (table: string) => {
+    const filters: Array<(row: any) => boolean> = [];
+    let pendingUpdate: Record<string, unknown> | null = null;
+    let pendingInsert: any[] | null = null;
+    let pendingUpsertResult: any[] | null = null;
+    let limitCount: number | null = null;
+
+    const applyFilters = () => getRows(table).filter((r) => filters.every((fn) => fn(r)));
+
+    const execute = (singleMode: 'none' | 'single' | 'maybeSingle' = 'none') => {
+      if (pendingUpsertResult) {
+        return {
+          data: singleMode === 'none' ? pendingUpsertResult : pendingUpsertResult[0] ?? null,
+          error: null,
+        };
+      }
+      if (pendingInsert) {
+        for (const item of pendingInsert) {
+          if (table === 'integration_events') {
+            const dup = integrationEvents.find(
+              (e) =>
+                e.tenant_id === item.tenant_id &&
+                e.store_id === item.store_id &&
+                e.provider === item.provider &&
+                e.external_event_id === item.external_event_id,
+            );
+            if (dup) {
+              return { data: null, error: { code: '23505', message: 'duplicate' } };
+            }
+          }
+          const created = {
+            id: item.id ?? `id-${table}-${getRows(table).length + 1}`,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            ...item,
+          };
+          getRows(table).push(created);
+        }
+        const inserted = pendingInsert.map((_, i) => getRows(table)[getRows(table).length - pendingInsert!.length + i]);
+        return { data: singleMode === 'none' ? inserted : inserted[0] ?? null, error: null };
+      }
+
+      if (pendingUpdate) {
+        const matched = applyFilters();
+        for (const row of matched) {
+          Object.assign(row, pendingUpdate, { updated_at: new Date().toISOString() });
+        }
+        return { data: singleMode === 'none' ? matched : matched[0] ?? null, error: null };
+      }
+
+      let matched = applyFilters();
+      if (limitCount !== null) matched = matched.slice(0, limitCount);
+      if (singleMode === 'single' || singleMode === 'maybeSingle') {
+        return { data: matched[0] ?? null, error: null };
+      }
+      return { data: matched, error: null, count: matched.length };
+    };
+
+    const builder: any = {
+      select: () => builder,
+      insert: (payload: any) => {
+        pendingInsert = Array.isArray(payload) ? payload : [payload];
+        return builder;
+      },
+      upsert: (payload: any) => {
+        const rows = Array.isArray(payload) ? payload : [payload];
+        const results: any[] = [];
+        for (const item of rows) {
+          if (table === 'integration_connections') {
+            const existing = connections.find(
+              (c) =>
+                c.tenant_id === item.tenant_id &&
+                c.store_id === item.store_id &&
+                c.provider === item.provider,
+            );
+            if (existing) {
+              Object.assign(existing, item, { updated_at: new Date().toISOString() });
+              results.push(existing);
+              continue;
+            }
+          }
+          const created = {
+            id: item.id ?? `id-${table}-${getRows(table).length + 1}`,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            ...item,
+          };
+          getRows(table).push(created);
+          results.push(created);
+        }
+        pendingUpsertResult = results;
+        return builder;
+      },
+      update: (patch: Record<string, unknown>) => {
+        pendingUpdate = patch;
+        return builder;
+      },
+      eq: (col: string, val: unknown) => {
+        filters.push((r) => String(r?.[col] ?? '') === String(val ?? ''));
+        return builder;
+      },
+      in: (col: string, vals: unknown[]) => {
+        const set = new Set(vals.map((v) => String(v)));
+        filters.push((r) => set.has(String(r?.[col] ?? '')));
+        return builder;
+      },
+      is: (col: string, val: unknown) => {
+        filters.push((r) => (val === null ? r?.[col] == null : r?.[col] === val));
+        return builder;
+      },
+      gte: (col: string, val: string) => {
+        filters.push((r) => String(r?.[col] ?? '') >= String(val));
+        return builder;
+      },
+      order: () => builder,
+      limit: (n: number) => {
+        limitCount = n;
+        return builder;
+      },
+      single: async () => execute('single'),
+      maybeSingle: async () => execute('maybeSingle'),
+      then: (resolve: any) => resolve(execute('none')),
+    };
+    return builder;
+  };
+
+  const db: any = {
+    connections,
+    integrationEvents,
+    externalOrders,
+    orders,
+    syncJobs,
+    auditLogs,
+    productMappings,
+    catalogProducts,
+    catalogVariants,
+    storeInventory,
+    rpcCalls,
+    from: (table: string) => makeQuery(table),
+    rpc: async (fn: string, args: any) => {
+      rpcCalls.push({ fn, args });
+      if (fn === 'import_external_marketplace_order') {
+        const existingExt = externalOrders.find(
+          (e) =>
+            e.tenant_id === args.p_tenant_id &&
+            e.store_id === args.p_store_id &&
+            e.provider === args.p_provider &&
+            e.external_order_id === args.p_external_order_id,
+        );
+        if (existingExt) {
+          return {
+            data: { orderId: existingExt.order_id, orderNumber: 100, idempotentHit: true },
+            error: null,
+          };
+        }
+        const orderId = `order-${orders.length + 1}`;
+        const orderNumber = 100 + orders.length + 1;
+        orders.push({
+          id: orderId,
+          tenant_id: args.p_tenant_id,
+          store_id: args.p_store_id,
+          order_number: orderNumber,
+          operational_status: args.p_payload?.autoAccept ? 'accepted' : 'pending',
+          payload: args.p_payload,
+        });
+        externalOrders.push({
+          id: `ext-${externalOrders.length + 1}`,
+          tenant_id: args.p_tenant_id,
+          store_id: args.p_store_id,
+          connection_id: args.p_connection_id,
+          provider: args.p_provider,
+          external_order_id: args.p_external_order_id,
+          order_id: orderId,
+          has_unmapped_items: Boolean(args.p_payload?.hasUnmappedItems),
+          last_event_occurred_at: new Date().toISOString(),
+        });
+        return { data: { orderId, orderNumber, idempotentHit: false }, error: null };
+      }
+      if (fn === 'transition_order_status') {
+        const order = orders.find((o) => o.id === args.p_order_id);
+        if (!order) return { data: null, error: { message: 'order not found' } };
+        order.operational_status = args.p_next_status;
+        return { data: order, error: null };
+      }
+      return { data: null, error: null };
+    },
+  };
+  return db;
+}
+
+test('MVP-10.1 (1-2): Nine9FoodAdapter authtoken/get and errno 10102 -> authtoken/refresh recovery', async () => {
+  const restoreEnv = withEnv({
+    NINE9FOOD_APP_ID: '999000111',
+    NINE9FOOD_CLIENT_SECRET: 'sec-test-99food',
+    NINE9FOOD_API_BASE_URL: 'https://openapi.99food.com',
+  });
+
+  try {
+    const adapter = new Nine9FoodAdapter();
+    const calls: string[] = [];
+
+    // 1. Normal get
+    const res1 = await adapter.getOrRefreshShopAuthToken(
+      { appShopId: STORE_ID, environment: 'production' },
+      async (input) => {
+        const u = String(input);
+        calls.push(u);
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: { auth_token: 'tok-fresh-01', token_expiration_time: 1893456000 },
+          }),
+          { status: 200 },
+        );
+      },
+    );
+    assert.equal(res1.ok, true);
+    assert.equal(res1.authToken, 'tok-fresh-01');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].includes('/v1/auth/authtoken/get'));
+
+    // 2. Expired 10102 -> refresh -> get
+    const seqCalls: string[] = [];
+    let getCount = 0;
+    const res2 = await adapter.getOrRefreshShopAuthToken(
+      { appShopId: STORE_ID, environment: 'production' },
+      async (input) => {
+        const u = String(input);
+        seqCalls.push(u);
+        if (u.includes('/v1/auth/authtoken/refresh')) {
+          return new Response(JSON.stringify({ errno: 0, errmsg: 'ok' }), { status: 200 });
+        }
+        getCount += 1;
+        if (getCount === 1) {
+          return new Response(JSON.stringify({ errno: 10102, errmsg: 'expired' }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: { auth_token: 'tok-renewed-02', token_expiration_time: 1893459999 },
+          }),
+          { status: 200 },
+        );
+      },
+    );
+    assert.equal(res2.ok, true);
+    assert.equal(res2.refreshed, true);
+    assert.equal(res2.authToken, 'tok-renewed-02');
+    assert.ok(seqCalls[0].includes('/v1/auth/authtoken/get'));
+    assert.ok(seqCalls[1].includes('/v1/auth/authtoken/refresh'));
+    assert.ok(seqCalls[2].includes('/v1/auth/authtoken/get'));
+  } finally {
+    restoreEnv();
+  }
+});
+
+test('MVP-10.1 (3-7): polling recovers from 401, reconciles JWT segment error with native V1, sends params/204/429, fetches order detail on 10100, and ACKs only after persistence with event_ack fallback', async () => {
+  const restoreEnv = withEnv({
+    INTEGRATIONS_ENCRYPTION_KEY: TEST_ENC_KEY,
+    NINE9FOOD_APP_ID: '999000111',
+    NINE9FOOD_CLIENT_SECRET: 'sec-test-99food',
+  });
+  const origFetch = globalThis.fetch;
+
+  try {
+    const adapter = new Nine9FoodAdapter();
+
+    // (5a) pollRemoteEvents sends eventType + fromTime and handles 204 cleanly without calling ACK
+    const seenUrls: string[] = [];
+    const poll204 = await adapter.pollRemoteEvents(
+      {
+        id: CONN_ID,
+        appShopId: STORE_ID,
+        environment: 'production',
+        mode: 'live_api',
+        externalStoreId: '5764608533723874210',
+        clientId: null,
+        clientSecret: null,
+        webhookSecret: null,
+        oauthAccessToken: 'tok-123',
+        oauthTokenExpiresAt: null,
+      },
+      { fromTime: '2026-11-14T12:00:00.000Z' },
+      async (url) => {
+        seenUrls.push(String(url));
+        return new Response(null, { status: 204 });
+      },
+    );
+    assert.equal(poll204.ok, true);
+    assert.equal(poll204.httpStatus, 204);
+    assert.equal(seenUrls.length, 1);
+    assert.ok(seenUrls[0].includes('eventType=CREATED'));
+    assert.ok(seenUrls[0].includes('fromTime=2026-11-14T12%3A00%3A00.000Z'));
+
+    // (5b) pollRemoteEvents 429 Retry-After parsing
+    const poll429 = await adapter.pollRemoteEvents(
+      {
+        id: CONN_ID,
+        appShopId: STORE_ID,
+        environment: 'production',
+        mode: 'live_api',
+        externalStoreId: '5764608533723874210',
+        clientId: null,
+        clientSecret: null,
+        webhookSecret: null,
+        oauthAccessToken: 'tok-123',
+        oauthTokenExpiresAt: null,
+      },
+      {},
+      async () => new Response('too many', { status: 429, headers: { 'Retry-After': '42' } }),
+    );
+    assert.equal(poll429.ok, false);
+    assert.equal(poll429.errorCode, 'RATE_LIMITED');
+    assert.equal(poll429.retryAfterSeconds, 42);
+
+    // (4) OpenDelivery 401 "Wrong number of segments" reconciles cleanly via /v1/shop/shop/detail
+    const dbNative = createOperationalMockDb({ last_error: 'Polling 99Food falhou com HTTP 401' });
+    const svcNative = new IntegrationsService({ getAdminClient: () => dbNative } as any, adapter);
+    globalThis.fetch = (async (input: any) => {
+      const u = String(input);
+      if (u.includes('/v4/opendelivery/v1/events:polling')) {
+        return new Response(JSON.stringify({ title: 'Wrong number of segments', status: 401 }), {
+          status: 401,
+        });
+      }
+      if (u.includes('/v1/auth/authtoken/get')) {
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: { auth_token: 'refreshed-v1-hex-token', token_expiration_time: 1893456000 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v1/shop/shop/detail')) {
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            errmsg: 'ok',
+            data: { shop_id: 5764608533723874210n.toString(), shop_name: 'Kigula Delivery' },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected URL ${u}`);
+    }) as typeof fetch;
+
+    const nativePollRes: any = await svcNative.triggerPolling(TENANT_ID, STORE_ID, USER_ID, {});
+    assert.equal(nativePollRes.mode, 'native_v1_webhook');
+    assert.equal(dbNative.connections[0].last_error, null);
+    assert.equal(dbNative.connections[0].status, 'connected');
+
+    // (3, 6, 7) Polling 401 recovery + PLC detail fetch (with 10100 retry) + post-persistence ACK failure -> event_ack job
+    const dbPoll = createOperationalMockDb();
+    dbPoll.catalogProducts.push({
+      id: PRODUCT_ID,
+      tenant_id: TENANT_ID,
+      name: 'Pizza Calabresa',
+      status: 'active',
+      internal_code: 'PIZ-CAL',
+    });
+    dbPoll.catalogVariants.push({
+      id: VARIANT_ID,
+      tenant_id: TENANT_ID,
+      product_id: PRODUCT_ID,
+      name: 'Grande',
+      sku: 'PIZ-CAL',
+      active: true,
+    });
+    dbPoll.storeInventory.push({
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      variant_id: VARIANT_ID,
+      available: true,
+    });
+
+    const svcPoll = new IntegrationsService({ getAdminClient: () => dbPoll } as any, adapter);
+    const callOrder: string[] = [];
+    let pollCalls = 0;
+    let detailCalls = 0;
+
+    globalThis.fetch = (async (input: any) => {
+      const u = String(input);
+      callOrder.push(u.split('?')[0]);
+      if (u.includes('/v4/opendelivery/v1/events:polling')) {
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          return new Response(JSON.stringify({ title: 'Unauthorized', status: 401 }), { status: 401 });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'od-ev-100',
+              eventType: 'PLC',
+              orderId: '9876543210987654321',
+              createdAt: '2026-11-14T15:00:00.000Z',
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v1/auth/authtoken/get')) {
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: { auth_token: `tok-rotated-${pollCalls}-${detailCalls}`, token_expiration_time: 1893459999 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v1/order/order/detail')) {
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return new Response(JSON.stringify({ errno: 10100, errmsg: 'invalid token' }), { status: 200 });
+        }
+        return new Response(
+          '{"errno":0,"errmsg":"ok","data":{"order_id":9876543210987654321,"order_index":77,"pay_channel":212,"delivery_type":1,"receive_address":{"first_name":"privacy protection","last_name":"privacy protection","phone":"privacy protection","street_name":"Rua das Flores","street_number":"123","district":"Centro","city":"SP","state":"SP"},"price":{"order_price":4500,"delivery_price":500,"real_pay_price":5000,"customer_need_paying_money":0,"others_fees":{"coupon_discount":0}},"order_items":[{"item_id":12345678901234567,"app_item_id":"PIZ-CAL","name":"Pizza Calabresa","amount":1,"sku_price":4500,"total_price":4500,"sub_item_list":[]}]}}',
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v4/opendelivery/v1/events/acknowledgment')) {
+        // Simula falha do ACK APÓS pedido já salvo no banco
+        return new Response('upstream error', { status: 503 });
+      }
+      throw new Error(`Unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const pollRes = await svcPoll.triggerPolling(TENANT_ID, STORE_ID, USER_ID, {});
+    assert.equal(pollRes.processedCount, 1);
+    assert.equal(pollRes.importedCount, 1);
+    assert.equal(dbPoll.orders.length, 1);
+    assert.equal(dbPoll.externalOrders[0].external_order_id, '9876543210987654321');
+    assert.equal(dbPoll.orders[0].payload.customerName, 'Cliente 99Food');
+    assert.equal(dbPoll.orders[0].payload.platformFeeCents, 0);
+    // ACK ocorreu depois da busca de detalhe + persistência, e falha enfileirou event_ack
+    const detailIdx = callOrder.findIndex((u) => u.includes('/v1/order/order/detail'));
+    const ackIdx = callOrder.findIndex((u) => u.includes('/v4/opendelivery/v1/events/acknowledgment'));
+    assert.ok(ackIdx > detailIdx);
+    const ackJob = dbPoll.syncJobs.find((j: any) => j.job_type === 'event_ack');
+    assert.ok(ackJob);
+    assert.equal(ackJob.status, 'failed');
+
+    // Teste rápido do lock concorrente de polling por conexão
+    let releaseFirstPoll!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirstPoll = resolve;
+    });
+    const dbLock = createOperationalMockDb();
+    const svcLock = new IntegrationsService({ getAdminClient: () => dbLock } as any, adapter);
+    globalThis.fetch = (async () => {
+      await gate;
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    const p1 = svcLock.triggerPolling(TENANT_ID, STORE_ID, USER_ID, {});
+    await new Promise((r) => setTimeout(r, 15));
+    await assert.rejects(() => svcLock.triggerPolling(TENANT_ID, STORE_ID, USER_ID, {}), ConflictException);
+    releaseFirstPoll();
+    await p1;
+  } finally {
+    globalThis.fetch = origFetch;
+    restoreEnv();
+  }
+});
+
+test('MVP-10.1 (8-18): global webhook signature, 64-bit JSON preservation, native orderNew normalization, catalog/SKU matching, deduplication, lifecycle events & tenant isolation', async () => {
+  const restoreEnv = withEnv({
+    INTEGRATIONS_ENCRYPTION_KEY: TEST_ENC_KEY,
+    NINE9FOOD_APP_ID: '999000111',
+    NINE9FOOD_CLIENT_SECRET: 'sec-webhook-global-123',
+  });
+
+  try {
+    const adapter = new Nine9FoodAdapter();
+    const db = createOperationalMockDb({
+      id: CONN_ID,
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      external_store_id: '5764608533723874210',
+    });
+    // Outra loja / outro tenant para validar roteamento e isolamento cruzado
+    const OTHER_TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const OTHER_STORE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const OTHER_CONN = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    db.connections.push({
+      id: OTHER_CONN,
+      tenant_id: OTHER_TENANT,
+      store_id: OTHER_STORE,
+      provider: '99food',
+      status: 'connected',
+      environment: 'production',
+      mode: 'live_api',
+      enabled: true,
+      external_store_id: '9900000000000000002',
+      external_store_name: 'Loja Outro Tenant',
+      oauth_access_token_enc: null,
+      oauth_refresh_token_enc: null,
+      auto_accept_orders: false,
+      polling_enabled: true,
+      sync_menu_availability: true,
+      default_delivery_fee_cents: 0,
+      provider_fee_rate_bps: 1200,
+    });
+
+    // Produto mapeado por item_id + produto auto-resolvido por SKU
+    const PROD_2 = '77777777-7777-4777-8777-777777777777';
+    const VAR_2 = '88888888-8888-4888-8888-888888888888';
+    db.productMappings.push({
+      id: 'map-by-itemid',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      provider: '99food',
+      external_product_id: '9007199254740993111',
+      external_variant_id: null,
+      product_id: PRODUCT_ID,
+      variant_id: VARIANT_ID,
+      active: true,
+      catalog_products: { name: 'X-Bacon', status: 'active' },
+      catalog_variants: { name: 'Duplo', sku: 'XBACON', active: true },
+    });
+    db.catalogProducts.push(
+      { id: PRODUCT_ID, tenant_id: TENANT_ID, name: 'X-Bacon', status: 'active', internal_code: 'XBACON' },
+      { id: PROD_2, tenant_id: TENANT_ID, name: 'Refrigerante Lata', status: 'active', internal_code: 'REFRI-350' },
+    );
+    db.catalogVariants.push(
+      { id: VARIANT_ID, tenant_id: TENANT_ID, product_id: PRODUCT_ID, name: 'Duplo', sku: 'XBACON', active: true },
+      { id: VAR_2, tenant_id: TENANT_ID, product_id: PROD_2, name: '350ml', sku: 'REFRI-350', active: true },
+    );
+    db.storeInventory.push(
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: VARIANT_ID, available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: VAR_2, available: true },
+    );
+
+    const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapter);
+    const webhookController = new IntegrationsWebhookController(svc);
+
+    // (9) Assinatura inválida é rejeitada com 401
+    await assert.rejects(
+      () =>
+        svc.ingest99FoodGlobalWebhook({
+          rawBody: '{"type":"orderNew"}',
+          didiSignatureHeader: 'deadbeefdeadbeefdeadbeefdeadbeef',
+          body: { type: 'orderNew' },
+        }),
+      UnauthorizedException,
+    );
+
+    // (10-15) orderNew completo nativo com IDs 64-bit, sub_item_list recursivo, privacy protection, pay_channel e sem inventar taxa
+    const baseTs = Math.floor(Date.now() / 1000);
+    const rawOrderNew = `{
+      "app_id": 999000111,
+      "app_shop_id": "${STORE_ID}",
+      "type": "orderNew",
+      "timestamp": ${baseTs},
+      "data": {
+        "order_id": 9876543210987654321,
+        "order_info": {
+          "order_id": 9876543210987654321,
+          "order_index": 512,
+          "uid": 9007199254740993999,
+          "status": 100,
+          "pay_channel": 153,
+          "pay_type": 2,
+          "delivery_type": 2,
+          "remark": "Sem cebola, ligar para: 11999999999999999",
+          "shop": { "shop_id": 5764608533723874210, "shop_name": "Kigula Delivery" },
+          "receive_address": {
+            "first_name": "privacy protection",
+            "last_name": "privacy protection",
+            "phone": "privacy protection",
+            "poi_address": "Av. Brasil, 500",
+            "district": "Centro",
+            "city": "Goiânia",
+            "state": "GO"
+          },
+          "price": {
+            "order_price": 4200,
+            "delivery_price": 600,
+            "items_discount": 300,
+            "delivery_discount": 0,
+            "real_pay_price": 4500,
+            "customer_need_paying_money": 4500,
+            "others_fees": { "coupon_discount": 0 }
+          },
+          "order_items": [
+            {
+              "item_id": 9007199254740993111,
+              "app_item_id": "UNSPEC-LOCAL",
+              "name": "X-Bacon Especial",
+              "amount": 1,
+              "sku_price": 3000,
+              "total_price": 3500,
+              "sub_item_list": [
+                {
+                  "app_item_id": "MOD-CHEESE",
+                  "name": "Queijo Extra",
+                  "amount": 1,
+                  "sku_price": 500,
+                  "sub_item_list": [
+                    {
+                      "app_item_id": "MOD-SUB",
+                      "name": "Cheddar Cremoso",
+                      "amount": 1,
+                      "sku_price": 0
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "item_id": 9007199254740993222,
+              "app_item_id": "REFRI-350",
+              "name": "Refri",
+              "amount": 1,
+              "sku_price": 700,
+              "total_price": 700,
+              "sub_item_list": []
+            }
+          ]
+        }
+      }
+    }`;
+    const validDidiSig = adapter.computeDidiWebhookSignature(rawOrderNew, 'sec-webhook-global-123');
+    const webhookRes: any = await webhookController.receiveGlobalWebhook(
+      undefined,
+      validDidiSig,
+      undefined,
+      undefined,
+      undefined,
+      { rawBody: Buffer.from(rawOrderNew, 'utf8'), body: JSON.parse(rawOrderNew) } as any,
+    );
+
+    assert.equal(webhookRes.errno, 0);
+    assert.equal(webhookRes.errmsg, 'ok');
+    assert.equal(webhookRes.status, 'processed');
+    assert.equal(db.orders.length, 1);
+
+    const savedPayload = db.orders[0].payload;
+    assert.equal(db.externalOrders[0].external_order_id, '9876543210987654321');
+    assert.equal(savedPayload.displayId, '512');
+    assert.equal(savedPayload.customerName, 'Cliente 99Food');
+    assert.equal(savedPayload.customerPhone, null);
+    assert.equal(savedPayload.paymentMethod, 'cash');
+    assert.equal(savedPayload.paymentType, 'store_cash');
+    assert.equal(savedPayload.fulfillmentType, 'delivery');
+    assert.equal(savedPayload.subtotalCents, 4200);
+    assert.equal(savedPayload.deliveryFeeCents, 600);
+    assert.equal(savedPayload.discountCents, 300);
+    // Nunca inventou taxa de 12%
+    assert.equal(savedPayload.platformFeeCents, 0);
+    assert.equal(savedPayload.items.length, 2);
+    assert.equal(savedPayload.items[0].productId, PRODUCT_ID);
+    assert.equal(savedPayload.items[0].modifiers.length, 2);
+    assert.equal(savedPayload.items[1].productId, PROD_2);
+
+    // Garante que remark com número longo não foi corrompido
+    assert.ok(savedPayload.notes.includes('11999999999999999'));
+
+    // (16) Entrega duplicada idempotente
+    const dupRes: any = await webhookController.receiveGlobalWebhook(
+      undefined,
+      validDidiSig,
+      undefined,
+      undefined,
+      undefined,
+      { rawBody: Buffer.from(rawOrderNew, 'utf8'), body: JSON.parse(rawOrderNew) } as any,
+    );
+    assert.equal(dupRes.errno, 0);
+    assert.equal(dupRes.status, 'duplicate_ignored');
+    assert.equal(db.orders.length, 1);
+
+    // (18) Spoofing / divergência entre app_shop_id e shop_id bloqueada entre tenants
+    const crossPayload = JSON.stringify({
+      app_id: '999000111',
+      app_shop_id: OTHER_STORE,
+      type: 'orderConfirm',
+      timestamp: 1763130010,
+      data: {
+        order_id: '9876543210987654321',
+        shop_id: '5764608533723874210',
+      },
+    });
+    const crossSig = adapter.computeDidiWebhookSignature(crossPayload, 'sec-webhook-global-123');
+    await assert.rejects(
+      () =>
+        svc.ingest99FoodGlobalWebhook({
+          rawBody: crossPayload,
+          didiSignatureHeader: crossSig,
+          body: JSON.parse(crossPayload),
+        }),
+      ForbiddenException,
+    );
+
+    // (17) Ciclo de vida: orderConfirm -> orderReady -> deliveryStatus(400) -> orderPartialCancel (não cancela) -> orderFinish
+    const sendLifecycle = async (type: string, ts: number, extraData: Record<string, unknown> = {}) => {
+      const bodyStr = JSON.stringify({
+        app_id: '999000111',
+        app_shop_id: STORE_ID,
+        type,
+        timestamp: ts,
+        data: {
+          order_id: '9876543210987654321',
+          shop_id: '5764608533723874210',
+          ...extraData,
+        },
+      });
+      const sig = adapter.computeDidiWebhookSignature(bodyStr, 'sec-webhook-global-123');
+      return svc.ingest99FoodGlobalWebhook({
+        rawBody: bodyStr,
+        didiSignatureHeader: sig,
+        body: JSON.parse(bodyStr),
+      });
+    };
+
+    await sendLifecycle('orderConfirm', baseTs + 20);
+    assert.equal(db.orders[0].operational_status, 'accepted');
+    await sendLifecycle('orderReady', baseTs + 30);
+    assert.equal(db.orders[0].operational_status, 'ready');
+    await sendLifecycle('deliveryStatus', baseTs + 40, { status: 400 });
+    assert.equal(db.orders[0].operational_status, 'dispatched');
+    await sendLifecycle('orderPartialCancel', baseTs + 45);
+    assert.equal(db.orders[0].operational_status, 'dispatched');
+    await sendLifecycle('orderFinish', baseTs + 50);
+    assert.equal(db.orders[0].operational_status, 'delivered');
+
+    // Pedido sem mapeamento importa com hasUnmappedItems = true sem perder o pedido
+    const unmappedRaw = JSON.stringify({
+      app_id: '999000111',
+      app_shop_id: STORE_ID,
+      type: 'orderNew',
+      timestamp: baseTs + 100,
+      data: {
+        order_id: '9876543210987654999',
+        order_info: {
+          order_id: '9876543210987654999',
+          pay_channel: 280,
+          delivery_type: 3,
+          shop: { shop_id: '5764608533723874210' },
+          price: { order_price: 2000, delivery_price: 0, real_pay_price: 2000 },
+          order_items: [
+            { item_id: '99999999999999991', app_item_id: 'SEM-MAPA', name: 'Novo Prato', amount: 1, sku_price: 2000, total_price: 2000 },
+          ],
+        },
+      },
+    });
+    const unmappedSig = adapter.computeDidiWebhookSignature(unmappedRaw, 'sec-webhook-global-123');
+    const unmappedRes: any = await svc.ingest99FoodGlobalWebhook({
+      rawBody: unmappedRaw,
+      didiSignatureHeader: unmappedSig,
+      body: JSON.parse(unmappedRaw),
+    });
+    assert.equal(unmappedRes.status, 'unmapped_pending');
+    assert.equal(unmappedRes.hasUnmappedItems, true);
+    assert.equal(db.orders[1].payload.fulfillmentType, 'pickup');
+    assert.equal(db.orders[1].payload.paymentMethod, 'pix');
+    assert.equal(db.orders[1].payload.paymentType, 'platform_online');
+
+    // orderCancel no segundo pedido transiciona para canceled
+    const cancelRaw = JSON.stringify({
+      app_id: '999000111',
+      app_shop_id: STORE_ID,
+      type: 'orderCancel',
+      timestamp: baseTs + 120,
+      data: {
+        order_id: '9876543210987654999',
+        shop_id: '5764608533723874210',
+        cancel_reason: 'Cliente solicitou cancelamento',
+      },
+    });
+    const cancelSig = adapter.computeDidiWebhookSignature(cancelRaw, 'sec-webhook-global-123');
+    await svc.ingest99FoodGlobalWebhook({
+      rawBody: cancelRaw,
+      didiSignatureHeader: cancelSig,
+      body: JSON.parse(cancelRaw),
+    });
+    assert.equal(db.orders[1].operational_status, 'canceled');
+  } finally {
+    restoreEnv();
+  }
+});
+
+test('MVP-10.1 (19-20): authorizationBindStatus webhook enables 1-click self-service bind & runBackgroundTick executes event_ack/status_sync jobs with 10100 refresh', async () => {
+  const restoreEnv = withEnv({
+    INTEGRATIONS_ENCRYPTION_KEY: TEST_ENC_KEY,
+    NINE9FOOD_APP_ID: '999000111',
+    NINE9FOOD_CLIENT_SECRET: 'sec-selfservice-123',
+  });
+  const origFetch = globalThis.fetch;
+
+  try {
+    const adapter = new Nine9FoodAdapter();
+    const db = createOperationalMockDb({
+      status: 'not_configured',
+      external_store_id: null,
+      external_store_name: null,
+      oauth_access_token_enc: null,
+    });
+    const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapter);
+
+    let step = 'start';
+    let tokenGen = 0;
+    let statusSyncAttempt = 0;
+    let ackCalled = false;
+
+    globalThis.fetch = (async (input: any) => {
+      const u = String(input);
+      if (u.includes('/v1/auth/authorizationpage/getUrl')) {
+        return new Response(
+          JSON.stringify({ errno: 0, data: 'https://developer-food.99app.com/oauth?mock=1' }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v3/auth/authorization/getAuthorizedShops')) {
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: {
+              shops: [
+                {
+                  shop_id: 5764608533723874210n.toString(),
+                  shop_name: 'Kigula Matriz',
+                  bound_flag: 0,
+                  app_shop_id: null,
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v3/auth/authorization/shopBind')) {
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: {
+              success_list: [
+                {
+                  shop_id: '5764608533723874210',
+                  shop_name: 'Kigula Matriz',
+                  auth_token: 'shop-live-token-v1',
+                  token_expiration_time: 1893459999,
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v1/auth/authtoken/get')) {
+        if (step === 'start') {
+          return new Response(JSON.stringify({ errno: 10101, errmsg: 'not bound yet' }), { status: 200 });
+        }
+        tokenGen += 1;
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: { auth_token: `renewed-worker-token-${tokenGen}`, token_expiration_time: 1893460000 },
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes('/v1/auth/authtoken/refresh')) {
+        return new Response(JSON.stringify({ errno: 0, errmsg: 'ok' }), { status: 200 });
+      }
+      if (u.includes('/v4/opendelivery/v1/events/acknowledgment')) {
+        ackCalled = true;
+        return new Response(null, { status: 202 });
+      }
+      if (u.includes('/v1/order/order/confirm')) {
+        statusSyncAttempt += 1;
+        if (statusSyncAttempt === 1) {
+          return new Response(JSON.stringify({ errno: 10100, errmsg: 'token invalid' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ errno: 0, data: true }), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    // 19a. Sem webhook de correlação, pede confirmação do shop_id
+    const started = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+      environment: 'production',
+    });
+    const noWebhookVerify = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+      state: started.state,
+    });
+    assert.equal(noWebhookVerify.authorized, false);
+    assert.equal(noWebhookVerify.state, 'AUTHORIZED_SHOP_SELECTION_REQUIRED');
+
+    // 19b. Webhook authorizationBindStatus assinado correlaciona appShopIDList + shop_id e libera 1-click automático
+    const bindCbPayload = JSON.stringify({
+      app_id: '999000111',
+      type: 'authorizationBindStatus',
+      timestamp: Math.floor(Date.now() / 1000),
+      data: {
+        bindStatus: 'success',
+        shop_id: 5764608533723874210n.toString(),
+        appShopIDList: [STORE_ID],
+      },
+    });
+    const bindCbSig = adapter.computeDidiWebhookSignature(bindCbPayload, 'sec-selfservice-123');
+    await svc.ingest99FoodGlobalWebhook({
+      rawBody: bindCbPayload,
+      didiSignatureHeader: bindCbSig,
+      body: JSON.parse(bindCbPayload),
+    });
+
+    const oneClickVerify = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+      state: started.state,
+    });
+    assert.equal(oneClickVerify.authorized, true);
+    assert.equal(oneClickVerify.state, 'CONNECTED');
+    assert.equal(oneClickVerify.connection.externalStoreId, '5764608533723874210');
+
+    // 20. runBackgroundTick executa job pendente event_ack + job status_sync com refresh automático em 10100
+    step = 'worker';
+    db.syncJobs.push(
+      {
+        id: 'job-ack-1',
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        connection_id: CONN_ID,
+        provider: '99food',
+        order_id: null,
+        external_order_id: '9876543210987654321',
+        job_type: 'event_ack',
+        status: 'failed',
+        attempt_count: 1,
+        max_attempts: 5,
+        next_retry_at: new Date(Date.now() - 1000).toISOString(),
+        payload_json: { events: [{ id: 'od-ev-100', orderId: '9876543210987654321', eventType: 'PLC' }] },
+      },
+      {
+        id: 'job-sync-1',
+        tenant_id: TENANT_ID,
+        store_id: STORE_ID,
+        connection_id: CONN_ID,
+        provider: '99food',
+        order_id: 'order-1',
+        external_order_id: '9876543210987654321',
+        job_type: 'status_sync',
+        target_external_status: 'CONFIRMED',
+        internal_status: 'accepted',
+        status: 'pending',
+        attempt_count: 0,
+        max_attempts: 5,
+        next_retry_at: null,
+        payload_json: {},
+      },
+    );
+
+    const tickRes = await svc.runBackgroundTick();
+    assert.equal(tickRes.jobsProcessed, 2);
+    assert.equal(ackCalled, true);
+    assert.equal(statusSyncAttempt, 2);
+    assert.equal(db.syncJobs[0].status, 'completed');
+    assert.equal(db.syncJobs[1].status, 'completed');
+
+    // Valida normalização explícita de service_price, pay_channel/pay_type e CAND não-destrutivo
+    const feeNormalized = adapter.normalize99FoodOrderPayload({
+      order_id: '9007199254740998888',
+      pay_channel: 262,
+      delivery_type: 1,
+      price: {
+        order_price: 5000,
+        delivery_price: 700,
+        items_discount: 200,
+        delivery_discount: 100,
+        real_pay_price: 5400,
+        customer_need_paying_money: 5400,
+        others_fees: { coupon_discount: 0, service_price: 350 },
+      },
+      order_items: [{ app_item_id: 'SKU-X', name: 'Combo', amount: 1, sku_price: 5000, total_price: 5000 }],
+    });
+    assert.equal(feeNormalized.platformFeeCents, 350);
+    assert.equal(feeNormalized.paymentMethod, 'card');
+    assert.equal(feeNormalized.paymentType, 'store_pos_card');
+    assert.equal(feeNormalized.discountCents, 300);
+
+    const candParsed = adapter.parseWebhookOrPollingPayload({
+      id: 'od-cand-1',
+      eventType: 'CAND',
+      orderId: '9007199254740998888',
+    });
+    assert.equal(candParsed?.kind, 'informational_event');
+    assert.equal(candParsed?.eventType, 'STORE_AVAILABILITY_CHECK');
+  } finally {
+    globalThis.fetch = origFetch;
+    restoreEnv();
+  }
 });
 
 
