@@ -25,10 +25,12 @@ type OrderDetailModalProps = {
   canUpdateStatus: boolean;
   canCancel: boolean;
   canDispatchDeliveries?: boolean;
+  canResolveUnmapped?: boolean;
   onClose: () => void;
   onTransition: (order: OrderRecord, nextStatus: OrderOperationalStatus) => void;
   onRequestCancel: (order: OrderRecord) => void;
   onRequestAssignDriver?: (order: OrderRecord) => void;
+  onRequestResolveUnmapped?: (order: OrderRecord) => void;
 };
 
 export function OrderDetailModal({
@@ -37,10 +39,12 @@ export function OrderDetailModal({
   canUpdateStatus,
   canCancel,
   canDispatchDeliveries = false,
+  canResolveUnmapped = false,
   onClose,
   onTransition,
   onRequestCancel,
   onRequestAssignDriver,
+  onRequestResolveUnmapped,
 }: OrderDetailModalProps) {
   const nextAction = detail ? getNextActionMeta(detail) : null;
   const cancellable = detail ? canCancelOrder(detail) : false;
@@ -121,6 +125,30 @@ export function OrderDetailModal({
           </div>
 
           <div className="space-y-2">
+            {detail.has_unmapped_items && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-amber-900 dark:text-amber-200">
+                    Produto não encontrado no cardápio
+                  </p>
+                  <p className="text-muted-foreground">
+                    Um ou mais itens precisam de associação com o cardápio desta loja.
+                  </p>
+                </div>
+                {canResolveUnmapped && onRequestResolveUnmapped && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => onRequestResolveUnmapped(detail)}
+                  >
+                    Resolver produto
+                  </Button>
+                )}
+              </div>
+            )}
             <p className="font-semibold text-foreground">Itens</p>
             {detail.order_items?.map((item, idx) => (
               <div key={item.id ?? `${detail.id}-item-${idx}`} className="border-b border-border/50 pb-2 last:border-b-0 last:pb-0">
@@ -128,6 +156,7 @@ export function OrderDetailModal({
                   <span>
                     {item.quantity}× {item.product_name}
                     {item.variant_name ? ` · ${item.variant_name}` : ''}
+                    {item.is_unmapped ? ' · (Sem vínculo no cardápio)' : ''}
                   </span>
                   {typeof item.total_cents === 'number' && (
                     <span className="font-medium">{formatMoney(item.total_cents)}</span>

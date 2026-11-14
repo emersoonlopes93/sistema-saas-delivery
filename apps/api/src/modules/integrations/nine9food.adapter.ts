@@ -110,10 +110,11 @@ export class Nine9FoodAdapter {
     if (environment === 'sandbox' && process.env.NINE9FOOD_SANDBOX_BASE_URL?.trim()) {
       return process.env.NINE9FOOD_SANDBOX_BASE_URL.trim().replace(/\/$/, '');
     }
+    const legacyUrl = process.env.NINE9FOOD_OPENPLATFORM_BASE_URL?.trim();
     const configured =
       process.env.NINE9FOOD_API_BASE_URL?.trim() ||
       process.env.MARKETPLACE_99FOOD_API_BASE_URL?.trim() ||
-      process.env.NINE9FOOD_OPENPLATFORM_BASE_URL?.trim() ||
+      (legacyUrl && !legacyUrl.includes('openplatform.99app.com') ? legacyUrl : null) ||
       this.defaultBaseUrl;
     return configured.replace(/\/$/, '');
   }
@@ -1064,5 +1065,52 @@ export class Nine9FoodAdapter {
       };
     }
     return { authorized: true, simulated: false };
+  }
+
+  /**
+   * Extrai identificadores externos estáveis de um item de pedido da 99Food.
+   *
+   * Nos payloads nativos da 99Food (`https://openapi.99food.com`), `app_item_id`
+   * e `sku_id` / `app_spu_id` representam os códigos externos configurados pelo
+   * estabelecimento no cardápio. Nunca recorre a matching aproximado por nome.
+   */
+  extractExternalItemCodes(rawItem: Record<string, unknown>): {
+    productCode: string | null;
+    variantCode: string | null;
+    snapshotExternalId: string | null;
+  } {
+    const readCode = (keys: string[]): string | null => {
+      for (const k of keys) {
+        const val = rawItem[k];
+        if (typeof val === 'string' && val.trim()) return val.trim();
+        if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+      }
+      return null;
+    };
+
+    const productCode = readCode([
+      'app_item_id',
+      'app_spu_id',
+      'externalProductId',
+      'externalCode',
+      'item_id',
+    ]);
+    const variantCode = readCode([
+      'externalVariantId',
+      'sku',
+      'app_sku_id',
+      'sku_id',
+      'app_item_id',
+    ]);
+    const snapshotExternalId = variantCode ?? productCode ?? readCode(['item_id']);
+
+    return {
+      productCode,
+      variantCode:
+        variantCode && productCode && variantCode === productCode && !rawItem.externalVariantId && !rawItem.sku && !rawItem.sku_id && !rawItem.app_sku_id
+          ? null
+          : variantCode,
+      snapshotExternalId,
+    };
   }
 }

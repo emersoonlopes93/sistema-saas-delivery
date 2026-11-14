@@ -523,7 +523,7 @@ export class OrdersService {
     let query = this.db
       .from('orders')
       .select(
-        'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,platform_fee_cents,platform_net_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+        'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,platform_fee_cents,platform_net_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)',
         { count: 'exact' }
       )
       .eq('tenant_id', tenantId)

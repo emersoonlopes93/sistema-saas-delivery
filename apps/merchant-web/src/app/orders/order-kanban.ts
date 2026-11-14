@@ -14,6 +14,10 @@ export type OrderModifierItem = {
 
 export type OrderItemSummary = {
   id?: string;
+  product_id?: string | null;
+  variant_id?: string | null;
+  external_item_id?: string | null;
+  is_unmapped?: boolean;
   quantity: number;
   product_name: string;
   variant_name?: string;

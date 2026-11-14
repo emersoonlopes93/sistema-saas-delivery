@@ -118,7 +118,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   });
   expect(crossTenantRes.status()).toBe(403);
 
-  // 2. Criar categoria, produto e variação internos para mapear com SKU 99Food
+  // 2. Criar categoria, produto e variação com SKU único e PUBLICAR (sem mapping manual prévio)
   const catRes = await request.post(`${api}/catalog/categories`, {
     headers: authHeaders(ownerToken, tenantId, storeId),
     data: { name: 'Pizzas 99Food', slug: unique('pizzas-99food'), position: 0, active: true },
@@ -132,6 +132,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
       category_id: cat.id,
       name: 'Pizza Calabresa 99Food',
       description: 'Pizza padrão E2E',
+      internal_code: 'PROD-CALABRESA-E2E',
       status: 'draft',
       position: 0,
     },
@@ -141,11 +142,32 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
 
   const varRes = await request.post(`${api}/catalog/products/${prod.id}/variants`, {
     headers: authHeaders(ownerToken, tenantId, storeId),
-    data: { name: 'Grande', sku: 'PIZZA-CAL-G', price_cents: 4990, active: true, position: 0 },
+    data: { name: 'Grande', sku: '99F-PIZZA-CAL-G', price_cents: 4990, active: true, position: 0 },
   });
   expect(varRes.status()).toBe(201);
   const variant = await varRes.json();
   const variantId = variant.id;
+
+  // Unicidade: outro produto com mesmo internal_code deve falhar com 409
+  const dupProdRes = await request.post(`${api}/catalog/products`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: {
+      category_id: cat.id,
+      name: 'Produto Duplicado',
+      internal_code: 'prod-calabresa-e2e',
+      status: 'draft',
+      position: 1,
+    },
+  });
+  expect(dupProdRes.status()).toBe(409);
+
+  // Publicar produto para ficar ativo e disponível na loja
+  const pubRes = await request.post(`${api}/catalog/products/${prod.id}/publish`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: {},
+  });
+  expect(pubRes.status()).toBe(201);
+  expect(variantId).toBeTruthy();
 
   // 3. Configurar conexão 99Food (garantindo que secrets nunca vazem)
   const webhookSecret = 'wh-secret-99food-e2e-2026';
@@ -175,19 +197,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   expect(JSON.stringify(conn)).not.toContain(webhookSecret);
   expect(JSON.stringify(conn)).not.toContain('client-secret-masked-test');
 
-  // 4. Criar mapeamento SKU 99Food -> Produto/Variação interno
-  const mapRes = await request.post(`${api}/integrations/mappings`, {
-    headers: authHeaders(ownerToken, tenantId, storeId),
-    data: {
-      provider: '99food',
-      externalProductId: '99F-PIZZA-CAL-G',
-      externalProductName: 'Calabresa Especial (99Food)',
-      productId: prod.id,
-      variantId,
-      active: true,
-    },
-  });
-  expect(mapRes.status()).toBe(201);
+  // 4. Sem cadastro prévio em /integrations/mappings: pedido com SKU conhecido deve resolver automaticamente
 
   // 5. Webhook sem assinatura deve ser rejeitado (401)
   const extEventId = `evt-99f-${unique('e2e')}`;
@@ -229,7 +239,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   });
   expect(unauthRes.status()).toBe(401);
 
-  // 6. Webhook assinado HMAC-SHA256 importa pedido com sucesso
+  // 6. Webhook assinado HMAC-SHA256 importa pedido com sucesso E identifica item automaticamente pelo SKU
   const ts = String(Math.floor(Date.now() / 1000));
   const sig =
     'sha256=' +
@@ -247,8 +257,57 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   const hookJson = await hookRes.json();
   expect(hookJson.status).toBe('processed');
   expect(hookJson.idempotentHit).toBe(false);
+  expect(hookJson.hasUnmappedItems).toBe(false);
   const importedOrderNumber = hookJson.orderNumber;
   expect(importedOrderNumber).toBeGreaterThan(0);
+
+  // 6b. Segundo pedido com SKU desconhecido entra preservado (hasUnmappedItems=true) para resolução em modal
+  const unknownEventId = `evt-99f-unk-${unique('e2e')}`;
+  const unknownWebhookBody = JSON.stringify({
+    eventId: unknownEventId,
+    eventType: 'ORDER_CREATED',
+    externalStoreId,
+    occurredAt: new Date().toISOString(),
+    order: {
+      externalOrderId: `99F-UNK-${unique('e2e')}`,
+      displayId: '99F-UNK',
+      fulfillmentType: 'delivery',
+      paymentType: 'platform_online',
+      paymentMethod: 'pix',
+      customerName: 'Cliente Item Desconhecido',
+      deliveryAddressText: 'Rua das Flores, 99',
+      subtotalCents: 3500,
+      deliveryFeeCents: 0,
+      discountCents: 0,
+      totalCents: 3500,
+      items: [
+        {
+          externalProductId: 'SKU-NAO-CADASTRADO-99F',
+          name: 'Pizza Surpresa Sem Vínculo',
+          quantity: 1,
+          unitPriceCents: 3500,
+          totalCents: 3500,
+          modifiers: [],
+        },
+      ],
+    },
+  });
+  const tsUnk = String(Math.floor(Date.now() / 1000));
+  const sigUnk =
+    'sha256=' +
+    crypto.createHmac('sha256', webhookSecret).update(`${tsUnk}.${unknownWebhookBody}`, 'utf8').digest('hex');
+  const hookUnkRes = await request.post(`${api}/public/integrations/99food/webhook/${conn.id}`, {
+    headers: {
+      'content-type': 'application/json',
+      'x-99food-timestamp': tsUnk,
+      'x-99food-signature': sigUnk,
+    },
+    data: unknownWebhookBody,
+  });
+  expect(hookUnkRes.status()).toBe(200);
+  const hookUnkJson = await hookUnkRes.json();
+  expect(hookUnkJson.hasUnmappedItems).toBe(true);
+  const unmappedOrderNumber = hookUnkJson.orderNumber;
 
   // 7. Reenvio duplicado -> duplicate_ignored sem duplicar pedido
   const replayRes = await request.post(`${api}/public/integrations/99food/webhook/${conn.id}`, {
@@ -264,7 +323,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   expect(replayJson.status).toBe('duplicate_ignored');
   expect(replayJson.idempotentHit).toBe(true);
 
-  // 8. Autenticar na UI Merchant Web e validar /integrations, /orders e /kds
+  // 8. Autenticar na UI Merchant Web e validar alerta em /orders + /integrations
   await page.route('**/*', localOnly);
   await page.goto('http://127.0.0.1:3000/login');
   await page.getByLabel('E-mail').fill(owner.email);
@@ -280,12 +339,43 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
     [tenantId, storeId],
   );
 
-  // 8a. Hub Redesenhado + Modal 99Food acessível (sem segredos/campos técnicos expostos)
+  // 8a-0. Confirmar alerta contextual no card da Central de Pedidos antes da resolução
+  await page.goto('http://127.0.0.1:3000/orders');
+  await expect(
+    page.getByTestId(`order-card-${unmappedOrderNumber}`).getByText('Produto não encontrado no cardápio'),
+  ).toBeVisible({ timeout: 60000 });
+  await expect(
+    page.getByTestId(`order-card-${unmappedOrderNumber}`).getByRole('button', { name: 'Resolver produto' }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId(`order-card-${importedOrderNumber}`).getByText('Produto não encontrado no cardápio'),
+  ).toHaveCount(0);
+
+  // 8a. Hub Redesenhado + Sidebar organizada + Resolução de produto não encontrado + Modal 99Food
   await page.goto('http://127.0.0.1:3000/integrations');
-  await expect(page.getByRole('heading', { name: 'Integrações' })).toBeVisible({ timeout: 60000 });
+  await expect(page.getByRole('heading', { name: 'Hub de Integrações' })).toBeVisible({ timeout: 60000 });
   await expect(page.getByRole('heading', { name: '99Food' })).toBeVisible({ timeout: 60000 });
   await expect(page.getByRole('heading', { name: 'iFood' })).toBeVisible({ timeout: 60000 });
   await expect(page.getByRole('button', { name: 'Em breve' }).first()).toBeDisabled();
+
+  // Validar organização da sidebar (Cardápio logo após Visão geral e Integrações apenas com Hub de Integrações)
+  const sidebarGroupIds = await page
+    .locator('aside nav [data-sidebar-group]:visible')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-sidebar-group')).filter(Boolean));
+  expect(sidebarGroupIds.indexOf('catalog')).toBe(1);
+  expect(sidebarGroupIds.indexOf('operations')).toBeGreaterThan(sidebarGroupIds.indexOf('catalog'));
+  await expect(page.locator('aside nav a[href="/integrations"]:visible')).toHaveText('Hub de Integrações');
+  await expect(page.locator('aside nav a[href="/integrations/mappings"]')).toHaveCount(0);
+
+  // Exceção de produto não encontrado -> Resolver produto pelo modal sem sair do Hub
+  await expect(page.getByText('Produto não encontrado no cardápio')).toBeVisible({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Resolver produto' }).first().click();
+  const resolveDialog = page.getByRole('dialog');
+  await expect(resolveDialog).toBeVisible({ timeout: 15000 });
+  await expect(resolveDialog.getByText('Pizza Surpresa Sem Vínculo')).toBeVisible();
+  await resolveDialog.getByRole('button', { name: 'Vincular item' }).click();
+  await expect(resolveDialog).toBeHidden({ timeout: 20000 });
+  await expect(page.getByText('Produto não encontrado no cardápio')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Gerenciar' }).click();
   const modal = page.getByRole('dialog');
@@ -298,6 +388,34 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden({ timeout: 15000 });
 
+  // Responsividade mobile do Hub (390px)
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('button', { name: 'Gerenciar' })).toBeVisible();
+  const overflowCheck = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const offenders = Array.from(document.querySelectorAll('body *'))
+              .filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.right > window.innerWidth + 2;
+              })
+              .slice(0, 5)
+              .map((el) => `${el.tagName}.${el.className}`);
+            resolve({
+              scrollWidth: document.documentElement.scrollWidth,
+              clientWidth: document.documentElement.clientWidth,
+              offenders,
+            });
+          }),
+        );
+      }),
+  );
+  expect(overflowCheck.offenders, `Overflow elements at 390px: ${JSON.stringify(overflowCheck)}`).toEqual([]);
+  expect(overflowCheck.scrollWidth).toBeLessThanOrEqual(overflowCheck.clientWidth + 2);
+  await page.setViewportSize({ width: 1280, height: 900 });
+
   // 8a-2. Self-service 1 clique (Tenant B) + bloqueio cross-tenant do shopId do Tenant A
   await upgradeTenantPlanToEnterprise(request, obB.tenant.id);
   const startB = await request.post(`${api}/integrations/99food/self-service/start`, {
@@ -306,7 +424,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   });
   expect(startB.status()).toBe(201);
   const startBJson = await startB.json();
-  expect(startBJson.authorizationUrl).toContain('99app.com');
+  expect(startBJson.authorizationUrl).toMatch(/99food|99app/);
   expect(startBJson.state).toBeTruthy();
 
   const crossTenantBindRes = await request.post(`${api}/integrations/99food/self-service/bind`, {
@@ -337,10 +455,13 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   expect(bindOwnBJson.state).toBe('CONNECTED');
   expect(bindOwnBJson.connection.status).toBe('connected');
 
-  // 8b. Central Kanban -> Badge 99Food + Aceitar pedido
+  // 8b. Central Kanban -> Badge 99Food + Aceitar pedido exato resolvido por SKU
   await page.goto('http://127.0.0.1:3000/orders');
   await expect(page.getByTestId(`order-source-99food-${importedOrderNumber}`)).toBeVisible({ timeout: 60000 });
-  await page.getByRole('button', { name: 'Aceitar' }).first().click();
+  await page
+    .getByTestId(`order-card-${importedOrderNumber}`)
+    .getByRole('button', { name: 'Aceitar' })
+    .click();
 
   // 8c. KDS Cozinha -> Badge 99Food + Iniciar preparo -> Pronto
   await page.goto('http://127.0.0.1:3000/kds');

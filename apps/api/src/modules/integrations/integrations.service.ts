@@ -16,10 +16,12 @@ import {
   IntegrationsOverviewResponse,
   IntegrationSyncJobRecord,
   OrderOperationalStatus,
+  ResolveUnmappedOrderItemInput,
   Simulate99FoodOrderInput,
   Start99FoodAuthorizationInput,
   Start99FoodAuthorizationResponse,
   Trigger99FoodPollInput,
+  UnmappedOrderItemRecord,
   Update99FoodOperationalSettingsInput,
   Upsert99FoodConnectionInput,
   UpsertIntegrationProductMappingInput,
@@ -28,6 +30,7 @@ import {
   nine9FoodWebhookPayloadSchema,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { IntegrationCatalogResolver } from './integration-catalog-resolver.js';
 import {
   decryptIntegrationSecret,
   encryptIntegrationSecret,
@@ -66,7 +69,7 @@ export class IntegrationsService {
   constructor(
     private readonly supabase: SupabaseService,
     private readonly nine9Food: Nine9FoodAdapter,
-  ) {}
+  ) { }
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -282,10 +285,9 @@ export class IntegrationsService {
         failedEventsCount: failedEvents.length,
       },
       officialPrerequisites: [
-        'Cadastro de desenvolvedor aprovado no portal 99Food Open Platform (developer-food.99app.com).',
-        'Credenciais OAuth 2.0 (Client ID e Client Secret) emitidas para o aplicativo parceiro.',
-        'Vínculo autorizado da loja (externalStoreId) e segredo HMAC-SHA256 configurado para webhooks HTTPS.',
-        'Homologação prévia em ambiente Sandbox 99Food com cardápio e eventos de pedido antes da ativação em produção.',
+        'Conexão oficial da loja com a 99Food autorizada com 1 clique pelo responsável.',
+        'Cadastro de produtos e variações com código interno / SKU estável para identificação automática.',
+        'Assinatura criptografada verificada pelo backend para recebimento de pedidos em tempo real.',
       ],
     };
   }
@@ -328,9 +330,9 @@ export class IntegrationsService {
           ? input.clientSecret
           : null
         : decryptIntegrationSecret(
-            existing?.client_secret_enc ?? null,
-            this.secretContext(tenantId, storeId, 'client_secret_enc'),
-          );
+          existing?.client_secret_enc ?? null,
+          this.secretContext(tenantId, storeId, 'client_secret_enc'),
+        );
 
     const plainWebhookSecret =
       input.webhookSecret !== undefined
@@ -338,24 +340,24 @@ export class IntegrationsService {
           ? input.webhookSecret
           : null
         : decryptIntegrationSecret(
-            existing?.webhook_secret_enc ?? null,
-            this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
-          );
+          existing?.webhook_secret_enc ?? null,
+          this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+        );
 
     const encryptedClientSecret =
       input.clientSecret !== undefined
         ? encryptIntegrationSecret(
-            plainClientSecret,
-            this.secretContext(tenantId, storeId, 'client_secret_enc'),
-          )
+          plainClientSecret,
+          this.secretContext(tenantId, storeId, 'client_secret_enc'),
+        )
         : existing?.client_secret_enc ?? null;
 
     const encryptedWebhookSecret =
       input.webhookSecret !== undefined
         ? encryptIntegrationSecret(
-            plainWebhookSecret,
-            this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
-          )
+          plainWebhookSecret,
+          this.secretContext(tenantId, storeId, 'webhook_secret_enc'),
+        )
         : existing?.webhook_secret_enc ?? null;
 
     const nextExternalStoreId =
@@ -367,15 +369,10 @@ export class IntegrationsService {
       await this.assertNoCrossTenantShopConflict(tenantId, storeId, nextExternalStoreId);
     }
 
-    const hasPlatformCreds =
-      typeof this.nine9Food.hasPlatformCredentials === 'function'
-        ? this.nine9Food.hasPlatformCredentials()
-        : false;
-
     if (
       input.mode === 'live_api' &&
       input.enabled &&
-      !hasPlatformCreds &&
+      !this.nine9Food.hasPlatformCredentials() &&
       (!nextClientId || !plainClientSecret)
     ) {
       throw new BadRequestException(
@@ -396,7 +393,7 @@ export class IntegrationsService {
           ? 'connected'
           : 'awaiting_authorization';
     } else if (
-      (hasPlatformCreds || (nextClientId && plainClientSecret)) &&
+      (this.nine9Food.hasPlatformCredentials() || (nextClientId && plainClientSecret)) &&
       input.markAuthorized
     ) {
       const credsForAuth = {
@@ -1284,10 +1281,10 @@ export class IntegrationsService {
 
     const mutation = existing?.id
       ? this.db
-          .from('integration_product_mappings')
-          .update(payload)
-          .eq('id', existing.id)
-          .eq('tenant_id', tenantId)
+        .from('integration_product_mappings')
+        .update(payload)
+        .eq('id', existing.id)
+        .eq('tenant_id', tenantId)
       : this.db.from('integration_product_mappings').insert(payload);
 
     const { data: saved, error } = await mutation
@@ -1349,6 +1346,269 @@ export class IntegrationsService {
     });
 
     return { deleted: true, id: mappingId };
+  }
+
+  async listUnmappedOrderItems(
+    tenantId: string,
+    storeId: string,
+    orderId?: string,
+  ): Promise<UnmappedOrderItemRecord[]> {
+    let query = this.db
+      .from('order_items')
+      .select(
+        'id,order_id,product_name,variant_name,quantity,unit_price_cents,total_cents,external_item_id,is_unmapped,orders!inner(id,tenant_id,store_id,order_number,external_provider,external_order_id,external_display_id,created_at)',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('is_unmapped', true)
+      .eq('orders.tenant_id', tenantId)
+      .eq('orders.store_id', storeId);
+
+    if (orderId) {
+      query = query.eq('order_id', orderId);
+    }
+
+    const { data, error } = await query.limit(100);
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível listar itens pendentes de vínculo');
+    }
+
+    return (data ?? []).map((row: any) => ({
+      orderItemId: String(row.id),
+      orderId: String(row.order_id),
+      orderNumber: Number(row.orders?.order_number ?? 0),
+      provider: (row.orders?.external_provider === 'ifood' ? 'ifood' : '99food') as
+        | '99food'
+        | 'ifood',
+      externalOrderId: row.orders?.external_order_id ?? null,
+      externalDisplayId: row.orders?.external_display_id ?? null,
+      externalItemId: row.external_item_id ?? null,
+      productName: String(row.product_name ?? 'Item externo'),
+      variantName: String(row.variant_name ?? 'Padrão'),
+      quantity: Number(row.quantity ?? 1),
+      unitPriceCents: Number(row.unit_price_cents ?? 0),
+      totalCents: Number(row.total_cents ?? 0),
+      createdAt: String(row.orders?.created_at ?? new Date().toISOString()),
+    }));
+  }
+
+  async resolveUnmappedOrderItem(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: ResolveUnmappedOrderItemInput,
+  ) {
+    const { data: orderItem, error: oiErr } = await this.db
+      .from('order_items')
+      .select(
+        'id,order_id,product_name,variant_name,external_item_id,is_unmapped,orders!inner(id,tenant_id,store_id,order_number,external_provider,external_order_id)',
+      )
+      .eq('id', input.orderItemId)
+      .eq('tenant_id', tenantId)
+      .eq('orders.tenant_id', tenantId)
+      .eq('orders.store_id', storeId)
+      .maybeSingle();
+
+    if (oiErr || !orderItem) {
+      throw new NotFoundException('Item não identificado não encontrado para esta loja.');
+    }
+
+    const { data: variant, error: varErr } = await this.db
+      .from('catalog_variants')
+      .select('id,product_id,name,sku,active,catalog_products!inner(id,tenant_id,name,status)')
+      .eq('id', input.variantId)
+      .eq('product_id', input.productId)
+      .eq('tenant_id', tenantId)
+      .eq('catalog_products.tenant_id', tenantId)
+      .maybeSingle();
+
+    if (varErr || !variant) {
+      throw new BadRequestException('Produto/variação não pertence ao catálogo desta empresa.');
+    }
+
+    const prodStatus = (variant as any).catalog_products?.status;
+    if (
+      (prodStatus && prodStatus !== 'active') ||
+      (variant as any).active === false
+    ) {
+      throw new BadRequestException(
+        'Selecione um produto publicado e ativo no catálogo para vincular.',
+      );
+    }
+
+    const { error: updateItemErr } = await this.db
+      .from('order_items')
+      .update({
+        product_id: input.productId,
+        variant_id: input.variantId,
+        is_unmapped: false,
+      })
+      .eq('id', input.orderItemId)
+      .eq('tenant_id', tenantId);
+
+    if (updateItemErr) {
+      throw new InternalServerErrorException('Não foi possível vincular o item do pedido.');
+    }
+
+    const affectedOrderIds = new Set<string>([String(orderItem.order_id)]);
+    const extCode =
+      typeof orderItem.external_item_id === 'string' && orderItem.external_item_id.trim()
+        ? orderItem.external_item_id.trim()
+        : null;
+    const provider: '99food' | 'ifood' =
+      (orderItem as any).orders?.external_provider === 'ifood' ? 'ifood' : '99food';
+
+    if (input.saveMapping && extCode) {
+      let existingMapQ = this.db
+        .from('integration_product_mappings')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', provider)
+        .eq('external_product_id', extCode)
+        .is('external_variant_id', null)
+        .is('modifier_option_id', null);
+
+      const { data: existingMap } = await existingMapQ.maybeSingle();
+      const mapPayload = {
+        tenant_id: tenantId,
+        store_id: storeId,
+        provider,
+        external_product_id: extCode,
+        external_product_name: String(orderItem.product_name || extCode),
+        external_variant_id: null,
+        external_variant_name: orderItem.variant_name ? String(orderItem.variant_name) : null,
+        external_modifier_option_id: null,
+        external_modifier_name: null,
+        product_id: input.productId,
+        variant_id: input.variantId,
+        modifier_option_id: null,
+        active: true,
+        created_by_user_id: actorUserId,
+      };
+
+      if (existingMap?.id) {
+        await this.db
+          .from('integration_product_mappings')
+          .update(mapPayload)
+          .eq('id', existingMap.id)
+          .eq('tenant_id', tenantId);
+      } else {
+        await this.db.from('integration_product_mappings').insert(mapPayload);
+      }
+
+      // Resolver em lote outros itens pendentes da mesma loja com o mesmo código externo
+      const { data: siblingItems } = await this.db
+        .from('order_items')
+        .select('id,order_id,orders!inner(id,store_id,tenant_id)')
+        .eq('tenant_id', tenantId)
+        .eq('is_unmapped', true)
+        .eq('external_item_id', extCode)
+        .eq('orders.tenant_id', tenantId)
+        .eq('orders.store_id', storeId)
+        .neq('id', input.orderItemId);
+
+      const siblingIds = (siblingItems ?? []).map((s: any) => String(s.id));
+      if (siblingIds.length > 0) {
+        await this.db
+          .from('order_items')
+          .update({
+            product_id: input.productId,
+            variant_id: input.variantId,
+            is_unmapped: false,
+          })
+          .eq('tenant_id', tenantId)
+          .in('id', siblingIds);
+
+        for (const s of siblingItems ?? []) {
+          affectedOrderIds.add(String(s.order_id));
+        }
+      }
+    }
+
+    if (input.updateVariantSku && extCode) {
+      const { data: duplicateSkuVars } = await this.db
+        .from('catalog_variants')
+        .select('id,sku')
+        .eq('tenant_id', tenantId)
+        .neq('id', input.variantId);
+
+      const collision = (duplicateSkuVars ?? []).some(
+        (v: any) => typeof v.sku === 'string' && v.sku.trim().toLowerCase() === extCode.toLowerCase(),
+      );
+      if (collision) {
+        throw new ConflictException(
+          'O código deste item externo já está vinculado como SKU de outra variação no catálogo.',
+        );
+      }
+
+      const { error: skuErr } = await this.db
+        .from('catalog_variants')
+        .update({ sku: extCode })
+        .eq('id', input.variantId)
+        .eq('tenant_id', tenantId);
+      if (skuErr) {
+        throw new InternalServerErrorException('Não foi possível atualizar o SKU da variação.');
+      }
+    }
+
+    let clearedOrdersCount = 0;
+    for (const affOrderId of affectedOrderIds) {
+      const { data: remainingItems } = await this.db
+        .from('order_items')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('order_id', affOrderId)
+        .eq('is_unmapped', true)
+        .limit(1);
+
+      if (!remainingItems || remainingItems.length === 0) {
+        clearedOrdersCount += 1;
+        await this.db
+          .from('orders')
+          .update({ has_unmapped_items: false })
+          .eq('id', affOrderId)
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId);
+
+        await this.db
+          .from('integration_external_orders')
+          .update({ has_unmapped_items: false })
+          .eq('order_id', affOrderId)
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId);
+
+        await this.db
+          .from('integration_events')
+          .update({
+            status: 'processed',
+            error_message: null,
+            processed_at: new Date().toISOString(),
+          })
+          .eq('order_id', affOrderId)
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('status', 'unmapped_pending');
+      }
+    }
+
+    await this.logAudit(tenantId, storeId, provider, actorUserId, 'order_item_manually_resolved', {
+      orderItemId: input.orderItemId,
+      externalItemId: extCode,
+      productId: input.productId,
+      variantId: input.variantId,
+      saveMapping: input.saveMapping,
+      updateVariantSku: input.updateVariantSku,
+      clearedOrdersCount,
+    });
+
+    return {
+      resolved: true,
+      orderItemId: input.orderItemId,
+      orderId: String(orderItem.order_id),
+      productId: input.productId,
+      variantId: input.variantId,
+      clearedOrdersCount,
+    };
   }
 
   async ingest99FoodWebhook(input: {
@@ -1521,6 +1781,42 @@ export class IntegrationsService {
       .limit(2);
 
     const firstMap = (mappings ?? [])[0] as any;
+    let fallbackCatalogItem: {
+      code: string;
+      name: string;
+      variantName: string;
+      priceCents: number;
+    } | null = null;
+
+    if (!firstMap) {
+      const { data: catalogVars } = await this.db
+        .from('catalog_variants')
+        .select('id,name,sku,price_cents,active,catalog_products!inner(id,tenant_id,name,internal_code,status)')
+        .eq('tenant_id', tenantId)
+        .eq('active', true)
+        .eq('catalog_products.tenant_id', tenantId)
+        .eq('catalog_products.status', 'active')
+        .limit(10);
+
+      for (const v of catalogVars ?? []) {
+        const sku = typeof (v as any).sku === 'string' ? (v as any).sku.trim() : '';
+        const internalCode =
+          typeof (v as any).catalog_products?.internal_code === 'string'
+            ? (v as any).catalog_products.internal_code.trim()
+            : '';
+        const code = sku || internalCode;
+        if (code) {
+          fallbackCatalogItem = {
+            code,
+            name: String((v as any).catalog_products?.name || 'Produto Simulado 99Food'),
+            variantName: String((v as any).name || 'Padrão'),
+            priceCents: Number((v as any).price_cents ?? 3290),
+          };
+          break;
+        }
+      }
+    }
+
     const extOrderId = input.externalOrderId || `99F-SIM-${Date.now()}`;
     const extEventId = `evt-sim-${extOrderId}`;
     const displayId = input.displayId || extOrderId.slice(-6).toUpperCase();
@@ -1528,25 +1824,30 @@ export class IntegrationsService {
     const unitPrice =
       firstMap?.catalog_variants?.price_cents !== undefined
         ? Number(firstMap.catalog_variants.price_cents)
-        : 3290;
+        : fallbackCatalogItem?.priceCents ?? 3290;
 
     const items: NonNullable<Trigger99FoodPollInput['events']>[number]['order'] extends infer O
       ? O extends { items: infer I }
-        ? I
-        : never
+      ? I
+      : never
       : never = [
-      {
-        externalProductId: firstMap?.external_product_id || '99F-ITEM-UNMAPPED-01',
-        externalVariantId: firstMap?.external_variant_id ?? null,
-        name: firstMap?.external_product_name || 'Combo Simulado 99Food',
-        variantName: firstMap?.external_variant_name ?? firstMap?.catalog_variants?.name ?? 'Padrão',
-        quantity: 1,
-        unitPriceCents: unitPrice,
-        totalCents: unitPrice,
-        notes: input.notes ?? null,
-        modifiers: [],
-      },
-    ];
+        {
+          externalProductId:
+            firstMap?.external_product_id || fallbackCatalogItem?.code || '99F-ITEM-UNMAPPED-01',
+          externalVariantId: firstMap?.external_variant_id ?? null,
+          name: firstMap?.external_product_name || fallbackCatalogItem?.name || 'Combo Simulado 99Food',
+          variantName:
+            firstMap?.external_variant_name ??
+            firstMap?.catalog_variants?.name ??
+            fallbackCatalogItem?.variantName ??
+            'Padrão',
+          quantity: 1,
+          unitPriceCents: unitPrice,
+          totalCents: unitPrice,
+          notes: input.notes ?? null,
+          modifiers: [],
+        },
+      ];
 
     if (input.includeUnmappedItem) {
       items.push({
@@ -1900,65 +2201,35 @@ export class IntegrationsService {
     const tenantId = String(conn.tenant_id);
     const storeId = String(conn.store_id);
 
-    const { data: mappings } = await this.db
-      .from('integration_product_mappings')
-      .select(
-        'external_product_id,external_variant_id,external_modifier_option_id,product_id,variant_id,modifier_option_id,catalog_products(name),catalog_variants(name),catalog_modifier_options(name)',
-      )
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('provider', '99food')
-      .eq('active', true);
-
-    const productMaps = new Map<string, any>();
-    const modifierMaps = new Map<string, any>();
-    for (const m of mappings ?? []) {
-      if ((m as any).external_modifier_option_id || (m as any).modifier_option_id) {
-        const mKey = `${(m as any).external_product_id}::${(m as any).external_modifier_option_id ?? ''}`;
-        modifierMaps.set(mKey, m);
-      } else {
-        const key = `${(m as any).external_product_id}::${(m as any).external_variant_id ?? ''}`;
-        productMaps.set(key, m);
-      }
-    }
-
-    let hasUnmappedItems = false;
-    const resolvedItems = (params.orderPayload.items ?? []).map((item: any) => {
-      const exactKey = `${item.externalProductId}::${item.externalVariantId ?? ''}`;
-      const fallbackKey = `${item.externalProductId}::`;
-      const matched = productMaps.get(exactKey) ?? productMaps.get(fallbackKey) ?? null;
-
-      if (!matched) {
-        hasUnmappedItems = true;
-      }
-
-      const resolvedModifiers = (item.modifiers ?? []).map((mod: any) => {
-        const modMatch = mod.externalModifierOptionId
-          ? modifierMaps.get(`${item.externalProductId}::${mod.externalModifierOptionId}`)
-          : null;
-        return {
-          externalModifierOptionId: mod.externalModifierOptionId ?? null,
-          optionId: modMatch?.modifier_option_id ?? null,
-          name: modMatch?.catalog_modifier_options?.name ?? mod.name,
-          quantity: Number(mod.quantity ?? 1),
-          unitPriceCents: Number(mod.unitPriceCents ?? 0),
-        };
-      });
-
-      return {
-        externalProductId: item.externalProductId,
-        productId: matched?.product_id ?? null,
-        variantId: matched?.variant_id ?? null,
-        productName: matched?.catalog_products?.name ?? item.name,
-        variantName: matched?.catalog_variants?.name ?? item.variantName ?? 'Padrão',
-        quantity: Number(item.quantity ?? 1),
-        unitPriceCents: Number(item.unitPriceCents ?? 0),
-        totalCents: Number(item.totalCents ?? Number(item.quantity ?? 1) * Number(item.unitPriceCents ?? 0)),
-        notes: item.notes ?? null,
-        isUnmapped: !matched,
-        modifiers: resolvedModifiers,
-      };
+    const catalogResolver = new IntegrationCatalogResolver(this.db);
+    const catalogResolution = await catalogResolver.resolveOrderItems({
+      tenantId,
+      storeId,
+      provider: '99food',
+      items: params.orderPayload.items ?? [],
+      persistAutoMappings: true,
     });
+
+    const hasUnmappedItems = catalogResolution.hasUnmappedItems;
+    const resolvedItems = catalogResolution.items.map((item) => ({
+      externalProductId: item.externalProductId,
+      productId: item.productId,
+      variantId: item.variantId,
+      productName: item.productName,
+      variantName: item.variantName,
+      quantity: item.quantity,
+      unitPriceCents: item.unitPriceCents,
+      totalCents: item.totalCents,
+      notes: item.notes,
+      isUnmapped: item.isUnmapped,
+      modifiers: item.modifiers.map((mod) => ({
+        externalModifierOptionId: mod.externalModifierOptionId,
+        optionId: mod.optionId,
+        name: mod.name,
+        quantity: mod.quantity,
+        unitPriceCents: mod.unitPriceCents,
+      })),
+    }));
 
     const totalCents = Number(params.orderPayload.totalCents ?? 0);
     const feeRate = Number(conn.provider_fee_rate_bps ?? 1200);
@@ -2023,7 +2294,7 @@ export class IntegrationsService {
         order_id: orderId,
         processed_at: new Date().toISOString(),
         error_message: hasUnmappedItems
-          ? 'Pedido importado com itens sem vínculo no catálogo. Realize o mapeamento em Integrações > Mapeamentos.'
+          ? 'Pedido importado com produto não encontrado no cardápio. Utilize a ação "Resolver produto" para vincular.'
           : null,
       })
       .eq('id', params.eventRowId);

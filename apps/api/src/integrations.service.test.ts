@@ -10,8 +10,10 @@ import {
 import { Reflector } from '@nestjs/core';
 import { Permissions } from '@saas/permissions';
 import { Nine9FoodAdapter } from './modules/integrations/nine9food.adapter.js';
+import { IntegrationCatalogResolver } from './modules/integrations/integration-catalog-resolver.js';
 import { IntegrationsService } from './modules/integrations/integrations.service.js';
 import { IntegrationsController } from './modules/integrations/integrations.controller.js';
+import { CatalogService } from './modules/catalog/catalog.service.js';
 import {
   decryptIntegrationSecret,
   encryptIntegrationSecret,
@@ -1067,5 +1069,397 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
   assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.update99FoodSettings), [
     Permissions.INTEGRATIONS_MANAGE,
   ]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.listUnmappedItems), [
+    Permissions.INTEGRATIONS_VIEW,
+  ]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.resolveUnmappedItem), [
+    Permissions.INTEGRATIONS_MANAGE,
+  ]);
 });
+
+function createResolverDbHarness(seed: {
+  products?: any[];
+  variants?: any[];
+  storeVariants?: any[];
+  mappings?: any[];
+  modifierOptions?: any[];
+  productGroups?: any[];
+}) {
+  const insertedMappings: any[] = [];
+  const dataMap: Record<string, any[]> = {
+    catalog_products: seed.products ?? [],
+    catalog_variants: seed.variants ?? [],
+    catalog_store_variants: seed.storeVariants ?? [],
+    integration_product_mappings: seed.mappings ?? [],
+    catalog_modifier_options: seed.modifierOptions ?? [],
+    catalog_product_groups: seed.productGroups ?? [],
+  };
+
+  function makeQuery(table: string) {
+    const filters: Array<(row: any) => boolean> = [];
+    const builder: any = {
+      select: () => builder,
+      eq: (col: string, val: any) => {
+        filters.push((r) => r[col] === val);
+        return builder;
+      },
+      is: (col: string, val: any) => {
+        filters.push((r) => (r[col] ?? null) === val);
+        return builder;
+      },
+      neq: (col: string, val: any) => {
+        filters.push((r) => r[col] !== val);
+        return builder;
+      },
+      in: (col: string, vals: any[]) => {
+        filters.push((r) => vals.includes(r[col]));
+        return builder;
+      },
+      ilike: (col: string, pattern: string) => {
+        const clean = pattern.replace(/\\(.)/g, '$1').toLowerCase();
+        filters.push((r) => String(r[col] ?? '').toLowerCase() === clean);
+        return builder;
+      },
+      limit: () => builder,
+      insert: (payload: any) => {
+        insertedMappings.push(payload);
+        return builder;
+      },
+      upsert: (payload: any) => {
+        insertedMappings.push(payload);
+        return builder;
+      },
+      maybeSingle: async () => {
+        const rows = (dataMap[table] ?? []).filter((row) => filters.every((fn) => fn(row)));
+        return { data: rows[0] ?? null, error: null };
+      },
+      then: (resolve: (v: any) => void) => {
+        const rows = (dataMap[table] ?? []).filter((row) => filters.every((fn) => fn(row)));
+        resolve({ data: rows, error: null });
+      },
+    };
+    return builder;
+  }
+
+  return {
+    db: { from: (table: string) => makeQuery(table) },
+    insertedMappings,
+  };
+}
+
+test('IntegrationCatalogResolver resolves exact SKU (multi-variant Acai 330/440/550/770ml) & product internal_code cleanly', async () => {
+  const P_ACAI = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const V_330 = 'bbbbbbbb-0000-4000-8000-000000000330';
+  const V_440 = 'bbbbbbbb-0000-4000-8000-000000000440';
+  const V_550 = 'bbbbbbbb-0000-4000-8000-000000000550';
+  const V_770 = 'bbbbbbbb-0000-4000-8000-000000000770';
+  const P_COCA = 'aaaaaaaa-0000-4000-8000-000000000002';
+  const V_COCA = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const MOD_OPT = 'cccccccc-0000-4000-8000-000000000001';
+
+  const { db, insertedMappings } = createResolverDbHarness({
+    products: [
+      { id: P_ACAI, tenant_id: TENANT_ID, name: 'Açaí Tradicional', internal_code: 'ACAI-BASE', status: 'active' },
+      { id: P_COCA, tenant_id: TENANT_ID, name: 'Coca-Cola Lata', internal_code: 'COCA-LATA', status: 'active' },
+    ],
+    variants: [
+      { id: V_330, tenant_id: TENANT_ID, product_id: P_ACAI, name: '330ml', sku: 'ACAI-330', active: true },
+      { id: V_440, tenant_id: TENANT_ID, product_id: P_ACAI, name: '440ml', sku: 'ACAI-440', active: true },
+      { id: V_550, tenant_id: TENANT_ID, product_id: P_ACAI, name: '550ml', sku: 'ACAI-550', active: true },
+      { id: V_770, tenant_id: TENANT_ID, product_id: P_ACAI, name: '770ml', sku: 'ACAI-770', active: true },
+      { id: V_COCA, tenant_id: TENANT_ID, product_id: P_COCA, name: 'Padrão', sku: null, active: true },
+    ],
+    storeVariants: [
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: V_330, available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: V_440, available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: V_550, available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: V_770, available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: V_COCA, available: true },
+    ],
+    mappings: [],
+    modifierOptions: [
+      { id: MOD_OPT, tenant_id: TENANT_ID, group_id: 'grp-1', name: 'Granola', active: true },
+    ],
+    productGroups: [
+      { tenant_id: TENANT_ID, product_id: P_ACAI, group_id: 'grp-1' },
+    ],
+  });
+
+  const resolver = new IntegrationCatalogResolver(db);
+  const res = await resolver.resolveOrderItems({
+    tenantId: TENANT_ID,
+    storeId: STORE_ID,
+    provider: '99food',
+    items: [
+      {
+        externalProductId: 'ACAI-550',
+        name: 'Copo de Açaí 550 ml',
+        quantity: 1,
+        unitPriceCents: 2800,
+        modifiers: [
+          {
+            externalModifierOptionId: MOD_OPT,
+            name: 'Granola extra',
+            quantity: 1,
+            unitPriceCents: 300,
+          },
+          {
+            externalModifierOptionId: 'EXT-MOD-DESCONHECIDO',
+            name: 'Adicional sem vínculo',
+            quantity: 1,
+            unitPriceCents: 200,
+          },
+        ],
+      },
+      {
+        externalProductId: 'COCA-LATA',
+        name: 'Refrigerante Coca 350ml',
+        quantity: 2,
+        unitPriceCents: 700,
+      },
+    ],
+  });
+
+  assert.equal(res.hasUnmappedItems, false);
+  assert.equal(res.hasUnmappedModifiers, true);
+  assert.equal(res.items[0].productId, P_ACAI);
+  assert.equal(res.items[0].variantId, V_550);
+  assert.equal(res.items[0].resolutionSource, 'auto_variant_sku');
+  assert.equal(res.items[0].isUnmapped, false);
+  // Modifiers: 1 resolved + 1 unmapped (without discarding price/order or inventory crash)
+  assert.equal(res.items[0].modifiers[0].optionId, MOD_OPT);
+  assert.equal(res.items[0].modifiers[0].isUnmapped, false);
+  assert.equal(res.items[0].modifiers[1].optionId, null);
+  assert.equal(res.items[0].modifiers[1].isUnmapped, true);
+  // Single-variant product matched by internal_code
+  assert.equal(res.items[1].productId, P_COCA);
+  assert.equal(res.items[1].variantId, V_COCA);
+  assert.equal(res.items[1].resolutionSource, 'auto_product_code');
+  // Auto-mappings persisted safely for future lookup
+  assert.equal(insertedMappings.length, 2);
+});
+
+test('IntegrationCatalogResolver enforces strict safety: rejects ambiguity, duplicates, inactive/unavailable items, missing codes, and cross-tenant SKUs', async () => {
+  const OTHER_TENANT = '99999999-9999-4999-8999-999999999999';
+  const { db } = createResolverDbHarness({
+    products: [
+      { id: 'p-multi', tenant_id: TENANT_ID, name: 'Açaí Multi', internal_code: 'ACAI-AMBIGUO', status: 'active' },
+      { id: 'p-dup-1', tenant_id: TENANT_ID, name: 'Suco A', internal_code: 'DUP-01', status: 'active' },
+      { id: 'p-dup-2', tenant_id: TENANT_ID, name: 'Suco B', internal_code: 'DUP-01', status: 'active' },
+      { id: 'p-inact', tenant_id: TENANT_ID, name: 'Pizza Inativa', internal_code: 'PIZZA-OFF', status: 'inactive' },
+      { id: 'p-unavail', tenant_id: TENANT_ID, name: 'Pastel', internal_code: 'PASTEL-1', status: 'active' },
+      { id: 'p-other', tenant_id: OTHER_TENANT, name: 'Outro Tenant', internal_code: 'SKU-OUTRO-TENANT', status: 'active' },
+    ],
+    variants: [
+      { id: 'v-m1', tenant_id: TENANT_ID, product_id: 'p-multi', name: '330ml', sku: 'M-330', active: true },
+      { id: 'v-m2', tenant_id: TENANT_ID, product_id: 'p-multi', name: '440ml', sku: 'M-440', active: true },
+      { id: 'v-d1', tenant_id: TENANT_ID, product_id: 'p-dup-1', name: 'Padrão', sku: 'DUP-V', active: true },
+      { id: 'v-d2', tenant_id: TENANT_ID, product_id: 'p-dup-2', name: 'Padrão', sku: 'DUP-V', active: true },
+      { id: 'v-inact', tenant_id: TENANT_ID, product_id: 'p-inact', name: 'Grande', sku: 'PIZZA-G', active: true },
+      { id: 'v-unavail', tenant_id: TENANT_ID, product_id: 'p-unavail', name: 'Padrão', sku: 'PASTEL-1', active: true },
+      { id: 'v-other', tenant_id: OTHER_TENANT, product_id: 'p-other', name: 'Padrão', sku: 'SKU-OUTRO-TENANT', active: true },
+    ],
+    storeVariants: [
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: 'v-m1', available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: 'v-m2', available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: 'v-d1', available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: 'v-d2', available: true },
+      { tenant_id: TENANT_ID, store_id: STORE_ID, variant_id: 'v-unavail', available: false },
+    ],
+  });
+
+  const resolver = new IntegrationCatalogResolver(db);
+  const res = await resolver.resolveOrderItems({
+    tenantId: TENANT_ID,
+    storeId: STORE_ID,
+    provider: '99food',
+    items: [
+      { externalProductId: 'ACAI-AMBIGUO', name: 'Açaí Multi', quantity: 1, unitPriceCents: 2000 },
+      { externalProductId: 'DUP-01', name: 'Suco Duplicado', quantity: 1, unitPriceCents: 1000 },
+      { externalProductId: 'PIZZA-OFF', name: 'Pizza Inativa', quantity: 1, unitPriceCents: 5000 },
+      { externalProductId: 'PASTEL-1', name: 'Pastel Sem Estoque', quantity: 1, unitPriceCents: 1200 },
+      { externalProductId: null, name: 'Item Sem Código', quantity: 1, unitPriceCents: 900 },
+      { externalProductId: 'SKU-OUTRO-TENANT', name: 'Cross Tenant', quantity: 1, unitPriceCents: 1500 },
+      { externalProductId: 'M-440', name: 'Açaí 440 válido parcial', quantity: 1, unitPriceCents: 2400 },
+    ],
+  });
+
+  assert.equal(res.hasUnmappedItems, true);
+  assert.equal(res.items[0].isUnmapped, true);
+  assert.equal(res.items[0].resolutionReason, 'ambiguous_multiple_variants');
+  assert.equal(res.items[1].isUnmapped, true);
+  assert.equal(res.items[1].resolutionReason, 'duplicate_code');
+  assert.equal(res.items[2].isUnmapped, true);
+  assert.equal(res.items[2].resolutionReason, 'inactive_product');
+  assert.equal(res.items[3].isUnmapped, true);
+  assert.equal(res.items[3].resolutionReason, 'unavailable_in_store');
+  assert.equal(res.items[4].isUnmapped, true);
+  assert.equal(res.items[4].resolutionReason, 'missing_code');
+  assert.equal(res.items[5].isUnmapped, true);
+  assert.equal(res.items[5].resolutionReason, 'code_not_found');
+  // Partial valid item resolves normally on the exact same order
+  assert.equal(res.items[6].isUnmapped, false);
+  assert.equal(res.items[6].variantId, 'v-m2');
+});
+
+test('IntegrationsService resolveUnmappedOrderItem resolves pending order item safely without mutating price and clears has_unmapped_items', async () => {
+  const ORDER_ID = '88888888-8888-4888-8888-888888888888';
+  const ITEM_ID = '99999999-9999-4999-8999-999999999991';
+  const updatedOrderItems: any[] = [];
+  const updatedOrders: any[] = [];
+  const insertedMappings: any[] = [];
+  let orderItemsSelectIdx = 0;
+
+  const db = {
+    from: (table: string) => {
+      if (table === 'order_items') {
+        return {
+          select: () => {
+            orderItemsSelectIdx += 1;
+            if (orderItemsSelectIdx === 1) {
+              return createBuilder({
+                data: {
+                  id: ITEM_ID,
+                  order_id: ORDER_ID,
+                  product_name: 'Combo Externo 99Food',
+                  variant_name: 'Grande',
+                  external_item_id: 'EXT-UNMAPPED-99',
+                  is_unmapped: true,
+                  orders: {
+                    id: ORDER_ID,
+                    tenant_id: TENANT_ID,
+                    store_id: STORE_ID,
+                    order_number: 105,
+                    external_provider: '99food',
+                    external_order_id: 'ORD-99-105',
+                  },
+                },
+                error: null,
+              });
+            }
+            // siblingItems (call 2) and remainingItems (call 3) both return empty []
+            return createBuilder({ data: [], error: null });
+          },
+          update: (patch: any) => {
+            updatedOrderItems.push(patch);
+            return createBuilder({ data: { id: ITEM_ID, ...patch }, error: null });
+          },
+        };
+      }
+      if (table === 'catalog_variants') {
+        return createBuilder({
+          data: {
+            id: VARIANT_ID,
+            product_id: PRODUCT_ID,
+            name: 'Grande',
+            sku: 'COMBO-G',
+            active: true,
+            catalog_products: { id: PRODUCT_ID, tenant_id: TENANT_ID, name: 'Combo Casa', status: 'active' },
+          },
+          error: null,
+        });
+      }
+      if (table === 'integration_product_mappings') {
+        return {
+          select: () => createBuilder({ data: null, error: null }),
+          insert: (payload: any) => {
+            insertedMappings.push(payload);
+            return createBuilder({ data: payload, error: null });
+          },
+          update: (payload: any) => {
+            insertedMappings.push(payload);
+            return createBuilder({ data: payload, error: null });
+          },
+        };
+      }
+      if (table === 'orders') {
+        return {
+          update: (patch: any) => {
+            updatedOrders.push(patch);
+            return createBuilder({ data: { id: ORDER_ID, ...patch }, error: null });
+          },
+        };
+      }
+      return createBuilder({ data: null, error: null });
+    },
+  };
+
+  const svc = new IntegrationsService({ getAdminClient: () => db } as any, new Nine9FoodAdapter());
+  const result = await svc.resolveUnmappedOrderItem(TENANT_ID, STORE_ID, USER_ID, {
+    orderItemId: ITEM_ID,
+    productId: PRODUCT_ID,
+    variantId: VARIANT_ID,
+    saveMapping: true,
+    updateVariantSku: false,
+  });
+
+  assert.equal(result.resolved, true);
+  assert.equal(result.clearedOrdersCount, 1);
+  assert.equal(updatedOrderItems.length, 1);
+  assert.deepEqual(updatedOrderItems[0], {
+    product_id: PRODUCT_ID,
+    variant_id: VARIANT_ID,
+    is_unmapped: false,
+  });
+  // Does not alter historical price/total
+  assert.equal(Object.hasOwn(updatedOrderItems[0], 'unit_price_cents'), false);
+  assert.equal(Object.hasOwn(updatedOrderItems[0], 'total_cents'), false);
+  assert.equal(updatedOrders[0].has_unmapped_items, false);
+  assert.equal(insertedMappings[0].external_product_id, 'EXT-UNMAPPED-99');
+});
+
+test('Nine9FoodAdapter enforces official openapi.99food.com over legacy openplatform.99app.com env override', () => {
+  const prev = process.env.NINE9FOOD_OPENPLATFORM_BASE_URL;
+  try {
+    process.env.NINE9FOOD_OPENPLATFORM_BASE_URL = 'https://openplatform.99app.com';
+    const adapter = new Nine9FoodAdapter();
+    assert.equal(adapter.getBaseUrl('production'), 'https://openapi.99food.com');
+    process.env.NINE9FOOD_OPENPLATFORM_BASE_URL = 'https://openapi.99food.com';
+    assert.equal(adapter.getBaseUrl('production'), 'https://openapi.99food.com');
+  } finally {
+    if (prev === undefined) delete process.env.NINE9FOOD_OPENPLATFORM_BASE_URL;
+    else process.env.NINE9FOOD_OPENPLATFORM_BASE_URL = prev;
+  }
+});
+
+test('CatalogService enforces case-insensitive uniqueness on product internal_code and variant sku within tenant', async () => {
+  const { db } = createResolverDbHarness({
+    products: [
+      { id: 'prod-existing', tenant_id: TENANT_ID, name: 'X-Bacon', internal_code: 'BURG-01', status: 'active' },
+    ],
+    variants: [
+      { id: 'var-existing', tenant_id: TENANT_ID, product_id: 'prod-existing', name: 'Duplo', sku: 'ACAI-550', active: true },
+    ],
+  });
+  const catalog = new CatalogService({ getAdminClient: () => db } as any);
+  // bypass category lookup quickly via harness override:
+  (catalog as any).get = async (table: string, _t: string, id: string) => {
+    if (table === 'catalog_categories') return { id, active: true };
+    if (table === 'catalog_variants') return { id, product_id: 'prod-other', sku: 'OLD' };
+    return { id, tenant_id: TENANT_ID, name: 'Outro Produto', status: 'draft' };
+  };
+
+  await assert.rejects(
+    () =>
+      catalog.createProduct(TENANT_ID, {
+        name: 'Outro Burger',
+        category_id: 'cat-1',
+        internal_code: 'burg-01',
+      }),
+    ConflictException,
+  );
+
+  await assert.rejects(
+    () =>
+      catalog.createVariant(TENANT_ID, 'prod-other', {
+        name: '550ml',
+        sku: 'acai-550',
+        price_cents: 2500,
+        active: true,
+        position: 0,
+      }),
+    ConflictException,
+  );
+});
+
 

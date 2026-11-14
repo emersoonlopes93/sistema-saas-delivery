@@ -16,6 +16,7 @@ import {
   bind99FoodShopSchema,
   integrationEventsQuerySchema,
   integrationMappingsQuerySchema,
+  resolveUnmappedOrderItemSchema,
   simulate99FoodOrderSchema,
   start99FoodAuthorizationSchema,
   syncAvailabilitySchema,
@@ -311,6 +312,42 @@ export class IntegrationsController {
     @Param('jobId', ParseUUIDPipe) jobId: string,
   ) {
     return this.integrations.retrySyncJob(tenant.id, store.id, user.id, jobId);
+  }
+
+  @Get('unmapped-items')
+  @RequirePermissions(Permissions.INTEGRATIONS_VIEW)
+  async listUnmappedItems(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @Query('orderId') orderId?: string,
+  ) {
+    const trimmedOrderId =
+      typeof orderId === 'string' && orderId.trim().length > 0 ? orderId.trim() : undefined;
+    if (
+      trimmedOrderId &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedOrderId)
+    ) {
+      throw new BadRequestException('Identificador de pedido inválido');
+    }
+    return this.integrations.listUnmappedOrderItems(tenant.id, store.id, trimmedOrderId);
+  }
+
+  @Post('unmapped-items/resolve')
+  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
+  async resolveUnmappedItem(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+    @Body() body: unknown,
+  ) {
+    const parsed = resolveUnmappedOrderItemSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Dados inválidos para resolver item do pedido',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.integrations.resolveUnmappedOrderItem(tenant.id, store.id, user.id, parsed.data);
   }
 }
 

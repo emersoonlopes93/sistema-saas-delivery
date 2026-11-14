@@ -75,7 +75,18 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const [integrationsEnabled, setIntegrationsEnabled] = React.useState(false);
   const [loading, setLoading] = React.useState(true); const [error, setError] = React.useState('');
   const [collapsed, setCollapsed] = React.useState(false); const [drawer, setDrawer] = React.useState(false);
-  const [menuOpen, setMenuOpen] = React.useState(false); const [catalogOpen, setCatalogOpen] = React.useState(true);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [openGroups, setOpenGroups] = React.useState<Record<string, boolean>>({
+    overview: true,
+    catalog: true,
+    operations: true,
+    inventory: true,
+    finance: false,
+    marketing: false,
+    integrations: true,
+    settings: true,
+    advanced: false,
+  });
   const dialogRef = React.useRef<HTMLDialogElement>(null);
   const reload = React.useCallback(async () => {
     setLoading(true); setError('');
@@ -130,53 +141,140 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     await reload(); router.push('/dashboard');
   }
   async function logout() { await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
-  const nav = [
-    { href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: true },
-    { href: '/pos', label: 'PDV de balcão', icon: Calculator, show: posEnabled && can(Permissions.POS_ACCESS) },
-    { href: '/kds', label: 'KDS cozinha', icon: ChefHat, show: kdsEnabled && can(Permissions.KDS_VIEW) },
-    { href: '/orders', label: 'Central de pedidos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.ORDERS_VIEW) },
-    { href: '/deliveries', label: 'Entregas', icon: Truck, show: catalogEnabled && can(Permissions.DELIVERIES_VIEW) },
-    { href: '/customers', label: 'Clientes', icon: Users, show: catalogEnabled && can(Permissions.CUSTOMERS_VIEW) },
-    { href: '/payments', label: 'Pagamentos', icon: CreditCard, show: catalogEnabled && can(Permissions.CASH_VIEW) },
-    { href: '/cash', label: 'Caixa', icon: Wallet, show: catalogEnabled && can(Permissions.CASH_VIEW) },
-    { href: '/inventory', label: 'Estoque', icon: Boxes, show: inventoryEnabled && can(Permissions.INVENTORY_VIEW) },
-    { href: '/finance', label: 'Resumo financeiro', icon: BarChart3, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-    { href: '/finance/payables', label: 'Contas a pagar', icon: ArrowUpCircle, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-    { href: '/finance/receivables', label: 'Contas a receber', icon: ArrowDownCircle, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-    { href: '/finance/reconciliation', label: 'Conciliação', icon: Scale, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-    { href: '/finance/cash-flow', label: 'Fluxo de caixa', icon: TrendingUp, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-    { href: '/finance/dre', label: 'DRE operacional', icon: FileSpreadsheet, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-    { href: '/marketing', label: 'Visão geral', icon: Sparkles, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
-    { href: '/marketing/coupons', label: 'Cupons', icon: TicketPercent, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
-    { href: '/marketing/loyalty', label: 'Cashback e pontos', icon: Award, show: crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW) },
-    { href: '/marketing/segments', label: 'Segmentos e campanhas', icon: Megaphone, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
-    { href: '/integrations', label: 'Integrações', icon: Plug, show: integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW) },
-    { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-    { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-    { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-    { href: '/settings', label: 'Configurações', icon: Settings2, show: catalogEnabled && (can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_UPDATE) || can(Permissions.TENANT_UPDATE) || can(Permissions.TENANT_VIEW) || can(Permissions.STORE_VIEW) || can(Permissions.TENANT_MEMBERS_MANAGE)) },
-    { href: '/catalog/maintenance', label: 'Manutenção', icon: Settings2, show: catalogEnabled && can(Permissions.CATALOG_STORAGE_MAINTAIN) },
+  const navGroups = [
+    {
+      id: 'overview',
+      title: 'Visão geral',
+      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: true }],
+    },
+    {
+      id: 'catalog',
+      title: 'Cardápio',
+      items: [
+        { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+      ],
+    },
+    {
+      id: 'operations',
+      title: 'Operação',
+      items: [
+        { href: '/orders', label: 'Central de pedidos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.ORDERS_VIEW) },
+        { href: '/pos', label: 'PDV', icon: Calculator, show: posEnabled && can(Permissions.POS_ACCESS) },
+        { href: '/kds', label: 'KDS', icon: ChefHat, show: kdsEnabled && can(Permissions.KDS_VIEW) },
+        { href: '/deliveries', label: 'Entregas', icon: Truck, show: catalogEnabled && can(Permissions.DELIVERIES_VIEW) },
+        { href: '/customers', label: 'Clientes', icon: Users, show: catalogEnabled && can(Permissions.CUSTOMERS_VIEW) },
+        { href: '/payments', label: 'Pagamentos', icon: CreditCard, show: catalogEnabled && can(Permissions.CASH_VIEW) },
+        { href: '/cash', label: 'Caixa', icon: Wallet, show: catalogEnabled && can(Permissions.CASH_VIEW) },
+      ],
+    },
+    {
+      id: 'inventory',
+      title: 'Estoque',
+      items: [{ href: '/inventory', label: 'Estoque', icon: Boxes, show: inventoryEnabled && can(Permissions.INVENTORY_VIEW) }],
+    },
+    {
+      id: 'finance',
+      title: 'Financeiro',
+      items: [
+        { href: '/finance', label: 'Visão geral', icon: BarChart3, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/payables', label: 'Contas a pagar', icon: ArrowUpCircle, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/receivables', label: 'Contas a receber', icon: ArrowDownCircle, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/reconciliation', label: 'Conciliação', icon: Scale, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/cash-flow', label: 'Fluxo de caixa', icon: TrendingUp, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/dre', label: 'DRE', icon: FileSpreadsheet, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+      ],
+    },
+    {
+      id: 'marketing',
+      title: 'Marketing & Fidelidade',
+      items: [
+        { href: '/marketing', label: 'Visão geral', icon: Sparkles, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
+        { href: '/marketing/coupons', label: 'Cupons', icon: TicketPercent, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
+        { href: '/marketing/loyalty', label: 'Cashback e pontos', icon: Award, show: crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW) },
+        { href: '/marketing/segments', label: 'Segmentos e campanhas', icon: Megaphone, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
+      ],
+    },
+    {
+      id: 'integrations',
+      title: 'Integrações',
+      items: [{ href: '/integrations', label: 'Hub de Integrações', icon: Plug, show: integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW) }],
+    },
+    {
+      id: 'settings',
+      title: 'Configurações',
+      topBorder: true,
+      items: [
+        {
+          href: '/settings',
+          label: 'Configurações',
+          icon: Settings2,
+          show: catalogEnabled && (can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_UPDATE) || can(Permissions.TENANT_UPDATE) || can(Permissions.TENANT_VIEW) || can(Permissions.STORE_VIEW) || can(Permissions.TENANT_MEMBERS_MANAGE)),
+        },
+      ],
+    },
+    {
+      id: 'advanced',
+      title: 'Ferramentas avançadas',
+      topBorder: true,
+      items: [{ href: '/catalog/maintenance', label: 'Manutenção e diagnósticos', icon: Settings2, show: catalogEnabled && can(Permissions.CATALOG_STORAGE_MAINTAIN) }],
+    },
   ];
-  const visibleNav = nav.filter(item => item.show);
+  const visibleGroups = navGroups
+    .map(group => ({ ...group, items: group.items.filter(item => item.show) }))
+    .filter(group => group.items.length > 0);
+  const visibleNav = visibleGroups.flatMap(group => group.items);
   const activeNav = visibleNav.find(item => item.href === pathname)
     ?? [...visibleNav]
         .filter(item => pathname.startsWith(`${item.href}/`))
         .sort((a, b) => b.href.length - a.href.length)[0]
     ?? null;
-  const isCatalogActive = !!activeNav && activeNav.href.startsWith('/catalog/') && activeNav.href !== '/catalog/maintenance';
+  const activeGroupId = visibleGroups.find(group => group.items.some(item => item.href === activeNav?.href))?.id ?? null;
+  React.useEffect(() => {
+    if (!activeGroupId) return;
+    setOpenGroups(prev => (prev[activeGroupId] ? prev : { ...prev, [activeGroupId]: true }));
+  }, [activeGroupId]);
+  const toggleGroup = (groupId: string) => setOpenGroups(prev => ({ ...prev, [groupId]: !prev[groupId] }));
   const breadcrumb = getBreadcrumbLabel(pathname);
   const sidebar = (compact: boolean) => <div className="flex h-full flex-col bg-card">
     <div className={`flex h-20 items-center border-b border-border px-5 ${compact ? 'justify-center' : 'gap-3'}`}><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground"><UtensilsCrossed className="h-5 w-5" /></span>{!compact && <div className="min-w-0"><p className="text-sm font-bold tracking-tight">Gestão Delivery</p><p className="text-xs text-muted-foreground">Painel do estabelecimento</p></div>}</div>
-    <nav aria-label="Navegação principal" className="flex-1 overflow-y-auto px-3 py-6">
-      {!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Visão geral</p>}
-      {nav.filter(item => item.show && item.href === '/dashboard').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}
-      {nav.some(item => item.show && (item.href === '/pos' || item.href === '/kds' || item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers' || item.href === '/payments' || item.href === '/cash' || item.href === '/inventory')) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Operação</p>}{nav.filter(item => item.show && (item.href === '/pos' || item.href === '/kds' || item.href === '/orders' || item.href === '/deliveries' || item.href === '/customers' || item.href === '/payments' || item.href === '/cash' || item.href === '/inventory')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
-      {nav.some(item => item.show && (item.href === '/finance' || item.href.startsWith('/finance/'))) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Financeiro</p>}{nav.filter(item => item.show && (item.href === '/finance' || item.href.startsWith('/finance/'))).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
-      {nav.some(item => item.show && (item.href === '/marketing' || item.href.startsWith('/marketing/'))) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Marketing & Fidelidade</p>}{nav.filter(item => item.show && (item.href === '/marketing' || item.href.startsWith('/marketing/'))).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
-      {nav.some(item => item.show && (item.href === '/integrations' || item.href.startsWith('/integrations/'))) && <div className="mt-7">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Integrações</p>}{nav.filter(item => item.show && (item.href === '/integrations' || item.href.startsWith('/integrations/'))).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
-      {catalogEnabled && can(Permissions.CATALOG_VIEW) && <><button type="button" className={`mt-7 flex w-full items-center justify-between px-3 text-left text-[11px] font-semibold uppercase tracking-widest transition-colors ${compact ? 'justify-center' : ''} ${isCatalogActive && !catalogOpen ? 'text-primary font-bold' : 'text-muted-foreground'}`} onClick={() => setCatalogOpen(v => !v)} aria-expanded={catalogOpen} aria-label={isCatalogActive && !catalogOpen ? 'Cardápio (seção ativa recolhida)' : 'Alternar navegação do cardápio'} data-active-section={isCatalogActive ? 'true' : undefined}>{compact ? <span className={isCatalogActive && !catalogOpen ? 'text-primary font-bold' : ''}>•••</span> : <><span className="flex items-center gap-1.5"><span>Cardápio</span>{isCatalogActive && !catalogOpen && <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />}</span><ChevronDown className={`h-4 w-4 transition-transform ${catalogOpen ? '' : '-rotate-90'}`} /></>}</button>{catalogOpen && <div className="mt-2 space-y-1">{nav.filter(item => item.show && item.href.startsWith('/catalog/') && item.href !== '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}</>}
-      {nav.some(item => item.show && item.href.startsWith('/settings')) && <div className="mt-7 border-t border-border pt-4">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Configurações</p>}{nav.filter(item => item.show && item.href.startsWith('/settings')).map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
-      {nav.some(item => item.show && item.href === '/catalog/maintenance') && <div className="mt-7 border-t border-border pt-4">{!compact && <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">Ferramentas avançadas</p>}{nav.filter(item => item.show && item.href === '/catalog/maintenance').map(item => <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />)}</div>}
+    <nav aria-label="Navegação principal" className="flex-1 overflow-y-auto px-3 py-5 space-y-4">
+      {visibleGroups.map(group => {
+        const isGroupActive = group.id === activeGroupId;
+        const isGroupOpen = openGroups[group.id] ?? true;
+        return (
+          <div key={group.id} data-sidebar-group={group.id} className={group.topBorder ? 'border-t border-border pt-4' : ''}>
+            <button
+              type="button"
+              onClick={() => toggleGroup(group.id)}
+              aria-expanded={isGroupOpen}
+              aria-label={isGroupActive && !isGroupOpen ? `${group.title} (seção ativa recolhida)` : `Alternar navegação de ${group.title.toLowerCase()}`}
+              data-active-section={isGroupActive ? 'true' : undefined}
+              className={`flex w-full items-center px-3 py-1 text-left text-[11px] font-semibold uppercase tracking-widest transition-colors ${compact ? 'justify-center' : 'justify-between'} ${isGroupActive && !isGroupOpen ? 'font-bold text-primary' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {compact ? (
+                <span className={isGroupActive && !isGroupOpen ? 'font-bold text-primary' : ''}>•••</span>
+              ) : (
+                <>
+                  <span className="flex items-center gap-1.5">
+                    <span>{group.title}</span>
+                    {isGroupActive && !isGroupOpen && <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />}
+                  </span>
+                  <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${isGroupOpen ? '' : '-rotate-90'}`} />
+                </>
+              )}
+            </button>
+            {isGroupOpen && (
+              <div className="mt-1.5 space-y-1">
+                {group.items.map(item => (
+                  <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </nav>
     <div className="hidden border-t border-border p-3 lg:block"><button type="button" onClick={() => setCollapsed(v => !v)} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm text-muted-foreground hover:bg-muted" aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <ChevronRight className="h-4 w-4" /> : <><ChevronLeft className="h-4 w-4" /> Recolher menu</>}</button></div>
   </div>;

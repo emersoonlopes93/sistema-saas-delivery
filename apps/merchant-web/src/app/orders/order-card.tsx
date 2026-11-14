@@ -23,11 +23,13 @@ type OrderCardProps = {
   canUpdateStatus: boolean;
   canCancel: boolean;
   canDispatchDeliveries?: boolean;
+  canResolveUnmapped?: boolean;
   nowMs: number;
   onOpenDetail: (order: OrderRecord) => void;
   onTransition: (order: OrderRecord, nextStatus: OrderOperationalStatus) => void;
   onRequestCancel: (order: OrderRecord) => void;
   onRequestAssignDriver?: (order: OrderRecord) => void;
+  onRequestResolveUnmapped?: (order: OrderRecord) => void;
   onDismissHighlight?: (orderId: string) => void;
   onDragStartOrder?: (order: OrderRecord) => void;
   onDragEndOrder?: () => void;
@@ -41,11 +43,13 @@ export function OrderCard({
   canUpdateStatus,
   canCancel,
   canDispatchDeliveries = false,
+  canResolveUnmapped = false,
   nowMs,
   onOpenDetail,
   onTransition,
   onRequestCancel,
   onRequestAssignDriver,
+  onRequestResolveUnmapped,
   onDismissHighlight,
   onDragStartOrder,
   onDragEndOrder,
@@ -70,6 +74,7 @@ export function OrderCard({
 
   return (
     <Card
+      data-testid={`order-card-${order.order_number}`}
       draggable={canDrag}
       onDragStart={(event) => {
         if (!canDrag || !onDragStartOrder) return;
@@ -103,7 +108,7 @@ export function OrderCard({
             )}
             {order.has_unmapped_items && (
               <Badge variant="destructive" className="text-[11px]">
-                Item s/ vínculo
+                Produto não encontrado no cardápio
               </Badge>
             )}
             {isNewArrival && (
@@ -196,6 +201,20 @@ export function OrderCard({
               }}
             >
               {order.assigned_driver_id ? 'Reatribuir' : 'Atribuir entregador'}
+            </Button>
+          )}
+          {order.has_unmapped_items && canResolveUnmapped && onRequestResolveUnmapped && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                onDismissHighlight?.(order.id);
+                onRequestResolveUnmapped(order);
+              }}
+            >
+              Resolver produto
             </Button>
           )}
           {cancellable && canCancel && (

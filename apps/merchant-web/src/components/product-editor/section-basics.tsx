@@ -264,12 +264,12 @@ export function SectionBasics({
           id="product-code"
           value={internalCode}
           onChange={e => onInternalCodeChange(e.target.value)}
-          placeholder="Ex: BURG-001, BEB-LATA"
+          placeholder="Ex: BURG-001, ACAI-330"
           maxLength={100}
           disabled={disabled}
         />
         <p className="text-xs text-muted-foreground">
-          Identificador para controle interno de estoque ou PDV.
+          Código único usado para controle no PDV e identificação automática em pedidos da 99Food e outros marketplaces (para produtos com múltiplos tamanhos, preencha o SKU em cada variação).
         </p>
       </div>
 

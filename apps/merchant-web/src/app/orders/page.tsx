@@ -42,17 +42,26 @@ import {
   OrderDetailModal,
   type AssignDriverTarget,
 } from './order-modals';
+import { ResolveUnmappedProductModal } from '@/components/integrations/resolve-unmapped-product-modal';
 
 type ViewMode = 'kanban' | 'list';
 const LIST_PAGE_SIZE = 20;
 const POLL_INTERVAL_MS = 5000;
 
 export default function OrdersPage() {
-  const { tenantId, storeId, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
+  const {
+    tenantId,
+    storeId,
+    integrationsEnabled,
+    loading: contextLoading,
+    error: contextError,
+    can,
+  } = useMerchantAdmin();
   const canViewOrders = can(Permissions.ORDERS_VIEW);
   const canUpdateStatus = can(Permissions.ORDERS_UPDATE_STATUS);
   const canCancel = can(Permissions.ORDERS_CANCEL);
   const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
+  const canResolveUnmapped = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
 
   const [viewMode, setViewMode] = React.useState<ViewMode>('kanban');
   const [showClosed, setShowClosed] = React.useState(true);
@@ -82,6 +91,7 @@ export default function OrdersPage() {
   const [assignTarget, setAssignTarget] = React.useState<AssignDriverTarget | null>(null);
   const [assignBusy, setAssignBusy] = React.useState(false);
   const [assignError, setAssignError] = React.useState('');
+  const [resolveOrderId, setResolveOrderId] = React.useState<string | null>(null);
   const [draggingOrder, setDraggingOrder] = React.useState<OrderRecord | null>(null);
   const [dragOverStage, setDragOverStage] = React.useState<OrderOperationalStatus | null>(null);
 
@@ -127,6 +137,7 @@ export default function OrdersPage() {
     setStoreDrivers([]);
     setAssignTarget(null);
     setAssignError('');
+    setResolveOrderId(null);
     setNotice('');
     setError('');
     setLastUpdatedAt(null);
@@ -779,11 +790,13 @@ export default function OrdersPage() {
                             canUpdateStatus={canUpdateStatus}
                             canCancel={canCancel}
                             canDispatchDeliveries={canDispatchDeliveries}
+                            canResolveUnmapped={canResolveUnmapped}
                             nowMs={nowMs}
                             onOpenDetail={(target) => void openDetail(target)}
                             onTransition={(target, next) => void transitionOrder(target, next)}
                             onRequestCancel={requestCancel}
                             onRequestAssignDriver={requestAssignDriver}
+                            onRequestResolveUnmapped={(target) => setResolveOrderId(target.id)}
                             onDismissHighlight={dismissHighlight}
                             onDragStartOrder={setDraggingOrder}
                             onDragEndOrder={() => {
@@ -822,11 +835,13 @@ export default function OrdersPage() {
                     canUpdateStatus={canUpdateStatus}
                     canCancel={canCancel}
                     canDispatchDeliveries={canDispatchDeliveries}
+                    canResolveUnmapped={canResolveUnmapped}
                     nowMs={nowMs}
                     onOpenDetail={(target) => void openDetail(target)}
                     onTransition={(target, next) => void transitionOrder(target, next)}
                     onRequestCancel={requestCancel}
                     onRequestAssignDriver={requestAssignDriver}
+                    onRequestResolveUnmapped={(target) => setResolveOrderId(target.id)}
                     onDismissHighlight={dismissHighlight}
                   />
                 ))}
@@ -864,10 +879,15 @@ export default function OrdersPage() {
         canUpdateStatus={canUpdateStatus}
         canCancel={canCancel}
         canDispatchDeliveries={canDispatchDeliveries}
+        canResolveUnmapped={canResolveUnmapped}
         onClose={() => setDetail(null)}
         onTransition={(target, next) => void transitionOrder(target, next)}
         onRequestCancel={requestCancel}
         onRequestAssignDriver={requestAssignDriver}
+        onRequestResolveUnmapped={(target) => {
+          setDetail(null);
+          setResolveOrderId(target.id);
+        }}
       />
 
       <OrderCancelModal
@@ -893,6 +913,18 @@ export default function OrdersPage() {
         }}
         onConfirm={(driverId, reason) => void handleConfirmAssignDriver(driverId, reason)}
       />
+
+      {tenantId && storeId && (
+        <ResolveUnmappedProductModal
+          open={!!resolveOrderId}
+          orderId={resolveOrderId}
+          onClose={() => setResolveOrderId(null)}
+          tenantId={tenantId}
+          storeId={storeId}
+          canManage={canResolveUnmapped}
+          onResolved={() => loadOrders(true)}
+        />
+      )}
     </div>
   );
 }

@@ -178,8 +178,10 @@ export const trigger99FoodPollSchema = z
                   .array(
                     z
                       .object({
-                        externalProductId: z.string().trim().min(1).max(120),
+                        externalProductId: z.string().trim().max(120).nullable().optional(),
                         externalVariantId: z.string().trim().max(120).nullable().optional(),
+                        externalCode: z.string().trim().max(120).nullable().optional(),
+                        sku: z.string().trim().max(120).nullable().optional(),
                         name: z.string().trim().min(1).max(180),
                         variantName: z.string().trim().max(140).nullable().optional(),
                         quantity: z.number().int().min(1).max(50),
@@ -190,6 +192,8 @@ export const trigger99FoodPollSchema = z
                           .array(
                             z.object({
                               externalModifierOptionId: z.string().trim().max(120).nullable().optional(),
+                              externalCode: z.string().trim().max(120).nullable().optional(),
+                              sku: z.string().trim().max(120).nullable().optional(),
                               name: z.string().trim().min(1).max(140),
                               quantity: z.number().int().min(1).max(50).default(1),
                               unitPriceCents: cents.default(0),
@@ -264,8 +268,10 @@ export const nine9FoodWebhookPayloadSchema = z
         items: z
           .array(
             z.object({
-              externalProductId: z.string().trim().min(1).max(120),
+              externalProductId: z.string().trim().max(120).nullable().optional(),
               externalVariantId: z.string().trim().max(120).nullable().optional(),
+              externalCode: z.string().trim().max(120).nullable().optional(),
+              sku: z.string().trim().max(120).nullable().optional(),
               name: z.string().trim().min(1).max(180),
               variantName: z.string().trim().max(140).nullable().optional(),
               quantity: z.number().int().min(1).max(50),
@@ -276,6 +282,8 @@ export const nine9FoodWebhookPayloadSchema = z
                 .array(
                   z.object({
                     externalModifierOptionId: z.string().trim().max(120).nullable().optional(),
+                    externalCode: z.string().trim().max(120).nullable().optional(),
+                    sku: z.string().trim().max(120).nullable().optional(),
                     name: z.string().trim().min(1).max(140),
                     quantity: z.number().int().min(1).max(50).default(1),
                     unitPriceCents: cents.default(0),
@@ -302,6 +310,33 @@ export const integrationMappingsQuerySchema = z.object({
   activeOnly: z.coerce.boolean().optional(),
   search: z.string().trim().max(100).optional(),
 });
+
+export const resolveUnmappedOrderItemSchema = z
+  .object({
+    orderItemId: uuid,
+    productId: uuid,
+    variantId: uuid,
+    saveMapping: z.boolean().default(true),
+    updateVariantSku: z.boolean().default(false),
+  })
+  .strict();
+export type ResolveUnmappedOrderItemInput = z.infer<typeof resolveUnmappedOrderItemSchema>;
+
+export interface UnmappedOrderItemRecord {
+  orderItemId: string;
+  orderId: string;
+  orderNumber: number;
+  provider: IntegrationProvider;
+  externalOrderId: string | null;
+  externalDisplayId: string | null;
+  externalItemId: string | null;
+  productName: string;
+  variantName: string;
+  quantity: number;
+  unitPriceCents: number;
+  totalCents: number;
+  createdAt: string;
+}
 
 export const syncAvailabilitySchema = z
   .object({

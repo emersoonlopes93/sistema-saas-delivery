@@ -4,9 +4,9 @@ import * as React from 'react';
 import Link from 'next/link';
 import {
   Activity,
+  AlertTriangle,
   ChevronDown,
   ChevronUp,
-  GitMerge,
   Plug,
   Printer,
   QrCode,
@@ -27,6 +27,7 @@ import type { IntegrationConnectionStatus, IntegrationsOverviewResponse } from '
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { Nine9FoodConnectModal } from '@/components/integrations/nine9food-connect-modal';
+import { ResolveUnmappedProductModal } from '@/components/integrations/resolve-unmapped-product-modal';
 import { apiClient } from '@/lib/api-client';
 
 const STATUS_META: Record<
@@ -54,6 +55,7 @@ export default function IntegrationsHubPage() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [resolveModalOpen, setResolveModalOpen] = React.useState(false);
   const [showAdvanced, setShowAdvanced] = React.useState(false);
 
   const canView = integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW);
@@ -110,11 +112,21 @@ export default function IntegrationsHubPage() {
   const connStatus = nine9?.status ?? 'not_configured';
   const statusMeta = STATUS_META[connStatus];
   const is99Connected = connStatus === 'connected';
+  const unmappedOrdersCount = data?.metrics.unmappedOrdersCount ?? 0;
+
+  const actionLabel =
+    connStatus === 'connected'
+      ? 'Gerenciar'
+      : connStatus === 'awaiting_authorization'
+        ? 'Continuar conexão'
+        : connStatus === 'error'
+          ? 'Verificar conexão'
+          : 'Conectar';
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Integrações"
+        title="Hub de Integrações"
         description="Conecte os canais de venda e ferramentas operacionais da sua loja com segurança."
         action={
           <Button variant="outline" size="sm" onClick={() => void load()}>
@@ -124,22 +136,47 @@ export default function IntegrationsHubPage() {
         }
       />
 
+      {unmappedOrdersCount > 0 && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-5 py-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-foreground">
+                Produto não encontrado no cardápio
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {unmappedOrdersCount} pedido(s) recebido(s) possui(em) item(ns) sem correspondência
+                automática por código/SKU. Associe o produto correspondente sem impactar o estoque.
+              </p>
+            </div>
+          </div>
+          {canManage && (
+            <Button size="sm" onClick={() => setResolveModalOpen(true)}>
+              Resolver produto
+            </Button>
+          )}
+        </div>
+      )}
+
       <div className="grid gap-4 sm:grid-cols-2">
         {/* Card 1: 99Food (Prioridade Ativa) */}
-        <Card className="border-amber-500/40 transition-shadow hover:shadow-md">
+        <Card className="min-w-0 border-amber-500/40 transition-shadow hover:shadow-md">
           <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-400 text-slate-950 font-black text-base shadow-sm">
                     99
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-base font-bold text-foreground">99Food</h2>
                     <p className="text-xs text-muted-foreground">Marketplace de delivery</p>
                   </div>
                 </div>
-                <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+                <Badge variant={statusMeta.variant} className="shrink-0">{statusMeta.label}</Badge>
               </div>
 
               <p className="text-sm text-muted-foreground leading-relaxed">
@@ -148,13 +185,13 @@ export default function IntegrationsHubPage() {
               </p>
 
               {is99Connected && nine9?.externalStoreName && (
-                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                <p className="break-words text-xs font-medium text-emerald-700 dark:text-emerald-300">
                   Loja vinculada: {nine9.externalStoreName}
                 </p>
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
               <span className="text-xs text-muted-foreground">
                 {data && data.metrics.totalExternalOrders > 0
                   ? `${data.metrics.totalExternalOrders} pedido(s) recebido(s)`
@@ -165,27 +202,27 @@ export default function IntegrationsHubPage() {
                 variant={is99Connected ? 'outline' : 'primary'}
                 onClick={() => setModalOpen(true)}
               >
-                {is99Connected || connStatus === 'error' ? 'Gerenciar' : 'Conectar 99Food'}
+                {actionLabel}
               </Button>
             </div>
           </CardContent>
         </Card>
 
         {/* Card 2: iFood (Planejado) */}
-        <Card className="opacity-85">
+        <Card className="min-w-0 opacity-85">
           <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
                     <ShoppingBag className="h-5 w-5" />
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-base font-bold text-foreground">iFood</h2>
                     <p className="text-xs text-muted-foreground">Marketplace de delivery</p>
                   </div>
                 </div>
-                <Badge variant="outline">Planejado</Badge>
+                <Badge variant="outline" className="shrink-0">Planejado</Badge>
               </div>
 
               <p className="text-sm text-muted-foreground leading-relaxed">
@@ -193,7 +230,7 @@ export default function IntegrationsHubPage() {
               </p>
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
               <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
               <Button size="sm" variant="outline" disabled>
                 Em breve
@@ -203,22 +240,22 @@ export default function IntegrationsHubPage() {
         </Card>
 
         {/* Card 3: Pix e Gateways (Planejado) */}
-        <Card className="opacity-85">
+        <Card className="min-w-0 opacity-85">
           <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                     <QrCode className="h-5 w-5" />
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-base font-bold text-foreground">
                       Pix e Gateways de Pagamento
                     </h2>
                     <p className="text-xs text-muted-foreground">Pagamentos digitais</p>
                   </div>
                 </div>
-                <Badge variant="outline">Planejado</Badge>
+                <Badge variant="outline" className="shrink-0">Planejado</Badge>
               </div>
 
               <p className="text-sm text-muted-foreground leading-relaxed">
@@ -226,7 +263,7 @@ export default function IntegrationsHubPage() {
               </p>
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
               <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
               <Button size="sm" variant="outline" disabled>
                 Em breve
@@ -236,20 +273,20 @@ export default function IntegrationsHubPage() {
         </Card>
 
         {/* Card 4: Impressoras Térmicas (Planejado) */}
-        <Card className="opacity-85">
+        <Card className="min-w-0 opacity-85">
           <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
-            <div className="space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
                   <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-500/15 text-slate-600 dark:text-slate-300">
                     <Printer className="h-5 w-5" />
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-base font-bold text-foreground">Impressoras Térmicas</h2>
                     <p className="text-xs text-muted-foreground">Cozinha e balcão</p>
                   </div>
                 </div>
-                <Badge variant="outline">Planejado</Badge>
+                <Badge variant="outline" className="shrink-0">Planejado</Badge>
               </div>
 
               <p className="text-sm text-muted-foreground leading-relaxed">
@@ -257,7 +294,7 @@ export default function IntegrationsHubPage() {
               </p>
             </div>
 
-            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
               <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
               <Button size="sm" variant="outline" disabled>
                 Em breve
@@ -293,8 +330,8 @@ export default function IntegrationsHubPage() {
                     <p className="mt-1 text-lg font-bold">{data.metrics.totalExternalOrders}</p>
                   </div>
                   <div className="rounded-xl border border-border bg-muted/30 p-3">
-                    <p className="text-xs text-muted-foreground">Produtos associados</p>
-                    <p className="mt-1 text-lg font-bold">{data.metrics.mappedProductsCount}</p>
+                    <p className="text-xs text-muted-foreground">Itens aguardando vínculo</p>
+                    <p className="mt-1 text-lg font-bold">{data.metrics.unmappedOrdersCount}</p>
                   </div>
                   <div className="rounded-xl border border-border bg-muted/30 p-3">
                     <p className="text-xs text-muted-foreground">Pendências de sincronização</p>
@@ -306,12 +343,16 @@ export default function IntegrationsHubPage() {
               )}
 
               <div className="flex flex-wrap gap-2">
-                <Link href="/integrations/mappings">
-                  <Button variant="outline" size="sm">
-                    <GitMerge className="mr-1.5 h-4 w-4" />
-                    Mapear produtos do cardápio
+                {unmappedOrdersCount > 0 && canManage && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setResolveModalOpen(true)}
+                  >
+                    <AlertTriangle className="mr-1.5 h-4 w-4 text-amber-500" />
+                    Resolver produto
                   </Button>
-                </Link>
+                )}
                 <Link href="/integrations/events">
                   <Button variant="outline" size="sm">
                     <Activity className="mr-1.5 h-4 w-4" />
@@ -334,6 +375,17 @@ export default function IntegrationsHubPage() {
           canManage={canManage}
           canSync={canSync}
           onUpdated={load}
+        />
+      )}
+
+      {tenantId && storeId && (
+        <ResolveUnmappedProductModal
+          open={resolveModalOpen}
+          onClose={() => setResolveModalOpen(false)}
+          tenantId={tenantId}
+          storeId={storeId}
+          canManage={canManage}
+          onResolved={load}
         />
       )}
     </div>

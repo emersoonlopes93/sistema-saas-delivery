@@ -1,14 +1,12 @@
 'use client';
 
 import * as React from 'react';
-import Link from 'next/link';
 import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   ExternalLink,
-  GitMerge,
   Loader2,
   RefreshCw,
   Settings2,
@@ -549,13 +547,9 @@ export function Nine9FoodConnectModal({
                     />
                   </label>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
-                    <Link
-                      href="/integrations/mappings"
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
-                    >
-                      <GitMerge className="h-3.5 w-3.5" />
-                      Associar itens do cardápio
-                    </Link>
+                    <span className="text-xs text-muted-foreground">
+                      Os produtos são identificados pelo SKU cadastrado no Cardápio.
+                    </span>
                     <Button type="submit" size="sm" disabled={busy}>
                       Salvar preferências
                     </Button>

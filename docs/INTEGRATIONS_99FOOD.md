@@ -52,3 +52,27 @@ Enquanto a loja operar com `mode = 'sandbox_simulation'`, o sistema exibe explic
 - **Financeiro / Caixa / DRE:** Pedidos `source = '99food'` com liquidação online da plataforma (`external_payment_type = 'platform_online'`) registram `platform_fee_cents` e `platform_net_cents` sem movimentar o caixa físico (`cash_sessions` / `cash_movements`), evitando distorção de gaveta de dinheiro ou dupla contagem no DRE.
 - **Estoque (CMV / Ficha Técnica):** Pedidos importados da 99Food mapeiam `product_id` / `variant_id` / `modifier_option_id` e reutilizam `apply_order_inventory_consumption` nas transições de preparo/aceite exatamente como pedidos próprios; itens não mapeados são sinalizados com `has_unmapped_items = true` sem substituição silenciosa por outro produto.
 
+---
+
+## 5. Evolução MVP-10.1 — Onboarding Self-Service e Identificação Determinística
+
+### 5.1 Autorização Oficial e Endpoints 99Food
+- Credenciais de plataforma (`NINE9FOOD_OPENPLATFORM_APP_ID`, `NINE9FOOD_OPENPLATFORM_APP_SECRET`, `NINE9FOOD_WEBHOOK_SIGNING_SECRET`) permanecem exclusivamente no servidor, sem solicitação de segredos ou URLs técnicas ao tenant.
+- `Nine9FoodAdapter.getBaseUrl` utiliza `https://openapi.99food.com` como endpoint oficial da API 99Food e ignora overrides legados apontando para `openplatform.99app.com`.
+- Fluxo self-service protegido por nonce (`start` -> autorização oficial -> `verify` -> `bind`), com bloqueio de replay e conflito cross-tenant (`409`).
+
+### 5.2 Identificação Automática Determinística (`IntegrationCatalogResolver`)
+- Aplicada em `IntegrationsService.importNewExternalOrder` (reutilizável por `99food` e futuros conectores como `ifood`) dentro do escopo estrito `(tenantId, storeId)`:
+  1. Verifica vínculo explícito ativo (`integration_product_mappings`).
+  2. Caso contrário, resolve deterministicamente por correspondência exata (nunca por nome aproximado):
+     - Prioridade 1: `catalog_variants.sku` ativo e disponível na loja (`catalog_store_variants`).
+     - Prioridade 2: `catalog_products.internal_code` apenas quando o produto está `active` e possui exatamente 1 variação ativa disponível na loja (produtos com múltiplas variações exigem `sku` por variação, evitando adivinhação).
+  3. Rejeita códigos duplicados (`duplicate_code`), ausentes (`missing_code`), produtos/variações inativos (`inactive_product`) ou indisponíveis na loja (`unavailable_in_store`).
+  4. `CatalogService` valida unicidade case-insensitive por tenant de `catalog_products.internal_code` e `catalog_variants.sku` ao criar/editar produtos e variações (`409 ConflictException`).
+
+### 5.3 Tratamento de Exceção e UX do Hub
+- Itens não identificados permanecem preservados no pedido (`order_items.is_unmapped = true`, `orders.has_unmapped_items = true`) sem alterar preços externos e sem baixa incorreta de estoque.
+- Endpoints `GET /api/integrations/unmapped-items` e `POST /api/integrations/unmapped-items/resolve` alimentam o modal `ResolveUnmappedProductModal`, acionado tanto pelo banner contextual `"Produto não encontrado no cardápio"` no **Hub de Integrações** (`/integrations`) quanto pelos cards/detalhes da **Central de Pedidos** (`/orders`).
+- Navegação principal em `MerchantAdminShell` reorganizada em 9 seções recolhíveis (`Visão geral`, `Cardápio`, `Operação`, `Estoque`, `Financeiro`, `Marketing & Fidelidade`, `Integrações` com item único **Hub de Integrações**, `Configurações`, `Ferramentas avançadas`), removendo `/integrations/mappings` do fluxo normal do tenant (mantido apenas como rota legada/fallback).
+
+
