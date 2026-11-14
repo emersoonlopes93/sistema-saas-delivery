@@ -38,7 +38,7 @@ Cada funcionalidade de alto nível do sistema é governada por um identificador 
 | `inventory` | Controle de Estoque | Fichas técnicas, insumos, CMV e alertas | Gestão | `catalog` |
 | `finance` | Gestão Financeira | Contas a pagar/receber, conciliação e DRE | Gestão | `orders` |
 | `crm_loyalty` | CRM & Fidelidade | Cupons, cashback, histórico e campanhas | Marketing | `orders` |
-| `integrations` | Hub de Integrações | iFood, WhatsApp, Impressoras e Webhooks | Conectividade | `orders` |
+| `integrations` | Hub de Integrações | Prioridade 1: 99Food; Prioridade 2: iFood; Prioridade 3: Gateways Pix; Prioridade 4: Impressoras ESC/POS | Conectividade | `orders` |
 | `ai_agents` | Agentes de IA | Atendente virtual WhatsApp e assistente gerencial | Inovação | `integrations` |
 
 ---

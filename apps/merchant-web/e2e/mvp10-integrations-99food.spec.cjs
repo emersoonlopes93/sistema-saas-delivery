@@ -1,0 +1,320 @@
+const { test, expect } = require('@playwright/test');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+
+const api = 'http://127.0.0.1:3001/api';
+const authProxy = 'http://127.0.0.1:55443/auth/v1';
+const commercialRest = 'http://127.0.0.1:55444';
+
+const PLAN_IDS = {
+  enterprise: 'c0000000-0000-0000-0000-000000000003',
+};
+
+const localOnly = (route) =>
+  ['localhost', '127.0.0.1'].includes(new URL(route.request().url()).hostname)
+    ? route.continue()
+    : route.abort('blockedbyclient');
+
+const unique = (prefix) => `${prefix}-${crypto.randomBytes(4).toString('hex')}`;
+
+const authHeaders = (token, tenant, store) => ({
+  authorization: `Bearer ${token}`,
+  'x-tenant-id': tenant,
+  ...(store ? { 'x-store-id': store } : {}),
+});
+
+function serviceHeaders(extra = {}) {
+  const key = process.env.GEO_SERVICE;
+  if (!key) throw new Error('GEO_SERVICE env var required');
+  return {
+    apikey: key,
+    authorization: `Bearer ${key}`,
+    'content-type': 'application/json',
+    ...extra,
+  };
+}
+
+async function passwordLogin(request, email, password) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await request.post(`${authProxy}/token?grant_type=password`, {
+      headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY },
+      data: { email, password },
+      timeout: 60000,
+    });
+    if (res.status() === 200) {
+      return (await res.json()).access_token;
+    }
+    if (attempt < 2 && res.status() >= 500) {
+      await new Promise((r) => setTimeout(r, 1500));
+      continue;
+    }
+    expect(res.status()).toBe(200);
+  }
+}
+
+async function upgradeTenantPlanToEnterprise(request, tenantId) {
+  const res = await request.patch(
+    `${commercialRest}/subscriptions?tenant_id=eq.${tenantId}`,
+    {
+      headers: serviceHeaders({ Prefer: 'return=representation' }),
+      data: { plan_id: PLAN_IDS.enterprise },
+    },
+  );
+  expect(res.ok()).toBe(true);
+}
+
+test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -> Central Kanban -> KDS -> Outbound Sync', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(420000);
+  const users = JSON.parse(fs.readFileSync(process.env.MVP_P1_USERS_FILE, 'utf8'));
+  const owner = users[0];
+  const secondOwner = users[2];
+
+  const ownerToken = await passwordLogin(request, owner.email, owner.password);
+  const secondOwnerToken = await passwordLogin(request, secondOwner.email, secondOwner.password);
+
+  // 1. Onboarding Tenant A + Tenant B e upgrade Enterprise para liberar 'integrations'
+  const slugA = unique('loja-99food');
+  const obARes = await request.post(`${api}/onboarding`, {
+    headers: { authorization: `Bearer ${ownerToken}` },
+    data: {
+      tenant: { name: 'Pizzaria 99Food E2E', slug: slugA },
+      store: {
+        name: 'Matriz 99Food',
+        slug: unique('matriz'),
+        phone: '11988887777',
+        address: { city: 'São Paulo', state: 'SP' },
+      },
+    },
+  });
+  expect(obARes.status()).toBe(201);
+  const obA = await obARes.json();
+  const tenantId = obA.tenant.id;
+  const storeId = obA.store.id;
+
+  await upgradeTenantPlanToEnterprise(request, tenantId);
+
+  const slugB = unique('outra-loja');
+  const obBRes = await request.post(`${api}/onboarding`, {
+    headers: { authorization: `Bearer ${secondOwnerToken}` },
+    data: {
+      tenant: { name: 'Outra Loja Isolada', slug: slugB },
+      store: {
+        name: 'Filial B',
+        slug: unique('filial-b'),
+        phone: '11977776666',
+        address: { city: 'São Paulo', state: 'SP' },
+      },
+    },
+  });
+  expect(obBRes.status()).toBe(201);
+  const obB = await obBRes.json();
+
+  // Isolamento multi-tenant
+  const crossTenantRes = await request.get(`${api}/integrations/overview`, {
+    headers: authHeaders(secondOwnerToken, tenantId, storeId),
+  });
+  expect(crossTenantRes.status()).toBe(403);
+
+  // 2. Criar categoria, produto e variação internos para mapear com SKU 99Food
+  const catRes = await request.post(`${api}/catalog/categories`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: { name: 'Pizzas 99Food', slug: unique('pizzas-99food'), position: 0, active: true },
+  });
+  expect(catRes.status()).toBe(201);
+  const cat = await catRes.json();
+
+  const prodRes = await request.post(`${api}/catalog/products`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: {
+      category_id: cat.id,
+      name: 'Pizza Calabresa 99Food',
+      description: 'Pizza padrão E2E',
+      status: 'draft',
+      position: 0,
+    },
+  });
+  expect(prodRes.status()).toBe(201);
+  const prod = await prodRes.json();
+
+  const varRes = await request.post(`${api}/catalog/products/${prod.id}/variants`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: { name: 'Grande', sku: 'PIZZA-CAL-G', price_cents: 4990, active: true, position: 0 },
+  });
+  expect(varRes.status()).toBe(201);
+  const variant = await varRes.json();
+  const variantId = variant.id;
+
+  // 3. Configurar conexão 99Food (garantindo que secrets nunca vazem)
+  const webhookSecret = 'wh-secret-99food-e2e-2026';
+  const externalStoreId = `ext-store-${unique('99f')}`;
+  const connRes = await request.put(`${api}/integrations/99food/connection`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: {
+      enabled: true,
+      environment: 'sandbox',
+      mode: 'sandbox_simulation',
+      externalStoreId,
+      externalStoreName: 'Pizzaria 99Food Oficial',
+      clientSecret: 'client-secret-masked-test',
+      webhookSecret,
+      autoAcceptOrders: false,
+      pollingEnabled: true,
+      syncMenuAvailability: true,
+      defaultDeliveryFeeCents: 600,
+      providerFeeRateBps: 1200,
+      markAuthorized: true,
+    },
+  });
+  expect(connRes.status()).toBe(200);
+  const conn = await connRes.json();
+  expect(conn.status).toBe('connected');
+  expect(conn.hasWebhookSecret).toBe(true);
+  expect(JSON.stringify(conn)).not.toContain(webhookSecret);
+  expect(JSON.stringify(conn)).not.toContain('client-secret-masked-test');
+
+  // 4. Criar mapeamento SKU 99Food -> Produto/Variação interno
+  const mapRes = await request.post(`${api}/integrations/mappings`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: {
+      provider: '99food',
+      externalProductId: '99F-PIZZA-CAL-G',
+      externalProductName: 'Calabresa Especial (99Food)',
+      productId: prod.id,
+      variantId,
+      active: true,
+    },
+  });
+  expect(mapRes.status()).toBe(201);
+
+  // 5. Webhook sem assinatura deve ser rejeitado (401)
+  const extEventId = `evt-99f-${unique('e2e')}`;
+  const extOrderId = `99F-ORD-${unique('e2e')}`;
+  const webhookBody = {
+    eventId: extEventId,
+    eventType: 'ORDER_CREATED',
+    externalStoreId,
+    occurredAt: new Date().toISOString(),
+    order: {
+      externalOrderId: extOrderId,
+      displayId: '99F-001',
+      fulfillmentType: 'delivery',
+      paymentType: 'platform_online',
+      paymentMethod: 'pix',
+      customerName: 'Cliente Teste 99Food',
+      deliveryAddressText: 'Av. Brasil, 500 - Centro',
+      subtotalCents: 4990,
+      deliveryFeeCents: 600,
+      discountCents: 0,
+      totalCents: 5590,
+      items: [
+        {
+          externalProductId: '99F-PIZZA-CAL-G',
+          name: 'Calabresa Especial (99Food)',
+          quantity: 1,
+          unitPriceCents: 4990,
+          totalCents: 4990,
+          modifiers: [],
+        },
+      ],
+    },
+  };
+  const rawWebhookBody = JSON.stringify(webhookBody);
+
+  const unauthRes = await request.post(`${api}/public/integrations/99food/webhook/${conn.id}`, {
+    headers: { 'content-type': 'application/json' },
+    data: rawWebhookBody,
+  });
+  expect(unauthRes.status()).toBe(401);
+
+  // 6. Webhook assinado HMAC-SHA256 importa pedido com sucesso
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig =
+    'sha256=' +
+    crypto.createHmac('sha256', webhookSecret).update(`${ts}.${rawWebhookBody}`, 'utf8').digest('hex');
+
+  const hookRes = await request.post(`${api}/public/integrations/99food/webhook/${conn.id}`, {
+    headers: {
+      'content-type': 'application/json',
+      'x-99food-timestamp': ts,
+      'x-99food-signature': sig,
+    },
+    data: rawWebhookBody,
+  });
+  expect(hookRes.status()).toBe(200);
+  const hookJson = await hookRes.json();
+  expect(hookJson.status).toBe('processed');
+  expect(hookJson.idempotentHit).toBe(false);
+  const importedOrderNumber = hookJson.orderNumber;
+  expect(importedOrderNumber).toBeGreaterThan(0);
+
+  // 7. Reenvio duplicado -> duplicate_ignored sem duplicar pedido
+  const replayRes = await request.post(`${api}/public/integrations/99food/webhook/${conn.id}`, {
+    headers: {
+      'content-type': 'application/json',
+      'x-99food-timestamp': ts,
+      'x-99food-signature': sig,
+    },
+    data: rawWebhookBody,
+  });
+  expect(replayRes.status()).toBe(200);
+  const replayJson = await replayRes.json();
+  expect(replayJson.status).toBe('duplicate_ignored');
+  expect(replayJson.idempotentHit).toBe(true);
+
+  // 8. Autenticar na UI Merchant Web e validar /integrations, /orders e /kds
+  await page.route('**/*', localOnly);
+  await page.goto('http://127.0.0.1:3000/login');
+  await page.getByLabel('E-mail').fill(owner.email);
+  await page.getByLabel('Senha').fill(owner.password);
+  await page.getByRole('button', { name: /Entrar/i }).click();
+  await page.waitForURL('**/dashboard', { timeout: 90000 });
+
+  await page.evaluate(
+    ([t, s]) => {
+      localStorage.setItem('saas_tenant_id', t);
+      localStorage.setItem('saas_store_id', s);
+    },
+    [tenantId, storeId],
+  );
+
+  // 8a. Hub Overview + Prioridades
+  await page.goto('http://127.0.0.1:3000/integrations');
+  await expect(page.getByText('Hub de Integrações Externas')).toBeVisible({ timeout: 60000 });
+  await expect(page.getByText('Integração Oficial 99Food')).toBeVisible({ timeout: 60000 });
+  await expect(page.getByText('iFood (Roadmap Próxima Etapa)')).toBeVisible({ timeout: 60000 });
+
+  // 8b. Central Kanban -> Badge 99Food + Aceitar pedido
+  await page.goto('http://127.0.0.1:3000/orders');
+  await expect(page.getByTestId(`order-source-99food-${importedOrderNumber}`)).toBeVisible({ timeout: 60000 });
+  await page.getByRole('button', { name: 'Aceitar' }).first().click();
+
+  // 8c. KDS Cozinha -> Badge 99Food + Iniciar preparo -> Pronto
+  await page.goto('http://127.0.0.1:3000/kds');
+  await expect(page.getByTestId(`kds-source-99food-${importedOrderNumber}`)).toBeVisible({ timeout: 60000 });
+  await page.getByTestId(`kds-start-${importedOrderNumber}`).click();
+  await expect(page.getByTestId(`kds-ready-${importedOrderNumber}`)).toBeVisible({ timeout: 60000 });
+  await page.getByTestId(`kds-ready-${importedOrderNumber}`).click();
+  await expect(page.getByTestId(`kds-order-${importedOrderNumber}`)).toContainText('Pronto', { timeout: 60000 });
+
+  // 9. Confirmar fila de sincronização de saída gravada e eventos auditados
+  const syncJobsRes = await request.get(`${api}/integrations/sync-jobs?provider=99food`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+  });
+  expect(syncJobsRes.status()).toBe(200);
+  const syncJobs = await syncJobsRes.json();
+  const actions = (syncJobs.items || []).map((j) => j.targetExternalStatus);
+  expect(actions).toContain('confirm');
+  expect(actions).toContain('preparing');
+  expect(actions).toContain('readyForPickup');
+
+  // 10. Verificar /integrations/events na UI
+  await page.goto('http://127.0.0.1:3000/integrations/events');
+  await expect(page.getByText(extEventId)).toBeVisible({ timeout: 60000 });
+
+  // Silenciar variável obB se não usada além de isolamento
+  expect(obB.tenant.id).not.toBe(tenantId);
+});
+

@@ -1,0 +1,555 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { Permissions } from '@saas/permissions';
+import { Nine9FoodAdapter } from './modules/integrations/nine9food.adapter.js';
+import { IntegrationsService } from './modules/integrations/integrations.service.js';
+import { IntegrationsController } from './modules/integrations/integrations.controller.js';
+import { MODULE_KEY } from './core/guards/entitlements.guard.js';
+import { PERMISSIONS_KEY } from './core/guards/permissions.guard.js';
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111';
+const STORE_ID = '22222222-2222-4222-8222-222222222222';
+const CONN_ID = '33333333-3333-4333-8333-333333333333';
+const USER_ID = '44444444-4444-4444-8444-444444444444';
+const PRODUCT_ID = '55555555-5555-4555-8555-555555555555';
+const VARIANT_ID = '66666666-6666-4666-8666-666666666666';
+
+function createBuilder(result: { data: any; error: any; count?: number | null }) {
+  const b: any = {
+    select: () => b,
+    insert: () => b,
+    update: () => b,
+    upsert: () => b,
+    delete: () => b,
+    eq: () => b,
+    is: () => b,
+    neq: () => b,
+    in: () => b,
+    or: () => b,
+    gte: () => b,
+    lte: () => b,
+    lt: () => b,
+    order: () => b,
+    range: () => b,
+    limit: () => b,
+    maybeSingle: async () => result,
+    single: async () => result,
+    then: (resolve: (v: any) => void) => resolve(result),
+  };
+  return b;
+}
+
+test('Nine9FoodAdapter verifies HMAC-SHA256 webhook signatures cleanly and rejects tampering/missing/expired headers', () => {
+  const adapter = new Nine9FoodAdapter();
+  const secret = 'super-webhook-secret-99food';
+  const rawBody = JSON.stringify({ eventId: 'evt-1', eventType: 'ORDER_CREATED' });
+  const nowTs = String(Math.floor(Date.now() / 1000));
+  const sig = adapter.computeWebhookSignature(rawBody, secret, nowTs);
+
+  assert.equal(
+    adapter.verifyWebhookSignature({
+      rawBody,
+      signatureHeader: sig,
+      timestampHeader: nowTs,
+      secret,
+    }).valid,
+    true,
+  );
+
+  // Tampered body
+  assert.deepEqual(
+    adapter.verifyWebhookSignature({
+      rawBody: rawBody.replace('evt-1', 'evt-2'),
+      signatureHeader: sig,
+      timestampHeader: nowTs,
+      secret,
+    }),
+    { valid: false, reason: 'signature_mismatch' },
+  );
+
+  // Missing signature
+  assert.deepEqual(
+    adapter.verifyWebhookSignature({ rawBody, secret }),
+    { valid: false, reason: 'missing_signature_header' },
+  );
+
+  // Missing secret
+  assert.deepEqual(
+    adapter.verifyWebhookSignature({ rawBody, signatureHeader: sig, secret: '' }),
+    { valid: false, reason: 'webhook_secret_not_configured' },
+  );
+
+  // Expired timestamp
+  const expiredTs = String(Math.floor(Date.now() / 1000) - 900);
+  const expiredSig = adapter.computeWebhookSignature(rawBody, secret, expiredTs);
+  assert.deepEqual(
+    adapter.verifyWebhookSignature({
+      rawBody,
+      signatureHeader: expiredSig,
+      timestampHeader: expiredTs,
+      secret,
+    }),
+    { valid: false, reason: 'expired_webhook_timestamp' },
+  );
+});
+
+test('Nine9FoodAdapter maps internal order statuses and handles live_api OAuth & transient failure without throwing', async () => {
+  const adapter = new Nine9FoodAdapter();
+  assert.equal(adapter.mapInternalStatusTo99FoodAction('pending'), null);
+  assert.equal(adapter.mapInternalStatusTo99FoodAction('accepted'), 'confirm');
+  assert.equal(adapter.mapInternalStatusTo99FoodAction('preparing'), 'preparing');
+  assert.equal(adapter.mapInternalStatusTo99FoodAction('ready'), 'readyForPickup');
+  assert.equal(adapter.mapInternalStatusTo99FoodAction('dispatched'), 'dispatch');
+  assert.equal(adapter.mapInternalStatusTo99FoodAction('delivered'), 'delivered');
+  assert.equal(adapter.mapInternalStatusTo99FoodAction('canceled'), 'cancel');
+
+  const creds = {
+    id: CONN_ID,
+    environment: 'sandbox' as const,
+    mode: 'live_api' as const,
+    externalStoreId: 'ext-store-1',
+    clientId: 'client-123',
+    clientSecret: 'secret-456',
+    webhookSecret: 'wh-789',
+    oauthAccessToken: 'tok-abc',
+    oauthTokenExpiresAt: null,
+  };
+
+  const failingFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ message: 'Service Unavailable' }), { status: 503 });
+
+  const failRes = await adapter.dispatchOrderStatusSync(
+    creds,
+    { externalOrderId: '99F-100', internalStatus: 'accepted' },
+    failingFetch,
+  );
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.httpStatus, 503);
+  assert.equal(failRes.externalAction, 'confirm');
+
+  const okFetch: typeof fetch = async () => new Response(null, { status: 204 });
+  const okRes = await adapter.dispatchOrderStatusSync(
+    creds,
+    { externalOrderId: '99F-100', internalStatus: 'ready' },
+    okFetch,
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.externalAction, 'readyForPickup');
+});
+
+test('IntegrationsService never leaks secrets in sanitized connection responses and validates live_api requirements', async () => {
+  const savedRow = {
+    id: CONN_ID,
+    tenant_id: TENANT_ID,
+    store_id: STORE_ID,
+    provider: '99food',
+    status: 'connected',
+    environment: 'sandbox',
+    mode: 'sandbox_simulation',
+    enabled: true,
+    external_store_id: '99f-kigula',
+    external_store_name: 'Kigula 99Food',
+    client_id: 'cid-99food-production-1234',
+    client_secret_enc: 'top-secret-client-secret',
+    webhook_secret_enc: 'top-secret-webhook-secret',
+    oauth_access_token_enc: 'oauth-token-should-never-leak',
+    oauth_token_expires_at: null,
+    auto_accept_orders: false,
+    polling_enabled: true,
+    sync_menu_availability: true,
+    default_delivery_fee_cents: 500,
+    provider_fee_rate_bps: 1200,
+    last_sync_at: null,
+    last_error: null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const db = {
+    from: (table: string) => {
+      if (table === 'integration_connections') {
+        return {
+          select: () => createBuilder({ data: null, error: null }),
+          upsert: () => createBuilder({ data: savedRow, error: null }),
+        };
+      }
+      return createBuilder({ data: null, error: null });
+    },
+  };
+
+  const svc = new IntegrationsService(
+    { getAdminClient: () => db } as any,
+    new Nine9FoodAdapter(),
+  );
+
+  await assert.rejects(
+    () =>
+      svc.upsert99FoodConnection(TENANT_ID, STORE_ID, USER_ID, {
+        enabled: true,
+        environment: 'production',
+        mode: 'live_api',
+        externalStoreId: '99f-kigula',
+        autoAcceptOrders: false,
+        pollingEnabled: true,
+        syncMenuAvailability: true,
+        defaultDeliveryFeeCents: 0,
+        providerFeeRateBps: 1200,
+      }),
+    BadRequestException,
+  );
+
+  const summary = await svc.upsert99FoodConnection(TENANT_ID, STORE_ID, USER_ID, {
+    enabled: true,
+    environment: 'sandbox',
+    mode: 'sandbox_simulation',
+    externalStoreId: '99f-kigula',
+    externalStoreName: 'Kigula 99Food',
+    clientId: 'cid-99food-production-1234',
+    clientSecret: 'top-secret-client-secret',
+    webhookSecret: 'top-secret-webhook-secret',
+    autoAcceptOrders: false,
+    pollingEnabled: true,
+    syncMenuAvailability: true,
+    defaultDeliveryFeeCents: 500,
+    providerFeeRateBps: 1200,
+    markAuthorized: true,
+  });
+
+  const serialized = JSON.stringify(summary);
+  assert.equal(serialized.includes('top-secret-client-secret'), false);
+  assert.equal(serialized.includes('top-secret-webhook-secret'), false);
+  assert.equal(serialized.includes('oauth-token-should-never-leak'), false);
+  assert.equal(summary.hasClientSecret, true);
+  assert.equal(summary.hasWebhookSecret, true);
+  assert.equal(summary.hasOAuthToken, true);
+});
+
+test('IntegrationsService webhook enforces HMAC signature, rejects disabled connections, and handles idempotent duplicate events', async () => {
+  const adapter = new Nine9FoodAdapter();
+  const webhookSecret = 'wh-secret-99food-e2e';
+  const connRow = {
+    id: CONN_ID,
+    tenant_id: TENANT_ID,
+    store_id: STORE_ID,
+    provider: '99food',
+    status: 'connected',
+    environment: 'sandbox',
+    mode: 'sandbox_simulation',
+    enabled: true,
+    external_store_id: '99f-store-01',
+    webhook_secret_enc: webhookSecret,
+    auto_accept_orders: false,
+    provider_fee_rate_bps: 1200,
+  };
+
+  let existingEvent: any = null;
+  let capturedRpcArgs: any = null;
+  const eventUpdates: any[] = [];
+
+  const db = {
+    from: (table: string) => {
+      if (table === 'integration_connections') {
+        return {
+          select: () => createBuilder({ data: connRow, error: null }),
+          update: () => createBuilder({ data: connRow, error: null }),
+        };
+      }
+      if (table === 'integration_events') {
+        return {
+          select: () => createBuilder({ data: existingEvent, error: null }),
+          insert: () =>
+            createBuilder({
+              data: { id: 'evt-row-1' },
+              error: null,
+            }),
+          update: (patch: any) => {
+            eventUpdates.push(patch);
+            return createBuilder({ data: { id: 'evt-row-1', ...patch }, error: null });
+          },
+        };
+      }
+      if (table === 'integration_product_mappings') {
+        return createBuilder({
+          data: [
+            {
+              external_product_id: 'EXT-BURGER',
+              external_variant_id: null,
+              external_modifier_option_id: null,
+              product_id: PRODUCT_ID,
+              variant_id: VARIANT_ID,
+              modifier_option_id: null,
+              products: { name: 'Burger Artesanal' },
+              product_variants: { name: 'Padrão' },
+              catalog_products: { name: 'Burger Artesanal' },
+              catalog_variants: { name: 'Padrão' },
+            },
+          ],
+          error: null,
+        });
+      }
+      return createBuilder({ data: null, error: null });
+    },
+    rpc: async (fnName: string, args: any) => {
+      assert.equal(fnName, 'import_external_marketplace_order');
+      capturedRpcArgs = args;
+      return {
+        data: {
+          orderId: '77777777-7777-4777-8777-777777777777',
+          orderNumber: 42,
+          operationalStatus: 'pending',
+          paymentStatus: 'paid',
+          hasUnmappedItems: Boolean(args.p_payload.hasUnmappedItems),
+          idempotentHit: false,
+        },
+        error: null,
+      };
+    },
+  };
+
+  const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapter);
+
+  const payload = {
+    eventId: 'evt-99f-100',
+    eventType: 'ORDER_CREATED',
+    externalStoreId: '99f-store-01',
+    occurredAt: new Date().toISOString(),
+    order: {
+      externalOrderId: 'ORD-99F-100',
+      displayId: '99F100',
+      fulfillmentType: 'delivery',
+      paymentType: 'platform_online',
+      paymentMethod: 'pix',
+      customerName: 'Maria 99Food',
+      subtotalCents: 4500,
+      deliveryFeeCents: 0,
+      discountCents: 0,
+      totalCents: 4500,
+      items: [
+        {
+          externalProductId: 'EXT-BURGER',
+          name: 'Burger 99Food',
+          quantity: 1,
+          unitPriceCents: 3000,
+          totalCents: 3000,
+          modifiers: [],
+        },
+        {
+          externalProductId: 'EXT-UNMAPPED',
+          name: 'Batata Externa Sem Cadastro',
+          quantity: 1,
+          unitPriceCents: 1500,
+          totalCents: 1500,
+          modifiers: [],
+        },
+      ],
+    },
+  };
+  const rawBody = JSON.stringify(payload);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const validSig = adapter.computeWebhookSignature(rawBody, webhookSecret, ts);
+
+  // Invalid signature -> UnauthorizedException
+  await assert.rejects(
+    () =>
+      svc.ingest99FoodWebhook({
+        connectionId: CONN_ID,
+        rawBody,
+        signatureHeader: 'sha256=' + '0'.repeat(64),
+        timestampHeader: ts,
+        body: payload,
+      }),
+    UnauthorizedException,
+  );
+
+  // Valid signature -> imports 1 mapped item + surfaces unmapped item cleanly without silent substitution
+  const res1 = await svc.ingest99FoodWebhook({
+    connectionId: CONN_ID,
+    rawBody,
+    signatureHeader: validSig,
+    timestampHeader: ts,
+    body: payload,
+  });
+
+  assert.equal(res1.status, 'unmapped_pending');
+  assert.equal(res1.orderNumber, 42);
+  assert.equal(capturedRpcArgs.p_payload.items[0].productId, PRODUCT_ID);
+  assert.equal(capturedRpcArgs.p_payload.items[0].isUnmapped, false);
+  assert.equal(capturedRpcArgs.p_payload.items[1].productId, null);
+  assert.equal(capturedRpcArgs.p_payload.items[1].isUnmapped, true);
+
+  // Duplicate event replay -> duplicate_ignored without calling RPC again
+  existingEvent = {
+    id: 'evt-row-1',
+    status: 'unmapped_pending',
+    order_id: '77777777-7777-4777-8777-777777777777',
+    attempt_count: 1,
+  };
+  capturedRpcArgs = null;
+
+  const res2 = await svc.ingest99FoodWebhook({
+    connectionId: CONN_ID,
+    rawBody,
+    signatureHeader: validSig,
+    timestampHeader: ts,
+    body: payload,
+  });
+  assert.equal(res2.status, 'duplicate_ignored');
+  assert.equal(res2.idempotentHit, true);
+  assert.equal(capturedRpcArgs, null);
+
+  // Disabled connection -> ForbiddenException
+  connRow.enabled = false;
+  await assert.rejects(
+    () =>
+      svc.ingest99FoodWebhook({
+        connectionId: CONN_ID,
+        rawBody,
+        signatureHeader: validSig,
+        timestampHeader: ts,
+        body: payload,
+      }),
+    ForbiddenException,
+  );
+});
+
+test('IntegrationsService ignores out-of-order regressive webhook events without triggering transition RPC', async () => {
+  let rpcCalled = false;
+  const eventUpdates: any[] = [];
+
+  const db = {
+    from: (table: string) => {
+      if (table === 'integration_events') {
+        return {
+          select: () => createBuilder({ data: null, error: null }),
+          insert: () => createBuilder({ data: { id: 'evt-ooo-1' }, error: null }),
+          update: (p: any) => {
+            eventUpdates.push(p);
+            return createBuilder({ data: p, error: null });
+          },
+        };
+      }
+      if (table === 'integration_external_orders') {
+        return createBuilder({
+          data: {
+            id: 'ext-ord-1',
+            order_id: 'ord-1',
+            last_event_occurred_at: '2026-11-14T12:10:00.000Z',
+          },
+          error: null,
+        });
+      }
+      if (table === 'orders') {
+        return createBuilder({
+          data: { id: 'ord-1', order_number: 99, operational_status: 'ready' },
+          error: null,
+        });
+      }
+      return createBuilder({ data: null, error: null });
+    },
+    rpc: async () => {
+      rpcCalled = true;
+      return { data: null, error: null };
+    },
+  };
+
+  const svc = new IntegrationsService(
+    { getAdminClient: () => db } as any,
+    new Nine9FoodAdapter(),
+  );
+
+  const res = await svc.processInboundEvent({
+    connection: { id: CONN_ID, tenant_id: TENANT_ID, store_id: STORE_ID },
+    sourceChannel: 'webhook',
+    eventId: 'evt-old-preparing',
+    eventType: 'ORDER_PREPARING',
+    occurredAt: '2026-11-14T12:05:00.000Z',
+    orderPayload: { externalOrderId: 'ORD-99F-99' },
+  });
+
+  assert.equal(res.status, 'out_of_order_ignored');
+  assert.equal(rpcCalled, false);
+  assert.equal(eventUpdates.at(-1)?.status, 'out_of_order_ignored');
+});
+
+test('IntegrationsService outbound sync records transient failure safely and recovers on manual retry', async () => {
+  let adapterShouldFail = true;
+  const adapterStub = new Nine9FoodAdapter();
+  adapterStub.dispatchOrderStatusSync = async () =>
+    adapterShouldFail
+      ? { ok: false, simulated: false, externalAction: 'confirm', httpStatus: 502, errorMessage: 'Bad Gateway 99Food' }
+      : { ok: true, simulated: false, externalAction: 'confirm', httpStatus: 200 };
+
+  let storedJob: any = null;
+  const connRow = {
+    id: CONN_ID,
+    tenant_id: TENANT_ID,
+    store_id: STORE_ID,
+    provider: '99food',
+    status: 'connected',
+    environment: 'sandbox',
+    mode: 'live_api',
+    enabled: true,
+    external_store_id: '99f-store',
+  };
+
+  const db = {
+    from: (table: string) => {
+      if (table === 'integration_external_orders') {
+        return createBuilder({
+          data: { id: 'ext-1', connection_id: CONN_ID, provider: '99food', external_order_id: '99F-77' },
+          error: null,
+        });
+      }
+      if (table === 'integration_connections') {
+        return createBuilder({ data: connRow, error: null });
+      }
+      if (table === 'integration_sync_jobs') {
+        return {
+          select: () => createBuilder({ data: storedJob, error: null }),
+          insert: (row: any) => {
+            storedJob = { id: 'job-1', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), ...row };
+            return createBuilder({ data: storedJob, error: null });
+          },
+          update: (patch: any) => {
+            storedJob = { ...storedJob, ...patch, updated_at: new Date().toISOString() };
+            return createBuilder({ data: storedJob, error: null });
+          },
+        };
+      }
+      return createBuilder({ data: null, error: null });
+    },
+  };
+
+  const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapterStub);
+  const failedJob = await svc.enqueueOutboundOrderStatusSync(TENANT_ID, STORE_ID, 'ord-77', 'accepted');
+  assert.ok(failedJob);
+  assert.equal(failedJob.status, 'failed');
+  assert.equal(failedJob.attemptCount, 1);
+  assert.equal(failedJob.lastError, 'Bad Gateway 99Food');
+  assert.ok(failedJob.nextRetryAt);
+
+  adapterShouldFail = false;
+  const retriedJob = await svc.retrySyncJob(TENANT_ID, STORE_ID, USER_ID, 'job-1');
+  assert.equal(retriedJob.status, 'completed');
+  assert.equal(retriedJob.attemptCount, 2);
+  assert.equal(retriedJob.lastError, null);
+});
+
+test('IntegrationsController enforces @RequireModule("integrations") and granular RBAC permissions', () => {
+  const reflector = new Reflector();
+  const classModule = reflector.get(MODULE_KEY, IntegrationsController);
+  assert.equal(classModule, 'integrations');
+
+  const proto = IntegrationsController.prototype;
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.overview), [Permissions.INTEGRATIONS_VIEW]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.upsert99FoodConnection), [Permissions.INTEGRATIONS_MANAGE]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.trigger99FoodPoll), [Permissions.INTEGRATIONS_SYNC]);
+  assert.deepEqual(reflector.get(PERMISSIONS_KEY, proto.retrySyncJob), [Permissions.INTEGRATIONS_SYNC]);
+});
+

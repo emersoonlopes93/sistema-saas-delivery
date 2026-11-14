@@ -92,6 +92,20 @@ export function OrderCard({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <b className="text-sm font-semibold text-foreground">#{order.order_number}</b>
+            {order.source === '99food' && (
+              <Badge
+                variant="default"
+                data-testid={`order-source-99food-${order.order_number}`}
+                className="bg-amber-400 text-slate-950 hover:bg-amber-400 font-bold"
+              >
+                99Food{order.external_display_id ? ` · ${order.external_display_id}` : ''}
+              </Badge>
+            )}
+            {order.has_unmapped_items && (
+              <Badge variant="destructive" className="text-[11px]">
+                Item s/ vínculo
+              </Badge>
+            )}
             {isNewArrival && (
               <Badge
                 variant="default"

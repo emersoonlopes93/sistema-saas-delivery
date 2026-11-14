@@ -510,10 +510,24 @@ export default function KdsPage() {
                         >
                           <CardHeader className="border-b border-border/70 bg-muted/30 px-4 py-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <CardTitle className="text-xl font-extrabold text-foreground">
                                   #{order.orderNumber}
                                 </CardTitle>
+                                {order.source === '99food' && (
+                                  <Badge
+                                    variant="default"
+                                    data-testid={`kds-source-99food-${order.orderNumber}`}
+                                    className="bg-amber-400 text-slate-950 hover:bg-amber-400 text-xs font-bold"
+                                  >
+                                    99Food
+                                  </Badge>
+                                )}
+                                {order.hasUnmappedItems && (
+                                  <Badge variant="destructive" className="text-xs">
+                                    Item s/ vínculo
+                                  </Badge>
+                                )}
                                 <Badge variant="outline" className="text-xs font-semibold">
                                   {order.fulfillmentType === 'delivery' ? (
                                     <>

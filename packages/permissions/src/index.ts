@@ -63,6 +63,11 @@ export const Permissions = {
   INVENTORY_MANAGE: 'inventory:manage',
   INVENTORY_ADJUST: 'inventory:adjust',
 
+  // Hub de Integrações Externas
+  INTEGRATIONS_VIEW: 'integrations:view',
+  INTEGRATIONS_MANAGE: 'integrations:manage',
+  INTEGRATIONS_SYNC: 'integrations:sync',
+
   // Auditoria
   AUDIT_VIEW: 'audit:view',
 } as const;
@@ -113,6 +118,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.INVENTORY_VIEW,
     Permissions.INVENTORY_MANAGE,
     Permissions.INVENTORY_ADJUST,
+    Permissions.INTEGRATIONS_VIEW,
+    Permissions.INTEGRATIONS_MANAGE,
+    Permissions.INTEGRATIONS_SYNC,
     Permissions.AUDIT_VIEW,
   ],
   admin: [
@@ -150,6 +158,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.INVENTORY_VIEW,
     Permissions.INVENTORY_MANAGE,
     Permissions.INVENTORY_ADJUST,
+    Permissions.INTEGRATIONS_VIEW,
+    Permissions.INTEGRATIONS_MANAGE,
+    Permissions.INTEGRATIONS_SYNC,
     Permissions.AUDIT_VIEW,
   ],
   manager: [
@@ -182,6 +193,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.INVENTORY_VIEW,
     Permissions.INVENTORY_MANAGE,
     Permissions.INVENTORY_ADJUST,
+    Permissions.INTEGRATIONS_VIEW,
+    Permissions.INTEGRATIONS_MANAGE,
+    Permissions.INTEGRATIONS_SYNC,
   ],
   cashier: [
     Permissions.STORE_VIEW,

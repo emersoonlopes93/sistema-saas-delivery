@@ -37,6 +37,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { IntegrationsService } from '../integrations/integrations.service.js';
 import { hashCustomerPhone } from '../marketing/coupon-engine.js';
 import { MarketingService } from '../marketing/marketing.service.js';
 import {
@@ -115,6 +116,7 @@ export class OrdersService {
     @Optional() @Inject(GEOCODING_PROVIDER) private readonly geocoding: GeocodingProvider = createDefaultGeocodingProvider(),
     @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
+    @Optional() @Inject(IntegrationsService) private readonly integrations?: IntegrationsService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -521,7 +523,7 @@ export class OrdersService {
     let query = this.db
       .from('orders')
       .select(
-        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+        'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,platform_fee_cents,platform_net_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
         { count: 'exact' }
       )
       .eq('tenant_id', tenantId)
@@ -797,6 +799,11 @@ export class OrdersService {
     }
     if (error?.message?.includes('order_not_found')) throw new NotFoundException('Pedido não encontrado');
     if (error) throw new BadRequestException('Transição de status não permitida');
+    if (this.integrations) {
+      await this.integrations
+        .enqueueOutboundOrderStatusSync(tenantId, storeId, id, input.nextStatus, input.reason)
+        .catch(() => undefined);
+    }
     return data;
   }
 }

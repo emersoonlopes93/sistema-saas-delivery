@@ -5,7 +5,7 @@ import { createCorsOptions } from './core/cors-options.js';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   try {
     // Lets Docker/Dokploy stop the process cleanly before replacing it during a rollout.

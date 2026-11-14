@@ -30,7 +30,9 @@ function mapOrderRowToKdsCard(row: any): KdsOrderCard {
   return {
     id: String(row.id),
     orderNumber: Number(row.order_number),
-    source: row.source === 'pos' ? 'pos' : 'storefront',
+    source: row.source === '99food' ? '99food' : row.source === 'pos' ? 'pos' : 'storefront',
+    externalDisplayId: row.external_display_id ?? null,
+    hasUnmappedItems: Boolean(row.has_unmapped_items),
     fulfillmentType: row.fulfillment_type === 'delivery' ? 'delivery' : 'pickup',
     customerName: String(row.customer_name || 'Cliente Balcão'),
     operationalStatus: row.operational_status as OrderOperationalStatus,
@@ -88,7 +90,7 @@ export class KdsService {
     let listQuery = this.db
       .from('orders')
       .select(
-        'id,order_number,source,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
+        'id,order_number,source,external_display_id,has_unmapped_items,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId);
@@ -151,7 +153,7 @@ export class KdsService {
     const { data, error } = await this.db
       .from('orders')
       .select(
-        'id,order_number,source,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
+        'id,order_number,source,external_display_id,has_unmapped_items,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)

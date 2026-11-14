@@ -1,5 +1,23 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-10 (Hub de Integrações Externas — Prioridade 99Food) — 13/11/2026
+
+Incremento implementado e validado localmente na branch `feat/mvp10-integrations-99food` (Draft PR contra `main`; migration ainda não aplicada no Supabase Cloud DEV):
+
+- **Priorização Oficial do Hub (`docs/ROADMAP.md`, `docs/MODULOS.md`, `docs/INTEGRATIONS_99FOOD.md`):**
+  - Ordem oficial: (1) **99Food**, (2) iFood, (3) Gateways de pagamento/Pix dinâmico, (4) Impressoras térmicas ESC/POS.
+- **Migration Local (`supabase/migrations/20261115120000_integrations_hub_99food.sql` — 28ª migration):**
+  - 6 tabelas criadas com RLS e `REVOKE ALL FROM PUBLIC, anon, authenticated`: `integration_connections`, `integration_product_mappings`, `integration_external_orders`, `integration_events`, `integration_sync_jobs`, `integration_audit_logs`.
+  - Evolução aditiva em `orders`, `order_items` e `order_item_modifiers` (`orders_source_check` permitindo `'99food'`, vínculo externo idempotente e sinalização de itens não mapeados sem substituição silenciosa).
+  - RPC `SECURITY DEFINER` `import_external_marketplace_order` para importação transacional idempotente e compatível com `apply_order_inventory_consumption`.
+- **Backend NestJS (`IntegrationsModule`), Contratos Zod e RBAC/Entitlements:**
+  - Contratos em `packages/contracts/src/{integrations.ts,orders.ts,kds.ts}`.
+  - Permissões `integrations:view`, `integrations:manage`, `integrations:sync` em `packages/permissions/src/index.ts`.
+  - `EntitlementsGuard` atualizado com dependência `integrations -> orders`.
+  - `Nine9FoodAdapter` + `IntegrationsService` + `IntegrationsController` + `IntegrationsWebhookController` (`POST /api/public/integrations/99food/webhook/:connectionId` com validação HMAC-SHA256 sobre `rawBody`, polling/reconciliação, fila de saída transacional, proteção de segredos e prevenção de loops).
+- **Merchant Web (`apps/merchant-web`):**
+  - Seção `Integrações` na sidebar (`/integrations`, `/integrations/99food`, `/integrations/events`, `/integrations/mappings`) e selos `99Food` na Central Kanban (`/orders`) e no KDS (`/kds`).
+
 ## MVP-09 (Marketing, CRM e Fidelidade) — 13/11/2026
 
 Incremento concluído, auditado e integrado à branch `main` via Pull Request #17 (merge commit `9cc812a1a5aa3e0a968a2f5e6ccefa7f501a84dc`):

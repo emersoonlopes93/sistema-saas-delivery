@@ -58,7 +58,9 @@ export interface KdsOrderStatusHistoryEntry {
 export interface KdsOrderCard {
   id: string;
   orderNumber: number;
-  source: 'storefront' | 'pos';
+  source: 'storefront' | 'pos' | '99food';
+  externalDisplayId?: string | null;
+  hasUnmappedItems?: boolean;
   fulfillmentType: OrderFulfillmentType;
   customerName: string;
   operationalStatus: z.infer<typeof orderOperationalStatusSchema>;

@@ -125,3 +125,17 @@ test('RBAC - CRM and Loyalty permissions isolation', () => {
     assert.equal(hasPermission(role, Permissions.LOYALTY_MANAGE), false);
   }
 });
+
+test('RBAC - Integrations hub permissions isolation', () => {
+  for (const role of ['super_admin', 'owner', 'admin', 'manager'] as const) {
+    assert.equal(hasPermission(role, Permissions.INTEGRATIONS_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.INTEGRATIONS_MANAGE), true);
+    assert.equal(hasPermission(role, Permissions.INTEGRATIONS_SYNC), true);
+  }
+
+  for (const role of ['cashier', 'attendant', 'kitchen', 'driver'] as const) {
+    assert.equal(hasPermission(role, Permissions.INTEGRATIONS_VIEW), false);
+    assert.equal(hasPermission(role, Permissions.INTEGRATIONS_MANAGE), false);
+    assert.equal(hasPermission(role, Permissions.INTEGRATIONS_SYNC), false);
+  }
+});
