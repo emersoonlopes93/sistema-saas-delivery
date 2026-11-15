@@ -10,10 +10,14 @@ import {
 import {
   canCancelOrder,
   canMoveOrderToStage,
+  countUnlinkedOrderItems,
   detectNewPendingOrderIds,
   formatAddressLine,
   formatElapsedTime,
+  formatOperationalPaymentPresentation,
   formatOrderPaymentStatusLabel,
+  formatPendingCatalogSummary,
+  formatSimpleOrderTimeline,
   getNextActionMeta,
   ORDER_KANBAN_COLUMNS,
 } from './order-kanban.ts';
@@ -237,4 +241,96 @@ test('formatAddressLine and formatOrderPaymentStatusLabel expose honest fallback
     }),
     'Pago (estorno pendente)',
   );
+});
+
+test('MVP-10.2B UX helpers format clean operational timeline, pending catalog items and collection guidance without technical jargon', () => {
+  assert.equal(
+    formatPendingCatalogSummary({
+      has_unmapped_items: true,
+      order_items: [{ quantity: 1, product_name: 'Pizza', is_unmapped: true }],
+    }),
+    '1 item precisa ser associado',
+  );
+  assert.equal(
+    formatPendingCatalogSummary({
+      has_unmapped_items: true,
+      order_items: [
+        { quantity: 1, product_name: 'Pizza', is_unmapped: true },
+        { quantity: 2, product_name: 'Refri', is_unmapped: true },
+      ],
+    }),
+    '2 itens precisam ser associados',
+  );
+  assert.equal(
+    countUnlinkedOrderItems({
+      has_unmapped_items: false,
+      order_items: [{ quantity: 1, product_name: 'Pizza', is_unmapped: false }],
+    }),
+    0,
+  );
+
+  const timeline = formatSimpleOrderTimeline({
+    created_at: '2026-11-14T19:12:00.000Z',
+    fulfillment_type: 'delivery',
+    order_status_history: [
+      {
+        id: 'hist-1',
+        previous_status: null,
+        new_status: 'pending',
+        created_at: '2026-11-14T19:12:00.000Z',
+        reason: 'Pedido importado via Hub de Integrações',
+      },
+      {
+        id: 'hist-2',
+        previous_status: 'pending',
+        new_status: 'accepted',
+        created_at: '2026-11-14T19:13:00.000Z',
+        reason: 'Atualizado via evento ORDER_CONFIRMED',
+      },
+      {
+        id: 'hist-3',
+        previous_status: 'accepted',
+        new_status: 'dispatched',
+        created_at: '2026-11-14T19:28:00.000Z',
+      },
+    ],
+  });
+  assert.deepEqual(
+    timeline.map((t) => t.label),
+    ['Pedido recebido', 'Pedido confirmado', 'Saiu para entrega'],
+  );
+  const serialized = JSON.stringify(timeline);
+  assert.equal(serialized.includes('Hub de Integrações'), false);
+  assert.equal(serialized.includes('ORDER_CONFIRMED'), false);
+  assert.equal(serialized.includes('reason'), false);
+
+  const onlinePaid = formatOperationalPaymentPresentation({
+    source: '99food',
+    external_provider: '99food',
+    payment_method: 'pix',
+    payment_status: 'paid',
+    external_payment_type: 'platform_online',
+    external_payment_status: 'paid',
+    collection_responsibility: 'marketplace',
+    amount_to_collect_cents: 0,
+    total_cents: 900,
+  });
+  assert.equal(onlinePaid.alreadyPaidOnline, true);
+  assert.equal(onlinePaid.collectAmountCents, 0);
+  assert.match(onlinePaid.collectInstruction, /Nada a cobrar.*99Food/);
+
+  const codCollect = formatOperationalPaymentPresentation({
+    source: '99food',
+    external_provider: '99food',
+    payment_method: 'cash',
+    payment_status: 'pending',
+    external_payment_type: 'store_cash',
+    external_payment_status: 'pending',
+    collection_responsibility: 'merchant',
+    amount_to_collect_cents: 3900,
+    total_cents: 3900,
+  });
+  assert.equal(codCollect.alreadyPaidOnline, false);
+  assert.equal(codCollect.collectAmountCents, 3900);
+  assert.match(codCollect.collectInstruction, /Cobrar/);
 });

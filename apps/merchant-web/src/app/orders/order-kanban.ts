@@ -328,3 +328,169 @@ export function detectNewPendingOrderIds(
   return { nextKnownIds, newlyArrivedIds };
 }
 
+export function countUnlinkedOrderItems(
+  order: Pick<OrderRecord, 'has_unmapped_items' | 'order_items'>,
+): number {
+  const flaggedItems = (order.order_items ?? []).filter((item) => item.is_unmapped).length;
+  if (flaggedItems > 0) return flaggedItems;
+  return order.has_unmapped_items ? 1 : 0;
+}
+
+export function formatPendingCatalogSummary(
+  order: Pick<OrderRecord, 'has_unmapped_items' | 'order_items'>,
+): string | null {
+  const count = countUnlinkedOrderItems(order);
+  if (count <= 0) return null;
+  return count === 1 ? '1 item precisa ser associado' : `${count} itens precisam ser associados`;
+}
+
+const TIMELINE_STAGE_LABELS: Record<OrderOperationalStatus, string> = {
+  pending: 'Pedido recebido',
+  accepted: 'Pedido confirmado',
+  preparing: 'Em preparo',
+  ready: 'Pedido pronto',
+  dispatched: 'Saiu para entrega',
+  delivered: 'Pedido entregue',
+  canceled: 'Pedido cancelado',
+};
+
+export function formatShortDateTimeBR(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (!Number.isFinite(d.getTime())) return '';
+  return d.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export type SimpleOrderTimelineEntry = {
+  key: string;
+  label: string;
+  timestampLabel: string;
+};
+
+export function formatSimpleOrderTimeline(
+  order: Pick<OrderRecord, 'created_at' | 'fulfillment_type' | 'order_status_history'>,
+): SimpleOrderTimelineEntry[] {
+  const rawHistory = [...(order.order_status_history ?? [])].sort((a, b) => {
+    const tA = new Date(a.created_at).getTime();
+    const tB = new Date(b.created_at).getTime();
+    return (Number.isFinite(tA) ? tA : 0) - (Number.isFinite(tB) ? tB : 0);
+  });
+
+  const stageLabel = (status: OrderOperationalStatus) =>
+    status === 'delivered' && order.fulfillment_type === 'pickup'
+      ? 'Retirada concluída'
+      : TIMELINE_STAGE_LABELS[status] ?? ORDER_STATUS_LABELS[status] ?? status;
+
+  const entries: SimpleOrderTimelineEntry[] = [];
+  const seen = new Set<string>();
+
+  if (order.created_at) {
+    const hasInitialPending = rawHistory.some((h) => h.new_status === 'pending');
+    if (!hasInitialPending) {
+      const ts = formatShortDateTimeBR(order.created_at);
+      if (ts) {
+        entries.push({ key: `created-${order.created_at}`, label: 'Pedido recebido', timestampLabel: ts });
+        seen.add(`pending:${ts}`);
+      }
+    }
+  }
+
+  for (const entry of rawHistory) {
+    const label = stageLabel(entry.new_status);
+    const ts = formatShortDateTimeBR(entry.created_at);
+    const dedupeKey = `${entry.new_status}:${ts}`;
+    if (!label || !ts || seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    entries.push({
+      key: entry.id || dedupeKey,
+      label,
+      timestampLabel: ts,
+    });
+  }
+
+  return entries;
+}
+
+export type OperationalPaymentPresentation = {
+  channelLabel: string;
+  statusLabel: string;
+  collectAmountCents: number | null;
+  collectInstruction: string;
+  alreadyPaidOnline: boolean;
+};
+
+export function formatOperationalPaymentPresentation(
+  order: Pick<
+    OrderRecord,
+    | 'source'
+    | 'external_provider'
+    | 'payment_method'
+    | 'payment_status'
+    | 'external_payment_type'
+    | 'external_payment_status'
+    | 'collection_responsibility'
+    | 'financial_reconciliation_status'
+    | 'amount_to_collect_cents'
+    | 'total_cents'
+  >,
+): OperationalPaymentPresentation {
+  const providerOrigin =
+    order.external_provider ??
+    (order.source === '99food' || order.source === 'ifood' ? order.source : null);
+  const providerLabel = getMarketplaceProviderLabel(providerOrigin);
+
+  let channelLabel = 'Não informado pela plataforma';
+  if (order.external_payment_type === 'platform_online') {
+    channelLabel = providerLabel ? `Pago online (${providerLabel})` : 'Pago online na plataforma';
+  } else if (order.external_payment_type === 'store_cash') {
+    channelLabel = 'Dinheiro (cobrança pela loja)';
+  } else if (order.external_payment_type === 'store_pos_card') {
+    channelLabel = 'Cartão na maquininha da loja';
+  } else if (order.external_payment_type && order.external_payment_type !== 'unknown') {
+    channelLabel =
+      (order.payment_method ? PAYMENT_METHOD_LABELS[order.payment_method] : null) ??
+      order.external_payment_type;
+  } else if (order.external_payment_type !== 'unknown' && order.payment_method) {
+    channelLabel = PAYMENT_METHOD_LABELS[order.payment_method] ?? order.payment_method;
+  }
+
+  const statusLabel = formatOrderPaymentStatusLabel(order);
+  const alreadyPaidOnline =
+    order.collection_responsibility === 'marketplace' &&
+    (order.external_payment_status === 'paid' || order.payment_status === 'paid');
+
+  const collectAmountCents =
+    typeof order.amount_to_collect_cents === 'number'
+      ? order.amount_to_collect_cents
+      : order.collection_responsibility === 'marketplace'
+        ? 0
+        : order.collection_responsibility === 'merchant'
+          ? order.total_cents
+          : null;
+
+  let collectInstruction = 'Conferir recebimento com o cliente conforme forma de pagamento';
+  if (order.external_payment_status === 'unknown') {
+    collectInstruction = 'Confirmação de cobrança não informada pela plataforma';
+  } else if (alreadyPaidOnline || collectAmountCents === 0) {
+    collectInstruction = providerLabel
+      ? `Nada a cobrar do cliente (pago online na ${providerLabel})`
+      : 'Nada a cobrar do cliente (pago online)';
+  } else if (order.payment_status === 'paid') {
+    collectInstruction = 'Valor já recebido pela loja';
+  } else if (typeof collectAmountCents === 'number' && collectAmountCents > 0) {
+    collectInstruction = `Cobrar ${formatMoney(collectAmountCents)} na ${order.collection_responsibility === 'merchant' ? 'entrega ou retirada' : 'entrega'}`;
+  }
+
+  return {
+    channelLabel,
+    statusLabel,
+    collectAmountCents,
+    collectInstruction,
+    alreadyPaidOnline,
+  };
+}
+

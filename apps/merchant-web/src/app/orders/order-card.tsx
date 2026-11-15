@@ -15,6 +15,7 @@ import {
   formatElapsedTime,
   formatMoney,
   formatOrderPaymentStatusLabel,
+  formatPendingCatalogSummary,
   getNextActionMeta,
   ORDER_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
@@ -79,10 +80,11 @@ export function OrderCard({
       : formatOrderPaymentStatusLabel(order);
   const paymentMethodLabel =
     order.external_payment_type === 'unknown'
-      ? 'Canal não informado'
+      ? 'Forma não informada'
       : order.payment_method
         ? (PAYMENT_METHOD_LABELS[order.payment_method] ?? order.payment_method)
         : null;
+  const pendingCatalogLabel = formatPendingCatalogSummary(order);
   const itemSummary =
     order.order_items && order.order_items.length > 0
       ? order.order_items.map((item) => `${item.quantity}× ${item.product_name}`).join(' · ')
@@ -156,9 +158,12 @@ export function OrderCard({
                 {providerLabel}{order.external_display_id ? ` · ${order.external_display_id}` : ''}
               </Badge>
             )}
-            {order.has_unmapped_items && (
-              <Badge variant="destructive" className="text-[11px]">
-                Produto não encontrado no cardápio
+            {pendingCatalogLabel && (
+              <Badge
+                variant="outline"
+                className="border-amber-500/50 bg-amber-500/15 text-[11px] font-medium text-amber-900 dark:text-amber-200"
+              >
+                {pendingCatalogLabel}
               </Badge>
             )}
             {isNewArrival && (
@@ -284,7 +289,7 @@ export function OrderCard({
                 onRequestResolveUnmapped(order);
               }}
             >
-              Resolver produto
+              Associar produto
             </Button>
           )}
           {cancellable && canCancel && (

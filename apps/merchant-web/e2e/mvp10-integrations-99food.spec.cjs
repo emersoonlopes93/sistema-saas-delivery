@@ -340,19 +340,19 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
     [tenantId, storeId],
   );
 
-  // 8a-0. Confirmar alerta contextual no card da Central de Pedidos antes da resolução
+  // 8a-0. Confirmar alerta sutil no card da Central de Pedidos antes da resolução
   await page.goto('http://127.0.0.1:3000/orders');
   await expect(
-    page.getByTestId(`order-card-${unmappedOrderNumber}`).getByText('Produto não encontrado no cardápio'),
+    page.getByTestId(`order-card-${unmappedOrderNumber}`).getByText('1 item precisa ser associado'),
   ).toBeVisible({ timeout: 60000 });
   await expect(
-    page.getByTestId(`order-card-${unmappedOrderNumber}`).getByRole('button', { name: 'Resolver produto' }),
+    page.getByTestId(`order-card-${unmappedOrderNumber}`).getByRole('button', { name: 'Associar produto' }),
   ).toBeVisible();
   await expect(
-    page.getByTestId(`order-card-${importedOrderNumber}`).getByText('Produto não encontrado no cardápio'),
+    page.getByTestId(`order-card-${importedOrderNumber}`).getByText('1 item precisa ser associado'),
   ).toHaveCount(0);
 
-  // 8a. Hub Redesenhado + Sidebar organizada + Resolução de produto não encontrado + Modal 99Food
+  // 8a. Hub Redesenhado + Sidebar organizada + Resolução de associação pendente + Modal 99Food
   await page.goto('http://127.0.0.1:3000/integrations');
   await expect(page.getByRole('heading', { name: 'Hub de Integrações' })).toBeVisible({ timeout: 60000 });
   await expect(page.getByRole('heading', { name: '99Food' })).toBeVisible({ timeout: 60000 });
@@ -368,15 +368,15 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   await expect(page.locator('aside nav a[href="/integrations"]:visible')).toHaveText('Hub de Integrações');
   await expect(page.locator('aside nav a[href="/integrations/mappings"]')).toHaveCount(0);
 
-  // Exceção de produto não encontrado -> Resolver produto pelo modal sem sair do Hub
-  await expect(page.getByText('Produto não encontrado no cardápio')).toBeVisible({ timeout: 20000 });
-  await page.getByRole('button', { name: 'Resolver produto' }).first().click();
+  // Pendência de associação -> Associar produto pelo modal sem sair do Hub
+  await expect(page.getByText('Itens aguardando associação no cardápio')).toBeVisible({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Associar produto' }).first().click();
   const resolveDialog = page.getByRole('dialog');
   await expect(resolveDialog).toBeVisible({ timeout: 15000 });
   await expect(resolveDialog.getByText('Pizza Surpresa Sem Vínculo')).toBeVisible();
   await resolveDialog.getByRole('button', { name: 'Vincular item' }).click();
   await expect(resolveDialog).toBeHidden({ timeout: 20000 });
-  await expect(page.getByText('Produto não encontrado no cardápio')).toHaveCount(0);
+  await expect(page.getByText('Itens aguardando associação no cardápio')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Gerenciar' }).click();
   const modal = page.getByRole('dialog');
@@ -461,11 +461,20 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   await expect(page.getByTestId(`order-platform-delivery-${importedOrderNumber}`)).toHaveText('Logística 99Food');
   await expect(importedCard.getByRole('button', { name: /Atribuir entregador|Reatribuir/ })).toHaveCount(0);
 
-  // Clique no corpo do card abre detalhe exibindo logística da plataforma
+  // Clique no corpo do card abre detalhe exibindo logística da plataforma e accordions fechados por padrão
   await importedCard.getByText('1× Pizza Calabresa 99Food').click();
   const detailDialog = page.getByRole('dialog');
   await expect(detailDialog).toBeVisible({ timeout: 15000 });
   await expect(detailDialog.getByText('Entrega parceira 99Food')).toBeVisible();
+  const financeBtn = detailDialog.getByRole('button', { name: 'Detalhes financeiros e repasse' });
+  const historyBtn = detailDialog.getByRole('button', { name: 'Histórico do pedido' });
+  await expect(financeBtn).toHaveAttribute('aria-expanded', 'false');
+  await expect(historyBtn).toHaveAttribute('aria-expanded', 'false');
+  await financeBtn.click();
+  await expect(detailDialog.getByText('Repasse estimado à loja')).toBeVisible();
+  await historyBtn.click();
+  await expect(detailDialog.getByText('Pedido recebido')).toBeVisible();
+  await expect(detailDialog.getByText(/Hub de Integrações|ORDER_CONFIRMED/)).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(detailDialog).toBeHidden({ timeout: 15000 });
 
@@ -813,6 +822,350 @@ test('MVP-10.1 E2E: Modal 99Food preserva estado AUTHORIZED_SHOP_SELECTION_REQUI
     storeId: storeDedicated.storeId,
     shopId: `72057594038${crypto.randomInt(100000, 999999)}`,
   });
+});
+
+test('MVP-10.2B E2E: RBAC financeiro no detalhe do pedido (atendente vs owner), temas Light/Dark e responsividade multi-viewport', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(360000);
+  const users = JSON.parse(fs.readFileSync(process.env.MVP_P1_USERS_FILE, 'utf8'));
+  const owner = users[0];
+  const attendant = users[1];
+
+  const ownerToken = await passwordLogin(request, owner.email, owner.password);
+  const attendantToken = await passwordLogin(request, attendant.email, attendant.password);
+
+  // 1. Criar tenant Enterprise e vincular usuário attendant na loja
+  const obRes = await request.post(`${api}/onboarding`, {
+    headers: { authorization: `Bearer ${ownerToken}` },
+    data: {
+      tenant: { name: 'Pizzaria MVP-10.2B UX', slug: unique('mvp102b') },
+      store: {
+        name: 'Matriz UX',
+        slug: unique('matriz-ux'),
+        phone: '11988887777',
+        address: { city: 'São Paulo', state: 'SP' },
+      },
+    },
+  });
+  expect(obRes.status()).toBe(201);
+  const ob = await obRes.json();
+  const tenantId = ob.tenant.id;
+  const storeId = ob.store.id;
+  await upgradeTenantPlanToEnterprise(request, tenantId);
+
+  const rolesRes = await request.get(`${commercialRest}/roles?code=eq.attendant&select=id,code`, {
+    headers: serviceHeaders(),
+  });
+  expect(rolesRes.ok()).toBe(true);
+  const attendantRoles = await rolesRes.json();
+  expect(attendantRoles.length).toBeGreaterThan(0);
+
+  const profRes = await request.post(`${commercialRest}/profiles?on_conflict=id`, {
+    headers: serviceHeaders({ Prefer: 'resolution=merge-duplicates,return=representation' }),
+    data: {
+      id: attendant.id,
+      full_name: 'Atendente UX',
+      email: attendant.email,
+    },
+  });
+  if (!profRes.ok()) {
+    throw new Error(`Profile upsert failed (${profRes.status()}): ${await profRes.text()}`);
+  }
+
+  const tmRes = await request.post(`${commercialRest}/tenant_memberships`, {
+    headers: serviceHeaders({ Prefer: 'return=representation' }),
+    data: {
+      tenant_id: tenantId,
+      user_id: attendant.id,
+      role_id: attendantRoles[0].id,
+      status: 'active',
+    },
+  });
+  if (!tmRes.ok()) {
+    throw new Error(`Tenant membership insert failed (${tmRes.status()}): ${await tmRes.text()}`);
+  }
+
+  const smRes = await request.post(`${commercialRest}/store_memberships`, {
+    headers: serviceHeaders({ Prefer: 'return=representation' }),
+    data: {
+      store_id: storeId,
+      user_id: attendant.id,
+      role_id: attendantRoles[0].id,
+      status: 'active',
+    },
+  });
+  if (!smRes.ok()) {
+    throw new Error(`Store membership insert failed (${smRes.status()}): ${await smRes.text()}`);
+  }
+
+  // 2. Conectar 99Food sandbox com HMAC e importar pedido com divergência legítima de repasse/cliente + item sem associação
+  const webhookSecret = 'wh-secret-mvp102b-e2e';
+  const externalStoreId = `ext-store-${unique('99f-ux')}`;
+  const connRes = await request.put(`${api}/integrations/99food/connection`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+    data: {
+      enabled: true,
+      environment: 'sandbox',
+      mode: 'sandbox_simulation',
+      externalStoreId,
+      externalStoreName: 'Pizzaria 99Food UX',
+      webhookSecret,
+      autoAcceptOrders: false,
+      pollingEnabled: true,
+      syncMenuAvailability: true,
+      markAuthorized: true,
+    },
+  });
+  expect(connRes.status()).toBe(200);
+  const connJson = await connRes.json();
+
+  const extOrderId = unique('99F-UX');
+  const ts102b = String(Math.floor(Date.now() / 1000));
+  const rawWebhookBody = JSON.stringify({
+    type: 'orderNew',
+    event_id: unique('evt-102b'),
+    app_shop_id: connJson.id,
+    timestamp: ts102b,
+    data: {
+      order_id: extOrderId,
+      shop_id: externalStoreId,
+      order_info: {
+        order_id: extOrderId,
+        order_index: 901,
+        status: 120,
+        delivery_type: 2,
+        pay_type: 1,
+        remark: 'Sem cebola, tocar campainha 2',
+        price: {
+          order_price: 2799,
+          real_pay_price: 900,
+          real_price: 1210,
+          delivery_price: 0,
+          items_discount: 1899,
+        },
+        receive_info: {
+          name: 'Ana UX',
+          phone: '11999990001',
+          poi_address: 'Rua Teste UX, 100',
+        },
+        order_items: [
+          {
+            item_id: '99F-UNMAPPED-UX',
+            name: 'Prato Executivo Especial',
+            amount: 1,
+            sku_price: 2799,
+            total_price: 2799,
+          },
+        ],
+      },
+    },
+  });
+  const sig102b =
+    'sha256=' +
+    crypto.createHmac('sha256', webhookSecret).update(`${ts102b}.${rawWebhookBody}`, 'utf8').digest('hex');
+
+  const whRes = await request.post(`${api}/public/integrations/99food/webhook/${connJson.id}`, {
+    headers: {
+      'content-type': 'application/json',
+      'x-99food-timestamp': ts102b,
+      'x-99food-signature': sig102b,
+    },
+    data: rawWebhookBody,
+  });
+  if (!whRes.ok()) {
+    throw new Error(`Webhook MVP-10.2B failed (${whRes.status()}): ${await whRes.text()}`);
+  }
+  const whJson = await whRes.json();
+  expect(['processed', 'unmapped_pending']).toContain(whJson.status);
+
+  // 3. Validar RBAC na API: owner vê financeiro, attendant não vê campos gerenciais nem reason interno
+  const ownerOrdersRes = await request.get(`${api}/orders`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+  });
+  expect(ownerOrdersRes.status()).toBe(200);
+  const ownerOrdersJson = await ownerOrdersRes.json();
+  const ownerOrders = ownerOrdersJson.items || [];
+  expect(ownerOrders.length).toBeGreaterThan(0);
+  const targetOrderId = ownerOrders[0].id;
+  const targetOrderNumber = ownerOrders[0].order_number;
+
+  const ownerDetailRes = await request.get(`${api}/orders/${targetOrderId}`, {
+    headers: authHeaders(ownerToken, tenantId, storeId),
+  });
+  expect(ownerDetailRes.status()).toBe(200);
+  const ownerDetail = await ownerDetailRes.json();
+  expect(ownerDetail.expected_payout_cents).toBe(1210);
+
+  const attOrdersRes = await request.get(`${api}/orders`, {
+    headers: authHeaders(attendantToken, tenantId, storeId),
+  });
+  expect(attOrdersRes.status()).toBe(200);
+  const attOrdersJson = await attOrdersRes.json();
+  const attOrders = attOrdersJson.items || [];
+  expect(attOrders.length).toBeGreaterThan(0);
+  expect(attOrders[0].expected_payout_cents).toBeUndefined();
+  expect(attOrders[0].platform_commission_cents).toBeUndefined();
+
+  const attDetailRes = await request.get(`${api}/orders/${targetOrderId}`, {
+    headers: authHeaders(attendantToken, tenantId, storeId),
+  });
+  expect(attDetailRes.status()).toBe(200);
+  const attDetail = await attDetailRes.json();
+  expect(attDetail.expected_payout_cents).toBeUndefined();
+  expect(attDetail.platform_commission_cents).toBeUndefined();
+  expect(attDetail.merchant_funded_discount_cents).toBeUndefined();
+  for (const h of attDetail.order_status_history || []) {
+    expect(h.reason).toBeUndefined();
+    expect(h.source).toBeUndefined();
+  }
+
+  // 4. Login UI como ATENDENTE -> abrir modal do pedido -> financeiro ausente + histórico limpo
+  await page.route('**/*', localOnly);
+  await page.goto('http://127.0.0.1:3000/login');
+  await page.getByLabel('E-mail').fill(attendant.email);
+  await page.getByLabel('Senha').fill(attendant.password);
+  await page.getByRole('button', { name: /Entrar/i }).click();
+  await page.waitForURL('**/dashboard', { timeout: 90000 });
+  await page.evaluate(
+    ([t, s]) => {
+      localStorage.setItem('saas_tenant_id', t);
+      localStorage.setItem('saas_store_id', s);
+    },
+    [tenantId, storeId],
+  );
+
+  await page.goto('http://127.0.0.1:3000/orders');
+  const attCard = page.getByTestId(`order-card-${targetOrderNumber}`);
+  await expect(attCard).toBeVisible({ timeout: 60000 });
+  await expect(attCard.getByText('1 item precisa ser associado')).toBeVisible();
+  await attCard.getByText('Prato Executivo Especial').click();
+
+  const attDialog = page.getByRole('dialog');
+  await expect(attDialog).toBeVisible({ timeout: 15000 });
+  await expect(attDialog.getByRole('button', { name: 'Detalhes financeiros e repasse' })).toHaveCount(0);
+  const attHistoryBtn = attDialog.getByRole('button', { name: 'Histórico do pedido' });
+  await expect(attHistoryBtn).toHaveAttribute('aria-expanded', 'false');
+  await attHistoryBtn.click();
+  await expect(attDialog.getByText('Pedido recebido')).toBeVisible();
+  await expect(attDialog.getByText(/Hub de Integrações|ORDER_CONFIRMED|webhook/i)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(attDialog).toBeHidden({ timeout: 15000 });
+
+  // 5. Login UI como OWNER -> verificar Light & Dark mode + Responsividade multi-viewport (360..1440px)
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.context().clearCookies();
+  await page.goto('http://127.0.0.1:3000/login');
+  await page.getByLabel('E-mail').fill(owner.email);
+  await page.getByLabel('Senha').fill(owner.password);
+  await page.getByRole('button', { name: /Entrar/i }).click();
+  await page.waitForURL('**/dashboard', { timeout: 90000 });
+  await page.evaluate(
+    ([t, s]) => {
+      localStorage.setItem('saas_tenant_id', t);
+      localStorage.setItem('saas_store_id', s);
+    },
+    [tenantId, storeId],
+  );
+
+  const screenshotDir = process.env.MVP10_SCREENSHOT_DIR || '';
+  const maybeShot = async (name) => {
+    if (!screenshotDir) return;
+    fs.mkdirSync(screenshotDir, { recursive: true });
+    await page.screenshot({ path: require('node:path').join(screenshotDir, name), fullPage: false });
+  };
+
+  const assertNoHorizontalOverflow = async (label) => {
+    const metrics = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(
+      metrics.scrollWidth,
+      `Horizontal overflow detected at ${label}: scrollWidth=${metrics.scrollWidth}, clientWidth=${metrics.clientWidth}`,
+    ).toBeLessThanOrEqual(metrics.clientWidth + 2);
+  };
+
+  const routesToCheck = [
+    '/orders',
+    '/kds',
+    '/deliveries',
+    '/integrations',
+    '/marketing/loyalty',
+    '/marketing/segments',
+    '/finance/receivables',
+  ];
+
+  for (const vp of [
+    { width: 360, height: 800, label: '360' },
+    { width: 390, height: 844, label: '390' },
+    { width: 430, height: 932, label: '430' },
+    { width: 768, height: 1024, label: '768' },
+    { width: 1280, height: 800, label: '1280' },
+    { width: 1440, height: 900, label: '1440' },
+  ]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    for (const theme of ['light', 'dark']) {
+      // Testa todas as rotas principais em 360px e 1280px; nas demais viewports valida /orders e /marketing/segments
+      const subset =
+        vp.label === '360' || vp.label === '1280' ? routesToCheck : ['/orders', '/marketing/segments'];
+      for (const routePath of subset) {
+        await page.evaluate((nextTheme) => {
+          localStorage.setItem('theme', nextTheme);
+          document.documentElement.classList.toggle('dark', nextTheme === 'dark');
+          document.documentElement.style.colorScheme = nextTheme;
+        }, theme);
+        await page.goto(`http://127.0.0.1:3000${routePath}`);
+        await expect(page.locator('h1').first()).toBeVisible({ timeout: 60000 });
+        await page.waitForTimeout(250);
+        await expect
+          .poll(() =>
+            page.evaluate(() => document.documentElement.classList.contains('dark')),
+          )
+          .toBe(theme === 'dark');
+        await assertNoHorizontalOverflow(`${routePath}-${vp.label}-${theme}`);
+        if (vp.label === '360' && routePath === '/orders' && theme === 'dark') {
+          const ownerCard = page.getByTestId(`order-card-${targetOrderNumber}`);
+          await expect(ownerCard).toBeVisible({ timeout: 30000 });
+          await ownerCard.getByText('Prato Executivo Especial').click();
+          await expect(page.getByRole('dialog')).toBeVisible({ timeout: 15000 });
+          await maybeShot('mvp10-2b-orders-modal-360-dark.png');
+          await page.keyboard.press('Escape');
+        }
+        if (vp.label === '1280' && routePath === '/orders' && theme === 'light') {
+          const ownerCard = page.getByTestId(`order-card-${targetOrderNumber}`);
+          await expect(ownerCard).toBeVisible({ timeout: 30000 });
+          await ownerCard.getByText('Prato Executivo Especial').click();
+          await expect(page.getByRole('dialog')).toBeVisible({ timeout: 15000 });
+          await maybeShot('mvp10-2b-orders-modal-1280-light.png');
+          await page.keyboard.press('Escape');
+        }
+        if ((vp.label === '360' || vp.label === '1280') && routePath === '/marketing/loyalty') {
+          if (theme === 'dark' && vp.label === '360') {
+            await maybeShot('mvp10-2b-loyalty-360-dark.png');
+          }
+          if (theme === 'light' && vp.label === '1280') {
+            await maybeShot('mvp10-2b-loyalty-1280-light.png');
+          }
+        }
+        if ((vp.label === '360' || vp.label === '1280') && routePath === '/marketing/segments') {
+          await page.getByRole('button', { name: 'Nova campanha' }).click();
+          await expect(page.getByRole('dialog')).toBeVisible({ timeout: 15000 });
+          if (theme === 'dark' && vp.label === '360') {
+            await maybeShot('mvp10-2b-segments-modal-360-dark.png');
+          }
+          if (theme === 'light' && vp.label === '1280') {
+            await maybeShot('mvp10-2b-segments-modal-1280-light.png');
+          }
+          await page.keyboard.press('Escape');
+        }
+      }
+    }
+  }
 });
 
 

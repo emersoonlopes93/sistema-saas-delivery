@@ -14,6 +14,7 @@ import {
   Input,
   Label,
   LoadingState,
+  ModalForm,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import type { CustomerLoyaltyWallet } from '@saas/contracts';
@@ -378,13 +379,19 @@ export default function MarketingLoyaltyPage() {
       />
 
       {error ? (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
           {error}
         </div>
       ) : null}
 
       {feedback ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-900 dark:text-emerald-200"
+        >
           {feedback}
         </div>
       ) : null}
@@ -394,15 +401,16 @@ export default function MarketingLoyaltyPage() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <Coins className="h-4 w-4 text-amber-600" />
+              <Coins className="h-4 w-4 text-amber-600 dark:text-amber-400" />
               Regras de Cashback
             </CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSaveCashback} className="space-y-4">
-              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+              <label className="flex items-center gap-2 text-sm font-medium text-foreground">
                 <input
                   type="checkbox"
+                  className="h-4 w-4 rounded border-input accent-primary"
                   checked={cbEnabled}
                   disabled={!canManage}
                   onChange={(e) => setCbEnabled(e.target.checked)}
@@ -455,9 +463,10 @@ export default function MarketingLoyaltyPage() {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-sm text-slate-700">
+              <label className="flex items-center gap-2 text-sm text-muted-foreground">
                 <input
                   type="checkbox"
+                  className="h-4 w-4 rounded border-input accent-primary"
                   checked={cbAllowWithCoupon}
                   disabled={!canManage}
                   onChange={(e) => setCbAllowWithCoupon(e.target.checked)}
@@ -466,7 +475,7 @@ export default function MarketingLoyaltyPage() {
               </label>
 
               {canManage ? (
-                <Button type="submit" disabled={savingCb}>
+                <Button type="submit" disabled={savingCb} className="w-full sm:w-auto">
                   {savingCb ? 'Salvando...' : 'Salvar regras de cashback'}
                 </Button>
               ) : null}
@@ -478,15 +487,16 @@ export default function MarketingLoyaltyPage() {
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
-              <Award className="h-4 w-4 text-indigo-600" />
+              <Award className="h-4 w-4 text-primary" />
               Programa de Pontos
             </CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSavePoints} className="space-y-4">
-              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+              <label className="flex items-center gap-2 text-sm font-medium text-foreground">
                 <input
                   type="checkbox"
+                  className="h-4 w-4 rounded border-input accent-primary"
                   checked={ptsEnabled}
                   disabled={!canManage}
                   onChange={(e) => setPtsEnabled(e.target.checked)}
@@ -531,12 +541,12 @@ export default function MarketingLoyaltyPage() {
                 </div>
               </div>
 
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-muted-foreground">
                 Pontos e cashback são creditados automaticamente somente após confirmação de pagamento e estornados em cancelamentos ou reembolsos. Resgates são realizados no PDV mediante identificação do cliente.
               </p>
 
               {canManage ? (
-                <Button type="submit" disabled={savingPts}>
+                <Button type="submit" disabled={savingPts} className="w-full sm:w-auto">
                   {savingPts ? 'Salvando...' : 'Salvar programa de pontos'}
                 </Button>
               ) : null}
@@ -557,22 +567,22 @@ export default function MarketingLoyaltyPage() {
               description="Cadastre recompensas para que clientes possam trocar pontos por descontos no PDV."
             />
           ) : (
-            <div className="divide-y divide-slate-200">
+            <div className="divide-y divide-border">
               {rewards.map((rw) => (
                 <div key={rw.id} className="flex flex-wrap items-center justify-between gap-4 py-3">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-medium text-slate-900">{rw.name}</span>
+                      <span className="font-medium text-foreground">{rw.name}</span>
                       <Badge variant={rw.active ? 'success' : 'secondary'}>
                         {rw.active ? 'Ativa' : 'Inativa'}
                       </Badge>
                     </div>
                     {rw.description ? (
-                      <p className="text-xs text-slate-500">{rw.description}</p>
+                      <p className="text-xs text-muted-foreground">{rw.description}</p>
                     ) : null}
-                    <p className="mt-1 text-xs text-slate-600">
-                      Custo: <strong>{rw.pointsCost} pts</strong> · Desconto:{' '}
-                      <strong>{formatCurrencyCentsBRL(rw.discountCents)}</strong>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Custo: <strong className="text-foreground">{rw.pointsCost} pts</strong> · Desconto:{' '}
+                      <strong className="text-foreground">{formatCurrencyCentsBRL(rw.discountCents)}</strong>
                     </p>
                   </div>
                   {canManage ? (
@@ -596,19 +606,19 @@ export default function MarketingLoyaltyPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Wallet className="h-4 w-4 text-emerald-600" />
+            <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             Consulta de Carteira do Cliente
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <form onSubmit={handleSearchCustomer} className="flex flex-wrap gap-2">
+          <form onSubmit={handleSearchCustomer} className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             <Input
               value={customerSearch}
               onChange={(e) => setCustomerSearch(e.target.value)}
               placeholder="Buscar por nome ou telefone..."
-              className="max-w-sm"
+              className="w-full sm:max-w-sm"
             />
-            <Button type="submit" variant="outline" disabled={searchingCustomer}>
+            <Button type="submit" variant="outline" disabled={searchingCustomer} className="w-full sm:w-auto">
               <Search className="mr-2 h-4 w-4" />
               {searchingCustomer ? 'Buscando...' : 'Buscar'}
             </Button>
@@ -621,11 +631,11 @@ export default function MarketingLoyaltyPage() {
                   key={c.customerId}
                   type="button"
                   onClick={() => void handleSelectWallet(c.customerId)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-xs hover:border-slate-400"
+                  className="w-full rounded-lg border border-border bg-muted/40 px-3 py-2 text-left text-xs transition hover:border-primary/50 hover:bg-muted sm:w-auto"
                 >
-                  <div className="font-semibold text-slate-900">{c.name}</div>
-                  <div className="text-slate-500">{c.phone}</div>
-                  <div className="mt-1 text-emerald-700">
+                  <div className="font-semibold text-foreground">{c.name}</div>
+                  <div className="text-muted-foreground">{c.phone}</div>
+                  <div className="mt-1 font-medium text-emerald-700 dark:text-emerald-400">
                     {formatCurrencyCentsBRL(c.cashbackBalanceCents)} · {c.pointsBalance} pts
                   </div>
                 </button>
@@ -636,36 +646,36 @@ export default function MarketingLoyaltyPage() {
           {loadingWallet ? <LoadingState message="Carregando carteira..." /> : null}
 
           {selectedWallet && !loadingWallet ? (
-            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+            <div className="space-y-4 rounded-lg border border-border bg-muted/30 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="font-semibold text-slate-900">{selectedWallet.customerName}</h4>
-                  <p className="text-xs text-slate-500">{selectedWallet.customerPhone}</p>
+                  <h4 className="font-semibold text-foreground">{selectedWallet.customerName}</h4>
+                  <p className="text-xs text-muted-foreground">{selectedWallet.customerPhone}</p>
                 </div>
-                <div className="flex gap-4 text-sm">
+                <div className="flex flex-wrap gap-4 text-sm">
                   <div>
-                    <span className="text-slate-500">Cashback disponível: </span>
-                    <strong className="text-emerald-700">
+                    <span className="text-muted-foreground">Cashback disponível: </span>
+                    <strong className="text-emerald-700 dark:text-emerald-400">
                       {formatCurrencyCentsBRL(selectedWallet.cashbackBalanceCents)}
                     </strong>
                   </div>
                   <div>
-                    <span className="text-slate-500">Pontos: </span>
-                    <strong className="text-indigo-700">{selectedWallet.pointsBalance} pts</strong>
+                    <span className="text-muted-foreground">Pontos: </span>
+                    <strong className="text-primary">{selectedWallet.pointsBalance} pts</strong>
                   </div>
                 </div>
               </div>
 
-              <div className="grid gap-4 md:grid-cols-3 text-xs">
+              <div className="grid gap-4 text-xs md:grid-cols-3">
                 <div>
-                  <h5 className="mb-2 font-semibold text-slate-700">Extrato de Cashback</h5>
+                  <h5 className="mb-2 font-semibold text-foreground">Extrato de Cashback</h5>
                   {selectedWallet.cashbackHistory.length === 0 ? (
-                    <p className="text-slate-500">Sem movimentações.</p>
+                    <p className="text-muted-foreground">Sem movimentações.</p>
                   ) : (
-                    <ul className="space-y-1">
+                    <ul className="space-y-1 text-foreground">
                       {selectedWallet.cashbackHistory.slice(0, 8).map((tx) => (
-                        <li key={tx.id} className="flex justify-between">
-                          <span>{tx.type}</span>
+                        <li key={tx.id} className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">{tx.type}</span>
                           <span>{formatCurrencyCentsBRL(tx.amountCents)}</span>
                         </li>
                       ))}
@@ -673,14 +683,14 @@ export default function MarketingLoyaltyPage() {
                   )}
                 </div>
                 <div>
-                  <h5 className="mb-2 font-semibold text-slate-700">Extrato de Pontos</h5>
+                  <h5 className="mb-2 font-semibold text-foreground">Extrato de Pontos</h5>
                   {selectedWallet.pointsHistory.length === 0 ? (
-                    <p className="text-slate-500">Sem movimentações.</p>
+                    <p className="text-muted-foreground">Sem movimentações.</p>
                   ) : (
-                    <ul className="space-y-1">
+                    <ul className="space-y-1 text-foreground">
                       {selectedWallet.pointsHistory.slice(0, 8).map((tx) => (
-                        <li key={tx.id} className="flex justify-between">
-                          <span>{tx.type}</span>
+                        <li key={tx.id} className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">{tx.type}</span>
                           <span>{tx.points} pts</span>
                         </li>
                       ))}
@@ -688,14 +698,14 @@ export default function MarketingLoyaltyPage() {
                   )}
                 </div>
                 <div>
-                  <h5 className="mb-2 font-semibold text-slate-700">Cupons Utilizados</h5>
+                  <h5 className="mb-2 font-semibold text-foreground">Cupons Utilizados</h5>
                   {selectedWallet.couponsUsed.length === 0 ? (
-                    <p className="text-slate-500">Nenhum cupom utilizado.</p>
+                    <p className="text-muted-foreground">Nenhum cupom utilizado.</p>
                   ) : (
-                    <ul className="space-y-1">
+                    <ul className="space-y-1 text-foreground">
                       {selectedWallet.couponsUsed.slice(0, 8).map((u) => (
-                        <li key={u.id} className="flex justify-between">
-                          <span>{u.code}</span>
+                        <li key={u.id} className="flex justify-between gap-2">
+                          <span className="text-muted-foreground">{u.code}</span>
                           <span>-{formatCurrencyCentsBRL(u.discountCents)}</span>
                         </li>
                       ))}
@@ -709,73 +719,67 @@ export default function MarketingLoyaltyPage() {
       </Card>
 
       {/* Reward Modal */}
-      {rewardModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-semibold text-slate-900">
-              {editingReward ? 'Editar recompensa' : 'Nova recompensa'}
-            </h3>
-            <form onSubmit={handleSaveReward} className="mt-4 space-y-4">
-              <div>
-                <Label htmlFor="rw-name">Nome da recompensa</Label>
-                <Input
-                  id="rw-name"
-                  required
-                  value={rewardName}
-                  onChange={(e) => setRewardName(e.target.value)}
-                  placeholder="Ex.: Vale R$ 15,00"
-                />
-              </div>
-              <div>
-                <Label htmlFor="rw-desc">Descrição (opcional)</Label>
-                <Input
-                  id="rw-desc"
-                  value={rewardDescription}
-                  onChange={(e) => setRewardDescription(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label htmlFor="rw-pts">Custo em pontos</Label>
-                  <Input
-                    id="rw-pts"
-                    type="number"
-                    min={1}
-                    required
-                    value={rewardPointsCost}
-                    onChange={(e) => setRewardPointsCost(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="rw-disc">Desconto (R$)</Label>
-                  <Input
-                    id="rw-disc"
-                    required
-                    value={rewardDiscountReais}
-                    onChange={(e) => setRewardDiscountReais(e.target.value)}
-                  />
-                </div>
-              </div>
-              <label className="flex items-center gap-2 text-sm text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={rewardActive}
-                  onChange={(e) => setRewardActive(e.target.checked)}
-                />
-                Recompensa ativa no catálogo
-              </label>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button type="button" variant="outline" onClick={() => setRewardModalOpen(false)}>
-                  Cancelar
-                </Button>
-                <Button type="submit" disabled={savingReward}>
-                  {savingReward ? 'Salvando...' : 'Salvar'}
-                </Button>
-              </div>
-            </form>
+      <ModalForm
+        open={rewardModalOpen}
+        onOpenChange={setRewardModalOpen}
+        title={editingReward ? 'Editar recompensa' : 'Nova recompensa'}
+        submitLabel="Salvar"
+        isLoading={savingReward}
+        maxWidth="md"
+        onSubmit={handleSaveReward}
+      >
+        <div className="space-y-4">
+          <div>
+            <Label htmlFor="rw-name">Nome da recompensa</Label>
+            <Input
+              id="rw-name"
+              required
+              value={rewardName}
+              onChange={(e) => setRewardName(e.target.value)}
+              placeholder="Ex.: Vale R$ 15,00"
+            />
           </div>
+          <div>
+            <Label htmlFor="rw-desc">Descrição (opcional)</Label>
+            <Input
+              id="rw-desc"
+              value={rewardDescription}
+              onChange={(e) => setRewardDescription(e.target.value)}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="rw-pts">Custo em pontos</Label>
+              <Input
+                id="rw-pts"
+                type="number"
+                min={1}
+                required
+                value={rewardPointsCost}
+                onChange={(e) => setRewardPointsCost(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="rw-disc">Desconto (R$)</Label>
+              <Input
+                id="rw-disc"
+                required
+                value={rewardDiscountReais}
+                onChange={(e) => setRewardDiscountReais(e.target.value)}
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-foreground">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded border-input accent-primary"
+              checked={rewardActive}
+              onChange={(e) => setRewardActive(e.target.checked)}
+            />
+            Recompensa ativa no catálogo
+          </label>
         </div>
-      ) : null}
+      </ModalForm>
     </div>
   );
 }

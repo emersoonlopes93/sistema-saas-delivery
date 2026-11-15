@@ -310,8 +310,8 @@ function ReconciliationContent() {
       </Card>
 
       {target && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold mb-1">Conferir Pedido #{target.orderNumber}</h2>
             <p className="text-xs text-muted-foreground mb-4">
               Valor esperado ({PAYMENT_METHOD_LABELS[target.method]}):{' '}

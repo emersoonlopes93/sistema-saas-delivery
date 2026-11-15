@@ -46,6 +46,39 @@ import {
   GeocodingProvider,
 } from './geocoding.provider.js';
 
+const MANAGERIAL_ORDER_FINANCE_FIELDS = [
+  'platform_fee_cents',
+  'platform_net_cents',
+  'service_fee_cents',
+  'platform_commission_cents',
+  'expected_payout_cents',
+  'confirmed_payout_cents',
+  'merchant_funded_discount_cents',
+  'platform_funded_discount_cents',
+  'financial_reconciliation_status',
+  'external_financial_snapshot',
+] as const;
+
+function stripManagerialFinanceFromOrder<T extends Record<string, any>>(row: T): T {
+  const clone: Record<string, any> = { ...row };
+  for (const field of MANAGERIAL_ORDER_FINANCE_FIELDS) {
+    delete clone[field];
+  }
+  return clone as T;
+}
+
+function sanitizeOperationalHistoryForNonAudit(
+  history: unknown,
+): Array<{ id: unknown; previous_status: unknown; new_status: unknown; created_at: unknown }> {
+  if (!Array.isArray(history)) return [];
+  return history.map((entry: any) => ({
+    id: entry?.id,
+    previous_status: entry?.previous_status ?? null,
+    new_status: entry?.new_status,
+    created_at: entry?.created_at,
+  }));
+}
+
 const DEFAULT_STORE_TIMEZONE = 'America/Sao_Paulo';
 
 function resolveStoreTimezone(raw: unknown): { timezone: string; timezoneSource: 'store_settings' | 'default' } {
@@ -519,11 +552,16 @@ export class OrdersService {
     };
   }
 
-  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean }) {
+  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean; canViewFinance?: boolean }) {
+    const canViewFinance = input.canViewFinance !== false;
+    const baseColumns =
+      'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)';
+    const financeColumns =
+      ',financial_reconciliation_status,platform_fee_cents,platform_net_cents,service_fee_cents,platform_commission_cents,expected_payout_cents,confirmed_payout_cents,merchant_funded_discount_cents,platform_funded_discount_cents';
     let query = this.db
       .from('orders')
       .select(
-        'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,financial_reconciliation_status,platform_fee_cents,platform_net_cents,service_fee_cents,platform_commission_cents,expected_payout_cents,confirmed_payout_cents,customer_paid_cents,amount_to_collect_cents,merchant_funded_discount_cents,platform_funded_discount_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)',
+        canViewFinance ? `${baseColumns.replace(',order_items(', `${financeColumns},order_items(`)}` : baseColumns,
         { count: 'exact' }
       )
       .eq('tenant_id', tenantId)
@@ -546,11 +584,12 @@ export class OrdersService {
         driverMap.set(String(p.id), { id: String(p.id), full_name: String(p.full_name || ''), email: String(p.email || '') });
       }
     }
-    const items = rows.map((r: any) =>
-      r.assigned_driver_id
+    const items = rows.map((r: any) => {
+      const withDriver = r.assigned_driver_id
         ? { ...r, assigned_driver: driverMap.get(String(r.assigned_driver_id)) ?? null }
-        : r,
-    );
+        : r;
+      return canViewFinance ? withDriver : stripManagerialFinanceFromOrder(withDriver);
+    });
     return { items, total: count ?? 0 };
   }
   async updateSettings(tenantId: string, storeId: string, input: Record<string, unknown>) {
@@ -595,10 +634,27 @@ export class OrdersService {
     const { data, error } = await this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenantId).eq('store_id', storeId).single();
     if (error || !data) throw new InternalServerErrorException('Checkout indisponível'); return data;
   }
-  async adminDetail(tenantId: string, storeId: string, id: string) {
+  async adminDetail(
+    tenantId: string,
+    storeId: string,
+    id: string,
+    options?: { canViewFinance?: boolean; canViewAudit?: boolean },
+  ) {
+    const canViewFinance = options?.canViewFinance !== false;
+    const canViewAudit = options?.canViewAudit !== false;
     const { data, error } = await this.db.from('orders').select('*,order_items(*,order_item_modifiers(*,modifier_name:option_name)),payment_records(*),order_status_history(*)').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
     if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado');
-    if (!data.assigned_driver_id) return data;
+
+    const sanitizeResult = (row: Record<string, any>) => {
+      const finFiltered = canViewFinance ? row : stripManagerialFinanceFromOrder(row);
+      if (canViewAudit) return finFiltered;
+      return {
+        ...finFiltered,
+        order_status_history: sanitizeOperationalHistoryForNonAudit(finFiltered.order_status_history),
+      };
+    };
+
+    if (!data.assigned_driver_id) return sanitizeResult(data);
     const [{ data: assignments }, { data: driverProfile }] = await Promise.all([
       this.db
         .from('order_driver_assignments')
@@ -609,13 +665,13 @@ export class OrdersService {
         .order('assignment_version', { ascending: false }),
       this.db.from('profiles').select('id,full_name,email').eq('id', data.assigned_driver_id).maybeSingle(),
     ]);
-    return {
+    return sanitizeResult({
       ...data,
       assigned_driver: driverProfile
         ? { id: String(driverProfile.id), full_name: String(driverProfile.full_name || ''), email: String(driverProfile.email || '') }
         : null,
       order_driver_assignments: assignments ?? [],
-    };
+    });
   }
   async transition(tenantId: string, storeId: string, id: string, actorId: string, input: OrderStatusTransition) {
     if (input.nextStatus === 'canceled') throw new BadRequestException('Use a operação de cancelamento');

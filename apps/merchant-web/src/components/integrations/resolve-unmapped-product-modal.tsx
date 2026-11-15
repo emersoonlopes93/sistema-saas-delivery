@@ -214,10 +214,10 @@ export function ResolveUnmappedProductModal({
             </span>
             <div className="min-w-0">
               <h2 id={titleId} className="truncate text-lg font-bold text-foreground">
-                Resolver produto não encontrado
+                Associar item ao cardápio
               </h2>
               <p className="text-xs text-muted-foreground">
-                Associe o item do pedido ao produto correto do seu cardápio
+                Vincule o item do pedido ao produto correspondente da loja (o preparo e a entrega não ficam bloqueados).
               </p>
             </div>
           </div>
@@ -294,7 +294,7 @@ export function ResolveUnmappedProductModal({
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200">
-                    Produto não encontrado no cardápio
+                    Item aguardando associação no cardápio
                   </span>
                   <Badge variant="outline">
                     Pedido #{activeItem.orderNumber} · {activeItem.provider === 'ifood' ? 'iFood' : '99Food'}

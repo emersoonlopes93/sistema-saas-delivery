@@ -60,6 +60,7 @@ export default function OrdersPage() {
     storeId,
     userId,
     integrationsEnabled,
+    financeEnabled,
     loading: contextLoading,
     error: contextError,
     can,
@@ -69,6 +70,7 @@ export default function OrdersPage() {
   const canCancel = can(Permissions.ORDERS_CANCEL);
   const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
   const canResolveUnmapped = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
+  const canViewFinance = can(Permissions.FINANCE_VIEW);
 
   const [viewMode, setViewMode] = React.useState<ViewMode>(DEFAULT_ORDER_CENTER_PREFERENCES.viewMode);
   const [showClosed, setShowClosed] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.showClosed);
@@ -609,8 +611,8 @@ export default function OrdersPage() {
             : 'Pedidos atualizados automaticamente.'
         }
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+            <div className="flex max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
               <Button
                 type="button"
                 size="sm"
@@ -644,7 +646,7 @@ export default function OrdersPage() {
                   const clamped = alertControllerRef.current!.setVolume(Number(event.target.value));
                   setSoundVolume(clamped);
                 }}
-                className="h-1.5 w-20 cursor-pointer accent-primary"
+                className="h-6 w-24 cursor-pointer accent-primary sm:h-2 sm:w-20"
               />
               <Button
                 type="button"
@@ -1035,6 +1037,8 @@ export default function OrdersPage() {
         canCancel={canCancel}
         canDispatchDeliveries={canDispatchDeliveries}
         canResolveUnmapped={canResolveUnmapped}
+        canViewFinance={canViewFinance}
+        financeEnabled={financeEnabled}
         onClose={() => setDetail(null)}
         onTransition={(target, next) => void transitionOrder(target, next)}
         onRequestCancel={requestCancel}

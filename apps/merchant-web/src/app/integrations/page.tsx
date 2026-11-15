@@ -174,17 +174,17 @@ export default function IntegrationsHubPage() {
             <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
             <div className="space-y-1">
               <p className="text-sm font-semibold text-foreground">
-                Produto não encontrado no cardápio
+                Itens aguardando associação no cardápio
               </p>
               <p className="text-xs text-muted-foreground">
-                {unmappedOrdersCount} pedido(s) recebido(s) possui(em) item(ns) sem correspondência
-                automática por código/SKU. Associe o produto correspondente sem impactar o estoque.
+                {unmappedOrdersCount} pedido(s) recebido(s) possui(em) item(ns) ainda não vinculados
+                ao cardápio da loja. O preparo e a entrega seguem liberados normalmente.
               </p>
             </div>
           </div>
           {canManage && (
-            <Button size="sm" onClick={() => setResolveModalOpen(true)}>
-              Resolver produto
+            <Button size="sm" variant="outline" onClick={() => setResolveModalOpen(true)}>
+              Associar produto
             </Button>
           )}
         </div>
@@ -379,7 +379,7 @@ export default function IntegrationsHubPage() {
                     onClick={() => setResolveModalOpen(true)}
                   >
                     <AlertTriangle className="mr-1.5 h-4 w-4 text-amber-500" />
-                    Resolver produto
+                    Associar produto
                   </Button>
                 )}
                 <Link href="/integrations/events">

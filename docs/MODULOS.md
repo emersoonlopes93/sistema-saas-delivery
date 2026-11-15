@@ -28,7 +28,7 @@ Cada funcionalidade de alto nível do sistema é governada por um identificador 
 |---|---|---|---|---|
 | `core_saas` | Núcleo Básico | Gestão de Tenant, Lojas, Usuários e Perfis | Essencial | Nenhuma |
 | `catalog` | Cardápio & Produtos | Categorias, produtos, variações, complementos | Essencial | `core_saas` |
-| `orders` | Gestão de Pedidos | Painel Kanban, alteração de status, preferências por loja/usuário e notificações sonoras | Essencial | `catalog` |
+| `orders` | Gestão de Pedidos | Painel Kanban, detalhe operacional com finanças gerenciais restritas por RBAC (`finance:view`), preferências por loja/usuário e notificações sonoras | Essencial | `catalog` |
 | `storefront` | Cardápio Público | Vitrine web para pedidos diretos do cliente | Essencial | `catalog`, `orders` |
 | `pos` | PDV de Balcão | Operação rápida de venda presencial e balcão | Avançado | `orders` |
 | `kds` | Sistema de Cozinha | Monitor de pedidos em tempo real na cozinha | Avançado | `orders` |

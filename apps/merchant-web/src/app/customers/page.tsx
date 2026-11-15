@@ -526,9 +526,9 @@ export default function CustomersPage() {
 
       {/* Modal / Drawer de Detalhes do Cliente */}
       {selectedCustomerId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <div
-            className="relative w-full max-w-2xl max-h-[90vh] flex flex-col rounded-xl border border-border bg-card shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            className="relative flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl animate-in fade-in zoom-in-95 duration-150 sm:rounded-2xl"
             role="dialog"
             aria-modal="true"
           >

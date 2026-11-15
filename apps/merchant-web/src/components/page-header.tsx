@@ -16,6 +16,6 @@ export function PageHeader({ eyebrow, title, description, action, className }: P
       <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">{title}</h1>
       {description && <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">{description}</p>}
     </div>
-    {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+    {action && <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">{action}</div>}
   </header>;
 }

@@ -1633,3 +1633,81 @@ test('MVP-10.2 Hardening: OrdersService.updateDeliveryOwnership atualiza logíst
     }),
   );
 });
+
+test('MVP-10.2B RBAC: strips managerial finance fields and internal history audit details for non-finance/non-audit roles', async () => {
+  const { app, db, call } = await setupOrdersHttpApp();
+  try {
+    const order = db.orders[0] as any;
+    order.source = '99food';
+    order.external_provider = '99food';
+    order.platform_commission_cents = 350;
+    order.platform_fee_cents = 350;
+    order.platform_net_cents = 4640;
+    order.service_fee_cents = 105;
+    order.expected_payout_cents = 4640;
+    order.confirmed_payout_cents = 4640;
+    order.merchant_funded_discount_cents = 200;
+    order.platform_funded_discount_cents = 500;
+    order.financial_reconciliation_status = 'estimated';
+    order.total_cents = 4990;
+    order.customer_paid_cents = 4990;
+    order.amount_to_collect_cents = 0;
+    order.external_financial_snapshot = { expectedPayoutCents: 4640 };
+    order.order_status_history = [
+      {
+        id: 'hist-tech-1',
+        previous_status: null,
+        new_status: 'pending',
+        changed_by_user_id: USERS.owner.id,
+        reason: 'Pedido importado via Hub de Integrações (ORDER_CREATED)',
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    // Owner (FINANCE_VIEW + AUDIT_VIEW) receives managerial finance and full history
+    const ownerListRes = await call('?active=true&limit=100', {}, { token: 'owner' });
+    assert.equal(ownerListRes.status, 200);
+    const ownerListJson = (await ownerListRes.json()) as { items: any[] };
+    const ownerOrderInList = ownerListJson.items.find((o) => o.id === order.id);
+    assert.equal(ownerOrderInList.expected_payout_cents, 4640);
+    assert.equal(ownerOrderInList.platform_commission_cents, 350);
+
+    const ownerDetailRes = await call(`/${order.id}`, {}, { token: 'owner' });
+    assert.equal(ownerDetailRes.status, 200);
+    const ownerDetail = (await ownerDetailRes.json()) as any;
+    assert.equal(ownerDetail.expected_payout_cents, 4640);
+    assert.equal(ownerDetail.service_fee_cents, 105);
+    assert.equal(ownerDetail.external_financial_snapshot.expectedPayoutCents, 4640);
+    assert.equal(ownerDetail.order_status_history[0].reason, 'Pedido importado via Hub de Integrações (ORDER_CREATED)');
+
+    // Attendant (ORDERS_VIEW only, no FINANCE_VIEW / AUDIT_VIEW) keeps operational totals but never receives managerial finance or technical reason/actor IDs
+    const attendantListRes = await call('?active=true&limit=100', {}, { token: 'attendant' });
+    assert.equal(attendantListRes.status, 200);
+    const attendantListJson = (await attendantListRes.json()) as { items: any[] };
+    const attendantOrderInList = attendantListJson.items.find((o) => o.id === order.id);
+    assert.equal(attendantOrderInList.total_cents, 4990);
+    assert.equal(attendantOrderInList.amount_to_collect_cents, 0);
+    assert.equal('expected_payout_cents' in attendantOrderInList, false);
+    assert.equal('platform_commission_cents' in attendantOrderInList, false);
+    assert.equal('service_fee_cents' in attendantOrderInList, false);
+    assert.equal('merchant_funded_discount_cents' in attendantOrderInList, false);
+    assert.equal('platform_funded_discount_cents' in attendantOrderInList, false);
+
+    const attendantDetailRes = await call(`/${order.id}`, {}, { token: 'attendant' });
+    assert.equal(attendantDetailRes.status, 200);
+    const attendantDetail = (await attendantDetailRes.json()) as any;
+    assert.equal(attendantDetail.total_cents, 4990);
+    assert.equal(attendantDetail.customer_paid_cents, 4990);
+    assert.equal(attendantDetail.amount_to_collect_cents, 0);
+    assert.equal('expected_payout_cents' in attendantDetail, false);
+    assert.equal('confirmed_payout_cents' in attendantDetail, false);
+    assert.equal('platform_commission_cents' in attendantDetail, false);
+    assert.equal('service_fee_cents' in attendantDetail, false);
+    assert.equal('external_financial_snapshot' in attendantDetail, false);
+    assert.equal(attendantDetail.order_status_history[0].new_status, 'pending');
+    assert.equal('reason' in attendantDetail.order_status_history[0], false);
+    assert.equal('changed_by_user_id' in attendantDetail.order_status_history[0], false);
+  } finally {
+    await app.close();
+  }
+});
