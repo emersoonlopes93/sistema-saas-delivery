@@ -60,9 +60,13 @@ export type OpenOrderDetailPayload = {
 const ORDER_PREFS_STORAGE_PREFIX = 'saas:merchant:orders:prefs:v1';
 const OPERATIONAL_ALERT_PREFS_STORAGE_PREFIX = 'saas:merchant:alert-prefs:v1';
 const ORDER_SOUND_DEDUPE_STORAGE_KEY = 'saas:orders:sound-dedupe:v1';
+const BROWSER_NOTIFICATION_DEDUPE_STORAGE_KEY = 'saas:orders:browser-notif-dedupe:v1';
 const ORDER_SOUND_BROADCAST_CHANNEL = 'saas_orders_audio_v1';
 const SOUND_DEDUPE_WINDOW_MS = 15_000;
+const BROWSER_NOTIFICATION_DEDUPE_WINDOW_MS = 30_000;
 const SOUND_DEDUPE_MAX_ENTRIES = 40;
+export const VISIBLE_NOTIFICATION_POLL_INTERVAL_MS = 8_000;
+export const HIDDEN_NOTIFICATION_POLL_INTERVAL_MS = 30_000;
 const AUDIO_RESUME_TIMEOUT_MS = 250;
 const VOICE_QUEUE_MAX_LENGTH = 5;
 const VOICE_SPEECH_TIMEOUT_MS = 8_000;
@@ -530,6 +534,59 @@ function createTabId(): string {
   return `tab-${Math.random().toString(36).slice(2, 10)}-${Date.now()}`;
 }
 
+function claimStorageDedupeKey(
+  storageKey: string,
+  dedupeKey: string,
+  options?: {
+    storage?: StorageLike | null;
+    nowMs?: number;
+    windowMs?: number;
+    tabId?: string;
+  },
+): boolean {
+  const storage = getSafeLocalStorage(options?.storage);
+  if (!storage) return true;
+  const now = options?.nowMs ?? Date.now();
+  const windowMs = options?.windowMs ?? SOUND_DEDUPE_WINDOW_MS;
+  const tabId = options?.tabId ?? 'tab-default';
+  try {
+    const raw = storage.getItem(storageKey);
+    const entries: SoundDedupeRecord[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw) as
+        | { entries?: Array<Partial<SoundDedupeRecord>> }
+        | Partial<SoundDedupeRecord>;
+      const rawList = Array.isArray((parsed as { entries?: unknown[] }).entries)
+        ? (parsed as { entries: Array<Partial<SoundDedupeRecord>> }).entries
+        : [parsed as Partial<SoundDedupeRecord>];
+      for (const item of rawList) {
+        if (
+          item &&
+          typeof item.key === 'string' &&
+          typeof item.ts === 'number' &&
+          now - item.ts < windowMs
+        ) {
+          entries.push({
+            key: item.key,
+            tabId: typeof item.tabId === 'string' ? item.tabId : 'unknown',
+            ts: item.ts,
+          });
+        }
+      }
+    }
+    if (entries.some((entry) => entry.key === dedupeKey)) {
+      return false;
+    }
+    const nextEntries = [...entries, { key: dedupeKey, tabId, ts: now }].slice(
+      -SOUND_DEDUPE_MAX_ENTRIES,
+    );
+    storage.setItem(storageKey, JSON.stringify({ entries: nextEntries }));
+  } catch {
+    // Ignora erro de localStorage
+  }
+  return true;
+}
+
 export function claimOperationalSoundDedupeKey(
   dedupeKey: string,
   options?: {
@@ -544,7 +601,6 @@ export function claimOperationalSoundDedupeKey(
   if (!dedupeKey) return true;
   const now = options?.nowMs ?? Date.now();
   const windowMs = options?.windowMs ?? SOUND_DEDUPE_WINDOW_MS;
-  const tabId = options?.tabId ?? 'tab-default';
 
   const pruneMap = (map: Map<string, number>) => {
     for (const [k, ts] of map.entries()) {
@@ -570,48 +626,108 @@ export function claimOperationalSoundDedupeKey(
     }
   }
 
-  const storage = getSafeLocalStorage(options?.storage);
-  if (storage) {
-    try {
-      const raw = storage.getItem(ORDER_SOUND_DEDUPE_STORAGE_KEY);
-      const entries: SoundDedupeRecord[] = [];
-      if (raw) {
-        const parsed = JSON.parse(raw) as
-          | { entries?: Array<Partial<SoundDedupeRecord>> }
-          | Partial<SoundDedupeRecord>;
-        const rawList = Array.isArray((parsed as { entries?: unknown[] }).entries)
-          ? (parsed as { entries: Array<Partial<SoundDedupeRecord>> }).entries
-          : [parsed as Partial<SoundDedupeRecord>];
-        for (const item of rawList) {
-          if (
-            item &&
-            typeof item.key === 'string' &&
-            typeof item.ts === 'number' &&
-            now - item.ts < windowMs
-          ) {
-            entries.push({
-              key: item.key,
-              tabId: typeof item.tabId === 'string' ? item.tabId : 'unknown',
-              ts: item.ts,
-            });
-          }
-        }
-      }
-      if (entries.some((entry) => entry.key === dedupeKey)) {
-        return false;
-      }
-      const nextEntries = [...entries, { key: dedupeKey, tabId, ts: now }].slice(
-        -SOUND_DEDUPE_MAX_ENTRIES,
-      );
-      storage.setItem(ORDER_SOUND_DEDUPE_STORAGE_KEY, JSON.stringify({ entries: nextEntries }));
-    } catch {
-      // Ignora erro de localStorage
-    }
+  const claimed = claimStorageDedupeKey(ORDER_SOUND_DEDUPE_STORAGE_KEY, dedupeKey, {
+    storage: options?.storage,
+    nowMs: now,
+    windowMs,
+    tabId: options?.tabId,
+  });
+  if (!claimed) {
+    return false;
   }
 
   options?.inTabKeys?.set(dedupeKey, now);
   options?.remoteKeys?.set(dedupeKey, now);
   return true;
+}
+
+export type NotificationPollDecisionInput = {
+  documentHidden: boolean;
+  elapsedSinceLastPollMs: number;
+  preferences: Pick<
+    UserOperationalAlertPreferences,
+    'browserNotificationsEnabled' | 'soundEnabled' | 'voiceEnabled' | 'snoozedUntil'
+  >;
+  notificationPermission: 'unsupported' | NotificationPermission;
+  nowMs?: number;
+};
+
+export type NotificationPollDecision = {
+  shouldPoll: boolean;
+  effectiveIntervalMs: number | null;
+  mode: 'visible' | 'hidden_throttled' | 'hidden_suspended';
+};
+
+/**
+ * Decide o ritmo de polling conforme visibilidade da aba, permissões do navegador e consumo controlado.
+ * Em segundo plano, mantém polling cadenciado apenas quando algum alerta em background está apto.
+ */
+export function getNotificationPollDecision(
+  input: NotificationPollDecisionInput,
+): NotificationPollDecision {
+  if (!input.documentHidden) {
+    return {
+      shouldPoll: input.elapsedSinceLastPollMs >= VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
+      effectiveIntervalMs: VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
+      mode: 'visible',
+    };
+  }
+
+  const snoozed = isAlertSnoozed(input.preferences.snoozedUntil, input.nowMs);
+  const canEmitBrowserNotification =
+    Boolean(input.preferences.browserNotificationsEnabled) &&
+    input.notificationPermission === 'granted';
+  const canEmitAudioInBackground =
+    Boolean(input.preferences.soundEnabled) || Boolean(input.preferences.voiceEnabled);
+
+  if (!snoozed && (canEmitBrowserNotification || canEmitAudioInBackground)) {
+    return {
+      shouldPoll: input.elapsedSinceLastPollMs >= HIDDEN_NOTIFICATION_POLL_INTERVAL_MS,
+      effectiveIntervalMs: HIDDEN_NOTIFICATION_POLL_INTERVAL_MS,
+      mode: 'hidden_throttled',
+    };
+  }
+
+  return {
+    shouldPoll: false,
+    effectiveIntervalMs: null,
+    mode: 'hidden_suspended',
+  };
+}
+
+export type NativeBrowserNotificationDecisionInput = {
+  preferences: Pick<UserOperationalAlertPreferences, 'browserNotificationsEnabled' | 'snoozedUntil'>;
+  notificationPermission: 'unsupported' | NotificationPermission;
+  documentHidden: boolean;
+  isVisibilityReturnCatchUp?: boolean;
+  nowMs?: number;
+};
+
+export function shouldEmitNativeBrowserNotification(
+  input: NativeBrowserNotificationDecisionInput,
+): boolean {
+  if (!input.preferences.browserNotificationsEnabled) return false;
+  if (input.notificationPermission !== 'granted') return false;
+  if (isAlertSnoozed(input.preferences.snoozedUntil, input.nowMs)) return false;
+  return Boolean(input.documentHidden || input.isVisibilityReturnCatchUp);
+}
+
+export function claimBrowserNotificationDedupeKey(
+  dedupeKey: string,
+  options?: {
+    storage?: StorageLike | null;
+    nowMs?: number;
+    windowMs?: number;
+    tabId?: string;
+  },
+): boolean {
+  if (!dedupeKey) return true;
+  return claimStorageDedupeKey(BROWSER_NOTIFICATION_DEDUPE_STORAGE_KEY, dedupeKey, {
+    storage: options?.storage,
+    nowMs: options?.nowMs,
+    windowMs: options?.windowMs ?? BROWSER_NOTIFICATION_DEDUPE_WINDOW_MS,
+    tabId: options?.tabId,
+  });
 }
 
 type RepeatEntry = {

@@ -31,9 +31,11 @@ import {
 } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
 import {
+  claimBrowserNotificationDedupeKey,
   detectNewOperationalNotifications,
   emitOpenOrderDetailRequest,
   emitOperationalAlertPrefsUpdated,
+  getNotificationPollDecision,
   getOrderPrefsStorageKey,
   isAlertSnoozed,
   loadCachedOperationalAlertPreferences,
@@ -44,6 +46,8 @@ import {
   OrderAlertController,
   saveCachedOperationalAlertPreferences,
   saveOrderCenterPreferences,
+  shouldEmitNativeBrowserNotification,
+  VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
   type OperationalAlertPrefsSyncPayload,
   type OrderAudioState,
 } from '@/app/orders/order-alerts';
@@ -58,8 +62,6 @@ export type NotificationCenterProps = {
 };
 
 type FeedFilter = 'all' | 'unread' | 'critical';
-
-const NOTIFICATION_POLL_INTERVAL_MS = 8_000;
 
 function formatOriginLabel(origin: OperationalNotificationOrigin): string {
   switch (origin) {
@@ -164,6 +166,9 @@ export function NotificationCenter({
   const seenIdsRef = React.useRef<Set<string> | null>(null);
   const prevServerPrefsJsonRef = React.useRef('');
   const inFlightRef = React.useRef(false);
+  const lastPollStartedAtRef = React.useRef(0);
+  const prefsRef = React.useRef<UserOperationalAlertPreferences>(preferences);
+  prefsRef.current = preferences;
   const abortControllerRef = React.useRef<AbortController | null>(null);
   const generationRef = React.useRef(0);
   const scopeKey = `${tenantId}:${storeId}`;
@@ -193,6 +198,7 @@ export function NotificationCenter({
     generationRef.current += 1;
     abortControllerRef.current?.abort();
     inFlightRef.current = false;
+    lastPollStartedAtRef.current = 0;
     seenIdsRef.current = null;
     prevServerPrefsJsonRef.current = '';
     setItems([]);
@@ -256,10 +262,11 @@ export function NotificationCenter({
   );
 
   const fetchNotifications = React.useCallback(
-    async (silent = false) => {
+    async (silent = false, options?: { isVisibilityReturnCatchUp?: boolean }) => {
       if (!enabled) return;
       if (silent && inFlightRef.current) return;
 
+      lastPollStartedAtRef.current = Date.now();
       const capturedScope = `${tenantId}:${storeId}`;
       const gen = ++generationRef.current;
       if (!silent) {
@@ -349,26 +356,37 @@ export function NotificationCenter({
             });
             setAudioState(alertRes.state);
 
+            const currentPermission = getBrowserNotificationPermission();
+            setBrowserPerm(currentPermission);
+            const documentHidden =
+              typeof document !== 'undefined' ? Boolean(document.hidden) : false;
+
             if (
-              normalizedPrefs.browserNotificationsEnabled &&
-              !isAlertSnoozed(normalizedPrefs.snoozedUntil, Date.now()) &&
               typeof window !== 'undefined' &&
               typeof Notification !== 'undefined' &&
-              Notification.permission === 'granted' &&
-              document.hidden
+              shouldEmitNativeBrowserNotification({
+                preferences: mergedPrefs,
+                notificationPermission: currentPermission,
+                documentHidden,
+                isVisibilityReturnCatchUp: options?.isVisibilityReturnCatchUp,
+                nowMs: Date.now(),
+              })
             ) {
-              try {
-                const browserNotif = new Notification(arrived.title, {
-                  body: arrived.message,
-                  tag: arrived.dedupeScopeKey ?? arrived.id,
-                });
-                browserNotif.onclick = () => {
-                  window.focus();
-                  router.push(arrived.targetPath || '/orders');
-                  browserNotif.close();
-                };
-              } catch {
-                // Ambiente pode bloquear Web Notifications sem quebrar o painel
+              const browserDedupeKey = `browser-notif:${tenantId}:${storeId}:${arrived.dedupeScopeKey ?? arrived.id}`;
+              if (claimBrowserNotificationDedupeKey(browserDedupeKey)) {
+                try {
+                  const browserNotif = new Notification(arrived.title, {
+                    body: arrived.message,
+                    tag: arrived.dedupeScopeKey ?? arrived.id,
+                  });
+                  browserNotif.onclick = () => {
+                    window.focus();
+                    router.push(arrived.targetPath || '/orders');
+                    browserNotif.close();
+                  };
+                } catch {
+                  // Ambiente pode bloquear Web Notifications sem quebrar o painel
+                }
               }
             }
           }
@@ -402,11 +420,24 @@ export function NotificationCenter({
   React.useEffect(() => {
     if (!enabled) return;
     const interval = setInterval(() => {
-      if (!document.hidden) void fetchNotifications(true);
-    }, NOTIFICATION_POLL_INTERVAL_MS);
+      const now = Date.now();
+      const decision = getNotificationPollDecision({
+        documentHidden: typeof document !== 'undefined' ? Boolean(document.hidden) : false,
+        elapsedSinceLastPollMs: now - lastPollStartedAtRef.current,
+        preferences: prefsRef.current,
+        notificationPermission: getBrowserNotificationPermission(),
+        nowMs: now,
+      });
+      if (decision.shouldPoll) {
+        void fetchNotifications(true);
+      }
+    }, VISIBLE_NOTIFICATION_POLL_INTERVAL_MS);
 
     const onVisible = () => {
-      if (!document.hidden) void fetchNotifications(true);
+      setBrowserPerm(getBrowserNotificationPermission());
+      if (!document.hidden) {
+        void fetchNotifications(true, { isVisibilityReturnCatchUp: true });
+      }
     };
     const onOnline = () => {
       void fetchNotifications(true);
@@ -1316,6 +1347,9 @@ export function NotificationCenter({
                       : browserPerm === 'unsupported'
                         ? 'Não suportada neste navegador'
                         : 'Não solicitada'}
+                </p>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Exibe alertas nativos com a aba em segundo plano ou ao retomar a visibilidade (requer ao menos uma aba aberta; não funciona com o navegador fechado).
                 </p>
               </div>
               <Button

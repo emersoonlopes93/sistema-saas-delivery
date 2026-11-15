@@ -126,14 +126,21 @@ async function waitReady() {
       targetDb,
       `
       INSERT INTO auth.users (id, email)
-      VALUES ('11111111-1111-4111-8111-111111111111', 'owner@kigula-test.invalid')
+      VALUES
+        ('11111111-1111-4111-8111-111111111111', 'owner@kigula-test.invalid'),
+        ('11111111-1111-4111-8111-111111111112', 'attendant@kigula-test.invalid')
       ON CONFLICT DO NOTHING;
 
       INSERT INTO public.tenants (id, name, slug, status)
-      VALUES ('22222222-2222-4222-8222-222222222222', 'Kigula Test', 'kigula-test', 'active');
+      VALUES
+        ('22222222-2222-4222-8222-222222222222', 'Kigula Test', 'kigula-test', 'active'),
+        ('22222222-2222-4222-8222-222222222229', 'Outro Tenant', 'outro-tenant', 'active');
 
       INSERT INTO public.stores (id, tenant_id, name, slug, status)
-      VALUES ('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'Kigula Matriz', 'matriz', 'active');
+      VALUES
+        ('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'Kigula Matriz', 'matriz', 'active'),
+        ('33333333-3333-4333-8333-333333333334', '22222222-2222-4222-8222-222222222222', 'Kigula Filial 2', 'filial-2', 'active'),
+        ('33333333-3333-4333-8333-333333333339', '22222222-2222-4222-8222-222222222229', 'Loja Outro Tenant', 'outra-loja', 'active');
 
       INSERT INTO public.customers (id, tenant_id, name, phone)
       VALUES ('44444444-4444-4444-8444-444444444444', '22222222-2222-4222-8222-222222222222', 'Cliente Teste', '11999990000');
@@ -146,23 +153,49 @@ async function waitReady() {
     // Aplica a 30ª migration exatamente como em ambiente limpo/DEV
     sql(targetDb, fs.readFileSync(path.join(migDir, mvp103Mig), 'utf8'));
 
-    // Verifica estrutura, RLS, REVOKE, trigger de pedidos e unicidade idempotente
+    // Verifica estrutura, RLS, REVOKE, FKs multi-loja/multi-tenant, trigger transacional e atomicidade
     const verificationResult = sql(
       targetDb,
       `
+      CREATE FUNCTION pg_temp.force_operational_notif_fail()
+      RETURNS trigger
+      LANGUAGE plpgsql
+      AS $fn$
+      BEGIN
+        IF current_setting('app.force_notif_failure', true) = 'on' THEN
+          RAISE EXCEPTION 'Forced operational_notifications persistence failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $fn$;
+
+      CREATE TRIGGER trigger_test_force_notif_failure
+        BEFORE INSERT OR UPDATE ON public.operational_notifications
+        FOR EACH ROW
+        EXECUTE FUNCTION pg_temp.force_operational_notif_fail();
+
       DO $$
       DECLARE
         v_tenant uuid := '22222222-2222-4222-8222-222222222222';
+        v_tenant_2 uuid := '22222222-2222-4222-8222-222222222229';
         v_store uuid := '33333333-3333-4333-8333-333333333333';
+        v_store_2 uuid := '33333333-3333-4333-8333-333333333334';
+        v_store_other_tenant uuid := '33333333-3333-4333-8333-333333333339';
         v_customer uuid := '44444444-4444-4444-8444-444444444444';
         v_actor uuid := '11111111-1111-4111-8111-111111111111';
+        v_actor_2 uuid := '11111111-1111-4111-8111-111111111112';
         v_conn uuid := '66666666-6666-4666-8666-666666666666';
         v_order_id uuid := '77777777-7777-4777-8777-777777777701';
         v_order_cancel_id uuid := '77777777-7777-4777-8777-777777777702';
+        v_order_atomic_fail uuid := '77777777-7777-4777-8777-777777777703';
+        v_order_update_fail uuid := '77777777-7777-4777-8777-777777777704';
         v_notif_row public.operational_notifications%ROWTYPE;
         v_cnt integer;
+        v_status text;
         v_rls_count integer;
         v_anon_privs integer;
+        v_fk_rejected boolean;
+        v_rollback_caught boolean;
       BEGIN
         SELECT count(*) INTO v_rls_count
         FROM pg_class c
@@ -257,17 +290,139 @@ async function waitReady() {
           RAISE EXCEPTION 'trigger_cancel_resolved_pending_mismatch: %', v_cnt;
         END IF;
 
-        -- 6. Leitura por usuário + preferências + coluna health de integration_connections
+        -- 6. Leitura por usuário + preferências + coluna health de integration_connections + notificação sem order_id (NULL)
         INSERT INTO public.operational_notification_reads (tenant_id, store_id, notification_id, user_id)
         VALUES (v_tenant, v_store, v_notif_row.id, v_actor);
 
         INSERT INTO public.user_operational_alert_preferences (tenant_id, store_id, user_id, preferences)
         VALUES (v_tenant, v_store, v_actor, '{"soundProfile":"bell_double"}'::jsonb);
 
+        INSERT INTO public.operational_notifications (
+          tenant_id, store_id, event_type, origin, priority, order_id, connection_id, provider,
+          title, message, target_path, idempotency_key, dedupe_scope_key, operational_state
+        ) VALUES (
+          v_tenant, v_store, 'integration.degraded', '99food', 'high', NULL, v_conn, '99food',
+          'Integração 99Food instável', 'Teste NULL order_id', '/integrations',
+          'integration.degraded:test', 'conn:' || v_conn::text || ':degraded', 'active'
+        );
+
         UPDATE public.integration_connections
         SET consecutive_failures = 3, degraded_since = now(), last_recovered_at = NULL
         WHERE id = v_conn;
+
+        -- 7. Integridade multi-loja (mesmo tenant) e multi-tenant: FKs compostas devem rejeitar divergência de store_id/tenant_id
+        v_fk_rejected := false;
+        BEGIN
+          INSERT INTO public.operational_notifications (
+            tenant_id, store_id, event_type, origin, priority, order_id,
+            title, message, target_path, idempotency_key
+          ) VALUES (
+            v_tenant, v_store_2, 'order.ready', 'storefront', 'medium', v_order_id,
+            'Cross-store same tenant', 'Deve falhar', '/orders', 'cross-store-notif-1'
+          );
+        EXCEPTION WHEN foreign_key_violation THEN
+          v_fk_rejected := true;
+        END;
+        IF NOT v_fk_rejected THEN
+          RAISE EXCEPTION 'expected_fk_rejection_for_same_tenant_cross_store_order';
+        END IF;
+
+        v_fk_rejected := false;
+        BEGIN
+          INSERT INTO public.operational_notifications (
+            tenant_id, store_id, event_type, origin, priority, order_id,
+            title, message, target_path, idempotency_key
+          ) VALUES (
+            v_tenant_2, v_store_other_tenant, 'order.ready', 'storefront', 'medium', v_order_id,
+            'Cross-tenant notif', 'Deve falhar', '/orders', 'cross-tenant-notif-1'
+          );
+        EXCEPTION WHEN foreign_key_violation THEN
+          v_fk_rejected := true;
+        END;
+        IF NOT v_fk_rejected THEN
+          RAISE EXCEPTION 'expected_fk_rejection_for_cross_tenant_order';
+        END IF;
+
+        v_fk_rejected := false;
+        BEGIN
+          INSERT INTO public.operational_notification_reads (tenant_id, store_id, notification_id, user_id)
+          VALUES (v_tenant, v_store_2, v_notif_row.id, v_actor_2);
+        EXCEPTION WHEN foreign_key_violation THEN
+          v_fk_rejected := true;
+        END;
+        IF NOT v_fk_rejected THEN
+          RAISE EXCEPTION 'expected_fk_rejection_for_same_tenant_cross_store_read';
+        END IF;
+
+        v_fk_rejected := false;
+        BEGIN
+          INSERT INTO public.operational_notification_reads (tenant_id, store_id, notification_id, user_id)
+          VALUES (v_tenant_2, v_store_other_tenant, v_notif_row.id, v_actor_2);
+        EXCEPTION WHEN foreign_key_violation THEN
+          v_fk_rejected := true;
+        END;
+        IF NOT v_fk_rejected THEN
+          RAISE EXCEPTION 'expected_fk_rejection_for_cross_tenant_read';
+        END IF;
+
+        -- 8. Trigger transacional (atomicidade): falha forçada em operational_notifications reverte INSERT e UPDATE de pedidos
+        INSERT INTO public.orders (
+          id, tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+          source, fulfillment_type, customer_name, customer_phone,
+          subtotal_cents, delivery_fee_cents, discount_cents, total_cents,
+          payment_method, payment_status, operational_status
+        ) VALUES (
+          v_order_update_fail, v_tenant, v_store, v_customer, 704, gen_random_uuid(), repeat('d', 64),
+          'storefront', 'pickup', 'Cliente Update Rollback', '11999990704',
+          2800, 0, 0, 2800,
+          'pix', 'pending', 'accepted'
+        );
+
+        PERFORM set_config('app.force_notif_failure', 'on', true);
+
+        v_rollback_caught := false;
+        BEGIN
+          INSERT INTO public.orders (
+            id, tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+            source, fulfillment_type, customer_name, customer_phone,
+            subtotal_cents, delivery_fee_cents, discount_cents, total_cents,
+            payment_method, payment_status, operational_status
+          ) VALUES (
+            v_order_atomic_fail, v_tenant, v_store, v_customer, 703, gen_random_uuid(), repeat('c', 64),
+            'storefront', 'pickup', 'Cliente Atomic Fail', '11999990703',
+            2600, 0, 0, 2600,
+            'pix', 'pending', 'pending'
+          );
+        EXCEPTION WHEN OTHERS THEN
+          v_rollback_caught := true;
+        END;
+        IF NOT v_rollback_caught THEN
+          RAISE EXCEPTION 'expected_insert_order_rollback_on_notification_failure';
+        END IF;
+        SELECT count(*) INTO v_cnt FROM public.orders WHERE id = v_order_atomic_fail;
+        IF v_cnt <> 0 THEN
+          RAISE EXCEPTION 'expected_atomic_rollback_of_inserted_order, got count=%', v_cnt;
+        END IF;
+
+        v_rollback_caught := false;
+        BEGIN
+          UPDATE public.orders
+          SET operational_status = 'ready'
+          WHERE id = v_order_update_fail;
+        EXCEPTION WHEN OTHERS THEN
+          v_rollback_caught := true;
+        END;
+        IF NOT v_rollback_caught THEN
+          RAISE EXCEPTION 'expected_update_order_rollback_on_notification_failure';
+        END IF;
+        SELECT operational_status INTO v_status FROM public.orders WHERE id = v_order_update_fail;
+        IF v_status <> 'accepted' THEN
+          RAISE EXCEPTION 'expected_atomic_rollback_of_updated_order_status_to_accepted, got %', v_status;
+        END IF;
+
+        PERFORM set_config('app.force_notif_failure', 'off', true);
       END $$;
+      DROP TRIGGER IF EXISTS trigger_test_force_notif_failure ON public.operational_notifications;
       SELECT 'MVP10_3_MIGRATION_VERIFICATION_PASS';
       `,
     );

@@ -3265,7 +3265,7 @@ export class IntegrationsService {
     const resolvedDeliveryOwnership =
       params.deliveryOwnership ?? params.orderPayload?.deliveryOwnership ?? null;
 
-    // 1. Verifica idempotência por external_event_id
+    // 1. Verifica idempotência por external_event_id (permitindo retentativa quando failed/received)
     const { data: existingEvent } = await this.db
       .from('integration_events')
       .select('id,status,order_id,attempt_count')
@@ -3275,70 +3275,106 @@ export class IntegrationsService {
       .eq('external_event_id', params.eventId)
       .maybeSingle();
 
+    const isArrivalPayload = Boolean(
+      (params.courierArrivedAtStore || params.deliveryStatusCode === '130') && externalOrderId,
+    );
+    const signatureVerified =
+      params.sourceChannel === 'webhook' || params.sourceChannel === 'polling';
+
+    let eventRowId: string | null = null;
     if (existingEvent) {
       await this.db
         .from('integration_events')
         .update({ attempt_count: Number(existingEvent.attempt_count ?? 1) + 1 })
         .eq('id', existingEvent.id);
 
-      return {
-        eventId: existingEvent.id,
-        externalEventId: params.eventId,
-        status: 'duplicate_ignored' as const,
-        orderId: existingEvent.order_id ?? null,
-        idempotentHit: true,
-      };
-    }
+      const isRetryableExisting =
+        existingEvent.status === 'failed' || existingEvent.status === 'received';
 
-    const { data: createdEvent, error: insertEvErr } = await this.db
-      .from('integration_events')
-      .insert({
-        tenant_id: tenantId,
-        store_id: storeId,
-        connection_id: conn.id,
-        provider: '99food',
-        external_event_id: params.eventId,
-        external_order_id: externalOrderId,
-        event_type: params.eventType,
-        source_channel: params.sourceChannel,
-        status: 'received',
-        occurred_at: occurredIso,
-        payload_sanitized: {
-          eventType: params.eventType,
-          nativeType: params.nativeType ?? null,
-          externalOrderId,
-          displayId: params.orderPayload?.displayId ?? null,
-          deliveryStatusCode: params.deliveryStatusCode ?? null,
-          deliveryOwnership: resolvedDeliveryOwnership,
-          courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
-        },
-      })
-      .select('id')
-      .single();
+      if (!isRetryableExisting) {
+        if (existingEvent.status === 'processed' && isArrivalPayload && externalOrderId) {
+          const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
+            tenantId,
+            storeId,
+            provider: '99food',
+            connectionId: String(conn.id),
+            externalOrderId,
+            deliveryStatusCode: params.deliveryStatusCode ?? null,
+            courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
+            occurredAt: occurredIso,
+            signatureVerified,
+          });
+          if (arrivalRes && arrivalRes.ok === false) {
+            throw new ServiceUnavailableException(
+              arrivalRes.errorMessage ??
+                'Falha ao persistir alerta operacional de chegada do entregador.',
+            );
+          }
+        }
 
-    if (insertEvErr || !createdEvent) {
-      // Colisão concorrente de mesmo external_event_id
-      const { data: raced } = await this.db
-        .from('integration_events')
-        .select('id,order_id')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('provider', '99food')
-        .eq('external_event_id', params.eventId)
-        .maybeSingle();
-      if (raced) {
         return {
-          eventId: raced.id,
+          eventId: existingEvent.id,
           externalEventId: params.eventId,
           status: 'duplicate_ignored' as const,
-          orderId: raced.order_id ?? null,
+          orderId: existingEvent.order_id ?? null,
           idempotentHit: true,
         };
       }
-      throw new InternalServerErrorException('Não foi possível registrar evento de integração');
+
+      eventRowId = String(existingEvent.id);
     }
 
-    const eventRowId = String(createdEvent.id);
+    if (!eventRowId) {
+      const { data: createdEvent, error: insertEvErr } = await this.db
+        .from('integration_events')
+        .insert({
+          tenant_id: tenantId,
+          store_id: storeId,
+          connection_id: conn.id,
+          provider: '99food',
+          external_event_id: params.eventId,
+          external_order_id: externalOrderId,
+          event_type: params.eventType,
+          source_channel: params.sourceChannel,
+          status: 'received',
+          occurred_at: occurredIso,
+          payload_sanitized: {
+            eventType: params.eventType,
+            nativeType: params.nativeType ?? null,
+            externalOrderId,
+            displayId: params.orderPayload?.displayId ?? null,
+            deliveryStatusCode: params.deliveryStatusCode ?? null,
+            deliveryOwnership: resolvedDeliveryOwnership,
+            courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
+          },
+        })
+        .select('id')
+        .single();
+
+      if (insertEvErr || !createdEvent) {
+        // Colisão concorrente de mesmo external_event_id
+        const { data: raced } = await this.db
+          .from('integration_events')
+          .select('id,order_id')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('provider', '99food')
+          .eq('external_event_id', params.eventId)
+          .maybeSingle();
+        if (raced) {
+          return {
+            eventId: raced.id,
+            externalEventId: params.eventId,
+            status: 'duplicate_ignored' as const,
+            orderId: raced.order_id ?? null,
+            idempotentHit: true,
+          };
+        }
+        throw new InternalServerErrorException('Não foi possível registrar evento de integração');
+      }
+
+      eventRowId = String(createdEvent.id);
+    }
 
     try {
       if (params.eventType === 'STORE_AVAILABILITY_CHECK') {
@@ -3402,17 +3438,8 @@ export class IntegrationsService {
           }
         }
 
-        await this.db
-          .from('integration_events')
-          .update({
-            status: 'processed',
-            ...(linkedOrderId ? { order_id: linkedOrderId } : {}),
-            processed_at: new Date().toISOString(),
-          })
-          .eq('id', eventRowId);
-
-        if ((params.courierArrivedAtStore || params.deliveryStatusCode === '130') && externalOrderId) {
-          await this.notifications?.handleMarketplaceCourierArrivalSafe({
+        if (isArrivalPayload && externalOrderId) {
+          const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
             tenantId,
             storeId,
             provider: '99food',
@@ -3421,10 +3448,25 @@ export class IntegrationsService {
             deliveryStatusCode: params.deliveryStatusCode ?? null,
             courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
             occurredAt: occurredIso,
-            signatureVerified:
-              params.sourceChannel === 'webhook' || params.sourceChannel === 'polling',
+            signatureVerified,
           });
+          if (arrivalRes && arrivalRes.ok === false) {
+            throw new ServiceUnavailableException(
+              arrivalRes.errorMessage ??
+                'Falha ao persistir alerta operacional de chegada do entregador.',
+            );
+          }
         }
+
+        await this.db
+          .from('integration_events')
+          .update({
+            status: 'processed',
+            ...(linkedOrderId ? { order_id: linkedOrderId } : {}),
+            error_message: null,
+            processed_at: new Date().toISOString(),
+          })
+          .eq('id', eventRowId);
 
         return {
           eventId: eventRowId,
@@ -3553,6 +3595,26 @@ export class IntegrationsService {
               .eq('id', extOrder.id);
           }
 
+          if (isArrivalPayload && externalOrderId) {
+            const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
+              tenantId,
+              storeId,
+              provider: '99food',
+              connectionId: String(conn.id),
+              externalOrderId,
+              deliveryStatusCode: params.deliveryStatusCode ?? null,
+              courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
+              occurredAt: occurredIso,
+              signatureVerified,
+            });
+            if (arrivalRes && arrivalRes.ok === false) {
+              throw new ServiceUnavailableException(
+                arrivalRes.errorMessage ??
+                  'Falha ao persistir alerta operacional de chegada do entregador.',
+              );
+            }
+          }
+
           await this.db
             .from('integration_events')
             .update({
@@ -3562,21 +3624,6 @@ export class IntegrationsService {
               processed_at: new Date().toISOString(),
             })
             .eq('id', eventRowId);
-
-          if ((params.courierArrivedAtStore || params.deliveryStatusCode === '130') && externalOrderId) {
-            await this.notifications?.handleMarketplaceCourierArrivalSafe({
-              tenantId,
-              storeId,
-              provider: '99food',
-              connectionId: String(conn.id),
-              externalOrderId,
-              deliveryStatusCode: params.deliveryStatusCode ?? null,
-              courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
-              occurredAt: occurredIso,
-              signatureVerified:
-                params.sourceChannel === 'webhook' || params.sourceChannel === 'polling',
-            });
-          }
 
           return {
             eventId: eventRowId,
@@ -3661,15 +3708,6 @@ export class IntegrationsService {
         })
         .eq('id', extOrder.id);
 
-      await this.db
-        .from('integration_events')
-        .update({
-          status: 'processed',
-          order_id: currentOrder.id,
-          processed_at: new Date().toISOString(),
-        })
-        .eq('id', eventRowId);
-
       await this.notifications?.syncOrderStatusTransitionSafe({
         tenantId,
         storeId,
@@ -3682,8 +3720,8 @@ export class IntegrationsService {
         provider: '99food',
       });
 
-      if ((params.courierArrivedAtStore || params.deliveryStatusCode === '130') && externalOrderId) {
-        await this.notifications?.handleMarketplaceCourierArrivalSafe({
+      if (isArrivalPayload && externalOrderId) {
+        const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
           tenantId,
           storeId,
           provider: '99food',
@@ -3692,10 +3730,25 @@ export class IntegrationsService {
           deliveryStatusCode: params.deliveryStatusCode ?? null,
           courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
           occurredAt: occurredIso,
-          signatureVerified:
-            params.sourceChannel === 'webhook' || params.sourceChannel === 'polling',
+          signatureVerified,
         });
+        if (arrivalRes && arrivalRes.ok === false) {
+          throw new ServiceUnavailableException(
+            arrivalRes.errorMessage ??
+              'Falha ao persistir alerta operacional de chegada do entregador.',
+          );
+        }
       }
+
+      await this.db
+        .from('integration_events')
+        .update({
+          status: 'processed',
+          order_id: currentOrder.id,
+          error_message: null,
+          processed_at: new Date().toISOString(),
+        })
+        .eq('id', eventRowId);
 
       return {
         eventId: eventRowId,
@@ -4537,11 +4590,104 @@ export class IntegrationsService {
       };
     }
 
+    const payloadSanitized =
+      eventRow.payload_sanitized &&
+      typeof eventRow.payload_sanitized === 'object' &&
+      !Array.isArray(eventRow.payload_sanitized)
+        ? (eventRow.payload_sanitized as Record<string, unknown>)
+        : null;
+    const isFailedArrivalEvent =
+      eventRow.status === 'failed' &&
+      Boolean(eventRow.external_order_id) &&
+      (payloadSanitized?.courierArrivedAtStore === true ||
+        String(payloadSanitized?.deliveryStatusCode ?? '') === '130');
+
+    if (
+      eventRow.event_type === 'STORE_AVAILABILITY_CHECK' &&
+      isFailedArrivalEvent
+    ) {
+      const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
+        tenantId,
+        storeId,
+        provider: '99food',
+        connectionId: eventRow.connection_id ? String(eventRow.connection_id) : null,
+        externalOrderId: String(eventRow.external_order_id),
+        deliveryStatusCode:
+          payloadSanitized?.deliveryStatusCode !== undefined &&
+          payloadSanitized?.deliveryStatusCode !== null
+            ? String(payloadSanitized.deliveryStatusCode)
+            : '130',
+        courierArrivedAtStore: true,
+        occurredAt: eventRow.occurred_at ? String(eventRow.occurred_at) : new Date().toISOString(),
+        signatureVerified:
+          eventRow.source_channel === 'webhook' || eventRow.source_channel === 'polling',
+      });
+      if (arrivalRes && arrivalRes.ok === false) {
+        throw new ServiceUnavailableException(
+          arrivalRes.errorMessage ??
+            'Falha ao persistir alerta operacional de chegada do entregador.',
+        );
+      }
+
+      await this.db
+        .from('integration_events')
+        .update({
+          attempt_count: Number(eventRow.attempt_count ?? 1) + 1,
+          status: 'processed',
+          error_message: null,
+          processed_at: new Date().toISOString(),
+        })
+        .eq('id', eventRow.id);
+
+      await this.logAudit(tenantId, storeId, '99food', actorUserId, 'event_reprocessed', {
+        eventId: eventRow.id,
+        recovered: true,
+        resultStatus: 'processed',
+      });
+
+      return {
+        eventId: eventRow.id,
+        status: 'processed',
+        orderId: eventRow.order_id ?? null,
+      };
+    }
+
     if (
       this.isRecoverableTransitionIgnoredEvent(eventRow) ||
       (eventRow.status === 'failed' && eventRow.event_type !== 'ORDER_CREATED')
     ) {
       const rec = await this.recoverIgnoredStatusTransitionEvent(eventRow, actorUserId);
+      if (rec.recovered && isFailedArrivalEvent) {
+        const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
+          tenantId,
+          storeId,
+          provider: '99food',
+          connectionId: eventRow.connection_id ? String(eventRow.connection_id) : null,
+          externalOrderId: String(eventRow.external_order_id),
+          deliveryStatusCode:
+            payloadSanitized?.deliveryStatusCode !== undefined &&
+            payloadSanitized?.deliveryStatusCode !== null
+              ? String(payloadSanitized.deliveryStatusCode)
+              : '130',
+          courierArrivedAtStore: true,
+          occurredAt: eventRow.occurred_at ? String(eventRow.occurred_at) : new Date().toISOString(),
+          signatureVerified:
+            eventRow.source_channel === 'webhook' || eventRow.source_channel === 'polling',
+        });
+        if (arrivalRes && arrivalRes.ok === false) {
+          const msg =
+            arrivalRes.errorMessage ??
+            'Falha ao persistir alerta operacional de chegada do entregador.';
+          await this.db
+            .from('integration_events')
+            .update({
+              status: 'failed',
+              error_message: msg.slice(0, 500),
+            })
+            .eq('id', eventRow.id);
+          throw new ServiceUnavailableException(msg);
+        }
+      }
       await this.logAudit(tenantId, storeId, '99food', actorUserId, 'event_reprocessed', {
         eventId: eventRow.id,
         recovered: rec.recovered,

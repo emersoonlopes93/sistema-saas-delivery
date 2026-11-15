@@ -72,6 +72,7 @@ export interface EmitNotificationInput {
   metadataSanitized?: Record<string, unknown> | null;
   occurredAt?: string;
   expiresAt?: string | null;
+  throwOnError?: boolean;
 }
 
 @Injectable()
@@ -291,13 +292,23 @@ export class NotificationsService {
         ? input.expiresAt
         : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
 
-    const { data: existing } = await this.db
+    const { data: existing, error: existingErr } = await this.db
       .from('operational_notifications')
       .select('*')
       .eq('tenant_id', input.tenantId)
       .eq('store_id', input.storeId)
       .eq('idempotency_key', input.idempotencyKey)
       .maybeSingle();
+
+    if (existingErr) {
+      if (input.throwOnError) {
+        throw new Error(`operational_notifications lookup failed: ${existingErr.message}`);
+      }
+      this.logger.warn(
+        `Falha ao consultar notificação (${input.eventType}, store=${input.storeId}): ${existingErr.message}`,
+      );
+      return { notification: null, idempotentHit: false };
+    }
 
     if (existing) {
       return {
@@ -338,21 +349,28 @@ export class NotificationsService {
 
     if (error || !inserted) {
       if (error?.code === '23505') {
-        const { data: raced } = await this.db
+        const { data: raced, error: racedErr } = await this.db
           .from('operational_notifications')
           .select('*')
           .eq('tenant_id', input.tenantId)
           .eq('store_id', input.storeId)
           .eq('idempotency_key', input.idempotencyKey)
           .maybeSingle();
+        if (racedErr && input.throwOnError) {
+          throw new Error(`operational_notifications idempotent lookup failed: ${racedErr.message}`);
+        }
         return {
           notification: raced ? this.mapRow(raced, null) : null,
           idempotentHit: true,
         };
       }
+      const errMsg = error?.message ?? 'erro_desconhecido';
       this.logger.warn(
-        `Falha ao persistir notificação (${input.eventType}, store=${input.storeId}): ${error?.message ?? 'erro_desconhecido'}`,
+        `Falha ao persistir notificação (${input.eventType}, store=${input.storeId}): ${errMsg}`,
       );
+      if (input.throwOnError) {
+        throw new Error(`operational_notifications insert failed: ${errMsg}`);
+      }
       return { notification: null, idempotentHit: false };
     }
 
@@ -563,30 +581,42 @@ export class NotificationsService {
   /**
    * Valida estritamente as 8 regras operacionais antes de emitir `courier.arrived_at_store`
    * para um pedido de marketplace.
+   *
+   * Diferencia rejeição determinística de domínio (`ok: true, emitted: false`) de falha
+   * técnica de persistência (`ok: false, retryable: true`), permitindo recuperação durável
+   * sem perder alertas de chegada.
    */
   async handleMarketplaceCourierArrivalSafe(params: {
     tenantId: string;
     storeId: string;
     provider: '99food' | 'ifood';
-    connectionId: string;
+    connectionId: string | null;
     externalOrderId: string;
     deliveryStatusCode?: string | null;
     courierArrivedAtStore?: boolean;
     occurredAt?: string | null;
     signatureVerified: boolean;
-  }): Promise<{ emitted: boolean; reason?: string; notificationId?: string | null }> {
+  }): Promise<{
+    ok: boolean;
+    emitted: boolean;
+    idempotentHit?: boolean;
+    reason?: string;
+    notificationId?: string | null;
+    retryable?: boolean;
+    errorMessage?: string;
+  }> {
     try {
       if (process.env.NINE9FOOD_COURIER_ARRIVAL_ENABLED === 'false') {
-        return { emitted: false, reason: 'feature_disabled' };
+        return { ok: true, emitted: false, reason: 'feature_disabled' };
       }
-      if (!params.signatureVerified) {
-        return { emitted: false, reason: 'unverified_event' };
+      if (params.signatureVerified !== true) {
+        return { ok: true, emitted: false, reason: 'unverified_event' };
       }
       if (!params.courierArrivedAtStore && params.deliveryStatusCode !== '130') {
-        return { emitted: false, reason: 'not_arrival_event' };
+        return { ok: true, emitted: false, reason: 'not_arrival_event' };
       }
 
-      const { data: extOrder } = await this.db
+      const { data: extOrder, error: extErr } = await this.db
         .from('integration_external_orders')
         .select('id,order_id,external_display_id')
         .eq('tenant_id', params.tenantId)
@@ -595,11 +625,15 @@ export class NotificationsService {
         .eq('external_order_id', params.externalOrderId)
         .maybeSingle();
 
-      if (!extOrder?.order_id) {
-        return { emitted: false, reason: 'order_not_correlated' };
+      if (extErr) {
+        throw new Error(`integration_external_orders lookup failed: ${extErr.message}`);
       }
 
-      const { data: order } = await this.db
+      if (!extOrder?.order_id) {
+        return { ok: true, emitted: false, reason: 'order_not_correlated' };
+      }
+
+      const { data: order, error: orderErr } = await this.db
         .from('orders')
         .select('id,tenant_id,store_id,order_number,source,external_provider,fulfillment_type,delivery_ownership,operational_status,created_at')
         .eq('tenant_id', params.tenantId)
@@ -607,32 +641,37 @@ export class NotificationsService {
         .eq('id', extOrder.order_id)
         .maybeSingle();
 
+      if (orderErr) {
+        throw new Error(`orders lookup failed: ${orderErr.message}`);
+      }
+
       if (!order) {
-        return { emitted: false, reason: 'order_not_found' };
+        return { ok: true, emitted: false, reason: 'order_not_found' };
       }
 
       if (order.fulfillment_type !== 'delivery') {
-        return { emitted: false, reason: 'pickup_order_ignored' };
+        return { ok: true, emitted: false, reason: 'pickup_order_ignored' };
       }
 
-      // A responsabilidade logística efetiva gravada no pedido prevalece (protege Flex/própria/unknown)
+      // Homologação estrita: somente entregas explicitamente vinculadas à logística do marketplace (`marketplace`).
+      // Nunca generalizar para entrega própria (`merchant`) ou Flex não confirmado (`unknown`).
       if (order.delivery_ownership !== 'marketplace') {
-        return { emitted: false, reason: 'delivery_ownership_not_marketplace' };
+        return { ok: true, emitted: false, reason: 'delivery_ownership_not_marketplace' };
       }
 
       if (!ACTIVE_COURIER_WAITING_STATUSES.has(String(order.operational_status))) {
-        return { emitted: false, reason: 'order_status_not_waiting_pickup' };
+        return { ok: true, emitted: false, reason: 'order_status_not_waiting_pickup' };
       }
 
       const nowMs = Date.now();
       const occurredMs = params.occurredAt ? Date.parse(params.occurredAt) : nowMs;
       if (Number.isFinite(occurredMs)) {
         if (nowMs - occurredMs > STALE_ARRIVAL_MAX_AGE_MS) {
-          return { emitted: false, reason: 'stale_arrival_event' };
+          return { ok: true, emitted: false, reason: 'stale_arrival_event' };
         }
         const orderCreatedMs = order.created_at ? Date.parse(String(order.created_at)) : 0;
         if (orderCreatedMs > 0 && occurredMs < orderCreatedMs - STALE_ARRIVAL_BEFORE_ORDER_MS) {
-          return { emitted: false, reason: 'predates_order_creation' };
+          return { ok: true, emitted: false, reason: 'predates_order_creation' };
         }
       }
 
@@ -655,6 +694,7 @@ export class NotificationsService {
         operationalState: 'active',
         requiresAcknowledgment: true,
         occurredAt: params.occurredAt ?? new Date(nowMs).toISOString(),
+        throwOnError: true,
         metadataSanitized: {
           provider: params.provider,
           externalOrderId: params.externalOrderId,
@@ -664,18 +704,222 @@ export class NotificationsService {
         },
       });
 
+      if (!emitted.notification) {
+        return {
+          ok: false,
+          emitted: false,
+          retryable: true,
+          reason: 'persistence_error',
+          errorMessage: 'Falha ao persistir notificação courier.arrived_at_store.',
+        };
+      }
+
       return {
-        emitted: !emitted.idempotentHit && Boolean(emitted.notification),
+        ok: true,
+        emitted: !emitted.idempotentHit,
+        idempotentHit: emitted.idempotentHit,
         reason: emitted.idempotentHit ? 'already_emitted' : undefined,
-        notificationId: emitted.notification?.id ?? null,
+        notificationId: emitted.notification.id,
       };
     } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : 'erro_desconhecido';
       this.logger.warn(
-        `Falha não-bloqueante em handleMarketplaceCourierArrivalSafe (${params.externalOrderId}): ${
+        `Falha recuperável de persistência em handleMarketplaceCourierArrivalSafe (${params.externalOrderId}): ${errorMessage}`,
+      );
+      return {
+        ok: false,
+        emitted: false,
+        retryable: true,
+        reason: 'persistence_error',
+        errorMessage,
+      };
+    }
+  }
+
+  /**
+   * Recuperação durável em restart/leitura do feed: verifica chegadas 130 já persistidas
+   * em `integration_external_orders.raw_payload_sanitized.logistics` ou eventos pendentes em
+   * `integration_events` (`failed`/`received`) que ainda não geraram `courier.arrived_at_store`.
+   * Não cria pedidos duplicados nem altera estado financeiro.
+   */
+  async reconcilePendingMarketplaceCourierArrivalsSafe(
+    tenantId: string,
+    storeId: string,
+  ): Promise<void> {
+    try {
+      if (process.env.NINE9FOOD_COURIER_ARRIVAL_ENABLED === 'false') {
+        return;
+      }
+
+      const candidates = new Map<
+        string,
+        {
+          provider: '99food' | 'ifood';
+          connectionId: string | null;
+          externalOrderId: string;
+          orderId: string | null;
+          occurredAt: string | null;
+          deliveryStatusCode: string | null;
+          eventRowIdsToMarkProcessed: string[];
+        }
+      >();
+
+      const { data: extOrders, error: extErr } = await this.db
+        .from('integration_external_orders')
+        .select('id,provider,connection_id,external_order_id,order_id,raw_payload_sanitized,updated_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .order('updated_at', { ascending: false })
+        .limit(25);
+
+      if (!extErr && Array.isArray(extOrders)) {
+        for (const ext of extOrders) {
+          if (!ext?.order_id || !ext?.external_order_id) continue;
+          const raw =
+            ext.raw_payload_sanitized &&
+            typeof ext.raw_payload_sanitized === 'object' &&
+            !Array.isArray(ext.raw_payload_sanitized)
+              ? (ext.raw_payload_sanitized as Record<string, unknown>)
+              : null;
+          const logistics =
+            raw?.logistics && typeof raw.logistics === 'object' && !Array.isArray(raw.logistics)
+              ? (raw.logistics as Record<string, unknown>)
+              : null;
+          if (!logistics) continue;
+          const statusCode =
+            logistics.deliveryStatus !== undefined && logistics.deliveryStatus !== null
+              ? String(logistics.deliveryStatus)
+              : null;
+          if (statusCode !== '130' && logistics.courierArrivedAtStore !== true) {
+            continue;
+          }
+          const provider: '99food' | 'ifood' =
+            String(ext.provider ?? '').toLowerCase() === 'ifood' ? 'ifood' : '99food';
+          const key = `${provider}:${String(ext.external_order_id)}`;
+          candidates.set(key, {
+            provider,
+            connectionId: ext.connection_id ? String(ext.connection_id) : null,
+            externalOrderId: String(ext.external_order_id),
+            orderId: String(ext.order_id),
+            occurredAt: typeof logistics.updatedAt === 'string' ? logistics.updatedAt : null,
+            deliveryStatusCode: statusCode ?? '130',
+            eventRowIdsToMarkProcessed: [],
+          });
+        }
+      }
+
+      const { data: pendingEvents, error: evErr } = await this.db
+        .from('integration_events')
+        .select('id,provider,connection_id,external_order_id,order_id,event_type,status,occurred_at,payload_sanitized')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('status', ['failed', 'received'])
+        .order('created_at', { ascending: false })
+        .limit(25);
+
+      if (!evErr && Array.isArray(pendingEvents)) {
+        for (const ev of pendingEvents) {
+          const payload =
+            ev?.payload_sanitized &&
+            typeof ev.payload_sanitized === 'object' &&
+            !Array.isArray(ev.payload_sanitized)
+              ? (ev.payload_sanitized as Record<string, unknown>)
+              : null;
+          const statusCode =
+            payload?.deliveryStatusCode !== undefined && payload?.deliveryStatusCode !== null
+              ? String(payload.deliveryStatusCode)
+              : null;
+          const isArrival = statusCode === '130' || payload?.courierArrivedAtStore === true;
+          if (!isArrival || !ev.external_order_id) continue;
+
+          const provider: '99food' | 'ifood' =
+            String(ev.provider ?? '').toLowerCase() === 'ifood' ? 'ifood' : '99food';
+          const extOrderId = String(ev.external_order_id);
+          const key = `${provider}:${extOrderId}`;
+          const existingCandidate = candidates.get(key);
+          if (existingCandidate) {
+            if (ev.event_type === 'STORE_AVAILABILITY_CHECK') {
+              existingCandidate.eventRowIdsToMarkProcessed.push(String(ev.id));
+            }
+          } else if (ev.event_type === 'STORE_AVAILABILITY_CHECK') {
+            candidates.set(key, {
+              provider,
+              connectionId: ev.connection_id ? String(ev.connection_id) : null,
+              externalOrderId: extOrderId,
+              orderId: ev.order_id ? String(ev.order_id) : null,
+              occurredAt: ev.occurred_at ? String(ev.occurred_at) : null,
+              deliveryStatusCode: statusCode ?? '130',
+              eventRowIdsToMarkProcessed: [String(ev.id)],
+            });
+          }
+        }
+      }
+
+      if (candidates.size === 0) {
+        return;
+      }
+
+      const keysToCheck = Array.from(candidates.values())
+        .filter((c) => Boolean(c.orderId))
+        .map((c) => `courier.arrived_at_store:${c.orderId}:${c.provider}`);
+
+      const alreadyPersistedKeys = new Set<string>();
+      if (keysToCheck.length > 0) {
+        const { data: existingNotifs } = await this.db
+          .from('operational_notifications')
+          .select('idempotency_key')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('idempotency_key', keysToCheck);
+        for (const row of existingNotifs ?? []) {
+          if (row?.idempotency_key) {
+            alreadyPersistedKeys.add(String(row.idempotency_key));
+          }
+        }
+      }
+
+      for (const candidate of candidates.values()) {
+        const idempotencyKey = candidate.orderId
+          ? `courier.arrived_at_store:${candidate.orderId}:${candidate.provider}`
+          : null;
+
+        let resOk = true;
+        if (!idempotencyKey || !alreadyPersistedKeys.has(idempotencyKey)) {
+          const res = await this.handleMarketplaceCourierArrivalSafe({
+            tenantId,
+            storeId,
+            provider: candidate.provider,
+            connectionId: candidate.connectionId,
+            externalOrderId: candidate.externalOrderId,
+            deliveryStatusCode: candidate.deliveryStatusCode ?? '130',
+            courierArrivedAtStore: true,
+            occurredAt: candidate.occurredAt,
+            signatureVerified: true,
+          });
+          resOk = res.ok;
+        }
+
+        if (resOk && candidate.eventRowIdsToMarkProcessed.length > 0) {
+          const nowIso = new Date().toISOString();
+          await this.db
+            .from('integration_events')
+            .update({
+              status: 'processed',
+              error_message: null,
+              processed_at: nowIso,
+            })
+            .in('id', candidate.eventRowIdsToMarkProcessed)
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .in('status', ['failed', 'received']);
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Falha não-bloqueante em reconcilePendingMarketplaceCourierArrivalsSafe (${storeId}): ${
           err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
-      return { emitted: false, reason: 'internal_error' };
     }
   }
 
@@ -922,6 +1166,7 @@ export class NotificationsService {
       throw new BadRequestException('Parâmetros inválidos para listagem de notificações.');
     }
     const query = parsed.data;
+    await this.reconcilePendingMarketplaceCourierArrivalsSafe(tenantId, storeId);
     const allowedList = this.getAllowedEventTypesForRole(role);
     const allowedSet = new Set(allowedList);
     const preferences = await this.getPreferences(tenantId, storeId, userId);

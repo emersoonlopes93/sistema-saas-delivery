@@ -7,15 +7,20 @@ import {
 } from '@saas/contracts';
 import {
   buildOperationalAlertDedupeKey,
+  claimBrowserNotificationDedupeKey,
   claimOperationalSoundDedupeKey,
   clearSharedInTabDedupeForTesting,
   detectNewOperationalNotifications,
   getAlertToneSequence,
+  getNotificationPollDecision,
+  HIDDEN_NOTIFICATION_POLL_INTERVAL_MS,
   isAlertSnoozed,
   isEventSoundEnabled,
   loadCachedOperationalAlertPreferences,
   OrderAlertController,
   saveCachedOperationalAlertPreferences,
+  shouldEmitNativeBrowserNotification,
+  VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
   type SpeechPlaybackAdapter,
   type StorageLike,
 } from './order-alerts.ts';
@@ -483,4 +488,123 @@ test('operational alert preferences cache is strictly scoped per userId/tenantId
   assert.equal(s2.soundEnabled, false);
   assert.equal(s2.soundProfile, 'classic_chime');
   assert.equal(u2.soundEnabled, false);
+});
+
+test('MVP-10.3: estrategia controlada de polling em aba visivel, aba oculta, retorno de visibilidade e sem permissao', () => {
+  const basePrefs = {
+    browserNotificationsEnabled: true,
+    soundEnabled: false,
+    voiceEnabled: false,
+    snoozedUntil: null,
+  };
+
+  // 1. Aba visivel: polling a cada 8s e nao duplica toast nativo do SO no polling comum
+  const visibleWait = getNotificationPollDecision({
+    documentHidden: false,
+    elapsedSinceLastPollMs: 4_000,
+    preferences: basePrefs,
+    notificationPermission: 'granted',
+  });
+  assert.equal(visibleWait.mode, 'visible');
+  assert.equal(visibleWait.effectiveIntervalMs, VISIBLE_NOTIFICATION_POLL_INTERVAL_MS);
+  assert.equal(visibleWait.shouldPoll, false);
+
+  const visibleDue = getNotificationPollDecision({
+    documentHidden: false,
+    elapsedSinceLastPollMs: VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
+    preferences: basePrefs,
+    notificationPermission: 'granted',
+  });
+  assert.equal(visibleDue.shouldPoll, true);
+  assert.equal(
+    shouldEmitNativeBrowserNotification({
+      preferences: basePrefs,
+      notificationPermission: 'granted',
+      documentHidden: false,
+      isVisibilityReturnCatchUp: false,
+    }),
+    false,
+  );
+
+  // 2. Aba oculta com permissao concedida: cadencia reduzida (30s) e permissao para Notification nativa
+  const hiddenThrottledEarly = getNotificationPollDecision({
+    documentHidden: true,
+    elapsedSinceLastPollMs: VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
+    preferences: basePrefs,
+    notificationPermission: 'granted',
+  });
+  assert.equal(hiddenThrottledEarly.mode, 'hidden_throttled');
+  assert.equal(hiddenThrottledEarly.effectiveIntervalMs, HIDDEN_NOTIFICATION_POLL_INTERVAL_MS);
+  assert.equal(hiddenThrottledEarly.shouldPoll, false);
+
+  const hiddenThrottledDue = getNotificationPollDecision({
+    documentHidden: true,
+    elapsedSinceLastPollMs: HIDDEN_NOTIFICATION_POLL_INTERVAL_MS,
+    preferences: basePrefs,
+    notificationPermission: 'granted',
+  });
+  assert.equal(hiddenThrottledDue.shouldPoll, true);
+  assert.equal(
+    shouldEmitNativeBrowserNotification({
+      preferences: basePrefs,
+      notificationPermission: 'granted',
+      documentHidden: true,
+    }),
+    true,
+  );
+
+  // 3. Retorno de visibilidade (catch-up imediato apos throttling/suspensao de timer do navegador)
+  assert.equal(
+    shouldEmitNativeBrowserNotification({
+      preferences: basePrefs,
+      notificationPermission: 'granted',
+      documentHidden: false,
+      isVisibilityReturnCatchUp: true,
+    }),
+    true,
+  );
+
+  // Dedupe entre abas ocultas impede duplicacao de Web Notification nativa
+  const storage = createMemoryStorage();
+  assert.equal(
+    claimBrowserNotificationDedupeKey('browser-notif:t1:s1:ord-1', { storage, nowMs: 1000, tabId: 'tab-1' }),
+    true,
+  );
+  assert.equal(
+    claimBrowserNotificationDedupeKey('browser-notif:t1:s1:ord-1', { storage, nowMs: 1500, tabId: 'tab-2' }),
+    false,
+  );
+
+  // 4. Navegador sem permissao (denied / default / unsupported): nunca emite Notification nativa e suspende polling oculto quando audio/voz desligados
+  for (const perm of ['denied', 'default', 'unsupported'] as const) {
+    assert.equal(
+      shouldEmitNativeBrowserNotification({
+        preferences: basePrefs,
+        notificationPermission: perm,
+        documentHidden: true,
+        isVisibilityReturnCatchUp: true,
+      }),
+      false,
+    );
+    const hiddenNoPerm = getNotificationPollDecision({
+      documentHidden: true,
+      elapsedSinceLastPollMs: 60_000,
+      preferences: basePrefs,
+      notificationPermission: perm,
+    });
+    assert.equal(hiddenNoPerm.mode, 'hidden_suspended');
+    assert.equal(hiddenNoPerm.shouldPoll, false);
+    assert.equal(hiddenNoPerm.effectiveIntervalMs, null);
+  }
+
+  // Silenciado bloqueia notificacao nativa mesmo com permissao concedida e aba oculta
+  assert.equal(
+    shouldEmitNativeBrowserNotification({
+      preferences: { ...basePrefs, snoozedUntil: new Date(50_000).toISOString() },
+      notificationPermission: 'granted',
+      documentHidden: true,
+      nowMs: 10_000,
+    }),
+    false,
+  );
 });

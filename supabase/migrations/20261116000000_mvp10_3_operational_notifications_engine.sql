@@ -6,7 +6,10 @@
 --      e leitura individual por usuário (`operational_notification_reads`)
 --   3. Preferências persistidas por (tenant_id, store_id, user_id)
 --   4. Rastreamento persistente de degradação/recuperação em `integration_connections`
---   5. Trigger transacional na tabela `public.orders` (zero perda silenciosa e zero falha em pedido)
+--   5. Trigger transacional AFTER INSERT OR UPDATE na tabela `public.orders`
+--      (atomicidade estrita: falha na persistência de operational_notifications
+--      reverte a transação do pedido, impedindo divergência silenciosa entre
+--      estado operacional do pedido e motor de alertas).
 -- IMPORTANTE: Validar localmente antes de qualquer promoção para o Supabase DEV.
 -- ============================================================================
 
@@ -64,11 +67,12 @@ CREATE TABLE IF NOT EXISTS public.operational_notifications (
   updated_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, order_id)
-    REFERENCES public.orders(tenant_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, store_id, order_id)
+    REFERENCES public.orders(tenant_id, store_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, store_id, connection_id)
     REFERENCES public.integration_connections(tenant_id, store_id, id) ON DELETE CASCADE,
   UNIQUE (tenant_id, id),
+  UNIQUE (tenant_id, store_id, id),
   UNIQUE (tenant_id, store_id, idempotency_key)
 );
 
@@ -100,8 +104,8 @@ CREATE TABLE IF NOT EXISTS public.operational_notification_reads (
   read_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, notification_id)
-    REFERENCES public.operational_notifications(tenant_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, store_id, notification_id)
+    REFERENCES public.operational_notifications(tenant_id, store_id, id) ON DELETE CASCADE,
   UNIQUE (notification_id, user_id)
 );
 

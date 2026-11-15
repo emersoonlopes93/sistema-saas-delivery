@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import 'reflect-metadata';
 import * as crypto from 'node:crypto';
 import { Test } from '@nestjs/testing';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { NotificationsService } from './modules/notifications/notifications.service.js';
 import { NotificationsController } from './modules/notifications/notifications.controller.js';
 import { IntegrationsService } from './modules/integrations/integrations.service.js';
@@ -1220,4 +1221,188 @@ test('Notifications: failures or actions in notifications never alter order stat
   assert.equal(feed.items[0].title.includes('Cliente Seguro'), false);
   const prefsDefaults = await notifications.getPreferences(TENANT_A, STORE_A1, USERS.ownerA.id);
   assert.equal(prefsDefaults.soundProfile, DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.soundProfile);
+});
+
+test('MVP-10.3 Reliability: durable recovery for courier.arrived_at_store across write failure, webhook redelivery, and restart', async () => {
+  const fakeDb = createNotificationsFakeDb();
+  const supabase = createFakeSupabaseService(fakeDb);
+  const notifications = new NotificationsService(supabase);
+  const adapter = new Nine9FoodAdapter();
+  const integrations = new IntegrationsService(supabase, adapter, notifications);
+  const conn = fakeDb.tables.integration_connections[0];
+  const nowIso = new Date().toISOString();
+
+  // 1. Cria pedido 99Food marketplace pronto para retirada
+  await integrations.processInboundEvent({
+    connection: conn,
+    sourceChannel: 'webhook',
+    eventId: 'evt-create-rec-1',
+    eventType: 'ORDER_CREATED',
+    occurredAt: nowIso,
+    orderPayload: {
+      externalOrderId: '99f-rec-1',
+      displayId: '9101',
+      fulfillmentType: 'delivery',
+      deliveryOwnership: 'marketplace',
+      paymentMethod: 'pix',
+      customerName: 'Cliente Recuperacao',
+      subtotalCents: 4500,
+      deliveryFeeCents: 600,
+      totalCents: 5100,
+      items: [{ externalProductId: 'SKU-1', name: 'X-Burguer', quantity: 1, unitPriceCents: 4500 }],
+    },
+  });
+  const orderId = fakeDb.tables.orders[0].id;
+  fakeDb.tables.orders[0].operational_status = 'ready';
+
+  // Verifica recusa direta quando persistência de notificações falha
+  fakeDb.setFailNotifications(true);
+  const directFailRes = await notifications.handleMarketplaceCourierArrivalSafe({
+    tenantId: TENANT_A,
+    storeId: STORE_A1,
+    provider: '99food',
+    connectionId: CONN_A1,
+    externalOrderId: '99f-rec-1',
+    deliveryStatusCode: '130',
+    courierArrivedAtStore: true,
+    occurredAt: nowIso,
+    signatureVerified: true,
+  });
+  assert.equal(directFailRes.ok, false);
+  assert.equal(directFailRes.retryable, true);
+  assert.equal(directFailRes.emitted, false);
+
+  // 2. Webhook deliveryStatus=130 durante falha de escrita -> integration_events fica 'failed' (NÃO 'processed')
+  await assert.rejects(
+    () =>
+      integrations.processInboundEvent({
+        connection: conn,
+        sourceChannel: 'webhook',
+        eventId: 'evt-arrival-fail-redelivery',
+        eventType: 'STORE_AVAILABILITY_CHECK',
+        nativeType: 'orderstatuschange',
+        externalOrderId: '99f-rec-1',
+        deliveryStatusCode: '130',
+        deliveryOwnership: 'marketplace',
+        courierArrivedAtStore: true,
+        isInformationalOrderEvent: true,
+        occurredAt: nowIso,
+      }),
+    ServiceUnavailableException,
+  );
+
+  const failedEv = fakeDb.tables.integration_events.find(
+    (e) => e.external_event_id === 'evt-arrival-fail-redelivery',
+  );
+  assert.equal(failedEv?.status, 'failed');
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter((n) => n.event_type === 'courier.arrived_at_store')
+      .length,
+    0,
+  );
+
+  // 3. Restaura DB e simula reentrega do webhook com o mesmo eventId -> recupera alerta e marca processed sem duplicar pedido
+  fakeDb.setFailNotifications(false);
+  const redeliveryRes = await integrations.processInboundEvent({
+    connection: conn,
+    sourceChannel: 'webhook',
+    eventId: 'evt-arrival-fail-redelivery',
+    eventType: 'STORE_AVAILABILITY_CHECK',
+    nativeType: 'orderstatuschange',
+    externalOrderId: '99f-rec-1',
+    deliveryStatusCode: '130',
+    deliveryOwnership: 'marketplace',
+    courierArrivedAtStore: true,
+    isInformationalOrderEvent: true,
+    occurredAt: nowIso,
+  });
+  assert.equal(redeliveryRes.status, 'processed');
+  assert.equal(failedEv?.status, 'processed');
+  assert.equal(failedEv?.attempt_count, 2);
+  assert.equal(fakeDb.tables.orders.length, 1);
+  assert.equal(fakeDb.tables.orders[0].total_cents, 5100);
+  const arrivalNotifsAfterRedelivery = fakeDb.tables.operational_notifications.filter(
+    (n) => n.order_id === orderId && n.event_type === 'courier.arrived_at_store',
+  );
+  assert.equal(arrivalNotifsAfterRedelivery.length, 1);
+
+  // 4. Simula restart da API após persistir logistics 130 + evento pending/failed sem gravar notificação
+  // Limpa notificação anterior e simula nova instância lendo feed via listForUser
+  fakeDb.tables.operational_notifications = fakeDb.tables.operational_notifications.filter(
+    (n) => !(n.order_id === orderId && n.event_type === 'courier.arrived_at_store'),
+  );
+  failedEv!.status = 'received';
+  const restartedNotifications = new NotificationsService(supabase);
+  const feedAfterRestart = await restartedNotifications.listForUser(
+    TENANT_A,
+    STORE_A1,
+    USERS.ownerA.id,
+    'owner',
+    {},
+  );
+  const recoveredInFeed = feedAfterRestart.items.filter(
+    (n) => n.orderId === orderId && n.eventType === 'courier.arrived_at_store',
+  );
+  assert.equal(recoveredInFeed.length, 1);
+  assert.equal(failedEv?.status, 'processed');
+
+  // 5. Reprocessamento manual via reprocessEvent também recupera evento STORE_AVAILABILITY_CHECK falho
+  fakeDb.tables.operational_notifications = fakeDb.tables.operational_notifications.filter(
+    (n) => !(n.order_id === orderId && n.event_type === 'courier.arrived_at_store'),
+  );
+  failedEv!.status = 'failed';
+  const reprocessed = await integrations.reprocessEvent(
+    TENANT_A,
+    STORE_A1,
+    USERS.ownerA.id,
+    failedEv!.id,
+  );
+  assert.equal(reprocessed.status, 'processed');
+  assert.equal(failedEv?.status, 'processed');
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === orderId && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    1,
+  );
+
+  // 6. Regra de homologação estrita: delivery_ownership 'merchant' ou 'unknown' NUNCA emite 130, mesmo em retry
+  fakeDb.setFailNotifications(false);
+  fakeDb.tables.orders.push({
+    id: 'ord-flex-unk-1',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    order_number: 9102,
+    source: '99food',
+    external_provider: '99food',
+    fulfillment_type: 'delivery',
+    delivery_ownership: 'unknown',
+    operational_status: 'ready',
+    total_cents: 3200,
+    created_at: nowIso,
+  });
+  fakeDb.tables.integration_external_orders.push({
+    id: 'ext-flex-unk-1',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    connection_id: CONN_A1,
+    provider: '99food',
+    external_order_id: '99f-flex-unk-1',
+    order_id: 'ord-flex-unk-1',
+    raw_payload_sanitized: { logistics: { deliveryStatus: '130', updatedAt: nowIso } },
+    updated_at: nowIso,
+  });
+  const feedFlex = await restartedNotifications.listForUser(
+    TENANT_A,
+    STORE_A1,
+    USERS.ownerA.id,
+    'owner',
+    {},
+  );
+  assert.equal(
+    feedFlex.items.some(
+      (n) => n.orderId === 'ord-flex-unk-1' && n.eventType === 'courier.arrived_at_store',
+    ),
+    false,
+  );
 });

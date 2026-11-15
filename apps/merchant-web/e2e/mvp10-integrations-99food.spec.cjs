@@ -1376,6 +1376,7 @@ test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Pr
   await page.getByTestId('notification-prefs-open').click();
   const prefsModal = page.getByTestId('notification-prefs-modal');
   await expect(prefsModal).toBeVisible({ timeout: 15000 });
+  await expect(prefsModal.getByText(/não funciona com o navegador fechado/i)).toBeVisible();
 
   await page.getByTestId('prefs-sound-enabled').check();
   await page.getByTestId('prefs-sound-profile').selectOption('bell_double');
@@ -1436,6 +1437,122 @@ test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Pr
   await expect(unreadBadge).toHaveCount(0, { timeout: 15000 });
   await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
   await expect(panel).toBeHidden({ timeout: 15000 });
+
+  // 5b. Notificações nativas com aba oculta, retorno de visibilidade e navegador sem permissão
+  await page.evaluate(() => {
+    window.__capturedNativeNotifications = [];
+    window.__mockNotificationPermission = 'granted';
+    window.__simHidden = false;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => Boolean(window.__simHidden),
+    });
+    class FakeNotification {
+      constructor(title, options = {}) {
+        this.title = title;
+        this.options = options;
+        this.onclick = null;
+        window.__capturedNativeNotifications.push({ title, body: options.body || '' });
+      }
+      close() {}
+      static get permission() {
+        return window.__mockNotificationPermission;
+      }
+      static async requestPermission() {
+        return window.__mockNotificationPermission;
+      }
+    }
+    window.Notification = FakeNotification;
+  });
+
+  await bellTrigger.click();
+  await page.getByTestId('notification-prefs-open').click();
+  await expect(prefsModal).toBeVisible({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Permitir aviso na área de trabalho' }).click();
+  await Promise.all([
+    page.waitForResponse(
+      (res) => res.url().includes('/notifications/preferences') && res.request().method() === 'PUT' && res.status() === 200,
+    ),
+    page.getByRole('button', { name: 'Salvar preferências' }).click(),
+  ]);
+  await expect(prefsModal).toBeHidden({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
+
+  const sendSimpleWebhookOrder = async (suffixLabel, orderIdx) => {
+    const extOrd = unique(suffixLabel);
+    await sendSignedWebhook({
+      type: 'orderNew',
+      event_id: unique(`evt-bg-${suffixLabel}`),
+      data: {
+        order_id: extOrd,
+        shop_id: externalStoreId,
+        order_info: {
+          order_id: extOrd,
+          order_index: orderIdx,
+          status: 120,
+          delivery_type: 1,
+          pay_type: 1,
+          price: { order_price: 2200, real_pay_price: 2600, real_price: 2300, delivery_price: 400 },
+          receive_info: { name: 'Cliente Background', phone: '11999996666', poi_address: 'Rua Teste, 20' },
+          order_items: [{ item_id: '99F-ITEM-AL3', name: 'Lanche Background', amount: 1, sku_price: 2200, total_price: 2200 }],
+        },
+      },
+    });
+  };
+
+  // Aba visível -> NÃO emite Notification nativa no polling normal
+  await sendSimpleWebhookOrder('99F-VIS', 303);
+  await bellTrigger.click();
+  await page.getByRole('button', { name: 'Atualizar alertas' }).click();
+  await expect(unreadBadge).toHaveText('1', { timeout: 15000 });
+  await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
+  expect(await page.evaluate(() => window.__capturedNativeNotifications.length)).toBe(0);
+
+  // Retorno de visibilidade (catch-up imediato após suspensão/aba oculta) -> emite Notification nativa
+  await sendSimpleWebhookOrder('99F-RET', 304);
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes('/notifications?limit=40') && res.status() === 200),
+    page.evaluate(() => {
+      window.__simHidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+    }),
+  ]);
+  await expect
+    .poll(() => page.evaluate(() => window.__capturedNativeNotifications.length), { timeout: 10000 })
+    .toBe(1);
+
+  // Aba oculta (document.hidden = true) -> emite Notification nativa quando permissão granted
+  await sendSimpleWebhookOrder('99F-HID', 305);
+  await page.evaluate(() => {
+    window.__simHidden = true;
+    window.dispatchEvent(new CustomEvent('saas:operational-notifications-refresh'));
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.__capturedNativeNotifications.length), { timeout: 10000 })
+    .toBe(2);
+
+  // Navegador sem permissão (denied) -> nunca emite Notification nativa mesmo com aba oculta
+  await sendSimpleWebhookOrder('99F-DEN', 306);
+  await Promise.all([
+    page.waitForResponse((res) => res.url().includes('/notifications?limit=40') && res.status() === 200),
+    page.evaluate(() => {
+      window.__mockNotificationPermission = 'denied';
+      window.__simHidden = true;
+      window.dispatchEvent(new CustomEvent('saas:operational-notifications-refresh'));
+    }),
+  ]);
+  await expect(unreadBadge).toHaveText('4', { timeout: 15000 });
+  expect(await page.evaluate(() => window.__capturedNativeNotifications.length)).toBe(2);
+
+  // Restaura document.hidden e marca lidas antes do teste cross-store
+  await page.evaluate(() => {
+    window.__simHidden = false;
+    delete document.hidden;
+  });
+  await bellTrigger.click();
+  await page.getByTestId('notification-mark-all-read').click();
+  await expect(unreadBadge).toHaveCount(0, { timeout: 15000 });
+  await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
 
   // 6. Isolamento ao trocar de loja (#shell-store -> storeB -> volta para storeA)
   await page.locator('#shell-store').selectOption(storeB);
