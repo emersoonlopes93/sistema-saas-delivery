@@ -429,6 +429,16 @@ export class PaymentsService {
       p_idempotency_key: idempotencyKey,
     });
 
+    if (error?.message?.includes('marketplace_online_payment_not_store_refundable')) {
+      throw new ConflictException(
+        'Pedido pago online via marketplace deve ser estornado pela plataforma, não pelo caixa da loja',
+      );
+    }
+    if (error?.message?.includes('external_payment_status_unknown')) {
+      throw new ConflictException(
+        'Não é possível registrar estorno local quando o pagamento do marketplace não foi informado',
+      );
+    }
     if (error?.code === 'PT409' || error?.message?.includes('cannot_refund_unpaid_order')) {
       throw new ConflictException('Somente pedidos com pagamento confirmado podem ser estornados');
     }

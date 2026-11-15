@@ -199,6 +199,7 @@ export const PAYMENT_STATUS_LABELS: Record<string, string> = {
   pending: 'Pendente',
   paid: 'Pago',
   failed: 'Falhou',
+  refund_pending: 'Estorno pendente',
   refunded: 'Estornado',
   canceled: 'Cancelado',
 };
@@ -214,10 +215,18 @@ const ACTION_LABELS: Record<OrderOperationalStatus, string> = {
 };
 
 export function formatOrderPaymentStatusLabel(
-  order: Pick<OrderRecord, 'payment_status' | 'external_payment_status'>,
+  order: Pick<OrderRecord, 'payment_status' | 'external_payment_status'> &
+    Partial<Pick<OrderRecord, 'financial_reconciliation_status'>>,
 ): string {
   if (order.external_payment_status === 'unknown') {
     return 'Não informado pela plataforma';
+  }
+  if (
+    order.payment_status === 'paid' &&
+    (order.financial_reconciliation_status === 'refund_pending' ||
+      order.external_payment_status === 'refund_pending')
+  ) {
+    return 'Pago (estorno pendente)';
   }
   const key = order.external_payment_status ?? order.payment_status;
   return PAYMENT_STATUS_LABELS[key] ?? key;

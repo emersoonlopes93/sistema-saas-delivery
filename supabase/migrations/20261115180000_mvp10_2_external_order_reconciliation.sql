@@ -14,58 +14,17 @@ ALTER TABLE public.orders
   ALTER COLUMN platform_fee_cents DROP NOT NULL,
   ALTER COLUMN platform_fee_cents DROP DEFAULT;
 
-DO $$
-DECLARE
-  v_con record;
-BEGIN
-  -- Amplia constraint de origem (`source`) para suportar futuramente `ifood`
-  FOR v_con IN
-    SELECT c.conname
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.orders'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%source%'
-      AND pg_get_constraintdef(c.oid) LIKE '%99food%'
-      AND pg_get_constraintdef(c.oid) NOT LIKE '%fulfillment_type%'
-  LOOP
-    EXECUTE format('ALTER TABLE public.orders DROP CONSTRAINT %I', v_con.conname);
-  END LOOP;
+-- Remoção explícita e direcionada das constraints-alvo de pedidos e pagamentos externos
+-- (preserva integralmente `orders_fulfillment_check` e demais constraints do schema).
+ALTER TABLE public.orders
+  DROP CONSTRAINT IF EXISTS orders_source_check,
+  DROP CONSTRAINT IF EXISTS orders_fulfillment_delivery_check,
+  DROP CONSTRAINT IF EXISTS orders_fulfillment_coverage_chk,
+  DROP CONSTRAINT IF EXISTS orders_external_payment_type_check;
 
-  -- Amplia `orders_fulfillment_delivery_check` para `99food` e `ifood`
-  FOR v_con IN
-    SELECT c.conname
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.orders'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%fulfillment_type%'
-      AND pg_get_constraintdef(c.oid) LIKE '%delivery_zone_id%'
-  LOOP
-    EXECUTE format('ALTER TABLE public.orders DROP CONSTRAINT %I', v_con.conname);
-  END LOOP;
-
-  -- Amplia `external_payment_type` para aceitar `'unknown'`
-  FOR v_con IN
-    SELECT c.conname
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.orders'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%external_payment_type%'
-  LOOP
-    EXECUTE format('ALTER TABLE public.orders DROP CONSTRAINT %I', v_con.conname);
-  END LOOP;
-
-  -- Amplia `integration_external_orders.external_payment_type` para aceitar `'unknown'`
-  FOR v_con IN
-    SELECT c.conname
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.integration_external_orders'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%external_payment_type%'
-  LOOP
-    EXECUTE format('ALTER TABLE public.integration_external_orders DROP CONSTRAINT %I', v_con.conname);
-  END LOOP;
-END
-$$;
+ALTER TABLE public.integration_external_orders
+  DROP CONSTRAINT IF EXISTS integration_external_orders_external_payment_type_check,
+  DROP CONSTRAINT IF EXISTS integration_external_orders_payment_type_check;
 
 ALTER TABLE public.orders
   ADD CONSTRAINT orders_source_check
@@ -74,13 +33,40 @@ ALTER TABLE public.orders
 ALTER TABLE public.orders
   ADD CONSTRAINT orders_fulfillment_delivery_check
   CHECK (
-    fulfillment_type = 'pickup'
-    OR source IN ('99food', 'ifood')
+    (
+      source IN ('storefront', 'pos')
+      AND (
+        (
+          fulfillment_type = 'pickup'
+          AND delivery_zone_id IS NULL
+          AND delivery_area_id IS NULL
+          AND delivery_address IS NULL
+          AND delivery_fee_cents = 0
+        )
+        OR (
+          fulfillment_type = 'delivery'
+          AND (delivery_zone_id IS NOT NULL OR delivery_area_id IS NOT NULL)
+          AND delivery_address IS NOT NULL
+          AND delivery_zone_name IS NOT NULL
+          AND delivery_fee_cents >= 0
+        )
+      )
+    )
     OR (
-      fulfillment_type = 'delivery'
-      AND delivery_zone_id IS NOT NULL
-      AND delivery_fee_cents >= 0
-      AND delivery_zone_name IS NOT NULL
+      source IN ('99food', 'ifood')
+      AND (
+        (
+          fulfillment_type = 'pickup'
+          AND delivery_zone_id IS NULL
+          AND delivery_area_id IS NULL
+          AND delivery_address IS NULL
+          AND delivery_fee_cents = 0
+        )
+        OR (
+          fulfillment_type = 'delivery'
+          AND delivery_fee_cents >= 0
+        )
+      )
     )
   );
 
@@ -126,7 +112,7 @@ ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS external_payment_status text NULL
     CHECK (
       external_payment_status IS NULL
-      OR external_payment_status IN ('paid', 'pending', 'unknown', 'refunded', 'canceled')
+      OR external_payment_status IN ('paid', 'pending', 'unknown', 'refund_pending', 'refunded', 'canceled')
     ),
   ADD COLUMN IF NOT EXISTS financial_reconciliation_status text NULL
     CHECK (
@@ -136,6 +122,8 @@ ALTER TABLE public.orders
         'estimated',
         'settled',
         'not_applicable',
+        'refund_pending',
+        'refunded',
         'canceled',
         'unknown'
       )
@@ -164,7 +152,7 @@ ALTER TABLE public.integration_external_orders
   ADD COLUMN IF NOT EXISTS external_payment_status text NULL
     CHECK (
       external_payment_status IS NULL
-      OR external_payment_status IN ('paid', 'pending', 'unknown', 'refunded', 'canceled')
+      OR external_payment_status IN ('paid', 'pending', 'unknown', 'refund_pending', 'refunded', 'canceled')
     ),
   ADD COLUMN IF NOT EXISTS financial_snapshot jsonb NULL;
 
@@ -292,6 +280,7 @@ BEGIN
   END IF;
 
   IF v_fulfillment = 'pickup' THEN
+    v_delivery_fee := 0;
     v_delivery_ownership := NULL;
     v_delivery_ownership_source := NULL;
   ELSE
@@ -317,7 +306,7 @@ BEGIN
     v_payment_type := 'unknown';
   END IF;
 
-  IF v_ext_payment_status NOT IN ('paid', 'pending', 'unknown', 'refunded', 'canceled') THEN
+  IF v_ext_payment_status NOT IN ('paid', 'pending', 'unknown', 'refund_pending', 'refunded', 'canceled') THEN
     v_ext_payment_status := CASE
       WHEN v_payment_type = 'platform_online' THEN 'paid'
       WHEN v_payment_type IN ('store_cash', 'store_pos_card') THEN 'pending'
@@ -333,7 +322,16 @@ BEGIN
     END;
   END IF;
 
-  IF v_fin_status NOT IN ('pending_settlement', 'estimated', 'settled', 'not_applicable', 'canceled', 'unknown') THEN
+  IF v_fin_status NOT IN (
+    'pending_settlement',
+    'estimated',
+    'settled',
+    'not_applicable',
+    'refund_pending',
+    'refunded',
+    'canceled',
+    'unknown'
+  ) THEN
     v_fin_status := CASE
       WHEN v_confirmed_payout IS NOT NULL THEN 'settled'
       WHEN v_expected_payout IS NOT NULL THEN 'estimated'
@@ -697,13 +695,16 @@ GRANT EXECUTE ON FUNCTION public.import_external_marketplace_order(uuid, uuid, u
 -- 3. RPC: reconcile_external_marketplace_order_status (transacional + financeira segura)
 -- ============================================================================
 
+DROP FUNCTION IF EXISTS public.reconcile_external_marketplace_order_status(uuid, uuid, uuid, text, text, text);
+
 CREATE OR REPLACE FUNCTION public.reconcile_external_marketplace_order_status(
   p_tenant_id uuid,
   p_store_id uuid,
   p_order_id uuid,
   p_next_status text,
   p_reason text DEFAULT NULL,
-  p_external_event_id text DEFAULT NULL
+  p_external_event_id text DEFAULT NULL,
+  p_refund_confirmed boolean DEFAULT false
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -713,6 +714,12 @@ DECLARE
   v_order public.orders%ROWTYPE;
   v_reason text := NULLIF(btrim(COALESCE(p_reason, '')), '');
   v_ext_id text := NULLIF(btrim(COALESCE(p_external_event_id, '')), '');
+  v_refund_confirmed boolean := COALESCE(p_refund_confirmed, false);
+  v_is_marketplace_collection boolean := false;
+  v_is_unknown_payment boolean := false;
+  v_next_payment_status text;
+  v_next_ext_payment_status text;
+  v_next_fin_status text;
   v_curr_rank integer;
   v_next_rank integer;
   v_history_reason text;
@@ -739,12 +746,69 @@ BEGIN
     RAISE EXCEPTION 'non_marketplace_order' USING ERRCODE = 'P0001';
   END IF;
 
-  -- Idempotência: estado já atingido
+  v_is_marketplace_collection := (
+    v_order.external_payment_type = 'platform_online'
+    OR COALESCE(v_order.collection_responsibility, '') = 'marketplace'
+  );
+  v_is_unknown_payment := (
+    COALESCE(v_order.external_payment_status, '') = 'unknown'
+    OR COALESCE(v_order.collection_responsibility, '') = 'unknown'
+  );
+
+  SELECT EXISTS (
+    SELECT 1 FROM public.payment_events
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND order_id = v_order.id
+      AND action = 'confirm'
+  ) INTO v_has_local_confirm;
+
+  -- Idempotência e confirmação oficial posterior de reembolso online pelo marketplace
   IF v_order.operational_status = p_next_status THEN
+    IF p_next_status = 'canceled'
+       AND v_refund_confirmed
+       AND v_is_marketplace_collection
+       AND NOT v_has_local_confirm
+       AND (
+         COALESCE(v_order.external_payment_status, '') IN ('paid', 'refund_pending', 'canceled')
+         OR v_order.payment_status <> 'refunded'
+       ) THEN
+      UPDATE public.orders
+      SET payment_status = 'refunded',
+          external_payment_status = 'refunded',
+          financial_reconciliation_status = 'refunded',
+          updated_at = v_now
+      WHERE id = v_order.id
+        AND operational_status = 'canceled';
+
+      UPDATE public.payment_records
+      SET status = 'refunded', updated_at = v_now
+      WHERE tenant_id = p_tenant_id AND order_id = v_order.id;
+
+      UPDATE public.integration_external_orders
+      SET external_payment_status = 'refunded',
+          updated_at = v_now
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = v_order.id;
+
+      RETURN jsonb_build_object(
+        'id', v_order.id,
+        'previousStatus', v_order.operational_status,
+        'operationalStatus', v_order.operational_status,
+        'paymentStatus', 'refunded',
+        'externalPaymentStatus', 'refunded',
+        'financialReconciliationStatus', 'refunded',
+        'updatedAt', v_now,
+        'noOp', false
+      );
+    END IF;
+
     RETURN jsonb_build_object(
       'id', v_order.id,
       'previousStatus', v_order.operational_status,
       'operationalStatus', v_order.operational_status,
+      'paymentStatus', v_order.payment_status,
+      'externalPaymentStatus', v_order.external_payment_status,
+      'financialReconciliationStatus', v_order.financial_reconciliation_status,
       'updatedAt', v_order.updated_at,
       'noOp', true
     );
@@ -792,6 +856,10 @@ BEGIN
     PERFORM public.apply_order_inventory_consumption(p_tenant_id, p_store_id, v_order.id, NULL);
   END IF;
 
+  v_next_payment_status := v_order.payment_status;
+  v_next_ext_payment_status := v_order.external_payment_status;
+  v_next_fin_status := v_order.financial_reconciliation_status;
+
   IF p_next_status = 'canceled' THEN
     IF v_order.operational_status <> 'pending' THEN
       PERFORM public.reverse_order_inventory_consumption(
@@ -803,65 +871,103 @@ BEGIN
       );
     END IF;
 
-    -- Cancelamento financeiro seguro:
-    -- 1) Pago/cobrado online pelo marketplace OU pagamento desconhecido/pendente: cancela sem gerar estorno ou saída fictícia de caixa da loja.
-    -- 2) Cobrança na entrega já confirmada manualmente pela loja (`confirm_order_payment`): marca como `refunded` com referência apenas ao evento local se existir.
-    SELECT EXISTS (
-      SELECT 1 FROM public.payment_events
-      WHERE tenant_id = p_tenant_id
-        AND store_id = p_store_id
-        AND order_id = v_order.id
-        AND action = 'confirm'
-    ) INTO v_has_local_confirm;
+    -- Cancelamento operacional separado de obrigação de estorno e de estorno efetivamente confirmado:
+    -- 1) Pago online no marketplace (`platform_online` / `marketplace`):
+    --    Nunca gera `payment_events.action = 'refund'` no caixa da loja.
+    --    Só vira `'refunded'` com comprovação oficial (`p_refund_confirmed = true`); caso contrário fica `payment_status = 'canceled'` e `external_payment_status = 'refund_pending'`.
+    -- 2) Cobrança local paga/confirmada (`payment_status = 'paid'` ou `v_has_local_confirm` na loja):
+    --    NÃO é marcada automaticamente como `refunded` nem cria `payment_events.action = 'refund'` sintético; mantém `payment_status = 'paid'` e sinaliza pendência (`'refund_pending'`) até execução real de `refund_order_payment`.
+    -- 3) Pagamento desconhecido: preserva `'unknown'` sem fabricar estorno.
+    -- 4) Pagamento pendente não pago: cancela cobrança sem gerar `refund`.
+    IF v_is_marketplace_collection AND NOT v_has_local_confirm THEN
+      IF v_refund_confirmed THEN
+        v_next_payment_status := 'refunded';
+        v_next_ext_payment_status := 'refunded';
+        v_next_fin_status := 'refunded';
+      ELSE
+        v_next_payment_status := 'canceled';
+        v_next_ext_payment_status := CASE
+          WHEN COALESCE(v_order.external_payment_status, '') = 'paid' THEN 'refund_pending'
+          ELSE 'canceled'
+        END;
+        v_next_fin_status := 'canceled';
+      END IF;
 
-    IF v_order.external_payment_type = 'platform_online'
-       OR COALESCE(v_order.collection_responsibility, '') = 'marketplace' THEN
       UPDATE public.orders
       SET operational_status = 'canceled',
-          payment_status = 'canceled',
-          external_payment_status = 'canceled',
-          financial_reconciliation_status = 'canceled',
+          payment_status = v_next_payment_status,
+          external_payment_status = v_next_ext_payment_status,
+          financial_reconciliation_status = v_next_fin_status,
           updated_at = v_now
       WHERE id = v_order.id
         AND operational_status = v_order.operational_status;
 
       UPDATE public.payment_records
-      SET status = 'canceled', updated_at = v_now
+      SET status = v_next_payment_status, updated_at = v_now
       WHERE tenant_id = p_tenant_id AND order_id = v_order.id;
 
-    ELSIF v_order.payment_status = 'paid' AND v_has_local_confirm THEN
+      UPDATE public.integration_external_orders
+      SET external_payment_status = v_next_ext_payment_status,
+          updated_at = v_now
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = v_order.id;
+
+    ELSIF v_order.payment_status = 'paid' OR v_has_local_confirm THEN
+      v_next_payment_status := 'paid';
+      v_next_ext_payment_status := 'refund_pending';
+      v_next_fin_status := 'refund_pending';
+
       UPDATE public.orders
       SET operational_status = 'canceled',
-          payment_status = 'refunded',
-          external_payment_status = 'refunded',
-          financial_reconciliation_status = 'canceled',
+          payment_status = 'paid',
+          external_payment_status = 'refund_pending',
+          financial_reconciliation_status = 'refund_pending',
+          updated_at = v_now
+      WHERE id = v_order.id
+        AND operational_status = v_order.operational_status;
+
+      UPDATE public.integration_external_orders
+      SET external_payment_status = 'refund_pending',
+          updated_at = v_now
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = v_order.id;
+
+    ELSIF v_is_unknown_payment THEN
+      IF v_refund_confirmed THEN
+        v_next_payment_status := 'refunded';
+        v_next_ext_payment_status := 'refunded';
+        v_next_fin_status := 'refunded';
+      ELSE
+        v_next_payment_status := 'canceled';
+        v_next_ext_payment_status := 'unknown';
+        v_next_fin_status := 'unknown';
+      END IF;
+
+      UPDATE public.orders
+      SET operational_status = 'canceled',
+          payment_status = v_next_payment_status,
+          external_payment_status = v_next_ext_payment_status,
+          financial_reconciliation_status = v_next_fin_status,
           updated_at = v_now
       WHERE id = v_order.id
         AND operational_status = v_order.operational_status;
 
       UPDATE public.payment_records
-      SET status = 'refunded', updated_at = v_now
+      SET status = v_next_payment_status,
+          updated_at = v_now
       WHERE tenant_id = p_tenant_id AND order_id = v_order.id;
 
-      INSERT INTO public.payment_events (
-        tenant_id, store_id, order_id, cash_session_id, action, method, amount_cents, performed_by_user_id, reason, created_at
-      ) VALUES (
-        p_tenant_id,
-        p_store_id,
-        v_order.id,
-        NULL,
-        'refund',
-        v_order.payment_method,
-        COALESCE(v_order.amount_to_collect_cents, v_order.total_cents),
-        NULL,
-        COALESCE(v_reason, 'Estorno de recebimento local após cancelamento externo'),
-        v_now
-      );
+      UPDATE public.integration_external_orders
+      SET external_payment_status = v_next_ext_payment_status,
+          updated_at = v_now
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = v_order.id;
 
     ELSE
+      v_next_payment_status := CASE WHEN v_order.payment_status = 'pending' THEN 'canceled' ELSE v_order.payment_status END;
+      v_next_ext_payment_status := 'canceled';
+      v_next_fin_status := 'canceled';
+
       UPDATE public.orders
       SET operational_status = 'canceled',
-          payment_status = CASE WHEN v_order.payment_status = 'pending' THEN 'canceled' ELSE v_order.payment_status END,
+          payment_status = v_next_payment_status,
           external_payment_status = 'canceled',
           financial_reconciliation_status = 'canceled',
           updated_at = v_now
@@ -872,6 +978,11 @@ BEGIN
       SET status = CASE WHEN status = 'pending' THEN 'canceled' ELSE status END,
           updated_at = v_now
       WHERE tenant_id = p_tenant_id AND order_id = v_order.id;
+
+      UPDATE public.integration_external_orders
+      SET external_payment_status = 'canceled',
+          updated_at = v_now
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = v_order.id;
 
       IF v_order.payment_status = 'pending' THEN
         INSERT INTO public.payment_events (
@@ -914,14 +1025,17 @@ BEGIN
     'id', v_order.id,
     'previousStatus', v_order.operational_status,
     'operationalStatus', p_next_status,
+    'paymentStatus', v_next_payment_status,
+    'externalPaymentStatus', v_next_ext_payment_status,
+    'financialReconciliationStatus', v_next_fin_status,
     'updatedAt', v_now,
     'noOp', false
   );
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.reconcile_external_marketplace_order_status(uuid, uuid, uuid, text, text, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.reconcile_external_marketplace_order_status(uuid, uuid, uuid, text, text, text) TO service_role;
+REVOKE ALL ON FUNCTION public.reconcile_external_marketplace_order_status(uuid, uuid, uuid, text, text, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.reconcile_external_marketplace_order_status(uuid, uuid, uuid, text, text, text, boolean) TO service_role;
 
 -- ============================================================================
 -- 4. Hardening de confirm_order_payment para blindar caixa contra pedidos online/indefinidos de marketplace
@@ -1133,5 +1247,238 @@ $$;
 
 REVOKE ALL ON FUNCTION public.confirm_order_payment(uuid, uuid, uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.confirm_order_payment(uuid, uuid, uuid, uuid, uuid, text) TO service_role;
+
+-- ============================================================================
+-- 5. Hardening de refund_order_payment para estornos reais de cobrança local e blindagem multi-marketplace
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.refund_order_payment(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_order_id uuid,
+  p_actor_id uuid,
+  p_reason text,
+  p_idempotency_key uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_payrec public.payment_records%ROWTYPE;
+  v_existing_event public.payment_events%ROWTYPE;
+  v_original_cash_session_id uuid := NULL;
+  v_cash_session public.cash_sessions%ROWTYPE;
+  v_cash_session_id uuid := NULL;
+  v_event_id uuid;
+  v_clean_reason text := NULLIF(trim(p_reason), '');
+  v_refund_cents integer := 0;
+  v_cash_sales integer := 0;
+  v_cash_refunds integer := 0;
+  v_supplies integer := 0;
+  v_bleeds integer := 0;
+  v_current_balance integer := 0;
+BEGIN
+  IF v_clean_reason IS NULL OR length(v_clean_reason) < 3 THEN
+    RAISE EXCEPTION 'refund_reason_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT * INTO v_existing_event
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
+
+    IF FOUND THEN
+      IF v_existing_event.order_id <> p_order_id
+         OR v_existing_event.action <> 'refund'
+         OR (v_existing_event.reason IS DISTINCT FROM v_clean_reason) THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
+      RETURN jsonb_build_object(
+        'orderId', v_existing_event.order_id,
+        'paymentStatus', 'refunded',
+        'method', v_existing_event.method,
+        'amountCents', v_existing_event.amount_cents,
+        'cashSessionId', v_existing_event.cash_session_id,
+        'eventId', v_existing_event.id,
+        'replayed', true
+      );
+    END IF;
+  END IF;
+
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id AND tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'order_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Proteção financeira multi-marketplace: pagamento online via plataforma ou indefinido não gera devolução no caixa da loja
+  IF v_order.external_payment_type = 'platform_online'
+     OR COALESCE(v_order.collection_responsibility, '') = 'marketplace' THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'marketplace_online_payment_not_store_refundable';
+  END IF;
+
+  IF COALESCE(v_order.external_payment_status, '') = 'unknown'
+     OR COALESCE(v_order.collection_responsibility, '') = 'unknown' THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'external_payment_status_unknown';
+  END IF;
+
+  v_refund_cents := COALESCE(v_order.amount_to_collect_cents, v_order.total_cents);
+
+  SELECT * INTO v_payrec
+  FROM public.payment_records
+  WHERE tenant_id = p_tenant_id AND order_id = p_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.payment_records (
+      tenant_id, order_id, method, status, amount_cents, created_at, updated_at
+    ) VALUES (
+      p_tenant_id, p_order_id, v_order.payment_method, v_order.payment_status, v_refund_cents, now(), now()
+    )
+    RETURNING * INTO v_payrec;
+  END IF;
+
+  IF p_idempotency_key IS NOT NULL THEN
+    SELECT * INTO v_existing_event
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
+
+    IF FOUND THEN
+      IF v_existing_event.order_id <> p_order_id
+         OR v_existing_event.action <> 'refund'
+         OR (v_existing_event.reason IS DISTINCT FROM v_clean_reason) THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
+      RETURN jsonb_build_object(
+        'orderId', v_existing_event.order_id,
+        'paymentStatus', 'refunded',
+        'method', v_existing_event.method,
+        'amountCents', v_existing_event.amount_cents,
+        'cashSessionId', v_existing_event.cash_session_id,
+        'eventId', v_existing_event.id,
+        'replayed', true
+      );
+    END IF;
+  END IF;
+
+  IF v_order.payment_status = 'refunded' THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'order_already_refunded';
+  ELSIF v_order.payment_status <> 'paid' THEN
+    RAISE SQLSTATE 'PT409' USING MESSAGE = 'cannot_refund_unpaid_order';
+  END IF;
+
+  IF v_order.payment_method = 'cash' THEN
+    SELECT cash_session_id INTO v_original_cash_session_id
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = p_order_id AND action = 'confirm'
+    ORDER BY created_at DESC
+    LIMIT 1;
+
+    SELECT * INTO v_cash_session
+    FROM public.cash_sessions
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND status = 'open'
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'cash_session_required_for_cash_refund' USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_cash_sales
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND action = 'confirm' AND method = 'cash';
+
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_cash_refunds
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND action = 'refund' AND method = 'cash';
+
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_supplies
+    FROM public.cash_movements
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND type = 'supply';
+
+    SELECT COALESCE(SUM(amount_cents), 0) INTO v_bleeds
+    FROM public.cash_movements
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND cash_session_id = v_cash_session.id AND type = 'bleed';
+
+    v_current_balance := v_cash_session.opening_balance_cents + v_cash_sales - v_cash_refunds + v_supplies - v_bleeds;
+
+    IF v_refund_cents > v_current_balance THEN
+      RAISE EXCEPTION 'insufficient_cash_balance_for_refund' USING ERRCODE = 'P0001';
+    END IF;
+
+    v_cash_session_id := v_cash_session.id;
+  END IF;
+
+  UPDATE public.orders
+  SET payment_status = 'refunded',
+      external_payment_status = CASE WHEN external_payment_status IS NOT NULL THEN 'refunded' ELSE NULL END,
+      financial_reconciliation_status = CASE WHEN financial_reconciliation_status IS NOT NULL THEN 'refunded' ELSE NULL END,
+      updated_at = now()
+  WHERE id = v_order.id;
+
+  UPDATE public.payment_records
+  SET status = 'refunded', updated_at = now()
+  WHERE id = v_payrec.id;
+
+  UPDATE public.integration_external_orders
+  SET external_payment_status = CASE WHEN external_payment_status IS NOT NULL THEN 'refunded' ELSE NULL END,
+      updated_at = now()
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = v_order.id;
+
+  BEGIN
+    INSERT INTO public.payment_events (
+      tenant_id, store_id, order_id, cash_session_id,
+      action, method, amount_cents, change_cents, performed_by_user_id,
+      reason, idempotency_key, created_at
+    ) VALUES (
+      p_tenant_id, p_store_id, v_order.id, v_cash_session_id,
+      'refund', v_order.payment_method, v_refund_cents, 0, p_actor_id,
+      v_clean_reason, p_idempotency_key, now()
+    ) RETURNING id INTO v_event_id;
+  EXCEPTION WHEN unique_violation THEN
+    SELECT * INTO v_existing_event
+    FROM public.payment_events
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
+
+    IF FOUND THEN
+      IF v_existing_event.order_id <> p_order_id OR v_existing_event.action <> 'refund' THEN
+        RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+      END IF;
+
+      RETURN jsonb_build_object(
+        'orderId', v_existing_event.order_id,
+        'paymentStatus', 'refunded',
+        'method', v_existing_event.method,
+        'amountCents', v_existing_event.amount_cents,
+        'cashSessionId', v_existing_event.cash_session_id,
+        'eventId', v_existing_event.id,
+        'replayed', true
+      );
+    ELSE
+      RAISE SQLSTATE 'PT409' USING MESSAGE = 'concurrent_refund_conflict';
+    END IF;
+  END;
+
+  RETURN jsonb_build_object(
+    'orderId', v_order.id,
+    'paymentStatus', 'refunded',
+    'method', v_order.payment_method,
+    'amountCents', v_refund_cents,
+    'cashSessionId', v_cash_session_id,
+    'originalCashSessionId', v_original_cash_session_id,
+    'eventId', v_event_id,
+    'replayed', false
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.refund_order_payment(uuid, uuid, uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.refund_order_payment(uuid, uuid, uuid, uuid, text, uuid) TO service_role;
 
 COMMIT;

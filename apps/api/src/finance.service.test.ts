@@ -633,3 +633,250 @@ test('FinanceService separates 99Food unknown payments, marketplace online payou
   assert.equal(unknownRec?.pendingAmountCents, 0);
 });
 
+test('FinanceService: keeps DRE, CashFlow and Receivables coherent across all 5 marketplace cancel/refund scenarios', async () => {
+  const ordersData = [
+    // 1. Pago online no marketplace + cancelado sem confirmação de estorno (0 estorno no caixa)
+    {
+      id: 'ord-1-online-canceled',
+      order_number: 301,
+      source: '99food',
+      customer_id: null,
+      customer_name: 'Cliente 1',
+      payment_method: 'pix',
+      payment_status: 'canceled',
+      operational_status: 'canceled',
+      subtotal_cents: 5000,
+      discount_cents: 0,
+      merchant_funded_discount_cents: 0,
+      delivery_fee_cents: 0,
+      total_cents: 5000,
+      external_payment_type: 'platform_online',
+      external_payment_status: 'refund_pending',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'canceled',
+      amount_to_collect_cents: null,
+      expected_payout_cents: 4200,
+      confirmed_payout_cents: null,
+      created_at: '2026-11-12T10:00:00Z',
+    },
+    // 2. Pago na loja + cancelado externamente (mantém 'paid' + 'refund_pending', 0 saída fictícia no caixa)
+    {
+      id: 'ord-2-store-paid-pending-refund',
+      order_number: 302,
+      source: '99food',
+      customer_id: null,
+      customer_name: 'Cliente 2',
+      payment_method: 'cash',
+      payment_status: 'paid',
+      operational_status: 'canceled',
+      subtotal_cents: 4000,
+      discount_cents: 0,
+      merchant_funded_discount_cents: 0,
+      delivery_fee_cents: 500,
+      total_cents: 4500,
+      external_payment_type: 'store_cash',
+      external_payment_status: 'refund_pending',
+      collection_responsibility: 'merchant',
+      financial_reconciliation_status: 'refund_pending',
+      amount_to_collect_cents: 4500,
+      expected_payout_cents: null,
+      confirmed_payout_cents: null,
+      created_at: '2026-11-12T11:00:00Z',
+    },
+    // 3. Pendente + cancelado externamente
+    {
+      id: 'ord-3-pending-canceled',
+      order_number: 303,
+      source: '99food',
+      customer_id: null,
+      customer_name: 'Cliente 3',
+      payment_method: 'card',
+      payment_status: 'canceled',
+      operational_status: 'canceled',
+      subtotal_cents: 3000,
+      discount_cents: 0,
+      merchant_funded_discount_cents: 0,
+      delivery_fee_cents: 0,
+      total_cents: 3000,
+      external_payment_type: 'store_pos_card',
+      external_payment_status: 'canceled',
+      collection_responsibility: 'merchant',
+      financial_reconciliation_status: 'canceled',
+      amount_to_collect_cents: 3000,
+      expected_payout_cents: null,
+      confirmed_payout_cents: null,
+      created_at: '2026-11-12T12:00:00Z',
+    },
+    // 4. Reembolso oficial confirmado no marketplace online (payment_status = 'refunded', zero refund no caixa da loja)
+    {
+      id: 'ord-4-online-refunded',
+      order_number: 304,
+      source: '99food',
+      customer_id: null,
+      customer_name: 'Cliente 4',
+      payment_method: 'pix',
+      payment_status: 'refunded',
+      operational_status: 'canceled',
+      subtotal_cents: 6000,
+      discount_cents: 0,
+      merchant_funded_discount_cents: 0,
+      delivery_fee_cents: 0,
+      total_cents: 6000,
+      external_payment_type: 'platform_online',
+      external_payment_status: 'refunded',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'refunded',
+      amount_to_collect_cents: null,
+      expected_payout_cents: 5100,
+      confirmed_payout_cents: null,
+      created_at: '2026-11-12T13:00:00Z',
+    },
+    // 5. Pagamento desconhecido cancelado
+    {
+      id: 'ord-5-unknown-canceled',
+      order_number: 305,
+      source: '99food',
+      customer_id: null,
+      customer_name: 'Cliente 5',
+      payment_method: 'pix',
+      payment_status: 'canceled',
+      operational_status: 'canceled',
+      subtotal_cents: 2500,
+      discount_cents: 0,
+      merchant_funded_discount_cents: 0,
+      delivery_fee_cents: 0,
+      total_cents: 2500,
+      external_payment_type: 'unknown',
+      external_payment_status: 'unknown',
+      collection_responsibility: 'unknown',
+      financial_reconciliation_status: 'unknown',
+      amount_to_collect_cents: null,
+      expected_payout_cents: null,
+      confirmed_payout_cents: null,
+      created_at: '2026-11-12T14:00:00Z',
+    },
+  ];
+
+  // Somente a confirmação real em dinheiro do pedido #302 existe no caixa; zero saídas fictícias
+  const paymentEventsData = [
+    {
+      id: 'pe-confirm-302',
+      order_id: 'ord-2-store-paid-pending-refund',
+      action: 'confirm',
+      method: 'cash',
+      amount_cents: 4500,
+      created_at: '2026-11-12T11:05:00Z',
+      orders: { order_number: 302 },
+    },
+  ];
+
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') {
+          return makeQueryBuilder({ data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null });
+        }
+        if (table === 'orders') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  eq: (_col: string, _val: string) => ({
+                    neq: () => ({
+                      gte: () => ({
+                        lt: async () => ({ data: [], error: null }),
+                      }),
+                    }),
+                  }),
+                  gte: () => ({
+                    lt: () => ({
+                      order: async () => ({ data: ordersData, error: null }),
+                      then: (resolve: any) => resolve({ data: ordersData, error: null }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'payment_events') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  in: (_c: string, _ids: any[]) => ({
+                    order: async () => ({ data: paymentEventsData, error: null }),
+                    gte: () => ({
+                      lt: async () => ({ data: paymentEventsData, error: null }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        if (
+          table === 'finance_receivable_settlements' ||
+          table === 'finance_payable_settlements' ||
+          table === 'finance_manual_receivables' ||
+          table === 'finance_payables' ||
+          table === 'cash_movements' ||
+          table === 'order_inventory_consumptions'
+        ) {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  const refDate = new Date('2026-11-13T12:00:00Z');
+
+  const cashFlow = await service.getCashFlow('ten-1', 'sto-1', { period: 'current_month' }, refDate);
+  // Entrou R$ 45,00 (confirm do pedido 302) e NENHUMA saída fictícia ocorreu antes do estorno real
+  assert.equal(cashFlow.summary.realizedInflowsCents, 4500);
+  assert.equal(cashFlow.summary.realizedOutflowsCents, 0);
+  assert.equal(cashFlow.summary.expectedInflowsCents, 0);
+
+  const dre = await service.getDre('ten-1', 'sto-1', { period: 'current_month' }, refDate);
+  // Todos os 5 pedidos cancelados deduzem integralmente na DRE sem dupla contagem
+  assert.equal(dre.dre.grossRevenueCents, 21000);
+  assert.equal(dre.dre.canceledOrdersCents, 21000);
+  assert.equal(dre.dre.refundedOrdersCents, 0);
+  assert.equal(dre.dre.netRevenueCents, 0);
+
+  const rec = await service.listReceivables(
+    'ten-1',
+    'sto-1',
+    { period: 'current_month', source: 'all', status: 'all', method: 'all', limit: 50, offset: 0 },
+    refDate,
+  );
+  const r1 = rec.items.find((i: any) => i.orderId === 'ord-1-online-canceled');
+  const r2 = rec.items.find((i: any) => i.orderId === 'ord-2-store-paid-pending-refund');
+  const r3 = rec.items.find((i: any) => i.orderId === 'ord-3-pending-canceled');
+  const r4 = rec.items.find((i: any) => i.orderId === 'ord-4-online-refunded');
+  const r5 = rec.items.find((i: any) => i.orderId === 'ord-5-unknown-canceled');
+
+  assert.equal(r1?.receivedAmountCents, 0);
+  assert.equal(r1?.pendingAmountCents, 0);
+  assert.equal(r1?.refundedAmountCents, 0);
+
+  // Pedido #302 mantém received = 4500 e refunded = 0 até o estorno real no caixa
+  assert.equal(r2?.receivedAmountCents, 4500);
+  assert.equal(r2?.refundedAmountCents, 0);
+  assert.equal(r2?.pendingAmountCents, 0);
+
+  assert.equal(r3?.receivedAmountCents, 0);
+  assert.equal(r3?.refundedAmountCents, 0);
+  assert.equal(r3?.pendingAmountCents, 0);
+
+  assert.equal(r4?.receivedAmountCents, 0);
+  assert.equal(r4?.refundedAmountCents, 0);
+  assert.equal(r4?.pendingAmountCents, 0);
+
+  assert.equal(r5?.status, 'unknown');
+  assert.equal(r5?.receivedAmountCents, 0);
+  assert.equal(r5?.refundedAmountCents, 0);
+});
+

@@ -3859,7 +3859,7 @@ test('MVP-10.2: DeliveriesService isola logística Flex por pedido (marketplace,
   });
 
   const integrationsSpy = {
-    enqueueOutboundOrderStatusSync: async () => {},
+    enqueueOutboundOrderStatusSync: async () => { },
   };
   const deliveriesService = new DeliveriesService({ getAdminClient: () => db } as any, integrationsSpy as any);
 
@@ -4094,6 +4094,157 @@ test('MVP-10.2 Hardening: polling NÃO envia ACK quando processInboundEvent falh
     } finally {
       globalThis.fetch = prevFetch;
     }
+  } finally {
+    restoreEnv();
+  }
+});
+
+test('Gate Final MVP-10.2: cancelamento 99Food não infere estorno sem comprovação oficial e permite confirmação oficial posterior', async () => {
+  const restoreEnv = setEncryptionEnv();
+  try {
+    const adapter = new Nine9FoodAdapter();
+
+    // 1. Webhook nativo `orderCancel` e OpenDelivery `CANCELLED` sem prova oficial -> refundConfirmed = false
+    const nativeCancel = adapter.parseWebhookOrPollingPayload({
+      app_id: 'app-99',
+      app_shop_id: 'conn-1',
+      type: 'orderCancel',
+      timestamp: '1763120000',
+      data: {
+        order_id: 7001,
+        cancel_reason: 'Cliente solicitou cancelamento',
+        order: { order_id: 7001, shop: { shop_id: 'shop-99' }, status: 170 },
+      },
+    });
+    assert.ok(nativeCancel);
+    assert.equal(nativeCancel.eventType, 'ORDER_CANCELLED');
+    assert.equal(Boolean(nativeCancel.refundConfirmed), false);
+
+    const odCancel = adapter.parseWebhookOrPollingPayload({
+      eventId: 'od-cancel-7001',
+      eventType: 'CANCELLED',
+      orderId: '7001',
+      merchantId: 'shop-99',
+      createdAt: '2026-11-14T12:00:00.000Z',
+    });
+    assert.ok(odCancel);
+    assert.equal(odCancel.eventType, 'ORDER_CANCELLED');
+    assert.equal(Boolean(odCancel.refundConfirmed), false);
+
+    // 2. Payload oficial com indicador explícito de estorno confirmado -> refundConfirmed = true
+    const officialRefund = adapter.parseWebhookOrPollingPayload({
+      app_id: 'app-99',
+      app_shop_id: 'conn-1',
+      type: 'orderCancel',
+      timestamp: '1763120100',
+      data: {
+        order_id: 7001,
+        refund_status: 'refunded',
+        order: { order_id: 7001, shop: { shop_id: 'shop-99' }, status: 170 },
+      },
+    });
+    assert.ok(officialRefund);
+    assert.equal(officialRefund.refundConfirmed, true);
+
+    // 3. Fluxo completo no service:
+    //    (a) ORDER_CANCELLED sem prova envia p_refund_confirmed=false;
+    //    (b) Duplicata de cancelamento em pedido já canceled com p_refund_confirmed=false fica idempotente (no-op);
+    //    (c) Confirmação oficial posterior para pedido pago online em refund_pending reconcilia p_refund_confirmed=true.
+    const db = createMvp102MockDb();
+    db.tables.orders.push({
+      id: 'ord-refund-gate-1',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      order_number: 901,
+      fulfillment_type: 'delivery',
+      operational_status: 'accepted',
+      payment_status: 'paid',
+      external_payment_type: 'platform_online',
+      external_payment_status: 'paid',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'pending_settlement',
+      source: '99food',
+      total_cents: 4500,
+    });
+    db.tables.integration_external_orders.push({
+      id: 'ext-refund-gate-1',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      connection_id: CONN_ID,
+      provider: '99food',
+      external_order_id: '7001',
+      order_id: 'ord-refund-gate-1',
+      external_status: 'ORDER_CONFIRMED',
+      raw_payload_sanitized: {},
+      last_event_occurred_at: '2026-11-14T11:50:00.000Z',
+    });
+
+    const rpcOrig = db.rpc.bind(db);
+    db.rpc = async (fn: string, args: any) => {
+      if (fn === 'reconcile_external_marketplace_order_status') {
+        db.rpcCalls.push({ fn, args });
+        const order = db.tables.orders.find((o: any) => o.id === args.p_order_id);
+        if (order.operational_status === 'canceled' && args.p_refund_confirmed) {
+          order.payment_status = 'refunded';
+          order.external_payment_status = 'refunded';
+          order.financial_reconciliation_status = 'refunded';
+          return { data: { id: order.id, operationalStatus: 'canceled', noOp: false }, error: null };
+        }
+        order.operational_status = args.p_next_status;
+        order.payment_status = 'canceled';
+        order.external_payment_status = 'refund_pending';
+        order.financial_reconciliation_status = 'canceled';
+        return { data: { id: order.id, operationalStatus: 'canceled', noOp: false }, error: null };
+      }
+      return rpcOrig(fn, args);
+    };
+
+    const svc = new IntegrationsService({ getAdminClient: () => db } as any, adapter);
+    const r1 = await svc.processInboundEvent({
+      connection: db.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-gate-cancel-1',
+      eventType: 'ORDER_CANCELLED',
+      occurredAt: '2026-11-14T12:00:00.000Z',
+      externalOrderId: '7001',
+      refundConfirmed: false,
+    });
+    assert.equal(r1.status, 'processed');
+    const c1 = db.rpcCalls.find((c) => c.args?.p_external_event_id === 'evt-gate-cancel-1');
+    assert.equal(c1?.args.p_refund_confirmed, false);
+    assert.equal(db.tables.orders[0].external_payment_status, 'refund_pending');
+
+    // Repetição sem prova oficial: não chama RPC novamente, retorna idempotente
+    const callsBeforeDup = db.rpcCalls.length;
+    const r2 = await svc.processInboundEvent({
+      connection: db.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-gate-cancel-dup',
+      eventType: 'ORDER_CANCELLED',
+      occurredAt: '2026-11-14T12:01:00.000Z',
+      externalOrderId: '7001',
+      refundConfirmed: false,
+    });
+    assert.equal(r2.status, 'processed');
+    assert.equal(r2.idempotentHit, true);
+    assert.equal(db.rpcCalls.length, callsBeforeDup);
+
+    // Chegada oficial posterior comprovando o estorno do pagamento online
+    const r3 = await svc.processInboundEvent({
+      connection: db.tables.integration_connections[0],
+      sourceChannel: 'webhook',
+      eventId: 'evt-gate-refund-ok',
+      eventType: 'ORDER_CANCELLED',
+      occurredAt: '2026-11-14T12:05:00.000Z',
+      externalOrderId: '7001',
+      refundConfirmed: true,
+    });
+    assert.equal(r3.status, 'processed');
+    assert.equal(r3.idempotentHit, false);
+    const c3 = db.rpcCalls.find((c) => c.args?.p_external_event_id === 'evt-gate-refund-ok');
+    assert.equal(c3?.args.p_refund_confirmed, true);
+    assert.equal(db.tables.orders[0].payment_status, 'refunded');
+    assert.equal(db.tables.orders[0].external_payment_status, 'refunded');
   } finally {
     restoreEnv();
   }

@@ -167,8 +167,9 @@ export interface Nine9FoodNormalizedOrderPayload {
   deliveryOwnershipEvidence?: Record<string, unknown> | null;
   paymentType: 'platform_online' | 'store_cash' | 'store_pos_card' | 'unknown';
   paymentMethod: 'cash' | 'card' | 'pix';
-  externalPaymentStatus?: 'paid' | 'pending' | 'unknown';
+  externalPaymentStatus?: 'paid' | 'pending' | 'unknown' | 'refund_pending' | 'refunded' | 'canceled';
   collectionResponsibility?: 'marketplace' | 'merchant' | 'unknown';
+  refundConfirmed?: boolean;
   customerName: string;
   customerPhone?: string | null;
   deliveryAddressText?: string | null;
@@ -208,6 +209,7 @@ export interface Parsed99FoodInboundEvent {
   deliveryOwnershipEvidence?: Record<string, unknown> | null;
   courierArrivedAtStore?: boolean;
   isInformationalOrderEvent?: boolean;
+  refundConfirmed?: boolean;
   occurredAt: string;
   appId?: string | null;
   appShopId?: string | null;
@@ -2478,6 +2480,7 @@ export class Nine9FoodAdapter {
         format: 'internal',
         eventId: rawInternalEventId,
         eventType: rawInternalEventType as Inbound99FoodEventType,
+        refundConfirmed: this.detectOfficialRefundConfirmation(payload, orderObj),
         occurredAt: this.readString(payload, ['occurredAt']) ?? new Date().toISOString(),
         externalStoreId: this.readString(payload, ['externalStoreId']),
         externalOrderId: internalExternalOrderId,
@@ -2679,6 +2682,7 @@ export class Nine9FoodAdapter {
         deliveryOwnership: normalizedOdOrder?.deliveryOwnership ?? 'unknown',
         courierArrivedAtStore: false,
         isInformationalOrderEvent: kind === 'informational_event' && Boolean(odOrderId),
+        refundConfirmed: this.detectOfficialRefundConfirmation(payload, odOrderObj),
         occurredAt:
           this.readString(payload, ['createdAt', 'occurredAt']) ?? occurredAt,
         externalStoreId: odStoreId,
@@ -2847,6 +2851,7 @@ export class Nine9FoodAdapter {
       },
       courierArrivedAtStore,
       isInformationalOrderEvent,
+      refundConfirmed: this.detectOfficialRefundConfirmation(payload, data, extractedOrder),
       occurredAt,
       appId,
       appShopId,
@@ -2999,5 +3004,38 @@ export class Nine9FoodAdapter {
           : variantCode,
       snapshotExternalId,
     };
+  }
+
+  /**
+   * Somente reconhece estorno comprovado quando o payload oficial traz indicador explícito.
+   * Nunca infere reembolso apenas a partir de evento operacional `ORDER_CANCELLED`.
+   */
+  private detectOfficialRefundConfirmation(
+    ...sources: Array<Record<string, unknown> | null | undefined>
+  ): boolean {
+    for (const src of sources) {
+      if (!src) continue;
+      if (src.refundConfirmed === true || src.refunded === true || src.is_refunded === true) {
+        return true;
+      }
+      const refundStatus = this.readString(src, [
+        'refund_status',
+        'refundStatus',
+        'externalPaymentStatus',
+        'external_payment_status',
+        'pay_status',
+        'payment_status',
+        'paymentStatus',
+      ])?.toLowerCase();
+      if (
+        refundStatus &&
+        ['refunded', 'refund_confirmed', 'refund_succeeded', 'refund_completed'].includes(
+          refundStatus,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 }

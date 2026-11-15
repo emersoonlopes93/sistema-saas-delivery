@@ -991,3 +991,68 @@ test('PaymentsService.confirmPayment: blocks confirming platform_online and unkn
   );
 });
 
+test('PaymentsService.recordRefund: blocks marketplace online refund in store drawer and supports refunding externally-canceled local paid orders', async () => {
+  const tenantId = 't-tenant-1';
+  const storeId = 's-store-1';
+  const actorId = 'u-actor-1';
+
+  const mockSupabase = createMockSupabase({
+    rpcResponses: {
+      refund_order_payment: async (args) => {
+        if (args.p_order_id === 'ord-platform-online') {
+          return {
+            data: null,
+            error: { code: 'PT409', message: 'marketplace_online_payment_not_store_refundable' },
+          };
+        }
+        if (args.p_order_id === 'ord-unknown-pay') {
+          return {
+            data: null,
+            error: { code: 'PT409', message: 'external_payment_status_unknown' },
+          };
+        }
+        return {
+          data: {
+            orderId: args.p_order_id,
+            paymentStatus: 'refunded',
+            method: 'cash',
+            amountCents: 4200,
+            cashSessionId: 'cash-sess-1',
+            eventId: 'pe-refund-1',
+            replayed: false,
+          },
+          error: null,
+        };
+      },
+    },
+  });
+
+  const service = new PaymentsService(mockSupabase);
+
+  await assert.rejects(
+    () =>
+      service.recordRefund(tenantId, storeId, 'ord-platform-online', actorId, {
+        reason: 'Tentativa indevida de estorno no caixa',
+        idempotencyKey: 'cccccccc-1111-4111-8111-111111111111',
+      }),
+    (err: any) => err.name === 'ConflictException' && err.message.includes('marketplace'),
+  );
+
+  await assert.rejects(
+    () =>
+      service.recordRefund(tenantId, storeId, 'ord-unknown-pay', actorId, {
+        reason: 'Pagamento desconhecido',
+        idempotencyKey: 'dddddddd-2222-4222-8222-222222222222',
+      }),
+    (err: any) => err.name === 'ConflictException' && err.message.includes('não foi informado'),
+  );
+
+  const realRefund = await service.recordRefund(tenantId, storeId, 'ord-local-canceled-refund-pending', actorId, {
+    reason: 'Devolução em dinheiro após cancelamento externo 99Food',
+    idempotencyKey: 'eeeeeeee-3333-4333-8333-333333333333',
+  });
+  assert.equal(realRefund.paymentStatus, 'refunded');
+  assert.equal(realRefund.cashSessionId, 'cash-sess-1');
+  assert.equal(realRefund.amountCents, 4200);
+});
+

@@ -222,4 +222,19 @@ test('formatAddressLine and formatOrderPaymentStatusLabel expose honest fallback
     }),
     'Pendente',
   );
+  assert.equal(
+    formatOrderPaymentStatusLabel({
+      payment_status: 'canceled',
+      external_payment_status: 'refund_pending',
+    }),
+    'Estorno pendente',
+  );
+  assert.equal(
+    formatOrderPaymentStatusLabel({
+      payment_status: 'paid',
+      external_payment_status: 'refund_pending',
+      financial_reconciliation_status: 'refund_pending',
+    }),
+    'Pago (estorno pendente)',
+  );
 });

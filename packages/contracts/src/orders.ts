@@ -304,6 +304,7 @@ export const EXTERNAL_PAYMENT_STATUSES = [
   'paid',
   'pending',
   'unknown',
+  'refund_pending',
   'refunded',
   'canceled',
 ] as const;
@@ -314,6 +315,8 @@ export const FINANCIAL_RECONCILIATION_STATUSES = [
   'estimated',
   'settled',
   'not_applicable',
+  'refund_pending',
+  'refunded',
   'canceled',
   'unknown',
 ] as const;

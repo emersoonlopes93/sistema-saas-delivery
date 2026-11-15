@@ -2387,6 +2387,7 @@ export class IntegrationsService {
       deliveryOwnership: parsed.deliveryOwnership ?? orderPayload?.deliveryOwnership,
       courierArrivedAtStore: Boolean(parsed.courierArrivedAtStore),
       isInformationalOrderEvent: Boolean(parsed.isInformationalOrderEvent),
+      refundConfirmed: Boolean(parsed.refundConfirmed || orderPayload?.refundConfirmed),
     });
 
     await this.db
@@ -2954,6 +2955,7 @@ export class IntegrationsService {
           deliveryOwnership: parsedEv.deliveryOwnership ?? orderPayload?.deliveryOwnership,
           courierArrivedAtStore: Boolean(parsedEv.courierArrivedAtStore),
           isInformationalOrderEvent: Boolean(parsedEv.isInformationalOrderEvent),
+          refundConfirmed: Boolean(parsedEv.refundConfirmed || orderPayload?.refundConfirmed),
         });
         results.push(r);
 
@@ -3225,6 +3227,7 @@ export class IntegrationsService {
     deliveryOwnership?: 'platform' | 'marketplace' | 'merchant' | 'unknown';
     courierArrivedAtStore?: boolean;
     isInformationalOrderEvent?: boolean;
+    refundConfirmed?: boolean;
   }) {
     const conn = params.connection;
     const tenantId = String(conn.tenant_id);
@@ -3456,7 +3459,7 @@ export class IntegrationsService {
 
       const { data: currentOrder, error: currentOrderErr } = await this.db
         .from('orders')
-        .select('id,order_number,operational_status,fulfillment_type,payment_method,payment_status,total_cents')
+        .select('id,order_number,operational_status,fulfillment_type,payment_method,payment_status,external_payment_status,financial_reconciliation_status,collection_responsibility,external_payment_type,total_cents')
         .eq('id', extOrder.order_id)
         .maybeSingle();
 
@@ -3475,14 +3478,24 @@ export class IntegrationsService {
         : 0;
       const newOccurredMs = new Date(occurredIso).getTime();
       const currentStatus = currentOrder.operational_status as OrderOperationalStatus;
+      const refundConfirmed = Boolean(params.refundConfirmed || params.orderPayload?.refundConfirmed);
+      const canConfirmLateOnlineRefund =
+        currentStatus === 'canceled' &&
+        targetInternalStatus === 'canceled' &&
+        refundConfirmed &&
+        (currentOrder.external_payment_type === 'platform_online' ||
+          currentOrder.collection_responsibility === 'marketplace') &&
+        currentOrder.external_payment_status !== 'refunded';
 
-      const check = this.checkExternalStatusTransition(
-        currentStatus,
-        targetInternalStatus,
-        currentOrder.fulfillment_type,
-        newOccurredMs,
-        lastOccurredMs,
-      );
+      const check = canConfirmLateOnlineRefund
+        ? ({ allowed: true } as const)
+        : this.checkExternalStatusTransition(
+            currentStatus,
+            targetInternalStatus,
+            currentOrder.fulfillment_type,
+            newOccurredMs,
+            lastOccurredMs,
+          );
 
       if (!check.allowed) {
         if (check.idempotent) {
@@ -3551,6 +3564,7 @@ export class IntegrationsService {
         totalCents: currentOrder.total_cents ?? null,
         externalEventId: params.eventId,
         reason: transitionReason,
+        refundConfirmed,
       });
 
       if (!reconciled.ok) {
@@ -3678,6 +3692,7 @@ export class IntegrationsService {
     totalCents?: number | null;
     externalEventId: string;
     reason: string;
+    refundConfirmed?: boolean;
   }): Promise<
     | { ok: true; noOp?: boolean }
     | { ok: false; kind: 'transition_rejected' | 'technical_error'; errorMessage: string }
@@ -3691,6 +3706,7 @@ export class IntegrationsService {
         p_next_status: params.targetStatus,
         p_reason: params.reason,
         p_external_event_id: params.externalEventId,
+        p_refund_confirmed: Boolean(params.refundConfirmed),
       },
     );
 
