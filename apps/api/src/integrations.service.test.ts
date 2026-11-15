@@ -4247,5 +4247,366 @@ test('Gate Final MVP-10.2: cancelamento 99Food não infere estorno sem comprova�
     assert.equal(db.tables.orders[0].financial_reconciliation_status, 'refunded');
 });
 
+test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado, ausentes/zero/inválidos, promoções, real_price e bloqueio de liquidação sintética)', async () => {
+  const adapter = new Nine9FoodAdapter();
+
+  // 1. Fixture sanitizada fiel à estrutura real de GET /v1/order/order/detail (#349004)
+  const order349004 = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168157',
+    order_index: 349004,
+    status: 600,
+    delivery_type: 1,
+    pay_type: 1,
+    pay_channel: 212,
+    logistics_cost: 949,
+    price: {
+      order_price: 6199,
+      others_fees: {
+        meal_top_up_price: 0,
+        service_price: 151,
+      },
+      refund_price: 0,
+      store_charged_delivery_price: 1799,
+      in_sale_refund_to_c_fee: 0,
+      commission_price: 387,
+      items_discount: 3460,
+      delivery_discount: 1799,
+    },
+    promotions: [
+      { promo_type: 2, promo_discount: 1860, shop_subside_price: 1860 },
+      { promo_type: 11, promo_discount: 1600, shop_subside_price: 0 },
+      { promo_type: 3, promo_discount: 1000, shop_subside_price: 500 },
+      { promo_type: 12, promo_discount: 799, shop_subside_price: 0 },
+    ],
+    order_items: [
+      {
+        name: 'Açaí Ninho Trufado 770ml',
+        amount: 1,
+        sku_price: 6199,
+        total_price: 6199,
+        real_price: 4339,
+        promotion_detail: { promo_type: 2, promo_discount: 1860, shop_subside_price: 1860 },
+        promo_list: [{ promo_type: 2, promo_discount: 1860, shop_subside_price: 1860 }],
+      },
+    ],
+    receive_address: {
+      name: '[REDACTED]',
+      phone: '[REDACTED]',
+    },
+  });
+
+  // Valores oficiais extraídos com precisão em centavos inteiros
+  assert.equal(order349004.subtotalCents, 6199);
+  assert.equal(order349004.platformCommissionCents, 387);
+  assert.equal(order349004.logisticsCostCents, 949);
+  assert.equal(order349004.storeChargedDeliveryPriceCents, 1799);
+  assert.equal(order349004.deliveryFeeCents, 0); // store_charged_delivery_price não sobrescreve delivery_fee_cents
+  assert.equal(order349004.serviceFeeCents, 151);
+  assert.equal(order349004.discountCents, 5259);
+  assert.equal(order349004.merchantItemDiscountCents, 1860);
+  assert.equal(order349004.platformItemDiscountCents, 1600);
+  assert.equal(order349004.merchantDeliverySubsidyCents, 500);
+  assert.equal(order349004.platformDeliverySubsidyCents, 1299);
+  assert.equal(order349004.merchantFundedDiscountCents, 2360);
+  assert.equal(order349004.platformFundedDiscountCents, 2899);
+
+  // Sem duplicação entre promoções e totais
+  assert.equal(
+    (order349004.merchantItemDiscountCents ?? 0) + (order349004.platformItemDiscountCents ?? 0),
+    3460,
+  );
+  assert.equal(
+    (order349004.merchantDeliverySubsidyCents ?? 0) +
+      (order349004.platformDeliverySubsidyCents ?? 0),
+    1799,
+  );
+
+  // Total comercial preservado (reconstruído), mas pagamento comprovado pelo cliente = null quando real_pay_price ausente
+  assert.equal(order349004.totalCents, 940);
+  assert.equal(order349004.reconstructedCustomerPayableCents, 940);
+  assert.equal(order349004.customerPaidCents, null);
+
+  // Nunca fabrica taxa de processamento (R$ 1,39), nem usa order_items[].real_price como repasse, nem liquidação
+  assert.equal(order349004.paymentProcessingFeeCents, null);
+  assert.equal(order349004.expectedPayoutCents, null);
+  assert.equal(order349004.demonstratedPayoutCents, null);
+  assert.equal(order349004.confirmedPayoutCents, null);
+
+  // Conferência matemática do subtotal parcial R$ 25,03 (explicitamente NÃO oficial)
+  assert.equal(order349004.partialNetBeforeProcessingFeeCents, 2503);
+  const bd = order349004.financialBreakdown!;
+  assert.equal(bd.provider, '99food');
+  assert.equal(bd.isOfficialPayoutConfirmed, false);
+  assert.equal(bd.isPartialSubtotalOfficialPayout, false);
+  assert.equal(bd.components.platform_commission.source, 'official_order_api');
+  assert.equal(bd.components.platform_commission.nativeField, 'price.commission_price');
+  assert.equal(bd.components.platform_commission.presence, 'present_valid');
+  assert.equal(bd.components.logistics_cost.source, 'official_order_api');
+  assert.equal(bd.components.logistics_cost.nativeField, 'data.logistics_cost');
+  assert.equal(bd.components.customer_paid_official.valueCents, null);
+  assert.equal(bd.components.customer_paid_official.presence, 'missing');
+  assert.equal(bd.components.reconstructed_customer_payable.source, 'internally_calculated');
+  assert.equal(bd.components.reconstructed_customer_payable.valueCents, 940);
+  assert.equal(bd.components.partial_net_before_processing_fee.source, 'internally_calculated');
+  assert.equal(bd.components.partial_net_before_processing_fee.valueCents, 2503);
+  assert.equal(bd.components.payment_processing_fee.valueCents, null);
+  assert.equal(bd.components.demonstrated_payout.valueCents, null);
+  assert.equal(bd.components.confirmed_payout.valueCents, null);
+  assert.equal(bd.itemFinancials[0]?.itemRealPriceCents, 4339);
+  assert.ok(bd.missingOfficialComponents.includes('payment_processing_fee'));
+  assert.ok(bd.missingOfficialComponents.includes('customer_paid_official'));
+  assert.equal(JSON.stringify(order349004.financialSnapshot).includes('[REDACTED]'), false);
+
+  // 2. commission_price ausente -> null (nunca estima 8.9% ou 12%) e subtotal parcial = null
+  const missingCommission = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168158',
+    delivery_type: 1,
+    pay_channel: 212,
+    logistics_cost: 949,
+    promotions: [{ promo_type: 2, promo_discount: 500, shop_subside_price: 500 }],
+    price: { order_price: 5000, items_discount: 500, delivery_discount: 0 },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 5000, total_price: 5000 }],
+  });
+  assert.equal(missingCommission.platformCommissionCents, null);
+  assert.equal(missingCommission.financialBreakdown?.components.platform_commission.presence, 'missing');
+  assert.equal(missingCommission.partialNetBeforeProcessingFeeCents, null);
+
+  // 3. logistics_cost ausente -> null e subtotal parcial = null
+  const missingLogistics = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168159',
+    delivery_type: 1,
+    pay_channel: 212,
+    promotions: [],
+    price: { order_price: 5000, commission_price: 400, items_discount: 0, delivery_discount: 0 },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 5000, total_price: 5000 }],
+  });
+  assert.equal(missingLogistics.logisticsCostCents, null);
+  assert.equal(missingLogistics.financialBreakdown?.components.logistics_cost.presence, 'missing');
+  assert.equal(missingLogistics.partialNetBeforeProcessingFeeCents, null);
+
+  // 4. Campo explicitamente igual a zero (preserva zero legítimo vs missing)
+  const explicitZeros = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168160',
+    delivery_type: 2,
+    pay_channel: 212,
+    logistics_cost: 0,
+    promotions: [],
+    price: {
+      order_price: 3000,
+      delivery_price: 0,
+      commission_price: 0,
+      items_discount: 0,
+      delivery_discount: 0,
+      others_fees: { service_price: 0 },
+    },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 3000, total_price: 3000 }],
+  });
+  assert.equal(explicitZeros.platformCommissionCents, 0);
+  assert.equal(explicitZeros.logisticsCostCents, 0);
+  assert.equal(explicitZeros.serviceFeeCents, 0);
+  assert.equal(explicitZeros.financialBreakdown?.components.platform_commission.presence, 'present_zero');
+  assert.equal(explicitZeros.financialBreakdown?.components.platform_commission.source, 'official_order_api');
+  assert.equal(explicitZeros.financialBreakdown?.components.logistics_cost.presence, 'present_zero');
+  assert.equal(explicitZeros.partialNetBeforeProcessingFeeCents, 3000);
+
+  // 5. Valores inválidos (negativos, decimais, strings não numéricas, objetos) -> invalid + null
+  const invalidValues = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168161',
+    delivery_type: 1,
+    pay_channel: 212,
+    logistics_cost: -100,
+    promotions: [{ promo_type: 2, promo_discount: 500, shop_subside_price: -10 }],
+    price: {
+      order_price: 3000,
+      commission_price: 'abc',
+      store_charged_delivery_price: 12.5,
+      real_pay_price: '',
+      others_fees: { service_price: { invalid: true } },
+    },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 3000, total_price: 3000 }],
+  });
+  assert.equal(invalidValues.platformCommissionCents, null);
+  assert.equal(invalidValues.logisticsCostCents, null);
+  assert.equal(invalidValues.storeChargedDeliveryPriceCents, null);
+  assert.equal(invalidValues.serviceFeeCents, null);
+  assert.equal(invalidValues.customerPaidCents, null);
+  assert.equal(invalidValues.merchantFundedDiscountCents, null);
+  assert.equal(invalidValues.financialBreakdown?.components.platform_commission.presence, 'invalid');
+  assert.equal(invalidValues.financialBreakdown?.components.logistics_cost.presence, 'invalid');
+  assert.equal(invalidValues.financialBreakdown?.components.store_charged_delivery_price.presence, 'invalid');
+  assert.equal(invalidValues.financialBreakdown?.components.customer_paid_official.presence, 'invalid');
+
+  // 6. Promoções com código desconhecido -> preserva promo_type original sem inferir semântica
+  const unknownPromo = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168162',
+    delivery_type: 1,
+    pay_channel: 212,
+    logistics_cost: 700,
+    promotions: [{ promo_type: 99, promo_discount: 800, shop_subside_price: 300 }],
+    price: { order_price: 4000, commission_price: 320, items_discount: 800, delivery_discount: 0 },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 4000, total_price: 4000 }],
+  });
+  assert.equal(unknownPromo.financialBreakdown?.hasUnknownPromotionSemantics, true);
+  assert.equal(unknownPromo.financialBreakdown?.promotions[0]?.promoType, 99);
+  assert.equal(unknownPromo.financialBreakdown?.promotions[0]?.scope, 'unknown');
+  assert.equal(unknownPromo.financialBreakdown?.promotions[0]?.knownSemantics, false);
+  assert.equal(unknownPromo.merchantItemDiscountCents, null);
+  assert.equal(unknownPromo.platformItemDiscountCents, null);
+  assert.equal(unknownPromo.merchantDeliverySubsidyCents, null);
+  assert.equal(unknownPromo.platformDeliverySubsidyCents, null);
+  assert.equal(unknownPromo.partialNetBeforeProcessingFeeCents, null);
+
+  // 7. Descontos parcialmente financiados pela plataforma (loja + plataforma no item e no frete)
+  const splitPromos = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168163',
+    delivery_type: 1,
+    pay_channel: 212,
+    logistics_cost: 600,
+    promotions: [
+      { promo_type: 2, promo_discount: 1500, shop_subside_price: 900 },
+      { promo_type: 3, promo_discount: 1000, shop_subside_price: 400 },
+    ],
+    price: {
+      order_price: 5000,
+      commission_price: 400,
+      items_discount: 1500,
+      delivery_discount: 1000,
+      real_pay_price: 3500,
+    },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 5000, total_price: 5000 }],
+  });
+  assert.equal(splitPromos.merchantItemDiscountCents, 900);
+  assert.equal(splitPromos.platformItemDiscountCents, 600);
+  assert.equal(splitPromos.merchantDeliverySubsidyCents, 400);
+  assert.equal(splitPromos.platformDeliverySubsidyCents, 600);
+  assert.equal(splitPromos.customerPaidCents, 3500);
+  assert.equal(splitPromos.financialBreakdown?.components.customer_paid_official.source, 'official_order_api');
+
+  // 8. Retirada na loja (delivery_type=3)
+  const pickupOrder = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168164',
+    delivery_type: 3,
+    pay_channel: 212,
+    logistics_cost: 0,
+    promotions: [],
+    price: { order_price: 2500, commission_price: 200, real_pay_price: 2500 },
+    order_items: [{ name: 'Retirada', amount: 1, sku_price: 2500, total_price: 2500 }],
+  });
+  assert.equal(pickupOrder.fulfillmentType, 'pickup');
+  assert.equal(pickupOrder.deliveryOwnership, undefined);
+  assert.equal(pickupOrder.logisticsCostCents, 0);
+  assert.equal(pickupOrder.partialNetBeforeProcessingFeeCents, 2300);
+
+  // 9. Entrega feita pela loja (delivery_type=2) e store_charged_delivery_price neutro
+  const merchantDelivery = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168165',
+    delivery_type: 2,
+    pay_channel: 212,
+    logistics_cost: 0,
+    promotions: [],
+    price: {
+      order_price: 4000,
+      delivery_price: 600,
+      store_charged_delivery_price: 800,
+      commission_price: 350,
+    },
+    order_items: [{ name: 'Pizza', amount: 1, sku_price: 4000, total_price: 4000 }],
+  });
+  assert.equal(merchantDelivery.deliveryOwnership, 'merchant');
+  assert.equal(merchantDelivery.deliveryFeeCents, 600);
+  assert.equal(merchantDelivery.storeChargedDeliveryPriceCents, 800);
+  assert.equal(merchantDelivery.totalCents, 4600);
+  assert.equal(merchantDelivery.customerPaidCents, null);
+
+  // 10. real_price em diferentes posições do payload
+  const realPriceTopLevel = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168166',
+    delivery_type: 1,
+    pay_channel: 212,
+    real_price: 9999, // topo não é lido como expectedPayoutCents nem repasse
+    price: { order_price: 3000 },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 3000, total_price: 3000, real_price: 2500 }],
+  });
+  assert.equal(realPriceTopLevel.expectedPayoutCents, null);
+  assert.equal(realPriceTopLevel.demonstratedPayoutCents, null);
+  assert.equal(realPriceTopLevel.confirmedPayoutCents, null);
+  assert.equal(realPriceTopLevel.financialBreakdown?.itemFinancials[0]?.itemRealPriceCents, 2500);
+
+  const realPriceInPrice = adapter.normalize99FoodOrderPayload({
+    order_id: '5764700831228168167',
+    delivery_type: 1,
+    pay_channel: 212,
+    price: { order_price: 3000, real_price: 2400 },
+    order_items: [{ name: 'Item', amount: 1, sku_price: 3000, total_price: 3000 }],
+  });
+  assert.equal(realPriceInPrice.expectedPayoutCents, 2400); // mantido apenas como estimativa legada
+  assert.equal(realPriceInPrice.demonstratedPayoutCents, null); // nunca promovido a repasse oficial
+  assert.equal(realPriceInPrice.confirmedPayoutCents, null);
+  assert.equal(realPriceInPrice.financialBreakdown?.providerRealPriceCents, 2400);
+  assert.equal(realPriceInPrice.financialBreakdown?.isOfficialPayoutConfirmed, false);
+
+  // 11. Integração com importNewExternalOrder preserva proveniência no snapshot sem fabricar liquidação
+  const rpcPayloads: any[] = [];
+  const mockDb: any = {
+    from(table: string) {
+      if (table === 'integration_product_mappings' || table === 'catalog_products' || table === 'catalog_variants') {
+        return {
+          select() { return this; },
+          eq() { return this; },
+          in() { return this; },
+          then(resolve: any) { resolve({ data: [], error: null }); },
+        };
+      }
+      if (table === 'integration_events') {
+        return {
+          update() { return this; },
+          eq() { return Promise.resolve({ error: null }); },
+        };
+      }
+      throw new Error(`Unexpected table ${table}`);
+    },
+    rpc: async (_fn: string, args: any) => {
+      rpcPayloads.push(args);
+      return {
+        data: {
+          orderId: 'ord-349004-sim',
+          orderNumber: 4,
+          operationalStatus: 'pending',
+          paymentStatus: 'paid',
+          deliveryOwnership: 'marketplace',
+          hasUnmappedItems: true,
+          idempotentHit: false,
+        },
+        error: null,
+      };
+    },
+  };
+  const svc = new IntegrationsService({ getAdminClient: () => mockDb } as any, adapter);
+  await (svc as any).importNewExternalOrder({
+    connection: {
+      id: CONN_ID,
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      auto_accept_orders: false,
+    },
+    eventRowId: 'ev-349004',
+    externalEventId: 'food99:ev-349004',
+    orderPayload: order349004,
+  });
+  assert.equal(rpcPayloads.length, 1);
+  assert.equal(rpcPayloads[0].p_payload.platformCommissionCents, 387);
+  assert.equal(rpcPayloads[0].p_payload.customerPaidCents, null);
+  assert.equal(rpcPayloads[0].p_payload.expectedPayoutCents, null);
+  assert.equal(rpcPayloads[0].p_payload.confirmedPayoutCents, null);
+  assert.equal(
+    rpcPayloads[0].p_payload.financialSnapshot.structuredBreakdown.logisticsCostCents,
+    949,
+  );
+  assert.equal(
+    rpcPayloads[0].p_payload.financialSnapshot.structuredBreakdown.partialNetBeforeProcessingFeeCents,
+    2503,
+  );
+});
+
 
 

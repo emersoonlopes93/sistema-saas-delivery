@@ -6,6 +6,29 @@ import {
   NINE9FOOD_ALLOWED_STATUS_MAP,
   OrderOperationalStatus,
 } from '@saas/contracts';
+import {
+  extract99FoodStructuredFinancialBreakdown,
+  Nine9FoodCentsParseResult,
+  Nine9FoodFieldPresence,
+  Nine9FoodFinancialComponentEvidence,
+  Nine9FoodFinancialSource,
+  Nine9FoodNormalizedPromotion,
+  Nine9FoodOrderItemFinancialEvidence,
+  Nine9FoodPromotionScope,
+  Nine9FoodStructuredFinancialBreakdown,
+  parseOfficialNonNegativeIntCents,
+} from './nine9food-finance.js';
+
+export type {
+  Nine9FoodCentsParseResult,
+  Nine9FoodFieldPresence,
+  Nine9FoodFinancialComponentEvidence,
+  Nine9FoodFinancialSource,
+  Nine9FoodNormalizedPromotion,
+  Nine9FoodOrderItemFinancialEvidence,
+  Nine9FoodPromotionScope,
+  Nine9FoodStructuredFinancialBreakdown,
+};
 
 export interface Nine9FoodConnectionCredentials {
   id: string;
@@ -178,18 +201,29 @@ export interface Nine9FoodNormalizedOrderPayload {
   cancellationReason?: string | null;
   subtotalCents: number;
   deliveryFeeCents: number;
+  storeChargedDeliveryPriceCents?: number | null;
   serviceFeeCents?: number | null;
   discountCents: number;
   merchantFundedDiscountCents?: number | null;
   platformFundedDiscountCents?: number | null;
+  merchantItemDiscountCents?: number | null;
+  platformItemDiscountCents?: number | null;
+  merchantDeliverySubsidyCents?: number | null;
+  platformDeliverySubsidyCents?: number | null;
   totalCents: number;
+  reconstructedCustomerPayableCents?: number | null;
   customerPaidCents?: number | null;
   amountToCollectCents?: number | null;
   platformCommissionCents?: number | null;
+  logisticsCostCents?: number | null;
+  paymentProcessingFeeCents?: number | null;
+  partialNetBeforeProcessingFeeCents?: number | null;
   expectedPayoutCents?: number | null;
+  demonstratedPayoutCents?: number | null;
   confirmedPayoutCents?: number | null;
   platformFeeCents?: number | null;
   financialSnapshot?: Record<string, unknown> | null;
+  financialBreakdown?: Nine9FoodStructuredFinancialBreakdown | null;
   items: Nine9FoodNormalizedOrderItem[];
 }
 
@@ -2178,7 +2212,8 @@ export class Nine9FoodAdapter {
         ? 'pickup'
         : 'delivery';
 
-    const orderPriceCents = this.toIntCents(price?.order_price);
+    const orderPriceParsed = parseOfficialNonNegativeIntCents(price, 'order_price', 'price.order_price');
+    const orderPriceCents = orderPriceParsed.valueCents;
     const rawItems = Array.isArray(order.order_items)
       ? order.order_items
       : Array.isArray(order.items)
@@ -2251,30 +2286,48 @@ export class Nine9FoodAdapter {
     const items = interimItems.map((it) => it.normalized);
     const itemsSumCents = items.reduce((s, it) => s + it.totalCents, 0);
     const subtotalCents = orderPriceCents ?? itemsSumCents;
-    const deliveryFeeCents = this.toIntCents(price?.delivery_price) ?? 0;
-    const itemDiscount = this.toIntCents(price?.items_discount) ?? 0;
-    const deliveryDiscount = this.toIntCents(price?.delivery_discount) ?? 0;
-    const couponDiscount = this.toIntCents(otherFees?.coupon_discount) ?? 0;
+    const deliveryPriceParsed = parseOfficialNonNegativeIntCents(
+      price,
+      'delivery_price',
+      'price.delivery_price',
+    );
+    const deliveryFeeCents = deliveryPriceParsed.valueCents ?? 0;
+    const itemDiscount =
+      parseOfficialNonNegativeIntCents(price, 'items_discount', 'price.items_discount').valueCents ??
+      0;
+    const deliveryDiscount =
+      parseOfficialNonNegativeIntCents(price, 'delivery_discount', 'price.delivery_discount')
+        .valueCents ?? 0;
+    const couponDiscount =
+      parseOfficialNonNegativeIntCents(
+        otherFees,
+        'coupon_discount',
+        'price.others_fees.coupon_discount',
+      ).valueCents ?? 0;
     const discountCents = Math.max(0, itemDiscount + deliveryDiscount + couponDiscount);
 
     // `others_fees.service_price` é taxa de serviço ao cliente/pedido, NÃO comissão do marketplace.
-    const serviceFeeCents = this.toIntCents(otherFees?.service_price);
-    const promotions = Array.isArray(order.promotions) ? order.promotions : null;
-    const merchantFundedDiscountCents = promotions
-      ? promotions.reduce((acc, promo) => {
-          const rec = this.asRecord(promo);
-          return acc + Math.max(0, this.toIntCents(rec?.shop_subside_price) ?? 0);
-        }, 0)
-      : null;
-    const platformFundedDiscountCents =
-      merchantFundedDiscountCents !== null
-        ? Math.max(0, discountCents - merchantFundedDiscountCents)
-        : null;
+    const serviceFeeCents = parseOfficialNonNegativeIntCents(
+      otherFees,
+      'service_price',
+      'price.others_fees.service_price',
+    ).valueCents;
 
-    const realPayPriceCents = this.toIntCents(price?.real_pay_price);
-    const customerNeedPayingCents = this.toIntCents(price?.customer_need_paying_money);
-    const shopPaidMoneyCents = this.toIntCents(price?.shop_paid_money);
-    const expectedPayoutCents = this.toIntCents(price?.real_price);
+    const realPayPriceCents = parseOfficialNonNegativeIntCents(
+      price,
+      'real_pay_price',
+      'price.real_pay_price',
+    ).valueCents;
+    const customerNeedPayingCents = parseOfficialNonNegativeIntCents(
+      price,
+      'customer_need_paying_money',
+      'price.customer_need_paying_money',
+    ).valueCents;
+    const shopPaidMoneyCents = parseOfficialNonNegativeIntCents(
+      price,
+      'shop_paid_money',
+      'price.shop_paid_money',
+    ).valueCents;
 
     const payment = this.mapNativePaymentFields(order);
     const isCodCash = payment.paymentType === 'store_cash' || payment.payTypeCode === 2;
@@ -2300,17 +2353,48 @@ export class Nine9FoodAdapter {
       }
     }
 
+    const reconstructedCustomerPayableCents = Math.max(
+      0,
+      subtotalCents + deliveryFeeCents - discountCents,
+    );
     const totalCents =
       realPayPriceCents ??
       customerNeedPayingCents ??
-      Math.max(0, subtotalCents + deliveryFeeCents - discountCents);
+      reconstructedCustomerPayableCents;
 
-    const customerPaidCents =
-      realPayPriceCents !== null
-        ? realPayPriceCents
-        : payment.externalPaymentStatus === 'paid'
-          ? totalCents
-          : null;
+    // Nunca declara pagamento comprovado pelo cliente apenas por fallback de `externalPaymentStatus === 'paid'`.
+    const customerPaidCents = realPayPriceCents;
+
+    const financialBreakdown = extract99FoodStructuredFinancialBreakdown({
+      order,
+      externalOrderId,
+      deliveryOwnership,
+      fulfillmentType,
+      collectionResponsibility: payment.collectionResponsibility,
+      externalPaymentStatus: payment.externalPaymentStatus,
+      itemsFallbackSumCents: itemsSumCents,
+      reconstructedCustomerPayableCents,
+    });
+
+    const promotions = Array.isArray(order.promotions) ? order.promotions : null;
+    const hasInvalidPromoSubside = financialBreakdown.promotions.some(
+      (p) => p.merchantSubsidyPresence === 'invalid',
+    );
+    const merchantFundedDiscountCents =
+      promotions && !hasInvalidPromoSubside
+        ? financialBreakdown.promotions.reduce(
+            (acc, promo) => acc + (promo.merchantSubsidyCents ?? 0),
+            0,
+          )
+        : null;
+    const platformFundedDiscountCents =
+      merchantFundedDiscountCents !== null
+        ? Math.max(0, discountCents - merchantFundedDiscountCents)
+        : null;
+
+    // `price.real_price` é preservado em `expectedPayoutCents` apenas como estimativa legada, nunca como repasse oficial/confirmado.
+    const expectedPayoutCents = financialBreakdown.providerRealPriceCents;
+    const platformCommissionCents = financialBreakdown.platformCommissionCents;
 
     const customerNameCandidates = [
       this.readString(address, ['name']),
@@ -2370,39 +2454,60 @@ export class Nine9FoodAdapter {
         cancellationReason ?? this.readString(order, ['cancel_reason', 'reason']),
       subtotalCents,
       deliveryFeeCents,
+      storeChargedDeliveryPriceCents: financialBreakdown.storeChargedDeliveryPriceCents,
       serviceFeeCents,
       discountCents,
       merchantFundedDiscountCents,
       platformFundedDiscountCents,
+      merchantItemDiscountCents: financialBreakdown.merchantItemDiscountCents,
+      platformItemDiscountCents: financialBreakdown.platformItemDiscountCents,
+      merchantDeliverySubsidyCents: financialBreakdown.merchantDeliverySubsidyCents,
+      platformDeliverySubsidyCents: financialBreakdown.platformDeliverySubsidyCents,
       totalCents,
+      reconstructedCustomerPayableCents,
       customerPaidCents,
       amountToCollectCents,
-      // Comissão oficial não vem no payload de pedido da 99Food -> null explícito
-      platformCommissionCents: null,
+      platformCommissionCents,
+      logisticsCostCents: financialBreakdown.logisticsCostCents,
+      paymentProcessingFeeCents: null,
+      partialNetBeforeProcessingFeeCents: financialBreakdown.partialNetBeforeProcessingFeeCents,
       expectedPayoutCents,
+      demonstratedPayoutCents: null,
       confirmedPayoutCents: null,
       platformFeeCents: null,
       financialSnapshot: {
         provider: '99food',
         grossItemsCents: subtotalCents,
         deliveryFeeCents,
+        storeChargedDeliveryPriceCents: financialBreakdown.storeChargedDeliveryPriceCents,
         serviceFeeCents,
         totalDiscountCents: discountCents,
         merchantFundedDiscountCents,
         platformFundedDiscountCents,
+        merchantItemDiscountCents: financialBreakdown.merchantItemDiscountCents,
+        platformItemDiscountCents: financialBreakdown.platformItemDiscountCents,
+        merchantDeliverySubsidyCents: financialBreakdown.merchantDeliverySubsidyCents,
+        platformDeliverySubsidyCents: financialBreakdown.platformDeliverySubsidyCents,
         customerPayableCents: customerNeedPayingCents ?? totalCents,
+        reconstructedCustomerPayableCents,
         customerPaidCents,
         amountToCollectCents,
-        platformCommissionCents: null,
+        platformCommissionCents,
+        logisticsCostCents: financialBreakdown.logisticsCostCents,
+        paymentProcessingFeeCents: null,
+        partialNetBeforeProcessingFeeCents: financialBreakdown.partialNetBeforeProcessingFeeCents,
         expectedPayoutCents,
+        demonstratedPayoutCents: null,
         confirmedPayoutCents: null,
         payChannelCode: payment.payChannelCode,
         payTypeCode: payment.payTypeCode,
         collectionResponsibility: payment.collectionResponsibility,
         externalPaymentStatus: payment.externalPaymentStatus,
         reconciliationStatus,
-        commissionRateAvailable: false,
+        commissionRateAvailable: platformCommissionCents !== null,
+        structuredBreakdown: financialBreakdown,
       },
+      financialBreakdown,
       items,
     };
   }

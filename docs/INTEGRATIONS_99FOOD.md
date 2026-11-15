@@ -77,4 +77,66 @@ Enquanto a loja operar com `mode = 'sandbox_simulation'`, o sistema exibe explic
 - Endpoints `GET /api/integrations/unmapped-items` e `POST /api/integrations/unmapped-items/resolve` alimentam o modal `ResolveUnmappedProductModal`, acionado tanto pelo banner contextual `"Produto não encontrado no cardápio"` no **Hub de Integrações** (`/integrations`) quanto pelos cards/detalhes da **Central de Pedidos** (`/orders`).
 - Navegação principal em `MerchantAdminShell` reorganizada em 9 seções recolhíveis (`Visão geral`, `Cardápio`, `Operação`, `Estoque`, `Financeiro`, `Marketing & Fidelidade`, `Integrações` com item único **Hub de Integrações**, `Configurações`, `Ferramentas avançadas`), removendo `/integrations/mappings` do fluxo normal do tenant (mantido apenas como rota legada/fallback).
 
+---
+
+## 6. MVP-10.4 — Extração Financeira Oficial (Fase 2A) e Plano da Migration #31 (Fase 2B)
+
+### 6.1 O que a API de pedidos (`GET /v1/order/order/detail`) já entrega oficialmente
+Comprovado em resposta real do ambiente conectado:
+- **Presentes em `order/detail`:** `price.order_price` (bruto dos produtos), `price.commission_price` (comissão oficial da plataforma), `data.logistics_cost` (custo oficial de logística), `price.store_charged_delivery_price` (armazenado neutramente sem sobrescrever `delivery_fee_cents`), `price.items_discount`, `price.delivery_discount`, `price.others_fees.service_price` (taxa de serviço ao cliente), `price.refund_price`, `price.in_sale_refund_to_c_fee` e `promotions[]` (`promo_type`, `promo_discount`, `shop_subside_price`).
+- **Ausentes em `order/detail`:** taxa de processamento de pagamento (ex.: 3,2%), ajustes/estornos pós-liquidação, ganho líquido demonstrado completo, ciclo de pagamento e confirmação de transferência bancária.
+- **Regras de proteção da Fase 2A (`nine9food-finance.ts` + `nine9food.adapter.ts`):**
+  - Distinção estrita entre campo `missing`, zero legítimo (`present_zero`), válido (`present_valid`) e `invalid` em centavos inteiros.
+  - Nenhum percentual fixo aplicado para comissão, processamento ou repasse.
+  - `customerPaidCents` permanece `null` quando `price.real_pay_price` está ausente (não é declarado como pago pelo cliente por fallback de `payment_status`), separando `reconstructed_customer_payable` (`internally_calculated`).
+  - `price.real_price` nunca é classificado como repasse oficial ou liquidação confirmada; `order_items[].real_price` permanece em escopo de item (`itemRealPriceCents`).
+  - Códigos desconhecidos de `promo_type` são preservados sem inferir escopo (`item` vs `delivery`).
+
+### 6.2 Diferenciação conceitual para Faturas e Extratos Oficiais (Dependência Fase 2C)
+> **Dependência explícita:** antes de desenvolver qualquer importador de fatura/extrato na Fase 2C, é obrigatório obter uma **amostra real e sanitizada de fatura financeira XLSX/CSV** exportada do Portal 99Food Admin (`Financeiro > Lista de Pagamentos`) ou especificação oficial da API financeira junto à 99Food (`api-suporte@99app.com`).
+
+Distinção arquitetural obrigatória entre os estágios financeiros:
+1. **Ganhos demonstrados por pedido (`demonstrated_payout_cents`):** resultado líquido calculado/demonstrado para um pedido específico após produtos, descontos da loja, comissão, logística e taxa de processamento. Ainda **não** comprova crédito em conta corrente.
+2. **Fatura financeira / demonstrativo do período (`marketplace_settlement_statements`):** documento oficial emitido pela 99Food consolidando pedidos concluídos, taxas de processamento, campanhas, ajustes, reembolsos e retenções dentro de uma janela de competência/faturamento.
+3. **Valor de repasse por período:** soma líquida consolidada da fatura/ciclo após abater ajustes, taxas operacionais e eventuais débitos compensados.
+4. **Pagamento dividido em lotes (`settlement_batches`):** um ciclo ou fatura pode ser liquidado em múltiplos lotes/parcelas (ex.: retenções parciais, desbloqueio escalonado ou agendamentos distintos). Cada lote possui identificador e valor próprio.
+5. **Confirmação de transferência (`confirmed_payout_cents` + `settled_at`):** ocorre somente quando o lote/transferência bancária aparece explicitamente como liquidado/pago em extrato oficial comprovado ou conciliação bancária. Apenas esse valor alimenta `receivedAmountCents` no Contas a Receber.
+
+### 6.3 Desenho Técnico da Próxima Migration — Fase 2B (Sem Execução SQL Nesta Etapa)
+Compatível com as 30 migrations existentes (até `20261116000000_mvp10_3_operational_notifications_engine.sql`):
+
+1. **Novas colunas em `public.orders` (todas anuláveis inicialmente para compatibilidade retroativa):**
+   - `platform_logistics_cost_cents integer NULL CHECK (platform_logistics_cost_cents IS NULL OR platform_logistics_cost_cents >= 0)`
+   - `payment_processing_fee_cents integer NULL CHECK (payment_processing_fee_cents IS NULL OR payment_processing_fee_cents >= 0)`
+   - `platform_adjustments_cents integer NULL` *(pode ser negativo ou positivo conforme estorno/crédito oficial)*
+   - `merchant_item_discount_cents integer NULL CHECK (merchant_item_discount_cents IS NULL OR merchant_item_discount_cents >= 0)`
+   - `platform_item_discount_cents integer NULL CHECK (platform_item_discount_cents IS NULL OR platform_item_discount_cents >= 0)`
+   - `merchant_delivery_subsidy_cents integer NULL CHECK (merchant_delivery_subsidy_cents IS NULL OR merchant_delivery_subsidy_cents >= 0)`
+   - `platform_delivery_subsidy_cents integer NULL CHECK (platform_delivery_subsidy_cents IS NULL OR platform_delivery_subsidy_cents >= 0)`
+   - `store_charged_delivery_price_cents integer NULL CHECK (store_charged_delivery_price_cents IS NULL OR store_charged_delivery_price_cents >= 0)`
+   - `demonstrated_payout_cents integer NULL CHECK (demonstrated_payout_cents IS NULL OR demonstrated_payout_cents >= 0)`
+   - `financial_provenance jsonb NULL` *(mapa por componente: `{ component -> { source, nativeField, presence, capturedAt } }`)*
+   - `settlement_batch_ref text NULL` e `settled_at timestamptz NULL`
+
+2. **Espelhamento em `public.integration_external_orders` + nova tabela `public.marketplace_settlement_entries`:**
+   - Adicionar `platform_commission_cents`, `platform_logistics_cost_cents`, `payment_processing_fee_cents`, `demonstrated_payout_cents`, `confirmed_payout_cents`, `financial_provenance jsonb` em `integration_external_orders`.
+   - Nova tabela `marketplace_settlement_entries`:
+     - Colunas: `id uuid PK`, `tenant_id uuid NOT NULL`, `store_id uuid NOT NULL`, `order_id uuid NULL`, `provider text NOT NULL`, `external_order_id text NOT NULL`, `statement_ref text NOT NULL`, `batch_ref text NULL`, `entry_type text NOT NULL CHECK (entry_type IN ('gross_sale','merchant_discount','delivery_subsidy','commission','logistics','processing_fee','adjustment','refund','batch_transfer'))`, `amount_cents integer NOT NULL`, `currency text NOT NULL DEFAULT 'BRL'`, `source text NOT NULL CHECK (source IN ('official_order_api','official_financial_api','official_statement_import'))`, `line_hash text NOT NULL`, `occurred_at timestamptz NULL`, `settled_at timestamptz NULL`, `created_at timestamptz NOT NULL DEFAULT now()`.
+   - **Isolamento multi-tenant / multi-loja (FKs compostas como no MVP-10.3):**
+     - FK composta `(tenant_id, store_id)` -> `public.stores(tenant_id, id)`
+     - FK composta opcional `(tenant_id, store_id, order_id)` -> `public.orders(tenant_id, store_id, id)`
+     - RLS habilitada restrita a membros do tenant/loja com permissão financeira e `service_role`.
+   - **Índices e unicidade idempotente:**
+     - `UNIQUE (tenant_id, store_id, provider, statement_ref, line_hash)` (impede duplicidade ao reimportar a mesma fatura XLSX/CSV).
+     - `INDEX idx_mse_order_lookup (tenant_id, store_id, provider, external_order_id)`.
+
+3. **Estratégia de atualização idempotente de pedidos existentes:**
+   - Criar RPC dedicada `reconcile_external_order_financials(...)` (`SECURITY DEFINER`, `pg_advisory_xact_lock`, sem tocar `operational_status`, `order_items`, `inventory` ou `cash_sessions`).
+   - Precedência estrita por fonte: `official_statement_import` / `official_financial_api` > `official_order_api` > `internally_calculated`; reentrega de webhook ou nova leitura de `order/detail` nunca sobrescreve um valor já confirmado por extrato oficial e nunca regride `settled` para `pending_settlement`.
+   - Atualização de pedidos históricos somente sob execução explícita e auditada (backfill controlado via API oficial quando autorizado, sem disparo automático na migration).
+
+4. **Estratégia de rollback:**
+   - Script de reversão explícito (ou migration compensatória) mantendo todas as colunas novas independentes das colunas comerciais (`subtotal_cents`, `delivery_fee_cents`, `discount_cents`, `total_cents`) e de `confirmed_payout_cents`/`expected_payout_cents`, permitindo `DROP TABLE IF EXISTS public.marketplace_settlement_entries` e `DROP COLUMN IF EXISTS ...` sem perda de pedidos ou distorção de caixa/DRE.
+
+
 
