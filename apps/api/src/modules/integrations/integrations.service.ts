@@ -3346,6 +3346,7 @@ export class IntegrationsService {
             deliveryStatusCode: params.deliveryStatusCode ?? null,
             deliveryOwnership: resolvedDeliveryOwnership,
             courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
+            signatureVerified,
           },
         })
         .select('id')
@@ -3429,6 +3430,9 @@ export class IntegrationsService {
                 courierArrivedAtStore:
                   Boolean(params.courierArrivedAtStore) && ownershipForLogistics === 'marketplace',
                 updatedAt: occurredIso,
+                sourceChannel: params.sourceChannel,
+                signatureVerified,
+                sourceEventId: params.eventId,
               };
             }
             await this.db

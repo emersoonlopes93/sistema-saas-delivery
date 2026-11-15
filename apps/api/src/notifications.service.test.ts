@@ -1697,3 +1697,227 @@ test('MVP-10.3 Recovery: paginated cursor worker drains >25 pending arrival even
     assert.equal(notifs.length, 1);
   }
 });
+
+test('MVP-10.3 Provenance: rejects simulation and unverified snapshots while recovering official webhook/polling arrivals after restart', async () => {
+  const fakeDb = createNotificationsFakeDb();
+  const supabase = createFakeSupabaseService(fakeDb);
+  const notifications = new NotificationsService(supabase);
+  const adapter = new Nine9FoodAdapter();
+  const integrations = new IntegrationsService(supabase, adapter, notifications);
+  const conn = fakeDb.tables.integration_connections[0];
+  const nowIso = new Date().toISOString();
+
+  // 1. Evento simulado (source_channel = 'simulation') antes do ORDER_CREATED + snapshot simulado
+  await integrations.processInboundEvent({
+    connection: conn,
+    sourceChannel: 'simulation',
+    eventId: 'evt-sim-early-130',
+    eventType: 'STORE_AVAILABILITY_CHECK',
+    nativeType: 'orderstatuschange',
+    externalOrderId: '99f-sim-only',
+    deliveryStatusCode: '130',
+    deliveryOwnership: 'marketplace',
+    courierArrivedAtStore: true,
+    isInformationalOrderEvent: true,
+    occurredAt: nowIso,
+  });
+  // Simula registro pendente na fila com source_channel = 'simulation'
+  fakeDb.tables.integration_events.push({
+    id: 'ev-sim-pending',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    connection_id: CONN_A1,
+    provider: '99food',
+    external_event_id: 'evt-sim-pending-130',
+    external_order_id: '99f-sim-only',
+    order_id: null,
+    event_type: 'STORE_AVAILABILITY_CHECK',
+    source_channel: 'simulation',
+    status: 'received',
+    occurred_at: nowIso,
+    created_at: nowIso,
+    payload_sanitized: { deliveryStatusCode: '130', courierArrivedAtStore: true },
+  });
+
+  // Importa pedido '99f-sim-only' (dispara recuperação direcionada pós-importação)
+  await integrations.processInboundEvent({
+    connection: conn,
+    sourceChannel: 'webhook',
+    eventId: 'evt-sim-order-create',
+    eventType: 'ORDER_CREATED',
+    occurredAt: nowIso,
+    orderPayload: {
+      externalOrderId: '99f-sim-only',
+      displayId: '9501',
+      fulfillmentType: 'delivery',
+      deliveryOwnership: 'marketplace',
+      paymentMethod: 'pix',
+      customerName: 'Cliente Simulado',
+      subtotalCents: 3000,
+      deliveryFeeCents: 500,
+      totalCents: 3500,
+      items: [{ externalProductId: 'SKU-1', name: 'X-Burguer', quantity: 1, unitPriceCents: 3000 }],
+    },
+  });
+  const simOrderId = fakeDb.tables.orders.find((o) => o.order_number)?.id;
+  assert.ok(simOrderId);
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === simOrderId && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    0,
+  );
+
+  // 2. Snapshot em integration_external_orders apenas com deliveryStatus=130 SEM evidência de origem confiável
+  fakeDb.tables.orders.push({
+    id: 'ord-untrusted-snap',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    order_number: 9502,
+    source: '99food',
+    external_provider: '99food',
+    fulfillment_type: 'delivery',
+    delivery_ownership: 'marketplace',
+    operational_status: 'ready',
+    total_cents: 4000,
+    created_at: nowIso,
+  });
+  fakeDb.tables.integration_external_orders.push({
+    id: 'ext-untrusted-snap',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    connection_id: CONN_A1,
+    provider: '99food',
+    external_order_id: '99f-untrusted-snap',
+    order_id: 'ord-untrusted-snap',
+    raw_payload_sanitized: { logistics: { deliveryStatus: '130', updatedAt: nowIso } },
+    updated_at: nowIso,
+  });
+
+  // 3. Snapshot com origem oficial persistida (polling + signatureVerified: true) sem evento pendente
+  fakeDb.tables.orders.push({
+    id: 'ord-official-snap',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    order_number: 9503,
+    source: '99food',
+    external_provider: '99food',
+    fulfillment_type: 'delivery',
+    delivery_ownership: 'marketplace',
+    operational_status: 'ready',
+    total_cents: 4200,
+    created_at: nowIso,
+  });
+  fakeDb.tables.integration_external_orders.push({
+    id: 'ext-official-snap',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    connection_id: CONN_A1,
+    provider: '99food',
+    external_order_id: '99f-official-snap',
+    order_id: 'ord-official-snap',
+    raw_payload_sanitized: {
+      logistics: {
+        deliveryStatus: '130',
+        courierArrivedAtStore: true,
+        sourceChannel: 'polling',
+        signatureVerified: true,
+        updatedAt: nowIso,
+      },
+    },
+    updated_at: nowIso,
+  });
+
+  // 4. Evento simulado + evento webhook oficial para o MESMO pedido na mesma página de recuperação
+  fakeDb.tables.orders.push({
+    id: 'ord-mixed-prov',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    order_number: 9504,
+    source: '99food',
+    external_provider: '99food',
+    fulfillment_type: 'delivery',
+    delivery_ownership: 'marketplace',
+    operational_status: 'ready',
+    total_cents: 4800,
+    created_at: nowIso,
+  });
+  fakeDb.tables.integration_external_orders.push({
+    id: 'ext-mixed-prov',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    connection_id: CONN_A1,
+    provider: '99food',
+    external_order_id: '99f-mixed-prov',
+    order_id: 'ord-mixed-prov',
+    raw_payload_sanitized: {},
+    updated_at: nowIso,
+  });
+  fakeDb.tables.integration_events.push(
+    {
+      id: 'ev-mix-sim',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      connection_id: CONN_A1,
+      provider: '99food',
+      external_event_id: 'evt-mix-sim-1',
+      external_order_id: '99f-mixed-prov',
+      order_id: 'ord-mixed-prov',
+      event_type: 'STORE_AVAILABILITY_CHECK',
+      source_channel: 'simulation',
+      status: 'received',
+      occurred_at: nowIso,
+      created_at: nowIso,
+      payload_sanitized: { deliveryStatusCode: '130', courierArrivedAtStore: true },
+    },
+    {
+      id: 'ev-mix-webhook',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      connection_id: CONN_A1,
+      provider: '99food',
+      external_event_id: 'evt-mix-webhook-1',
+      external_order_id: '99f-mixed-prov',
+      order_id: 'ord-mixed-prov',
+      event_type: 'STORE_AVAILABILITY_CHECK',
+      source_channel: 'webhook',
+      status: 'received',
+      occurred_at: nowIso,
+      created_at: nowIso,
+      payload_sanitized: { deliveryStatusCode: '130', courierArrivedAtStore: true },
+    },
+  );
+
+  // Simula reinício da API antes da execução do worker periódico
+  const restartedNotifications = new NotificationsService(supabase);
+  const restartedIntegrations = new IntegrationsService(supabase, adapter, restartedNotifications);
+  await restartedIntegrations.runBackgroundTick();
+
+  // Simulado e snapshot sem proveniência confiável NUNCA emitem
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === simOrderId && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    0,
+  );
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === 'ord-untrusted-snap' && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    0,
+  );
+
+  // Snapshot oficial (polling + signatureVerified) e evento oficial (webhook) emitem exatamente 1 alerta cada
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === 'ord-official-snap' && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    1,
+  );
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === 'ord-mixed-prov' && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    1,
+  );
+});

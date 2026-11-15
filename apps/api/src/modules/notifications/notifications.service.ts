@@ -111,7 +111,7 @@ export class NotificationsService {
     { eventOffset: number; extOrderOffset: number }
   >();
 
-  constructor(private readonly supabaseService: SupabaseService) {}
+  constructor(private readonly supabaseService: SupabaseService) { }
 
   private get db() {
     return this.supabaseService.getAdminClient();
@@ -199,8 +199,8 @@ export class NotificationsService {
       readAt: readAt ?? null,
       metadataSanitized:
         row.metadata_sanitized &&
-        typeof row.metadata_sanitized === 'object' &&
-        !Array.isArray(row.metadata_sanitized)
+          typeof row.metadata_sanitized === 'object' &&
+          !Array.isArray(row.metadata_sanitized)
           ? (row.metadata_sanitized as Record<string, unknown>)
           : null,
       occurredAt: String(row.occurred_at ?? row.created_at),
@@ -436,8 +436,7 @@ export class NotificationsService {
         .neq('operational_state', 'resolved');
     } catch (err) {
       this.logger.warn(
-        `Falha não-bloqueante ao resolver notificações do pedido ${orderId}: ${
-          err instanceof Error ? err.message : 'erro_desconhecido'
+        `Falha não-bloqueante ao resolver notificações do pedido ${orderId}: ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
     }
@@ -499,8 +498,7 @@ export class NotificationsService {
       });
     } catch (err) {
       this.logger.warn(
-        `Falha não-bloqueante em syncOrderCreatedSafe (${params.orderId}): ${
-          err instanceof Error ? err.message : 'erro_desconhecido'
+        `Falha não-bloqueante em syncOrderCreatedSafe (${params.orderId}): ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
     }
@@ -552,9 +550,8 @@ export class NotificationsService {
           orderNumber: params.orderNumber,
           provider: params.provider ?? null,
           title: `Pedido #${params.orderNumber} pronto`,
-          message: `${originLabel} · ${
-            params.fulfillmentType === 'pickup' ? 'Pronto para retirada' : 'Pronto para despacho'
-          }`,
+          message: `${originLabel} · ${params.fulfillmentType === 'pickup' ? 'Pronto para retirada' : 'Pronto para despacho'
+            }`,
           targetPath: `/orders?orderId=${params.orderId}`,
           idempotencyKey: `order.ready:${params.orderId}`,
           dedupeScopeKey: `order:${params.orderId}:order.ready`,
@@ -603,8 +600,7 @@ export class NotificationsService {
       }
     } catch (err) {
       this.logger.warn(
-        `Falha não-bloqueante em syncOrderStatusTransitionSafe (${params.orderId}): ${
-          err instanceof Error ? err.message : 'erro_desconhecido'
+        `Falha não-bloqueante em syncOrderStatusTransitionSafe (${params.orderId}): ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
     }
@@ -799,14 +795,64 @@ export class NotificationsService {
     return query.limit(limit);
   }
 
+  private isTrustedSourceChannel(channel: unknown): boolean {
+    const normalized = String(channel ?? '').trim().toLowerCase();
+    return normalized === 'webhook' || normalized === 'polling';
+  }
+
+  private hasVerifiedEventProvenance(ev: any): boolean {
+    if (!this.isTrustedSourceChannel(ev?.source_channel)) {
+      return false;
+    }
+    const payload =
+      ev?.payload_sanitized &&
+      typeof ev.payload_sanitized === 'object' &&
+      !Array.isArray(ev.payload_sanitized)
+        ? (ev.payload_sanitized as Record<string, unknown>)
+        : null;
+    return payload?.signatureVerified !== false;
+  }
+
+  private hasVerifiedLogisticsSnapshotProvenance(logistics: Record<string, unknown>): boolean {
+    if (logistics.signatureVerified !== true) {
+      return false;
+    }
+    return this.isTrustedSourceChannel(logistics.sourceChannel);
+  }
+
+  private async hasCorroboratingOfficialArrivalEvent(params: {
+    tenantId: string;
+    storeId: string;
+    provider: '99food' | 'ifood';
+    externalOrderId: string;
+  }): Promise<boolean> {
+    const { data: rows, error } = await this.db
+      .from('integration_events')
+      .select('id,source_channel,payload_sanitized')
+      .eq('tenant_id', params.tenantId)
+      .eq('store_id', params.storeId)
+      .eq('provider', params.provider)
+      .eq('external_order_id', params.externalOrderId)
+      .in('source_channel', ['webhook', 'polling'])
+      .limit(10);
+    if (error || !Array.isArray(rows) || rows.length === 0) {
+      return false;
+    }
+    return rows.some((row) => {
+      if (!this.hasVerifiedEventProvenance(row)) return false;
+      const { isArrival } = this.isArrivalEventRow(row);
+      return isArrival;
+    });
+  }
+
   private isArrivalEventRow(ev: any): {
     isArrival: boolean;
     deliveryStatusCode: string | null;
   } {
     const payload =
       ev?.payload_sanitized &&
-      typeof ev.payload_sanitized === 'object' &&
-      !Array.isArray(ev.payload_sanitized)
+        typeof ev.payload_sanitized === 'object' &&
+        !Array.isArray(ev.payload_sanitized)
         ? (ev.payload_sanitized as Record<string, unknown>)
         : null;
     const statusCode =
@@ -916,7 +962,7 @@ export class NotificationsService {
         const { data: targetedEvents, error: targetErr } = await this.db
           .from('integration_events')
           .select(
-            'id,tenant_id,store_id,provider,connection_id,external_order_id,order_id,event_type,status,occurred_at,payload_sanitized',
+            'id,tenant_id,store_id,provider,connection_id,external_order_id,order_id,event_type,source_channel,status,occurred_at,payload_sanitized',
           )
           .eq('tenant_id', tenantId)
           .eq('store_id', storeId)
@@ -941,7 +987,7 @@ export class NotificationsService {
               deliveryStatusCode: deliveryStatusCode ?? '130',
               courierArrivedAtStore: true,
               occurredAt: ev.occurred_at ? String(ev.occurred_at) : null,
-              signatureVerified: true,
+              signatureVerified: this.hasVerifiedEventProvenance(ev),
             });
             await applyEventOutcome(ev, res);
           }
@@ -964,7 +1010,7 @@ export class NotificationsService {
         let evQuery = this.db
           .from('integration_events')
           .select(
-            'id,tenant_id,store_id,provider,connection_id,external_order_id,order_id,event_type,status,occurred_at,payload_sanitized,created_at',
+            'id,tenant_id,store_id,provider,connection_id,external_order_id,order_id,event_type,source_channel,status,occurred_at,payload_sanitized,created_at',
           );
         if (tenantId && storeId) {
           evQuery = evQuery.eq('tenant_id', tenantId).eq('store_id', storeId);
@@ -993,7 +1039,8 @@ export class NotificationsService {
           const provider: '99food' | 'ifood' =
             String(ev.provider ?? '').toLowerCase() === 'ifood' ? 'ifood' : '99food';
           const extOrderId = String(ev.external_order_id);
-          const cacheKey = `${evTenantId}:${evStoreId}:${provider}:${extOrderId}`;
+          const verified = this.hasVerifiedEventProvenance(ev);
+          const cacheKey = `${evTenantId}:${evStoreId}:${provider}:${extOrderId}:${verified ? 'verified' : 'unverified'}`;
 
           let res = orderOutcomeCache.get(cacheKey);
           if (!res) {
@@ -1006,7 +1053,7 @@ export class NotificationsService {
               deliveryStatusCode: deliveryStatusCode ?? '130',
               courierArrivedAtStore: true,
               occurredAt: ev.occurred_at ? String(ev.occurred_at) : null,
-              signatureVerified: true,
+              signatureVerified: verified,
             });
             orderOutcomeCache.set(cacheKey, res);
           }
@@ -1064,8 +1111,8 @@ export class NotificationsService {
           if (!ext?.order_id || !ext?.external_order_id) continue;
           const raw =
             ext.raw_payload_sanitized &&
-            typeof ext.raw_payload_sanitized === 'object' &&
-            !Array.isArray(ext.raw_payload_sanitized)
+              typeof ext.raw_payload_sanitized === 'object' &&
+              !Array.isArray(ext.raw_payload_sanitized)
               ? (ext.raw_payload_sanitized as Record<string, unknown>)
               : null;
           const logistics =
@@ -1080,10 +1127,29 @@ export class NotificationsService {
           if (statusCode !== '130' && logistics.courierArrivedAtStore !== true) {
             continue;
           }
+          // Nunca promover snapshot de simulação ou explicitamente não verificado
+          if (
+            String(logistics.sourceChannel ?? '').toLowerCase() === 'simulation' ||
+            logistics.signatureVerified === false
+          ) {
+            continue;
+          }
           const provider: '99food' | 'ifood' =
             String(ext.provider ?? '').toLowerCase() === 'ifood' ? 'ifood' : '99food';
           const extTenantId = String(ext.tenant_id ?? tenantId ?? '');
           const extStoreId = String(ext.store_id ?? storeId ?? '');
+          const hasTrustedSnapshot = this.hasVerifiedLogisticsSnapshotProvenance(logistics);
+          const hasOfficialEvent = hasTrustedSnapshot
+            ? true
+            : await this.hasCorroboratingOfficialArrivalEvent({
+                tenantId: extTenantId,
+                storeId: extStoreId,
+                provider,
+                externalOrderId: String(ext.external_order_id),
+              });
+          if (!hasOfficialEvent) {
+            continue;
+          }
           pageCandidates.push({
             tenantId: extTenantId,
             storeId: extStoreId,
@@ -1152,8 +1218,7 @@ export class NotificationsService {
       return summary;
     } catch (err) {
       this.logger.warn(
-        `Falha não-bloqueante em reconcilePendingMarketplaceCourierArrivalsSafe (${storeId ?? 'global'}): ${
-          err instanceof Error ? err.message : 'erro_desconhecido'
+        `Falha não-bloqueante em reconcilePendingMarketplaceCourierArrivalsSafe (${storeId ?? 'global'}): ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
       return summary;
@@ -1207,8 +1272,7 @@ export class NotificationsService {
       };
     } catch (err) {
       this.logger.warn(
-        `Falha não-bloqueante em emitOwnCourierArrivalSafe (${params.orderId}): ${
-          err instanceof Error ? err.message : 'erro_desconhecido'
+        `Falha não-bloqueante em emitOwnCourierArrivalSafe (${params.orderId}): ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
       return { emitted: false, reason: 'internal_error' };
@@ -1291,8 +1355,7 @@ export class NotificationsService {
       });
     } catch (err) {
       this.logger.warn(
-        `Falha não-bloqueante em recordIntegrationFailureSafe: ${
-          err instanceof Error ? err.message : 'erro_desconhecido'
+        `Falha não-bloqueante em recordIntegrationFailureSafe: ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
     }
@@ -1384,8 +1447,7 @@ export class NotificationsService {
       });
     } catch (err) {
       this.logger.warn(
-        `Falha não-bloqueante em recordIntegrationRecoverySafe: ${
-          err instanceof Error ? err.message : 'erro_desconhecido'
+        `Falha não-bloqueante em recordIntegrationRecoverySafe: ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
       );
     }
