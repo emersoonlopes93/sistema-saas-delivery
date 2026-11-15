@@ -46,8 +46,8 @@ ALTER TABLE public.orders
         OR (
           fulfillment_type = 'delivery'
           AND (delivery_zone_id IS NOT NULL OR delivery_area_id IS NOT NULL)
+          AND (delivery_zone_id IS NULL OR delivery_zone_name IS NOT NULL)
           AND delivery_address IS NOT NULL
-          AND delivery_zone_name IS NOT NULL
           AND delivery_fee_cents >= 0
         )
       )
@@ -887,10 +887,13 @@ BEGIN
       ELSE
         v_next_payment_status := 'canceled';
         v_next_ext_payment_status := CASE
-          WHEN COALESCE(v_order.external_payment_status, '') = 'paid' THEN 'refund_pending'
+          WHEN COALESCE(v_order.external_payment_status, '') IN ('paid', 'refund_pending') THEN 'refund_pending'
           ELSE 'canceled'
         END;
-        v_next_fin_status := 'canceled';
+        v_next_fin_status := CASE
+          WHEN v_next_ext_payment_status = 'refund_pending' THEN 'refund_pending'
+          ELSE 'canceled'
+        END;
       END IF;
 
       UPDATE public.orders

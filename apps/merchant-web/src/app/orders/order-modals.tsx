@@ -262,10 +262,21 @@ export function OrderDetailModal({
             )}
             {detail.payment_status === 'paid' &&
               detail.operational_status === 'canceled' &&
-              detail.financial_reconciliation_status === 'refund_pending' && (
+              (detail.financial_reconciliation_status === 'refund_pending' ||
+                detail.external_payment_status === 'refund_pending') && (
                 <p className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
                   Pedido cancelado após confirmação de pagamento na loja. Registre o estorno real na
                   Central de Pagamentos somente após devolver o valor ao cliente.
+                </p>
+              )}
+            {detail.payment_status !== 'paid' &&
+              detail.operational_status === 'canceled' &&
+              (detail.external_payment_status === 'refund_pending' ||
+                detail.financial_reconciliation_status === 'refund_pending') && (
+                <p className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
+                  Pedido pago online e cancelado sem comprovação oficial de estorno (
+                  <code>refund_pending</code>). Nenhum estorno automático foi lançado no caixa da
+                  loja.
                 </p>
               )}
           </div>

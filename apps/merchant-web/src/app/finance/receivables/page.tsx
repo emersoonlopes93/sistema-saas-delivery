@@ -34,8 +34,10 @@ const RECEIVABLE_STATUS_LABELS: Record<string, string> = {
   pending: 'Pendente',
   paid: 'Recebido',
   partially_received: 'Parcialmente recebido',
+  refund_pending: 'Estorno pendente',
   refunded: 'Estornado',
   canceled: 'Cancelado',
+  unknown: 'Não informado',
 };
 
 function ReceivablesContent() {
@@ -293,6 +295,7 @@ function ReceivablesContent() {
             <option value="all">Todos os status</option>
             <option value="pending">Pendente</option>
             <option value="paid">Recebido</option>
+            <option value="refund_pending">Estorno pendente</option>
             <option value="refunded">Estornado</option>
             <option value="canceled">Cancelado</option>
           </select>
@@ -341,7 +344,15 @@ function ReceivablesContent() {
                         {formatCentsBRL(item.pendingAmountCents)}
                       </td>
                       <td className="px-4 py-3">
-                        <Badge variant={item.status === 'paid' ? 'default' : 'secondary'}>
+                        <Badge
+                          variant={
+                            item.status === 'paid'
+                              ? 'default'
+                              : item.status === 'refund_pending'
+                                ? 'destructive'
+                                : 'secondary'
+                          }
+                        >
                           {RECEIVABLE_STATUS_LABELS[item.status] ?? item.status}
                         </Badge>
                       </td>
@@ -396,6 +407,15 @@ function ReceivablesContent() {
                 Fechar
               </Button>
             </div>
+            {(selected.status === 'refund_pending' ||
+              selected.externalPaymentStatus === 'refund_pending' ||
+              selected.financialReconciliationStatus === 'refund_pending') && (
+              <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                Pedido cancelado com estorno pendente (<code>refund_pending</code>). Nenhuma saída de
+                caixa foi gerada automaticamente até confirmação oficial do marketplace ou devolução
+                registrada no caixa.
+              </p>
+            )}
             <div>
               <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2">
                 Histórico de eventos financeiros

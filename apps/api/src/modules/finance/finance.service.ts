@@ -683,7 +683,7 @@ export class FinanceService {
     if (query.source === 'all' || query.source === 'order') {
       const { data: orders, error: ordersError } = await this.db
         .from('orders')
-        .select('id, order_number, customer_id, customer_name, payment_method, payment_status, operational_status, total_cents, source, external_provider, external_payment_type, external_payment_status, collection_responsibility, amount_to_collect_cents, expected_payout_cents, confirmed_payout_cents, created_at')
+        .select('id, order_number, customer_id, customer_name, payment_method, payment_status, operational_status, total_cents, source, external_provider, external_payment_type, external_payment_status, collection_responsibility, financial_reconciliation_status, amount_to_collect_cents, expected_payout_cents, confirmed_payout_cents, created_at')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .gte('created_at', range.rangeStartUtc.toISOString())
@@ -736,6 +736,9 @@ export class FinanceService {
         const isUnknownPayment =
           order.external_payment_status === 'unknown' ||
           order.collection_responsibility === 'unknown';
+        const isRefundPending =
+          order.external_payment_status === 'refund_pending' ||
+          order.financial_reconciliation_status === 'refund_pending';
         const isMarketplaceCollection =
           order.external_payment_type === 'platform_online' ||
           order.collection_responsibility === 'marketplace';
@@ -791,7 +794,13 @@ export class FinanceService {
           receivedAmountCents,
           pendingAmountCents,
           refundedAmountCents,
-          status: isUnknownPayment ? 'unknown' : order.payment_status,
+          status: isUnknownPayment
+            ? 'unknown'
+            : isRefundPending
+              ? 'refund_pending'
+              : order.payment_status,
+          externalPaymentStatus: order.external_payment_status ?? null,
+          financialReconciliationStatus: order.financial_reconciliation_status ?? null,
           operationalStatus: order.operational_status,
           competenceDate: formatDateInTimezone(new Date(order.created_at), timezone),
           dueDate: null,
@@ -871,6 +880,8 @@ export class FinanceService {
           pendingAmountCents,
           refundedAmountCents: 0,
           status: mappedStatus,
+          externalPaymentStatus: null,
+          financialReconciliationStatus: null,
           operationalStatus: null,
           competenceDate: m.competence_date,
           dueDate: m.due_date,
@@ -1090,7 +1101,7 @@ export class FinanceService {
 
     const { data: orders, error: ordersError } = await this.db
       .from('orders')
-      .select('id, order_number, customer_name, payment_method, payment_status, operational_status, total_cents, created_at')
+      .select('id, order_number, customer_name, payment_method, payment_status, external_payment_status, financial_reconciliation_status, operational_status, total_cents, created_at')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .gte('created_at', range.rangeStartUtc.toISOString())
@@ -1151,6 +1162,8 @@ export class FinanceService {
         customerName: order.customer_name ?? 'Cliente balcão',
         method: order.payment_method,
         paymentStatus: order.payment_status,
+        externalPaymentStatus: order.external_payment_status ?? null,
+        financialReconciliationStatus: order.financial_reconciliation_status ?? null,
         operationalStatus: order.operational_status,
         expectedCents,
         informedCents: rec ? rec.informed_cents : null,

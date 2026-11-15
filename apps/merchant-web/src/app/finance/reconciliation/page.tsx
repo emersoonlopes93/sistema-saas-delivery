@@ -249,7 +249,12 @@ function ReconciliationContent() {
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <div>{PAYMENT_METHOD_LABELS[item.method] ?? item.method}</div>
-                        <div className="text-muted-foreground">Status: {item.paymentStatus}</div>
+                        <div className="text-muted-foreground">
+                          Status: {item.paymentStatus}
+                          {(item.financialReconciliationStatus === 'refund_pending' ||
+                            item.externalPaymentStatus === 'refund_pending') &&
+                            ' · Estorno pendente'}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right font-medium">
                         {formatCentsBRL(item.expectedCents)}

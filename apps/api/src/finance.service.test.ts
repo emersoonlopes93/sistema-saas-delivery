@@ -653,7 +653,7 @@ test('FinanceService: keeps DRE, CashFlow and Receivables coherent across all 5 
       external_payment_type: 'platform_online',
       external_payment_status: 'refund_pending',
       collection_responsibility: 'marketplace',
-      financial_reconciliation_status: 'canceled',
+      financial_reconciliation_status: 'refund_pending',
       amount_to_collect_cents: null,
       expected_payout_cents: 4200,
       confirmed_payout_cents: null,
@@ -816,6 +816,7 @@ test('FinanceService: keeps DRE, CashFlow and Receivables coherent across all 5 
           };
         }
         if (
+          table === 'finance_reconciliations' ||
           table === 'finance_receivable_settlements' ||
           table === 'finance_payable_settlements' ||
           table === 'finance_manual_receivables' ||
@@ -858,19 +859,67 @@ test('FinanceService: keeps DRE, CashFlow and Receivables coherent across all 5 
   const r4 = rec.items.find((i: any) => i.orderId === 'ord-4-online-refunded');
   const r5 = rec.items.find((i: any) => i.orderId === 'ord-5-unknown-canceled');
 
+  assert.equal(r1?.status, 'refund_pending');
+  assert.equal(r1?.externalPaymentStatus, 'refund_pending');
+  assert.equal(r1?.financialReconciliationStatus, 'refund_pending');
   assert.equal(r1?.receivedAmountCents, 0);
   assert.equal(r1?.pendingAmountCents, 0);
   assert.equal(r1?.refundedAmountCents, 0);
 
   // Pedido #302 mantém received = 4500 e refunded = 0 até o estorno real no caixa
+  assert.equal(r2?.status, 'refund_pending');
+  assert.equal(r2?.externalPaymentStatus, 'refund_pending');
+  assert.equal(r2?.financialReconciliationStatus, 'refund_pending');
   assert.equal(r2?.receivedAmountCents, 4500);
   assert.equal(r2?.refundedAmountCents, 0);
   assert.equal(r2?.pendingAmountCents, 0);
 
+  // Filtro explícito por refund_pending em Contas a Receber deve retornar #301 e #302
+  const pendingRefundRecs = await service.listReceivables(
+    'ten-1',
+    'sto-1',
+    {
+      period: 'current_month',
+      source: 'all',
+      status: 'refund_pending',
+      method: 'all',
+      limit: 50,
+      offset: 0,
+    },
+    refDate,
+  );
+  assert.deepEqual(
+    pendingRefundRecs.items.map((i: any) => i.orderNumber).sort((a: number, b: number) => a - b),
+    [301, 302],
+  );
+
+  // Listagem de Conciliação também mantém visibilidade explícita da pendência sem alterar expectedCents de cancelados
+  const reconciliation = await service.listReconciliation(
+    'ten-1',
+    'sto-1',
+    {
+      period: 'current_month',
+      method: 'all',
+      reconciliationStatus: 'all',
+      limit: 50,
+      offset: 0,
+    },
+    refDate,
+  );
+  const rec1 = reconciliation.items.find((i: any) => i.orderId === 'ord-1-online-canceled');
+  const rec2 = reconciliation.items.find((i: any) => i.orderId === 'ord-2-store-paid-pending-refund');
+  assert.equal(rec1?.externalPaymentStatus, 'refund_pending');
+  assert.equal(rec1?.financialReconciliationStatus, 'refund_pending');
+  assert.equal(rec1?.expectedCents, 0);
+  assert.equal(rec2?.externalPaymentStatus, 'refund_pending');
+  assert.equal(rec2?.financialReconciliationStatus, 'refund_pending');
+
+  assert.equal(r3?.status, 'canceled');
   assert.equal(r3?.receivedAmountCents, 0);
   assert.equal(r3?.refundedAmountCents, 0);
   assert.equal(r3?.pendingAmountCents, 0);
 
+  assert.equal(r4?.status, 'refunded');
   assert.equal(r4?.receivedAmountCents, 0);
   assert.equal(r4?.refundedAmountCents, 0);
   assert.equal(r4?.pendingAmountCents, 0);

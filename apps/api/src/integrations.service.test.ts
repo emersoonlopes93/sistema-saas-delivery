@@ -4100,9 +4100,7 @@ test('MVP-10.2 Hardening: polling NÃO envia ACK quando processInboundEvent falh
 });
 
 test('Gate Final MVP-10.2: cancelamento 99Food não infere estorno sem comprovação oficial e permite confirmação oficial posterior', async () => {
-  const restoreEnv = setEncryptionEnv();
-  try {
-    const adapter = new Nine9FoodAdapter();
+  const adapter = new Nine9FoodAdapter();
 
     // 1. Webhook nativo `orderCancel` e OpenDelivery `CANCELLED` sem prova oficial -> refundConfirmed = false
     const nativeCancel = adapter.parseWebhookOrPollingPayload({
@@ -4180,7 +4178,7 @@ test('Gate Final MVP-10.2: cancelamento 99Food não infere estorno sem comprova�
     });
 
     const rpcOrig = db.rpc.bind(db);
-    db.rpc = async (fn: string, args: any) => {
+    (db as any).rpc = async (fn: string, args: any) => {
       if (fn === 'reconcile_external_marketplace_order_status') {
         db.rpcCalls.push({ fn, args });
         const order = db.tables.orders.find((o: any) => o.id === args.p_order_id);
@@ -4193,7 +4191,7 @@ test('Gate Final MVP-10.2: cancelamento 99Food não infere estorno sem comprova�
         order.operational_status = args.p_next_status;
         order.payment_status = 'canceled';
         order.external_payment_status = 'refund_pending';
-        order.financial_reconciliation_status = 'canceled';
+        order.financial_reconciliation_status = 'refund_pending';
         return { data: { id: order.id, operationalStatus: 'canceled', noOp: false }, error: null };
       }
       return rpcOrig(fn, args);
@@ -4213,6 +4211,7 @@ test('Gate Final MVP-10.2: cancelamento 99Food não infere estorno sem comprova�
     const c1 = db.rpcCalls.find((c) => c.args?.p_external_event_id === 'evt-gate-cancel-1');
     assert.equal(c1?.args.p_refund_confirmed, false);
     assert.equal(db.tables.orders[0].external_payment_status, 'refund_pending');
+    assert.equal(db.tables.orders[0].financial_reconciliation_status, 'refund_pending');
 
     // Repetição sem prova oficial: não chama RPC novamente, retorna idempotente
     const callsBeforeDup = db.rpcCalls.length;
@@ -4245,9 +4244,7 @@ test('Gate Final MVP-10.2: cancelamento 99Food não infere estorno sem comprova�
     assert.equal(c3?.args.p_refund_confirmed, true);
     assert.equal(db.tables.orders[0].payment_status, 'refunded');
     assert.equal(db.tables.orders[0].external_payment_status, 'refunded');
-  } finally {
-    restoreEnv();
-  }
+    assert.equal(db.tables.orders[0].financial_reconciliation_status, 'refunded');
 });
 
 

@@ -249,6 +249,14 @@ async function waitReady() {
         v_refund_ev_count integer;
         v_cancel_ev_count integer;
         v_cash_session_id uuid;
+        v_quote_id uuid := '66666666-6666-4666-8666-666666666677';
+        v_cat_id uuid := '77777777-7777-4777-8777-777777777771';
+        v_prod_id uuid := '77777777-7777-4777-8777-777777777772';
+        v_var_id uuid := '77777777-7777-4777-8777-777777777773';
+        v_ing_id uuid := '77777777-7777-4777-8777-777777777774';
+        v_recipe_id uuid := '77777777-7777-4777-8777-777777777775';
+        v_bal_qty bigint;
+        v_rev_mov_count integer;
       BEGIN
         -- 1. Pickup direto válido (sem endereço/zona/área e taxa = 0)
         INSERT INTO public.orders (
@@ -293,16 +301,64 @@ async function waitReady() {
           NULL;
         END;
 
-        -- 4. Delivery direto por delivery_area_id (sem delivery_zone_id) deve FUNCIONAR
+        -- 4. Delivery direto por delivery_area_id COM delivery_zone_id = NULL e delivery_zone_name = NULL deve FUNCIONAR
         INSERT INTO public.orders (
           tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
           source, fulfillment_type, delivery_zone_id, delivery_area_id, delivery_zone_name, delivery_address,
           customer_name, customer_phone, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method
         ) VALUES (
           v_tenant, v_store, v_customer, 13, gen_random_uuid(), repeat('4', 64),
-          'storefront', 'delivery', NULL, v_area, 'Raio Norte', '{"street":"Av Geo, 100"}'::jsonb,
+          'storefront', 'delivery', NULL, v_area, NULL, '{"street":"Av Geo, 100"}'::jsonb,
           'Delivery Geo', '11999990013', 3000, 800, 0, 3800, 'pix'
         );
+
+        -- 4b. Delivery direto por delivery_zone_id SEM delivery_zone_name deve FALHAR (23514)
+        BEGIN
+          INSERT INTO public.orders (
+            tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+            source, fulfillment_type, delivery_zone_id, delivery_area_id, delivery_zone_name, delivery_address,
+            customer_name, customer_phone, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method
+          ) VALUES (
+            v_tenant, v_store, v_customer, 130, gen_random_uuid(), repeat('a', 64),
+            'storefront', 'delivery', v_zone, NULL, NULL, '{"street":"Av Zona Sem Nome"}'::jsonb,
+            'Delivery Zona Sem Nome', '11999990130', 3000, 600, 0, 3600, 'pix'
+          );
+          RAISE EXCEPTION 'expected_check_violation_for_zone_delivery_missing_name';
+        EXCEPTION WHEN check_violation THEN
+          NULL;
+        END;
+
+        -- 4c. Delivery direto por delivery_area_id SEM delivery_address deve FALHAR (23514)
+        BEGIN
+          INSERT INTO public.orders (
+            tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+            source, fulfillment_type, delivery_zone_id, delivery_area_id, delivery_zone_name, delivery_address,
+            customer_name, customer_phone, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method
+          ) VALUES (
+            v_tenant, v_store, v_customer, 131, gen_random_uuid(), repeat('b', 64),
+            'storefront', 'delivery', NULL, v_area, NULL, NULL,
+            'Delivery Area Sem Endereco', '11999990131', 3000, 800, 0, 3800, 'pix'
+          );
+          RAISE EXCEPTION 'expected_check_violation_for_area_delivery_missing_address';
+        EXCEPTION WHEN check_violation THEN
+          NULL;
+        END;
+
+        -- 4d. Delivery direto por delivery_area_id COM taxa negativa deve FALHAR (23514)
+        BEGIN
+          INSERT INTO public.orders (
+            tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+            source, fulfillment_type, delivery_zone_id, delivery_area_id, delivery_zone_name, delivery_address,
+            customer_name, customer_phone, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method
+          ) VALUES (
+            v_tenant, v_store, v_customer, 132, gen_random_uuid(), repeat('c', 64),
+            'storefront', 'delivery', NULL, v_area, NULL, '{"street":"Av Geo, 200"}'::jsonb,
+            'Delivery Area Taxa Negativa', '11999990132', 3000, -1, 0, 2999, 'pix'
+          );
+          RAISE EXCEPTION 'expected_check_violation_for_area_delivery_negative_fee';
+        EXCEPTION WHEN check_violation THEN
+          NULL;
+        END;
 
         -- 5. Delivery direto por delivery_zone_id deve FUNCIONAR
         INSERT INTO public.orders (
@@ -363,6 +419,63 @@ async function waitReady() {
         VALUES (v_tenant, v_store, 100)
         ON CONFLICT (tenant_id, store_id) DO UPDATE SET next_number = 100;
 
+        -- 5b. Fluxo REAL da RPC public.create_public_order em modo SHADOW/geográfico (delivery_area_id com delivery_zone_name NULL)
+        INSERT INTO public.store_order_settings (tenant_id, store_id, delivery_enabled, pickup_enabled, cash_enabled, card_enabled, pix_enabled)
+        VALUES (v_tenant, v_store, true, true, true, true, true)
+        ON CONFLICT (tenant_id, store_id) DO NOTHING;
+
+        INSERT INTO public.delivery_area_modes (tenant_id, store_id, mode)
+        VALUES (v_tenant, v_store, 'SHADOW')
+        ON CONFLICT (store_id) DO UPDATE SET mode = 'SHADOW';
+
+        INSERT INTO public.delivery_quotes (
+          id, tenant_id, store_id, mode, address_hash, normalized_address,
+          geocoded_longitude, geocoded_latitude, geocode_provider, geocode_precision,
+          covered, decision, area_id, area_name, rule_kind, rule_version, priority, fee_cents
+        ) VALUES (
+          v_quote_id, v_tenant, v_store, 'SHADOW', repeat('9', 64),
+          '{"street":"Av Geo RPC","number":"100","city":"São Paulo","state":"SP"}'::jsonb,
+          -46.6333, -23.5505, 'geoapify', 'rooftop',
+          true, 'allowed', v_area, 'Raio Norte', 'radius', 1, 10, 800
+        );
+
+        v_res := public.create_public_order(
+          v_tenant,
+          v_store,
+          gen_random_uuid(),
+          repeat('f', 64),
+          jsonb_build_object(
+            'fulfillmentType', 'delivery',
+            'deliveryQuoteId', v_quote_id::text,
+            'deliveryAddressHash', repeat('9', 64),
+            'allowGeographicQuoteConfirmation', true,
+            'expectedDeliveryFeeCents', 800,
+            'deliveryAddress', jsonb_build_object('street', 'Av Geo RPC', 'number', '100', 'city', 'São Paulo', 'state', 'SP'),
+            'customerName', 'Cliente Geo RPC',
+            'customerPhone', '11999990099',
+            'paymentMethod', 'pix',
+            'items', jsonb_build_array(
+              jsonb_build_object(
+                'productName', 'Item Geo',
+                'variantName', 'Padrão',
+                'quantity', 1,
+                'unitPriceCents', 2500,
+                'extrasCents', 0,
+                'totalCents', 2500
+              )
+            )
+          )
+        );
+        SELECT * INTO v_order FROM public.orders WHERE id = (v_res->>'id')::uuid;
+        IF v_order.source <> 'storefront'
+           OR v_order.fulfillment_type <> 'delivery'
+           OR v_order.delivery_area_id <> v_area
+           OR v_order.delivery_zone_id IS NOT NULL
+           OR v_order.delivery_zone_name IS NOT NULL
+           OR v_order.delivery_fee_cents <> 800 THEN
+          RAISE EXCEPTION 'case_5b_real_geographic_checkout_rpc_mismatch';
+        END IF;
+
         -- Abre sessão de caixa real para validar fluxo físico de confirmação + estorno real
         INSERT INTO public.cash_sessions (tenant_id, store_id, opened_by_user_id, opening_balance_cents, status)
         VALUES (v_tenant, v_store, v_actor, 10000, 'open')
@@ -396,7 +509,7 @@ async function waitReady() {
         IF v_order.operational_status <> 'canceled'
            OR v_order.payment_status <> 'canceled'
            OR v_order.external_payment_status <> 'refund_pending'
-           OR v_order.financial_reconciliation_status <> 'canceled'
+           OR v_order.financial_reconciliation_status <> 'refund_pending'
            OR v_payrec.status <> 'canceled'
            OR v_ext.external_payment_status <> 'refund_pending'
            OR v_refund_ev_count <> 0 THEN
@@ -531,6 +644,76 @@ async function waitReady() {
            OR v_order.financial_reconciliation_status <> 'unknown'
            OR v_refund_ev_count <> 0 THEN
           RAISE EXCEPTION 'case_5_unknown_cancel_mismatch';
+        END IF;
+
+        -- ============================================================================
+        -- CASO 6: Estorno de estoque real + idempotência de cancelamento duplicado
+        -- ============================================================================
+        INSERT INTO public.catalog_categories (id, tenant_id, name, slug)
+        VALUES (v_cat_id, v_tenant, 'Lanches', 'lanches');
+        INSERT INTO public.catalog_products (id, tenant_id, category_id, name, status)
+        VALUES (v_prod_id, v_tenant, v_cat_id, 'Burger Especial', 'active');
+        INSERT INTO public.catalog_variants (id, tenant_id, product_id, name, price_cents, active)
+        VALUES (v_var_id, v_tenant, v_prod_id, 'Padrão', 3000, true);
+        INSERT INTO public.inventory_ingredients (id, tenant_id, name, unit, unit_family, unit_cost_cents)
+        VALUES (v_ing_id, v_tenant, 'Pão Brioche', 'unit', 'unit', 500);
+        INSERT INTO public.inventory_store_balances (tenant_id, store_id, ingredient_id, current_qty_milli, min_qty_milli)
+        VALUES (v_tenant, v_store, v_ing_id, 10000, 0);
+        INSERT INTO public.inventory_recipes (id, tenant_id, target_type, variant_id)
+        VALUES (v_recipe_id, v_tenant, 'variant', v_var_id);
+        INSERT INTO public.inventory_recipe_items (tenant_id, recipe_id, ingredient_id, quantity_milli, unit)
+        VALUES (v_tenant, v_recipe_id, v_ing_id, 1000, 'unit');
+
+        v_res := public.import_external_marketplace_order(
+          v_tenant, v_store, v_conn, '99food', 'ext-inv-1', 'ev-create-inv-1',
+          jsonb_build_object(
+            'subtotalCents', 3000, 'deliveryFeeCents', 0, 'discountCents', 0, 'totalCents', 3000,
+            'paymentType', 'platform_online', 'paymentMethod', 'pix',
+            'externalPaymentStatus', 'paid', 'collectionResponsibility', 'marketplace',
+            'fulfillmentType', 'delivery', 'deliveryOwnership', 'platform', 'autoAccept', true,
+            'items', jsonb_build_array(
+              jsonb_build_object(
+                'productId', v_prod_id::text, 'variantId', v_var_id::text,
+                'productName', 'Burger Especial', 'variantName', 'Padrão',
+                'quantity', 1, 'unitPriceCents', 3000
+              )
+            )
+          )
+        );
+        v_order_id := (v_res->>'orderId')::uuid;
+        SELECT current_qty_milli INTO v_bal_qty
+        FROM public.inventory_store_balances
+        WHERE store_id = v_store AND ingredient_id = v_ing_id;
+        IF v_bal_qty <> 9000 THEN
+          RAISE EXCEPTION 'case_6_inventory_consume_mismatch: %', v_bal_qty;
+        END IF;
+
+        PERFORM public.reconcile_external_marketplace_order_status(
+          v_tenant, v_store, v_order_id, 'canceled', 'Cancelado com estorno de estoque', 'ev-cancel-inv-1', false
+        );
+        SELECT current_qty_milli INTO v_bal_qty
+        FROM public.inventory_store_balances
+        WHERE store_id = v_store AND ingredient_id = v_ing_id;
+        SELECT count(*) INTO v_rev_mov_count
+        FROM public.inventory_movements
+        WHERE store_id = v_store AND ingredient_id = v_ing_id AND order_id = v_order_id AND movement_type = 'order_reversal';
+        IF v_bal_qty <> 10000 OR v_rev_mov_count <> 1 THEN
+          RAISE EXCEPTION 'case_6_inventory_reversal_mismatch: bal=% mov=%', v_bal_qty, v_rev_mov_count;
+        END IF;
+
+        PERFORM public.reconcile_external_marketplace_order_status(
+          v_tenant, v_store, v_order_id, 'canceled', 'Cancelamento duplicado', 'ev-cancel-inv-dup', false
+        );
+        SELECT current_qty_milli INTO v_bal_qty
+        FROM public.inventory_store_balances
+        WHERE store_id = v_store AND ingredient_id = v_ing_id;
+        SELECT count(*) INTO v_rev_mov_count
+        FROM public.inventory_movements
+        WHERE store_id = v_store AND ingredient_id = v_ing_id AND order_id = v_order_id AND movement_type = 'order_reversal';
+        SELECT count(*) INTO v_refund_ev_count
+        FROM public.payment_events WHERE order_id = v_order_id AND action = 'refund';
+        IF v_bal_qty <> 10000 OR v_rev_mov_count <> 1 OR v_refund_ev_count <> 0 THEN
+          RAISE EXCEPTION 'case_6_duplicate_cancel_mismatch: bal=% mov=% refund=%', v_bal_qty, v_rev_mov_count, v_refund_ev_count;
         END IF;
       END $$;
       SELECT 'MVP10_2_UPGRADE_VERIFICATION_PASS';
