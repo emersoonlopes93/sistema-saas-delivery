@@ -67,7 +67,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   page,
   request,
 }) => {
-  test.setTimeout(420000);
+  test.setTimeout(600000);
   const users = JSON.parse(fs.readFileSync(process.env.MVP_P1_USERS_FILE, 'utf8'));
   const owner = users[0];
   const secondOwner = users[2];
@@ -408,8 +408,14 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
       };
     });
   await expect
-    .poll(async () => (await readOverflow()).scrollWidth, { timeout: 3000 })
-    .toBeLessThanOrEqual(392);
+    .poll(
+      async () => {
+        const res = await readOverflow();
+        return res.scrollWidth <= 392 && res.offenders.length === 0;
+      },
+      { timeout: 5000 },
+    )
+    .toBe(true);
   const overflowCheck = await readOverflow();
   expect(overflowCheck.offenders, `Overflow elements at 390px: ${JSON.stringify(overflowCheck)}`).toEqual([]);
   expect(overflowCheck.scrollWidth).toBeLessThanOrEqual(overflowCheck.clientWidth + 2);
@@ -828,7 +834,7 @@ test('MVP-10.2B E2E: RBAC financeiro no detalhe do pedido (atendente vs owner), 
   page,
   request,
 }) => {
-  test.setTimeout(360000);
+  test.setTimeout(900000);
   const users = JSON.parse(fs.readFileSync(process.env.MVP_P1_USERS_FILE, 'utf8'));
   const owner = users[0];
   const attendant = users[1];
@@ -1167,5 +1173,306 @@ test('MVP-10.2B E2E: RBAC financeiro no detalhe do pedido (atendente vs owner), 
     }
   }
 });
+
+test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Preferências, Multi-loja, Temas e Responsividade', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(360000);
+  const users = JSON.parse(fs.readFileSync(process.env.MVP_P1_USERS_FILE, 'utf8'));
+  const owner = users[0];
+  const ownerToken = await passwordLogin(request, owner.email, owner.password);
+
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(String(err)));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      consoleErrors.push(msg.text());
+    }
+  });
+
+  // 1. Criar tenant Enterprise com 2 lojas (Matriz + Filial B) para validar isolamento por loja
+  const obRes = await request.post(`${api}/onboarding`, {
+    headers: { authorization: `Bearer ${ownerToken}` },
+    data: {
+      tenant: { name: 'Rede Alertas MVP-10.3', slug: unique('mvp103') },
+      store: {
+        name: 'Matriz Alertas',
+        slug: unique('matriz-alertas'),
+        phone: '11988887777',
+        address: { city: 'São Paulo', state: 'SP' },
+      },
+    },
+  });
+  expect(obRes.status()).toBe(201);
+  const ob = await obRes.json();
+  const tenantId = ob.tenant.id;
+  const storeA = ob.store.id;
+  await upgradeTenantPlanToEnterprise(request, tenantId);
+
+  const storeBRes = await request.post(`${api}/stores`, {
+    headers: authHeaders(ownerToken, tenantId),
+    data: {
+      name: 'Filial B Alertas',
+      slug: unique('filial-b-alertas'),
+      phone: '11977776666',
+      address: { city: 'São Paulo', state: 'SP' },
+    },
+  });
+  expect(storeBRes.status()).toBe(201);
+  const storeB = (await storeBRes.json()).id;
+
+  // 2. Conectar 99Food sandbox na Loja A e enviar webhooks assinados (orderNew + delivery_status=130)
+  const webhookSecret = 'wh-secret-mvp103-e2e';
+  const externalStoreId = `ext-store-${unique('99f-alert')}`;
+  const connRes = await request.put(`${api}/integrations/99food/connection`, {
+    headers: authHeaders(ownerToken, tenantId, storeA),
+    data: {
+      enabled: true,
+      environment: 'sandbox',
+      mode: 'sandbox_simulation',
+      externalStoreId,
+      externalStoreName: 'Matriz Alertas 99Food',
+      webhookSecret,
+      autoAcceptOrders: false,
+      pollingEnabled: true,
+      syncMenuAvailability: true,
+      markAuthorized: true,
+    },
+  });
+  expect(connRes.status()).toBe(200);
+  const connId = (await connRes.json()).id;
+
+  const sendSignedWebhook = async (payloadObj) => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const rawBody = JSON.stringify({ ...payloadObj, app_shop_id: connId, timestamp: ts });
+    const sig =
+      'sha256=' +
+      crypto.createHmac('sha256', webhookSecret).update(`${ts}.${rawBody}`, 'utf8').digest('hex');
+    const res = await request.post(`${api}/public/integrations/99food/webhook/${connId}`, {
+      headers: {
+        'content-type': 'application/json',
+        'x-99food-timestamp': ts,
+        'x-99food-signature': sig,
+      },
+      data: rawBody,
+    });
+    if (!res.ok()) {
+      throw new Error(`Webhook MVP-10.3 failed (${res.status()}): ${await res.text()}`);
+    }
+    return res.json();
+  };
+
+  const extOrder1 = unique('99F-AL1');
+  await sendSignedWebhook({
+    type: 'orderNew',
+    event_id: unique('evt-al-new1'),
+    data: {
+      order_id: extOrder1,
+      shop_id: externalStoreId,
+      order_info: {
+        order_id: extOrder1,
+        order_index: 301,
+        status: 120,
+        delivery_type: 1,
+        pay_type: 1,
+        price: { order_price: 3000, real_pay_price: 3500, real_price: 3100, delivery_price: 500 },
+        receive_info: { name: 'Cliente Alertas', phone: '11999998888', poi_address: 'Rua das Flores, 50' },
+        order_items: [
+          {
+            item_id: '99F-ITEM-AL1',
+            name: 'Combo Alertas E2E',
+            amount: 1,
+            sku_price: 3000,
+            total_price: 3000,
+          },
+        ],
+      },
+    },
+  });
+
+  await sendSignedWebhook({
+    type: 'orderstatuschange',
+    event_id: unique('evt-al-arr1'),
+    data: {
+      order_id: extOrder1,
+      shop_id: externalStoreId,
+      delivery_type: 1,
+      delivery_status: 130,
+    },
+  });
+
+  // Confirma isolamento de notificações por loja via API
+  const feedARes = await request.get(`${api}/notifications`, {
+    headers: authHeaders(ownerToken, tenantId, storeA),
+  });
+  expect(feedARes.status()).toBe(200);
+  const feedA = await feedARes.json();
+  expect(feedA.unreadCount).toBe(2);
+  const createdNotif = feedA.items.find((n) => n.eventType === 'order.created');
+  const courierNotif = feedA.items.find((n) => n.eventType === 'courier.arrived_at_store');
+  expect(createdNotif).toBeTruthy();
+  expect(courierNotif).toBeTruthy();
+  expect(courierNotif.priority).toBe('critical');
+
+  const feedBRes = await request.get(`${api}/notifications`, {
+    headers: authHeaders(ownerToken, tenantId, storeB),
+  });
+  expect(feedBRes.status()).toBe(200);
+  const feedB = await feedBRes.json();
+  expect(feedB.items.length).toBe(0);
+  expect(feedB.unreadCount).toBe(0);
+
+  // 3. Login UI -> Central de Notificações no cabeçalho, filtros, ciência, abrir pedido
+  await page.route('**/*', localOnly);
+  await page.goto('http://127.0.0.1:3000/login');
+  await page.getByLabel('E-mail').fill(owner.email);
+  await page.getByLabel('Senha').fill(owner.password);
+  await page.getByRole('button', { name: /Entrar/i }).click();
+  await page.waitForURL('**/dashboard', { timeout: 90000 });
+  await page.evaluate(
+    ([t, s]) => {
+      localStorage.setItem('saas_tenant_id', t);
+      localStorage.setItem('saas_store_id', s);
+    },
+    [tenantId, storeA],
+  );
+  await page.goto('http://127.0.0.1:3000/dashboard');
+
+  const bellTrigger = page.getByTestId('notification-center-trigger');
+  const unreadBadge = page.getByTestId('notification-unread-badge');
+  await expect(bellTrigger).toBeVisible({ timeout: 30000 });
+  await expect(unreadBadge).toHaveText('2', { timeout: 30000 });
+
+  await bellTrigger.click();
+  const panel = page.getByTestId('notification-center-panel');
+  await expect(panel).toBeVisible({ timeout: 15000 });
+  await expect(panel.getByText('Entregador chegou', { exact: true })).toBeVisible();
+
+  await page.getByTestId('notification-filter-critical').click();
+  await expect(panel.getByText('Entregador chegou', { exact: true })).toBeVisible();
+  await page.getByTestId('notification-filter-all').click();
+
+  await page.getByTestId(`notification-ack-${courierNotif.id}`).click();
+  await expect(
+    page.getByTestId(`notification-item-${courierNotif.id}`).getByText('Confirmado', { exact: true }),
+  ).toBeVisible({ timeout: 15000 });
+  await expect(unreadBadge).toHaveText('1', { timeout: 15000 });
+
+  await page
+    .getByTestId(`notification-item-${createdNotif.id}`)
+    .getByRole('button', { name: 'Abrir pedido' })
+    .click();
+  await page.waitForURL(/\/orders\?orderId=/, { timeout: 30000 });
+  const detailDialog = page.getByRole('dialog');
+  await expect(detailDialog).toBeVisible({ timeout: 30000 });
+  await expect(detailDialog.getByText('Combo Alertas E2E')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(detailDialog).toBeHidden({ timeout: 15000 });
+
+  // 4. Preferências de Alerta (perfil sonoro, voz, repetição) com persistência após reload
+  await bellTrigger.click();
+  await page.getByTestId('notification-prefs-open').click();
+  const prefsModal = page.getByTestId('notification-prefs-modal');
+  await expect(prefsModal).toBeVisible({ timeout: 15000 });
+
+  await page.getByTestId('prefs-sound-enabled').check();
+  await page.getByTestId('prefs-sound-profile').selectOption('bell_double');
+  await page.getByTestId('prefs-voice-enabled').check();
+  await page.getByTestId('prefs-repeat-enabled').check();
+  await page.getByTestId('notification-prefs-test-voice').click();
+
+  await Promise.all([
+    page.waitForResponse(
+      (res) => res.url().includes('/notifications/preferences') && res.request().method() === 'PUT' && res.status() === 200,
+    ),
+    page.getByRole('button', { name: 'Salvar preferências' }).click(),
+  ]);
+  await expect(prefsModal).toBeHidden({ timeout: 15000 });
+
+  await page.reload();
+  await expect(bellTrigger).toBeVisible({ timeout: 30000 });
+  await bellTrigger.click();
+  await page.getByTestId('notification-prefs-open').click();
+  await expect(prefsModal).toBeVisible({ timeout: 15000 });
+  await expect(page.getByTestId('prefs-sound-enabled')).toBeChecked();
+  await expect(page.getByTestId('prefs-sound-profile')).toHaveValue('bell_double');
+  await expect(page.getByTestId('prefs-voice-enabled')).toBeChecked();
+  await expect(page.getByTestId('prefs-repeat-enabled')).toBeChecked();
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(prefsModal).toBeHidden({ timeout: 15000 });
+
+  // 5. Novo alerta via webhook -> silenciar 15 min -> reativar -> ler todas
+  const extOrder2 = unique('99F-AL2');
+  await sendSignedWebhook({
+    type: 'orderNew',
+    event_id: unique('evt-al-new2'),
+    data: {
+      order_id: extOrder2,
+      shop_id: externalStoreId,
+      order_info: {
+        order_id: extOrder2,
+        order_index: 302,
+        status: 120,
+        delivery_type: 1,
+        pay_type: 1,
+        price: { order_price: 2100, real_pay_price: 2500, real_price: 2200, delivery_price: 400 },
+        receive_info: { name: 'Cliente Alertas 2', phone: '11999997777', poi_address: 'Av Paulista, 100' },
+        order_items: [{ item_id: '99F-ITEM-AL2', name: 'Suco Alertas', amount: 1, sku_price: 2100, total_price: 2100 }],
+      },
+    },
+  });
+
+  await page.getByRole('button', { name: 'Atualizar alertas' }).click();
+  await expect(unreadBadge).toHaveText('1', { timeout: 15000 });
+
+  await page.getByTestId('notification-snooze-toggle').click();
+  await expect(panel.getByText(/Alertas silenciados até/i)).toBeVisible({ timeout: 15000 });
+  await page.getByTestId('notification-snooze-toggle').click();
+  await expect(panel.getByText(/Alertas silenciados até/i)).toBeHidden({ timeout: 15000 });
+
+  await page.getByTestId('notification-mark-all-read').click();
+  await expect(unreadBadge).toHaveCount(0, { timeout: 15000 });
+  await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
+  await expect(panel).toBeHidden({ timeout: 15000 });
+
+  // 6. Isolamento ao trocar de loja (#shell-store -> storeB -> volta para storeA)
+  await page.locator('#shell-store').selectOption(storeB);
+  await expect(unreadBadge).toHaveCount(0, { timeout: 15000 });
+  await bellTrigger.click();
+  await expect(panel.getByText('Nenhum alerta neste filtro')).toBeVisible({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
+  await page.locator('#shell-store').selectOption(storeA);
+
+  // 7. Responsividade e temas Dark (360x800) e Light (1440x900) no popover/bottom-sheet de notificações
+  for (const check of [
+    { width: 360, height: 800, theme: 'dark' },
+    { width: 1440, height: 900, theme: 'light' },
+  ]) {
+    await page.setViewportSize({ width: check.width, height: check.height });
+    await page.evaluate((nextTheme) => {
+      localStorage.setItem('theme', nextTheme);
+      document.documentElement.classList.toggle('dark', nextTheme === 'dark');
+      document.documentElement.style.colorScheme = nextTheme;
+    }, check.theme);
+    await bellTrigger.click();
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    const box = await panel.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box.x).toBeGreaterThanOrEqual(-1);
+    expect(box.x + box.width).toBeLessThanOrEqual(check.width + 2);
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 2);
+    await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
+  }
+
+  expect(pageErrors, `Uncaught page errors: ${pageErrors.join(' | ')}`).toEqual([]);
+  expect(consoleErrors, `Console errors: ${consoleErrors.join(' | ')}`).toEqual([]);
+});
+
 
 

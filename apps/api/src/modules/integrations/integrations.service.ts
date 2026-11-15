@@ -6,6 +6,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -32,6 +33,7 @@ import {
   nine9FoodWebhookPayloadSchema,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { IntegrationCatalogResolver } from './integration-catalog-resolver.js';
 import {
   decryptIntegrationSecret,
@@ -86,6 +88,7 @@ export class IntegrationsService {
   constructor(
     private readonly supabase: SupabaseService,
     private readonly nine9Food: Nine9FoodAdapter,
+    @Optional() private readonly notifications?: NotificationsService,
   ) { }
 
   private get db() {
@@ -142,6 +145,11 @@ export class IntegrationsService {
         })
         .eq('id', conn.id)
         .eq('tenant_id', tenantId);
+      await this.notifications?.recordIntegrationFailureSafe({
+        connection: conn,
+        reason: msg,
+        immediateDegrade: unrecoverableToken,
+      });
       return {
         ok: false,
         errorCode: tokRes.errorCode,
@@ -180,6 +188,8 @@ export class IntegrationsService {
       connectionId: conn.id,
       refreshed: Boolean(tokRes.refreshed ?? true),
     });
+
+    await this.notifications?.recordIntegrationRecoverySafe({ connection: mergedConn });
 
     return { ok: true, connection: mergedConn };
   }
@@ -1604,6 +1614,11 @@ export class IntegrationsService {
           .update({ status: 'error', last_error: msg })
           .eq('id', conn.id)
           .eq('tenant_id', tenantId);
+        await this.notifications?.recordIntegrationFailureSafe({
+          connection: conn,
+          reason: msg,
+          immediateDegrade: true,
+        });
         throw new ConflictException(msg);
       }
       nextToken = tokRes.authToken;
@@ -1640,6 +1655,8 @@ export class IntegrationsService {
     await this.logAudit(tenantId, storeId, '99food', actorUserId, 'connection_reconnected', {
       externalStoreId: conn.external_store_id,
     });
+
+    await this.notifications?.recordIntegrationRecoverySafe({ connection: updated });
 
     return this.sanitizeConnection(updated);
   }
@@ -2395,6 +2412,8 @@ export class IntegrationsService {
       .update({ last_sync_at: new Date().toISOString(), last_error: null })
       .eq('id', conn.id);
 
+    await this.notifications?.recordIntegrationRecoverySafe({ connection: conn });
+
     return {
       errno: 0,
       errmsg: 'ok',
@@ -2859,6 +2878,8 @@ export class IntegrationsService {
               importedCount: recovered.importedCount,
             });
 
+            await this.notifications?.recordIntegrationRecoverySafe({ connection: activeConn });
+
             return {
               mode: 'native_v1_webhook',
               simulated: false,
@@ -2874,10 +2895,15 @@ export class IntegrationsService {
       }
 
       if (!pollRes.ok) {
+        const failMsg = pollRes.errorMessage ?? 'Erro no polling 99Food';
         await this.db
           .from('integration_connections')
-          .update({ last_error: pollRes.errorMessage ?? 'Erro no polling 99Food' })
+          .update({ last_error: failMsg })
           .eq('id', activeConn.id);
+        await this.notifications?.recordIntegrationFailureSafe({
+          connection: activeConn,
+          reason: failMsg,
+        });
         throw new BadRequestException(
           pollRes.errorMessage ?? 'Falha ao consultar eventos na 99Food',
         );
@@ -2983,6 +3009,8 @@ export class IntegrationsService {
         .from('integration_connections')
         .update({ last_sync_at: nowIso, last_error: null })
         .eq('id', activeConn.id);
+
+      await this.notifications?.recordIntegrationRecoverySafe({ connection: activeConn });
 
       // Acknowledgment explícito somente APÓS persistência durável
       if (
@@ -3382,6 +3410,22 @@ export class IntegrationsService {
             processed_at: new Date().toISOString(),
           })
           .eq('id', eventRowId);
+
+        if ((params.courierArrivedAtStore || params.deliveryStatusCode === '130') && externalOrderId) {
+          await this.notifications?.handleMarketplaceCourierArrivalSafe({
+            tenantId,
+            storeId,
+            provider: '99food',
+            connectionId: String(conn.id),
+            externalOrderId,
+            deliveryStatusCode: params.deliveryStatusCode ?? null,
+            courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
+            occurredAt: occurredIso,
+            signatureVerified:
+              params.sourceChannel === 'webhook' || params.sourceChannel === 'polling',
+          });
+        }
+
         return {
           eventId: eventRowId,
           externalEventId: params.eventId,
@@ -3519,6 +3563,21 @@ export class IntegrationsService {
             })
             .eq('id', eventRowId);
 
+          if ((params.courierArrivedAtStore || params.deliveryStatusCode === '130') && externalOrderId) {
+            await this.notifications?.handleMarketplaceCourierArrivalSafe({
+              tenantId,
+              storeId,
+              provider: '99food',
+              connectionId: String(conn.id),
+              externalOrderId,
+              deliveryStatusCode: params.deliveryStatusCode ?? null,
+              courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
+              occurredAt: occurredIso,
+              signatureVerified:
+                params.sourceChannel === 'webhook' || params.sourceChannel === 'polling',
+            });
+          }
+
           return {
             eventId: eventRowId,
             externalEventId: params.eventId,
@@ -3610,6 +3669,33 @@ export class IntegrationsService {
           processed_at: new Date().toISOString(),
         })
         .eq('id', eventRowId);
+
+      await this.notifications?.syncOrderStatusTransitionSafe({
+        tenantId,
+        storeId,
+        orderId: String(currentOrder.id),
+        orderNumber: Number(currentOrder.order_number),
+        origin: '99food',
+        fulfillmentType: currentOrder.fulfillment_type === 'pickup' ? 'pickup' : 'delivery',
+        previousStatus: currentStatus,
+        nextStatus: targetInternalStatus,
+        provider: '99food',
+      });
+
+      if ((params.courierArrivedAtStore || params.deliveryStatusCode === '130') && externalOrderId) {
+        await this.notifications?.handleMarketplaceCourierArrivalSafe({
+          tenantId,
+          storeId,
+          provider: '99food',
+          connectionId: String(conn.id),
+          externalOrderId,
+          deliveryStatusCode: params.deliveryStatusCode ?? null,
+          courierArrivedAtStore: Boolean(params.courierArrivedAtStore),
+          occurredAt: occurredIso,
+          signatureVerified:
+            params.sourceChannel === 'webhook' || params.sourceChannel === 'polling',
+        });
+      }
 
       return {
         eventId: eventRowId,
@@ -4027,6 +4113,23 @@ export class IntegrationsService {
       })
       .eq('id', params.eventRowId);
 
+    if (!idempotentHit) {
+      await this.notifications?.syncOrderCreatedSafe({
+        tenantId,
+        storeId,
+        orderId,
+        orderNumber: Number((rpcResult as any).orderNumber),
+        origin: '99food',
+        fulfillmentType: params.orderPayload.fulfillmentType === 'pickup' ? 'pickup' : 'delivery',
+        operationalStatus: autoAccept ? 'accepted' : 'pending',
+        provider: '99food',
+        externalDisplayId: params.orderPayload.displayId ?? null,
+        deliveryOwnership,
+        hasUnmappedItems,
+        occurredAt: params.orderPayload.occurredAt ?? undefined,
+      });
+    }
+
     // Se autoAccept foi aplicado e pedido acabou de nascer aceito, enfileira confirmação na 99Food
     if (autoAccept && !idempotentHit) {
       await this.enqueueOutboundOrderStatusSync(tenantId, storeId, orderId, 'accepted');
@@ -4217,6 +4320,7 @@ export class IntegrationsService {
         .eq('id', job.id)
         .select('*')
         .single();
+      await this.notifications?.recordIntegrationRecoverySafe({ connection: activeConn });
       return this.mapSyncJobRow(updated ?? job, null);
     }
 
@@ -4234,6 +4338,12 @@ export class IntegrationsService {
       .eq('id', job.id)
       .select('*')
       .single();
+
+    await this.notifications?.recordIntegrationFailureSafe({
+      connection: activeConn,
+      reason: errorMessage ?? 'Falha ao sincronizar status com 99Food',
+      immediateDegrade: exhausted,
+    });
 
     return this.mapSyncJobRow(failed ?? job, null);
   }

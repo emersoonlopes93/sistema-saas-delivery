@@ -1,5 +1,21 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-10.3 (Motor de Alertas Operacionais e Notificações Multi-Marketplace) — 15/11/2026
+
+Incremento implementado e validado localmente na branch `feat/mvp10-99food-selfservice-ux` (PR #19 contra `main`; 30ª migration validada no Docker local e **ainda NÃO aplicada** no Supabase Cloud DEV):
+
+- **Contratos e Banco Multi-tenant (`packages/contracts/src/notifications.ts`, `supabase/migrations/20261116000000_mvp10_3_operational_notifications_engine.sql` — 30ª migration local):**
+  - Catálogo compartilhado de eventos operacionais (`order.created`, `order.ready`, `order.canceled`, `courier.arrived_at_store`, `integration.degraded`, `integration.recovered`), prioridades, origens agnósticas de provedor (`storefront`, `pos`, `99food`, `ifood`, `system`), 4 perfis sonoros (`classic_chime`, `bell_double`, `urgent_pulse`, `soft_marimba`) e helpers sem PII (`getOperationalVoiceAnnouncement`).
+  - Migration #30 criando feed persistido de notificações operacionais, estado de leitura/ciência por alerta e preferências por `(user_id, tenant_id, store_id)`, com RLS e verificação dedicada via `scripts/postgis/verify-mvp10-3-notifications-migration.cjs`. **Estado no Supabase DEV (`zuysaglsyixtxszmrlex`):** permanece em **29 migrations aplicadas**; esta 30ª migration não foi promovida remotamente.
+- **Backend (`NotificationsController`, `NotificationsService`, `OrdersService`, `IntegrationsService`):**
+  - Endpoints `/api/notifications`, `POST /api/notifications/:id/read`, `POST /api/notifications/:id/acknowledge`, `POST /api/notifications/read-all` e `PUT /api/notifications/preferences` protegidos por escopo multi-loja/tenant e permissões RBAC (`@RequireModule('catalog')` e `ORDERS_VIEW`), com reconciliação ao ler notificações/preferências.
+  - Integração automática na criação/atualização de pedidos e eventos externos: webhook/polling 99Food com `delivery_ownership === 'marketplace'` e `deliveryStatus === '130'` gera alerta crítico `courier.arrived_at_store` vinculado ao pedido e elegível à confirmação de ciência.
+- **Motor Frontend de Alertas e Central no Cabeçalho (`order-alerts.ts`, `notification-center.tsx`, `merchant-admin-shell.tsx`, `orders/page.tsx`):**
+  - `OrderAlertController` preserva integralmente o contrato `OrderCenterPreferences` de 6 chaves e adiciona 4 assinaturas sonoras Web Audio por evento, janela de *snooze* (`15 min` / `1 h`), detecção por watermark sem explosão sonora na carga inicial, deduplicação in-tab e entre abas (`BroadcastChannel` + `localStorage`), fila sequencial de voz em `pt-BR` sem PII com fallback sonoro e repetição limitada para pedidos `pending`.
+  - Componente `NotificationCenter` montado no cabeçalho do `MerchantAdminShell` (popover no desktop e bottom-sheet responsivo no mobile, sem contêiner `backdrop-blur` prendendo posicionamento `fixed`), com badge de não lidas, filtros (`Todas`, `Não lidas`, `Críticas`), ações de leitura/ciência, deep-link seguro para `/orders?orderId=` sem reabertura após `Escape`/fechamento, opt-in explícito do navegador e modal `<ModalForm>` de preferências sincronizado bidirecionalmente com a Central de Pedidos.
+- **Pendência de Homologação Mantida (Inalterada):**
+  - A comparação financeira real de pedidos da 99Food (`merchant_funded_discount_cents` e `expected_payout_cents` contra extrato oficial) segue registrada como pendência de homologação em campo; nenhuma fórmula ou dado financeiro foi alterado no MVP-10.3.
+
 ## MVP-10.2B (Polimento Operacional, UX Profissional, Temas e Responsividade) — 15/11/2026
 
 Incremento implementado na branch `feat/mvp10-99food-selfservice-ux` (PR #19 contra `main`; sem novas migrations SQL):
@@ -46,8 +62,8 @@ Incremento implementado localmente na branch `feat/mvp10-99food-selfservice-ux` 
   - `node --experimental-strip-types --test apps\merchant-web\src\app\orders\order-kanban.test.ts`: exit 0.
   - `node scripts/postgis/verify-mvp10-2-migration-upgrade.cjs`: exit 0 (`MVP10_2_UPGRADE_VERIFICATION_PASS` — upgrade real de 28 -> 29 migrations, preservação de constraints diretas/marketplace, fluxo real da RPC `create_public_order` em checkout geográfico, estorno de estoque e todos os cenários financeiros de cancelamento/reembolso).
   - `node scripts/postgis/run-http-integrated.cjs` (`P2_AUTH_E2E=1`): `E2E_MVP10_INTEGRATIONS=1` (2/2) e `E2E_MVP05_PAYMENTS_CASH=1` (1/1) exit 0 contra Docker PostGIS + migrations locais + API + Web.
-- **Próximo Incremento Planejado — MVP-10.3 (Motor de Alertas Operacionais e Notificações Multi-Marketplace — ainda NÃO implementado):**
-  - Planejado como evolução dedicada de `orders` + `integrations` contemplando catálogo de eventos sonoros/visuais (`order.created`, `order.canceled`, `courier.arrived`, `integration.degraded`), evento `MARKETPLACE_COURIER_ARRIVED` acionado por `deliveryStatus === '130'` na 99Food em entregas da plataforma, preferências por loja/usuário, deduplicação multi-aba, políticas de repetição/snooze e extensibilidade multi-marketplace (99Food e futuro iFood).
+- **Sequência Registrada na Entrega do MVP-10.2 — MVP-10.3 (entregue na sequência acima na mesma branch):**
+  - Incremento posteriormente implementado nesta mesma branch `feat/mvp10-99food-selfservice-ux` conforme seção **MVP-10.3** no topo deste documento.
 
 ## MVP-10 (Hub de Integrações Externas — Prioridade 99Food) — 13/11/2026
 

@@ -70,10 +70,11 @@ Aplicação independente para descoberta de produtos, personalização e carrinh
 
 ---
 
-## 4. EVOLUÇÃO PLANEJADA — MOTOR DE ALERTAS OPERACIONAIS (MVP-10.3)
+## 4. MOTOR DE ALERTAS OPERACIONAIS MULTI-MARKETPLACE (MVP-10.3 — IMPLEMENTADO NA BRANCH)
 
-Incremento **planejado** (ainda não implementado) acoplado aos módulos `orders` e `integrations`:
+Incremento implementado na branch `feat/mvp10-99food-selfservice-ux` (PR #19), acoplado aos módulos `orders` e `integrations` com migration #30 (`20261116000000_mvp10_3_operational_notifications_engine.sql`) validada localmente em Docker (**ainda não aplicada ao Supabase DEV**, que permanece em 29 migrations):
 
-- **Catálogo de eventos:** `order.created`, `order.canceled`, `courier.arrived` e `integration.degraded`, com perfis sonoros e visuais configuráveis.
-- **Sinalização de entregador de plataforma (`MARKETPLACE_COURIER_ARRIVED`):** disparo previsto quando `deliveryOwnership === 'marketplace'` e o gateway externo sinalizar `deliveryStatus === '130'` (entregador no local/coleta da 99Food). Os metadados logísticos já estão preservados pelo MVP-10.2 em `integration_external_orders.raw_payload_sanitized.logistics`.
-- **Governança operacional:** preferências persistidas por loja/usuário, deduplicação multi-aba, políticas configuráveis de repetição e *snooze*, e contratos agnósticos prontos para 99Food e futuro conector iFood.
+- **Catálogo de eventos e contratos compartilhados (`@saas/contracts`):** `order.created`, `order.ready`, `order.canceled`, `courier.arrived_at_store`, `integration.degraded` e `integration.recovered`, com perfis sonoros Web Audio (`classic_chime`, `bell_double`, `urgent_pulse`, `soft_marimba`) e políticas visuais/operacionais configuráveis.
+- **Sinalização de entregador de plataforma (`courier.arrived_at_store`):** disparo transacional/idempotente quando `delivery_ownership === 'marketplace'` e o provedor sinalizar `deliveryStatus === '130'` (entregador no local/coleta da 99Food), com prioridade `critical` e suporte a confirmação de ciência (`POST /api/notifications/:id/acknowledge`).
+- **Central de Notificações e Governança (`NotificationsModule`, `NotificationCenter`, `order-alerts.ts`):** feed e preferências persistidas no servidor por `(user_id, tenant_id, store_id)`, deduplicação entre abas, repetição limitada para pedidos `pending`, *snooze* de 15 min / 1 h, fila de voz `speechSynthesis` em `pt-BR` sem expor PII do cliente, opt-in explícito para notificações do navegador e arquitetura agnóstica pronta para 99Food e futuro conector iFood.
+- **Pendência mantida:** homologação financeira comparando pedidos reais da 99Food (`merchant_funded_discount_cents` e `expected_payout_cents`) com o extrato oficial antes de qualquer ajuste de fórmula.

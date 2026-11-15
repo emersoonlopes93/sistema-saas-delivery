@@ -40,6 +40,7 @@ import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
 import { hashCustomerPhone } from '../marketing/coupon-engine.js';
 import { MarketingService } from '../marketing/marketing.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import {
   createDefaultGeocodingProvider,
   GEOCODING_PROVIDER,
@@ -182,6 +183,7 @@ export class OrdersService {
     @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
     @Optional() @Inject(IntegrationsService) private readonly integrations?: IntegrationsService,
+    @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -478,6 +480,18 @@ export class OrdersService {
       throw new BadRequestException(
         'Não foi possível confirmar o pedido. Revise o carrinho e tente novamente.',
       );
+    }
+    if (this.notifications && data && !(data as any).replayed && (data as any).id) {
+      await this.notifications.syncOrderCreatedSafe({
+        tenantId: tenant.id,
+        storeId: store.id,
+        orderId: String((data as any).id),
+        orderNumber: Number((data as any).orderNumber ?? 0),
+        origin: 'storefront',
+        fulfillmentType: input.fulfillmentType,
+        operationalStatus: String((data as any).operationalStatus ?? 'pending'),
+        deliveryOwnership: input.fulfillmentType === 'delivery' ? 'merchant' : null,
+      });
     }
     return data;
   }
@@ -917,6 +931,42 @@ export class OrdersService {
       await this.integrations
         .enqueueOutboundOrderStatusSync(tenantId, storeId, id, input.nextStatus, input.reason)
         .catch(() => undefined);
+    }
+    if (this.notifications) {
+      try {
+        const { data: orderMeta } = await this.db
+          .from('orders')
+          .select('order_number,source,external_provider,fulfillment_type,delivery_ownership,assigned_driver_id')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('id', id)
+          .maybeSingle();
+        if (orderMeta) {
+          const origin =
+            orderMeta.source === '99food' || orderMeta.external_provider === '99food'
+              ? '99food'
+              : orderMeta.source === 'ifood' || orderMeta.external_provider === 'ifood'
+                ? 'ifood'
+                : orderMeta.source === 'pos'
+                  ? 'pos'
+                  : 'storefront';
+          await this.notifications.syncOrderStatusTransitionSafe({
+            tenantId,
+            storeId,
+            orderId: id,
+            orderNumber: Number(orderMeta.order_number ?? (data as any)?.orderNumber ?? 0),
+            origin,
+            fulfillmentType: orderMeta.fulfillment_type === 'pickup' ? 'pickup' : 'delivery',
+            previousStatus: input.expectedStatus,
+            nextStatus: input.nextStatus,
+            provider: orderMeta.external_provider ?? null,
+            deliveryOwnership: orderMeta.delivery_ownership ?? null,
+            assignedDriverId: orderMeta.assigned_driver_id ?? null,
+          });
+        }
+      } catch {
+        // Notificação nunca bloqueia ou reverte transição operacional do pedido
+      }
     }
     return data;
   }

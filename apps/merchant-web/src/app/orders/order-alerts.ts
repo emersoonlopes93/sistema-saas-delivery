@@ -1,5 +1,14 @@
 'use client';
 
+import {
+  DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+  getOperationalVoiceAnnouncement,
+  type AlertSoundProfile,
+  type OperationalNotificationEventType,
+  type OperationalNotificationRecord,
+  type UserOperationalAlertPreferences,
+} from '@saas/contracts';
+
 export type OrderAlertAudioState = 'off' | 'idle' | 'ready' | 'blocked' | 'unsupported';
 export type OrderAudioState = OrderAlertAudioState;
 
@@ -31,14 +40,114 @@ export const DEFAULT_ORDER_CENTER_PREFERENCES: OrderCenterPreferences = {
   soundVolume: 0.8,
 };
 
+export const OPERATIONAL_ALERT_PREFS_EVENT = 'saas:operational-alert-prefs-updated';
+export const OPEN_ORDER_DETAIL_EVENT = 'saas:open-order-detail';
+export const OPERATIONAL_NOTIFICATIONS_REFRESH_EVENT = 'saas:operational-notifications-refresh';
+
+export type OperationalAlertPrefsSyncPayload = {
+  tenantId: string;
+  storeId: string;
+  userId?: string | null;
+  preferences: UserOperationalAlertPreferences;
+};
+
+export type OpenOrderDetailPayload = {
+  orderId: string;
+  tenantId?: string;
+  storeId?: string;
+};
+
 const ORDER_PREFS_STORAGE_PREFIX = 'saas:merchant:orders:prefs:v1';
+const OPERATIONAL_ALERT_PREFS_STORAGE_PREFIX = 'saas:merchant:alert-prefs:v1';
 const ORDER_SOUND_DEDUPE_STORAGE_KEY = 'saas:orders:sound-dedupe:v1';
 const ORDER_SOUND_BROADCAST_CHANNEL = 'saas_orders_audio_v1';
-const SOUND_DEDUPE_WINDOW_MS = 8_000;
+const SOUND_DEDUPE_WINDOW_MS = 15_000;
+const SOUND_DEDUPE_MAX_ENTRIES = 40;
 const AUDIO_RESUME_TIMEOUT_MS = 250;
+const VOICE_QUEUE_MAX_LENGTH = 5;
+const VOICE_SPEECH_TIMEOUT_MS = 8_000;
 
-// Sequência melódica comercial herdada do soundCatalog (Gestor-Delivery-SaaS-PRO)
-const NEW_ORDER_CHIME_NOTES_HZ = [659.25, 783.99, 987.77, 783.99, 987.77, 1318.51] as const;
+export type ToneWaveType = 'sine' | 'triangle' | 'square' | 'sawtooth';
+
+export type ToneNote = {
+  frequency: number;
+  offsetSec: number;
+  durationSec: number;
+  type: ToneWaveType;
+  gainScale?: number;
+};
+
+const PROFILE_ORDER_CREATED_TONES: Record<AlertSoundProfile, readonly ToneNote[]> = {
+  // Sequência melódica comercial herdada do soundCatalog (Gestor-Delivery-SaaS-PRO)
+  classic_chime: [
+    { frequency: 659.25, offsetSec: 0, durationSec: 0.22, type: 'triangle', gainScale: 1 },
+    { frequency: 783.99, offsetSec: 0.13, durationSec: 0.22, type: 'triangle', gainScale: 1 },
+    { frequency: 987.77, offsetSec: 0.26, durationSec: 0.22, type: 'triangle', gainScale: 1 },
+    { frequency: 783.99, offsetSec: 0.39, durationSec: 0.22, type: 'triangle', gainScale: 1 },
+    { frequency: 987.77, offsetSec: 0.52, durationSec: 0.22, type: 'triangle', gainScale: 1 },
+    { frequency: 1318.51, offsetSec: 0.65, durationSec: 0.34, type: 'triangle', gainScale: 1.05 },
+  ],
+  bell_double: [
+    { frequency: 1046.5, offsetSec: 0, durationSec: 0.18, type: 'sine', gainScale: 0.95 },
+    { frequency: 1318.51, offsetSec: 0.12, durationSec: 0.24, type: 'sine', gainScale: 1.05 },
+    { frequency: 1046.5, offsetSec: 0.38, durationSec: 0.18, type: 'sine', gainScale: 0.95 },
+    { frequency: 1318.51, offsetSec: 0.5, durationSec: 0.3, type: 'sine', gainScale: 1.05 },
+  ],
+  urgent_pulse: [
+    { frequency: 880, offsetSec: 0, durationSec: 0.14, type: 'sawtooth', gainScale: 0.55 },
+    { frequency: 1174.66, offsetSec: 0.12, durationSec: 0.14, type: 'triangle', gainScale: 0.95 },
+    { frequency: 880, offsetSec: 0.28, durationSec: 0.14, type: 'sawtooth', gainScale: 0.55 },
+    { frequency: 1174.66, offsetSec: 0.4, durationSec: 0.16, type: 'triangle', gainScale: 0.95 },
+    { frequency: 1396.91, offsetSec: 0.56, durationSec: 0.28, type: 'triangle', gainScale: 1.05 },
+  ],
+  soft_marimba: [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.24, type: 'sine', gainScale: 0.85 },
+    { frequency: 659.25, offsetSec: 0.15, durationSec: 0.24, type: 'sine', gainScale: 0.9 },
+    { frequency: 783.99, offsetSec: 0.3, durationSec: 0.26, type: 'sine', gainScale: 0.9 },
+    { frequency: 1046.5, offsetSec: 0.46, durationSec: 0.34, type: 'sine', gainScale: 0.95 },
+  ],
+};
+
+const EVENT_SPECIFIC_TONES: Record<
+  Exclude<OperationalNotificationEventType, 'order.created'>,
+  readonly ToneNote[]
+> = {
+  'courier.arrived_at_store': [
+    { frequency: 587.33, offsetSec: 0, durationSec: 0.16, type: 'sine', gainScale: 1 },
+    { frequency: 880, offsetSec: 0.14, durationSec: 0.22, type: 'sine', gainScale: 1.05 },
+    { frequency: 587.33, offsetSec: 0.36, durationSec: 0.16, type: 'sine', gainScale: 1 },
+    { frequency: 880, offsetSec: 0.5, durationSec: 0.28, type: 'sine', gainScale: 1.05 },
+  ],
+  'order.canceled': [
+    { frequency: 659.25, offsetSec: 0, durationSec: 0.18, type: 'triangle', gainScale: 0.9 },
+    { frequency: 493.88, offsetSec: 0.16, durationSec: 0.18, type: 'triangle', gainScale: 0.85 },
+    { frequency: 392.0, offsetSec: 0.32, durationSec: 0.32, type: 'triangle', gainScale: 0.8 },
+  ],
+  'order.ready': [
+    { frequency: 783.99, offsetSec: 0, durationSec: 0.14, type: 'sine', gainScale: 0.85 },
+    { frequency: 1046.5, offsetSec: 0.12, durationSec: 0.24, type: 'sine', gainScale: 0.9 },
+  ],
+  'integration.degraded': [
+    { frequency: 440, offsetSec: 0, durationSec: 0.16, type: 'square', gainScale: 0.4 },
+    { frequency: 349.23, offsetSec: 0.18, durationSec: 0.22, type: 'square', gainScale: 0.4 },
+    { frequency: 440, offsetSec: 0.42, durationSec: 0.16, type: 'square', gainScale: 0.4 },
+  ],
+  'integration.recovered': [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.14, type: 'sine', gainScale: 0.85 },
+    { frequency: 659.25, offsetSec: 0.12, durationSec: 0.14, type: 'sine', gainScale: 0.9 },
+    { frequency: 783.99, offsetSec: 0.24, durationSec: 0.24, type: 'sine', gainScale: 0.95 },
+  ],
+};
+
+export function getAlertToneSequence(
+  eventType: OperationalNotificationEventType,
+  profile: AlertSoundProfile = 'classic_chime',
+): readonly ToneNote[] {
+  if (eventType === 'order.created') {
+    return PROFILE_ORDER_CREATED_TONES[profile] ?? PROFILE_ORDER_CREATED_TONES.classic_chime;
+  }
+  return EVENT_SPECIFIC_TONES[eventType] ?? PROFILE_ORDER_CREATED_TONES.classic_chime;
+}
 
 type AudioWindow = Window & {
   AudioContext?: typeof AudioContext;
@@ -51,10 +160,36 @@ type SoundDedupeRecord = {
   ts: number;
 };
 
+export type SpeechPlaybackAdapter = {
+  speak: (text: string, options: { lang: 'pt-BR'; volume: number }) => Promise<boolean>;
+};
+
+export type OrderAlertControllerOptions = {
+  storage?: StorageLike | null;
+  tabId?: string;
+  useSharedInTabDedupe?: boolean;
+  speechAdapter?: SpeechPlaybackAdapter | null;
+  nowMs?: () => number;
+  repeatIntervalMsOverride?: number;
+};
+
+// Coordena dedupe imediato entre instâncias na mesma aba (OrdersPage + NotificationCenter)
+const sharedInTabPlayedKeys = new Map<string, number>();
+
+export function clearSharedInTabDedupeForTesting(): void {
+  sharedInTabPlayedKeys.clear();
+}
+
 export function clampSoundVolume(value: unknown, fallback = DEFAULT_ORDER_CENTER_PREFERENCES.soundVolume): number {
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.max(0, Math.min(1, Math.round(num * 100) / 100));
+}
+
+function clampIntegerRange(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
 }
 
 export function getOrderPrefsStorageKey(scope: OrderPrefsScope): string | null {
@@ -63,6 +198,14 @@ export function getOrderPrefsStorageKey(scope: OrderPrefsScope): string | null {
   if (!tenantId || !storeId) return null;
   const userId = scope.userId?.trim() || 'anon';
   return `${ORDER_PREFS_STORAGE_PREFIX}:${userId}:${tenantId}:${storeId}`;
+}
+
+export function getOperationalAlertPrefsStorageKey(scope: OrderPrefsScope): string | null {
+  const tenantId = scope.tenantId?.trim();
+  const storeId = scope.storeId?.trim();
+  if (!tenantId || !storeId) return null;
+  const userId = scope.userId?.trim() || 'anon';
+  return `${OPERATIONAL_ALERT_PREFS_STORAGE_PREFIX}:${userId}:${tenantId}:${storeId}`;
 }
 
 function getSafeLocalStorage(override?: StorageLike | null): StorageLike | null {
@@ -128,10 +271,256 @@ export function saveOrderCenterPreferences(
   return next;
 }
 
+const VALID_SOUND_PROFILES = new Set<string>(['classic_chime', 'bell_double', 'urgent_pulse', 'soft_marimba']);
+
+export function normalizeUserOperationalAlertPreferences(raw: unknown): UserOperationalAlertPreferences {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawSnooze = typeof obj.snoozedUntil === 'string' && Number.isFinite(Date.parse(obj.snoozedUntil))
+    ? obj.snoozedUntil
+    : null;
+  const profile =
+    typeof obj.soundProfile === 'string' && VALID_SOUND_PROFILES.has(obj.soundProfile)
+      ? (obj.soundProfile as AlertSoundProfile)
+      : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.soundProfile;
+
+  return {
+    soundEnabled:
+      typeof obj.soundEnabled === 'boolean'
+        ? obj.soundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.soundEnabled,
+    soundVolume: clampSoundVolume(obj.soundVolume, DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.soundVolume),
+    soundProfile: profile,
+    newOrderSoundEnabled:
+      typeof obj.newOrderSoundEnabled === 'boolean'
+        ? obj.newOrderSoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.newOrderSoundEnabled,
+    orderCanceledSoundEnabled:
+      typeof obj.orderCanceledSoundEnabled === 'boolean'
+        ? obj.orderCanceledSoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.orderCanceledSoundEnabled,
+    orderReadySoundEnabled:
+      typeof obj.orderReadySoundEnabled === 'boolean'
+        ? obj.orderReadySoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.orderReadySoundEnabled,
+    courierArrivedSoundEnabled:
+      typeof obj.courierArrivedSoundEnabled === 'boolean'
+        ? obj.courierArrivedSoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.courierArrivedSoundEnabled,
+    integrationDegradedSoundEnabled:
+      typeof obj.integrationDegradedSoundEnabled === 'boolean'
+        ? obj.integrationDegradedSoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.integrationDegradedSoundEnabled,
+    repeatNewOrderUntilAccepted:
+      typeof obj.repeatNewOrderUntilAccepted === 'boolean'
+        ? obj.repeatNewOrderUntilAccepted
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.repeatNewOrderUntilAccepted,
+    repeatIntervalSeconds: clampIntegerRange(
+      obj.repeatIntervalSeconds,
+      15,
+      120,
+      DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.repeatIntervalSeconds,
+    ),
+    maxRepeatCount: clampIntegerRange(
+      obj.maxRepeatCount,
+      1,
+      6,
+      DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.maxRepeatCount,
+    ),
+    voiceEnabled:
+      typeof obj.voiceEnabled === 'boolean'
+        ? obj.voiceEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.voiceEnabled,
+    voiceVolume: clampSoundVolume(obj.voiceVolume, DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.voiceVolume),
+    browserNotificationsEnabled:
+      typeof obj.browserNotificationsEnabled === 'boolean'
+        ? obj.browserNotificationsEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.browserNotificationsEnabled,
+    snoozedUntil: rawSnooze,
+  };
+}
+
+export function loadCachedOperationalAlertPreferences(
+  scope: OrderPrefsScope,
+  storage?: StorageLike | null,
+): UserOperationalAlertPreferences {
+  const key = getOperationalAlertPrefsStorageKey(scope);
+  const store = getSafeLocalStorage(storage);
+  if (!key || !store) {
+    return { ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES };
+  }
+  try {
+    const raw = store.getItem(key);
+    if (!raw) return { ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES };
+    return normalizeUserOperationalAlertPreferences(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES };
+  }
+}
+
+export function saveCachedOperationalAlertPreferences(
+  scope: OrderPrefsScope,
+  partial: Partial<UserOperationalAlertPreferences>,
+  storage?: StorageLike | null,
+): UserOperationalAlertPreferences {
+  const key = getOperationalAlertPrefsStorageKey(scope);
+  const store = getSafeLocalStorage(storage);
+  const current = loadCachedOperationalAlertPreferences(scope, store);
+  const next = normalizeUserOperationalAlertPreferences({ ...current, ...partial });
+  if (key && store) {
+    try {
+      store.setItem(key, JSON.stringify(next));
+    } catch {
+      // noop
+    }
+  }
+  return next;
+}
+
+export function isAlertSnoozed(snoozedUntil: string | null | undefined, nowMs = Date.now()): boolean {
+  if (!snoozedUntil) return false;
+  const parsed = Date.parse(snoozedUntil);
+  return Number.isFinite(parsed) && parsed > nowMs;
+}
+
+export function isEventSoundEnabled(
+  prefs: Pick<
+    UserOperationalAlertPreferences,
+    | 'newOrderSoundEnabled'
+    | 'orderCanceledSoundEnabled'
+    | 'orderReadySoundEnabled'
+    | 'courierArrivedSoundEnabled'
+    | 'integrationDegradedSoundEnabled'
+  >,
+  eventType: OperationalNotificationEventType,
+): boolean {
+  switch (eventType) {
+    case 'order.created':
+      return prefs.newOrderSoundEnabled;
+    case 'order.canceled':
+      return prefs.orderCanceledSoundEnabled;
+    case 'order.ready':
+      return prefs.orderReadySoundEnabled;
+    case 'courier.arrived_at_store':
+      return prefs.courierArrivedSoundEnabled;
+    case 'integration.degraded':
+    case 'integration.recovered':
+      return prefs.integrationDegradedSoundEnabled;
+    default:
+      return true;
+  }
+}
+
+export function buildOperationalAlertDedupeKey(
+  eventType: OperationalNotificationEventType,
+  tenantId: string,
+  storeId: string,
+  entityId: string,
+): string {
+  return `op:${eventType}:${tenantId}:${storeId}:${entityId}`;
+}
+
+export function detectNewOperationalNotifications(
+  seenIds: Set<string> | null,
+  items: ReadonlyArray<OperationalNotificationRecord>,
+): {
+  nextSeenIds: Set<string>;
+  newlyArrived: OperationalNotificationRecord[];
+  isInitialLoad: boolean;
+} {
+  if (seenIds === null) {
+    return {
+      nextSeenIds: new Set(items.map((item) => item.id)),
+      newlyArrived: [],
+      isInitialLoad: true,
+    };
+  }
+
+  const nextSeenIds = new Set(seenIds);
+  const newlyArrived: OperationalNotificationRecord[] = [];
+  for (const item of items) {
+    const alreadySeen = nextSeenIds.has(item.id);
+    nextSeenIds.add(item.id);
+    if (!alreadySeen && !item.isRead && item.operationalState === 'active') {
+      newlyArrived.push(item);
+    }
+  }
+
+  // Ordem cronológica crescente para tocar/falar em sequência natural
+  newlyArrived.sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+
+  return {
+    nextSeenIds,
+    newlyArrived,
+    isInitialLoad: false,
+  };
+}
+
+export function emitOperationalAlertPrefsUpdated(payload: OperationalAlertPrefsSyncPayload): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<OperationalAlertPrefsSyncPayload>(OPERATIONAL_ALERT_PREFS_EVENT, { detail: payload }));
+}
+
+export function emitOpenOrderDetailRequest(payload: OpenOrderDetailPayload): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<OpenOrderDetailPayload>(OPEN_ORDER_DETAIL_EVENT, { detail: payload }));
+}
+
+export function emitOperationalNotificationsRefreshRequest(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(OPERATIONAL_NOTIFICATIONS_REFRESH_EVENT));
+}
+
 function getAudioContextConstructor(): typeof AudioContext | null {
   if (typeof window === 'undefined') return null;
   const w = window as AudioWindow;
   return w.AudioContext ?? w.webkitAudioContext ?? null;
+}
+
+function createBrowserSpeechAdapter(): SpeechPlaybackAdapter | null {
+  if (typeof window === 'undefined') return null;
+  if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+    return null;
+  }
+
+  return {
+    speak: (text: string, options: { lang: 'pt-BR'; volume: number }) =>
+      new Promise<boolean>((resolve) => {
+        try {
+          const synth = window.speechSynthesis;
+          const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = options.lang;
+          utterance.volume = clampSoundVolume(options.volume, 0.9);
+          utterance.rate = 1.02;
+
+          const voices = typeof synth.getVoices === 'function' ? synth.getVoices() : [];
+          const ptVoice =
+            voices.find((v) => v.lang.toLowerCase() === 'pt-br') ??
+            voices.find((v) => v.lang.toLowerCase().startsWith('pt'));
+          if (ptVoice) {
+            utterance.voice = ptVoice;
+          }
+
+          let settled = false;
+          const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(safetyTimer);
+            resolve(ok);
+          };
+
+          const safetyTimer = setTimeout(() => finish(true), VOICE_SPEECH_TIMEOUT_MS);
+          utterance.onend = () => finish(true);
+          utterance.onerror = () => finish(false);
+
+          synth.speak(utterance);
+        } catch {
+          resolve(false);
+        }
+      }),
+  };
 }
 
 function createTabId(): string {
@@ -141,17 +530,135 @@ function createTabId(): string {
   return `tab-${Math.random().toString(36).slice(2, 10)}-${Date.now()}`;
 }
 
+export function claimOperationalSoundDedupeKey(
+  dedupeKey: string,
+  options?: {
+    storage?: StorageLike | null;
+    inTabKeys?: Map<string, number> | null;
+    remoteKeys?: Map<string, number>;
+    tabId?: string;
+    nowMs?: number;
+    windowMs?: number;
+  },
+): boolean {
+  if (!dedupeKey) return true;
+  const now = options?.nowMs ?? Date.now();
+  const windowMs = options?.windowMs ?? SOUND_DEDUPE_WINDOW_MS;
+  const tabId = options?.tabId ?? 'tab-default';
+
+  const pruneMap = (map: Map<string, number>) => {
+    for (const [k, ts] of map.entries()) {
+      if (now - ts > windowMs) {
+        map.delete(k);
+      }
+    }
+  };
+
+  if (options?.inTabKeys) {
+    pruneMap(options.inTabKeys);
+    const localTs = options.inTabKeys.get(dedupeKey);
+    if (typeof localTs === 'number' && now - localTs < windowMs) {
+      return false;
+    }
+  }
+
+  if (options?.remoteKeys) {
+    pruneMap(options.remoteKeys);
+    const remoteTs = options.remoteKeys.get(dedupeKey);
+    if (typeof remoteTs === 'number' && now - remoteTs < windowMs) {
+      return false;
+    }
+  }
+
+  const storage = getSafeLocalStorage(options?.storage);
+  if (storage) {
+    try {
+      const raw = storage.getItem(ORDER_SOUND_DEDUPE_STORAGE_KEY);
+      const entries: SoundDedupeRecord[] = [];
+      if (raw) {
+        const parsed = JSON.parse(raw) as
+          | { entries?: Array<Partial<SoundDedupeRecord>> }
+          | Partial<SoundDedupeRecord>;
+        const rawList = Array.isArray((parsed as { entries?: unknown[] }).entries)
+          ? (parsed as { entries: Array<Partial<SoundDedupeRecord>> }).entries
+          : [parsed as Partial<SoundDedupeRecord>];
+        for (const item of rawList) {
+          if (
+            item &&
+            typeof item.key === 'string' &&
+            typeof item.ts === 'number' &&
+            now - item.ts < windowMs
+          ) {
+            entries.push({
+              key: item.key,
+              tabId: typeof item.tabId === 'string' ? item.tabId : 'unknown',
+              ts: item.ts,
+            });
+          }
+        }
+      }
+      if (entries.some((entry) => entry.key === dedupeKey)) {
+        return false;
+      }
+      const nextEntries = [...entries, { key: dedupeKey, tabId, ts: now }].slice(
+        -SOUND_DEDUPE_MAX_ENTRIES,
+      );
+      storage.setItem(ORDER_SOUND_DEDUPE_STORAGE_KEY, JSON.stringify({ entries: nextEntries }));
+    } catch {
+      // Ignora erro de localStorage
+    }
+  }
+
+  options?.inTabKeys?.set(dedupeKey, now);
+  options?.remoteKeys?.set(dedupeKey, now);
+  return true;
+}
+
+type RepeatEntry = {
+  timer: ReturnType<typeof setTimeout>;
+  count: number;
+};
+
+type QueuedSpeechItem = {
+  text: string;
+  volume: number;
+  fallbackEventType?: OperationalNotificationEventType;
+  resolve: (result: { spoke: boolean; fallbackPlayed: boolean }) => void;
+};
+
 export class OrderAlertController {
   private ctx: AudioContext | null = null;
   private enabled = false;
   private volume = DEFAULT_ORDER_CENTER_PREFERENCES.soundVolume;
   private state: OrderAlertAudioState = 'idle';
-  private readonly tabId = createTabId();
+  private operationalPrefs: UserOperationalAlertPreferences = {
+    ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+  };
+  private readonly tabId: string;
+  private readonly storageOverride: StorageLike | null | undefined;
+  private readonly inTabPlayedKeys: Map<string, number> | null;
+  private readonly nowFn: () => number;
+  private readonly repeatIntervalMsOverride?: number;
+  private speechAdapter: SpeechPlaybackAdapter | null;
   private channel: BroadcastChannel | null = null;
   private readonly remotePlayedKeys = new Map<string, number>();
+  private readonly activeRepeats = new Map<string, RepeatEntry>();
+  private readonly speechQueue: QueuedSpeechItem[] = [];
+  private speaking = false;
+  private disposed = false;
   private detachGestureListener: (() => void) | null = null;
 
-  constructor() {
+  constructor(options?: OrderAlertControllerOptions) {
+    this.tabId = options?.tabId ?? createTabId();
+    this.storageOverride = options?.storage;
+    this.inTabPlayedKeys =
+      options?.useSharedInTabDedupe === false
+        ? new Map<string, number>()
+        : sharedInTabPlayedKeys;
+    this.nowFn = options?.nowMs ?? (() => Date.now());
+    this.repeatIntervalMsOverride = options?.repeatIntervalMsOverride;
+    this.speechAdapter =
+      options?.speechAdapter !== undefined ? options.speechAdapter : createBrowserSpeechAdapter();
     this.initBroadcastChannel();
   }
 
@@ -163,7 +670,7 @@ export class OrderAlertController {
         const data = event.data as Partial<SoundDedupeRecord> | null;
         if (!data || typeof data.key !== 'string' || typeof data.ts !== 'number') return;
         this.remotePlayedKeys.set(data.key, data.ts);
-        this.pruneRemoteKeys(Date.now());
+        this.pruneRemoteKeys(this.nowFn());
       };
       this.channel = ch;
     } catch {
@@ -194,7 +701,23 @@ export class OrderAlertController {
 
   setVolume(volume: number): number {
     this.volume = clampSoundVolume(volume, this.volume);
+    this.operationalPrefs = { ...this.operationalPrefs, soundVolume: this.volume };
     return this.volume;
+  }
+
+  getOperationalPreferences(): UserOperationalAlertPreferences {
+    return { ...this.operationalPrefs };
+  }
+
+  getActiveRepeatOrderIds(): string[] {
+    return [...this.activeRepeats.keys()];
+  }
+
+  getActiveRepeatCount(orderId?: string): number {
+    if (orderId) {
+      return this.activeRepeats.get(orderId)?.count ?? 0;
+    }
+    return this.activeRepeats.size;
   }
 
   private ensureContext(): AudioContext | null {
@@ -243,6 +766,14 @@ export class OrderAlertController {
     if (volume !== undefined) {
       this.volume = clampSoundVolume(volume, this.volume);
     }
+    this.operationalPrefs = {
+      ...this.operationalPrefs,
+      soundEnabled: this.enabled,
+      soundVolume: this.volume,
+    };
+    if (!this.enabled) {
+      this.clearAllRepeats();
+    }
     if (!getAudioContextConstructor()) {
       this.state = 'unsupported';
       return this.state;
@@ -257,21 +788,45 @@ export class OrderAlertController {
     return this.state;
   }
 
-  private scheduleCommercialChime(ctx: AudioContext): boolean {
+  syncOperationalPreferences(prefs: Partial<UserOperationalAlertPreferences>): OrderAlertAudioState {
+    const next = normalizeUserOperationalAlertPreferences({
+      ...this.operationalPrefs,
+      ...prefs,
+    });
+    this.operationalPrefs = next;
+    const state = this.syncPreference(next.soundEnabled, next.soundVolume);
+    if (
+      !next.soundEnabled ||
+      !next.repeatNewOrderUntilAccepted ||
+      !next.newOrderSoundEnabled ||
+      isAlertSnoozed(next.snoozedUntil, this.nowFn())
+    ) {
+      this.clearAllRepeats();
+    }
+    return state;
+  }
+
+  private scheduleToneSequence(
+    ctx: AudioContext,
+    eventType: OperationalNotificationEventType = 'order.created',
+    profile: AlertSoundProfile = this.operationalPrefs.soundProfile,
+  ): boolean {
     if (this.volume <= 0) return true;
     const peakGain = Math.min(0.35, Math.max(0.02, this.volume * 0.28));
     const now = ctx.currentTime;
+    const notes = getAlertToneSequence(eventType, profile);
 
-    NEW_ORDER_CHIME_NOTES_HZ.forEach((frequency, index) => {
-      const startAt = now + index * 0.13;
-      const duration = index === NEW_ORDER_CHIME_NOTES_HZ.length - 1 ? 0.34 : 0.22;
+    notes.forEach((note) => {
+      const startAt = now + note.offsetSec;
+      const duration = note.durationSec;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(frequency, startAt);
+      osc.type = note.type;
+      osc.frequency.setValueAtTime(note.frequency, startAt);
 
+      const notePeak = Math.min(0.35, peakGain * (note.gainScale ?? 1));
       gain.gain.setValueAtTime(0.0001, startAt);
-      gain.gain.linearRampToValueAtTime(peakGain, startAt + 0.015);
+      gain.gain.linearRampToValueAtTime(notePeak, startAt + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, startAt + duration);
 
       osc.connect(gain);
@@ -288,6 +843,7 @@ export class OrderAlertController {
     const ctx = this.ensureContext();
     if (!ctx) {
       this.enabled = false;
+      this.operationalPrefs = { ...this.operationalPrefs, soundEnabled: false };
       return {
         enabled: false,
         state: 'unsupported',
@@ -298,6 +854,7 @@ export class OrderAlertController {
     const unlocked = await this.resumeWithTimeout(ctx);
     if (!unlocked) {
       this.enabled = true;
+      this.operationalPrefs = { ...this.operationalPrefs, soundEnabled: true };
       this.state = 'blocked';
       return {
         enabled: true,
@@ -307,9 +864,10 @@ export class OrderAlertController {
     }
 
     this.enabled = true;
+    this.operationalPrefs = { ...this.operationalPrefs, soundEnabled: true };
     this.state = 'ready';
     if (playPreview) {
-      this.scheduleCommercialChime(ctx);
+      this.scheduleToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
     }
     return { enabled: true, state: 'ready' };
   }
@@ -336,7 +894,7 @@ export class OrderAlertController {
       };
     }
     if (playPreview) {
-      this.scheduleCommercialChime(ctx);
+      this.scheduleToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
     }
     return {
       enabled: this.enabled,
@@ -345,7 +903,10 @@ export class OrderAlertController {
     };
   }
 
-  async testSound(): Promise<{ played: boolean; state: OrderAlertAudioState; message?: string }> {
+  async testSound(
+    profileOverride?: AlertSoundProfile,
+    eventType: OperationalNotificationEventType = 'order.created',
+  ): Promise<{ played: boolean; state: OrderAlertAudioState; message?: string }> {
     const ctx = this.ensureContext();
     if (!ctx) {
       return {
@@ -362,47 +923,48 @@ export class OrderAlertController {
         message: 'Áudio bloqueado pelo navegador. Clique novamente na página para liberar.',
       };
     }
-    this.scheduleCommercialChime(ctx);
+    this.scheduleToneSequence(ctx, eventType, profileOverride ?? this.operationalPrefs.soundProfile);
+    return { played: true, state: 'ready' };
+  }
+
+  async playEventTone(
+    eventType: OperationalNotificationEventType,
+    profileOverride?: AlertSoundProfile,
+  ): Promise<{ played: boolean; state: OrderAlertAudioState }> {
+    if (!this.enabled) {
+      return { played: false, state: this.getAudioState() };
+    }
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return { played: false, state: 'unsupported' };
+    }
+    const unlocked = await this.resumeWithTimeout(ctx);
+    if (!unlocked) {
+      return { played: false, state: 'blocked' };
+    }
+    this.scheduleToneSequence(ctx, eventType, profileOverride ?? this.operationalPrefs.soundProfile);
     return { played: true, state: 'ready' };
   }
 
   disable(): { enabled: false; state: OrderAlertAudioState } {
     this.enabled = false;
+    this.operationalPrefs = { ...this.operationalPrefs, soundEnabled: false };
+    this.clearAllRepeats();
     this.state = getAudioContextConstructor() ? 'off' : 'unsupported';
     return { enabled: false, state: this.state };
   }
 
-  private tryClaimCrossTabDedupe(dedupeKey?: string): boolean {
+  tryClaimCrossTabDedupe(dedupeKey?: string): boolean {
     if (!dedupeKey) return true;
-    const now = Date.now();
-    this.pruneRemoteKeys(now);
-    const knownRemoteTs = this.remotePlayedKeys.get(dedupeKey);
-    if (typeof knownRemoteTs === 'number' && now - knownRemoteTs < SOUND_DEDUPE_WINDOW_MS) {
-      return false;
-    }
-
-    const storage = getSafeLocalStorage();
-    if (storage) {
-      try {
-        const raw = storage.getItem(ORDER_SOUND_DEDUPE_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as Partial<SoundDedupeRecord>;
-          if (
-            parsed.key === dedupeKey &&
-            typeof parsed.ts === 'number' &&
-            now - parsed.ts < SOUND_DEDUPE_WINDOW_MS
-          ) {
-            return false;
-          }
-        }
-        const record: SoundDedupeRecord = { key: dedupeKey, tabId: this.tabId, ts: now };
-        storage.setItem(ORDER_SOUND_DEDUPE_STORAGE_KEY, JSON.stringify(record));
-      } catch {
-        // Ignora erro de localStorage
-      }
-    }
-
-    this.remotePlayedKeys.set(dedupeKey, now);
+    const now = this.nowFn();
+    const claimed = claimOperationalSoundDedupeKey(dedupeKey, {
+      storage: this.storageOverride,
+      inTabKeys: this.inTabPlayedKeys,
+      remoteKeys: this.remotePlayedKeys,
+      tabId: this.tabId,
+      nowMs: now,
+    });
+    if (!claimed) return false;
     try {
       this.channel?.postMessage({ key: dedupeKey, tabId: this.tabId, ts: now } satisfies SoundDedupeRecord);
     } catch {
@@ -411,11 +973,160 @@ export class OrderAlertController {
     return true;
   }
 
+  enqueueVoiceAnnouncement(
+    text: string,
+    options?: { volume?: number; fallbackEventType?: OperationalNotificationEventType },
+  ): Promise<{ spoke: boolean; fallbackPlayed: boolean }> {
+    if (this.disposed || !text.trim()) {
+      return Promise.resolve({ spoke: false, fallbackPlayed: false });
+    }
+    return new Promise((resolve) => {
+      if (this.speechQueue.length >= VOICE_QUEUE_MAX_LENGTH) {
+        const dropped = this.speechQueue.shift();
+        dropped?.resolve({ spoke: false, fallbackPlayed: false });
+      }
+      this.speechQueue.push({
+        text: text.trim(),
+        volume: clampSoundVolume(options?.volume, this.operationalPrefs.voiceVolume),
+        fallbackEventType: options?.fallbackEventType,
+        resolve,
+      });
+      void this.drainSpeechQueue();
+    });
+  }
+
+  private async drainSpeechQueue(): Promise<void> {
+    if (this.speaking || this.disposed) return;
+    this.speaking = true;
+    try {
+      while (!this.disposed && this.speechQueue.length > 0) {
+        const next = this.speechQueue.shift()!;
+        let spoke = false;
+        if (this.speechAdapter) {
+          try {
+            spoke = await this.speechAdapter.speak(next.text, {
+              lang: 'pt-BR',
+              volume: next.volume,
+            });
+          } catch {
+            spoke = false;
+          }
+        }
+        let fallbackPlayed = false;
+        if (!spoke && next.fallbackEventType && this.enabled) {
+          const fallbackTone = await this.playEventTone(next.fallbackEventType);
+          fallbackPlayed = fallbackTone.played;
+        }
+        next.resolve({ spoke, fallbackPlayed });
+      }
+    } finally {
+      this.speaking = false;
+    }
+  }
+
+  async testVoice(
+    volumeOverride?: number,
+  ): Promise<{ spoke: boolean; fallbackPlayed: boolean; state: OrderAlertAudioState; message?: string }> {
+    const phrase = getOperationalVoiceAnnouncement('order.created');
+    if (!phrase) {
+      return { spoke: false, fallbackPlayed: false, state: this.getAudioState() };
+    }
+    const res = await this.enqueueVoiceAnnouncement(phrase, {
+      volume: volumeOverride ?? this.operationalPrefs.voiceVolume,
+    });
+    if (res.spoke) {
+      return { spoke: true, fallbackPlayed: false, state: this.getAudioState() };
+    }
+    const toneResult = await this.testSound(this.operationalPrefs.soundProfile, 'order.created');
+    return {
+      spoke: false,
+      fallbackPlayed: toneResult.played,
+      state: toneResult.state,
+      message: toneResult.played
+        ? 'Síntese de voz indisponível neste navegador; reproduzido alerta sonoro de fallback.'
+        : 'Síntese de voz e Web Audio indisponíveis neste navegador.',
+    };
+  }
+
+  scheduleOrderRepeat(orderId: string): boolean {
+    if (this.disposed || !orderId) return false;
+    if (
+      !this.enabled ||
+      !this.operationalPrefs.repeatNewOrderUntilAccepted ||
+      !this.operationalPrefs.newOrderSoundEnabled ||
+      isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())
+    ) {
+      return false;
+    }
+    if (this.activeRepeats.has(orderId)) return true;
+
+    const intervalMs =
+      this.repeatIntervalMsOverride !== undefined
+        ? Math.max(1, this.repeatIntervalMsOverride)
+        : Math.max(15_000, this.operationalPrefs.repeatIntervalSeconds * 1000);
+    const maxCount = Math.max(1, Math.min(6, this.operationalPrefs.maxRepeatCount));
+
+    const scheduleNext = (nextCount: number) => {
+      if (this.disposed) return;
+      const timer = setTimeout(() => {
+        if (this.disposed) return;
+        const entry = this.activeRepeats.get(orderId);
+        if (!entry) return;
+        if (
+          !this.enabled ||
+          !this.operationalPrefs.repeatNewOrderUntilAccepted ||
+          !this.operationalPrefs.newOrderSoundEnabled ||
+          isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())
+        ) {
+          this.stopOrderRepeat(orderId);
+          return;
+        }
+        void this.playEventTone('order.created', this.operationalPrefs.soundProfile);
+        if (nextCount >= maxCount) {
+          this.activeRepeats.delete(orderId);
+          return;
+        }
+        scheduleNext(nextCount + 1);
+      }, intervalMs);
+      this.activeRepeats.set(orderId, { timer, count: nextCount });
+    };
+
+    scheduleNext(1);
+    return true;
+  }
+
+  stopOrderRepeat(orderId: string): boolean {
+    const existing = this.activeRepeats.get(orderId);
+    if (!existing) return false;
+    clearTimeout(existing.timer);
+    this.activeRepeats.delete(orderId);
+    return true;
+  }
+
+  reconcileActiveOrderRepeats(activePendingOrderIds: Iterable<string>): void {
+    const activeSet = new Set(activePendingOrderIds);
+    for (const trackedOrderId of [...this.activeRepeats.keys()]) {
+      if (!activeSet.has(trackedOrderId)) {
+        this.stopOrderRepeat(trackedOrderId);
+      }
+    }
+  }
+
+  clearAllRepeats(): void {
+    for (const entry of this.activeRepeats.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.activeRepeats.clear();
+  }
+
   async playNewOrderAlert(
     dedupeKey?: string,
   ): Promise<{ played: boolean; state: OrderAlertAudioState; deduplicated?: boolean }> {
-    if (!this.enabled) {
+    if (!this.enabled || !this.operationalPrefs.newOrderSoundEnabled) {
       return { played: false, state: this.getAudioState() };
+    }
+    if (isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())) {
+      return { played: false, state: this.getAudioState(), deduplicated: false };
     }
     const ctx = this.ensureContext();
     if (!ctx) {
@@ -428,8 +1139,126 @@ export class OrderAlertController {
     if (!this.tryClaimCrossTabDedupe(dedupeKey)) {
       return { played: false, state: 'ready', deduplicated: true };
     }
-    this.scheduleCommercialChime(ctx);
+    this.scheduleToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
+    if (this.operationalPrefs.voiceEnabled) {
+      const phrase = getOperationalVoiceAnnouncement('order.created');
+      if (phrase) {
+        void this.enqueueVoiceAnnouncement(phrase);
+      }
+    }
     return { played: true, state: 'ready', deduplicated: false };
+  }
+
+  async playNewOrderAlertForOrders(
+    tenantId: string,
+    storeId: string,
+    orderIds: ReadonlyArray<string>,
+  ): Promise<{ played: boolean; state: OrderAlertAudioState; deduplicated?: boolean }> {
+    if (orderIds.length === 0) {
+      return { played: false, state: this.getAudioState() };
+    }
+    if (isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())) {
+      return { played: false, state: this.getAudioState(), deduplicated: false };
+    }
+    const unclaimedOrderIds = orderIds.filter((orderId) =>
+      this.tryClaimCrossTabDedupe(
+        buildOperationalAlertDedupeKey('order.created', tenantId, storeId, orderId),
+      ),
+    );
+    if (unclaimedOrderIds.length === 0) {
+      return { played: false, state: this.getAudioState(), deduplicated: true };
+    }
+
+    let played = false;
+    let currentState = this.getAudioState();
+
+    if (this.enabled && this.operationalPrefs.newOrderSoundEnabled) {
+      const toneResult = await this.playEventTone('order.created', this.operationalPrefs.soundProfile);
+      played = toneResult.played;
+      currentState = toneResult.state;
+      if (this.operationalPrefs.repeatNewOrderUntilAccepted) {
+        for (const orderId of unclaimedOrderIds) {
+          this.scheduleOrderRepeat(orderId);
+        }
+      }
+    }
+
+    if (this.operationalPrefs.voiceEnabled) {
+      const phrase = getOperationalVoiceAnnouncement('order.created');
+      if (phrase) {
+        await this.enqueueVoiceAnnouncement(phrase, {
+          fallbackEventType: played ? undefined : 'order.created',
+        });
+      }
+    }
+
+    return { played, state: currentState, deduplicated: false };
+  }
+
+  async playOperationalNotificationAlert(
+    notification: OperationalNotificationRecord,
+    scope: { tenantId: string; storeId: string },
+  ): Promise<{ played: boolean; spoke: boolean; state: OrderAlertAudioState; deduplicated?: boolean }> {
+    if (isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())) {
+      return { played: false, spoke: false, state: this.getAudioState(), deduplicated: false };
+    }
+
+    const soundAllowed =
+      this.enabled && isEventSoundEnabled(this.operationalPrefs, notification.eventType);
+    const voicePhrase = this.operationalPrefs.voiceEnabled
+      ? getOperationalVoiceAnnouncement(notification.eventType, notification.origin)
+      : null;
+
+    if (!soundAllowed && !voicePhrase) {
+      return { played: false, spoke: false, state: this.getAudioState(), deduplicated: false };
+    }
+
+    const entityKey =
+      notification.eventType === 'order.created' && notification.orderId
+        ? notification.orderId
+        : notification.id;
+    const dedupeKey = buildOperationalAlertDedupeKey(
+      notification.eventType,
+      scope.tenantId,
+      scope.storeId,
+      entityKey,
+    );
+
+    if (!this.tryClaimCrossTabDedupe(dedupeKey)) {
+      return { played: false, spoke: false, state: this.getAudioState(), deduplicated: true };
+    }
+
+    let played = false;
+    let state = this.getAudioState();
+    if (soundAllowed) {
+      const toneResult = await this.playEventTone(
+        notification.eventType,
+        this.operationalPrefs.soundProfile,
+      );
+      played = toneResult.played;
+      state = toneResult.state;
+      if (
+        notification.eventType === 'order.created' &&
+        notification.orderId &&
+        notification.operationalState === 'active' &&
+        this.operationalPrefs.repeatNewOrderUntilAccepted
+      ) {
+        this.scheduleOrderRepeat(notification.orderId);
+      }
+    }
+
+    let spoke = false;
+    if (voicePhrase) {
+      const speechRes = await this.enqueueVoiceAnnouncement(voicePhrase, {
+        fallbackEventType: !played && soundAllowed ? notification.eventType : undefined,
+      });
+      spoke = speechRes.spoke;
+      if (!played && speechRes.fallbackPlayed) {
+        played = true;
+      }
+    }
+
+    return { played, spoke, state, deduplicated: false };
   }
 
   attachGestureUnlock(onUnlocked?: (state: OrderAlertAudioState) => void): () => void {
@@ -472,6 +1301,12 @@ export class OrderAlertController {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.clearAllRepeats();
+    while (this.speechQueue.length > 0) {
+      const pending = this.speechQueue.shift();
+      pending?.resolve({ spoke: false, fallbackPlayed: false });
+    }
     this.detachGestureListener?.();
     this.detachGestureListener = null;
     try {
@@ -487,6 +1322,8 @@ export class OrderAlertController {
   }
 }
 
-export function createOrderAlertController(): OrderAlertController {
-  return new OrderAlertController();
+export function createOrderAlertController(
+  options?: OrderAlertControllerOptions,
+): OrderAlertController {
+  return new OrderAlertController(options);
 }

@@ -26,6 +26,7 @@ import {
 import { hasPermission, Permissions } from '@saas/permissions';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 
 const ACTIVE_DELIVERY_STATUSES = ['accepted', 'preparing', 'ready', 'dispatched'] as const;
 const AWAITING_ASSIGNMENT_STATUSES = ['accepted', 'preparing', 'ready'] as const;
@@ -44,6 +45,7 @@ export class DeliveriesService {
   constructor(
     private readonly supabaseService: SupabaseService,
     @Optional() private readonly integrations?: IntegrationsService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   private get db() {
@@ -697,6 +699,41 @@ export class DeliveriesService {
         .catch(() => undefined);
     }
 
+    if (this.notifications) {
+      try {
+        const { data: orderMeta } = await this.db
+          .from('orders')
+          .select('source,external_provider,fulfillment_type,delivery_ownership')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('id', orderId)
+          .maybeSingle();
+        const origin =
+          orderMeta?.source === '99food' || orderMeta?.external_provider === '99food'
+            ? '99food'
+            : orderMeta?.source === 'ifood' || orderMeta?.external_provider === 'ifood'
+              ? 'ifood'
+              : orderMeta?.source === 'pos'
+                ? 'pos'
+                : 'storefront';
+        await this.notifications.syncOrderStatusTransitionSafe({
+          tenantId,
+          storeId,
+          orderId: String(result.id),
+          orderNumber: Number(result.orderNumber),
+          origin,
+          fulfillmentType: orderMeta?.fulfillment_type === 'pickup' ? 'pickup' : 'delivery',
+          previousStatus: result.previousStatus,
+          nextStatus: result.operationalStatus,
+          provider: orderMeta?.external_provider ?? null,
+          deliveryOwnership: orderMeta?.delivery_ownership ?? null,
+          assignedDriverId: result.assignedDriverId ?? null,
+        });
+      } catch {
+        // Notificação não bloqueia a operação de entrega
+      }
+    }
+
     return {
       id: result.id,
       orderNumber: result.orderNumber,
@@ -704,6 +741,95 @@ export class DeliveriesService {
       operationalStatus: result.operationalStatus,
       assignedDriverId: result.assignedDriverId,
       updatedAt: result.updatedAt,
+    };
+  }
+
+  async reportOwnCourierArrival(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorUserId: string,
+    actorRole: RoleCode,
+  ) {
+    const canDispatch = hasPermission(actorRole, Permissions.DELIVERIES_DISPATCH);
+    const canComplete = hasPermission(actorRole, Permissions.DELIVERIES_COMPLETE);
+    if (!canDispatch && !canComplete) {
+      throw new ForbiddenException('Sem permissão para sinalizar chegada do entregador na loja.');
+    }
+
+    const { data: order, error } = await this.db
+      .from('orders')
+      .select(
+        'id,order_number,source,external_provider,fulfillment_type,delivery_ownership,delivery_zone_name,operational_status,assigned_driver_id',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (error || !order) {
+      throw new NotFoundException('Pedido não encontrado nesta loja.');
+    }
+    if (order.fulfillment_type !== 'delivery') {
+      throw new BadRequestException('Apenas pedidos de entrega permitem sinalizar chegada de entregador.');
+    }
+    if (!canDispatch && String(order.assigned_driver_id ?? '') !== actorUserId) {
+      throw new ForbiddenException(
+        'Apenas o entregador atribuído ao pedido ou um operador autorizado pode sinalizar chegada à loja.',
+      );
+    }
+
+    const ownership = resolveOrderDeliveryOwnership({
+      fulfillment_type: order.fulfillment_type,
+      source: order.source,
+      external_provider: order.external_provider,
+      delivery_ownership: order.delivery_ownership,
+      delivery_zone_name: order.delivery_zone_name,
+    });
+    if (ownership !== 'merchant') {
+      throw new BadRequestException(
+        'A sinalização manual de chegada é permitida apenas para pedidos com entrega própria da loja.',
+      );
+    }
+
+    const origin =
+      order.source === '99food' || order.external_provider === '99food'
+        ? '99food'
+        : order.source === 'ifood' || order.external_provider === 'ifood'
+          ? 'ifood'
+          : order.source === 'pos'
+            ? 'pos'
+            : 'storefront';
+
+    const result = await this.notifications?.emitOwnCourierArrivalSafe({
+      tenantId,
+      storeId,
+      orderId: String(order.id),
+      orderNumber: Number(order.order_number),
+      origin,
+      deliveryOwnership: ownership,
+      operationalStatus: String(order.operational_status),
+      driverId: order.assigned_driver_id ?? null,
+    });
+
+    await this.recordAudit(
+      tenantId,
+      actorUserId,
+      'OWN_COURIER_ARRIVAL_SIGNALED',
+      orderId,
+      null,
+      {
+        emitted: Boolean(result?.emitted),
+        reason: result?.reason ?? null,
+      },
+    );
+
+    return {
+      orderId: String(order.id),
+      orderNumber: Number(order.order_number),
+      emitted: Boolean(result?.emitted),
+      notificationId: result?.notificationId ?? null,
+      reason: result?.reason ?? null,
     };
   }
 }

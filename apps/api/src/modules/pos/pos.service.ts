@@ -26,6 +26,7 @@ import { CatalogService } from '../catalog/catalog.service.js';
 import { CashService } from '../cash/cash.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { MarketingService } from '../marketing/marketing.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrdersService } from '../orders/orders.service.js';
 
 function fingerprint(value: unknown): string {
@@ -52,6 +53,7 @@ export class PosService {
     private readonly orders: OrdersService,
     @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
+    @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
   ) {}
 
   private get db() {
@@ -775,6 +777,18 @@ export class PosService {
       this.marketing
     ) {
       await this.marketing.accrueOrderLoyalty(tenantId, storeId, result.id, actorId).catch(() => null);
+    }
+
+    if (this.notifications && result?.id && !result.replayed) {
+      await this.notifications.syncOrderCreatedSafe({
+        tenantId,
+        storeId,
+        orderId: result.id,
+        orderNumber: Number(result.orderNumber ?? 0),
+        origin: 'pos',
+        fulfillmentType: result.fulfillmentType ?? 'pickup',
+        operationalStatus: result.operationalStatus ?? 'accepted',
+      });
     }
 
     return result;

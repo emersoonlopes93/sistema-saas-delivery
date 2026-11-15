@@ -1,0 +1,486 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ALERT_SOUND_PROFILES,
+  getOperationalVoiceAnnouncement,
+  type OperationalNotificationRecord,
+} from '@saas/contracts';
+import {
+  buildOperationalAlertDedupeKey,
+  claimOperationalSoundDedupeKey,
+  clearSharedInTabDedupeForTesting,
+  detectNewOperationalNotifications,
+  getAlertToneSequence,
+  isAlertSnoozed,
+  isEventSoundEnabled,
+  loadCachedOperationalAlertPreferences,
+  OrderAlertController,
+  saveCachedOperationalAlertPreferences,
+  type SpeechPlaybackAdapter,
+  type StorageLike,
+} from './order-alerts.ts';
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+  };
+}
+
+function makeFakeAudioWindow() {
+  const scheduledOscs: Array<{ type: string; frequency: number; startAt: number; stopAt: number }> = [];
+
+  class FakeAudioContext {
+    state: AudioContextState = 'running';
+    currentTime = 1;
+    destination = {};
+    async resume() {
+      this.state = 'running';
+    }
+    async close() {
+      this.state = 'closed';
+    }
+    createOscillator() {
+      const record = { type: 'sine', frequency: 0, startAt: 0, stopAt: 0 };
+      scheduledOscs.push(record);
+      return {
+        get type() {
+          return record.type;
+        },
+        set type(value: string) {
+          record.type = value;
+        },
+        frequency: {
+          setValueAtTime(val: number) {
+            record.frequency = val;
+          },
+        },
+        connect() {},
+        start(when = 0) {
+          record.startAt = when;
+        },
+        stop(when = 0) {
+          record.stopAt = when;
+        },
+      };
+    }
+    createGain() {
+      return {
+        gain: {
+          setValueAtTime() {},
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        connect() {},
+      };
+    }
+  }
+
+  return {
+    scheduledOscs,
+    windowStub: {
+      AudioContext: FakeAudioContext,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {
+        return true;
+      },
+    },
+  };
+}
+
+async function withFakeWindow<T>(
+  windowStub: Record<string, unknown>,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = windowStub;
+  try {
+    return await fn();
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+}
+
+function makeNotification(
+  overrides: Partial<OperationalNotificationRecord>,
+): OperationalNotificationRecord {
+  return {
+    id: overrides.id ?? '10000000-0000-4000-8000-000000000001',
+    tenantId: overrides.tenantId ?? 'tenant-a',
+    storeId: overrides.storeId ?? 'store-a1',
+    eventType: overrides.eventType ?? 'order.created',
+    origin: overrides.origin ?? '99food',
+    priority: overrides.priority ?? 'high',
+    orderId: overrides.orderId ?? 'ord-1',
+    orderNumber: overrides.orderNumber ?? 101,
+    connectionId: overrides.connectionId ?? null,
+    provider: overrides.provider ?? '99food',
+    title: overrides.title ?? 'Novo pedido #101',
+    message: overrides.message ?? '99Food · Entrega',
+    targetPath: overrides.targetPath ?? '/orders?orderId=ord-1',
+    idempotencyKey: overrides.idempotencyKey ?? `key-${overrides.id ?? '1'}`,
+    dedupeScopeKey: overrides.dedupeScopeKey ?? null,
+    operationalState: overrides.operationalState ?? 'active',
+    requiresAcknowledgment: overrides.requiresAcknowledgment ?? true,
+    acknowledgedAt: overrides.acknowledgedAt ?? null,
+    acknowledgedByUserId: overrides.acknowledgedByUserId ?? null,
+    resolvedAt: overrides.resolvedAt ?? null,
+    resolvedReason: overrides.resolvedReason ?? null,
+    isRead: overrides.isRead ?? false,
+    readAt: overrides.readAt ?? null,
+    metadataSanitized: overrides.metadataSanitized ?? null,
+    occurredAt: overrides.occurredAt ?? '2026-11-16T12:00:00.000Z',
+    expiresAt: overrides.expiresAt ?? null,
+    createdAt: overrides.createdAt ?? '2026-11-16T12:00:00.000Z',
+    updatedAt: overrides.updatedAt ?? '2026-11-16T12:00:00.000Z',
+  };
+}
+
+test('all 4 sound profiles and event types map to distinct Web Audio tone signatures', () => {
+  const profileSignatures = ALERT_SOUND_PROFILES.map((profile) =>
+    getAlertToneSequence('order.created', profile)
+      .map((note) => `${note.frequency}:${note.type}`)
+      .join(','),
+  );
+  assert.equal(new Set(profileSignatures).size, 4);
+
+  const eventSignatures = (
+    [
+      'order.created',
+      'courier.arrived_at_store',
+      'order.canceled',
+      'order.ready',
+      'integration.degraded',
+      'integration.recovered',
+    ] as const
+  ).map((eventType) =>
+    getAlertToneSequence(eventType, 'classic_chime')
+      .map((note) => `${note.frequency}:${note.offsetSec}`)
+      .join(','),
+  );
+  assert.equal(new Set(eventSignatures).size, 6);
+});
+
+test('detectNewOperationalNotifications avoids initial-load sound storm and orders arrivals chronologically', () => {
+  const existing1 = makeNotification({
+    id: 'n-1',
+    occurredAt: '2026-11-16T12:00:00.000Z',
+  });
+  const existing2 = makeNotification({
+    id: 'n-2',
+    occurredAt: '2026-11-16T12:01:00.000Z',
+  });
+
+  const initial = detectNewOperationalNotifications(null, [existing2, existing1]);
+  assert.equal(initial.isInitialLoad, true);
+  assert.deepEqual(initial.newlyArrived, []);
+  assert.equal(initial.nextSeenIds.has('n-1'), true);
+  assert.equal(initial.nextSeenIds.has('n-2'), true);
+
+  const newLater = makeNotification({
+    id: 'n-4',
+    eventType: 'courier.arrived_at_store',
+    occurredAt: '2026-11-16T12:05:00.000Z',
+  });
+  const newEarlier = makeNotification({
+    id: 'n-3',
+    eventType: 'order.created',
+    occurredAt: '2026-11-16T12:03:00.000Z',
+  });
+  const alreadyRead = makeNotification({
+    id: 'n-5',
+    isRead: true,
+    occurredAt: '2026-11-16T12:04:00.000Z',
+  });
+  const resolved = makeNotification({
+    id: 'n-6',
+    operationalState: 'resolved',
+    occurredAt: '2026-11-16T12:04:30.000Z',
+  });
+
+  const poll = detectNewOperationalNotifications(initial.nextSeenIds, [
+    newLater,
+    resolved,
+    alreadyRead,
+    newEarlier,
+    existing1,
+  ]);
+  assert.equal(poll.isInitialLoad, false);
+  assert.deepEqual(
+    poll.newlyArrived.map((item) => item.id),
+    ['n-3', 'n-4'],
+  );
+});
+
+test('snooze and per-event toggles suppress or allow notifications accurately', async () => {
+  clearSharedInTabDedupeForTesting();
+  const storage = createMemoryStorage();
+  let currentNow = Date.parse('2026-11-16T12:00:00.000Z');
+  const { scheduledOscs, windowStub } = makeFakeAudioWindow();
+
+  assert.equal(isAlertSnoozed('2026-11-16T12:15:00.000Z', currentNow), true);
+  assert.equal(isAlertSnoozed('2026-11-16T11:59:59.000Z', currentNow), false);
+  assert.equal(isAlertSnoozed(null, currentNow), false);
+
+  await withFakeWindow(windowStub, async () => {
+    const controller = new OrderAlertController({
+      storage,
+      nowMs: () => currentNow,
+      useSharedInTabDedupe: false,
+    });
+    controller.syncOperationalPreferences({
+      soundEnabled: true,
+      soundVolume: 0.7,
+      courierArrivedSoundEnabled: false,
+      snoozedUntil: '2026-11-16T12:10:00.000Z',
+    });
+
+    const snoozedOrder = makeNotification({ id: 'snoozed-1', orderId: 'ord-s1' });
+    const resSnoozed = await controller.playOperationalNotificationAlert(snoozedOrder, {
+      tenantId: 't1',
+      storeId: 's1',
+    });
+    assert.equal(resSnoozed.played, false);
+    assert.equal(scheduledOscs.length, 0);
+
+    // Expirar soneca
+    currentNow = Date.parse('2026-11-16T12:11:00.000Z');
+
+    // Courier desativado por tipo
+    const arrival = makeNotification({
+      id: 'arr-disabled',
+      eventType: 'courier.arrived_at_store',
+      orderId: 'ord-s2',
+    });
+    assert.equal(isEventSoundEnabled(controller.getOperationalPreferences(), arrival.eventType), false);
+    const resDisabledType = await controller.playOperationalNotificationAlert(arrival, {
+      tenantId: 't1',
+      storeId: 's1',
+    });
+    assert.equal(resDisabledType.played, false);
+
+    const allowedOrder = makeNotification({ id: 'allowed-1', orderId: 'ord-s3' });
+    const resAllowed = await controller.playOperationalNotificationAlert(allowedOrder, {
+      tenantId: 't1',
+      storeId: 's1',
+    });
+    assert.equal(resAllowed.played, true);
+    assert.equal(scheduledOscs.length > 0, true);
+    controller.dispose();
+  });
+});
+
+test('deduplication coordinates in-tab controllers and multiple browser tabs without dropping distinct events', async () => {
+  clearSharedInTabDedupeForTesting();
+  const sharedStorage = createMemoryStorage();
+  let currentNow = 10_000;
+
+  // Chaves distintas nunca colidem no mesmo storage
+  const kOrder = buildOperationalAlertDedupeKey('order.created', 't1', 's1', 'ord-1');
+  const kArrival = buildOperationalAlertDedupeKey('courier.arrived_at_store', 't1', 's1', 'notif-1');
+  assert.equal(claimOperationalSoundDedupeKey(kOrder, { storage: sharedStorage, nowMs: currentNow }), true);
+  assert.equal(claimOperationalSoundDedupeKey(kArrival, { storage: sharedStorage, nowMs: currentNow }), true);
+  assert.equal(claimOperationalSoundDedupeKey(kOrder, { storage: sharedStorage, nowMs: currentNow + 1000 }), false);
+  // Expira após janela de dedupe (15s)
+  assert.equal(claimOperationalSoundDedupeKey(kOrder, { storage: sharedStorage, nowMs: currentNow + 20_000 }), true);
+
+  const { scheduledOscs, windowStub } = makeFakeAudioWindow();
+  await withFakeWindow(windowStub, async () => {
+    // Mesmo tab: OrdersPage controller e NotificationCenter controller
+    const ordersPageCtrl = new OrderAlertController({ storage: sharedStorage, nowMs: () => currentNow });
+    const bellCtrl = new OrderAlertController({ storage: sharedStorage, nowMs: () => currentNow });
+    ordersPageCtrl.syncOperationalPreferences({ soundEnabled: true, soundVolume: 0.8 });
+    bellCtrl.syncOperationalPreferences({ soundEnabled: true, soundVolume: 0.8 });
+
+    const r1 = await ordersPageCtrl.playNewOrderAlertForOrders('t1', 's1', ['ord-shared']);
+    const r2 = await bellCtrl.playOperationalNotificationAlert(
+      makeNotification({ id: 'notif-shared', eventType: 'order.created', orderId: 'ord-shared' }),
+      { tenantId: 't1', storeId: 's1' },
+    );
+    assert.equal(r1.played, true);
+    assert.equal(r1.deduplicated, false);
+    assert.equal(r2.played, false);
+    assert.equal(r2.deduplicated, true);
+
+    // Duas abas distintas compartilhando localStorage
+    currentNow += 30_000;
+    const tab1 = new OrderAlertController({
+      storage: sharedStorage,
+      tabId: 'tab-1',
+      useSharedInTabDedupe: false,
+      nowMs: () => currentNow,
+    });
+    const tab2 = new OrderAlertController({
+      storage: sharedStorage,
+      tabId: 'tab-2',
+      useSharedInTabDedupe: false,
+      nowMs: () => currentNow,
+    });
+    tab1.syncOperationalPreferences({ soundEnabled: true });
+    tab2.syncOperationalPreferences({ soundEnabled: true });
+
+    const t1 = await tab1.playNewOrderAlertForOrders('t1', 's1', ['ord-cross-tab']);
+    const t2 = await tab2.playNewOrderAlertForOrders('t1', 's1', ['ord-cross-tab']);
+    assert.equal(t1.played, true);
+    assert.equal(t2.played, false);
+    assert.equal(t2.deduplicated, true);
+    assert.equal(scheduledOscs.length > 0, true);
+
+    ordersPageCtrl.dispose();
+    bellCtrl.dispose();
+    tab1.dispose();
+    tab2.dispose();
+  });
+});
+
+test('pt-BR voice queue speaks strictly sequentially without PII and falls back to Web Audio when speech fails', async () => {
+  clearSharedInTabDedupeForTesting();
+  const storage = createMemoryStorage();
+
+  // Confirma zero PII nas frases de voz
+  const phrases = [
+    getOperationalVoiceAnnouncement('order.created', '99food'),
+    getOperationalVoiceAnnouncement('courier.arrived_at_store', '99food'),
+    getOperationalVoiceAnnouncement('courier.arrived_at_store', 'ifood'),
+    getOperationalVoiceAnnouncement('order.canceled', 'pos'),
+    getOperationalVoiceAnnouncement('order.ready', 'storefront'),
+    getOperationalVoiceAnnouncement('integration.degraded', '99food'),
+  ];
+  assert.deepEqual(phrases, [
+    'Novo pedido recebido.',
+    'Entregador da 99Food chegou.',
+    'Entregador do iFood chegou.',
+    'Pedido cancelado.',
+    'Pedido pronto.',
+    'Atenção: integração precisa de verificação.',
+  ]);
+
+  const timeline: string[] = [];
+  const fakeSpeech: SpeechPlaybackAdapter = {
+    async speak(text, opts) {
+      assert.equal(opts.lang, 'pt-BR');
+      timeline.push(`start:${text}`);
+      await new Promise((r) => setTimeout(r, 15));
+      timeline.push(`end:${text}`);
+      return true;
+    },
+  };
+
+  const controller = new OrderAlertController({
+    storage,
+    useSharedInTabDedupe: false,
+    speechAdapter: fakeSpeech,
+  });
+  controller.syncOperationalPreferences({ soundEnabled: true, voiceEnabled: true, voiceVolume: 0.9 });
+
+  await Promise.all([
+    controller.enqueueVoiceAnnouncement('Novo pedido recebido.'),
+    controller.enqueueVoiceAnnouncement('Entregador da 99Food chegou.'),
+  ]);
+  assert.deepEqual(timeline, [
+    'start:Novo pedido recebido.',
+    'end:Novo pedido recebido.',
+    'start:Entregador da 99Food chegou.',
+    'end:Entregador da 99Food chegou.',
+  ]);
+  controller.dispose();
+
+  // Fallback para Web Audio quando speechSynthesis está indisponível ou retorna false
+  const { scheduledOscs, windowStub } = makeFakeAudioWindow();
+  await withFakeWindow(windowStub, async () => {
+    const fallbackCtrl = new OrderAlertController({
+      storage,
+      useSharedInTabDedupe: false,
+      speechAdapter: null,
+    });
+    fallbackCtrl.syncOperationalPreferences({
+      soundEnabled: false,
+      newOrderSoundEnabled: true,
+      voiceEnabled: true,
+    });
+
+    const voiceRes = await fallbackCtrl.testVoice();
+    assert.equal(voiceRes.spoke, false);
+    assert.equal(voiceRes.fallbackPlayed, true);
+    assert.equal(scheduledOscs.length > 0, true);
+    fallbackCtrl.dispose();
+  });
+});
+
+test('bounded repeat scheduler stops after maxRepeatCount and cancels immediately when order leaves pending or disposes', async () => {
+  clearSharedInTabDedupeForTesting();
+  const storage = createMemoryStorage();
+  const { scheduledOscs, windowStub } = makeFakeAudioWindow();
+
+  await withFakeWindow(windowStub, async () => {
+    const controller = new OrderAlertController({
+      storage,
+      useSharedInTabDedupe: false,
+      repeatIntervalMsOverride: 10,
+      speechAdapter: null,
+    });
+    controller.syncOperationalPreferences({
+      soundEnabled: true,
+      soundVolume: 0.5,
+      repeatNewOrderUntilAccepted: true,
+      repeatIntervalSeconds: 15,
+      maxRepeatCount: 2,
+    });
+
+    // Inicia repetição para 2 pedidos
+    assert.equal(controller.scheduleOrderRepeat('ord-r1'), true);
+    assert.equal(controller.scheduleOrderRepeat('ord-r2'), true);
+    assert.deepEqual(controller.getActiveRepeatOrderIds().sort(), ['ord-r1', 'ord-r2']);
+
+    // Aceita ord-r2 imediatamente
+    assert.equal(controller.stopOrderRepeat('ord-r2'), true);
+    assert.deepEqual(controller.getActiveRepeatOrderIds(), ['ord-r1']);
+
+    // Aguarda 2 repetições de ord-r1 (~35ms total porque minRepeatIntervalMs=10 no teste)
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(controller.getActiveRepeatOrderIds(), []);
+    assert.equal(scheduledOscs.length > 0, true);
+
+    // Testa reconcileActiveOrderRepeats + dispose sem timers pendentes
+    controller.scheduleOrderRepeat('ord-r3');
+    controller.scheduleOrderRepeat('ord-r4');
+    controller.reconcileActiveOrderRepeats(['ord-r4']);
+    assert.deepEqual(controller.getActiveRepeatOrderIds(), ['ord-r4']);
+    controller.dispose();
+    assert.deepEqual(controller.getActiveRepeatOrderIds(), []);
+  });
+});
+
+test('operational alert preferences cache is strictly scoped per userId/tenantId/storeId', () => {
+  const storage = createMemoryStorage();
+  saveCachedOperationalAlertPreferences(
+    { userId: 'u1', tenantId: 't1', storeId: 's1' },
+    { soundEnabled: true, soundProfile: 'urgent_pulse', voiceEnabled: true },
+    storage,
+  );
+
+  const s1 = loadCachedOperationalAlertPreferences({ userId: 'u1', tenantId: 't1', storeId: 's1' }, storage);
+  const s2 = loadCachedOperationalAlertPreferences({ userId: 'u1', tenantId: 't1', storeId: 's2' }, storage);
+  const u2 = loadCachedOperationalAlertPreferences({ userId: 'u2', tenantId: 't1', storeId: 's1' }, storage);
+
+  assert.equal(s1.soundEnabled, true);
+  assert.equal(s1.soundProfile, 'urgent_pulse');
+  assert.equal(s1.voiceEnabled, true);
+
+  assert.equal(s2.soundEnabled, false);
+  assert.equal(s2.soundProfile, 'classic_chime');
+  assert.equal(u2.soundEnabled, false);
+});

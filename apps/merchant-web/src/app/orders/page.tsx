@@ -29,9 +29,17 @@ import { apiClient } from '@/lib/api-client';
 import { PageHeader } from '@/components/page-header';
 import {
   DEFAULT_ORDER_CENTER_PREFERENCES,
+  emitOperationalAlertPrefsUpdated,
+  emitOperationalNotificationsRefreshRequest,
+  loadCachedOperationalAlertPreferences,
   loadOrderCenterPreferences,
+  OPEN_ORDER_DETAIL_EVENT,
+  OPERATIONAL_ALERT_PREFS_EVENT,
   OrderAlertController,
+  saveCachedOperationalAlertPreferences,
   saveOrderCenterPreferences,
+  type OpenOrderDetailPayload,
+  type OperationalAlertPrefsSyncPayload,
   type OrderAudioState,
 } from './order-alerts';
 import { OrderCard } from './order-card';
@@ -107,6 +115,8 @@ export default function OrdersPage() {
 
   const [soundEnabled, setSoundEnabled] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.soundEnabled);
   const [soundVolume, setSoundVolume] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.soundVolume);
+  const soundVolumeRef = React.useRef(soundVolume);
+  soundVolumeRef.current = soundVolume;
   const [audioState, setAudioState] = React.useState<OrderAudioState>('off');
   const [nowMs, setNowMs] = React.useState(() => Date.now());
 
@@ -119,6 +129,10 @@ export default function OrdersPage() {
   const inFlightRef = React.useRef(false);
   const abortControllerRef = React.useRef<AbortController | null>(null);
   const knownIdsRef = React.useRef<Set<string> | null>(null);
+  const handledQueryOrderRef = React.useRef('');
+  const prevScopeKeyRef = React.useRef(scopeKey);
+  const detailRequestGenRef = React.useRef(0);
+  const volumeSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const alertControllerRef = React.useRef<OrderAlertController | null>(null);
   if (!alertControllerRef.current) {
     alertControllerRef.current = new OrderAlertController();
@@ -126,6 +140,9 @@ export default function OrdersPage() {
 
   React.useEffect(() => {
     return () => {
+      if (volumeSyncTimerRef.current) {
+        clearTimeout(volumeSyncTimerRef.current);
+      }
       abortControllerRef.current?.abort();
       alertControllerRef.current?.dispose();
     };
@@ -137,11 +154,17 @@ export default function OrdersPage() {
       return;
     }
     const loaded = loadOrderCenterPreferences({ userId, tenantId, storeId });
+    const cachedOp = loadCachedOperationalAlertPreferences({ userId, tenantId, storeId });
     setViewMode(loaded.viewMode);
     setShowClosed(loaded.showClosed);
     setAutoRefresh(loaded.autoRefresh);
     setSoundEnabled(loaded.soundEnabled);
     setSoundVolume(loaded.soundVolume);
+    alertControllerRef.current!.syncOperationalPreferences({
+      ...cachedOp,
+      soundEnabled: loaded.soundEnabled,
+      soundVolume: loaded.soundVolume,
+    });
     const nextAudioState = alertControllerRef.current!.syncPreference(
       loaded.soundEnabled,
       loaded.soundVolume,
@@ -149,6 +172,20 @@ export default function OrdersPage() {
     setAudioState(nextAudioState);
     setHydratedPrefsScope(prefsScopeKey);
   }, [prefsScopeKey, userId, tenantId, storeId]);
+
+  React.useEffect(() => {
+    if (!tenantId || !storeId) return;
+    const onPrefsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<OperationalAlertPrefsSyncPayload>).detail;
+      if (!detail || detail.tenantId !== tenantId || detail.storeId !== storeId) return;
+      setSoundEnabled(detail.preferences.soundEnabled);
+      setSoundVolume(detail.preferences.soundVolume);
+      const nextAudioState = alertControllerRef.current!.syncOperationalPreferences(detail.preferences);
+      setAudioState(nextAudioState);
+    };
+    window.addEventListener(OPERATIONAL_ALERT_PREFS_EVENT, onPrefsUpdated);
+    return () => window.removeEventListener(OPERATIONAL_ALERT_PREFS_EVENT, onPrefsUpdated);
+  }, [tenantId, storeId]);
 
   React.useEffect(() => {
     if (!prefsScopeKey || hydratedPrefsScope !== prefsScopeKey) return;
@@ -174,9 +211,15 @@ export default function OrdersPage() {
   }, []);
 
   React.useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    prevScopeKeyRef.current = scopeKey;
     abortControllerRef.current?.abort();
     inFlightRef.current = false;
     knownIdsRef.current = null;
+    if (scopeChanged) {
+      handledQueryOrderRef.current = '';
+      detailRequestGenRef.current += 1;
+    }
     setHighlightedIds(new Set());
     setItems([]);
     setTotal(0);
@@ -296,14 +339,25 @@ export default function OrdersPage() {
         );
         knownIdsRef.current = nextKnownIds;
 
+        if (!statusFilter && !fulfillmentFilter && !appliedSearch) {
+          alertControllerRef.current?.reconcileActiveOrderRepeats(
+            fetchedItems
+              .filter((order) => order.operational_status === 'pending')
+              .map((order) => order.id),
+          );
+        }
+
         if (newlyArrivedIds.length > 0) {
           setHighlightedIds((prev) => {
             const next = new Set(prev);
             for (const newId of newlyArrivedIds) next.add(newId);
             return next;
           });
-          const dedupeKey = `${tenantId}:${storeId}:${[...newlyArrivedIds].sort().join(',')}`;
-          const audioResult = await alertControllerRef.current!.playNewOrderAlert(dedupeKey);
+          const audioResult = await alertControllerRef.current!.playNewOrderAlertForOrders(
+            tenantId,
+            storeId,
+            newlyArrivedIds,
+          );
           setAudioState(audioResult.state);
           if (soundEnabled && !audioResult.played && audioResult.state === 'blocked') {
             setNotice(
@@ -312,6 +366,7 @@ export default function OrdersPage() {
           } else {
             setNotice(`${newlyArrivedIds.length} novo(s) pedido(s) recebido(s).`);
           }
+          emitOperationalNotificationsRefreshRequest();
         }
 
         setItems(fetchedItems);
@@ -389,7 +444,36 @@ export default function OrdersPage() {
     }
   };
 
+  const syncSoundPrefsToBackend = React.useCallback(
+    (partial: { soundEnabled?: boolean; soundVolume?: number }) => {
+      if (!tenantId || !storeId || !canViewOrders) return;
+      const updated = saveCachedOperationalAlertPreferences(
+        { userId, tenantId, storeId },
+        partial,
+      );
+      emitOperationalAlertPrefsUpdated({
+        tenantId,
+        storeId,
+        userId,
+        preferences: updated,
+      });
+      void apiClient('/notifications/preferences', {
+        method: 'PUT',
+        tenantId,
+        storeId,
+        keepalive: true,
+        body: JSON.stringify(partial),
+      }).catch(() => {});
+    },
+    [tenantId, storeId, userId, canViewOrders],
+  );
+
   const handleTestSound = async () => {
+    if (volumeSyncTimerRef.current) {
+      clearTimeout(volumeSyncTimerRef.current);
+      volumeSyncTimerRef.current = null;
+    }
+    syncSoundPrefsToBackend({ soundVolume: soundVolumeRef.current });
     const res = await alertControllerRef.current!.testSound();
     setAudioState(res.state);
     if (!res.played && res.message) {
@@ -399,7 +483,12 @@ export default function OrdersPage() {
 
   const handleToggleSound = async () => {
     const controller = alertControllerRef.current!;
+    if (volumeSyncTimerRef.current) {
+      clearTimeout(volumeSyncTimerRef.current);
+      volumeSyncTimerRef.current = null;
+    }
     if (soundEnabled && audioState === 'blocked') {
+      syncSoundPrefsToBackend({ soundEnabled: true, soundVolume: soundVolumeRef.current });
       await handleUnlockSound();
       return;
     }
@@ -407,11 +496,15 @@ export default function OrdersPage() {
       const result = controller.disable();
       setSoundEnabled(result.enabled);
       setAudioState(result.state);
+      syncSoundPrefsToBackend({ soundEnabled: false, soundVolume: soundVolumeRef.current });
       return;
     }
     const result = await controller.enableFromGesture(true);
     setSoundEnabled(result.enabled);
     setAudioState(result.state);
+    if (result.enabled) {
+      syncSoundPrefsToBackend({ soundEnabled: true, soundVolume: soundVolumeRef.current });
+    }
     if (result.message) {
       setNotice(result.message);
     } else if (result.enabled) {
@@ -419,19 +512,75 @@ export default function OrdersPage() {
     }
   };
 
-  const openDetail = async (order: OrderRecord) => {
-    if (!tenantId || !storeId) return;
-    dismissHighlight(order.id);
-    try {
-      const fullOrder = await apiClient<OrderRecord>(`/orders/${order.id}`, {
-        tenantId,
-        storeId,
-      });
-      if (activeScopeRef.current !== `${tenantId}:${storeId}`) return;
-      setDetail(fullOrder);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Não foi possível abrir os detalhes do pedido.');
+  const closeDetail = React.useCallback(() => {
+    detailRequestGenRef.current += 1;
+    setDetail(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('orderId=')) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('orderId')) {
+        params.delete('orderId');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
     }
+  }, []);
+
+  const openOrderById = React.useCallback(
+    async (orderId: string) => {
+      if (!tenantId || !storeId || !canViewOrders || !orderId) return;
+      const capturedScope = `${tenantId}:${storeId}`;
+      const reqGen = ++detailRequestGenRef.current;
+      dismissHighlight(orderId);
+      alertControllerRef.current?.stopOrderRepeat(orderId);
+      try {
+        const fullOrder = await apiClient<OrderRecord>(
+          `/orders/${encodeURIComponent(orderId)}`,
+          {
+            tenantId,
+            storeId,
+          },
+        );
+        if (activeScopeRef.current !== capturedScope || reqGen !== detailRequestGenRef.current) {
+          return;
+        }
+        setDetail(fullOrder);
+      } catch (caught) {
+        if (activeScopeRef.current !== capturedScope || reqGen !== detailRequestGenRef.current) {
+          return;
+        }
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : 'Não foi possível abrir os detalhes do pedido.',
+        );
+      }
+    },
+    [tenantId, storeId, canViewOrders, dismissHighlight],
+  );
+
+  React.useEffect(() => {
+    if (contextLoading || !tenantId || !storeId || !canViewOrders) return;
+    if (typeof window !== 'undefined') {
+      const queryOrderId = new URLSearchParams(window.location.search).get('orderId')?.trim();
+      if (queryOrderId && handledQueryOrderRef.current !== `${scopeKey}:${queryOrderId}`) {
+        handledQueryOrderRef.current = `${scopeKey}:${queryOrderId}`;
+        void openOrderById(queryOrderId);
+      }
+    }
+    const onOpenOrderDetail = (event: Event) => {
+      const payload = (event as CustomEvent<OpenOrderDetailPayload>).detail;
+      if (!payload?.orderId) return;
+      if (payload.tenantId && payload.tenantId !== tenantId) return;
+      if (payload.storeId && payload.storeId !== storeId) return;
+      void openOrderById(payload.orderId);
+    };
+    window.addEventListener(OPEN_ORDER_DETAIL_EVENT, onOpenOrderDetail);
+    return () => window.removeEventListener(OPEN_ORDER_DETAIL_EVENT, onOpenOrderDetail);
+  }, [contextLoading, tenantId, storeId, canViewOrders, scopeKey, openOrderById]);
+
+  const openDetail = async (order: OrderRecord) => {
+    await openOrderById(order.id);
   };
 
   const transitionOrder = async (
@@ -454,6 +603,8 @@ export default function OrdersPage() {
         }),
       });
       dismissHighlight(order.id);
+      alertControllerRef.current?.stopOrderRepeat(order.id);
+      emitOperationalNotificationsRefreshRequest();
       setNotice(`Pedido #${order.order_number} atualizado para ${ORDER_STATUS_LABELS[nextStatus]}.`);
       setCancelTarget(null);
       setCancelReason('');
@@ -645,6 +796,12 @@ export default function OrdersPage() {
                 onChange={(event) => {
                   const clamped = alertControllerRef.current!.setVolume(Number(event.target.value));
                   setSoundVolume(clamped);
+                  if (volumeSyncTimerRef.current) {
+                    clearTimeout(volumeSyncTimerRef.current);
+                  }
+                  volumeSyncTimerRef.current = setTimeout(() => {
+                    syncSoundPrefsToBackend({ soundVolume: clamped });
+                  }, 80);
                 }}
                 className="h-6 w-24 cursor-pointer accent-primary sm:h-2 sm:w-20"
               />
@@ -1039,12 +1196,12 @@ export default function OrdersPage() {
         canResolveUnmapped={canResolveUnmapped}
         canViewFinance={canViewFinance}
         financeEnabled={financeEnabled}
-        onClose={() => setDetail(null)}
+        onClose={closeDetail}
         onTransition={(target, next) => void transitionOrder(target, next)}
         onRequestCancel={requestCancel}
         onRequestAssignDriver={requestAssignDriver}
         onRequestResolveUnmapped={(target) => {
-          setDetail(null);
+          closeDetail();
           setResolveOrderId(target.id);
         }}
         onUpdateDeliveryOwnership={(target, ownership) =>

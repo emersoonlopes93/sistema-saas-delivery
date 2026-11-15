@@ -2737,21 +2737,34 @@ export class Nine9FoodAdapter {
     } else if (rawTypeLower === 'ordercancel') {
       mappedType = 'ORDER_CANCELLED';
     } else if (rawTypeLower === 'deliverystatus' || rawTypeLower === 'orderstatuschange') {
-      const rawDsValue =
-        data.deliveryStatus ??
-        data.delivery_status ??
-        data.status ??
-        extractedOrder?.delivery_status ??
-        extractedOrder?.deliveryStatus ??
-        extractedOrder?.status;
+      // Para orderStatusChange, NUNCA confundir status/order_status (130 = ORDER_READY na loja) com delivery_status (130 = entregador chegou).
+      const isPureDeliveryEvent = rawTypeLower === 'deliverystatus';
+      const rawDsValue = isPureDeliveryEvent
+        ? (data.deliveryStatus ??
+          data.delivery_status ??
+          data.status ??
+          extractedOrder?.delivery_status ??
+          extractedOrder?.deliveryStatus ??
+          extractedOrder?.status)
+        : (data.deliveryStatus ??
+          data.delivery_status ??
+          extractedOrder?.delivery_status ??
+          extractedOrder?.deliveryStatus);
       const dsNum = this.numberValue(rawDsValue);
       const dsStr = (
-        this.readString(data, ['deliveryStatus', 'delivery_status', 'status', 'event']) ??
+        (isPureDeliveryEvent
+          ? this.readString(data, ['deliveryStatus', 'delivery_status', 'status', 'event'])
+          : this.readString(data, ['deliveryStatus', 'delivery_status'])) ??
         (dsNum !== null ? String(dsNum) : '')
       ).toUpperCase();
       deliveryStatusCode = dsNum !== null ? String(dsNum) : dsStr || null;
-      // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma
+      const isCustomerArrivalOrDelivered =
+        dsNum === 500 ||
+        dsNum === 600 ||
+        /ARRIVED_AT_CUSTOMER|DELIVERED|COMPLETED|CANCEL/.test(dsStr);
+      // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma e status 130/ARRIVED_AT_SHOP explícito
       courierArrivedAtStore =
+        !isCustomerArrivalOrDelivered &&
         (dsNum === 130 || dsStr === '130' || /ARRIVED_AT_SHOP|COURIER_ARRIVED/.test(dsStr)) &&
         nativeDeliveryOwnership === 'marketplace';
 
