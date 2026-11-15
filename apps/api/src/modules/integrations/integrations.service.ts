@@ -2935,7 +2935,7 @@ export class IntegrationsService {
               actorUserId,
             });
             results.push(r);
-            if (r && r.status !== 'failed') {
+            if (r && r.status !== 'failed' && r.status !== 'received') {
               ackCandidates.push({ id: evId, eventType: evType });
             }
           }
@@ -2991,7 +2991,7 @@ export class IntegrationsService {
             : typeof (rawEv as any).eventId === 'string' && (rawEv as any).eventId
               ? String((rawEv as any).eventId)
               : null;
-        if (rawAckId && r && r.status !== 'failed') {
+        if (rawAckId && r && r.status !== 'failed' && r.status !== 'received') {
           ackCandidates.push({
             id: rawAckId,
             orderId: parsedEv.externalOrderId ?? null,
@@ -3438,6 +3438,8 @@ export class IntegrationsService {
           }
         }
 
+        let arrivalDeferred = false;
+        let arrivalDeferredReason: string | null = null;
         if (isArrivalPayload && externalOrderId) {
           const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
             tenantId,
@@ -3450,12 +3452,36 @@ export class IntegrationsService {
             occurredAt: occurredIso,
             signatureVerified,
           });
-          if (arrivalRes && arrivalRes.ok === false) {
+          if (arrivalRes?.outcome === 'deferred_correlation') {
+            arrivalDeferred = true;
+            arrivalDeferredReason =
+              arrivalRes.errorMessage ?? 'Aguardando importação/correlação do pedido.';
+          } else if (arrivalRes && arrivalRes.ok === false) {
             throw new ServiceUnavailableException(
               arrivalRes.errorMessage ??
                 'Falha ao persistir alerta operacional de chegada do entregador.',
             );
           }
+        }
+
+        if (arrivalDeferred) {
+          await this.db
+            .from('integration_events')
+            .update({
+              status: 'received',
+              ...(linkedOrderId ? { order_id: linkedOrderId } : {}),
+              error_message: arrivalDeferredReason,
+            })
+            .eq('id', eventRowId);
+
+          return {
+            eventId: eventRowId,
+            externalEventId: params.eventId,
+            status: 'received' as const,
+            orderId: linkedOrderId,
+            pendingCorrelation: true,
+            idempotentHit: false,
+          };
         }
 
         await this.db
@@ -4188,6 +4214,14 @@ export class IntegrationsService {
       await this.enqueueOutboundOrderStatusSync(tenantId, storeId, orderId, 'accepted');
     }
 
+    if (params.orderPayload?.externalOrderId) {
+      await this.notifications?.reconcilePendingMarketplaceCourierArrivalsSafe(
+        tenantId,
+        storeId,
+        { externalOrderId: String(params.orderPayload.externalOrderId) },
+      );
+    }
+
     return {
       eventId: params.eventRowId,
       externalEventId: params.externalEventId,
@@ -4502,6 +4536,8 @@ export class IntegrationsService {
         }
       }
 
+      await this.notifications?.reconcilePendingMarketplaceCourierArrivalsSafe();
+
       return { jobsProcessed, pollsExecuted };
     } finally {
       this.backgroundTickRunning = false;
@@ -4596,15 +4632,15 @@ export class IntegrationsService {
       !Array.isArray(eventRow.payload_sanitized)
         ? (eventRow.payload_sanitized as Record<string, unknown>)
         : null;
-    const isFailedArrivalEvent =
-      eventRow.status === 'failed' &&
+    const isRetryableArrivalEvent =
+      (eventRow.status === 'failed' || eventRow.status === 'received') &&
       Boolean(eventRow.external_order_id) &&
       (payloadSanitized?.courierArrivedAtStore === true ||
         String(payloadSanitized?.deliveryStatusCode ?? '') === '130');
 
     if (
       eventRow.event_type === 'STORE_AVAILABILITY_CHECK' &&
-      isFailedArrivalEvent
+      isRetryableArrivalEvent
     ) {
       const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
         tenantId,
@@ -4622,6 +4658,23 @@ export class IntegrationsService {
         signatureVerified:
           eventRow.source_channel === 'webhook' || eventRow.source_channel === 'polling',
       });
+      if (arrivalRes?.outcome === 'deferred_correlation') {
+        await this.db
+          .from('integration_events')
+          .update({
+            attempt_count: Number(eventRow.attempt_count ?? 1) + 1,
+            status: 'received',
+            error_message:
+              arrivalRes.errorMessage ?? 'Aguardando importação/correlação do pedido.',
+          })
+          .eq('id', eventRow.id);
+
+        return {
+          eventId: eventRow.id,
+          status: 'received',
+          orderId: eventRow.order_id ?? null,
+        };
+      }
       if (arrivalRes && arrivalRes.ok === false) {
         throw new ServiceUnavailableException(
           arrivalRes.errorMessage ??
@@ -4657,7 +4710,7 @@ export class IntegrationsService {
       (eventRow.status === 'failed' && eventRow.event_type !== 'ORDER_CREATED')
     ) {
       const rec = await this.recoverIgnoredStatusTransitionEvent(eventRow, actorUserId);
-      if (rec.recovered && isFailedArrivalEvent) {
+      if (rec.recovered && isRetryableArrivalEvent) {
         const arrivalRes = await this.notifications?.handleMarketplaceCourierArrivalSafe({
           tenantId,
           storeId,

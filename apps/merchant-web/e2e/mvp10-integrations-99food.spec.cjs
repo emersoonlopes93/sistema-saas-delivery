@@ -1368,7 +1368,7 @@ test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Pr
   const detailDialog = page.getByRole('dialog');
   await expect(detailDialog).toBeVisible({ timeout: 30000 });
   await expect(detailDialog.getByText('Combo Alertas E2E')).toBeVisible();
-  await page.keyboard.press('Escape');
+  await detailDialog.getByRole('button', { name: 'Fechar' }).first().click();
   await expect(detailDialog).toBeHidden({ timeout: 15000 });
 
   // 4. Preferências de Alerta (perfil sonoro, voz, repetição) com persistência após reload
@@ -1392,7 +1392,7 @@ test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Pr
   ]);
   await expect(prefsModal).toBeHidden({ timeout: 15000 });
 
-  await page.reload();
+  await page.goto(new URL('/orders', page.url()).toString());
   await expect(bellTrigger).toBeVisible({ timeout: 30000 });
   await bellTrigger.click();
   await page.getByTestId('notification-prefs-open').click();

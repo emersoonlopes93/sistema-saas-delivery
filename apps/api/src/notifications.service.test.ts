@@ -1326,13 +1326,15 @@ test('MVP-10.3 Reliability: durable recovery for courier.arrived_at_store across
   );
   assert.equal(arrivalNotifsAfterRedelivery.length, 1);
 
-  // 4. Simula restart da API após persistir logistics 130 + evento pending/failed sem gravar notificação
-  // Limpa notificação anterior e simula nova instância lendo feed via listForUser
+  // 4. Simula restart da API após persistir logistics 130 + evento received sem gravar notificação
+  // Nova instância executa runBackgroundTick() (worker periódico) e então listForUser lê o feed já recuperado
   fakeDb.tables.operational_notifications = fakeDb.tables.operational_notifications.filter(
     (n) => !(n.order_id === orderId && n.event_type === 'courier.arrived_at_store'),
   );
   failedEv!.status = 'received';
   const restartedNotifications = new NotificationsService(supabase);
+  const restartedIntegrations = new IntegrationsService(supabase, adapter, restartedNotifications);
+  await restartedIntegrations.runBackgroundTick();
   const feedAfterRestart = await restartedNotifications.listForUser(
     TENANT_A,
     STORE_A1,
@@ -1405,4 +1407,293 @@ test('MVP-10.3 Reliability: durable recovery for courier.arrived_at_store across
     ),
     false,
   );
+});
+
+test('MVP-10.3 Recovery: official 130 arriving before ORDER_CREATED stays deferred (never processed/ACKed) and emits once upon correlation', async () => {
+  const fakeDb = createNotificationsFakeDb();
+  const supabase = createFakeSupabaseService(fakeDb);
+  const notifications = new NotificationsService(supabase);
+  const adapter = new Nine9FoodAdapter();
+  const integrations = new IntegrationsService(supabase, adapter, notifications);
+  const conn = fakeDb.tables.integration_connections[0];
+  const nowIso = new Date().toISOString();
+
+  // 1. Chegada oficial (130) chega ANTES da importação do pedido -> NÃO pode marcar processed
+  const earlyArrival = await integrations.processInboundEvent({
+    connection: conn,
+    sourceChannel: 'webhook',
+    eventId: 'evt-early-130-1',
+    eventType: 'STORE_AVAILABILITY_CHECK',
+    nativeType: 'orderstatuschange',
+    externalOrderId: '99f-early-130',
+    deliveryStatusCode: '130',
+    deliveryOwnership: 'marketplace',
+    courierArrivedAtStore: true,
+    isInformationalOrderEvent: true,
+    occurredAt: nowIso,
+  });
+  assert.equal(earlyArrival.status, 'received');
+
+  const deferredEv = fakeDb.tables.integration_events.find(
+    (e) => e.external_event_id === 'evt-early-130-1',
+  );
+  assert.equal(deferredEv?.status, 'received');
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter((n) => n.event_type === 'courier.arrived_at_store')
+      .length,
+    0,
+  );
+
+  // Reprocessamento manual enquanto pedido não existe preserva status 'received'
+  const reprocessEarly = await integrations.reprocessEvent(
+    TENANT_A,
+    STORE_A1,
+    USERS.ownerA.id,
+    deferredEv!.id,
+  );
+  assert.equal(reprocessEarly.status, 'received');
+  assert.equal(deferredEv?.status, 'received');
+
+  // 2. Pedido é importado posteriormente via ORDER_CREATED -> correlação imediata emite 1 alerta e finaliza evento
+  await integrations.processInboundEvent({
+    connection: conn,
+    sourceChannel: 'webhook',
+    eventId: 'evt-create-late-1',
+    eventType: 'ORDER_CREATED',
+    occurredAt: nowIso,
+    orderPayload: {
+      externalOrderId: '99f-early-130',
+      displayId: '9201',
+      fulfillmentType: 'delivery',
+      deliveryOwnership: 'marketplace',
+      paymentMethod: 'pix',
+      customerName: 'Cliente Correlação Tardia',
+      subtotalCents: 4000,
+      deliveryFeeCents: 500,
+      totalCents: 4500,
+      items: [{ externalProductId: 'SKU-1', name: 'X-Burguer', quantity: 1, unitPriceCents: 4000 }],
+    },
+  });
+
+  assert.equal(fakeDb.tables.orders.length, 1);
+  assert.equal(fakeDb.tables.orders[0].total_cents, 4500);
+  assert.equal(deferredEv?.status, 'processed');
+  const orderId = fakeDb.tables.orders[0].id;
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === orderId && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    1,
+  );
+
+  // 3. Reentrega do webhook 130 após correlação é idempotente (continua 1 notificação e 1 pedido)
+  const redelivery = await integrations.processInboundEvent({
+    connection: conn,
+    sourceChannel: 'webhook',
+    eventId: 'evt-early-130-1',
+    eventType: 'STORE_AVAILABILITY_CHECK',
+    nativeType: 'orderstatuschange',
+    externalOrderId: '99f-early-130',
+    deliveryStatusCode: '130',
+    deliveryOwnership: 'marketplace',
+    courierArrivedAtStore: true,
+    isInformationalOrderEvent: true,
+    occurredAt: nowIso,
+  });
+  assert.equal(redelivery.idempotentHit, true);
+  assert.equal(fakeDb.tables.orders.length, 1);
+  assert.equal(
+    fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === orderId && n.event_type === 'courier.arrived_at_store',
+    ).length,
+    1,
+  );
+});
+
+test('MVP-10.3 Recovery: paginated cursor worker drains >25 pending arrival events without starvation', async () => {
+  const fakeDb = createNotificationsFakeDb();
+  const supabase = createFakeSupabaseService(fakeDb);
+  const notifications = new NotificationsService(supabase);
+  const adapter = new Nine9FoodAdapter();
+  const integrations = new IntegrationsService(supabase, adapter, notifications);
+  const baseMs = Date.now() - 60_000;
+
+  // 1. Primeiros 25 eventos pendentes SEM pedido importado ainda (deferred_correlation)
+  for (let i = 1; i <= 25; i += 1) {
+    const ts = new Date(baseMs + i * 100).toISOString();
+    fakeDb.tables.integration_events.push({
+      id: `ev-def-${i}`,
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      connection_id: CONN_A1,
+      provider: '99food',
+      external_event_id: `ext-ev-def-${i}`,
+      external_order_id: `99f-def-${i}`,
+      order_id: null,
+      event_type: 'STORE_AVAILABILITY_CHECK',
+      source_channel: 'webhook',
+      status: 'received',
+      occurred_at: ts,
+      created_at: ts,
+      payload_sanitized: { deliveryStatusCode: '130', courierArrivedAtStore: true },
+    });
+  }
+
+  // 2. Mais 7 eventos pendentes (26..32) COM pedidos marketplace prontos para retirada
+  for (let i = 26; i <= 32; i += 1) {
+    const ts = new Date(baseMs + i * 100).toISOString();
+    const orderId = `ord-page-${i}`;
+    fakeDb.tables.orders.push({
+      id: orderId,
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 9300 + i,
+      source: '99food',
+      external_provider: '99food',
+      fulfillment_type: 'delivery',
+      delivery_ownership: 'marketplace',
+      operational_status: 'ready',
+      total_cents: 3000,
+      created_at: ts,
+    });
+    fakeDb.tables.integration_external_orders.push({
+      id: `ext-page-${i}`,
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      connection_id: CONN_A1,
+      provider: '99food',
+      external_order_id: `99f-page-${i}`,
+      order_id: orderId,
+      raw_payload_sanitized: { logistics: { deliveryStatus: '130', updatedAt: ts } },
+      updated_at: ts,
+    });
+    fakeDb.tables.integration_events.push({
+      id: `ev-ready-${i}`,
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      connection_id: CONN_A1,
+      provider: '99food',
+      external_event_id: `ext-ev-ready-${i}`,
+      external_order_id: `99f-page-${i}`,
+      order_id: null,
+      event_type: 'STORE_AVAILABILITY_CHECK',
+      source_channel: 'webhook',
+      status: 'received',
+      occurred_at: ts,
+      created_at: ts,
+      payload_sanitized: { deliveryStatusCode: '130', courierArrivedAtStore: true },
+    });
+  }
+
+  // 3. Pedido com ownership 'unknown' NUNCA deve emitir mesmo na recuperação paginada
+  const unkTs = new Date(baseMs + 33 * 100).toISOString();
+  fakeDb.tables.orders.push({
+    id: 'ord-page-unk',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    order_number: 9399,
+    source: '99food',
+    external_provider: '99food',
+    fulfillment_type: 'delivery',
+    delivery_ownership: 'unknown',
+    operational_status: 'ready',
+    total_cents: 2500,
+    created_at: unkTs,
+  });
+  fakeDb.tables.integration_external_orders.push({
+    id: 'ext-page-unk',
+    tenant_id: TENANT_A,
+    store_id: STORE_A1,
+    connection_id: CONN_A1,
+    provider: '99food',
+    external_order_id: '99f-page-unk',
+    order_id: 'ord-page-unk',
+    raw_payload_sanitized: { logistics: { deliveryStatus: '130', updatedAt: unkTs } },
+    updated_at: unkTs,
+  });
+
+  // Assinatura não verificada continua estritamente ignorada
+  const unverified = await notifications.handleMarketplaceCourierArrivalSafe({
+    tenantId: TENANT_A,
+    storeId: STORE_A1,
+    provider: '99food',
+    connectionId: CONN_A1,
+    externalOrderId: '99f-page-26',
+    deliveryStatusCode: '130',
+    courierArrivedAtStore: true,
+    occurredAt: new Date().toISOString(),
+    signatureVerified: false,
+  });
+  assert.equal(unverified.outcome, 'ignored');
+  assert.equal(unverified.reason, 'unverified_event');
+
+  // Executa múltiplos ciclos paginados com batchSize=10, maxPages=1 (sem starvation!)
+  for (let tick = 0; tick < 5; tick += 1) {
+    await notifications.reconcilePendingMarketplaceCourierArrivalsSafe(TENANT_A, STORE_A1, {
+      batchSize: 10,
+      maxPages: 1,
+    });
+  }
+
+  // Os 25 eventos sem pedido continuam 'received' (nunca 'processed')
+  for (let i = 1; i <= 25; i += 1) {
+    const ev = fakeDb.tables.integration_events.find((e) => e.id === `ev-def-${i}`);
+    assert.equal(ev?.status, 'received');
+  }
+
+  // Todos os 7 eventos após o índice 25 foram recuperados com 1 notificação cada
+  for (let i = 26; i <= 32; i += 1) {
+    const ev = fakeDb.tables.integration_events.find((e) => e.id === `ev-ready-${i}`);
+    assert.equal(ev?.status, 'processed');
+    const notifs = fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === `ord-page-${i}` && n.event_type === 'courier.arrived_at_store',
+    );
+    assert.equal(notifs.length, 1);
+  }
+  assert.equal(
+    fakeDb.tables.operational_notifications.some(
+      (n) => n.order_id === 'ord-page-unk' && n.event_type === 'courier.arrived_at_store',
+    ),
+    false,
+  );
+
+  // 4. Agora os 25 pedidos iniciais chegam e o worker periódico (runBackgroundTick) drena todos sem duplicidade
+  for (let i = 1; i <= 25; i += 1) {
+    const ts = new Date(baseMs + i * 100).toISOString();
+    fakeDb.tables.orders.push({
+      id: `ord-def-${i}`,
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_number: 9400 + i,
+      source: '99food',
+      external_provider: '99food',
+      fulfillment_type: 'delivery',
+      delivery_ownership: 'marketplace',
+      operational_status: 'ready',
+      total_cents: 2900,
+      created_at: ts,
+    });
+    fakeDb.tables.integration_external_orders.push({
+      id: `ext-def-${i}`,
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      connection_id: CONN_A1,
+      provider: '99food',
+      external_order_id: `99f-def-${i}`,
+      order_id: `ord-def-${i}`,
+      raw_payload_sanitized: { logistics: { deliveryStatus: '130', updatedAt: ts } },
+      updated_at: ts,
+    });
+  }
+
+  await integrations.runBackgroundTick();
+
+  for (let i = 1; i <= 25; i += 1) {
+    const ev = fakeDb.tables.integration_events.find((e) => e.id === `ev-def-${i}`);
+    assert.equal(ev?.status, 'processed');
+    const notifs = fakeDb.tables.operational_notifications.filter(
+      (n) => n.order_id === `ord-def-${i}` && n.event_type === 'courier.arrived_at_store',
+    );
+    assert.equal(notifs.length, 1);
+  }
 });
