@@ -92,6 +92,7 @@ function createFakeDatabase() {
   const profiles = [
     { id: USERS.driver.id, full_name: 'Carlos Eduardo Motorista', email: USERS.driver.email },
   ];
+  const orderDriverAssignments: Record<string, unknown>[] = [];
 
   const orders: StoredOrder[] = [
     {
@@ -224,6 +225,7 @@ function createFakeDatabase() {
         }
         if (table === 'orders') return orders as unknown as Record<string, unknown>[];
         if (table === 'profiles') return profiles as unknown as Record<string, unknown>[];
+        if (table === 'order_driver_assignments') return orderDriverAssignments;
         return [];
       };
 
@@ -283,6 +285,9 @@ function createFakeDatabase() {
           const { data } = executeQuery();
           return Promise.resolve({ data: data[0] ?? null, error: null });
         },
+        then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+          return Promise.resolve(executeQuery()).then(onFulfilled, onRejected);
+        },
       };
       return builder;
     },
@@ -339,7 +344,7 @@ function createFakeDatabase() {
     },
   };
 
-  return { client, orders, stores };
+  return { client, orders, stores, orderDriverAssignments };
 }
 
 async function setupOrdersHttpApp() {
@@ -1707,6 +1712,93 @@ test('MVP-10.2B RBAC: strips managerial finance fields and internal history audi
     assert.equal(attendantDetail.order_status_history[0].new_status, 'pending');
     assert.equal('reason' in attendantDetail.order_status_history[0], false);
     assert.equal('changed_by_user_id' in attendantDetail.order_status_history[0], false);
+  } finally {
+    await app.close();
+  }
+});
+
+test('MVP-10.2B RBAC: sanitizes order_driver_assignments and payment_records for attendant while preserving full data for owner and enforcing least-privilege defaults', async () => {
+  const { app, db, call } = await setupOrdersHttpApp();
+  try {
+    const order = db.orders[0] as any;
+    order.assigned_driver_id = USERS.driver.id;
+    order.assigned_at = '2026-11-15T12:00:00.000Z';
+    order.assignment_version = 2;
+    order.expected_payout_cents = 4640;
+    order.payment_records = [
+      {
+        id: 'payrec-1',
+        tenant_id: TENANT_A,
+        order_id: order.id,
+        method: 'cash',
+        status: 'pending',
+        amount_cents: 4500,
+        created_at: '2026-11-15T11:55:00.000Z',
+        updated_at: '2026-11-15T11:55:00.000Z',
+        gateway_settlement_note: 'internal-audit-only',
+      },
+    ];
+    db.orderDriverAssignments.push({
+      id: 'assign-1',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_id: order.id,
+      previous_driver_id: '10000000-0000-4000-8000-000000000099',
+      driver_id: USERS.driver.id,
+      assigned_by_user_id: USERS.owner.id,
+      order_status: 'ready',
+      assignment_version: 2,
+      reason: 'Reatribuicao manual por atraso na rota anterior',
+      created_at: '2026-11-15T12:00:00.000Z',
+    });
+
+    // Owner receives full driver assignment audit trail and full payment record
+    const ownerRes = await call(`/${order.id}`, {}, { token: 'owner' });
+    assert.equal(ownerRes.status, 200);
+    const ownerDetail = (await ownerRes.json()) as any;
+    assert.equal(ownerDetail.assigned_driver?.id, USERS.driver.id);
+    assert.equal(ownerDetail.order_driver_assignments.length, 1);
+    assert.equal(ownerDetail.order_driver_assignments[0].reason, 'Reatribuicao manual por atraso na rota anterior');
+    assert.equal(ownerDetail.order_driver_assignments[0].assigned_by_user_id, USERS.owner.id);
+    assert.equal(ownerDetail.order_driver_assignments[0].previous_driver_id, '10000000-0000-4000-8000-000000000099');
+    assert.equal(ownerDetail.payment_records[0].tenant_id, TENANT_A);
+    assert.equal(ownerDetail.payment_records[0].gateway_settlement_note, 'internal-audit-only');
+
+    // Attendant receives driver assignment operational summary without internal audit fields and collection-only payment record fields
+    const attendantRes = await call(`/${order.id}`, {}, { token: 'attendant' });
+    assert.equal(attendantRes.status, 200);
+    const attendantDetail = (await attendantRes.json()) as any;
+    assert.equal(attendantDetail.assigned_driver?.id, USERS.driver.id);
+    assert.equal(attendantDetail.order_driver_assignments.length, 1);
+    assert.equal(attendantDetail.order_driver_assignments[0].driver_id, USERS.driver.id);
+    assert.equal(attendantDetail.order_driver_assignments[0].order_status, 'ready');
+    assert.equal(attendantDetail.order_driver_assignments[0].assignment_version, 2);
+    assert.equal('reason' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('assigned_by_user_id' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('previous_driver_id' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('tenant_id' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('store_id' in attendantDetail.order_driver_assignments[0], false);
+
+    assert.deepEqual(attendantDetail.payment_records, [
+      {
+        id: 'payrec-1',
+        method: 'cash',
+        status: 'pending',
+        amount_cents: 4500,
+      },
+    ]);
+
+    // Least-privilege defaults when calling OrdersService directly without options
+    const ordersService = app.get(OrdersService);
+    const defaultList = await ordersService.listAdmin(TENANT_A, STORE_A1, { limit: 20, offset: 0 });
+    const defaultListOrder = defaultList.items.find((o: any) => o.id === order.id);
+    assert.equal('expected_payout_cents' in defaultListOrder, false);
+
+    const defaultDetail = await ordersService.adminDetail(TENANT_A, STORE_A1, order.id);
+    assert.equal('expected_payout_cents' in defaultDetail, false);
+    assert.equal('reason' in defaultDetail.order_driver_assignments[0], false);
+    assert.equal('assigned_by_user_id' in defaultDetail.order_driver_assignments[0], false);
+    assert.equal('tenant_id' in defaultDetail.payment_records[0], false);
   } finally {
     await app.close();
   }

@@ -79,6 +79,38 @@ function sanitizeOperationalHistoryForNonAudit(
   }));
 }
 
+function sanitizeDriverAssignmentsForNonAudit(
+  assignments: unknown,
+): Array<{ id: unknown; driver_id: unknown; order_status: unknown; assignment_version: unknown; created_at: unknown }> {
+  if (!Array.isArray(assignments)) return [];
+  return assignments.map((entry: any) => ({
+    id: entry?.id,
+    driver_id: entry?.driver_id ?? null,
+    order_status: entry?.order_status ?? null,
+    assignment_version: entry?.assignment_version ?? null,
+    created_at: entry?.created_at ?? null,
+  }));
+}
+
+function sanitizePaymentRecordProjection(record: any) {
+  return {
+    id: record?.id,
+    method: record?.method ?? null,
+    status: record?.status ?? null,
+    amount_cents: record?.amount_cents ?? null,
+  };
+}
+
+function sanitizePaymentRecordsForOperator(records: unknown) {
+  if (Array.isArray(records)) {
+    return records.map(sanitizePaymentRecordProjection);
+  }
+  if (records && typeof records === 'object') {
+    return sanitizePaymentRecordProjection(records);
+  }
+  return records ?? [];
+}
+
 const DEFAULT_STORE_TIMEZONE = 'America/Sao_Paulo';
 
 function resolveStoreTimezone(raw: unknown): { timezone: string; timezoneSource: 'store_settings' | 'default' } {
@@ -553,7 +585,7 @@ export class OrdersService {
   }
 
   async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean; canViewFinance?: boolean }) {
-    const canViewFinance = input.canViewFinance !== false;
+    const canViewFinance = input.canViewFinance === true;
     const baseColumns =
       'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)';
     const financeColumns =
@@ -640,25 +672,43 @@ export class OrdersService {
     id: string,
     options?: { canViewFinance?: boolean; canViewAudit?: boolean },
   ) {
-    const canViewFinance = options?.canViewFinance !== false;
-    const canViewAudit = options?.canViewAudit !== false;
-    const { data, error } = await this.db.from('orders').select('*,order_items(*,order_item_modifiers(*,modifier_name:option_name)),payment_records(*),order_status_history(*)').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).maybeSingle();
+    const canViewFinance = options?.canViewFinance === true;
+    const canViewAudit = options?.canViewAudit === true;
+    const paymentSelect = canViewFinance ? 'payment_records(*)' : 'payment_records(id,method,status,amount_cents)';
+    const { data, error } = await this.db
+      .from('orders')
+      .select(`*,order_items(*,order_item_modifiers(*,modifier_name:option_name)),${paymentSelect},order_status_history(*)`)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', id)
+      .maybeSingle();
     if (error) throw new InternalServerErrorException('Não foi possível consultar pedido'); if (!data) throw new NotFoundException('Pedido não encontrado');
 
     const sanitizeResult = (row: Record<string, any>) => {
-      const finFiltered = canViewFinance ? row : stripManagerialFinanceFromOrder(row);
+      const finFiltered = canViewFinance
+        ? row
+        : {
+            ...stripManagerialFinanceFromOrder(row),
+            payment_records: sanitizePaymentRecordsForOperator(row.payment_records),
+          };
       if (canViewAudit) return finFiltered;
       return {
         ...finFiltered,
         order_status_history: sanitizeOperationalHistoryForNonAudit(finFiltered.order_status_history),
+        ...(finFiltered.order_driver_assignments !== undefined
+          ? { order_driver_assignments: sanitizeDriverAssignmentsForNonAudit(finFiltered.order_driver_assignments) }
+          : {}),
       };
     };
 
     if (!data.assigned_driver_id) return sanitizeResult(data);
+    const assignmentColumns = canViewAudit
+      ? 'id,previous_driver_id,driver_id,assigned_by_user_id,order_status,assignment_version,reason,created_at'
+      : 'id,driver_id,order_status,assignment_version,created_at';
     const [{ data: assignments }, { data: driverProfile }] = await Promise.all([
       this.db
         .from('order_driver_assignments')
-        .select('id,previous_driver_id,driver_id,assigned_by_user_id,order_status,assignment_version,reason,created_at')
+        .select(assignmentColumns)
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('order_id', id)
