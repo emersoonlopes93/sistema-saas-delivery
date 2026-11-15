@@ -471,6 +471,41 @@ export default function OrdersPage() {
     }
   };
 
+  const updateDeliveryOwnership = async (
+    order: OrderRecord,
+    deliveryOwnership: 'merchant' | 'marketplace',
+  ) => {
+    if (!tenantId || !storeId) return;
+    setBusyId(order.id);
+    try {
+      await apiClient(`/orders/${order.id}/delivery-ownership`, {
+        method: 'PATCH',
+        tenantId,
+        storeId,
+        body: JSON.stringify({ deliveryOwnership }),
+      });
+      setNotice(
+        `Responsabilidade logística do pedido #${order.order_number} definida como ${deliveryOwnership === 'merchant' ? 'Entrega própria da loja' : 'Entrega parceira'}.`,
+      );
+      await loadOrders(true);
+      if (detail?.id === order.id) {
+        const updatedDetail = await apiClient<OrderRecord>(`/orders/${order.id}`, {
+          tenantId,
+          storeId,
+        });
+        setDetail(updatedDetail);
+      }
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : 'Não foi possível atualizar a responsabilidade logística do pedido.',
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const requestCancel = (order: OrderRecord) => {
     dismissHighlight(order.id);
     setCancelReason('');
@@ -1008,6 +1043,9 @@ export default function OrdersPage() {
           setDetail(null);
           setResolveOrderId(target.id);
         }}
+        onUpdateDeliveryOwnership={(target, ownership) =>
+          void updateDeliveryOwnership(target, ownership)
+        }
       />
 
       <OrderCancelModal

@@ -1522,3 +1522,114 @@ test('03C.6 GET /orders/dashboard enforces RBAC, tenant/store isolation, period 
     await app.close();
   }
 });
+
+test('MVP-10.2 Hardening: OrdersService.updateDeliveryOwnership atualiza logística manual e registra auditoria, excluindo unknown de paidTotalCents', async () => {
+  const orders: Array<Record<string, any>> = [
+    {
+      id: 'ord-unk-1',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      source: '99food',
+      external_provider: '99food',
+      fulfillment_type: 'delivery',
+      operational_status: 'accepted',
+      payment_status: 'pending',
+      external_payment_status: 'unknown',
+      delivery_ownership: 'unknown',
+      delivery_ownership_source: 'provider_payload',
+      delivery_ownership_evidence: { deliveryType: null },
+      delivery_zone_name: 'Logística não identificada',
+      total_cents: 4500,
+      created_at: '2026-11-12T10:00:00.000Z',
+    },
+    {
+      id: 'ord-pick-1',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      source: 'storefront',
+      external_provider: null,
+      fulfillment_type: 'pickup',
+      operational_status: 'accepted',
+      payment_status: 'paid',
+      external_payment_status: null,
+      total_cents: 2500,
+      created_at: '2026-11-12T11:00:00.000Z',
+    },
+  ];
+  const audits: Array<Record<string, any>> = [];
+
+  const mockClient: any = {
+    from(table: string) {
+      let pendingUpdate: Record<string, any> | null = null;
+      let pendingInsert: Record<string, any> | null = null;
+      const filters: Array<(r: Record<string, any>) => boolean> = [];
+      const exec = () => {
+        if (table === 'stores') {
+          return { data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null };
+        }
+        if (table === 'audit_logs' && pendingInsert) {
+          audits.push(pendingInsert);
+          return { data: [pendingInsert], error: null };
+        }
+        if (table === 'orders') {
+          let rows = orders.filter((r) => filters.every((fn) => fn(r)));
+          if (pendingUpdate) {
+            rows = rows.map((r) => Object.assign(r, pendingUpdate));
+          }
+          return { data: rows, error: null };
+        }
+        return { data: [], error: null };
+      };
+      const q: any = {
+        select: () => q,
+        update: (u: Record<string, any>) => {
+          pendingUpdate = u;
+          return q;
+        },
+        insert: (ins: Record<string, any>) => {
+          pendingInsert = ins;
+          return exec();
+        },
+        eq: (k: string, v: unknown) => {
+          filters.push((r) => r[k] === v);
+          return q;
+        },
+        gte: () => q,
+        lte: () => q,
+        order: () => q,
+        range: () => q,
+        maybeSingle: async () => {
+          const r = exec();
+          return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
+        },
+        single: async () => {
+          const r = exec();
+          return { data: Array.isArray(r.data) ? r.data[0] : r.data, error: r.error };
+        },
+        then: (resolve: (v: any) => void) => resolve(exec()),
+      };
+      return q;
+    },
+  };
+
+  const service = new OrdersService({ getAdminClient: () => mockClient } as any, {} as any, {} as any);
+
+  const metrics = await service.dashboardMetrics(TENANT_A, STORE_A1, 'today', new Date('2026-11-12T15:00:00.000Z'));
+  assert.equal(metrics.financial.paidTotalCents, 2500);
+  assert.equal(metrics.financial.pendingPaymentTotalCents, 0);
+
+  const updated = await service.updateDeliveryOwnership(TENANT_A, STORE_A1, 'ord-unk-1', USERS.owner.id, {
+    deliveryOwnership: 'merchant',
+    reason: 'Motoboy próprio confirmado no painel 99Food',
+  });
+  assert.equal(updated.delivery_ownership, 'merchant');
+  assert.equal(updated.delivery_ownership_source, 'operator_manual');
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].action, 'ORDER_DELIVERY_OWNERSHIP_UPDATED');
+
+  await assert.rejects(() =>
+    service.updateDeliveryOwnership(TENANT_A, STORE_A1, 'ord-pick-1', USERS.owner.id, {
+      deliveryOwnership: 'merchant',
+    }),
+  );
+});

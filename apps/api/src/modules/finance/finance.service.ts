@@ -683,7 +683,7 @@ export class FinanceService {
     if (query.source === 'all' || query.source === 'order') {
       const { data: orders, error: ordersError } = await this.db
         .from('orders')
-        .select('id, order_number, customer_id, customer_name, payment_method, payment_status, operational_status, total_cents, created_at')
+        .select('id, order_number, customer_id, customer_name, payment_method, payment_status, operational_status, total_cents, source, external_provider, external_payment_type, external_payment_status, collection_responsibility, amount_to_collect_cents, expected_payout_cents, confirmed_payout_cents, created_at')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .gte('created_at', range.rangeStartUtc.toISOString())
@@ -728,12 +728,55 @@ export class FinanceService {
       for (const order of orders ?? []) {
         const evs = eventsByOrder.get(order.id) ?? [];
         const confirmEvent = evs.find((e) => e.action === 'confirm');
-        const receivedAmountCents = order.payment_status === 'paid' ? order.total_cents : 0;
-        const refundedAmountCents = order.payment_status === 'refunded' ? order.total_cents : 0;
-        const pendingAmountCents =
-          order.payment_status === 'pending' && order.operational_status !== 'canceled'
-            ? order.total_cents
-            : 0;
+        const isMarketplace =
+          order.source === '99food' ||
+          order.source === 'ifood' ||
+          order.external_provider === '99food' ||
+          order.external_provider === 'ifood';
+        const isUnknownPayment =
+          order.external_payment_status === 'unknown' ||
+          order.collection_responsibility === 'unknown';
+        const isMarketplaceCollection =
+          order.external_payment_type === 'platform_online' ||
+          order.collection_responsibility === 'marketplace';
+
+        let originalAmountCents = order.total_cents;
+        let receivedAmountCents = 0;
+        let refundedAmountCents = 0;
+        let pendingAmountCents = 0;
+
+        if (isMarketplace && isUnknownPayment) {
+          // Pagamento desconhecido não gera recebido nem pendente artificial
+          originalAmountCents = order.total_cents;
+        } else if (isMarketplace && isMarketplaceCollection) {
+          // Pedido pago online pelo cliente no app: loja recebe via repasse líquido confirmado ou estimado
+          originalAmountCents =
+            order.confirmed_payout_cents ??
+            order.expected_payout_cents ??
+            order.total_cents;
+          receivedAmountCents = order.confirmed_payout_cents ?? 0;
+          refundedAmountCents = 0;
+          pendingAmountCents =
+            order.operational_status !== 'canceled' && order.confirmed_payout_cents == null
+              ? (order.expected_payout_cents ?? 0)
+              : 0;
+        } else if (isMarketplace && order.collection_responsibility === 'merchant') {
+          const storeCollectCents = order.amount_to_collect_cents ?? order.total_cents;
+          originalAmountCents = storeCollectCents;
+          receivedAmountCents = order.payment_status === 'paid' ? storeCollectCents : 0;
+          refundedAmountCents = order.payment_status === 'refunded' ? storeCollectCents : 0;
+          pendingAmountCents =
+            order.payment_status === 'pending' && order.operational_status !== 'canceled'
+              ? storeCollectCents
+              : 0;
+        } else {
+          receivedAmountCents = order.payment_status === 'paid' ? order.total_cents : 0;
+          refundedAmountCents = order.payment_status === 'refunded' ? order.total_cents : 0;
+          pendingAmountCents =
+            order.payment_status === 'pending' && order.operational_status !== 'canceled'
+              ? order.total_cents
+              : 0;
+        }
 
         items.push({
           id: order.id,
@@ -744,11 +787,11 @@ export class FinanceService {
           customerId: order.customer_id ?? null,
           customerName: order.customer_name ?? 'Cliente balcão',
           paymentMethod: order.payment_method,
-          originalAmountCents: order.total_cents,
+          originalAmountCents,
           receivedAmountCents,
           pendingAmountCents,
           refundedAmountCents,
-          status: order.payment_status,
+          status: isUnknownPayment ? 'unknown' : order.payment_status,
           operationalStatus: order.operational_status,
           competenceDate: formatDateInTimezone(new Date(order.created_at), timezone),
           dueDate: null,
@@ -1215,7 +1258,7 @@ export class FinanceService {
 
     const { data: orders, error: ordersError } = await this.db
       .from('orders')
-      .select('id, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, operational_status, payment_status, created_at')
+      .select('id, subtotal_cents, delivery_fee_cents, discount_cents, merchant_funded_discount_cents, total_cents, operational_status, payment_status, created_at')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .gte('created_at', range.rangeStartUtc.toISOString())
@@ -1233,14 +1276,19 @@ export class FinanceService {
 
     for (const order of orders ?? []) {
       const orderGross = (order.subtotal_cents ?? 0) + (order.delivery_fee_cents ?? 0);
+      const orderDiscount =
+        (order as any).merchant_funded_discount_cents !== null &&
+        (order as any).merchant_funded_discount_cents !== undefined
+          ? Number((order as any).merchant_funded_discount_cents)
+          : (order.discount_cents ?? 0);
       grossRevenueCents += orderGross;
-      discountsCents += order.discount_cents ?? 0;
+      discountsCents += orderDiscount;
 
       if (order.operational_status === 'canceled') {
-        // Pedido cancelado é deduzido uma única vez (mesmo se payment_status também for refunded)
-        canceledOrdersCents += order.total_cents ?? 0;
+        // Pedido cancelado deduz exatamente sua receita líquida restante no período
+        canceledOrdersCents += Math.max(0, orderGross - orderDiscount);
       } else if (order.payment_status === 'refunded') {
-        refundedOrdersCents += order.total_cents ?? 0;
+        refundedOrdersCents += Math.max(0, orderGross - orderDiscount);
       } else {
         eligibleOrders.push({ id: order.id, totalCents: order.total_cents ?? 0 });
       }
@@ -1455,7 +1503,7 @@ export class FinanceService {
         .lt('settled_at', range.rangeEndExclusiveUtc.toISOString()),
       this.db
         .from('orders')
-        .select('id, order_number, payment_method, total_cents, created_at')
+        .select('id, order_number, payment_method, total_cents, amount_to_collect_cents, external_payment_status, collection_responsibility, external_payment_type, created_at')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('payment_status', 'pending')
@@ -1557,7 +1605,21 @@ export class FinanceService {
     }
 
     for (const po of pendingOrders ?? []) {
-      expectedInflowsCents += po.total_cents;
+      if (
+        (po as any).external_payment_status === 'unknown' ||
+        (po as any).collection_responsibility === 'unknown' ||
+        (po as any).collection_responsibility === 'marketplace' ||
+        (po as any).external_payment_type === 'platform_online'
+      ) {
+        continue;
+      }
+      const collectibleCents =
+        (po as any).collection_responsibility === 'merchant' &&
+        (po as any).amount_to_collect_cents !== null &&
+        (po as any).amount_to_collect_cents !== undefined
+          ? Number((po as any).amount_to_collect_cents)
+          : po.total_cents;
+      expectedInflowsCents += collectibleCents;
       entries.push({
         id: po.id,
         date: formatDateInTimezone(new Date(po.created_at), timezone),
@@ -1565,7 +1627,7 @@ export class FinanceService {
         source: 'pending_order',
         description: `Pedido pendente #${po.order_number}`,
         method: po.payment_method,
-        amountCents: po.total_cents,
+        amountCents: collectibleCents,
         status: 'pending',
       });
     }

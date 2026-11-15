@@ -4,7 +4,8 @@ import * as React from 'react';
 import { Badge, Button, Input, Label, ModalForm } from '@saas/ui';
 import {
   canAssignDriverToOrder,
-  isMarketplacePlatformDelivery,
+  getMarketplaceProviderLabel,
+  resolveOrderDeliveryOwnership,
   DELIVERY_AVAILABILITY_LABELS,
   type DeliveryDriverSummary,
   type OrderOperationalStatus,
@@ -13,12 +14,21 @@ import {
   canCancelOrder,
   formatAddressLine,
   formatMoney,
+  formatOrderPaymentStatusLabel,
   getNextActionMeta,
   ORDER_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
-  PAYMENT_STATUS_LABELS,
   type OrderRecord,
 } from './order-kanban';
+
+const UNKNOWN_PLATFORM_LABEL = 'Não informado pela plataforma';
+
+function formatMoneyOrUnknown(cents?: number | null): string {
+  if (typeof cents !== 'number' || !Number.isFinite(cents)) {
+    return UNKNOWN_PLATFORM_LABEL;
+  }
+  return formatMoney(cents);
+}
 
 type OrderDetailModalProps = {
   detail: OrderRecord | null;
@@ -32,6 +42,10 @@ type OrderDetailModalProps = {
   onRequestCancel: (order: OrderRecord) => void;
   onRequestAssignDriver?: (order: OrderRecord) => void;
   onRequestResolveUnmapped?: (order: OrderRecord) => void;
+  onUpdateDeliveryOwnership?: (
+    order: OrderRecord,
+    deliveryOwnership: 'merchant' | 'marketplace',
+  ) => void;
 };
 
 export function OrderDetailModal({
@@ -46,6 +60,7 @@ export function OrderDetailModal({
   onRequestCancel,
   onRequestAssignDriver,
   onRequestResolveUnmapped,
+  onUpdateDeliveryOwnership,
 }: OrderDetailModalProps) {
   const nextAction = detail ? getNextActionMeta(detail) : null;
   const cancellable = detail ? canCancelOrder(detail) : false;
@@ -53,6 +68,23 @@ export function OrderDetailModal({
   const addressLine = detail ? formatAddressLine(detail.delivery_address) : '';
   const assignedDriverName =
     detail?.assigned_driver?.full_name || detail?.assigned_driver?.email || null;
+  const deliveryOwnership = detail ? resolveOrderDeliveryOwnership(detail) : null;
+  const providerOrigin = detail
+    ? (detail.external_provider ??
+        (detail.source === '99food' || detail.source === 'ifood' ? detail.source : null))
+    : null;
+  const providerLabel = getMarketplaceProviderLabel(providerOrigin);
+  const isMarketplaceOrder = Boolean(providerOrigin);
+  const commissionCents = detail
+    ? (detail.platform_commission_cents ?? detail.platform_fee_cents ?? null)
+    : null;
+  const payoutCents = detail
+    ? (detail.confirmed_payout_cents ?? detail.expected_payout_cents ?? detail.platform_net_cents ?? null)
+    : null;
+  const payoutLabel =
+    detail?.confirmed_payout_cents != null
+      ? 'Repasse líquido confirmado'
+      : 'Repasse estimado à loja';
 
   return (
     <ModalForm
@@ -71,58 +103,160 @@ export function OrderDetailModal({
       {detail && (
         <div className="space-y-4 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge variant={detail.operational_status === 'canceled' ? 'destructive' : 'outline'}>
-              {ORDER_STATUS_LABELS[detail.operational_status]}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={detail.operational_status === 'canceled' ? 'destructive' : 'outline'}>
+                {ORDER_STATUS_LABELS[detail.operational_status]}
+              </Badge>
+              {providerLabel && (
+                <Badge className="bg-amber-400 font-bold text-slate-950 hover:bg-amber-400">
+                  {providerLabel}
+                  {detail.external_display_id ? ` · ${detail.external_display_id}` : ''}
+                </Badge>
+              )}
+            </div>
             <span className="text-xs text-muted-foreground">
               {new Date(detail.created_at).toLocaleString('pt-BR')}
             </span>
           </div>
 
-          <div className="space-y-1 rounded-lg border border-border/70 bg-muted/30 p-3">
-            <p className="font-medium text-foreground">
-              {detail.customer_name} · {detail.fulfillment_type === 'delivery' ? 'Entrega' : 'Retirada'}
+          <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/30 p-3">
+            <p className="font-semibold text-foreground">
+              Cliente: {detail.customer_name}
             </p>
-            {detail.customer_phone && (
-              <p className="text-xs text-muted-foreground">Telefone: {detail.customer_phone}</p>
-            )}
-            {detail.delivery_zone_name && (
-              <p className="text-xs text-muted-foreground">Região: {detail.delivery_zone_name}</p>
-            )}
-            {addressLine && (
-              <p className="text-xs text-muted-foreground">Endereço: {addressLine}</p>
-            )}
-            {detail.delivery_address?.reference && (
-              <p className="text-xs text-muted-foreground">
-                Referência: {detail.delivery_address.reference}
-              </p>
-            )}
+            <p className="text-xs text-muted-foreground">
+              Telefone:{' '}
+              {detail.customer_phone ? detail.customer_phone : UNKNOWN_PLATFORM_LABEL}
+            </p>
             {detail.notes && (
               <p className="text-xs text-foreground">Observações: {detail.notes}</p>
             )}
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>
-                Pagamento:{' '}
-                {detail.payment_method
-                  ? (PAYMENT_METHOD_LABELS[detail.payment_method] ?? detail.payment_method)
-                  : 'Não informado'}{' '}
-                · {PAYMENT_STATUS_LABELS[detail.payment_status] ?? detail.payment_status}
-              </span>
+          </div>
+
+          <div className="space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+            <p className="font-semibold text-foreground">Entrega</p>
+            <p className="text-xs text-muted-foreground">
+              Modalidade:{' '}
+              <strong className="text-foreground">
+                {detail.fulfillment_type === 'delivery' ? 'Delivery' : 'Retirada na loja'}
+              </strong>
+            </p>
+            {detail.fulfillment_type === 'delivery' && (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  Responsabilidade logística:{' '}
+                  <strong className="text-foreground">
+                    {deliveryOwnership === 'marketplace'
+                      ? `Entrega parceira ${providerLabel ?? 'Marketplace'}`
+                      : deliveryOwnership === 'merchant'
+                        ? 'Entrega própria da loja'
+                        : 'Logística não identificada'}
+                  </strong>
+                </p>
+                {deliveryOwnership === 'unknown' && (
+                  <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs">
+                    <p className="font-medium text-amber-900 dark:text-amber-200">
+                      Este pedido não trouxe definição automática de logística. Confirme quem realiza a entrega antes de despachar ou atribuir entregador:
+                    </p>
+                    {canUpdateStatus &&
+                      onUpdateDeliveryOwnership &&
+                      detail.operational_status !== 'delivered' &&
+                      detail.operational_status !== 'canceled' && (
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => onUpdateDeliveryOwnership(detail, 'merchant')}
+                          >
+                            Definir entrega própria da loja
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => onUpdateDeliveryOwnership(detail, 'marketplace')}
+                          >
+                            Definir entrega parceira ({providerLabel ?? 'Plataforma'})
+                          </Button>
+                        </div>
+                      )}
+                  </div>
+                )}
+                {detail.delivery_zone_name && (
+                  <p className="text-xs text-muted-foreground">Região: {detail.delivery_zone_name}</p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Endereço:{' '}
+                  {detail.delivery_address?.privacyProtected && !addressLine
+                    ? 'Endereço protegido pela plataforma'
+                    : addressLine || UNKNOWN_PLATFORM_LABEL}
+                </p>
+                {detail.delivery_address?.reference && (
+                  <p className="text-xs text-muted-foreground">
+                    Referência: {detail.delivery_address.reference}
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Entregador:{' '}
+                  <strong className="text-foreground">
+                    {assignedDriverName ||
+                      (deliveryOwnership === 'marketplace'
+                        ? `Entregador parceiro ${providerLabel ?? 'da plataforma'}`
+                        : deliveryOwnership === 'unknown'
+                          ? 'Aguardando identificação logística'
+                          : 'Aguardando atribuição')}
+                  </strong>
+                </p>
+              </>
+            )}
+          </div>
+
+          <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-foreground">Pagamento</p>
               <a
                 href={`/payments?search=${encodeURIComponent(detail.order_number)}`}
-                className="font-medium text-primary hover:underline"
+                className="text-xs font-medium text-primary hover:underline"
               >
                 Central de pagamentos &rarr;
               </a>
             </div>
-            {detail.fulfillment_type === 'delivery' && (
+            <p className="text-xs text-muted-foreground">
+              Meio:{' '}
+              <strong className="text-foreground">
+                {detail.external_payment_type === 'unknown'
+                  ? UNKNOWN_PLATFORM_LABEL
+                  : detail.payment_method
+                    ? (PAYMENT_METHOD_LABELS[detail.payment_method] ?? detail.payment_method)
+                    : UNKNOWN_PLATFORM_LABEL}
+              </strong>
+              {' · '}Status:{' '}
+              <strong className="text-foreground">{formatOrderPaymentStatusLabel(detail)}</strong>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Cobrança / Recebimento:{' '}
+              <strong className="text-foreground">
+                {detail.collection_responsibility === 'marketplace'
+                  ? 'Pago online via plataforma (sem cobrança na entrega)'
+                  : detail.collection_responsibility === 'merchant'
+                    ? 'Cobrança na entrega / loja'
+                    : detail.collection_responsibility === 'unknown'
+                      ? UNKNOWN_PLATFORM_LABEL
+                      : 'Cobrança direta da loja'}
+              </strong>
+            </p>
+            {typeof detail.customer_paid_cents === 'number' && (
               <p className="text-xs text-muted-foreground">
-                Entregador:{' '}
+                Pago pelo cliente: <strong className="text-foreground">{formatMoney(detail.customer_paid_cents)}</strong>
+              </p>
+            )}
+            {detail.collection_responsibility === 'merchant' && (
+              <p className="text-xs text-muted-foreground">
+                Valor a cobrar na entrega:{' '}
                 <strong className="text-foreground">
-                  {assignedDriverName ||
-                    (isMarketplacePlatformDelivery(detail)
-                      ? 'Entrega parceira 99Food (logística da plataforma)'
-                      : 'Aguardando atribuição')}
+                  {formatMoneyOrUnknown(detail.amount_to_collect_cents)}
                 </strong>
               </p>
             )}
@@ -180,13 +314,64 @@ export function OrderDetailModal({
             ))}
           </div>
 
-          <div className="flex items-center justify-between border-t border-border pt-2">
-            <span className="text-xs text-muted-foreground">
-              {typeof detail.delivery_fee_cents === 'number' && detail.delivery_fee_cents > 0
-                ? `Taxa de entrega: ${formatMoney(detail.delivery_fee_cents)}`
-                : 'Total do pedido'}
-            </span>
-            <b className="text-base text-foreground">{formatMoney(detail.total_cents)}</b>
+          <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/20 p-3">
+            <p className="font-semibold text-foreground">Financeiro</p>
+            <div className="grid gap-1 text-xs text-muted-foreground">
+              {typeof detail.subtotal_cents === 'number' && (
+                <div className="flex justify-between">
+                  <span>Valor bruto dos itens</span>
+                  <span className="font-medium text-foreground">{formatMoney(detail.subtotal_cents)}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span>Taxa de entrega</span>
+                <span className="font-medium text-foreground">
+                  {typeof detail.delivery_fee_cents === 'number'
+                    ? formatMoney(detail.delivery_fee_cents)
+                    : UNKNOWN_PLATFORM_LABEL}
+                </span>
+              </div>
+              {typeof detail.service_fee_cents === 'number' && (
+                <div className="flex justify-between">
+                  <span>Taxa de serviço do app</span>
+                  <span className="font-medium text-foreground">{formatMoney(detail.service_fee_cents)}</span>
+                </div>
+              )}
+              {typeof detail.discount_cents === 'number' && detail.discount_cents > 0 && (
+                <div className="flex justify-between">
+                  <span>Desconto total / cupom</span>
+                  <span className="font-medium text-foreground">-{formatMoney(detail.discount_cents)}</span>
+                </div>
+              )}
+              {typeof detail.merchant_funded_discount_cents === 'number' && (
+                <div className="flex justify-between">
+                  <span>Subsídio / desconto custeado pela loja</span>
+                  <span className="font-medium text-foreground">
+                    {formatMoney(detail.merchant_funded_discount_cents)}
+                  </span>
+                </div>
+              )}
+              {isMarketplaceOrder && (
+                <>
+                  <div className="flex justify-between">
+                    <span>Comissão marketplace</span>
+                    <span className="font-medium text-foreground">
+                      {formatMoneyOrUnknown(commissionCents)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>{payoutLabel}</span>
+                    <span className="font-medium text-foreground">
+                      {formatMoneyOrUnknown(payoutCents)}
+                    </span>
+                  </div>
+                </>
+              )}
+              <div className="flex items-center justify-between border-t border-border pt-1.5 text-sm">
+                <span className="font-medium text-foreground">Total do pedido</span>
+                <b className="text-base text-foreground">{formatMoney(detail.total_cents)}</b>
+              </div>
+            </div>
           </div>
 
           {((nextAction && canUpdateStatus) ||

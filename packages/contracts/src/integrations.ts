@@ -53,6 +53,7 @@ export const NINE9FOOD_PAYMENT_TYPES = [
   'platform_online',
   'store_cash',
   'store_pos_card',
+  'unknown',
 ] as const;
 export const nine9FoodPaymentTypeSchema = z.enum(NINE9FOOD_PAYMENT_TYPES);
 export type Nine9FoodPaymentType = z.infer<typeof nine9FoodPaymentTypeSchema>;
@@ -162,6 +163,7 @@ export const trigger99FoodPollSchema = z
                 externalOrderId: z.string().trim().min(1).max(120),
                 displayId: z.string().trim().min(1).max(40).optional(),
                 fulfillmentType: z.enum(['delivery', 'pickup']).default('delivery'),
+                deliveryOwnership: z.enum(['marketplace', 'merchant', 'unknown', 'platform']).optional(),
                 paymentType: nine9FoodPaymentTypeSchema.default('platform_online'),
                 paymentMethod: paymentMethodSchema.default('pix'),
                 customerName: z.string().trim().min(1).max(140).default('Cliente 99Food'),
@@ -253,6 +255,7 @@ export const nine9FoodWebhookPayloadSchema = z
         externalOrderId: z.string().trim().min(1).max(120),
         displayId: z.string().trim().max(40).optional(),
         fulfillmentType: z.enum(['delivery', 'pickup']).default('delivery'),
+        deliveryOwnership: z.enum(['marketplace', 'merchant', 'unknown', 'platform']).optional(),
         paymentType: nine9FoodPaymentTypeSchema.default('platform_online'),
         paymentMethod: paymentMethodSchema.default('pix'),
         customerName: z.string().trim().min(1).max(140).default('Cliente 99Food'),

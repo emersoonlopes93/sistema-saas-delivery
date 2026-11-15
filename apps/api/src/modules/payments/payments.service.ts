@@ -63,6 +63,12 @@ export class PaymentsService {
           fulfillment_type,
           operational_status,
           total_cents,
+          amount_to_collect_cents,
+          source,
+          external_provider,
+          external_payment_type,
+          external_payment_status,
+          collection_responsibility,
           payment_method,
           payment_status,
           created_at,
@@ -95,6 +101,19 @@ export class PaymentsService {
       const rows = data || [];
       for (const row of rows) {
         const pr = Array.isArray(row.payment_records) ? row.payment_records[0] : row.payment_records;
+        const isUnknownPayment =
+          (row as any).external_payment_status === 'unknown' ||
+          (row as any).collection_responsibility === 'unknown';
+        const isMarketplaceOnline =
+          (row as any).external_payment_type === 'platform_online' ||
+          (row as any).collection_responsibility === 'marketplace';
+        const effectiveAmountCents =
+          (row as any).collection_responsibility === 'merchant' &&
+          (row as any).amount_to_collect_cents !== null &&
+          (row as any).amount_to_collect_cents !== undefined
+            ? Number((row as any).amount_to_collect_cents)
+            : Number(row.total_cents || 0);
+
         allPayments.push({
           id: pr?.id || row.id,
           orderId: row.id,
@@ -103,12 +122,14 @@ export class PaymentsService {
           customerPhone: row.customer_phone ?? '',
           method: row.payment_method as any,
           status: row.payment_status as any,
-          amountCents: Number(row.total_cents || 0),
+          amountCents: effectiveAmountCents,
           operationalStatus: row.operational_status,
           fulfillmentType: row.fulfillment_type as any,
           createdAt: row.created_at,
           updatedAt: row.updated_at,
-        });
+          __isUnknownPayment: isUnknownPayment,
+          __isMarketplaceOnline: isMarketplaceOnline,
+        } as any);
       }
 
       if (rows.length < PAGE_SIZE) break;
@@ -142,19 +163,27 @@ export class PaymentsService {
     let cardPaidCents = 0;
 
     for (const p of filtered) {
+      const meta = p as any;
+      if (meta.__isUnknownPayment) {
+        continue;
+      }
       if (p.status === 'paid') {
-        paidTotalCents += p.amountCents;
-        paidCount += 1;
-        totalRevenueCents += p.amountCents;
-        if (p.method === 'cash') cashPaidCents += p.amountCents;
-        if (p.method === 'pix') pixPaidCents += p.amountCents;
-        if (p.method === 'card') cardPaidCents += p.amountCents;
+        if (!meta.__isMarketplaceOnline) {
+          paidTotalCents += p.amountCents;
+          paidCount += 1;
+          totalRevenueCents += p.amountCents;
+          if (p.method === 'cash') cashPaidCents += p.amountCents;
+          if (p.method === 'pix') pixPaidCents += p.amountCents;
+          if (p.method === 'card') cardPaidCents += p.amountCents;
+        }
       } else if (p.status === 'pending') {
         pendingTotalCents += p.amountCents;
         pendingCount += 1;
       } else if (p.status === 'refunded') {
-        refundedTotalCents += p.amountCents;
-        refundedCount += 1;
+        if (!meta.__isMarketplaceOnline) {
+          refundedTotalCents += p.amountCents;
+          refundedCount += 1;
+        }
       } else if (p.status === 'canceled') {
         canceledTotalCents += p.amountCents;
         canceledCount += 1;
@@ -335,6 +364,16 @@ export class PaymentsService {
       p_proof_reference: input.proofReference || null,
     });
 
+    if (error?.message?.includes('marketplace_online_payment_not_store_collectible')) {
+      throw new ConflictException(
+        'Pagamento online intermediado pelo marketplace não pode ser confirmado no caixa físico da loja.',
+      );
+    }
+    if (error?.message?.includes('external_payment_status_unknown')) {
+      throw new ConflictException(
+        'O status ou canal de pagamento deste pedido não foi identificado pelo marketplace; aguarde confirmação oficial antes de lançar no caixa.',
+      );
+    }
     if (error?.message?.includes('cannot_pay_canceled_order')) {
       throw new ConflictException('Não é possível confirmar pagamento de um pedido cancelado');
     }

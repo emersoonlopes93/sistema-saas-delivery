@@ -12,7 +12,7 @@ import type { z } from 'zod';
 import {
   assignOrderDriverSchema,
   deliveryStatusTransitionSchema,
-  isMarketplacePlatformDelivery,
+  resolveOrderDeliveryOwnership,
   type DeliveriesOverviewResponse,
   type DeliveryAssignmentHistoryItem,
   type DeliveryDriverRef,
@@ -91,6 +91,13 @@ export class DeliveriesService {
   ): DeliveryOrderItem {
     const assignedDriverId = (row.assigned_driver_id as string | null) ?? null;
     const items = Array.isArray(row.order_items) ? row.order_items : [];
+    const deliveryOwnership = resolveOrderDeliveryOwnership({
+      fulfillment_type: row.fulfillment_type,
+      source: row.source,
+      external_provider: row.external_provider,
+      delivery_ownership: row.delivery_ownership,
+      delivery_zone_name: row.delivery_zone_name,
+    });
     return {
       id: String(row.id),
       orderNumber: Number(row.order_number),
@@ -98,10 +105,19 @@ export class DeliveriesService {
       customerPhone: String(row.customer_phone || ''),
       fulfillmentType: row.fulfillment_type as OrderFulfillmentType,
       source: (row.source as string | null) ?? null,
+      externalProvider: (row.external_provider as string | null) ?? null,
+      deliveryOwnership,
+      deliveryOwnershipSource: (row.delivery_ownership_source as any) ?? null,
       deliveryZoneName: (row.delivery_zone_name as string | null) ?? null,
       deliveryAddress: (row.delivery_address as Record<string, unknown> | null) ?? null,
       deliveryFeeCents: Number(row.delivery_fee_cents ?? 0),
       totalCents: Number(row.total_cents ?? 0),
+      amountToCollectCents:
+        row.amount_to_collect_cents !== undefined && row.amount_to_collect_cents !== null
+          ? Number(row.amount_to_collect_cents)
+          : null,
+      collectionResponsibility: (row.collection_responsibility as any) ?? null,
+      externalPaymentStatus: (row.external_payment_status as any) ?? null,
       paymentMethod: String(row.payment_method || ''),
       paymentStatus: String(row.payment_status || 'pending'),
       operationalStatus: row.operational_status as OrderOperationalStatus,
@@ -199,7 +215,7 @@ export class DeliveriesService {
         this.db
           .from('orders')
           .select(
-            'id,order_number,source,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+            'id,order_number,source,external_provider,delivery_ownership,delivery_ownership_source,amount_to_collect_cents,collection_responsibility,external_payment_status,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
           )
           .eq('tenant_id', tenantId)
           .eq('store_id', storeId)
@@ -264,11 +280,7 @@ export class DeliveriesService {
           .filter(
             (o) =>
               !o.assignedDriverId &&
-              !isMarketplacePlatformDelivery({
-                fulfillment_type: o.fulfillmentType,
-                source: o.source,
-                delivery_zone_name: o.deliveryZoneName,
-              }) &&
+              o.deliveryOwnership === 'merchant' &&
               (AWAITING_ASSIGNMENT_STATUSES as readonly string[]).includes(o.operationalStatus),
           )
           .sort((a, b) => {
@@ -277,6 +289,16 @@ export class DeliveriesService {
             if (pA !== pB) return pA - pB;
             return a.createdAt.localeCompare(b.createdAt);
           })
+      : [];
+
+    const unknownOwnershipDeliveries = isDispatcher
+      ? mappedOrders.filter(
+          (o) =>
+            !o.assignedDriverId &&
+            o.deliveryOwnership === 'unknown' &&
+            o.operationalStatus !== 'delivered' &&
+            o.operationalStatus !== 'canceled',
+        )
       : [];
 
     const activeDeliveries = mappedOrders.filter(
@@ -331,6 +353,7 @@ export class DeliveriesService {
         ? allDrivers
         : allDrivers.filter((d) => d.userId === actorUserId),
       awaitingAssignment,
+      unknownOwnershipDeliveries,
       activeDeliveries,
       completedDeliveries,
       assignmentHistory: visibleHistory,
@@ -487,23 +510,30 @@ export class DeliveriesService {
 
     const { data: orderMeta } = await this.db
       .from('orders')
-      .select('id,fulfillment_type,source,delivery_zone_name')
+      .select('id,fulfillment_type,source,external_provider,delivery_ownership,delivery_zone_name')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', orderId)
       .maybeSingle();
 
-    if (
-      orderMeta &&
-      isMarketplacePlatformDelivery({
+    if (orderMeta) {
+      const ownership = resolveOrderDeliveryOwnership({
         fulfillment_type: orderMeta.fulfillment_type,
         source: orderMeta.source,
+        external_provider: orderMeta.external_provider,
+        delivery_ownership: orderMeta.delivery_ownership,
         delivery_zone_name: orderMeta.delivery_zone_name,
-      })
-    ) {
-      throw new BadRequestException(
-        'Pedidos com entrega gerida pela plataforma (99Food) não utilizam entregador próprio da loja.',
-      );
+      });
+      if (ownership === 'marketplace') {
+        throw new BadRequestException(
+          'Pedidos com entrega gerida pelo marketplace não utilizam entregador próprio da loja.',
+        );
+      }
+      if (ownership === 'unknown') {
+        throw new BadRequestException(
+          'Responsabilidade logística não identificada neste pedido. Confirme se a entrega é própria da loja antes de atribuir um entregador.',
+        );
+      }
     }
 
     const { data, error } = await this.db.rpc('assign_order_driver', {

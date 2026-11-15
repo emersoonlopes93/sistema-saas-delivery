@@ -13,6 +13,7 @@ import {
   detectNewPendingOrderIds,
   formatAddressLine,
   formatElapsedTime,
+  formatOrderPaymentStatusLabel,
   getNextActionMeta,
   ORDER_KANBAN_COLUMNS,
 } from './order-kanban.ts';
@@ -85,27 +86,50 @@ test('order formatting helpers format elapsed times and addresses cleanly', () =
   );
 });
 
-test('getNextActionMeta differentiates 99Food platform dispatch from internal delivery', () => {
+test('getNextActionMeta differentiates marketplace dispatch, merchant delivery, and unknown ownership', () => {
   const platform99FoodReady = {
     operational_status: 'ready' as const,
     fulfillment_type: 'delivery' as const,
     source: '99food',
-    delivery_zone_name: 'Entrega 99Food',
+    delivery_ownership: 'marketplace' as const,
   };
   assert.deepEqual(getNextActionMeta(platform99FoodReady), {
     nextStatus: 'dispatched',
     label: 'Despachar 99Food',
   });
 
+  const platformIfoodReady = {
+    operational_status: 'ready' as const,
+    fulfillment_type: 'delivery' as const,
+    source: 'ifood',
+    delivery_ownership: 'marketplace' as const,
+  };
+  assert.deepEqual(getNextActionMeta(platformIfoodReady), {
+    nextStatus: 'dispatched',
+    label: 'Despachar iFood',
+  });
+
   const merchant99FoodReady = {
     operational_status: 'ready' as const,
     fulfillment_type: 'delivery' as const,
     source: '99food',
-    delivery_zone_name: 'Entrega própria 99Food',
+    delivery_ownership: 'merchant' as const,
   };
   assert.deepEqual(getNextActionMeta(merchant99FoodReady), {
     nextStatus: 'dispatched',
     label: 'Saiu para entrega',
+  });
+
+  const unknown99FoodReady = {
+    operational_status: 'ready' as const,
+    fulfillment_type: 'delivery' as const,
+    source: '99food',
+    delivery_ownership: 'unknown' as const,
+    delivery_zone_name: 'Entrega 99Food',
+  };
+  assert.deepEqual(getNextActionMeta(unknown99FoodReady), {
+    nextStatus: 'dispatched',
+    label: 'Despachar entrega',
   });
 });
 
@@ -167,4 +191,35 @@ test('order center preferences persist scoped by userId/tenantId/storeId with sa
 
   const clamped = saveOrderCenterPreferences(scopeStore1, { soundVolume: 4.2 }, mockStorage);
   assert.equal(clamped.soundVolume, 1);
+});
+
+test('formatAddressLine and formatOrderPaymentStatusLabel expose honest fallbacks', () => {
+  assert.equal(
+    formatAddressLine({ privacyProtected: true }),
+    'Endereço protegido pela plataforma (privacidade)',
+  );
+  assert.equal(
+    formatAddressLine({ formatted: 'Rua B, 20', privacyProtected: true }),
+    'Rua B, 20',
+  );
+  assert.equal(
+    formatOrderPaymentStatusLabel({
+      payment_status: 'pending',
+      external_payment_status: 'unknown',
+    }),
+    'Não informado pela plataforma',
+  );
+  assert.equal(
+    formatOrderPaymentStatusLabel({
+      payment_status: 'paid',
+      external_payment_status: 'paid',
+    }),
+    'Pago',
+  );
+  assert.equal(
+    formatOrderPaymentStatusLabel({
+      payment_status: 'pending',
+    }),
+    'Pendente',
+  );
 });

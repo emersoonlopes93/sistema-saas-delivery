@@ -1,8 +1,15 @@
 import {
+  getMarketplaceProviderLabel,
   getNextOrderStatus,
   isValidOrderTransition,
+  resolveOrderDeliveryOwnership,
+  type DeliveryOwnership,
+  type DeliveryOwnershipSource,
+  type ExternalCollectionResponsibility,
+  type ExternalPaymentStatus,
+  type FinancialReconciliationStatus,
+  type OrderExternalFinancialSnapshot,
   type OrderFulfillmentType,
-  isMarketplacePlatformDelivery,
   type OrderOperationalStatus,
 } from '@saas/contracts';
 
@@ -36,29 +43,49 @@ export type OrderStatusHistoryEntry = {
 };
 
 export type OrderAddress = {
-  street?: string;
-  number?: string;
-  complement?: string;
-  neighborhood?: string;
-  city?: string;
-  zipCode?: string;
-  reference?: string;
+  formatted?: string | null;
+  street?: string | null;
+  number?: string | null;
+  complement?: string | null;
+  neighborhood?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zipCode?: string | null;
+  reference?: string | null;
+  privacyProtected?: boolean;
+  source?: string;
 };
 
 export type OrderRecord = {
   id: string;
   order_number: number;
-  source?: 'storefront' | 'pos' | '99food';
+  source?: 'storefront' | 'pos' | '99food' | 'ifood';
   external_provider?: string | null;
   external_order_id?: string | null;
   external_display_id?: string | null;
   external_payment_type?: string | null;
+  external_payment_status?: ExternalPaymentStatus | null;
+  collection_responsibility?: ExternalCollectionResponsibility | null;
+  financial_reconciliation_status?: FinancialReconciliationStatus | null;
   platform_fee_cents?: number | null;
   platform_net_cents?: number | null;
+  service_fee_cents?: number | null;
+  platform_commission_cents?: number | null;
+  expected_payout_cents?: number | null;
+  confirmed_payout_cents?: number | null;
+  customer_paid_cents?: number | null;
+  amount_to_collect_cents?: number | null;
+  merchant_funded_discount_cents?: number | null;
+  platform_funded_discount_cents?: number | null;
+  subtotal_cents?: number | null;
+  discount_cents?: number | null;
+  external_financial_snapshot?: OrderExternalFinancialSnapshot | null;
   has_unmapped_items?: boolean;
   customer_name: string;
   customer_phone?: string | null;
   fulfillment_type: OrderFulfillmentType;
+  delivery_ownership?: DeliveryOwnership | 'platform' | null;
+  delivery_ownership_source?: DeliveryOwnershipSource | null;
   delivery_zone_name?: string | null;
   delivery_fee_cents?: number | null;
   delivery_address?: OrderAddress | null;
@@ -186,17 +213,42 @@ const ACTION_LABELS: Record<OrderOperationalStatus, string> = {
   canceled: 'Cancelar',
 };
 
+export function formatOrderPaymentStatusLabel(
+  order: Pick<OrderRecord, 'payment_status' | 'external_payment_status'>,
+): string {
+  if (order.external_payment_status === 'unknown') {
+    return 'Não informado pela plataforma';
+  }
+  const key = order.external_payment_status ?? order.payment_status;
+  return PAYMENT_STATUS_LABELS[key] ?? key;
+}
+
 export function getNextActionMeta(
   order: Pick<OrderRecord, 'operational_status' | 'fulfillment_type'> &
-    Partial<Pick<OrderRecord, 'source' | 'delivery_zone_name'>>,
+    Partial<
+      Pick<
+        OrderRecord,
+        'source' | 'external_provider' | 'delivery_ownership' | 'delivery_zone_name'
+      >
+    >,
 ): { nextStatus: OrderOperationalStatus; label: string } | null {
   const nextStatus = getNextOrderStatus(order.operational_status, order.fulfillment_type);
   if (!nextStatus) return null;
   if (nextStatus === 'delivered' && order.fulfillment_type === 'pickup') {
     return { nextStatus, label: 'Finalizar retirada' };
   }
-  if (nextStatus === 'dispatched' && isMarketplacePlatformDelivery(order)) {
-    return { nextStatus, label: 'Despachar 99Food' };
+  if (nextStatus === 'dispatched') {
+    const ownership = resolveOrderDeliveryOwnership(order);
+    if (ownership === 'marketplace') {
+      const providerLabel = getMarketplaceProviderLabel(order.external_provider ?? order.source);
+      return {
+        nextStatus,
+        label: providerLabel ? `Despachar ${providerLabel}` : 'Despachar parceira',
+      };
+    }
+    if (ownership === 'unknown') {
+      return { nextStatus, label: 'Despachar entrega' };
+    }
   }
   return { nextStatus, label: ACTION_LABELS[nextStatus] };
 }
@@ -236,8 +288,12 @@ export function formatElapsedTime(isoDate: string, nowMs = Date.now()): string {
 export function formatAddressLine(address?: OrderAddress | null): string {
   if (!address) return '';
   const main = [address.street, address.number].filter(Boolean).join(', ');
-  const extra = [address.complement, address.neighborhood, address.city].filter(Boolean).join(' · ');
-  return [main, extra, address.zipCode ? `CEP ${address.zipCode}` : ''].filter(Boolean).join(' — ');
+  const extra = [address.complement, address.neighborhood, address.city, address.state].filter(Boolean).join(' · ');
+  const composed = [main, extra, address.zipCode ? `CEP ${address.zipCode}` : ''].filter(Boolean).join(' — ');
+  if (composed) return composed;
+  if (typeof address.formatted === 'string' && address.formatted.trim()) return address.formatted;
+  if (address.privacyProtected) return 'Endereço protegido pela plataforma (privacidade)';
+  return '';
 }
 
 export function detectNewPendingOrderIds(

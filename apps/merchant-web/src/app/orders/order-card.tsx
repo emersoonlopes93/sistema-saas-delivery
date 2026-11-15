@@ -5,6 +5,8 @@ import { Clock, Truck } from 'lucide-react';
 import { Badge, Button, Card, CardContent, cn } from '@saas/ui';
 import {
   canAssignDriverToOrder,
+  getMarketplaceProviderLabel,
+  isDeliveryOwnershipUnknown,
   isMarketplacePlatformDelivery,
   type OrderOperationalStatus,
 } from '@saas/contracts';
@@ -12,10 +14,10 @@ import {
   canCancelOrder,
   formatElapsedTime,
   formatMoney,
+  formatOrderPaymentStatusLabel,
   getNextActionMeta,
   ORDER_STATUS_LABELS,
   PAYMENT_METHOD_LABELS,
-  PAYMENT_STATUS_LABELS,
   type OrderRecord,
 } from './order-kanban';
 
@@ -62,16 +64,25 @@ export function OrderCard({
   const cancellable = canCancelOrder(order);
   const assignable = canAssignDriverToOrder(order);
   const platformDelivery = isMarketplacePlatformDelivery(order);
+  const unknownDelivery = isDeliveryOwnershipUnknown(order);
+  const providerOrigin = order.external_provider ?? (order.source === '99food' || order.source === 'ifood' ? order.source : null);
+  const providerLabel = getMarketplaceProviderLabel(providerOrigin);
   const assignedDriverLabel =
     order.assigned_driver?.full_name || order.assigned_driver?.email || null;
   const canDrag =
     !!onDragStartOrder &&
     ((canUpdateStatus && action !== null) || (canCancel && cancellable));
   const elapsed = formatElapsedTime(order.created_at, nowMs);
-  const paymentStatusLabel = PAYMENT_STATUS_LABELS[order.payment_status] ?? order.payment_status;
-  const paymentMethodLabel = order.payment_method
-    ? (PAYMENT_METHOD_LABELS[order.payment_method] ?? order.payment_method)
-    : null;
+  const paymentStatusLabel =
+    order.external_payment_status === 'unknown'
+      ? 'Pgto não informado'
+      : formatOrderPaymentStatusLabel(order);
+  const paymentMethodLabel =
+    order.external_payment_type === 'unknown'
+      ? 'Canal não informado'
+      : order.payment_method
+        ? (PAYMENT_METHOD_LABELS[order.payment_method] ?? order.payment_method)
+        : null;
   const itemSummary =
     order.order_items && order.order_items.length > 0
       ? order.order_items.map((item) => `${item.quantity}× ${item.product_name}`).join(' · ')
@@ -135,14 +146,14 @@ export function OrderCard({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <b className="text-sm font-semibold text-foreground">#{order.order_number}</b>
-            {order.source === '99food' && (
+            {providerLabel && (
               <Badge
                 variant="default"
-                data-testid={`order-source-99food-${order.order_number}`}
-                title={order.external_display_id ? `Pedido 99Food #${order.external_display_id}` : 'Pedido 99Food'}
+                data-testid={`order-source-${providerOrigin}-${order.order_number}`}
+                title={order.external_display_id ? `Pedido ${providerLabel} #${order.external_display_id}` : `Pedido ${providerLabel}`}
                 className="shrink-0 whitespace-nowrap bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
               >
-                99Food{order.external_display_id ? ` · ${order.external_display_id}` : ''}
+                {providerLabel}{order.external_display_id ? ` · ${order.external_display_id}` : ''}
               </Badge>
             )}
             {order.has_unmapped_items && (
@@ -184,7 +195,8 @@ export function OrderCard({
               : ''}
           </p>
           <p className="line-clamp-2 text-xs text-muted-foreground">{itemSummary}</p>
-          {order.fulfillment_type === 'delivery' && (assignedDriverLabel || assignable || platformDelivery) && (
+          {order.fulfillment_type === 'delivery' &&
+            (assignedDriverLabel || assignable || platformDelivery || unknownDelivery) && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
               <Truck className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               {assignedDriverLabel ? (
@@ -194,7 +206,15 @@ export function OrderCard({
                   data-testid={`order-platform-delivery-${order.order_number}`}
                   variant="secondary"
                 >
-                  Logística 99Food
+                  {providerLabel ? `Logística ${providerLabel}` : 'Logística parceira'}
+                </Badge>
+              ) : unknownDelivery ? (
+                <Badge
+                  data-testid={`order-unknown-delivery-${order.order_number}`}
+                  variant="outline"
+                  className="border-amber-500/60 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                >
+                  Logística não identificada
                 </Badge>
               ) : (
                 <Badge variant="outline">Sem entregador</Badge>

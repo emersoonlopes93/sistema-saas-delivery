@@ -143,24 +143,52 @@ export interface Nine9FoodNormalizedOrderItem {
   modifiers: Nine9FoodNormalizedModifier[];
 }
 
+export interface Nine9FoodStructuredAddress {
+  formatted?: string | null;
+  street?: string | null;
+  number?: string | null;
+  complement?: string | null;
+  neighborhood?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zipCode?: string | null;
+  reference?: string | null;
+  privacyProtected?: boolean;
+  source?: string;
+}
+
 export interface Nine9FoodNormalizedOrderPayload {
   externalOrderId: string;
   displayId?: string | null;
   externalStatus?: string | null;
   fulfillmentType: 'delivery' | 'pickup';
-  deliveryOwnership?: 'platform' | 'merchant' | 'unknown';
-  paymentType: 'platform_online' | 'store_cash' | 'store_pos_card';
+  deliveryOwnership?: 'marketplace' | 'merchant' | 'unknown';
+  deliveryOwnershipSource?: 'official_api' | 'webhook_event' | 'unavailable';
+  deliveryOwnershipEvidence?: Record<string, unknown> | null;
+  paymentType: 'platform_online' | 'store_cash' | 'store_pos_card' | 'unknown';
   paymentMethod: 'cash' | 'card' | 'pix';
+  externalPaymentStatus?: 'paid' | 'pending' | 'unknown';
+  collectionResponsibility?: 'marketplace' | 'merchant' | 'unknown';
   customerName: string;
   customerPhone?: string | null;
   deliveryAddressText?: string | null;
+  deliveryAddressStructured?: Nine9FoodStructuredAddress | null;
   notes?: string | null;
   cancellationReason?: string | null;
   subtotalCents: number;
   deliveryFeeCents: number;
+  serviceFeeCents?: number | null;
   discountCents: number;
+  merchantFundedDiscountCents?: number | null;
+  platformFundedDiscountCents?: number | null;
   totalCents: number;
-  platformFeeCents: number;
+  customerPaidCents?: number | null;
+  amountToCollectCents?: number | null;
+  platformCommissionCents?: number | null;
+  expectedPayoutCents?: number | null;
+  confirmedPayoutCents?: number | null;
+  platformFeeCents?: number | null;
+  financialSnapshot?: Record<string, unknown> | null;
   items: Nine9FoodNormalizedOrderItem[];
 }
 
@@ -176,7 +204,8 @@ export interface Parsed99FoodInboundEvent {
   eventType: Inbound99FoodEventType;
   nativeType?: string | null;
   deliveryStatusCode?: string | null;
-  deliveryOwnership?: 'platform' | 'merchant' | 'unknown';
+  deliveryOwnership?: 'marketplace' | 'merchant' | 'unknown';
+  deliveryOwnershipEvidence?: Record<string, unknown> | null;
   courierArrivedAtStore?: boolean;
   isInformationalOrderEvent?: boolean;
   occurredAt: string;
@@ -1711,33 +1740,88 @@ export class Nine9FoodAdapter {
 
   private mapNativePaymentFields(order: Record<string, unknown>): {
     paymentMethod: 'cash' | 'card' | 'pix';
-    paymentType: 'platform_online' | 'store_cash' | 'store_pos_card';
+    paymentType: 'platform_online' | 'store_cash' | 'store_pos_card' | 'unknown';
+    externalPaymentStatus: 'paid' | 'pending' | 'unknown';
+    collectionResponsibility: 'marketplace' | 'merchant' | 'unknown';
+    payChannelCode: number | null;
+    payTypeCode: number | null;
   } {
     const payChannel = this.numberValue(order.pay_channel);
+    const payType = this.numberValue(order.pay_type);
+
+    // `pay_channel` tem precedência semântica sobre `pay_type` na API oficial 99Food
     if (payChannel !== null) {
       if (payChannel === 153) {
-        return { paymentMethod: 'cash', paymentType: 'store_cash' };
+        return {
+          paymentMethod: 'cash',
+          paymentType: 'store_cash',
+          externalPaymentStatus: 'pending',
+          collectionResponsibility: 'merchant',
+          payChannelCode: payChannel,
+          payTypeCode: payType,
+        };
       }
       if (payChannel === 212 || payChannel === 280) {
-        return { paymentMethod: 'pix', paymentType: 'platform_online' };
+        return {
+          paymentMethod: 'pix',
+          paymentType: 'platform_online',
+          externalPaymentStatus: 'paid',
+          collectionResponsibility: 'marketplace',
+          payChannelCode: payChannel,
+          payTypeCode: payType,
+        };
       }
       if (payChannel === 154 || payChannel === 262 || payChannel === 263) {
-        return { paymentMethod: 'card', paymentType: 'store_pos_card' };
+        return {
+          paymentMethod: 'card',
+          paymentType: 'store_pos_card',
+          externalPaymentStatus: 'pending',
+          collectionResponsibility: 'merchant',
+          payChannelCode: payChannel,
+          payTypeCode: payType,
+        };
       }
       if (payChannel === 150) {
-        return { paymentMethod: 'card', paymentType: 'platform_online' };
+        return {
+          paymentMethod: 'card',
+          paymentType: 'platform_online',
+          externalPaymentStatus: 'paid',
+          collectionResponsibility: 'marketplace',
+          payChannelCode: payChannel,
+          payTypeCode: payType,
+        };
       }
     }
 
-    const payType = this.numberValue(order.pay_type);
     if (payType === 2) {
-      return { paymentMethod: 'cash', paymentType: 'store_cash' };
+      return {
+        paymentMethod: 'cash',
+        paymentType: 'store_cash',
+        externalPaymentStatus: 'pending',
+        collectionResponsibility: 'merchant',
+        payChannelCode: payChannel,
+        payTypeCode: payType,
+      };
     }
     if (payType === 3) {
-      return { paymentMethod: 'card', paymentType: 'store_pos_card' };
+      return {
+        paymentMethod: 'card',
+        paymentType: 'store_pos_card',
+        externalPaymentStatus: 'pending',
+        collectionResponsibility: 'merchant',
+        payChannelCode: payChannel,
+        payTypeCode: payType,
+      };
     }
     if (payType === 1) {
-      return { paymentMethod: 'card', paymentType: 'platform_online' };
+      return {
+        paymentMethod: 'card',
+        paymentType: 'platform_online',
+        externalPaymentStatus: 'paid',
+        collectionResponsibility: 'marketplace',
+        payChannelCode: payChannel,
+        payTypeCode: payType,
+      };
     }
 
     const paymentsObj = this.asRecord(order.payments);
@@ -1748,19 +1832,46 @@ export class Nine9FoodAdapter {
     const pending = this.numberValue(paymentsObj?.pending) ?? 0;
 
     if (methodNames.includes('CASH')) {
-      return { paymentMethod: 'cash', paymentType: 'store_cash' };
+      return {
+        paymentMethod: 'cash',
+        paymentType: 'store_cash',
+        externalPaymentStatus: 'pending',
+        collectionResponsibility: 'merchant',
+        payChannelCode: payChannel,
+        payTypeCode: payType,
+      };
     }
     if (methodNames.includes('PIX')) {
-      return { paymentMethod: 'pix', paymentType: 'platform_online' };
+      return {
+        paymentMethod: 'pix',
+        paymentType: 'platform_online',
+        externalPaymentStatus: 'paid',
+        collectionResponsibility: 'marketplace',
+        payChannelCode: payChannel,
+        payTypeCode: payType,
+      };
     }
     if (methodNames.some((m) => m.includes('CREDIT') || m.includes('DEBIT') || m.includes('CARD'))) {
+      const storeCollect = pending > 0;
       return {
         paymentMethod: 'card',
-        paymentType: pending > 0 ? 'store_pos_card' : 'platform_online',
+        paymentType: storeCollect ? 'store_pos_card' : 'platform_online',
+        externalPaymentStatus: storeCollect ? 'pending' : 'paid',
+        collectionResponsibility: storeCollect ? 'merchant' : 'marketplace',
+        payChannelCode: payChannel,
+        payTypeCode: payType,
       };
     }
 
-    return { paymentMethod: 'pix', paymentType: 'platform_online' };
+    // Nunca presumir pagamento online confirmado quando `pay_channel` e `pay_type` são ausentes ou desconhecidos
+    return {
+      paymentMethod: 'pix',
+      paymentType: 'unknown',
+      externalPaymentStatus: 'unknown',
+      collectionResponsibility: 'unknown',
+      payChannelCode: payChannel,
+      payTypeCode: payType,
+    };
   }
 
   private normalizeNativeSubItems(
@@ -1819,6 +1930,46 @@ export class Nine9FoodAdapter {
           unitPriceCents: unitCents,
         };
       });
+  }
+
+  private extractStructuredNativeAddress(
+    address: Record<string, unknown> | null,
+  ): Nine9FoodStructuredAddress | null {
+    if (!address) return null;
+    const rawValues = [
+      this.readString(address, ['poi_address', 'formattedAddress']),
+      this.readString(address, ['street_name', 'street']),
+      this.readString(address, ['street_number', 'house_number', 'number']),
+      this.readString(address, ['district', 'neighborhood']),
+    ];
+    const hasMaskedRaw = rawValues.some((v) => Boolean(v && this.isPrivacyProtectedName(v)));
+    const clean = (val: string | null) =>
+      val && !this.isPrivacyProtectedName(val) ? val.trim() : null;
+
+    const poi = clean(this.readString(address, ['poi_address', 'formattedAddress']));
+    const street = clean(this.readString(address, ['street_name', 'street']));
+    const number = clean(this.readString(address, ['street_number', 'house_number', 'number']));
+    const complement = clean(this.readString(address, ['complement']));
+    const neighborhood = clean(this.readString(address, ['district', 'neighborhood']));
+    const city = clean(this.readString(address, ['city']));
+    const state = clean(this.readString(address, ['state']));
+    const zipCode = clean(this.readString(address, ['postal_code', 'postalCode', 'zipCode', 'cep']));
+    const reference = clean(this.readString(address, ['reference']));
+
+    const formatted = this.formatNativeAddress(address);
+    return {
+      formatted,
+      street: street ?? poi,
+      number,
+      complement,
+      neighborhood,
+      city,
+      state,
+      zipCode,
+      reference,
+      privacyProtected: hasMaskedRaw || !formatted || formatted === 'Endereço protegido pela 99Food',
+      source: '99food',
+    };
   }
 
   private formatNativeAddress(address: Record<string, unknown> | null): string | null {
@@ -1911,12 +2062,23 @@ export class Nine9FoodAdapter {
       const payment = this.mapNativePaymentFields(order);
       const typeStr = this.readString(order, ['type'])?.toUpperCase();
       const deliveredBy = this.readString(delivery, ['deliveredBy', 'delivered_by'])?.toUpperCase();
-      const odDeliveryOwnership: 'platform' | 'merchant' | 'unknown' =
+      const odDeliveryOwnership: 'marketplace' | 'merchant' | 'unknown' =
         deliveredBy === 'MERCHANT' || deliveredBy === 'STORE'
           ? 'merchant'
           : deliveredBy === 'MARKETPLACE' || deliveredBy === 'PLATFORM'
-            ? 'platform'
+            ? 'marketplace'
             : 'unknown';
+      const odOwnershipSource: 'official_api' | 'unavailable' =
+        odDeliveryOwnership === 'unknown' ? 'unavailable' : 'official_api';
+      const odStructuredAddr = this.extractStructuredNativeAddress(deliveryAddr);
+      const odDeliveryFeeCents =
+        this.toIntCents(this.asRecord(totalObj?.deliveryFee)?.value !== undefined
+          ? Math.round((this.numberValue(this.asRecord(totalObj?.deliveryFee)?.value) ?? 0) * 100)
+          : totalObj?.deliveryFee) ?? 0;
+      const odDiscountCents =
+        this.toIntCents(this.asRecord(totalObj?.discount)?.value !== undefined
+          ? Math.round((this.numberValue(this.asRecord(totalObj?.discount)?.value) ?? 0) * 100)
+          : totalObj?.discount) ?? 0;
       const rawCustomerName =
         [this.readString(customer, ['firstName', 'name']), this.readString(customer, ['lastName'])]
           .filter((v): v is string => Boolean(v && !this.isPrivacyProtectedName(v)))
@@ -1929,18 +2091,71 @@ export class Nine9FoodAdapter {
         externalStatus: this.readIdentifier(order, ['status']),
         fulfillmentType: typeStr === 'TAKEOUT' || typeStr === 'PICKUP' ? 'pickup' : 'delivery',
         deliveryOwnership: odDeliveryOwnership,
+        deliveryOwnershipSource: odOwnershipSource,
+        deliveryOwnershipEvidence: {
+          provider: '99food',
+          deliveredBy: deliveredBy ?? null,
+          detectedAt: new Date().toISOString(),
+        },
         paymentType: payment.paymentType,
         paymentMethod: payment.paymentMethod,
+        externalPaymentStatus: payment.externalPaymentStatus,
+        collectionResponsibility: payment.collectionResponsibility,
         customerName: rawCustomerName,
         customerPhone: this.readString(phone, ['number']) ?? this.readString(customer, ['phoneNumber']),
-        deliveryAddressText: this.formatNativeAddress(deliveryAddr),
+        deliveryAddressText: odStructuredAddr?.formatted ?? this.formatNativeAddress(deliveryAddr),
+        deliveryAddressStructured: odStructuredAddr,
         notes: this.readString(order, ['extraInfo', 'remark', 'notes']),
         cancellationReason: cancellationReason ?? null,
         subtotalCents,
-        deliveryFeeCents: 0,
-        discountCents: 0,
+        deliveryFeeCents: odDeliveryFeeCents,
+        serviceFeeCents: null,
+        discountCents: odDiscountCents,
+        merchantFundedDiscountCents: null,
+        platformFundedDiscountCents: null,
         totalCents,
-        platformFeeCents: 0,
+        customerPaidCents:
+          payment.collectionResponsibility === 'marketplace' ? totalCents : null,
+        amountToCollectCents:
+          payment.collectionResponsibility === 'marketplace'
+            ? 0
+            : payment.collectionResponsibility === 'merchant'
+              ? totalCents
+              : null,
+        platformCommissionCents: null,
+        expectedPayoutCents: null,
+        confirmedPayoutCents: null,
+        platformFeeCents: null,
+        financialSnapshot: {
+          provider: '99food',
+          grossItemsCents: subtotalCents,
+          deliveryFeeCents: odDeliveryFeeCents,
+          serviceFeeCents: null,
+          totalDiscountCents: odDiscountCents,
+          merchantFundedDiscountCents: null,
+          platformFundedDiscountCents: null,
+          customerPayableCents: totalCents,
+          customerPaidCents:
+            payment.collectionResponsibility === 'marketplace' ? totalCents : null,
+          amountToCollectCents:
+            payment.collectionResponsibility === 'marketplace'
+              ? 0
+              : payment.collectionResponsibility === 'merchant'
+                ? totalCents
+                : null,
+          platformCommissionCents: null,
+          expectedPayoutCents: null,
+          confirmedPayoutCents: null,
+          collectionResponsibility: payment.collectionResponsibility,
+          externalPaymentStatus: payment.externalPaymentStatus,
+          reconciliationStatus:
+            payment.collectionResponsibility === 'marketplace'
+              ? 'pending_settlement'
+              : payment.collectionResponsibility === 'merchant'
+                ? 'not_applicable'
+                : 'unknown',
+          commissionRateAvailable: false,
+        },
         items: odItems,
       };
     }
@@ -1951,8 +2166,10 @@ export class Nine9FoodAdapter {
     const address = this.asRecord(order.receive_address);
     const customerObj = this.asRecord(order.customer);
     const deliveryType = this.numberValue(order.delivery_type);
-    const deliveryOwnership: 'platform' | 'merchant' | 'unknown' =
-      deliveryType === 1 ? 'platform' : deliveryType === 2 ? 'merchant' : 'unknown';
+    const deliveryOwnership: 'marketplace' | 'merchant' | 'unknown' =
+      deliveryType === 1 ? 'marketplace' : deliveryType === 2 ? 'merchant' : 'unknown';
+    const deliveryOwnershipSource: 'official_api' | 'unavailable' =
+      deliveryOwnership === 'unknown' ? 'unavailable' : 'official_api';
     const typeUpper = this.readString(order, ['type'])?.toUpperCase();
     const fulfillmentType: 'delivery' | 'pickup' =
       deliveryType === 3 || typeUpper === 'TAKEOUT' || typeUpper === 'PICKUP'
@@ -2037,15 +2254,63 @@ export class Nine9FoodAdapter {
     const deliveryDiscount = this.toIntCents(price?.delivery_discount) ?? 0;
     const couponDiscount = this.toIntCents(otherFees?.coupon_discount) ?? 0;
     const discountCents = Math.max(0, itemDiscount + deliveryDiscount + couponDiscount);
-    // Nunca inventar porcentagem fictícia quando `service_price` vier ausente; usar valor explícito ou 0
-    const platformFeeCents = Math.max(0, this.toIntCents(otherFees?.service_price) ?? 0);
+
+    // `others_fees.service_price` é taxa de serviço ao cliente/pedido, NÃO comissão do marketplace.
+    const serviceFeeCents = this.toIntCents(otherFees?.service_price);
+    const promotions = Array.isArray(order.promotions) ? order.promotions : null;
+    const merchantFundedDiscountCents = promotions
+      ? promotions.reduce((acc, promo) => {
+          const rec = this.asRecord(promo);
+          return acc + Math.max(0, this.toIntCents(rec?.shop_subside_price) ?? 0);
+        }, 0)
+      : null;
+    const platformFundedDiscountCents =
+      merchantFundedDiscountCents !== null
+        ? Math.max(0, discountCents - merchantFundedDiscountCents)
+        : null;
+
+    const realPayPriceCents = this.toIntCents(price?.real_pay_price);
+    const customerNeedPayingCents = this.toIntCents(price?.customer_need_paying_money);
+    const shopPaidMoneyCents = this.toIntCents(price?.shop_paid_money);
+    const expectedPayoutCents = this.toIntCents(price?.real_price);
+
+    const payment = this.mapNativePaymentFields(order);
+    const isCodCash = payment.paymentType === 'store_cash' || payment.payTypeCode === 2;
+    let amountToCollectCents: number | null = null;
+    if (payment.collectionResponsibility === 'marketplace') {
+      amountToCollectCents = 0;
+    } else if (payment.collectionResponsibility === 'merchant') {
+      if (isCodCash) {
+        if (deliveryType === 1) {
+          amountToCollectCents = shopPaidMoneyCents ?? customerNeedPayingCents ?? null;
+        } else if (deliveryType === 2) {
+          amountToCollectCents = customerNeedPayingCents ?? realPayPriceCents ?? null;
+        } else {
+          amountToCollectCents =
+            shopPaidMoneyCents !== null &&
+            customerNeedPayingCents !== null &&
+            shopPaidMoneyCents === customerNeedPayingCents
+              ? customerNeedPayingCents
+              : null;
+        }
+      } else {
+        amountToCollectCents = customerNeedPayingCents ?? realPayPriceCents ?? null;
+      }
+    }
+
     const totalCents =
-      this.toIntCents(price?.customer_need_paying_money) ??
-      this.toIntCents(price?.real_pay_price) ??
-      this.toIntCents(price?.real_price) ??
+      realPayPriceCents ??
+      customerNeedPayingCents ??
       Math.max(0, subtotalCents + deliveryFeeCents - discountCents);
 
-    const nameCandidates = [
+    const customerPaidCents =
+      realPayPriceCents !== null
+        ? realPayPriceCents
+        : payment.externalPaymentStatus === 'paid'
+          ? totalCents
+          : null;
+
+    const customerNameCandidates = [
       this.readString(address, ['name']),
       [
         this.readString(address, ['first_name', 'firstName']),
@@ -2056,36 +2321,86 @@ export class Nine9FoodAdapter {
       this.readString(customerObj, ['name']),
     ].filter((v): v is string => Boolean(v && v.trim() && !this.isPrivacyProtectedName(v)));
 
-    const customerName = nameCandidates[0]?.trim() || 'Cliente 99Food';
+    const customerName = customerNameCandidates[0]?.trim() || 'Cliente 99Food';
     const rawPhone =
       this.readString(address, ['phone', 'virtual_phone_number', 'mobile']) ??
       this.readString(customerObj, ['phone']);
     const customerPhone =
       rawPhone && !this.isPrivacyProtectedName(rawPhone) ? rawPhone : null;
 
-    const payment = this.mapNativePaymentFields(order);
+    const structuredAddr =
+      fulfillmentType === 'delivery' ? this.extractStructuredNativeAddress(address) : null;
     const orderIndex = this.readIdentifier(order, ['order_index', 'displayId']);
+    const reconciliationStatus =
+      payment.collectionResponsibility === 'marketplace'
+        ? expectedPayoutCents !== null
+          ? 'estimated'
+          : 'pending_settlement'
+        : payment.collectionResponsibility === 'merchant'
+          ? 'not_applicable'
+          : 'unknown';
 
     return {
       externalOrderId,
       displayId: orderIndex,
       externalStatus: this.readIdentifier(order, ['status']),
       fulfillmentType,
-      deliveryOwnership,
+      deliveryOwnership: fulfillmentType === 'delivery' ? deliveryOwnership : undefined,
+      deliveryOwnershipSource: fulfillmentType === 'delivery' ? deliveryOwnershipSource : undefined,
+      deliveryOwnershipEvidence:
+        fulfillmentType === 'delivery'
+          ? {
+              provider: '99food',
+              rawDeliveryType: deliveryType,
+              detectedAt: new Date().toISOString(),
+            }
+          : null,
       paymentType: payment.paymentType,
       paymentMethod: payment.paymentMethod,
+      externalPaymentStatus: payment.externalPaymentStatus,
+      collectionResponsibility: payment.collectionResponsibility,
       customerName,
       customerPhone,
-      deliveryAddressText:
-        fulfillmentType === 'delivery' ? this.formatNativeAddress(address) : null,
+      deliveryAddressText: structuredAddr?.formatted ?? null,
+      deliveryAddressStructured: structuredAddr,
       notes: this.readString(order, ['remark', 'extraInfo', 'notes']),
       cancellationReason:
         cancellationReason ?? this.readString(order, ['cancel_reason', 'reason']),
       subtotalCents,
       deliveryFeeCents,
+      serviceFeeCents,
       discountCents,
+      merchantFundedDiscountCents,
+      platformFundedDiscountCents,
       totalCents,
-      platformFeeCents,
+      customerPaidCents,
+      amountToCollectCents,
+      // Comissão oficial não vem no payload de pedido da 99Food -> null explícito
+      platformCommissionCents: null,
+      expectedPayoutCents,
+      confirmedPayoutCents: null,
+      platformFeeCents: null,
+      financialSnapshot: {
+        provider: '99food',
+        grossItemsCents: subtotalCents,
+        deliveryFeeCents,
+        serviceFeeCents,
+        totalDiscountCents: discountCents,
+        merchantFundedDiscountCents,
+        platformFundedDiscountCents,
+        customerPayableCents: customerNeedPayingCents ?? totalCents,
+        customerPaidCents,
+        amountToCollectCents,
+        platformCommissionCents: null,
+        expectedPayoutCents,
+        confirmedPayoutCents: null,
+        payChannelCode: payment.payChannelCode,
+        payTypeCode: payment.payTypeCode,
+        collectionResponsibility: payment.collectionResponsibility,
+        externalPaymentStatus: payment.externalPaymentStatus,
+        reconciliationStatus,
+        commissionRateAvailable: false,
+      },
       items,
     };
   }
@@ -2404,8 +2719,8 @@ export class Nine9FoodAdapter {
     let isInformationalOrderEvent = false;
 
     const rawDeliveryType = this.numberValue(extractedOrder?.delivery_type ?? data.delivery_type);
-    const nativeDeliveryOwnership: 'platform' | 'merchant' | 'unknown' =
-      rawDeliveryType === 1 ? 'platform' : rawDeliveryType === 2 ? 'merchant' : 'unknown';
+    const nativeDeliveryOwnership: 'marketplace' | 'merchant' | 'unknown' =
+      rawDeliveryType === 1 ? 'marketplace' : rawDeliveryType === 2 ? 'merchant' : 'unknown';
 
     if (rawTypeLower === 'ordernew') {
       mappedType = 'ORDER_CREATED';
@@ -2431,9 +2746,10 @@ export class Nine9FoodAdapter {
         (dsNum !== null ? String(dsNum) : '')
       ).toUpperCase();
       deliveryStatusCode = dsNum !== null ? String(dsNum) : dsStr || null;
+      // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma
       courierArrivedAtStore =
         (dsNum === 130 || dsStr === '130' || /ARRIVED_AT_SHOP|COURIER_ARRIVED/.test(dsStr)) &&
-        nativeDeliveryOwnership !== 'merchant';
+        nativeDeliveryOwnership === 'marketplace';
 
       const osNum = this.numberValue(data.order_status ?? data.orderStatus ?? extractedOrder?.order_status);
       if (osNum === 120) {
@@ -2492,15 +2808,25 @@ export class Nine9FoodAdapter {
             externalOrderId,
             fulfillmentType: 'delivery',
             deliveryOwnership: nativeDeliveryOwnership,
-            paymentType: 'platform_online',
+            deliveryOwnershipSource:
+              nativeDeliveryOwnership === 'unknown' ? 'unavailable' : 'webhook_event',
+            deliveryOwnershipEvidence: {
+              provider: '99food',
+              rawDeliveryType,
+              deliveryStatusCode,
+              detectedAt: occurredAt,
+            },
+            paymentType: 'unknown',
             paymentMethod: 'pix',
+            externalPaymentStatus: 'unknown',
+            collectionResponsibility: 'unknown',
             customerName: 'Cliente 99Food',
             cancellationReason: cancelReason,
             subtotalCents: 0,
             deliveryFeeCents: 0,
             discountCents: 0,
             totalCents: 0,
-            platformFeeCents: 0,
+            platformFeeCents: null,
             items: [],
           }
         : null;
@@ -2513,6 +2839,12 @@ export class Nine9FoodAdapter {
       nativeType: rawType,
       deliveryStatusCode,
       deliveryOwnership: orderPayload?.deliveryOwnership ?? nativeDeliveryOwnership,
+      deliveryOwnershipEvidence: orderPayload?.deliveryOwnershipEvidence ?? {
+        provider: '99food',
+        rawDeliveryType,
+        deliveryStatusCode,
+        detectedAt: occurredAt,
+      },
       courierArrivedAtStore,
       isInformationalOrderEvent,
       occurredAt,

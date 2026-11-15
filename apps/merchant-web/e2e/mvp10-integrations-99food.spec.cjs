@@ -211,6 +211,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
       externalOrderId: extOrderId,
       displayId: '99F-001',
       fulfillmentType: 'delivery',
+      deliveryOwnership: 'marketplace',
       paymentType: 'platform_online',
       paymentMethod: 'pix',
       customerName: 'Cliente Teste 99Food',
@@ -388,30 +389,28 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden({ timeout: 15000 });
 
-  // Responsividade mobile do Hub (390px)
+  // Responsividade mobile do Hub (390px) — aguarda transition-[padding] do shell concluir após resize
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('button', { name: 'Gerenciar' })).toBeVisible();
-  const overflowCheck = await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => {
-            const offenders = Array.from(document.querySelectorAll('body *'))
-              .filter((el) => {
-                const r = el.getBoundingClientRect();
-                return r.width > 0 && r.right > window.innerWidth + 2;
-              })
-              .slice(0, 5)
-              .map((el) => `${el.tagName}.${el.className}`);
-            resolve({
-              scrollWidth: document.documentElement.scrollWidth,
-              clientWidth: document.documentElement.clientWidth,
-              offenders,
-            });
-          }),
-        );
-      }),
-  );
+  const readOverflow = () =>
+    page.evaluate(() => {
+      const offenders = Array.from(document.querySelectorAll('body *'))
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.right > window.innerWidth + 2;
+        })
+        .slice(0, 5)
+        .map((el) => `${el.tagName}.${el.className}`);
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        offenders,
+      };
+    });
+  await expect
+    .poll(async () => (await readOverflow()).scrollWidth, { timeout: 3000 })
+    .toBeLessThanOrEqual(392);
+  const overflowCheck = await readOverflow();
   expect(overflowCheck.offenders, `Overflow elements at 390px: ${JSON.stringify(overflowCheck)}`).toEqual([]);
   expect(overflowCheck.scrollWidth).toBeLessThanOrEqual(overflowCheck.clientWidth + 2);
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -466,9 +465,14 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   await importedCard.getByText('1× Pizza Calabresa 99Food').click();
   const detailDialog = page.getByRole('dialog');
   await expect(detailDialog).toBeVisible({ timeout: 15000 });
-  await expect(detailDialog.getByText('Entrega parceira 99Food (logística da plataforma)')).toBeVisible();
+  await expect(detailDialog.getByText('Entrega parceira 99Food')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(detailDialog).toBeHidden({ timeout: 15000 });
+
+  // Pedido sem definição logística automática mostra "Logística não identificada"
+  await expect(page.getByTestId(`order-unknown-delivery-${unmappedOrderNumber}`)).toHaveText(
+    'Logística não identificada',
+  );
 
   // Teclado (Enter) no card focado também abre o detalhe
   await importedCard.focus();
@@ -576,7 +580,7 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
       externalOrderId: jumpExtOrderId,
       displayId: '99F-JMP',
       fulfillmentType: 'delivery',
-      deliveryOwnership: 'platform',
+      deliveryOwnership: 'marketplace',
       paymentType: 'platform_online',
       paymentMethod: 'pix',
       customerName: 'Cliente Salto Entregue',

@@ -498,3 +498,138 @@ test('FinanceController applies finance module and RBAC permissions metadata', (
   assert.deepEqual(managePerms, [Permissions.FINANCE_MANAGE]);
 });
 
+test('FinanceService separates 99Food unknown payments, marketplace online payouts, COD amount_to_collect_cents, and merchant-funded discounts', async () => {
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') {
+          return makeQueryBuilder({ data: { settings: {} }, error: null });
+        }
+        if (table === 'orders') {
+          return makeQueryBuilder({
+            data: [
+              // 1. Plataforma online pago (expected_payout_cents = 3600)
+              {
+                id: 'ord-99-online',
+                order_number: 201,
+                source: '99food',
+                payment_method: 'pix',
+                payment_status: 'paid',
+                operational_status: 'delivered',
+                subtotal_cents: 4000,
+                discount_cents: 1000, // cupom plataforma
+                merchant_funded_discount_cents: 0,
+                platform_funded_discount_cents: 1000,
+                delivery_fee_cents: 0,
+                total_cents: 3000,
+                external_payment_type: 'platform_online',
+                external_payment_status: 'paid',
+                collection_responsibility: 'marketplace',
+                amount_to_collect_cents: null,
+                expected_payout_cents: 3600,
+                confirmed_payout_cents: null,
+                platform_fee_cents: null,
+                platform_commission_cents: null,
+                service_fee_cents: 105,
+                created_at: '2026-11-10T14:00:00Z',
+              },
+              // 2. COD delivery_type=1 (shop_paid_money = 2800 < total = 3500)
+              {
+                id: 'ord-99-cod',
+                order_number: 202,
+                source: '99food',
+                payment_method: 'cash',
+                payment_status: 'pending',
+                operational_status: 'accepted',
+                subtotal_cents: 3500,
+                discount_cents: 500,
+                merchant_funded_discount_cents: 500,
+                platform_funded_discount_cents: 0,
+                delivery_fee_cents: 0,
+                total_cents: 3000,
+                external_payment_type: 'store_cash',
+                external_payment_status: 'pending',
+                collection_responsibility: 'merchant',
+                amount_to_collect_cents: 2800,
+                expected_payout_cents: null,
+                confirmed_payout_cents: null,
+                platform_fee_cents: null,
+                platform_commission_cents: null,
+                service_fee_cents: null,
+                created_at: '2026-11-10T15:00:00Z',
+              },
+              // 3. Unknown payment_status NÃO entra em expectedInflows
+              {
+                id: 'ord-99-unknown',
+                order_number: 203,
+                source: '99food',
+                payment_method: 'pix',
+                payment_status: 'pending',
+                operational_status: 'accepted',
+                subtotal_cents: 5000,
+                discount_cents: 0,
+                merchant_funded_discount_cents: 0,
+                delivery_fee_cents: 0,
+                total_cents: 5000,
+                external_payment_type: 'unknown',
+                external_payment_status: 'unknown',
+                collection_responsibility: 'unknown',
+                amount_to_collect_cents: null,
+                expected_payout_cents: null,
+                created_at: '2026-11-10T16:00:00Z',
+              },
+            ],
+            error: null,
+          });
+        }
+        if (
+          table === 'payment_events' ||
+          table === 'finance_receivable_settlements' ||
+          table === 'finance_payable_settlements' ||
+          table === 'finance_manual_receivables' ||
+          table === 'finance_payables' ||
+          table === 'cash_movements' ||
+          table === 'inventory_movements' ||
+          table === 'order_inventory_consumptions'
+        ) {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+
+  const cashFlow = await service.getCashFlow(
+    'ten-1',
+    'sto-1',
+    { period: 'current_month' },
+    new Date('2026-11-13T12:00:00Z'),
+  );
+  // Apenas ord-99-cod (2800) entra em expectedInflowsCents; ord-99-unknown é excluído e platform_online não dobra
+  assert.equal(cashFlow.summary.expectedInflowsCents, 2800);
+
+  const dre = await service.getDre('ten-1', 'sto-1', { period: 'current_month' }, new Date('2026-11-13T12:00:00Z'));
+  // discountsCents soma apenas merchant_funded_discount_cents (500); cupom subsidiado pela plataforma (1000) não reduz margem da loja
+  assert.equal(dre.dre.discountsCents, 500);
+  assert.equal(dre.dre.grossRevenueCents, 12500);
+  assert.equal(dre.dre.netRevenueCents, 12000);
+
+  const receivables = await service.listReceivables(
+    'ten-1',
+    'sto-1',
+    { period: 'current_month', source: 'all', status: 'all', method: 'all', limit: 50, offset: 0 },
+    new Date('2026-11-13T12:00:00Z'),
+  );
+  const onlineRec = receivables.items.find((i: any) => i.orderId === 'ord-99-online');
+  const codRec = receivables.items.find((i: any) => i.orderId === 'ord-99-cod');
+  const unknownRec = receivables.items.find((i: any) => i.orderId === 'ord-99-unknown');
+  assert.equal(onlineRec?.originalAmountCents, 3600);
+  assert.equal(onlineRec?.pendingAmountCents, 3600);
+  assert.equal(codRec?.originalAmountCents, 2800);
+  assert.equal(codRec?.pendingAmountCents, 2800);
+  assert.equal(unknownRec?.status, 'unknown');
+  assert.equal(unknownRec?.pendingAmountCents, 0);
+});
+

@@ -523,7 +523,7 @@ export class OrdersService {
     let query = this.db
       .from('orders')
       .select(
-        'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,platform_fee_cents,platform_net_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)',
+        'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,financial_reconciliation_status,platform_fee_cents,platform_net_cents,service_fee_cents,platform_commission_cents,expected_payout_cents,confirmed_payout_cents,customer_paid_cents,amount_to_collect_cents,merchant_funded_discount_cents,platform_funded_discount_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)',
         { count: 'exact' }
       )
       .eq('tenant_id', tenantId)
@@ -690,7 +690,7 @@ export class OrdersService {
     while (true) {
       const { data, error } = await this.db
         .from('orders')
-        .select('created_at,total_cents,operational_status,payment_status,fulfillment_type')
+        .select('created_at,total_cents,operational_status,payment_status,fulfillment_type,external_payment_status,collection_responsibility,amount_to_collect_cents')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .gte('created_at', rangeStart.toISOString())
@@ -724,11 +724,19 @@ export class OrdersService {
           refundedTotalCents += totalCents;
         } else if (opStatus === 'canceled' || payStatus === 'canceled') {
           canceledPaymentTotalCents += totalCents;
+        } else if (row.external_payment_status === 'unknown') {
+          // Pagamento não informado pela plataforma não entra como pago nem distorce projeção pendente
         } else if (payStatus === 'paid') {
           paidTotalCents += totalCents;
           paidOrdersCount += 1;
         } else {
-          pendingPaymentTotalCents += totalCents;
+          const pendingCollect =
+            row.collection_responsibility === 'merchant' &&
+            row.amount_to_collect_cents !== null &&
+            row.amount_to_collect_cents !== undefined
+              ? Number(row.amount_to_collect_cents)
+              : totalCents;
+          pendingPaymentTotalCents += pendingCollect;
           pendingPaymentOrdersCount += 1;
         }
 
@@ -805,5 +813,99 @@ export class OrdersService {
         .catch(() => undefined);
     }
     return data;
+  }
+
+  async updateDeliveryOwnership(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorId: string,
+    input: { deliveryOwnership: 'merchant' | 'marketplace'; reason?: string },
+  ) {
+    const { data: order, error } = await this.db
+      .from('orders')
+      .select('id,source,external_provider,fulfillment_type,operational_status,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,delivery_zone_name')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar o pedido.');
+    }
+    if (!order) {
+      throw new NotFoundException('Pedido não encontrado nesta loja.');
+    }
+    if (order.fulfillment_type !== 'delivery') {
+      throw new BadRequestException('Apenas pedidos de entrega permitem definir responsabilidade logística.');
+    }
+    if (order.operational_status === 'delivered' || order.operational_status === 'canceled') {
+      throw new ConflictException('Não é possível alterar responsabilidade logística de pedido concluído ou cancelado.');
+    }
+
+    const providerLabel =
+      order.external_provider === 'ifood' || order.source === 'ifood'
+        ? 'ifood'
+        : order.external_provider === '99food' || order.source === '99food'
+          ? '99food'
+          : order.source || 'loja';
+
+    const prevEvidence =
+      order.delivery_ownership_evidence &&
+      typeof order.delivery_ownership_evidence === 'object' &&
+      !Array.isArray(order.delivery_ownership_evidence)
+        ? (order.delivery_ownership_evidence as Record<string, unknown>)
+        : {};
+
+    const nextZoneName =
+      input.deliveryOwnership === 'merchant'
+        ? `Entrega própria (${providerLabel})`
+        : `Entrega parceira (${providerLabel})`;
+
+    const nowIso = new Date().toISOString();
+    const { data: updated, error: updateErr } = await this.db
+      .from('orders')
+      .update({
+        delivery_ownership: input.deliveryOwnership,
+        delivery_ownership_source: 'operator_manual',
+        delivery_ownership_evidence: {
+          ...prevEvidence,
+          operatorDecision: input.deliveryOwnership,
+          operatorNote: input.reason ?? null,
+          updatedAt: nowIso,
+        },
+        delivery_ownership_updated_at: nowIso,
+        delivery_ownership_updated_by: actorId,
+        delivery_zone_name: nextZoneName,
+        updated_at: nowIso,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', orderId)
+      .select('id,delivery_ownership,delivery_ownership_source,delivery_zone_name')
+      .single();
+
+    if (updateErr || !updated) {
+      throw new InternalServerErrorException('Não foi possível salvar a identificação logística do pedido.');
+    }
+
+    await this.db.from('audit_logs').insert({
+      tenant_id: tenantId,
+      user_id: actorId,
+      action: 'ORDER_DELIVERY_OWNERSHIP_UPDATED',
+      entity_type: 'orders',
+      entity_id: orderId,
+      old_values: {
+        delivery_ownership: order.delivery_ownership ?? null,
+        delivery_ownership_source: order.delivery_ownership_source ?? null,
+      },
+      new_values: {
+        delivery_ownership: input.deliveryOwnership,
+        delivery_ownership_source: 'operator_manual',
+        reason: input.reason ?? null,
+      },
+    });
+
+    return updated;
   }
 }

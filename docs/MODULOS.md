@@ -75,5 +75,5 @@ Aplicação independente para descoberta de produtos, personalização e carrinh
 Incremento **planejado** (ainda não implementado) acoplado aos módulos `orders` e `integrations`:
 
 - **Catálogo de eventos:** `order.created`, `order.canceled`, `courier.arrived` e `integration.degraded`, com perfis sonoros e visuais configuráveis.
-- **Sinalização de entregador de plataforma (`MARKETPLACE_COURIER_ARRIVED`):** disparo previsto quando `deliveryOwnership === 'platform'` e o gateway externo sinalizar `deliveryStatus === '130'` (entregador no local/coleta da 99Food). Os metadados logísticos já estão preservados pelo MVP-10.2 em `integration_external_orders.raw_payload_sanitized.logistics`.
+- **Sinalização de entregador de plataforma (`MARKETPLACE_COURIER_ARRIVED`):** disparo previsto quando `deliveryOwnership === 'marketplace'` e o gateway externo sinalizar `deliveryStatus === '130'` (entregador no local/coleta da 99Food). Os metadados logísticos já estão preservados pelo MVP-10.2 em `integration_external_orders.raw_payload_sanitized.logistics`.
 - **Governança operacional:** preferências persistidas por loja/usuário, deduplicação multi-aba, políticas configuráveis de repetição e *snooze*, e contratos agnósticos prontos para 99Food e futuro conector iFood.

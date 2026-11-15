@@ -2600,6 +2600,18 @@ export class IntegrationsService {
               processedCount += 1;
               if (!importRes.idempotentHit) importedCount += 1;
             }
+          } else if (evRow.event_type && evRow.event_type !== 'ORDER_CREATED') {
+            const rec = await this.recoverIgnoredStatusTransitionEvent(evRow, actorUserId);
+            if (rec.recovered) {
+              results.push({
+                eventId: String(evRow.id),
+                externalEventId: String(evRow.external_event_id),
+                status: rec.status,
+                orderId: rec.orderId,
+                idempotentHit: false,
+              });
+              processedCount += 1;
+            }
           }
         }
       }
@@ -2896,7 +2908,9 @@ export class IntegrationsService {
               actorUserId,
             });
             results.push(r);
-            ackCandidates.push({ id: evId, eventType: evType });
+            if (r && r.status !== 'failed') {
+              ackCandidates.push({ id: evId, eventType: evType });
+            }
           }
           continue;
         }
@@ -2949,7 +2963,7 @@ export class IntegrationsService {
             : typeof (rawEv as any).eventId === 'string' && (rawEv as any).eventId
               ? String((rawEv as any).eventId)
               : null;
-        if (rawAckId) {
+        if (rawAckId && r && r.status !== 'failed') {
           ackCandidates.push({
             id: rawAckId,
             orderId: parsedEv.externalOrderId ?? null,
@@ -3208,7 +3222,7 @@ export class IntegrationsService {
     autoAcceptOverride?: boolean;
     nativeType?: string | null;
     deliveryStatusCode?: string | null;
-    deliveryOwnership?: 'platform' | 'merchant' | 'unknown';
+    deliveryOwnership?: 'platform' | 'marketplace' | 'merchant' | 'unknown';
     courierArrivedAtStore?: boolean;
     isInformationalOrderEvent?: boolean;
   }) {
@@ -3326,17 +3340,27 @@ export class IntegrationsService {
               },
             };
             if (params.deliveryStatusCode !== undefined && params.deliveryStatusCode !== null) {
+              const normalizedIncomingOwnership =
+                resolvedDeliveryOwnership === 'platform'
+                  ? 'marketplace'
+                  : resolvedDeliveryOwnership;
+              const prevRawOwnership =
+                typeof prevRaw.deliveryOwnership === 'string'
+                  ? prevRaw.deliveryOwnership === 'platform'
+                    ? 'marketplace'
+                    : prevRaw.deliveryOwnership
+                  : null;
               const ownershipForLogistics =
-                resolvedDeliveryOwnership && resolvedDeliveryOwnership !== 'unknown'
-                  ? resolvedDeliveryOwnership
-                  : (typeof prevRaw.deliveryOwnership === 'string'
-                      ? prevRaw.deliveryOwnership
-                      : 'platform');
+                normalizedIncomingOwnership && normalizedIncomingOwnership !== 'unknown'
+                  ? normalizedIncomingOwnership
+                  : prevRawOwnership && prevRawOwnership !== 'unknown'
+                    ? prevRawOwnership
+                    : 'unknown';
               nextRaw.logistics = {
                 deliveryStatus: params.deliveryStatusCode,
                 deliveryOwnership: ownershipForLogistics,
                 courierArrivedAtStore:
-                  Boolean(params.courierArrivedAtStore) && ownershipForLogistics !== 'merchant',
+                  Boolean(params.courierArrivedAtStore) && ownershipForLogistics === 'marketplace',
                 updatedAt: occurredIso,
               };
             }
@@ -3396,7 +3420,7 @@ export class IntegrationsService {
         };
       }
 
-      const { data: extOrder } = await this.db
+      const { data: extOrder, error: extOrderErr } = await this.db
         .from('integration_external_orders')
         .select('id,order_id,last_event_occurred_at')
         .eq('tenant_id', tenantId)
@@ -3404,6 +3428,12 @@ export class IntegrationsService {
         .eq('provider', '99food')
         .eq('external_order_id', externalOrderId)
         .maybeSingle();
+
+      if (extOrderErr) {
+        throw new ServiceUnavailableException(
+          `Erro de infraestrutura ao consultar vínculo externo do pedido ${externalOrderId}: ${extOrderErr.message}`,
+        );
+      }
 
       if (!extOrder) {
         await this.db
@@ -3424,11 +3454,17 @@ export class IntegrationsService {
         };
       }
 
-      const { data: currentOrder } = await this.db
+      const { data: currentOrder, error: currentOrderErr } = await this.db
         .from('orders')
         .select('id,order_number,operational_status,fulfillment_type,payment_method,payment_status,total_cents')
         .eq('id', extOrder.order_id)
-        .single();
+        .maybeSingle();
+
+      if (currentOrderErr) {
+        throw new ServiceUnavailableException(
+          `Erro de infraestrutura ao consultar pedido vinculado (${extOrder.order_id}): ${currentOrderErr.message}`,
+        );
+      }
 
       if (!currentOrder) {
         throw new NotFoundException('Pedido vinculado não encontrado');
@@ -3503,7 +3539,7 @@ export class IntegrationsService {
           ? params.orderPayload?.cancellationReason || `Cancelado via 99Food (${params.eventType})`
           : `Atualizado via evento ${params.eventType} da 99Food`;
 
-      // IMPORTANTE: reconcilia via RPC/service-role sem re-enfileirar saída para 99Food (evita loop)
+      // Reconcilia exclusivamente via RPC transacional (ZERO fallback em etapas independentes)
       const reconciled = await this.reconcileExternalOrderStatus({
         tenantId,
         storeId,
@@ -3518,6 +3554,13 @@ export class IntegrationsService {
       });
 
       if (!reconciled.ok) {
+        if (reconciled.kind === 'technical_error') {
+          throw new ServiceUnavailableException(
+            reconciled.errorMessage ??
+              'Falha transacional ao reconciliar status externo na base de dados.',
+          );
+        }
+
         await this.db
           .from('integration_events')
           .update({
@@ -3635,7 +3678,10 @@ export class IntegrationsService {
     totalCents?: number | null;
     externalEventId: string;
     reason: string;
-  }): Promise<{ ok: boolean; noOp?: boolean; errorMessage?: string }> {
+  }): Promise<
+    | { ok: true; noOp?: boolean }
+    | { ok: false; kind: 'transition_rejected' | 'technical_error'; errorMessage: string }
+  > {
     const { data: rpcData, error: rpcErr } = await this.db.rpc(
       'reconcile_external_marketplace_order_status',
       {
@@ -3652,107 +3698,40 @@ export class IntegrationsService {
       return { ok: true, noOp: Boolean((rpcData as any).noOp) };
     }
 
-    const rpcMsg = String(rpcErr?.message ?? '');
-    const isMissingRpc =
-      rpcErr?.code === '42883' ||
-      rpcErr?.code === 'PGRST202' ||
-      rpcMsg.includes('reconcile_external_marketplace_order_status') ||
-      rpcMsg.includes('Could not find the function');
+    const rpcMsg = String(rpcErr?.message ?? 'reconcile_rpc_empty_result');
+    const isTransitionRejection =
+      rpcMsg.includes('terminal_order_state') ||
+      rpcMsg.includes('regressive_external_order_transition') ||
+      rpcMsg.includes('invalid_external_order_transition') ||
+      rpcMsg.includes('invalid_external_order_status') ||
+      rpcMsg.includes('non_marketplace_order');
 
-    if (rpcErr && !isMissingRpc) {
-      return { ok: false, errorMessage: rpcMsg };
-    }
-
-    // Fallback seguro em service_role caso a migration da RPC ainda não esteja publicada no banco remoto
-    // ou quando o cliente de banco é um mock de teste unitário.
-    if (params.currentStatus === 'pending' && params.targetStatus !== 'canceled') {
-      const { error: invErr } = await this.db.rpc('apply_order_inventory_consumption', {
-        p_tenant_id: params.tenantId,
-        p_store_id: params.storeId,
-        p_order_id: params.orderId,
-        p_actor_id: null,
-      });
-      if (invErr) {
-        return { ok: false, errorMessage: invErr.message };
-      }
-    }
-
-    if (params.targetStatus === 'canceled' && params.currentStatus !== 'pending') {
-      const { error: revErr } = await this.db.rpc('reverse_order_inventory_consumption', {
-        p_tenant_id: params.tenantId,
-        p_store_id: params.storeId,
-        p_order_id: params.orderId,
-        p_actor_id: null,
-        p_reason: params.reason,
-      });
-      if (revErr) {
-        return { ok: false, errorMessage: revErr.message };
-      }
-    }
-
-    const shouldCancelPayment =
-      params.targetStatus === 'canceled' && params.paymentStatus === 'pending';
-
-    const { data: updatedOrder, error: updErr } = await this.db
-      .from('orders')
-      .update({
-        operational_status: params.targetStatus,
-        ...(shouldCancelPayment ? { payment_status: 'canceled' } : {}),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', params.orderId)
-      .eq('tenant_id', params.tenantId)
-      .eq('store_id', params.storeId)
-      .eq('operational_status', params.currentStatus)
-      .select('id,operational_status')
-      .maybeSingle();
-
-    if (updErr || !updatedOrder) {
+    if (isTransitionRejection) {
       return {
         ok: false,
-        errorMessage: updErr?.message ?? 'stale_order_status',
+        kind: 'transition_rejected',
+        errorMessage: rpcMsg,
       };
     }
 
-    if (shouldCancelPayment) {
-      try {
-        await this.db
-          .from('payment_records')
-          .update({ status: 'canceled', updated_at: new Date().toISOString() })
-          .eq('tenant_id', params.tenantId)
-          .eq('order_id', params.orderId)
-          .eq('status', 'pending');
+    const isMissingRpc =
+      rpcErr?.code === '42883' ||
+      rpcErr?.code === 'PGRST202' ||
+      rpcMsg.includes('Could not find the function') ||
+      (rpcMsg.includes('reconcile_external_marketplace_order_status') &&
+        rpcMsg.toLowerCase().includes('function'));
 
-        await this.db.from('payment_events').insert({
-          tenant_id: params.tenantId,
-          store_id: params.storeId,
-          order_id: params.orderId,
-          action: 'cancel',
-          method: params.paymentMethod ?? 'pix',
-          amount_cents: Number(params.totalCents ?? 0),
-          performed_by_user_id: null,
-          reason: params.reason,
-        });
-      } catch {
-        // Ignora ausência de tabelas financeiras em mocks parciais
-      }
-    }
+    this.logger.error(
+      `Falha técnica na reconciliação transacional do pedido ${params.orderId} (${params.currentStatus} -> ${params.targetStatus}): code=${rpcErr?.code ?? 'none'} msg=${rpcMsg}`,
+    );
 
-    try {
-      await this.db.from('order_status_history').insert({
-        tenant_id: params.tenantId,
-        order_id: params.orderId,
-        previous_status: params.currentStatus,
-        new_status: params.targetStatus,
-        changed_by_user_id: null,
-        source: 'system',
-        reason: params.externalEventId ? `${params.reason} [${params.externalEventId}]` : params.reason,
-      });
-    } catch {
-      // Ignora em mocks parciais sem order_status_history
-    }
-
-    return { ok: true, noOp: false };
+    return {
+      ok: false,
+      kind: 'technical_error',
+      errorMessage: isMissingRpc
+        ? 'RPC transacional reconcile_external_marketplace_order_status ausente no banco de dados (migration pendente).'
+        : rpcMsg,
+    };
   }
 
   private isRecoverableTransitionIgnoredEvent(eventRow: any): boolean {
@@ -3937,11 +3916,18 @@ export class IntegrationsService {
     }));
 
     const totalCents = Number(params.orderPayload.totalCents ?? 0);
-    const feeRate = Number(conn.provider_fee_rate_bps ?? 1200);
-    const platformFeeCents =
-      params.orderPayload.platformFeeCents !== undefined
-        ? Number(params.orderPayload.platformFeeCents)
-        : Math.round((totalCents * feeRate) / 10000);
+    const subtotalCents = Number(params.orderPayload.subtotalCents ?? totalCents);
+    const deliveryFeeCents = Number(params.orderPayload.deliveryFeeCents ?? 0);
+    const discountCents = Number(params.orderPayload.discountCents ?? 0);
+    const rawOwnership = params.orderPayload.deliveryOwnership;
+    const deliveryOwnership =
+      params.orderPayload.fulfillmentType === 'pickup'
+        ? null
+        : rawOwnership === 'platform' || rawOwnership === 'marketplace'
+          ? 'marketplace'
+          : rawOwnership === 'merchant'
+            ? 'merchant'
+            : 'unknown';
 
     const autoAccept =
       params.autoAcceptOverride !== undefined
@@ -3960,16 +3946,36 @@ export class IntegrationsService {
         p_payload: {
           displayId: params.orderPayload.displayId ?? null,
           fulfillmentType: params.orderPayload.fulfillmentType ?? 'delivery',
-          paymentType: params.orderPayload.paymentType ?? 'platform_online',
+          deliveryOwnership,
+          deliveryOwnershipSource:
+            params.orderPayload.deliveryOwnershipSource ??
+            (deliveryOwnership === 'unknown' ? 'unavailable' : 'official_api'),
+          deliveryOwnershipEvidence: params.orderPayload.deliveryOwnershipEvidence ?? null,
+          paymentType: params.orderPayload.paymentType ?? 'unknown',
           paymentMethod: params.orderPayload.paymentMethod ?? 'pix',
+          externalPaymentStatus: params.orderPayload.externalPaymentStatus ?? null,
+          collectionResponsibility: params.orderPayload.collectionResponsibility ?? null,
           customerName: params.orderPayload.customerName ?? 'Cliente 99Food',
           customerPhone: params.orderPayload.customerPhone ?? null,
           deliveryAddressText: params.orderPayload.deliveryAddressText ?? null,
+          deliveryAddressStructured: params.orderPayload.deliveryAddressStructured ?? null,
           notes: params.orderPayload.notes ?? null,
-          subtotalCents: Number(params.orderPayload.subtotalCents ?? totalCents),
-          deliveryFeeCents: Number(params.orderPayload.deliveryFeeCents ?? 0),
-          discountCents: Number(params.orderPayload.discountCents ?? 0),
-          platformFeeCents,
+          subtotalCents,
+          deliveryFeeCents,
+          discountCents,
+          totalCents,
+          serviceFeeCents: params.orderPayload.serviceFeeCents ?? null,
+          platformCommissionCents: params.orderPayload.platformCommissionCents ?? null,
+          platformFeeCents: params.orderPayload.platformFeeCents ?? null,
+          expectedPayoutCents: params.orderPayload.expectedPayoutCents ?? null,
+          confirmedPayoutCents: params.orderPayload.confirmedPayoutCents ?? null,
+          customerPaidCents: params.orderPayload.customerPaidCents ?? null,
+          amountToCollectCents: params.orderPayload.amountToCollectCents ?? null,
+          merchantFundedDiscountCents:
+            params.orderPayload.merchantFundedDiscountCents ?? null,
+          platformFundedDiscountCents:
+            params.orderPayload.platformFundedDiscountCents ?? null,
+          financialSnapshot: params.orderPayload.financialSnapshot ?? null,
           autoAccept,
           hasUnmappedItems,
           actorUserId: params.actorUserId ?? null,
@@ -3986,48 +3992,6 @@ export class IntegrationsService {
 
     const orderId = String((rpcResult as any).orderId);
     const idempotentHit = Boolean((rpcResult as any).idempotentHit);
-    const deliveryOwnership = params.orderPayload.deliveryOwnership ?? 'platform';
-    if (!idempotentHit) {
-      if (params.orderPayload.fulfillmentType === 'delivery' && deliveryOwnership === 'merchant') {
-        await this.db
-          .from('orders')
-          .update({ delivery_zone_name: 'Entrega própria 99Food' })
-          .eq('tenant_id', tenantId)
-          .eq('store_id', storeId)
-          .eq('id', orderId);
-      }
-
-      try {
-        const { data: extRow } = await this.db
-          .from('integration_external_orders')
-          .select('id,raw_payload_sanitized')
-          .eq('tenant_id', tenantId)
-          .eq('store_id', storeId)
-          .eq('provider', '99food')
-          .eq('external_order_id', params.orderPayload.externalOrderId)
-          .maybeSingle();
-
-        if (extRow?.id) {
-          const prevRaw =
-            extRow.raw_payload_sanitized &&
-            typeof extRow.raw_payload_sanitized === 'object' &&
-            !Array.isArray(extRow.raw_payload_sanitized)
-              ? (extRow.raw_payload_sanitized as Record<string, unknown>)
-              : {};
-          await this.db
-            .from('integration_external_orders')
-            .update({
-              raw_payload_sanitized: {
-                ...prevRaw,
-                deliveryOwnership,
-              },
-            })
-            .eq('id', extRow.id);
-        }
-      } catch {
-        // Tolera mocks parciais em testes unitários
-      }
-    }
 
     const finalEventStatus = idempotentHit
       ? 'duplicate_ignored'
@@ -4447,7 +4411,10 @@ export class IntegrationsService {
       };
     }
 
-    if (this.isRecoverableTransitionIgnoredEvent(eventRow)) {
+    if (
+      this.isRecoverableTransitionIgnoredEvent(eventRow) ||
+      (eventRow.status === 'failed' && eventRow.event_type !== 'ORDER_CREATED')
+    ) {
       const rec = await this.recoverIgnoredStatusTransitionEvent(eventRow, actorUserId);
       await this.logAudit(tenantId, storeId, '99food', actorUserId, 'event_reprocessed', {
         eventId: eventRow.id,
