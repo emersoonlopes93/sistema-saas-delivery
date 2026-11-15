@@ -712,6 +712,159 @@ export function shouldEmitNativeBrowserNotification(
   return Boolean(input.documentHidden || input.isVisibilityReturnCatchUp);
 }
 
+export type BrowserNotificationCapability = {
+  supported: boolean;
+  hasNotificationApi: boolean;
+  hasServiceWorker: boolean;
+  permission: 'unsupported' | NotificationPermission;
+  deliveryMode: 'service_worker' | 'window_notification' | 'unsupported';
+};
+
+export type DeviceNotificationUiState =
+  | 'account_on_device_default'
+  | 'granted_account_on'
+  | 'granted_account_off'
+  | 'denied'
+  | 'unsupported'
+  | 'account_off_device_default';
+
+export function getBrowserNotificationCapability(): BrowserNotificationCapability {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return {
+      supported: false,
+      hasNotificationApi: false,
+      hasServiceWorker: false,
+      permission: 'unsupported',
+      deliveryMode: 'unsupported',
+    };
+  }
+  const hasServiceWorker =
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator && Boolean(navigator.serviceWorker);
+  const permission = Notification.permission;
+  return {
+    supported: true,
+    hasNotificationApi: true,
+    hasServiceWorker,
+    permission,
+    deliveryMode: hasServiceWorker ? 'service_worker' : 'window_notification',
+  };
+}
+
+export function resolveDeviceNotificationUiState(params: {
+  accountEnabled: boolean;
+  permission: 'unsupported' | NotificationPermission;
+}): DeviceNotificationUiState {
+  if (params.permission === 'unsupported') return 'unsupported';
+  if (params.permission === 'denied') return 'denied';
+  if (params.permission === 'granted') {
+    return params.accountEnabled ? 'granted_account_on' : 'granted_account_off';
+  }
+  return params.accountEnabled ? 'account_on_device_default' : 'account_off_device_default';
+}
+
+export async function ensureNotificationServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !navigator.serviceWorker
+  ) {
+    return null;
+  }
+  try {
+    const existing = await navigator.serviceWorker.getRegistration('/sw-notifications.js');
+    if (existing) return existing;
+    if (typeof navigator.serviceWorker.register === 'function') {
+      return await navigator.serviceWorker.register('/sw-notifications.js');
+    }
+    if (typeof navigator.serviceWorker.getRegistration === 'function') {
+      return (await navigator.serviceWorker.getRegistration()) ?? null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export type NativeNotificationEmitResult = {
+  shown: boolean;
+  mode: 'service_worker' | 'window_notification' | 'none';
+  errorMessage?: string;
+};
+
+export async function showNativeBrowserNotification(params: {
+  title: string;
+  body: string;
+  tag?: string;
+  targetPath?: string;
+  onNavigate?: (targetPath: string) => void;
+}): Promise<NativeNotificationEmitResult> {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return {
+      shown: false,
+      mode: 'none',
+      errorMessage: 'Notificações nativas não são suportadas neste navegador.',
+    };
+  }
+  if (Notification.permission !== 'granted') {
+    return {
+      shown: false,
+      mode: 'none',
+      errorMessage: 'Permissão de notificação não concedida neste dispositivo.',
+    };
+  }
+
+  const targetPath = params.targetPath || '/orders';
+  const swReg = await ensureNotificationServiceWorkerRegistration();
+  if (swReg && typeof swReg.showNotification === 'function') {
+    try {
+      await swReg.showNotification(params.title, {
+        body: params.body,
+        tag: params.tag,
+        data: { targetPath },
+      });
+      return { shown: true, mode: 'service_worker' };
+    } catch (err) {
+      // Continua para fallback desktop apenas se Notification construtor estiver disponível
+      if (typeof Notification !== 'function') {
+        return {
+          shown: false,
+          mode: 'none',
+          errorMessage:
+            err instanceof Error
+              ? err.message
+              : 'Falha ao exibir notificação via Service Worker.',
+        };
+      }
+    }
+  }
+
+  try {
+    const browserNotif = new Notification(params.title, {
+      body: params.body,
+      tag: params.tag,
+    });
+    browserNotif.onclick = () => {
+      if (typeof window.focus === 'function') {
+        window.focus();
+      }
+      params.onNavigate?.(targetPath);
+      if (typeof browserNotif.close === 'function') {
+        browserNotif.close();
+      }
+    };
+    return { shown: true, mode: 'window_notification' };
+  } catch (err) {
+    return {
+      shown: false,
+      mode: 'none',
+      errorMessage:
+        err instanceof Error
+          ? err.message
+          : 'Este navegador móvel exige Service Worker ativo para exibir notificações.',
+    };
+  }
+}
+
 export function claimBrowserNotificationDedupeKey(
   dedupeKey: string,
   options?: {

@@ -12,14 +12,17 @@ import {
   clearSharedInTabDedupeForTesting,
   detectNewOperationalNotifications,
   getAlertToneSequence,
+  getBrowserNotificationCapability,
   getNotificationPollDecision,
   HIDDEN_NOTIFICATION_POLL_INTERVAL_MS,
   isAlertSnoozed,
   isEventSoundEnabled,
   loadCachedOperationalAlertPreferences,
   OrderAlertController,
+  resolveDeviceNotificationUiState,
   saveCachedOperationalAlertPreferences,
   shouldEmitNativeBrowserNotification,
+  showNativeBrowserNotification,
   VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
   type SpeechPlaybackAdapter,
   type StorageLike,
@@ -607,4 +610,174 @@ test('MVP-10.3: estrategia controlada de polling em aba visivel, aba oculta, ret
     }),
     false,
   );
+});
+
+test('per-device browser notification states, Service Worker mobile delivery, and audio unlock isolation', async () => {
+  // 1. Desktop com preferência true + permissão granted
+  assert.equal(
+    resolveDeviceNotificationUiState({ accountEnabled: true, permission: 'granted' }),
+    'granted_account_on',
+  );
+  // 2. Celular novo com mesma conta: preferência true + permissão default
+  assert.equal(
+    resolveDeviceNotificationUiState({ accountEnabled: true, permission: 'default' }),
+    'account_on_device_default',
+  );
+  // 3. Permissão denied ou navegador sem suporte
+  assert.equal(
+    resolveDeviceNotificationUiState({ accountEnabled: true, permission: 'denied' }),
+    'denied',
+  );
+  assert.equal(
+    resolveDeviceNotificationUiState({ accountEnabled: true, permission: 'unsupported' }),
+    'unsupported',
+  );
+
+  // 4. Navegador móvel com Service Worker ativo -> usa ServiceWorkerRegistration.showNotification
+  const prevWindow = (globalThis as any).window;
+  const prevNotification = (globalThis as any).Notification;
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const swCalls: Array<{ title: string; body: string; targetPath: string }> = [];
+  const winCalls: Array<{ title: string; body: string }> = [];
+
+  try {
+    class DesktopNotif {
+      onclick: (() => void) | null = null;
+      constructor(title: string, opts: { body?: string }) {
+        winCalls.push({ title, body: opts?.body ?? '' });
+      }
+      close() {}
+      static permission: NotificationPermission = 'granted';
+    }
+
+    (globalThis as any).window = { focus() {} };
+    (globalThis as any).Notification = DesktopNotif;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {
+        serviceWorker: {
+          async getRegistration() {
+            return {
+              async showNotification(title: string, opts: { body?: string; data?: { targetPath?: string } }) {
+                swCalls.push({
+                  title,
+                  body: opts?.body ?? '',
+                  targetPath: opts?.data?.targetPath ?? '',
+                });
+              },
+            };
+          },
+        },
+      },
+    });
+
+    const swCap = getBrowserNotificationCapability();
+    assert.equal(swCap.supported, true);
+    assert.equal(swCap.hasServiceWorker, true);
+    assert.equal(swCap.deliveryMode, 'service_worker');
+
+    const swRes = await showNativeBrowserNotification({
+      title: 'Novo pedido #10',
+      body: '99Food',
+      tag: 'ord-10',
+      targetPath: '/orders?orderId=ord-10',
+    });
+    assert.equal(swRes.shown, true);
+    assert.equal(swRes.mode, 'service_worker');
+    assert.equal(swCalls.length, 1);
+    assert.equal(swCalls[0].targetPath, '/orders?orderId=ord-10');
+    assert.equal(winCalls.length, 0);
+
+    // 5. Desktop sem Service Worker -> fallback seguro para new Notification()
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value: {},
+    });
+    const winRes = await showNativeBrowserNotification({
+      title: 'Novo pedido #11',
+      body: '99Food',
+      tag: 'ord-11',
+    });
+    assert.equal(winRes.shown, true);
+    assert.equal(winRes.mode, 'window_notification');
+    assert.equal(winCalls.length, 1);
+
+    // 6. Mobile onde new Notification lança Illegal constructor e não há SW -> retorna erro explícito (sem falso sucesso)
+    class MobileThrowingNotif {
+      static permission: NotificationPermission = 'granted';
+      constructor() {
+        throw new TypeError('Illegal constructor');
+      }
+    }
+    (globalThis as any).Notification = MobileThrowingNotif;
+    const failRes = await showNativeBrowserNotification({
+      title: 'Novo pedido #12',
+      body: '99Food',
+    });
+    assert.equal(failRes.shown, false);
+    assert.equal(failRes.mode, 'none');
+    assert.ok(failRes.errorMessage && failRes.errorMessage.includes('Illegal constructor'));
+
+    // 7. Navegador sem suporte (Notification undefined)
+    (globalThis as any).Notification = undefined;
+    const unsupCap = getBrowserNotificationCapability();
+    assert.equal(unsupCap.supported, false);
+    assert.equal(unsupCap.permission, 'unsupported');
+    const unsupRes = await showNativeBrowserNotification({ title: 'X', body: 'Y' });
+    assert.equal(unsupRes.shown, false);
+    assert.equal(unsupRes.mode, 'none');
+  } finally {
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).Notification = prevNotification;
+    if (prevNavDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    }
+  }
+
+  // 8. Áudio bloqueado por autoplay no celular -> unlockFromGesture desbloqueia localmente sem alterar preferências globais
+  let ctxState: 'suspended' | 'running' = 'suspended';
+  const storage = createMemoryStorage();
+  const audioWindowStub = {
+    AudioContext: class {
+      get state() {
+        return ctxState;
+      }
+      async resume() {
+        ctxState = 'running';
+      }
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime() {} },
+          connect() {},
+          start() {},
+          stop() {},
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect() {},
+        };
+      }
+      get currentTime() {
+        return 0;
+      }
+      get destination() {
+        return {};
+      }
+      async close() {}
+    },
+  };
+  await withFakeWindow(audioWindowStub, async () => {
+    const ctrl = new OrderAlertController({ storage, useSharedInTabDedupe: false });
+    const initialState = ctrl.syncOperationalPreferences({ soundEnabled: true });
+    assert.equal(initialState, 'blocked');
+    const unlockRes = await ctrl.unlockFromGesture(false);
+    assert.equal(unlockRes.unlocked, true);
+    assert.equal(unlockRes.state, 'ready');
+    ctrl.dispose();
+  });
 });

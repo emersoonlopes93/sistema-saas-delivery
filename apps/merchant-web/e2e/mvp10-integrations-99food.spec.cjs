@@ -1459,6 +1459,10 @@ test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Pr
         return window.__mockNotificationPermission;
       }
       static async requestPermission() {
+        if (window.__mockNotificationPermission === 'default') {
+          window.__mockNotificationPermission =
+            window.__mockNextNotificationPermission || 'granted';
+        }
         return window.__mockNotificationPermission;
       }
     }
@@ -1468,7 +1472,7 @@ test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Pr
   await bellTrigger.click();
   await page.getByTestId('notification-prefs-open').click();
   await expect(prefsModal).toBeVisible({ timeout: 15000 });
-  await page.getByRole('button', { name: 'Permitir aviso na área de trabalho' }).click();
+  await page.getByTestId('notification-device-allow').click();
   await Promise.all([
     page.waitForResponse(
       (res) => res.url().includes('/notifications/preferences') && res.request().method() === 'PUT' && res.status() === 200,
@@ -1562,9 +1566,40 @@ test('MVP-10.3 E2E: Motor de Alertas Operacionais, Chegada de Entregador 130, Pr
   await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
   await page.locator('#shell-store').selectOption(storeA);
 
-  // 7. Responsividade e temas Dark (360x800) e Light (1440x900) no popover/bottom-sheet de notificações
+  // 6b. Simula novo aparelho (mesma conta com browserNotificationsEnabled=true, mas permissão local default / denied)
+  await page.evaluate(() => {
+    window.__mockNotificationPermission = 'default';
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await bellTrigger.click();
+  const drawerDeviceAllow = page.getByTestId('notification-drawer-device-allow');
+  await expect(drawerDeviceAllow).toBeVisible({ timeout: 15000 });
+  await page.getByTestId('notification-prefs-open').click();
+  await expect(prefsModal).toBeVisible({ timeout: 15000 });
+  await expect(prefsModal.getByTestId('device-notif-status')).toContainText(
+    'Ativado na conta, mas ainda sem permissão neste aparelho',
+  );
+  await page.getByTestId('notification-device-allow').click();
+  await expect(prefsModal.getByTestId('device-notif-status')).toContainText(
+    'Permissão concedida neste aparelho',
+  );
+  await page.evaluate(() => {
+    window.__mockNotificationPermission = 'denied';
+  });
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(prefsModal).toBeHidden({ timeout: 15000 });
+  await page.getByTestId('notification-prefs-open').click();
+  await expect(prefsModal.getByTestId('device-notif-status')).toContainText(
+    'Permissão bloqueada neste navegador',
+  );
+  await page.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(prefsModal).toBeHidden({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Fechar central de alertas' }).click();
+
+  // 7. Responsividade e temas Dark (360x800), Light Mobile (390x844) e Light Desktop (1440x900)
   for (const check of [
     { width: 360, height: 800, theme: 'dark' },
+    { width: 390, height: 844, theme: 'light' },
     { width: 1440, height: 900, theme: 'light' },
   ]) {
     await page.setViewportSize({ width: check.width, height: check.height });

@@ -35,6 +35,8 @@ import {
   detectNewOperationalNotifications,
   emitOpenOrderDetailRequest,
   emitOperationalAlertPrefsUpdated,
+  ensureNotificationServiceWorkerRegistration,
+  getBrowserNotificationCapability,
   getNotificationPollDecision,
   getOrderPrefsStorageKey,
   isAlertSnoozed,
@@ -44,9 +46,11 @@ import {
   OPERATIONAL_ALERT_PREFS_EVENT,
   OPERATIONAL_NOTIFICATIONS_REFRESH_EVENT,
   OrderAlertController,
+  resolveDeviceNotificationUiState,
   saveCachedOperationalAlertPreferences,
   saveOrderCenterPreferences,
   shouldEmitNativeBrowserNotification,
+  showNativeBrowserNotification,
   VISIBLE_NOTIFICATION_POLL_INTERVAL_MS,
   type OperationalAlertPrefsSyncPayload,
   type OrderAudioState,
@@ -116,10 +120,7 @@ function getOriginBadgeClasses(origin: OperationalNotificationOrigin): string {
 }
 
 function getBrowserNotificationPermission(): 'unsupported' | NotificationPermission {
-  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-    return 'unsupported';
-  }
-  return Notification.permission;
+  return getBrowserNotificationCapability().permission;
 }
 
 export function NotificationCenter({
@@ -192,6 +193,12 @@ export function NotificationCenter({
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
+
+  React.useEffect(() => {
+    if (open) {
+      setBrowserPerm(getBrowserNotificationPermission());
+    }
+  }, [open]);
 
   // Reset limpo ao trocar de empresa ou loja: evita mistura de histórico ou disparo sonoro no baseline
   React.useEffect(() => {
@@ -362,8 +369,6 @@ export function NotificationCenter({
               typeof document !== 'undefined' ? Boolean(document.hidden) : false;
 
             if (
-              typeof window !== 'undefined' &&
-              typeof Notification !== 'undefined' &&
               shouldEmitNativeBrowserNotification({
                 preferences: mergedPrefs,
                 notificationPermission: currentPermission,
@@ -374,18 +379,15 @@ export function NotificationCenter({
             ) {
               const browserDedupeKey = `browser-notif:${tenantId}:${storeId}:${arrived.dedupeScopeKey ?? arrived.id}`;
               if (claimBrowserNotificationDedupeKey(browserDedupeKey)) {
-                try {
-                  const browserNotif = new Notification(arrived.title, {
-                    body: arrived.message,
-                    tag: arrived.dedupeScopeKey ?? arrived.id,
-                  });
-                  browserNotif.onclick = () => {
-                    window.focus();
-                    router.push(arrived.targetPath || '/orders');
-                    browserNotif.close();
-                  };
-                } catch {
-                  // Ambiente pode bloquear Web Notifications sem quebrar o painel
+                const emitRes = await showNativeBrowserNotification({
+                  title: arrived.title,
+                  body: arrived.message,
+                  tag: arrived.dedupeScopeKey ?? arrived.id,
+                  targetPath: arrived.targetPath || '/orders',
+                  onNavigate: (nextPath) => router.push(nextPath),
+                });
+                if (!emitRes.shown && emitRes.errorMessage) {
+                  setFeedback(emitRes.errorMessage);
                 }
               }
             }
@@ -677,14 +679,18 @@ export function NotificationCenter({
     }
   };
 
-  const handleEnableBrowserNotifications = async () => {
-    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+  const handleRequestDeviceNotificationPermission = async () => {
+    const capability = getBrowserNotificationCapability();
+    if (!capability.supported) {
       setBrowserPerm('unsupported');
-      setPrefsDraft((prev) => ({ ...prev, browserNotificationsEnabled: false }));
+      setFeedback('Notificações nativas não são suportadas neste navegador.');
       return;
     }
-    if (prefsDraft.browserNotificationsEnabled) {
-      setPrefsDraft((prev) => ({ ...prev, browserNotificationsEnabled: false }));
+    if (capability.permission === 'denied') {
+      setBrowserPerm('denied');
+      setFeedback(
+        'Notificações bloqueadas neste navegador. Libere a permissão nas configurações do site.',
+      );
       return;
     }
     try {
@@ -693,13 +699,36 @@ export function NotificationCenter({
           ? 'granted'
           : await Notification.requestPermission();
       setBrowserPerm(permission);
-      setPrefsDraft((prev) => ({
-        ...prev,
-        browserNotificationsEnabled: permission === 'granted',
-      }));
-    } catch {
-      setPrefsDraft((prev) => ({ ...prev, browserNotificationsEnabled: false }));
+      if (permission === 'granted') {
+        await ensureNotificationServiceWorkerRegistration();
+        setPrefsDraft((prev) => ({ ...prev, browserNotificationsEnabled: true }));
+        if (!preferences.browserNotificationsEnabled) {
+          await persistPreferences(
+            { browserNotificationsEnabled: true },
+            'Notificações autorizadas neste aparelho e ativadas na conta.',
+          );
+        } else {
+          setFeedback('Notificações autorizadas neste aparelho.');
+        }
+      } else if (permission === 'denied') {
+        setFeedback(
+          'Permissão bloqueada neste aparelho. A preferência da sua conta foi preservada para outros dispositivos.',
+        );
+      }
+    } catch (caught) {
+      setFeedback(
+        caught instanceof Error
+          ? caught.message
+          : 'Não foi possível solicitar permissão de notificação neste aparelho.',
+      );
     }
+  };
+
+  const handleToggleAccountBrowserNotifications = () => {
+    setPrefsDraft((prev) => ({
+      ...prev,
+      browserNotificationsEnabled: !prev.browserNotificationsEnabled,
+    }));
   };
 
   if (!enabled) return null;
@@ -912,18 +941,38 @@ export function NotificationCenter({
               </div>
             )}
 
+            {preferences.browserNotificationsEnabled && browserPerm === 'default' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-900 dark:text-amber-200">
+                <span className="min-w-0 flex-1">
+                  Alertas ativos na conta, mas este aparelho ainda não foi autorizado.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="notification-drawer-device-allow"
+                  onClick={() => void handleRequestDeviceNotificationPermission()}
+                  className="h-7 shrink-0 px-2 text-xs"
+                >
+                  Permitir notificações neste aparelho
+                </Button>
+              </div>
+            )}
+
             {!snoozed && preferences.soundEnabled && audioState === 'blocked' && (
-              <div className="flex items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-900 dark:text-rose-200">
-                <span>Navegador bloqueou o som automático.</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs text-rose-900 dark:text-rose-200">
+                <span className="min-w-0 flex-1">
+                  Áudio bloqueado pelo navegador. Toque para liberar neste aparelho.
+                </span>
                 <Button
                   type="button"
                   size="sm"
                   variant="destructive"
                   data-testid="notification-audio-unlock"
                   onClick={() => void handleUnlockAudio()}
-                  className="h-7 px-2 text-xs"
+                  className="h-7 shrink-0 px-2 text-xs"
                 >
-                  Liberar áudio
+                  Ativar som neste aparelho
                 </Button>
               </div>
             )}
@@ -1335,32 +1384,113 @@ export function NotificationCenter({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-              <div>
-                <p className="text-xs font-medium text-foreground">Notificações do navegador (aba em segundo plano)</p>
-                <p className="text-xs text-muted-foreground">
-                  Status:{' '}
-                  {browserPerm === 'granted'
-                    ? 'Permissão concedida'
-                    : browserPerm === 'denied'
-                      ? 'Bloqueada no navegador'
-                      : browserPerm === 'unsupported'
-                        ? 'Não suportada neste navegador'
-                        : 'Não solicitada'}
+            {prefsDraft.soundEnabled && audioState === 'blocked' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-900 dark:text-rose-200">
+                <span className="min-w-0 flex-1">
+                  Áudio bloqueado neste aparelho. O desbloqueio local não altera suas preferências em outros dispositivos.
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  data-testid="notification-prefs-audio-unlock"
+                  onClick={() => void handleUnlockAudio()}
+                  className="shrink-0"
+                >
+                  Ativar som neste aparelho
+                </Button>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2.5 border-t border-border pt-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-foreground">
+                  Notificações do navegador (preferência da conta × permissão deste aparelho)
                 </p>
+                {(() => {
+                  const deviceUiState = resolveDeviceNotificationUiState({
+                    accountEnabled: prefsDraft.browserNotificationsEnabled,
+                    permission: browserPerm,
+                  });
+                  if (deviceUiState === 'account_on_device_default') {
+                    return (
+                      <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-300" data-testid="device-notif-status">
+                        Ativado na conta, mas ainda sem permissão neste aparelho.
+                      </p>
+                    );
+                  }
+                  if (deviceUiState === 'granted_account_on') {
+                    return (
+                      <p className="mt-0.5 text-xs text-emerald-700 dark:text-emerald-300" data-testid="device-notif-status">
+                        Permissão concedida neste aparelho (ativo na conta).
+                      </p>
+                    );
+                  }
+                  if (deviceUiState === 'granted_account_off') {
+                    return (
+                      <p className="mt-0.5 text-xs text-muted-foreground" data-testid="device-notif-status">
+                        Permissão concedida neste aparelho, mas desativado nas preferências da conta.
+                      </p>
+                    );
+                  }
+                  if (deviceUiState === 'denied') {
+                    return (
+                      <p className="mt-0.5 text-xs text-rose-700 dark:text-rose-300" data-testid="device-notif-status">
+                        Permissão bloqueada neste navegador. Abra as configurações do site (ícone de cadeado na barra de endereço) e permita Notificações.
+                      </p>
+                    );
+                  }
+                  if (deviceUiState === 'unsupported') {
+                    return (
+                      <p className="mt-0.5 text-xs text-muted-foreground" data-testid="device-notif-status">
+                        Notificações nativas não são suportadas neste navegador (ou exigem instalar o app na tela inicial no iOS).
+                      </p>
+                    );
+                  }
+                  return (
+                    <p className="mt-0.5 text-xs text-muted-foreground" data-testid="device-notif-status">
+                      Não solicitada neste aparelho.
+                    </p>
+                  );
+                })()}
                 <p className="mt-1 text-[11px] text-muted-foreground">
                   Exibe alertas nativos com a aba em segundo plano ou ao retomar a visibilidade (requer ao menos uma aba aberta; não funciona com o navegador fechado).
                 </p>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                variant={prefsDraft.browserNotificationsEnabled ? 'secondary' : 'outline'}
-                disabled={browserPerm === 'unsupported' || browserPerm === 'denied'}
-                onClick={() => void handleEnableBrowserNotifications()}
-              >
-                {prefsDraft.browserNotificationsEnabled ? 'Desativar aviso na área de trabalho' : 'Permitir aviso na área de trabalho'}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(browserPerm === 'default' || browserPerm === 'granted') && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={browserPerm === 'default' ? 'primary' : 'outline'}
+                    data-testid="notification-device-allow"
+                    onClick={() => {
+                      if (browserPerm === 'default') {
+                        void handleRequestDeviceNotificationPermission();
+                      } else {
+                        handleToggleAccountBrowserNotifications();
+                      }
+                    }}
+                  >
+                    {browserPerm === 'default'
+                      ? 'Permitir notificações neste aparelho'
+                      : prefsDraft.browserNotificationsEnabled
+                        ? 'Desativar na minha conta (todos os aparelhos)'
+                        : 'Ativar avisos na minha conta'}
+                  </Button>
+                )}
+                {browserPerm === 'default' && prefsDraft.browserNotificationsEnabled && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="notification-account-toggle"
+                    onClick={handleToggleAccountBrowserNotifications}
+                  >
+                    Desativar na minha conta (todos os aparelhos)
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
