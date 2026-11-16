@@ -83,6 +83,32 @@ function ReconciliationContent() {
   const [notes, setNotes] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
 
+  const [selectedXlsxFile, setSelectedXlsxFile] = React.useState<File | null>(null);
+  const [previewLoading, setPreviewLoading] = React.useState(false);
+  const [previewError, setPreviewError] = React.useState('');
+  const [xlsxPreview, setXlsxPreview] = React.useState<{
+    summary: {
+      totalRows: number;
+      earningsCount: number;
+      refundsCount: number;
+      netDemonstratedGainCents: number;
+      totalRefundsCents: number;
+      netPaymentProcessingFeeCents: number;
+      netLogisticsCostCents: number;
+      formulaMismatchCount: number;
+    };
+    reconciliationPreview: {
+      matchedOrdersCount: number;
+      unmatchedOrdersCount: number;
+      alreadyKnownRowsCount: number;
+      newRowsCount: number;
+    };
+    bankSettlementVerified: boolean;
+    pendingBankProofCents: number;
+    canConfirmPersistence: boolean;
+    confirmBlockedReason: string;
+  } | null>(null);
+
   const load = React.useCallback(async () => {
     if (!tenantId || !storeId) return;
     if (period === 'custom' && (!startDate || !endDate || startDate > endDate)) return;
@@ -120,6 +146,32 @@ function ReconciliationContent() {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  async function handlePreview99FoodXlsx(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedXlsxFile || !tenantId || !storeId) return;
+    setPreviewLoading(true);
+    setPreviewError('');
+    setXlsxPreview(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', selectedXlsxFile);
+      const res = await apiClient<typeof xlsxPreview>(
+        '/finance/marketplace-statements/99food-xlsx/preview',
+        {
+          method: 'POST',
+          tenantId,
+          storeId,
+          body: formData,
+        },
+      );
+      setXlsxPreview(res);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'Falha ao pré-visualizar planilha XLSX.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
 
   async function handleReconcile(e: React.FormEvent) {
     e.preventDefault();
@@ -349,12 +401,82 @@ function ReconciliationContent() {
             Histórico de extratos financeiros oficiais e lotes de repasse vinculados à loja.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200">
-            Importação automática de planilhas XLSX/CSV da 99Food aguarda homologação de amostra
-            oficial sanitizada do Portal 99Food Admin (Financeiro &gt; Lista de Pagamentos) para
-            ativar o parser específico de colunas.
-          </div>
+        <CardContent className="space-y-4">
+          <form onSubmit={handlePreview99FoodXlsx} className="flex flex-wrap items-center gap-3 rounded-lg border border-border p-3">
+            <input
+              type="file"
+              accept=".xlsx"
+              onChange={(e) => {
+                setSelectedXlsxFile(e.target.files?.[0] ?? null);
+                setXlsxPreview(null);
+                setPreviewError('');
+              }}
+              className="text-xs file:mr-3 file:rounded file:border-0 file:bg-muted file:px-3 file:py-1.5 file:text-xs file:font-medium"
+            />
+            <Button type="submit" size="sm" variant="outline" disabled={!selectedXlsxFile || previewLoading}>
+              {previewLoading ? 'Validando XLSX...' : 'Validar e Pré-visualizar 99Food (.xlsx)'}
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              Somente leitura e conferência. Importação CSV continua bloqueada.
+            </span>
+          </form>
+
+          {previewError ? (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+              {previewError}
+            </div>
+          ) : null}
+
+          {xlsxPreview ? (
+            <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-medium">Pré-visualização da planilha 99Food (não persistida)</p>
+                <Badge variant="secondary">Sem comprovação bancária</Badge>
+              </div>
+              <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded border border-border bg-background p-2.5">
+                  <p className="text-muted-foreground">Lançamentos</p>
+                  <p className="mt-1 font-semibold">
+                    {xlsxPreview.summary.totalRows} ({xlsxPreview.summary.earningsCount} ganhos / {xlsxPreview.summary.refundsCount} reembolsos)
+                  </p>
+                </div>
+                <div className="rounded border border-border bg-background p-2.5">
+                  <p className="text-muted-foreground">Total líquido demonstrado</p>
+                  <p className="mt-1 font-semibold">{formatCentsBRL(xlsxPreview.summary.netDemonstratedGainCents)}</p>
+                </div>
+                <div className="rounded border border-border bg-background p-2.5">
+                  <p className="text-muted-foreground">Reembolsos</p>
+                  <p className="mt-1 font-semibold">{formatCentsBRL(xlsxPreview.summary.totalRefundsCents)}</p>
+                </div>
+                <div className="rounded border border-border bg-background p-2.5">
+                  <p className="text-muted-foreground">Taxas de processamento / Logística</p>
+                  <p className="mt-1 font-semibold">
+                    {formatCentsBRL(xlsxPreview.summary.netPaymentProcessingFeeCents)} / {formatCentsBRL(xlsxPreview.summary.netLogisticsCostCents)}
+                  </p>
+                </div>
+                <div className="rounded border border-border bg-background p-2.5">
+                  <p className="text-muted-foreground">Já conhecidos vs. Novos</p>
+                  <p className="mt-1 font-semibold">
+                    {xlsxPreview.reconciliationPreview.alreadyKnownRowsCount} conhecidos / {xlsxPreview.reconciliationPreview.newRowsCount} novos
+                  </p>
+                </div>
+                <div className="rounded border border-border bg-background p-2.5">
+                  <p className="text-muted-foreground">Divergências de fórmula</p>
+                  <p className="mt-1 font-semibold">{xlsxPreview.summary.formulaMismatchCount}</p>
+                </div>
+                <div className="rounded border border-border bg-background p-2.5 sm:col-span-2">
+                  <p className="text-muted-foreground">Pendente de comprovação bancária</p>
+                  <p className="mt-1 font-semibold">{formatCentsBRL(xlsxPreview.pendingBankProofCents)}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200">
+                <span>{xlsxPreview.confirmBlockedReason}</span>
+                <Button type="button" size="sm" disabled>
+                  Confirmar importação (indisponível)
+                </Button>
+              </div>
+            </div>
+          ) : null}
           {!statementsData || statementsData.statements.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               Nenhum demonstrativo financeiro importado para esta loja até o momento.

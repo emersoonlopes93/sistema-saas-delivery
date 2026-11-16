@@ -14,6 +14,11 @@ import {
   validateStatementUploadFile,
   ValidatedStatementFile,
 } from './statement-file-validator.js';
+import {
+  ParsedNinetyNineFoodRow,
+  ParsedNinetyNineFoodWorkbook,
+  parseNinetyNineFoodXlsx,
+} from './99food-xlsx-parser.js';
 
 const MIN_MONEY_CENTS = -100_000_000;
 const MAX_MONEY_CENTS = 100_000_000;
@@ -253,9 +258,21 @@ export class MarketplaceStatementsService {
   ): {
     fileMeta: ValidatedStatementFile;
     parserReady: boolean;
+    mode?: 'preview_only';
     blockedReason?: string;
   } {
     const fileMeta = validateStatementUploadFile(file);
+
+    if (provider === '99food' && adapterKind === '99food_xlsx') {
+      if (fileMeta.format !== 'xlsx') {
+        throw new BadRequestException('O adapter 99food_xlsx aceita exclusivamente arquivos .xlsx.');
+      }
+      return {
+        fileMeta,
+        parserReady: true,
+        mode: 'preview_only',
+      };
+    }
 
     if (
       provider === '99food' ||
@@ -265,7 +282,7 @@ export class MarketplaceStatementsService {
       throw new UnprocessableEntityException({
         code: 'OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED',
         message:
-          'Arquivo validado com segurança, mas o parser específico de extratos da 99Food (XLSX/CSV) está bloqueado aguardando amostra oficial sanitizada e dicionário de colunas.',
+          'Arquivo validado com segurança, mas o parser solicitado (CSV ou genérico da 99Food) está bloqueado aguardando amostra oficial sanitizada.',
         provider,
         fileMeta,
       });
@@ -277,6 +294,125 @@ export class MarketplaceStatementsService {
       provider,
       fileMeta,
     });
+  }
+
+  compareNinetyNineFoodWorkbooks(
+    previous: ParsedNinetyNineFoodWorkbook,
+    current: ParsedNinetyNineFoodWorkbook,
+  ): {
+    alreadyKnownRows: ParsedNinetyNineFoodRow[];
+    newRows: ParsedNinetyNineFoodRow[];
+    newNetGainCents: number;
+    newPaymentProcessingFeeCents: number;
+    newLogisticsCostCents: number;
+  } {
+    const prevFingerprints = new Set(previous.rows.map((r) => r.rowFingerprintSha256));
+    const alreadyKnownRows: ParsedNinetyNineFoodRow[] = [];
+    const newRows: ParsedNinetyNineFoodRow[] = [];
+    let newNetGainCents = 0;
+    let newPaymentProcessingFeeCents = 0;
+    let newLogisticsCostCents = 0;
+
+    for (const row of current.rows) {
+      if (prevFingerprints.has(row.rowFingerprintSha256)) {
+        alreadyKnownRows.push(row);
+      } else {
+        newRows.push(row);
+        newNetGainCents += row.orderGainCents;
+        newPaymentProcessingFeeCents += row.paymentProcessingFeeCents;
+        newLogisticsCostCents += row.logisticsCostCents;
+      }
+    }
+
+    return {
+      alreadyKnownRows,
+      newRows,
+      newNetGainCents,
+      newPaymentProcessingFeeCents,
+      newLogisticsCostCents,
+    };
+  }
+
+  async previewNinetyNineFoodXlsxUpload(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    file?: { buffer?: Buffer; originalname?: string; mimetype?: string; size?: number },
+  ) {
+    const fileMeta = validateStatementUploadFile(file);
+    if (fileMeta.format !== 'xlsx' || !file?.buffer) {
+      throw new BadRequestException('Envie um arquivo .xlsx válido da 99Food.');
+    }
+
+    const parsed = parseNinetyNineFoodXlsx(file.buffer);
+    const distinctExtIds = Array.from(
+      new Set(parsed.rows.map((r) => r.externalDocumentId)),
+    );
+
+    const [{ data: matchingOrders }, { data: existingEntries }] = await Promise.all([
+      distinctExtIds.length > 0
+        ? this.db
+            .from('orders')
+            .select('id, external_order_id')
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .eq('external_provider', '99food')
+            .in('external_order_id', distinctExtIds)
+        : Promise.resolve({ data: [] as any[] }),
+      distinctExtIds.length > 0
+        ? this.db
+            .from('marketplace_settlement_entries')
+            .select('external_order_id, component_type, amount_cents')
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .eq('provider', '99food')
+            .in('external_order_id', distinctExtIds)
+        : Promise.resolve({ data: [] as any[] }),
+    ]);
+
+    const matchedExtSet = new Set(
+      (matchingOrders ?? []).map((o: any) => String(o.external_order_id)),
+    );
+    const knownKeySet = new Set(
+      (existingEntries ?? []).map(
+        (e: any) => `${e.external_order_id}::${e.component_type}::${e.amount_cents}`,
+      ),
+    );
+
+    let alreadyKnownRowsCount = 0;
+    let newRowsCount = 0;
+    for (const row of parsed.rows) {
+      const comp = row.documentType === 'Reembolsos de pedido' ? 'adjustment' : 'demonstrated_payout';
+      const key = `${row.externalDocumentId}::${comp}::${row.orderGainCents}`;
+      if (knownKeySet.has(key)) {
+        alreadyKnownRowsCount += 1;
+      } else {
+        newRowsCount += 1;
+      }
+    }
+
+    return {
+      adapterKind: '99food_xlsx' as const,
+      provider: '99food' as const,
+      trustLevel: 'user_uploaded_structurally_validated' as const,
+      fileMeta,
+      sheetsPresent: parsed.sheetsPresent,
+      monthlyFeeSheetHasDataRows: parsed.monthlyFeeSheetHasDataRows,
+      summary: parsed.summary,
+      reconciliationPreview: {
+        matchedOrdersCount: matchedExtSet.size,
+        unmatchedOrdersCount: distinctExtIds.filter((id) => !matchedExtSet.has(id)).length,
+        alreadyKnownRowsCount,
+        newRowsCount,
+        formulaDivergences: parsed.formulaDivergences.slice(0, 50),
+      },
+      bankSettlementVerified: false,
+      pendingBankProofCents: parsed.summary.netDemonstratedGainCents,
+      canConfirmPersistence: false,
+      confirmBlockedReason:
+        'Pré-visualização concluída. Persistência bloqueada: (1) o XLSX não contém comprovante bancário nem identificador oficial único de fatura/lote da 99Food; (2) requer persistência compartilhada de sessões (eventual migration #32) para operação multi-instância.',
+      previewedByUserId: actorUserId,
+    };
   }
 
   /**

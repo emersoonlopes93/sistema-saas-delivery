@@ -322,16 +322,12 @@ test('statement file validator: accepts valid XLSX and UTF-8 CSV (with/without B
   const { supabase } = createStatefulSupabaseMock([]);
   const svc = new MarketplaceStatementsService(supabase);
 
-  assert.throws(
-    () =>
-      svc.validateUploadedStatementFile('99food', '99food_xlsx', {
-        originalname: 'pagamentos-99food.xlsx',
-        buffer: validXlsx,
-      }),
-    (err: any) =>
-      err instanceof UnprocessableEntityException &&
-      (err.getResponse() as any)?.code === 'OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED',
-  );
+  const xlsxPreviewCheck = svc.validateUploadedStatementFile('99food', '99food_xlsx', {
+    originalname: 'pagamentos-99food.xlsx',
+    buffer: validXlsx,
+  });
+  assert.equal(xlsxPreviewCheck.parserReady, true);
+  assert.equal(xlsxPreviewCheck.mode, 'preview_only');
 
   assert.throws(
     () =>

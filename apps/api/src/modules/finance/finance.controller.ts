@@ -277,6 +277,23 @@ export class FinanceController {
     );
   }
 
+  @Post('marketplace-statements/99food-xlsx/preview')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_STATEMENT_FILE_BYTES, files: 1 } }),
+  )
+  previewNinetyNineFoodXlsx(
+    @Req() req: any,
+    @UploadedFile() file?: { buffer?: Buffer; originalname?: string; mimetype?: string; size?: number },
+  ) {
+    return this.marketplaceStatements.previewNinetyNineFoodXlsxUpload(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      file,
+    );
+  }
+
   @Post('marketplace-statements/preview')
   @RequirePermissions(Permissions.FINANCE_VIEW)
   previewMarketplaceStatement(@Req() req: any, @Body() body: unknown) {
