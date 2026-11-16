@@ -279,18 +279,19 @@ export class FinanceController {
 
   @Post('marketplace-statements/preview')
   @RequirePermissions(Permissions.FINANCE_VIEW)
-  previewMarketplaceStatement(@Req() req: any, @Body() body: any) {
-    return this.marketplaceStatements.previewStatementImport(
+  previewMarketplaceStatement(@Req() req: any, @Body() body: unknown) {
+    return this.marketplaceStatements.previewFromHttpRequest(
       req.tenant.id,
       req.store.id,
+      req.user.id,
       body,
     );
   }
 
   @Post('marketplace-statements/confirm')
   @RequirePermissions(Permissions.FINANCE_MANAGE)
-  confirmMarketplaceStatement(@Req() req: any, @Body() body: any) {
-    return this.marketplaceStatements.confirmStatementImport(
+  confirmMarketplaceStatement(@Req() req: any, @Body() body: unknown) {
+    return this.marketplaceStatements.confirmFromHttpRequest(
       req.tenant.id,
       req.store.id,
       req.user.id,

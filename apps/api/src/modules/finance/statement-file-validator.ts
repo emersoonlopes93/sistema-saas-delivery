@@ -103,6 +103,15 @@ function validateCsvBuffer(buf: Buffer): { rowCount: number } {
       `Arquivo CSV excede o limite máximo de ${MAX_STATEMENT_CSV_ROWS} linhas.`,
     );
   }
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (line.length > 32_768) {
+      throw new BadRequestException(`Linha ${i + 1} do CSV excede o tamanho máximo seguro.`);
+    }
+    if (line.split(/[;,]/).length > 100) {
+      throw new BadRequestException(`Linha ${i + 1} do CSV excede o limite máximo de 100 colunas.`);
+    }
+  }
   return { rowCount: lines.length };
 }
 
@@ -175,8 +184,14 @@ function validateXlsxBuffer(buf: Buffer): { sheetCount: number } {
     if (entryName.includes('..') || entryName.startsWith('/') || entryName.startsWith('\\')) {
       throw new BadRequestException('Arquivo XLSX rejeitado por caminho interno inválido.');
     }
-    if (lowerName.includes('vbaproject.bin') || lowerName.endsWith('.bin')) {
-      throw new BadRequestException('Arquivos com macros ou binários embutidos não são permitidos.');
+    if (
+      lowerName.includes('vbaproject.bin') ||
+      lowerName.endsWith('.bin') ||
+      lowerName.includes('xl/activex/') ||
+      lowerName.includes('xl/embeddings/') ||
+      lowerName.includes('xl/externallinks/')
+    ) {
+      throw new BadRequestException('Arquivos com macros, objetos embutidos ou links externos não são permitidos.');
     }
 
     // Proteção contra ZIP bombs

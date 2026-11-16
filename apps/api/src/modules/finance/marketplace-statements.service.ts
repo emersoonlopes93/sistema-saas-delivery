@@ -1,17 +1,63 @@
 import {
   BadRequestException,
+  ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
   sanitizeCsvCell,
   validateStatementUploadFile,
   ValidatedStatementFile,
 } from './statement-file-validator.js';
+
+const MIN_MONEY_CENTS = -100_000_000;
+const MAX_MONEY_CENTS = 100_000_000;
+const MAX_BATCHES_PER_STATEMENT = 1_000;
+const IMPORT_SESSION_TTL_MS = 15 * 60 * 1000;
+
+const FORBIDDEN_CLIENT_FINANCIAL_KEYS = [
+  'source',
+  'lines',
+  'batches',
+  'confirmedPayoutCents',
+  'confirmed_payout_cents',
+  'demonstratedPayoutCents',
+  'demonstrated_payout_cents',
+  'statementRef',
+  'statement_ref',
+  'batchRef',
+  'batch_ref',
+  'transferStatus',
+  'transfer_status',
+  'transferredAt',
+  'transferred_at',
+  'adapterKind',
+  'tenantId',
+  'tenant_id',
+  'storeId',
+  'store_id',
+  'actorUserId',
+  'actor_user_id',
+] as const;
+
+export interface VerifiedImportSession {
+  sessionId: string;
+  tenantId: string;
+  storeId: string;
+  provider: StatementProvider;
+  actorUserId: string;
+  fileSha256: string;
+  payloadSha256: string;
+  previewToken: string;
+  expiresAtMs: number;
+  consumed: boolean;
+  frozenPayload: CanonicalStatementImportPayload;
+}
 
 export type StatementProvider = '99food' | 'ifood';
 export type StatementAdapterKind =
@@ -136,15 +182,68 @@ export interface StatementConfirmResult {
 
 @Injectable()
 export class MarketplaceStatementsService {
+  private readonly verifiedSessions = new Map<string, VerifiedImportSession>();
+  private readonly inFlightConfirmations = new Set<string>();
+
   constructor(private readonly supabase: SupabaseService) {}
 
   private get db() {
     return this.supabase.getAdminClient();
   }
 
+  private assertNoArbitraryClientFinancialBody(body: unknown): void {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('Corpo da requisição inválido.');
+    }
+    const record = body as Record<string, unknown>;
+    const found = FORBIDDEN_CLIENT_FINANCIAL_KEYS.filter((k) => k in record);
+    if (found.length > 0) {
+      throw new BadRequestException(
+        `Dados financeiros arbitrários enviados pelo cliente (${found.join(', ')}) não são aceitos como evidência oficial. Envie o arquivo oficial para validação.`,
+      );
+    }
+  }
+
+  private assertProviderAvailableForImport(provider: unknown): void {
+    if (provider === '99food') {
+      throw new UnprocessableEntityException({
+        code: 'OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED',
+        message:
+          'O importador oficial de extratos da 99Food (XLSX/CSV) está bloqueado aguardando amostra oficial sanitizada e dicionário de colunas.',
+        provider: '99food',
+      });
+    }
+  }
+
+  private assertValidIsoDate(value: unknown, label: string): string | null {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value !== 'string') {
+      throw new BadRequestException(`${label}: data inválida.`);
+    }
+    const trimmed = value.trim();
+    if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)) {
+      throw new BadRequestException(`${label}: formato de data ISO-8601 inválido.`);
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isNaN(parsed)) {
+      throw new BadRequestException(`${label}: data inexistente ou inválida.`);
+    }
+    return new Date(parsed).toISOString();
+  }
+
+  private assertSafeMoneyCents(value: unknown, label: string): number {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new BadRequestException(`${label}: valor monetário deve ser inteiro em centavos.`);
+    }
+    if (value < MIN_MONEY_CENTS || value > MAX_MONEY_CENTS) {
+      throw new BadRequestException(`${label}: valor fora dos limites seguros (${MIN_MONEY_CENTS}..${MAX_MONEY_CENTS}).`);
+    }
+    return value;
+  }
+
   /**
    * Estágio 1: validação de arquivo para upload de extrato.
-   * Quando o adapter específico da 99Food (XLSX/CSV) for acionado sem amostra oficial homologada,
+   * Quando o adapter específico da 99Food (ou qualquer rota 99Food sem amostra homologada) for acionado,
    * valida integralmente a segurança do arquivo e bloqueia o parsing com erro explícito (422).
    */
   validateUploadedStatementFile(
@@ -158,7 +257,11 @@ export class MarketplaceStatementsService {
   } {
     const fileMeta = validateStatementUploadFile(file);
 
-    if (adapterKind === '99food_xlsx' || adapterKind === '99food_csv') {
+    if (
+      provider === '99food' ||
+      adapterKind === '99food_xlsx' ||
+      adapterKind === '99food_csv'
+    ) {
       throw new UnprocessableEntityException({
         code: 'OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED',
         message:
@@ -168,10 +271,171 @@ export class MarketplaceStatementsService {
       });
     }
 
-    return {
+    throw new UnprocessableEntityException({
+      code: 'OFFICIAL_STATEMENT_PARSER_NOT_CONFIGURED',
+      message: `Arquivo validado com segurança, mas não há parser oficial homologado para o provider '${provider}'.`,
+      provider,
       fileMeta,
-      parserReady: true,
+    });
+  }
+
+  /**
+   * Uso exclusivo de parsers oficiais autenticados no backend (ou suítes internas de teste)
+   * após validação criptográfica do arquivo enviado. Nunca expor via JSON arbitrário do cliente.
+   */
+  async createVerifiedImportSession(params: {
+    tenantId: string;
+    storeId: string;
+    actorUserId: string;
+    fileSha256: string;
+    payload: CanonicalStatementImportPayload;
+    nowMs?: number;
+  }): Promise<{
+    importSessionId: string;
+    previewToken: string;
+    expiresAt: string;
+    preview: StatementPreviewResult;
+  }> {
+    const normalized = this.normalizeAndValidateCanonical(params.payload);
+    const frozenPayload: CanonicalStatementImportPayload = structuredClone(params.payload);
+    const payloadSha256 = createHash('sha256')
+      .update(JSON.stringify(frozenPayload))
+      .digest('hex');
+
+    const preview = await this.previewStatementImport(
+      params.tenantId,
+      params.storeId,
+      frozenPayload,
+    );
+    const sessionId = randomUUID();
+    const previewToken = randomBytes(32).toString('hex');
+    const nowMs = params.nowMs ?? Date.now();
+    const expiresAtMs = nowMs + IMPORT_SESSION_TTL_MS;
+
+    this.verifiedSessions.set(sessionId, {
+      sessionId,
+      tenantId: params.tenantId,
+      storeId: params.storeId,
+      provider: normalized.provider,
+      actorUserId: params.actorUserId,
+      fileSha256: params.fileSha256,
+      payloadSha256,
+      previewToken,
+      expiresAtMs,
+      consumed: false,
+      frozenPayload,
+    });
+
+    return {
+      importSessionId: sessionId,
+      previewToken,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      preview,
     };
+  }
+
+  private resolveVerifiedSession(
+    sessionId: unknown,
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    expectedProvider?: unknown,
+    previewToken?: unknown,
+    requireToken = false,
+  ): VerifiedImportSession {
+    if (typeof sessionId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)) {
+      throw new BadRequestException('importSessionId inválido ou ausente. Envie o arquivo oficial para iniciar uma sessão.');
+    }
+    const session = this.verifiedSessions.get(sessionId);
+    if (!session) {
+      throw new NotFoundException('Sessão de importação não encontrada ou expirada.');
+    }
+    if (
+      session.tenantId !== tenantId ||
+      session.storeId !== storeId ||
+      session.actorUserId !== actorUserId
+    ) {
+      throw new ForbiddenException('Sessão de importação não pertence ao tenant, loja ou usuário atual.');
+    }
+    if (expectedProvider !== undefined && expectedProvider !== null && expectedProvider !== session.provider) {
+      throw new BadRequestException('Provider divergente da sessão de importação validada.');
+    }
+    if (Date.now() > session.expiresAtMs) {
+      this.verifiedSessions.delete(sessionId);
+      throw new BadRequestException('Sessão de importação expirada. Reenvie o arquivo oficial.');
+    }
+    if (session.consumed) {
+      throw new ConflictException('Sessão de importação já utilizada e encerrada.');
+    }
+    if (requireToken) {
+      if (typeof previewToken !== 'string' || previewToken.length !== session.previewToken.length) {
+        throw new ForbiddenException('Token de confirmação de pré-visualização inválido.');
+      }
+      const a = Buffer.from(previewToken, 'utf8');
+      const b = Buffer.from(session.previewToken, 'utf8');
+      if (!timingSafeEqual(a, b)) {
+        throw new ForbiddenException('Token de confirmação de pré-visualização inválido.');
+      }
+    }
+    const currentHash = createHash('sha256')
+      .update(JSON.stringify(session.frozenPayload))
+      .digest('hex');
+    if (currentHash !== session.payloadSha256) {
+      throw new ConflictException('Integridade da sessão de pré-visualização violada.');
+    }
+    return session;
+  }
+
+  async previewFromHttpRequest(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    body: unknown,
+  ): Promise<StatementPreviewResult & { importSessionId: string; previewToken: string }> {
+    const raw = (body ?? {}) as Record<string, unknown>;
+    this.assertProviderAvailableForImport(raw.provider);
+    this.assertNoArbitraryClientFinancialBody(raw);
+    const session = this.resolveVerifiedSession(
+      raw.importSessionId,
+      tenantId,
+      storeId,
+      actorUserId,
+      raw.provider,
+    );
+    const preview = await this.previewStatementImport(tenantId, storeId, session.frozenPayload);
+    return {
+      ...preview,
+      importSessionId: session.sessionId,
+      previewToken: session.previewToken,
+    };
+  }
+
+  async confirmFromHttpRequest(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    body: unknown,
+  ): Promise<StatementConfirmResult> {
+    const raw = (body ?? {}) as Record<string, unknown>;
+    this.assertProviderAvailableForImport(raw.provider);
+    this.assertNoArbitraryClientFinancialBody(raw);
+    if (raw.confirm !== true) {
+      throw new BadRequestException('Confirmação explícita (confirm=true) é obrigatória.');
+    }
+    const session = this.resolveVerifiedSession(
+      raw.importSessionId,
+      tenantId,
+      storeId,
+      actorUserId,
+      raw.provider,
+      raw.previewToken,
+      true,
+    );
+    session.consumed = true;
+    return this.confirmStatementImport(tenantId, storeId, actorUserId, {
+      ...session.frozenPayload,
+      confirm: true,
+    });
   }
 
   private normalizeAndValidateCanonical(raw: CanonicalStatementImportPayload): {
@@ -216,6 +480,11 @@ export class MarketplaceStatementsService {
     if (rawLines.length > 10_000) {
       throw new BadRequestException('Quantidade de lançamentos excede o limite de 10.000 linhas.');
     }
+    if (rawBatches.length > MAX_BATCHES_PER_STATEMENT) {
+      throw new BadRequestException(
+        `Quantidade de lotes excede o limite de ${MAX_BATCHES_PER_STATEMENT}.`,
+      );
+    }
 
     const validationErrors: string[] = [];
     const unknownComponents: Array<{
@@ -256,9 +525,14 @@ export class MarketplaceStatementsService {
       }
 
       if (line.amountCents !== null && line.amountCents !== undefined) {
-        if (typeof line.amountCents !== 'number' || !Number.isInteger(line.amountCents)) {
+        if (
+          typeof line.amountCents !== 'number' ||
+          !Number.isInteger(line.amountCents) ||
+          line.amountCents < MIN_MONEY_CENTS ||
+          line.amountCents > MAX_MONEY_CENTS
+        ) {
           validationErrors.push(
-            `Linha ${idx + 1} (${extId}): valor monetário deve ser inteiro em centavos.`,
+            `Linha ${idx + 1} (${extId}): valor monetário deve ser inteiro válido dentro dos limites seguros.`,
           );
           return;
         }
@@ -273,20 +547,35 @@ export class MarketplaceStatementsService {
         }
       }
 
+      let competenceAtIso: string | null = null;
+      if (line.competenceAt !== null && line.competenceAt !== undefined && line.competenceAt !== '') {
+        try {
+          competenceAtIso = this.assertValidIsoDate(line.competenceAt, `Linha ${idx + 1} (competenceAt)`);
+        } catch (err: any) {
+          validationErrors.push(err?.message ?? `Linha ${idx + 1}: competenceAt inválido.`);
+          return;
+        }
+      }
+
       sanitizedLines.push({
         externalOrderId: extId,
         componentType: compType,
         amountCents: line.amountCents ?? null,
-        competenceAt: line.competenceAt ?? null,
+        competenceAt: competenceAtIso,
         batchRef: line.batchRef ? String(line.batchRef).trim() : null,
         notes: line.notes ? sanitizeCsvCell(String(line.notes).slice(0, 400)) : null,
       });
     });
 
+    const seenBatchRefs = new Set<string>();
     const sanitizedBatches: NormalizedStatementBatchInput[] = rawBatches.map((b, idx) => {
       const batchRef = String(b?.batchRef ?? '').trim();
       if (!batchRef) {
         validationErrors.push(`Lote ${idx + 1}: batchRef obrigatório.`);
+      } else if (seenBatchRefs.has(batchRef)) {
+        validationErrors.push(`Lote ${batchRef}: batchRef duplicado no documento.`);
+      } else {
+        seenBatchRefs.add(batchRef);
       }
       if (
         !['scheduled', 'processing', 'transferred', 'failed', 'reversed'].includes(
@@ -295,12 +584,31 @@ export class MarketplaceStatementsService {
       ) {
         validationErrors.push(`Lote ${batchRef || idx + 1}: transferStatus inválido.`);
       }
-      if (typeof b?.netTransferCents !== 'number' || !Number.isInteger(b.netTransferCents)) {
-        validationErrors.push(`Lote ${batchRef || idx + 1}: netTransferCents inválido.`);
+      if (
+        typeof b?.netTransferCents !== 'number' ||
+        !Number.isInteger(b.netTransferCents) ||
+        b.netTransferCents < MIN_MONEY_CENTS ||
+        b.netTransferCents > MAX_MONEY_CENTS
+      ) {
+        validationErrors.push(`Lote ${batchRef || idx + 1}: netTransferCents inválido ou fora dos limites.`);
       }
-      if (b?.transferStatus === 'transferred' && !b?.transferredAt) {
+      if (b?.grossBatchCents !== null && b?.grossBatchCents !== undefined) {
+        this.assertSafeMoneyCents(b.grossBatchCents, `Lote ${batchRef || idx + 1} (grossBatchCents)`);
+      }
+      if (b?.adjustmentsCents !== null && b?.adjustmentsCents !== undefined) {
+        this.assertSafeMoneyCents(b.adjustmentsCents, `Lote ${batchRef || idx + 1} (adjustmentsCents)`);
+      }
+      let scheduledAtIso: string | null = null;
+      let transferredAtIso: string | null = null;
+      try {
+        scheduledAtIso = this.assertValidIsoDate(b?.scheduledAt, `Lote ${batchRef || idx + 1} (scheduledAt)`);
+        transferredAtIso = this.assertValidIsoDate(b?.transferredAt, `Lote ${batchRef || idx + 1} (transferredAt)`);
+      } catch (err: any) {
+        validationErrors.push(err?.message ?? `Lote ${batchRef || idx + 1}: data inválida.`);
+      }
+      if (b?.transferStatus === 'transferred' && !transferredAtIso) {
         validationErrors.push(
-          `Lote ${batchRef || idx + 1}: lote marcado como 'transferred' exige transferredAt oficial.`,
+          `Lote ${batchRef || idx + 1}: lote marcado como 'transferred' exige transferredAt oficial válido.`,
         );
       }
       return {
@@ -309,13 +617,18 @@ export class MarketplaceStatementsService {
         netTransferCents: b.netTransferCents,
         grossBatchCents: b.grossBatchCents ?? null,
         adjustmentsCents: b.adjustmentsCents ?? null,
-        scheduledAt: b.scheduledAt ?? null,
-        transferredAt: b.transferredAt ?? null,
+        scheduledAt: scheduledAtIso,
+        transferredAt: transferredAtIso,
         bankReferenceMasked: b.bankReferenceMasked
           ? String(b.bankReferenceMasked).slice(0, 100)
           : null,
       };
     });
+
+    const periodStartIso = this.assertValidIsoDate(raw.periodStart, 'periodStart');
+    const periodEndIso = this.assertValidIsoDate(raw.periodEnd, 'periodEnd');
+    const capturedAtIso =
+      this.assertValidIsoDate(raw.capturedAt, 'capturedAt') ?? new Date().toISOString();
 
     const canonicalFingerprint = JSON.stringify({
       provider: raw.provider,
@@ -331,10 +644,10 @@ export class MarketplaceStatementsService {
       provider: raw.provider,
       statementRef,
       documentRevision,
-      periodStart: raw.periodStart ?? null,
-      periodEnd: raw.periodEnd ?? null,
+      periodStart: periodStartIso,
+      periodEnd: periodEndIso,
       currency,
-      capturedAt: raw.capturedAt ?? new Date().toISOString(),
+      capturedAt: capturedAtIso,
       fileSha256,
       batches: sanitizedBatches,
       lines: sanitizedLines,
@@ -497,17 +810,26 @@ export class MarketplaceStatementsService {
     if (
       preview.validationErrors.length > 0 ||
       preview.duplicateLines.length > 0 ||
-      preview.unknownComponents.length > 0
+      preview.unknownComponents.length > 0 ||
+      preview.unverifiedSettlementLines.length > 0
     ) {
       throw new BadRequestException({
-        message: 'Extrato contém erros de validação, linhas duplicadas ou componentes desconhecidos.',
+        message: 'Extrato contém erros de validação, linhas duplicadas, componentes desconhecidos ou liquidação não comprovada.',
         validationErrors: preview.validationErrors,
         duplicateLines: preview.duplicateLines,
         unknownComponents: preview.unknownComponents,
+        unverifiedSettlementLines: preview.unverifiedSettlementLines,
       });
     }
 
     const normalized = this.normalizeAndValidateCanonical(input);
+    const lockKey = `${tenantId}:${storeId}:${normalized.provider}:${normalized.statementRef}:rev${normalized.documentRevision}`;
+    if (this.inFlightConfirmations.has(lockKey)) {
+      throw new ConflictException('Importação deste extrato já está em andamento. Aguarde a conclusão.');
+    }
+    this.inFlightConfirmations.add(lockKey);
+
+    try {
 
     // Idempotência para documento já integralmente conciliado
     const { data: existingStmt } = await this.db
@@ -744,21 +1066,24 @@ export class MarketplaceStatementsService {
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId);
 
-    return {
-      statementId,
-      provider: normalized.provider,
-      statementRef: normalized.statementRef,
-      documentRevision: normalized.documentRevision,
-      status: finalStatus,
-      idempotentHit: false,
-      importedOrdersCount,
-      skippedOrdersCount,
-      unmatchedExternalOrderIds: preview.unmatchedExternalOrderIds,
-      failedOrders,
-      reconciledComponentsCount,
-      divergencesCount: preview.divergences.length,
-      batchesProcessed: batchIdByRef.size,
-    };
+      return {
+        statementId,
+        provider: normalized.provider,
+        statementRef: normalized.statementRef,
+        documentRevision: normalized.documentRevision,
+        status: finalStatus,
+        idempotentHit: false,
+        importedOrdersCount,
+        skippedOrdersCount,
+        unmatchedExternalOrderIds: preview.unmatchedExternalOrderIds,
+        failedOrders,
+        reconciledComponentsCount,
+        divergencesCount: preview.divergences.length,
+        batchesProcessed: batchIdByRef.size,
+      };
+    } finally {
+      this.inFlightConfirmations.delete(lockKey);
+    }
   }
 
   async listMarketplaceStatements(tenantId: string, storeId: string) {

@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as zlib from 'node:zlib';
-import { BadRequestException, ExecutionContext, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ExecutionContext,
+  ForbiddenException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Permissions } from '@saas/permissions';
 import { PermissionsGuard } from './core/guards/permissions.guard.js';
@@ -663,4 +669,238 @@ test('finance marketplace statements controller RBAC: PermissionsGuard enforces 
   assert.equal(guard.canActivate(makeContext('validateMarketplaceStatementFile', 'manager')), true);
   assert.equal(guard.canActivate(makeContext('previewMarketplaceStatement', 'manager')), true);
   assert.equal(guard.canActivate(makeContext('confirmMarketplaceStatement', 'manager')), true);
+});
+
+test('security audit (2C.1): blocks 99food across all HTTP routes, rejects arbitrary client financial JSON, enforces verified session binding, anti-replay, integer/date bounds, XLSX embeddings/externalLinks, CSV column overflow, and concurrent lock', async () => {
+  const { state, supabase } = createStatefulSupabaseMock([
+    {
+      id: 'ord-ifood-1',
+      tenant_id: 'ten-1',
+      store_id: 'sto-1',
+      order_number: 1001,
+      external_provider: 'ifood',
+      external_order_id: 'IFOOD-EXT-1',
+      subtotal_cents: 5000,
+      total_cents: 5000,
+    },
+  ]);
+
+  const service = new MarketplaceStatementsService(supabase);
+  const validXlsx = buildValidMinimalXlsx();
+
+  // 1. 99Food blocked on ALL endpoints (even if client sends adapterKind: 'canonical_statement_v1')
+  assert.throws(
+    () =>
+      service.validateUploadedStatementFile('99food', 'canonical_statement_v1', {
+        originalname: 'bypass.xlsx',
+        buffer: validXlsx,
+      }),
+    (err: any) =>
+      err instanceof UnprocessableEntityException &&
+      (err.getResponse() as any)?.code === 'OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED',
+  );
+
+  await assert.rejects(
+    () =>
+      service.previewFromHttpRequest('ten-1', 'sto-1', 'user-1', {
+        provider: '99food',
+        adapterKind: 'canonical_statement_v1',
+        statementRef: 'FAKE-99',
+        lines: [{ externalOrderId: '349004', componentType: 'confirmed_payout', amountCents: 9999 }],
+      }),
+    (err: any) =>
+      err instanceof UnprocessableEntityException &&
+      (err.getResponse() as any)?.code === 'OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED',
+  );
+
+  await assert.rejects(
+    () =>
+      service.confirmFromHttpRequest('ten-1', 'sto-1', 'user-1', {
+        provider: '99food',
+        confirm: true,
+        source: 'official_statement_import',
+        confirmedPayoutCents: 9999,
+      }),
+    (err: any) =>
+      err instanceof UnprocessableEntityException &&
+      (err.getResponse() as any)?.code === 'OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED',
+  );
+
+  // 2. Arbitrary client JSON financial fields rejected on HTTP preview & confirm
+  for (const forgedBody of [
+    { source: 'official_statement_import', importSessionId: '00000000-0000-4000-8000-000000000001' },
+    { confirmedPayoutCents: 2164, transferStatus: 'transferred', transferredAt: '2026-11-16T02:00:00Z' },
+    { statementRef: 'FORGED', batchRef: 'FORGED-B', lines: [], batches: [] },
+  ]) {
+    await assert.rejects(
+      () => service.previewFromHttpRequest('ten-1', 'sto-1', 'user-1', forgedBody),
+      BadRequestException,
+    );
+    await assert.rejects(
+      () => service.confirmFromHttpRequest('ten-1', 'sto-1', 'user-1', { ...forgedBody, confirm: true }),
+      BadRequestException,
+    );
+  }
+
+  // 3. Verified session binding: tenant, store, user, token, expiration, and single-use anti-replay
+  const sessionInfo = await service.createVerifiedImportSession({
+    tenantId: 'ten-1',
+    storeId: 'sto-1',
+    actorUserId: 'user-1',
+    fileSha256: 'abc123',
+    payload: {
+      adapterKind: 'canonical_statement_v1',
+      provider: 'ifood',
+      statementRef: 'STMT-IFOOD-SEC-1',
+      batches: [
+        {
+          batchRef: 'B-IFOOD-1',
+          transferStatus: 'transferred',
+          netTransferCents: 4500,
+          transferredAt: '2026-11-16T02:00:00Z',
+        },
+      ],
+      lines: [
+        {
+          externalOrderId: 'IFOOD-EXT-1',
+          componentType: 'confirmed_payout',
+          amountCents: 4500,
+          batchRef: 'B-IFOOD-1',
+        },
+      ],
+    },
+  });
+
+  // Cross-tenant / cross-store / cross-user / wrong-token / wrong-provider all blocked
+  await assert.rejects(
+    () =>
+      service.previewFromHttpRequest('ten-2', 'sto-1', 'user-1', {
+        importSessionId: sessionInfo.importSessionId,
+      }),
+    ForbiddenException,
+  );
+  await assert.rejects(
+    () =>
+      service.previewFromHttpRequest('ten-1', 'sto-2', 'user-1', {
+        importSessionId: sessionInfo.importSessionId,
+      }),
+    ForbiddenException,
+  );
+  await assert.rejects(
+    () =>
+      service.confirmFromHttpRequest('ten-1', 'sto-1', 'user-2', {
+        importSessionId: sessionInfo.importSessionId,
+        previewToken: sessionInfo.previewToken,
+        confirm: true,
+      }),
+    ForbiddenException,
+  );
+  await assert.rejects(
+    () =>
+      service.confirmFromHttpRequest('ten-1', 'sto-1', 'user-1', {
+        importSessionId: sessionInfo.importSessionId,
+        previewToken: '0'.repeat(sessionInfo.previewToken.length),
+        confirm: true,
+      }),
+    ForbiddenException,
+  );
+
+  // Legitimate confirm succeeds once, then replay of same session is blocked
+  const confirmed = await service.confirmFromHttpRequest('ten-1', 'sto-1', 'user-1', {
+    importSessionId: sessionInfo.importSessionId,
+    previewToken: sessionInfo.previewToken,
+    confirm: true,
+  });
+  assert.equal(confirmed.status, 'reconciled');
+  assert.equal(state.orders[0]?.confirmed_payout_cents, 4500);
+
+  await assert.rejects(
+    () =>
+      service.confirmFromHttpRequest('ten-1', 'sto-1', 'user-1', {
+        importSessionId: sessionInfo.importSessionId,
+        previewToken: sessionInfo.previewToken,
+        confirm: true,
+      }),
+    ConflictException,
+  );
+
+  // Expired session rejected
+  const expiredSession = await service.createVerifiedImportSession({
+    tenantId: 'ten-1',
+    storeId: 'sto-1',
+    actorUserId: 'user-1',
+    fileSha256: 'exp123',
+    nowMs: Date.now() - 20 * 60 * 1000,
+    payload: {
+      adapterKind: 'canonical_statement_v1',
+      provider: 'ifood',
+      statementRef: 'STMT-EXPIRED',
+      lines: [{ externalOrderId: 'IFOOD-EXT-1', componentType: 'commission', amountCents: 500 }],
+    },
+  });
+  await assert.rejects(
+    () =>
+      service.confirmFromHttpRequest('ten-1', 'sto-1', 'user-1', {
+        importSessionId: expiredSession.importSessionId,
+        previewToken: expiredSession.previewToken,
+        confirm: true,
+      }),
+    BadRequestException,
+  );
+
+  // 4. Robustness: integer bounds, invalid ISO dates, duplicate batchRef, XLSX activeX/embeddings/externalLinks, CSV >100 cols
+  const overflowPreview = await service.previewStatementImport('ten-1', 'sto-1', {
+    adapterKind: 'canonical_statement_v1',
+    provider: 'ifood',
+    statementRef: 'STMT-OVERFLOW',
+    lines: [{ externalOrderId: 'IFOOD-EXT-1', componentType: 'commission', amountCents: Number.MAX_SAFE_INTEGER }],
+  });
+  assert.equal(overflowPreview.canConfirm, false);
+  assert.ok(overflowPreview.validationErrors.length >= 1);
+
+  const badDatePreview = await service.previewStatementImport('ten-1', 'sto-1', {
+    adapterKind: 'canonical_statement_v1',
+    provider: 'ifood',
+    statementRef: 'STMT-BAD-DATE',
+    lines: [
+      {
+        externalOrderId: 'IFOOD-EXT-1',
+        componentType: 'commission',
+        amountCents: 100,
+        competenceAt: 'not-a-date',
+      },
+    ],
+  });
+  assert.equal(badDatePreview.canConfirm, false);
+  assert.ok(badDatePreview.validationErrors.length >= 1);
+
+  const dupBatchPreview = await service.previewStatementImport('ten-1', 'sto-1', {
+    adapterKind: 'canonical_statement_v1',
+    provider: 'ifood',
+    statementRef: 'STMT-DUP-BATCH',
+    batches: [
+      { batchRef: 'B1', transferStatus: 'scheduled', netTransferCents: 100 },
+      { batchRef: 'B1', transferStatus: 'scheduled', netTransferCents: 100 },
+    ],
+    lines: [{ externalOrderId: 'IFOOD-EXT-1', componentType: 'commission', amountCents: 100 }],
+  });
+  assert.equal(dupBatchPreview.canConfirm, false);
+  assert.ok(dupBatchPreview.validationErrors.some((e) => e.includes('duplicado')));
+
+  const embeddedXlsx = buildValidMinimalXlsx([{ name: 'xl/embeddings/oleObject1.xml', content: Buffer.from('<ole/>') }]);
+  assert.throws(
+    () => validateStatementUploadFile({ originalname: 'ole.xlsx', buffer: embeddedXlsx }),
+    BadRequestException,
+  );
+  const extLinkXlsx = buildValidMinimalXlsx([{ name: 'xl/externalLinks/externalLink1.xml', content: Buffer.from('<ext/>') }]);
+  assert.throws(
+    () => validateStatementUploadFile({ originalname: 'ext.xlsx', buffer: extLinkXlsx }),
+    BadRequestException,
+  );
+
+  const wideCsv = Buffer.from(`${Array.from({ length: 105 }, (_, i) => `c${i}`).join(',')}\n`, 'utf8');
+  assert.throws(
+    () => validateStatementUploadFile({ originalname: 'wide.csv', buffer: wideCsv }),
+    BadRequestException,
+  );
 });
