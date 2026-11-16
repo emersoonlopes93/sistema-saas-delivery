@@ -615,7 +615,7 @@ export class OrdersService {
     const baseColumns =
       'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)';
     const financeColumns =
-      ',financial_reconciliation_status,platform_fee_cents,platform_net_cents,service_fee_cents,platform_commission_cents,expected_payout_cents,confirmed_payout_cents,merchant_funded_discount_cents,platform_funded_discount_cents';
+      ',financial_reconciliation_status,platform_fee_cents,platform_net_cents,service_fee_cents,platform_commission_cents,platform_logistics_cost_cents,payment_processing_fee_cents,platform_adjustments_cents,merchant_item_discount_cents,platform_item_discount_cents,merchant_delivery_subsidy_cents,platform_delivery_subsidy_cents,store_charged_delivery_price_cents,expected_payout_cents,demonstrated_payout_cents,confirmed_payout_cents,merchant_funded_discount_cents,platform_funded_discount_cents,financial_provenance,settlement_batch_ref,settled_at';
     let query = this.db
       .from('orders')
       .select(

@@ -71,7 +71,16 @@ export type OrderRecord = {
   platform_net_cents?: number | null;
   service_fee_cents?: number | null;
   platform_commission_cents?: number | null;
+  platform_logistics_cost_cents?: number | null;
+  payment_processing_fee_cents?: number | null;
+  platform_adjustments_cents?: number | null;
+  merchant_item_discount_cents?: number | null;
+  platform_item_discount_cents?: number | null;
+  merchant_delivery_subsidy_cents?: number | null;
+  platform_delivery_subsidy_cents?: number | null;
+  store_charged_delivery_price_cents?: number | null;
   expected_payout_cents?: number | null;
+  demonstrated_payout_cents?: number | null;
   confirmed_payout_cents?: number | null;
   customer_paid_cents?: number | null;
   amount_to_collect_cents?: number | null;
@@ -79,6 +88,9 @@ export type OrderRecord = {
   platform_funded_discount_cents?: number | null;
   subtotal_cents?: number | null;
   discount_cents?: number | null;
+  financial_provenance?: Record<string, { source?: string; nativeField?: string | null }> | null;
+  settlement_batch_ref?: string | null;
+  settled_at?: string | null;
   external_financial_snapshot?: OrderExternalFinancialSnapshot | null;
   has_unmapped_items?: boolean;
   customer_name: string;

@@ -47,6 +47,32 @@ function ReconciliationContent() {
   const [reconciliationStatus, setReconciliationStatus] = React.useState('all');
 
   const [data, setData] = React.useState<ReconciliationResponse | null>(null);
+  const [statementsData, setStatementsData] = React.useState<{
+    statements: Array<{
+      id: string;
+      provider: string;
+      statement_ref: string;
+      document_revision: number;
+      period_start: string | null;
+      period_end: string | null;
+      status: string;
+      expected_period_payout_cents: number | null;
+      captured_at: string;
+      metadata_sanitized?: {
+        importedOrdersCount?: number;
+        divergencesCount?: number;
+      } | null;
+    }>;
+    batches: Array<{
+      id: string;
+      provider: string;
+      batch_ref: string;
+      statement_ref: string | null;
+      net_transfer_cents: number;
+      transfer_status: string;
+      transferred_at: string | null;
+    }>;
+  } | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
@@ -72,11 +98,18 @@ function ReconciliationContent() {
         qs.set('startDate', startDate);
         qs.set('endDate', endDate);
       }
-      const res = await apiClient<ReconciliationResponse>(
-        `/finance/reconciliation?${qs.toString()}`,
-        { tenantId, storeId },
-      );
+      const [res, stmtRes] = await Promise.all([
+        apiClient<ReconciliationResponse>(`/finance/reconciliation?${qs.toString()}`, {
+          tenantId,
+          storeId,
+        }),
+        apiClient<{ statements: any[]; batches: any[] }>(`/finance/marketplace-statements`, {
+          tenantId,
+          storeId,
+        }).catch(() => ({ statements: [], batches: [] })),
+      ]);
       setData(res);
+      setStatementsData(stmtRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar conciliação');
     } finally {
@@ -299,6 +332,62 @@ function ReconciliationContent() {
                             Conferir
                           </Button>
                         )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Demonstrativos e Extratos de Marketplace</CardTitle>
+          <CardDescription>
+            Histórico de extratos financeiros oficiais e lotes de repasse vinculados à loja.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200">
+            Importação automática de planilhas XLSX/CSV da 99Food aguarda homologação de amostra
+            oficial sanitizada do Portal 99Food Admin (Financeiro &gt; Lista de Pagamentos) para
+            ativar o parser específico de colunas.
+          </div>
+          {!statementsData || statementsData.statements.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Nenhum demonstrativo financeiro importado para esta loja até o momento.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                    <th className="py-2 pr-3">Plataforma</th>
+                    <th className="py-2 pr-3">Documento</th>
+                    <th className="py-2 pr-3">Período</th>
+                    <th className="py-2 pr-3">Pedidos</th>
+                    <th className="py-2 pr-3">Divergências</th>
+                    <th className="py-2">Situação</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {statementsData.statements.map((st) => (
+                    <tr key={st.id} className="border-b border-border/60">
+                      <td className="py-2 pr-3 font-medium uppercase">{st.provider}</td>
+                      <td className="py-2 pr-3">
+                        {st.statement_ref} (rev. {st.document_revision})
+                      </td>
+                      <td className="py-2 pr-3 text-xs text-muted-foreground">
+                        {st.period_start && st.period_end
+                          ? `${st.period_start} — ${st.period_end}`
+                          : '—'}
+                      </td>
+                      <td className="py-2 pr-3">{st.metadata_sanitized?.importedOrdersCount ?? 0}</td>
+                      <td className="py-2 pr-3">{st.metadata_sanitized?.divergencesCount ?? 0}</td>
+                      <td className="py-2">
+                        <Badge variant="outline">{st.status}</Badge>
                       </td>
                     </tr>
                   ))}

@@ -33,6 +33,19 @@ function formatMoneyOrUnknown(cents?: number | null): string {
   return formatMoney(cents);
 }
 
+function formatProvenanceBadgeLabel(source?: string | null): string {
+  if (source === 'official_statement_import' || source === 'official_financial_api') {
+    return 'Extrato oficial';
+  }
+  if (source === 'official_order_api') {
+    return 'API oficial';
+  }
+  if (source === 'internally_calculated') {
+    return 'Cálculo interno';
+  }
+  return 'Indisponível';
+}
+
 type OrderDetailModalProps = {
   detail: OrderRecord | null;
   busy: boolean;
@@ -431,85 +444,186 @@ export function OrderDetailModal({
                 )}
               </button>
               {financeExpanded && (
-                <div className="space-y-1.5 border-t border-border/70 px-3.5 py-3 text-xs text-muted-foreground">
-                  {typeof detail.subtotal_cents === 'number' && (
-                    <div className="flex justify-between gap-2">
-                      <span>Valor bruto dos itens</span>
-                      <span className="font-medium text-foreground">
-                        {formatMoney(detail.subtotal_cents)}
-                      </span>
-                    </div>
-                  )}
-                  {typeof detail.discount_cents === 'number' && detail.discount_cents > 0 && (
-                    <div className="flex justify-between gap-2">
-                      <span>Desconto total / cupom</span>
-                      <span className="font-medium text-foreground">
-                        -{formatMoney(detail.discount_cents)}
-                      </span>
-                    </div>
-                  )}
-                  {typeof detail.customer_paid_cents === 'number' && (
-                    <div className="flex justify-between gap-2">
-                      <span>Valor pago pelo cliente</span>
-                      <span className="font-medium text-foreground">
-                        {formatMoney(detail.customer_paid_cents)}
-                      </span>
-                    </div>
-                  )}
-                  <div className="flex justify-between gap-2">
-                    <span>Taxa de entrega</span>
-                    <span className="font-medium text-foreground">
-                      {typeof detail.delivery_fee_cents === 'number'
-                        ? formatMoney(detail.delivery_fee_cents)
-                        : UNKNOWN_PLATFORM_LABEL}
-                    </span>
-                  </div>
-                  {typeof detail.service_fee_cents === 'number' && (
-                    <div className="flex justify-between gap-2">
-                      <span>Taxa de serviço do app</span>
-                      <span className="font-medium text-foreground">
-                        {formatMoney(detail.service_fee_cents)}
-                      </span>
-                    </div>
-                  )}
-                  {typeof detail.merchant_funded_discount_cents === 'number' && (
-                    <div className="flex justify-between gap-2">
-                      <span>Subsídio / desconto custeado pela loja</span>
-                      <span className="font-medium text-foreground">
-                        {formatMoney(detail.merchant_funded_discount_cents)}
-                      </span>
-                    </div>
-                  )}
-                  {isMarketplaceOrder && (
-                    <>
+                <div className="space-y-3 border-t border-border/70 px-3.5 py-3 text-xs text-muted-foreground">
+                  {/* Bloco 1: Resumo comercial do pedido */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">
+                      Resumo do pedido
+                    </p>
+                    {typeof detail.subtotal_cents === 'number' && (
                       <div className="flex justify-between gap-2">
-                        <span>Comissão marketplace</span>
+                        <span>Valor bruto dos itens</span>
                         <span className="font-medium text-foreground">
-                          {formatMoneyOrUnknown(commissionCents)}
+                          {formatMoney(detail.subtotal_cents)}
                         </span>
                       </div>
+                    )}
+                    {typeof detail.discount_cents === 'number' && detail.discount_cents > 0 && (
+                      <div className="flex justify-between gap-2">
+                        <span>Desconto total / cupom</span>
+                        <span className="font-medium text-foreground">
+                          -{formatMoney(detail.discount_cents)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-2">
+                      <span>Taxa de entrega</span>
+                      <span className="font-medium text-foreground">
+                        {typeof detail.delivery_fee_cents === 'number'
+                          ? formatMoney(detail.delivery_fee_cents)
+                          : UNKNOWN_PLATFORM_LABEL}
+                      </span>
+                    </div>
+                    {typeof detail.service_fee_cents === 'number' && (
+                      <div className="flex justify-between gap-2">
+                        <span>Taxa de serviço do app</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoney(detail.service_fee_cents)}
+                        </span>
+                      </div>
+                    )}
+                    {typeof detail.customer_paid_cents === 'number' && (
+                      <div className="flex justify-between gap-2">
+                        <span>Valor pago pelo cliente (oficial)</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoney(detail.customer_paid_cents)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-2 pt-0.5 text-foreground">
+                      <span className="font-medium">Total do pedido</span>
+                      <b>{formatMoney(detail.total_cents)}</b>
+                    </div>
+                  </div>
+
+                  {/* Bloco 2: Demonstrativo do marketplace */}
+                  {isMarketplaceOrder && (
+                    <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">
+                        Demonstrativo do marketplace
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Comissão marketplace{' '}
+                          {commissionCents !== null && (
+                            <span className="text-[10px] text-muted-foreground">
+                              ({formatProvenanceBadgeLabel(detail.financial_provenance?.platform_commission?.source)})
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-medium text-foreground">
+                          {commissionCents !== null ? `-${formatMoney(commissionCents)}` : UNKNOWN_PLATFORM_LABEL}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Processamento de pagamento{' '}
+                          {typeof detail.payment_processing_fee_cents === 'number' && (
+                            <span className="text-[10px] text-muted-foreground">
+                              ({formatProvenanceBadgeLabel(detail.financial_provenance?.payment_processing_fee?.source)})
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-medium text-foreground">
+                          {typeof detail.payment_processing_fee_cents === 'number'
+                            ? `-${formatMoney(detail.payment_processing_fee_cents)}`
+                            : 'Aguardando extrato oficial'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Logística de entrega{' '}
+                          {typeof detail.platform_logistics_cost_cents === 'number' && (
+                            <span className="text-[10px] text-muted-foreground">
+                              ({formatProvenanceBadgeLabel(detail.financial_provenance?.logistics_cost?.source)})
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-medium text-foreground">
+                          {typeof detail.platform_logistics_cost_cents === 'number'
+                            ? `-${formatMoney(detail.platform_logistics_cost_cents)}`
+                            : UNKNOWN_PLATFORM_LABEL}
+                        </span>
+                      </div>
+                      {(typeof detail.merchant_item_discount_cents === 'number' ||
+                        typeof detail.merchant_funded_discount_cents === 'number') && (
+                        <div className="flex justify-between gap-2">
+                          <span>Subsídio da loja em produtos</span>
+                          <span className="font-medium text-foreground">
+                            -
+                            {formatMoney(
+                              detail.merchant_item_discount_cents ??
+                                detail.merchant_funded_discount_cents ??
+                                0,
+                            )}
+                          </span>
+                        </div>
+                      )}
+                      {typeof detail.merchant_delivery_subsidy_cents === 'number' && (
+                        <div className="flex justify-between gap-2">
+                          <span>Subsídio líquido da loja no frete</span>
+                          <span className="font-medium text-foreground">
+                            -{formatMoney(detail.merchant_delivery_subsidy_cents)}
+                          </span>
+                        </div>
+                      )}
+                      {typeof detail.platform_adjustments_cents === 'number' && (
+                        <div className="flex justify-between gap-2">
+                          <span>Ajustes / estornos oficiais</span>
+                          <span className="font-medium text-foreground">
+                            {formatMoney(detail.platform_adjustments_cents)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Bloco 3: Recebimento e liquidação */}
+                  {isMarketplaceOrder && (
+                    <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">
+                        Recebimento
+                      </p>
                       <div className="flex justify-between gap-2">
                         <span>{payoutLabel}</span>
                         <span className="font-medium text-foreground">
                           {formatMoneyOrUnknown(payoutCents)}
                         </span>
                       </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Ganho demonstrado (extrato)</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoneyOrUnknown(detail.demonstrated_payout_cents)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Repasse liquidado (lote)</span>
+                        <span className="font-semibold text-foreground">
+                          {formatMoneyOrUnknown(detail.confirmed_payout_cents)}
+                        </span>
+                      </div>
+                      {(detail.settlement_batch_ref || detail.settled_at) && (
+                        <div className="flex flex-wrap justify-between gap-2 text-[11px]">
+                          <span>Lote / liquidação</span>
+                          <span className="text-foreground">
+                            {detail.settlement_batch_ref ?? '—'}
+                            {detail.settled_at
+                              ? ` · ${formatShortDateTimeBR(detail.settled_at)}`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
                       <p className="rounded-md border border-border/70 bg-muted/30 p-2 text-[11px] leading-relaxed text-muted-foreground">
-                        No marketplace, o valor pago pelo cliente pode incluir cupons subsidiados pela
-                        plataforma, enquanto o repasse à loja já considera descontos da loja, taxa de
-                        entrega parceira e taxas retidas pelo aplicativo.
+                        Ganhos demonstrados no pedido/extrato não equivalem a transferência bancária
+                        liquidada. Valores não informados permanecem ocultos até evidência oficial.
                       </p>
-                    </>
+                    </div>
                   )}
                   {!financeEnabled && (
                     <p className="text-[11px] text-muted-foreground">
                       Módulo Financeiro gerencial não habilitado no plano atual; exibindo resumo do pedido.
                     </p>
                   )}
-                  <div className="flex items-center justify-between border-t border-border pt-2 text-sm">
-                    <span className="font-medium text-foreground">Total do pedido</span>
-                    <b className="text-base text-foreground">{formatMoney(detail.total_cents)}</b>
-                  </div>
                 </div>
               )}
             </div>
