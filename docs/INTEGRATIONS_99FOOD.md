@@ -122,9 +122,10 @@ Compatível com as 30 migrations existentes (até `20261116000000_mvp10_3_operat
    - Adicionar `platform_commission_cents`, `platform_logistics_cost_cents`, `payment_processing_fee_cents`, `demonstrated_payout_cents`, `confirmed_payout_cents`, `financial_provenance jsonb` em `integration_external_orders`.
    - Nova tabela `marketplace_settlement_entries`:
      - Colunas: `id uuid PK`, `tenant_id uuid NOT NULL`, `store_id uuid NOT NULL`, `order_id uuid NULL`, `provider text NOT NULL`, `external_order_id text NOT NULL`, `statement_ref text NOT NULL`, `batch_ref text NULL`, `entry_type text NOT NULL CHECK (entry_type IN ('gross_sale','merchant_discount','delivery_subsidy','commission','logistics','processing_fee','adjustment','refund','batch_transfer'))`, `amount_cents integer NOT NULL`, `currency text NOT NULL DEFAULT 'BRL'`, `source text NOT NULL CHECK (source IN ('official_order_api','official_financial_api','official_statement_import'))`, `line_hash text NOT NULL`, `occurred_at timestamptz NULL`, `settled_at timestamptz NULL`, `created_at timestamptz NOT NULL DEFAULT now()`.
-   - **Isolamento multi-tenant / multi-loja (FKs compostas como no MVP-10.3):**
-     - FK composta `(tenant_id, store_id)` -> `public.stores(tenant_id, id)`
-     - FK composta opcional `(tenant_id, store_id, order_id)` -> `public.orders(tenant_id, store_id, id)`
+   - **Isolamento multi-tenant / multi-loja / provider (hardened Fase 2B):**
+     - FKs compostas com coluna específica `(tenant_id, store_id, provider, order_id)` -> `public.orders(..., external_provider, id) ON DELETE SET NULL (order_id)` em `marketplace_settlement_entries` e `(tenant_id, store_id, provider, statement_id) ON DELETE SET NULL (statement_id)` em `marketplace_payout_batches` (jamais anula `tenant_id`, `store_id` ou `provider`), além de `ON DELETE RESTRICT` para faturas, lotes e pedidos auditados.
+     - Auditoria `marketplace_financial_reconciliation_audits` efetivamente imutável: `service_role` restrito a `SELECT`, triggers `BEFORE UPDATE OR DELETE OR TRUNCATE` bloqueando mutações inclusive pelo owner, e `INSERT` exclusivo via `reconcile_external_order_financials`.
+     - Comprovação documental estrita: `confirmed_payout_cents` só avança para `'settled'` mediante registro persistido em `marketplace_settlement_statements` e lote `'transferred'` em `marketplace_payout_batches` com mesmo `tenant_id`, `store_id`, `provider` e `currency`.
      - RLS habilitada restrita a membros do tenant/loja com permissão financeira e `service_role`.
    - **Índices e unicidade idempotente:**
      - `UNIQUE (tenant_id, store_id, provider, statement_ref, line_hash)` (impede duplicidade ao reimportar a mesma fatura XLSX/CSV).

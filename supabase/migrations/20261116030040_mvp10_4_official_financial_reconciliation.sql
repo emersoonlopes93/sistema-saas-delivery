@@ -1,6 +1,6 @@
 -- ============================================================================
--- Migration 20261116030040: MVP-10.4 Fase 2B — Persistência Financeira Oficial e
--- Conciliação Segura de Marketplaces (Prioridade 99Food)
+-- Migration 20261116030040: MVP-10.4 Fase 2B (Hardened) — Persistência
+-- Financeira Oficial e Conciliação Segura de Marketplaces (Prioridade 99Food)
 --
 -- Regras e garantias:
 --   1. Evolução estritamente aditiva em `public.orders` e `public.integration_external_orders`
@@ -8,37 +8,49 @@
 --   2. Preserva integralmente os campos comerciais (`subtotal_cents`, `delivery_fee_cents`,
 --      `discount_cents`, `total_cents`, `customer_paid_cents`) e pedidos históricos.
 --   3. Permite valores assinados (negativos/zero/positivos) para ajustes, estornos e
---      saldos líquidos devidos à plataforma (`platform_adjustments_cents`,
---      `demonstrated_payout_cents`, `confirmed_payout_cents`, `platform_net_cents`).
---   4. Separa faturas/extratos (`marketplace_settlement_statements`), lotes bancários
---      (`marketplace_payout_batches`), linhas por pedido/componente
---      (`marketplace_settlement_entries`) e trilha de auditoria
---      (`marketplace_financial_reconciliation_audits`).
---   5. RLS + `REVOKE ALL FROM PUBLIC, anon, authenticated` em todas as novas tabelas e RPCs.
---   6. RPC dedicada `reconcile_external_order_financials` atômica, concorrente-segura
---      (advisory lock + row lock), idempotente, com precedência de fontes e estritamente
---      isolada do fluxo operacional, estoque, caixa, logística e notificações.
+--      saldos líquidos devidos à plataforma, removendo exclusivamente as CHECK
+--      constraints unitárias `>= 0` sobre `confirmed_payout_cents`, `platform_net_cents`
+--      e `net_transfer_cents` sem afetar nenhuma outra constraint.
+--   4. FKs compostas com política explícita por vínculo:
+--      - `ON DELETE SET NULL (order_id)` em `marketplace_settlement_entries` e
+--        `ON DELETE SET NULL (statement_id)` em `marketplace_payout_batches` (nunca anula tenant/store/provider);
+--      - `ON DELETE RESTRICT` nas evidências vinculadas a faturas/lotes/auditorias;
+--      - Coerência estrita de `(tenant_id, store_id, provider)` entre pedido, fatura, lote e lançamentos.
+--   5. Auditoria `marketplace_financial_reconciliation_audits` efetivamente imutável:
+--      `SELECT` restrito a `service_role`, triggers bloqueando `UPDATE/DELETE/TRUNCATE`
+--      inclusive para o owner, e `INSERT` exclusivo via fluxo `SECURITY DEFINER`.
+--   6. RPC `reconcile_external_order_financials` exige documento persistido em
+--      `marketplace_settlement_statements` (e lote em estado `'transferred'` em
+--      `marketplace_payout_batches` para `confirmed_payout`) no mesmo tenant/loja/provider/moeda.
 -- ============================================================================
 
 BEGIN;
 
 -- ============================================================================
--- 1. Ajustes aditivos e suporte a saldo/ajuste negativo em `public.orders`
+-- 1. Ajustes direcionados em constraints e evolução aditiva em `public.orders`
 -- ============================================================================
+
+ALTER TABLE public.orders
+  DROP CONSTRAINT IF EXISTS orders_confirmed_payout_cents_check,
+  DROP CONSTRAINT IF EXISTS orders_platform_net_cents_check;
 
 DO $$
 DECLARE
   v_con text;
 BEGIN
+  -- Remove exclusivamente CHECK constraints unitárias de não-negatividade sobre
+  -- `confirmed_payout_cents` e `platform_net_cents`, preservando demais proteções.
   FOR v_con IN
-    SELECT c.conname
+    SELECT DISTINCT c.conname
     FROM pg_constraint c
+    JOIN pg_attribute a
+      ON a.attrelid = c.conrelid
+     AND a.attnum = c.conkey[1]
     WHERE c.conrelid = 'public.orders'::regclass
       AND c.contype = 'c'
-      AND (
-        pg_get_constraintdef(c.oid) LIKE '%confirmed_payout_cents%'
-        OR pg_get_constraintdef(c.oid) LIKE '%platform_net_cents%'
-      )
+      AND array_length(c.conkey, 1) = 1
+      AND a.attname IN ('confirmed_payout_cents', 'platform_net_cents')
+      AND pg_get_constraintdef(c.oid) ~ '>= 0\s*\)+$'
   LOOP
     EXECUTE format('ALTER TABLE public.orders DROP CONSTRAINT %I', v_con);
   END LOOP;
@@ -65,6 +77,19 @@ ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS settlement_batch_ref text NULL,
   ADD COLUMN IF NOT EXISTS settled_at timestamptz NULL;
 
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.orders'::regclass
+      AND conname = 'orders_tenant_store_ext_provider_id_uidx'
+  ) THEN
+    ALTER TABLE public.orders
+      ADD CONSTRAINT orders_tenant_store_ext_provider_id_uidx
+      UNIQUE (tenant_id, store_id, external_provider, id);
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS orders_external_settlement_batch_idx
   ON public.orders (tenant_id, store_id, external_provider, settlement_batch_ref)
   WHERE external_provider IS NOT NULL AND settlement_batch_ref IS NOT NULL;
@@ -77,16 +102,24 @@ CREATE INDEX IF NOT EXISTS orders_external_fin_status_idx
 -- 2. Espelhamento aditivo em `public.integration_external_orders`
 -- ============================================================================
 
+ALTER TABLE public.integration_external_orders
+  DROP CONSTRAINT IF EXISTS integration_external_orders_net_transfer_cents_check;
+
 DO $$
 DECLARE
   v_con text;
 BEGIN
   FOR v_con IN
-    SELECT c.conname
+    SELECT DISTINCT c.conname
     FROM pg_constraint c
+    JOIN pg_attribute a
+      ON a.attrelid = c.conrelid
+     AND a.attnum = c.conkey[1]
     WHERE c.conrelid = 'public.integration_external_orders'::regclass
       AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%net_transfer_cents%'
+      AND array_length(c.conkey, 1) = 1
+      AND a.attname = 'net_transfer_cents'
+      AND pg_get_constraintdef(c.oid) ~ '>= 0\s*\)+$'
   LOOP
     EXECUTE format('ALTER TABLE public.integration_external_orders DROP CONSTRAINT %I', v_con);
   END LOOP;
@@ -117,7 +150,7 @@ ALTER TABLE public.integration_external_orders
   ADD COLUMN IF NOT EXISTS settled_at timestamptz NULL;
 
 -- ============================================================================
--- 3. Faturas/Extratos, Lotes Bancários, Lançamentos por Pedido e Auditoria
+-- 3. Faturas/Extratos, Lotes Bancários, Lançamentos por Pedido e Auditoria Imutável
 -- ============================================================================
 
 -- 3A. Documentos / Faturas financeiras oficiais por período
@@ -132,7 +165,7 @@ CREATE TABLE IF NOT EXISTS public.marketplace_settlement_statements (
   file_sha256 text NULL CHECK (file_sha256 IS NULL OR char_length(file_sha256) = 64),
   period_start date NULL,
   period_end date NULL,
-  currency text NOT NULL DEFAULT 'BRL' CHECK (char_length(btrim(currency)) = 3),
+  currency text NOT NULL DEFAULT 'BRL' CHECK (char_length(btrim(currency)) = 3 AND currency = upper(btrim(currency))),
   gross_sales_cents integer NULL,
   total_fees_cents integer NULL,
   total_adjustments_cents integer NULL,
@@ -148,6 +181,7 @@ CREATE TABLE IF NOT EXISTS public.marketplace_settlement_statements (
   FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
   UNIQUE (tenant_id, store_id, id),
+  UNIQUE (tenant_id, store_id, provider, id),
   UNIQUE (tenant_id, store_id, provider, statement_ref, document_revision)
 );
 
@@ -159,6 +193,7 @@ CREATE OR REPLACE TRIGGER trigger_marketplace_settlement_statements_updated_at
   FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
 
 -- 3B. Lotes / Transferências bancárias (separados dos demonstrativos por pedido)
+-- Coerência garantida por (tenant_id, store_id, provider, statement_id) e ON DELETE SET NULL (statement_id)
 CREATE TABLE IF NOT EXISTS public.marketplace_payout_batches (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
@@ -171,7 +206,7 @@ CREATE TABLE IF NOT EXISTS public.marketplace_payout_batches (
   gross_batch_cents integer NULL,
   adjustments_cents integer NULL,
   net_transfer_cents integer NOT NULL,
-  currency text NOT NULL DEFAULT 'BRL' CHECK (char_length(btrim(currency)) = 3),
+  currency text NOT NULL DEFAULT 'BRL' CHECK (char_length(btrim(currency)) = 3 AND currency = upper(btrim(currency))),
   transfer_status text NOT NULL DEFAULT 'scheduled' CHECK (
     transfer_status IN ('scheduled', 'processing', 'transferred', 'failed', 'reversed')
   ),
@@ -185,10 +220,12 @@ CREATE TABLE IF NOT EXISTS public.marketplace_payout_batches (
   updated_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
-  FOREIGN KEY (tenant_id, store_id, statement_id)
-    REFERENCES public.marketplace_settlement_statements(tenant_id, store_id, id) ON DELETE SET NULL,
+  FOREIGN KEY (tenant_id, store_id, provider, statement_id)
+    REFERENCES public.marketplace_settlement_statements(tenant_id, store_id, provider, id) ON DELETE SET NULL (statement_id),
   UNIQUE (tenant_id, store_id, id),
-  UNIQUE (tenant_id, store_id, provider, batch_ref)
+  UNIQUE (tenant_id, store_id, provider, id),
+  UNIQUE (tenant_id, store_id, provider, batch_ref),
+  CHECK (transfer_status <> 'transferred' OR transferred_at IS NOT NULL)
 );
 
 CREATE INDEX IF NOT EXISTS marketplace_payout_batches_store_idx
@@ -198,7 +235,9 @@ CREATE OR REPLACE TRIGGER trigger_marketplace_payout_batches_updated_at
   BEFORE UPDATE ON public.marketplace_payout_batches
   FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
 
--- 3C. Linhas individuais por pedido/componente (não contém transferências bancárias)
+-- 3C. Linhas individuais por pedido/componente (sem transferências bancárias)
+--     `ON DELETE SET NULL (order_id)` preserva tenant/store/provider caso pedido opcional seja excluído;
+--     `ON DELETE RESTRICT` protege faturas e lotes vinculados como evidência financeira.
 CREATE TABLE IF NOT EXISTS public.marketplace_settlement_entries (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
@@ -228,7 +267,7 @@ CREATE TABLE IF NOT EXISTS public.marketplace_settlement_entries (
     )
   ),
   amount_cents integer NOT NULL,
-  currency text NOT NULL DEFAULT 'BRL' CHECK (char_length(btrim(currency)) = 3),
+  currency text NOT NULL DEFAULT 'BRL' CHECK (char_length(btrim(currency)) = 3 AND currency = upper(btrim(currency))),
   source text NOT NULL CHECK (
     source IN ('official_order_api', 'official_financial_api', 'official_statement_import')
   ),
@@ -243,12 +282,12 @@ CREATE TABLE IF NOT EXISTS public.marketplace_settlement_entries (
   created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
-  FOREIGN KEY (tenant_id, store_id, order_id)
-    REFERENCES public.orders(tenant_id, store_id, id) ON DELETE SET NULL,
-  FOREIGN KEY (tenant_id, store_id, statement_id)
-    REFERENCES public.marketplace_settlement_statements(tenant_id, store_id, id) ON DELETE SET NULL,
-  FOREIGN KEY (tenant_id, store_id, batch_id)
-    REFERENCES public.marketplace_payout_batches(tenant_id, store_id, id) ON DELETE SET NULL,
+  FOREIGN KEY (tenant_id, store_id, provider, order_id)
+    REFERENCES public.orders(tenant_id, store_id, external_provider, id) ON DELETE SET NULL (order_id),
+  FOREIGN KEY (tenant_id, store_id, provider, statement_id)
+    REFERENCES public.marketplace_settlement_statements(tenant_id, store_id, provider, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, store_id, provider, batch_id)
+    REFERENCES public.marketplace_payout_batches(tenant_id, store_id, provider, id) ON DELETE RESTRICT,
   UNIQUE (tenant_id, store_id, provider, statement_ref, idempotency_hash)
 );
 
@@ -263,12 +302,12 @@ CREATE INDEX IF NOT EXISTS marketplace_settlement_entries_batch_idx
   ON public.marketplace_settlement_entries (tenant_id, store_id, batch_ref)
   WHERE batch_ref IS NOT NULL;
 
--- 3D. Trilha de auditoria imutável das decisões de conciliação financeira
+-- 3D. Trilha de auditoria efetivamente imutável das decisões de conciliação financeira
 CREATE TABLE IF NOT EXISTS public.marketplace_financial_reconciliation_audits (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
-  order_id uuid NULL,
+  order_id uuid NOT NULL,
   provider text NOT NULL CHECK (provider IN ('99food', 'ifood')),
   external_order_id text NOT NULL,
   component_name text NOT NULL,
@@ -292,14 +331,39 @@ CREATE TABLE IF NOT EXISTS public.marketplace_financial_reconciliation_audits (
   created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
-  FOREIGN KEY (tenant_id, store_id, order_id)
-    REFERENCES public.orders(tenant_id, store_id, id) ON DELETE SET NULL
+  FOREIGN KEY (tenant_id, store_id, provider, order_id)
+    REFERENCES public.orders(tenant_id, store_id, external_provider, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS marketplace_fin_audits_order_idx
   ON public.marketplace_financial_reconciliation_audits (tenant_id, store_id, order_id, created_at DESC);
 
--- 3E. RLS + Revogação total de acesso direto pela Data API (acesso exclusivo via service_role)
+CREATE OR REPLACE FUNCTION public.prevent_marketplace_financial_audit_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  RAISE EXCEPTION 'marketplace_financial_reconciliation_audits_is_immutable' USING ERRCODE = '42501';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.prevent_marketplace_financial_audit_mutation() FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trigger_marketplace_financial_audit_immutable_row ON public.marketplace_financial_reconciliation_audits;
+CREATE TRIGGER trigger_marketplace_financial_audit_immutable_row
+  BEFORE UPDATE OR DELETE ON public.marketplace_financial_reconciliation_audits
+  FOR EACH ROW
+  EXECUTE FUNCTION public.prevent_marketplace_financial_audit_mutation();
+
+DROP TRIGGER IF EXISTS trigger_marketplace_financial_audit_immutable_truncate ON public.marketplace_financial_reconciliation_audits;
+CREATE TRIGGER trigger_marketplace_financial_audit_immutable_truncate
+  BEFORE TRUNCATE ON public.marketplace_financial_reconciliation_audits
+  FOR EACH STATEMENT
+  EXECUTE FUNCTION public.prevent_marketplace_financial_audit_mutation();
+
+-- 3E. RLS + Revogação total de acesso direto pela Data API
 ALTER TABLE public.marketplace_settlement_statements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.marketplace_payout_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.marketplace_settlement_entries ENABLE ROW LEVEL SECURITY;
@@ -310,14 +374,17 @@ REVOKE ALL ON TABLE
   public.marketplace_payout_batches,
   public.marketplace_settlement_entries,
   public.marketplace_financial_reconciliation_audits
-FROM PUBLIC, anon, authenticated;
+FROM PUBLIC, anon, authenticated, service_role;
 
 GRANT ALL ON TABLE
   public.marketplace_settlement_statements,
   public.marketplace_payout_batches,
-  public.marketplace_settlement_entries,
-  public.marketplace_financial_reconciliation_audits
+  public.marketplace_settlement_entries
 TO service_role;
+
+-- Auditoria é append-only exclusivamente via fluxo controlado (SECURITY DEFINER):
+-- `service_role` possui apenas `SELECT`, sem INSERT/UPDATE/DELETE direto.
+GRANT SELECT ON TABLE public.marketplace_financial_reconciliation_audits TO service_role;
 
 -- ============================================================================
 -- 4. RPC: import_external_marketplace_order (atualizada com novas colunas Fase 2A/2B)
@@ -898,7 +965,8 @@ GRANT EXECUTE ON FUNCTION public.import_external_marketplace_order(uuid, uuid, u
 
 -- ============================================================================
 -- 5. RPC dedicada: reconcile_external_order_financials
---    Atômica, idempotente, concorrente-segura e isolada de operação/estoque/caixa
+--    Atômica, idempotente, concorrente-segura, com comprovação estrita de
+--    fatura/lote/provider/moeda e isolada de operação/estoque/caixa/notificações
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION public.reconcile_external_order_financials(
@@ -938,6 +1006,13 @@ DECLARE
   v_applied_count integer := 0;
   v_skipped_count integer := 0;
   v_decisions jsonb := '{}'::jsonb;
+
+  v_stmt_rec public.marketplace_settlement_statements%ROWTYPE;
+  v_stmt_loaded boolean := false;
+  v_batch_rec public.marketplace_payout_batches%ROWTYPE;
+  v_batch_loaded boolean := false;
+  v_comp_stmt_id uuid;
+  v_comp_batch_id uuid;
 
   -- Estado financeiro mutável isolado
   v_platform_commission integer;
@@ -1040,20 +1115,56 @@ BEGIN
   FOR UPDATE;
   v_has_ext_order := FOUND;
 
+  -- Validação explícita de coerência entre pedido, fatura (statement) e lote (batch)
   IF v_statement_id IS NOT NULL THEN
-    PERFORM 1 FROM public.marketplace_settlement_statements
-    WHERE id = v_statement_id AND tenant_id = p_tenant_id AND store_id = p_store_id;
+    SELECT * INTO v_stmt_rec
+    FROM public.marketplace_settlement_statements
+    WHERE id = v_statement_id
+      AND tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND provider = p_provider;
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'statement_not_found_in_scope' USING ERRCODE = 'P0002';
+      RAISE EXCEPTION 'statement_not_found_or_provider_mismatch' USING ERRCODE = 'P0002';
     END IF;
+    v_stmt_loaded := true;
+    IF v_statement_ref IS NOT NULL AND v_statement_ref <> v_stmt_rec.statement_ref THEN
+      RAISE EXCEPTION 'statement_ref_mismatch' USING ERRCODE = 'P0001';
+    END IF;
+    v_statement_ref := v_stmt_rec.statement_ref;
+  ELSIF v_statement_ref IS NOT NULL THEN
+    SELECT * INTO v_stmt_rec
+    FROM public.marketplace_settlement_statements
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND provider = p_provider
+      AND statement_ref = v_statement_ref
+      AND document_revision = v_doc_revision;
+    v_stmt_loaded := FOUND;
   END IF;
 
   IF v_batch_id IS NOT NULL THEN
-    PERFORM 1 FROM public.marketplace_payout_batches
-    WHERE id = v_batch_id AND tenant_id = p_tenant_id AND store_id = p_store_id;
+    SELECT * INTO v_batch_rec
+    FROM public.marketplace_payout_batches
+    WHERE id = v_batch_id
+      AND tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND provider = p_provider;
     IF NOT FOUND THEN
-      RAISE EXCEPTION 'batch_not_found_in_scope' USING ERRCODE = 'P0002';
+      RAISE EXCEPTION 'batch_not_found_or_provider_mismatch' USING ERRCODE = 'P0002';
     END IF;
+    v_batch_loaded := true;
+    IF v_batch_ref IS NOT NULL AND v_batch_ref <> v_batch_rec.batch_ref THEN
+      RAISE EXCEPTION 'batch_ref_mismatch' USING ERRCODE = 'P0001';
+    END IF;
+    v_batch_ref := v_batch_rec.batch_ref;
+  ELSIF v_batch_ref IS NOT NULL THEN
+    SELECT * INTO v_batch_rec
+    FROM public.marketplace_payout_batches
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND provider = p_provider
+      AND batch_ref = v_batch_ref;
+    v_batch_loaded := FOUND;
   END IF;
 
   v_competence_at := COALESCE(
@@ -1104,7 +1215,7 @@ BEGIN
 
     v_raw_val_text := NULLIF(btrim(COALESCE(p_payload->>v_comp.payload_key, '')), '');
     IF v_raw_val_text IS NULL THEN
-      CONTINUE; -- Ausente/null nunca sobrescreve valor existente
+      CONTINUE;
     END IF;
 
     IF v_raw_val_text !~ '^-?\d+$' THEN
@@ -1186,8 +1297,10 @@ BEGIN
     v_can_apply := true;
     v_decision := 'applied';
     v_reason := NULL;
+    v_comp_stmt_id := CASE WHEN v_new_rank = 3 AND v_stmt_loaded THEN v_stmt_rec.id ELSE NULL END;
+    v_comp_batch_id := CASE WHEN v_comp.requires_settlement_evidence AND v_batch_loaded THEN v_batch_rec.id ELSE NULL END;
 
-    -- Regras de precedência e prova documental
+    -- Regras estritas de precedência e prova documental persistida
     IF v_new_rank = 0 THEN
       v_can_apply := false;
       v_decision := 'rejected_unverified_source';
@@ -1196,14 +1309,45 @@ BEGIN
       v_can_apply := false;
       v_decision := 'rejected_unverified_source';
       v_reason := 'insufficient_source_rank_for_component';
-    ELSIF v_comp.requires_stmt_ref AND v_statement_ref IS NULL THEN
+    ELSIF v_comp.requires_stmt_ref AND (
+      v_statement_ref IS NULL
+      OR NOT v_stmt_loaded
+      OR v_stmt_rec.status = 'superseded'
+      OR v_stmt_rec.source <> v_new_source
+      OR v_stmt_rec.currency <> v_currency
+      OR v_stmt_rec.document_revision <> v_doc_revision
+    ) THEN
       v_can_apply := false;
       v_decision := 'rejected_unverified_source';
-      v_reason := 'missing_official_statement_ref';
-    ELSIF v_comp.requires_settlement_evidence AND v_batch_ref IS NULL AND v_settled_at IS NULL THEN
+      v_reason := CASE
+        WHEN v_statement_ref IS NULL OR NOT v_stmt_loaded THEN 'unverified_settlement_statement_document'
+        WHEN v_stmt_rec.status = 'superseded' THEN 'superseded_settlement_statement'
+        WHEN v_stmt_rec.source <> v_new_source THEN 'statement_source_mismatch'
+        WHEN v_stmt_rec.currency <> v_currency THEN 'statement_currency_mismatch'
+        ELSE 'statement_revision_mismatch'
+      END;
+    ELSIF v_comp.requires_settlement_evidence AND (
+      v_batch_ref IS NULL
+      OR NOT v_batch_loaded
+      OR v_batch_rec.transfer_status <> 'transferred'
+      OR v_batch_rec.transferred_at IS NULL
+      OR v_batch_rec.source <> v_new_source
+      OR v_batch_rec.currency <> v_currency
+      OR (v_batch_rec.statement_id IS NOT NULL AND v_batch_rec.statement_id <> v_stmt_rec.id)
+      OR (v_batch_rec.statement_ref IS NOT NULL AND v_batch_rec.statement_ref <> v_stmt_rec.statement_ref)
+      OR (v_settled_at IS NOT NULL AND v_settled_at <> v_batch_rec.transferred_at)
+    ) THEN
       v_can_apply := false;
       v_decision := 'rejected_unverified_source';
-      v_reason := 'missing_settlement_batch_or_settled_at';
+      v_reason := CASE
+        WHEN v_batch_ref IS NULL OR NOT v_batch_loaded THEN 'unverified_payout_batch'
+        WHEN v_batch_rec.transfer_status <> 'transferred' OR v_batch_rec.transferred_at IS NULL THEN 'batch_transfer_not_confirmed'
+        WHEN v_batch_rec.source <> v_new_source THEN 'batch_source_mismatch'
+        WHEN v_batch_rec.currency <> v_currency THEN 'batch_currency_mismatch'
+        WHEN (v_batch_rec.statement_id IS NOT NULL AND v_batch_rec.statement_id <> v_stmt_rec.id)
+          OR (v_batch_rec.statement_ref IS NOT NULL AND v_batch_rec.statement_ref <> v_stmt_rec.statement_ref) THEN 'batch_statement_link_mismatch'
+        ELSE 'batch_settled_at_mismatch'
+      END;
     ELSIF v_prev_val IS NOT NULL AND v_new_rank < v_prev_rank THEN
       v_can_apply := false;
       v_decision := 'skipped_precedence';
@@ -1277,11 +1421,13 @@ BEGIN
             'valueCents', v_new_val,
             'source', v_new_source,
             'nativeField', v_native_field,
+            'statementId', v_comp_stmt_id,
             'statementRef', v_statement_ref,
+            'batchId', v_comp_batch_id,
             'batchRef', v_batch_ref,
             'documentRevision', v_doc_revision,
             'capturedAt', v_captured_at,
-            'settledAt', CASE WHEN v_comp.comp_name = 'confirmed_payout' THEN COALESCE(v_settled_at, v_now) ELSE v_settled_at END,
+            'settledAt', CASE WHEN v_comp.comp_name = 'confirmed_payout' THEN v_batch_rec.transferred_at ELSE v_settled_at END,
             'updatedAt', v_now
           )
         ),
@@ -1326,8 +1472,8 @@ BEGIN
           p_tenant_id,
           p_store_id,
           v_order.id,
-          v_statement_id,
-          v_batch_id,
+          v_comp_stmt_id,
+          v_comp_batch_id,
           p_provider,
           p_external_order_id,
           v_effective_stmt_ref,
@@ -1340,7 +1486,7 @@ BEGIN
           v_doc_revision,
           v_competence_at,
           v_captured_at,
-          CASE WHEN v_comp.comp_name = 'confirmed_payout' THEN COALESCE(v_settled_at, v_now) ELSE v_settled_at END,
+          CASE WHEN v_comp.comp_name = 'confirmed_payout' THEN v_batch_rec.transferred_at ELSE v_settled_at END,
           jsonb_strip_nulls(jsonb_build_object('nativeField', v_native_field, 'decision', v_decision)),
           v_actor_id
         )
@@ -1400,8 +1546,8 @@ BEGIN
   END IF;
 
   IF (v_decisions->>'confirmed_payout') IN ('applied', 'corrected_official') AND v_confirmed_payout IS NOT NULL THEN
-    v_next_settled_at := COALESCE(v_settled_at, v_order.settled_at, v_now);
-    v_next_batch_ref := COALESCE(v_batch_ref, v_order.settlement_batch_ref);
+    v_next_settled_at := COALESCE(v_batch_rec.transferred_at, v_order.settled_at, v_now);
+    v_next_batch_ref := COALESCE(v_batch_rec.batch_ref, v_order.settlement_batch_ref);
     v_next_fin_status := CASE
       WHEN COALESCE(v_order.external_payment_status, '') = 'refunded' THEN 'refunded'
       ELSE 'settled'

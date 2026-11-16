@@ -4652,6 +4652,30 @@ test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado
   assert.equal(reconcileRpcArgs.args.p_payload.logisticsCostCents, 949);
   assert.equal(reconcileRpcArgs.args.p_payload.confirmedPayoutCents, undefined);
   assert.equal(reconcileRpcArgs.args.p_payload.demonstratedPayoutCents, undefined);
+
+  // Fase 2B Hardening: propagação controlada de erro para fatura/lote/provider divergentes ou não comprovados
+  const mismatchDb: any = {
+    rpc: async () => ({
+      data: null,
+      error: { message: 'statement_not_found_or_provider_mismatch' },
+    }),
+  };
+  const mismatchSvc = new IntegrationsService({ getAdminClient: () => mismatchDb } as any, adapter);
+  await assert.rejects(
+    () =>
+      mismatchSvc.reconcileExternalOrderFinancials({
+        tenantId: TENANT_ID,
+        storeId: STORE_ID,
+        provider: '99food',
+        externalOrderId: '5764700831228168157',
+        payloadOverride: {
+          source: 'official_statement_import',
+          statementId: '99999999-9999-4999-8999-999999999999',
+          confirmedPayoutCents: 2364,
+        },
+      }),
+    /Falha transacional ao conciliar financeiro externo/,
+  );
 });
 
 
