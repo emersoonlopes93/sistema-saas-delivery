@@ -850,3 +850,150 @@ export function extract99FoodStructuredFinancialBreakdown(
     components,
   };
 }
+
+export interface PersistedOrderFinancialColumnsMapping {
+  platformCommissionCents: number | null;
+  logisticsCostCents: number | null;
+  storeChargedDeliveryPriceCents: number | null;
+  serviceFeeCents: number | null;
+  merchantItemDiscountCents: number | null;
+  platformItemDiscountCents: number | null;
+  merchantDeliverySubsidyCents: number | null;
+  platformDeliverySubsidyCents: number | null;
+  paymentProcessingFeeCents: null;
+  platformAdjustmentsCents: null;
+  demonstratedPayoutCents: null;
+  confirmedPayoutCents: null;
+  financialProvenance: Record<
+    string,
+    {
+      valueCents: number | null;
+      source: Nine9FoodFinancialSource;
+      nativeField: string | null;
+      presence: Nine9FoodFieldPresence;
+      capturedAt: string;
+    }
+  >;
+}
+
+/**
+ * Mapeia `Nine9FoodStructuredFinancialBreakdown` (Fase 2A) para as colunas
+ * persistíveis da Migration #31 (Fase 2B), preservando valores desconhecidos como `null`
+ * e bloqueando promoção indevida de `price.real_price` ou subtotal parcial a repasse confirmado.
+ */
+export function mapBreakdownToPersistedFinancialColumns(
+  breakdown: Nine9FoodStructuredFinancialBreakdown,
+): PersistedOrderFinancialColumnsMapping {
+  const toProv = (
+    comp: Nine9FoodFinancialComponentEvidence | undefined,
+    overrideSource?: Nine9FoodFinancialSource,
+  ) => ({
+    valueCents: comp?.valueCents ?? null,
+    source: overrideSource ?? comp?.source ?? 'unknown',
+    nativeField: comp?.nativeField ?? null,
+    presence: comp?.presence ?? 'missing',
+    capturedAt: comp?.capturedAt ?? breakdown.capturedAt,
+  });
+
+  const c = breakdown.components;
+  return {
+    platformCommissionCents: breakdown.platformCommissionCents,
+    logisticsCostCents: breakdown.logisticsCostCents,
+    storeChargedDeliveryPriceCents: breakdown.storeChargedDeliveryPriceCents,
+    serviceFeeCents: breakdown.serviceFeeCents,
+    merchantItemDiscountCents: breakdown.merchantItemDiscountCents,
+    platformItemDiscountCents: breakdown.platformItemDiscountCents,
+    merchantDeliverySubsidyCents: breakdown.merchantDeliverySubsidyCents,
+    platformDeliverySubsidyCents: breakdown.platformDeliverySubsidyCents,
+    paymentProcessingFeeCents: null,
+    platformAdjustmentsCents: null,
+    demonstratedPayoutCents: null,
+    confirmedPayoutCents: null,
+    financialProvenance: {
+      platform_commission: toProv(c.platform_commission),
+      logistics_cost: toProv(c.logistics_cost),
+      store_charged_delivery_price: toProv(c.store_charged_delivery_price),
+      service_fee: toProv(c.service_fee),
+      merchant_item_discount: toProv(c.merchant_item_discount),
+      platform_item_discount: toProv(c.platform_item_discount),
+      merchant_delivery_subsidy: toProv(c.merchant_delivery_subsidy),
+      platform_delivery_subsidy: toProv(c.platform_delivery_subsidy),
+      customer_paid_official: toProv(c.customer_paid_official),
+      reconstructed_customer_payable: toProv(c.reconstructed_customer_payable),
+      payment_processing_fee: toProv(c.payment_processing_fee),
+      demonstrated_payout: toProv(c.demonstrated_payout),
+      confirmed_payout: toProv(c.confirmed_payout),
+      expected_payout:
+        breakdown.providerRealPriceCents !== null
+          ? {
+              valueCents: breakdown.providerRealPriceCents,
+              source: 'unknown',
+              nativeField: 'price.real_price',
+              presence: c.provider_real_price_unverified?.presence ?? 'present_valid',
+              capturedAt: breakdown.capturedAt,
+            }
+          : toProv(c.provider_real_price_unverified, 'unknown'),
+    },
+  };
+}
+
+export interface BuildFinancialReconciliationRpcPayloadOptions {
+  source?: Nine9FoodFinancialSource;
+  statementRef?: string | null;
+  batchRef?: string | null;
+  documentRevision?: number;
+  forceCorrection?: boolean;
+  settledAt?: string | null;
+  competenceAt?: string | null;
+  actorUserId?: string | null;
+  statementId?: string | null;
+  batchId?: string | null;
+}
+
+/**
+ * Monta o payload estruturado para a RPC `reconcile_external_order_financials`
+ * a partir de uma extração da Fase 2A (sem PII e sem fabricar taxa/repasse).
+ */
+export function build99FoodFinancialReconciliationPayload(
+  breakdown: Nine9FoodStructuredFinancialBreakdown,
+  options?: BuildFinancialReconciliationRpcPayloadOptions,
+): Record<string, unknown> {
+  const mapped = mapBreakdownToPersistedFinancialColumns(breakdown);
+  const componentSources: Record<string, Nine9FoodFinancialSource> = {};
+  const componentNativeFields: Record<string, string> = {};
+
+  for (const [key, info] of Object.entries(mapped.financialProvenance)) {
+    componentSources[key] = info.source;
+    if (info.nativeField) {
+      componentNativeFields[key] = info.nativeField;
+    }
+  }
+
+  return {
+    source: options?.source ?? 'official_order_api',
+    statementRef: options?.statementRef ?? `order_api:${breakdown.externalOrderId}`,
+    batchRef: options?.batchRef ?? null,
+    documentRevision: options?.documentRevision ?? 1,
+    forceCorrection: Boolean(options?.forceCorrection),
+    currency: 'BRL',
+    capturedAt: breakdown.capturedAt,
+    settledAt: options?.settledAt ?? null,
+    competenceAt: options?.competenceAt ?? null,
+    actorUserId: options?.actorUserId ?? null,
+    statementId: options?.statementId ?? null,
+    batchId: options?.batchId ?? null,
+    platformCommissionCents: mapped.platformCommissionCents,
+    logisticsCostCents: mapped.logisticsCostCents,
+    storeChargedDeliveryPriceCents: mapped.storeChargedDeliveryPriceCents,
+    serviceFeeCents: mapped.serviceFeeCents,
+    merchantItemDiscountCents: mapped.merchantItemDiscountCents,
+    platformItemDiscountCents: mapped.platformItemDiscountCents,
+    merchantDeliverySubsidyCents: mapped.merchantDeliverySubsidyCents,
+    platformDeliverySubsidyCents: mapped.platformDeliverySubsidyCents,
+    componentSources,
+    componentNativeFields,
+    financialSnapshotPatch: {
+      structuredBreakdown: breakdown,
+    },
+  };
+}

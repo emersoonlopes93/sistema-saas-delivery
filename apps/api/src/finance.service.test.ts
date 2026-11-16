@@ -929,3 +929,170 @@ test('FinanceService: keeps DRE, CashFlow and Receivables coherent across all 5 
   assert.equal(r5?.refundedAmountCents, 0);
 });
 
+test('FinanceService (MVP-10.4 Fase 2B): protege Contas a Receber contra expected_payout não comprovado, ganhos demonstrados não liquidados e saldos negativos', async () => {
+  const ordersData = [
+    // 1. Pedido #349004 apenas com API de pedidos + `price.real_price` ambíguo sem semântica de repasse -> pendente = 0, recebido = 0
+    {
+      id: 'ord-realprice-unverified',
+      order_number: 4,
+      source: '99food',
+      external_provider: '99food',
+      customer_id: null,
+      customer_name: 'Cliente 349004',
+      payment_method: 'pix',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      total_cents: 940,
+      external_payment_type: 'platform_online',
+      external_payment_status: 'paid',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'estimated',
+      amount_to_collect_cents: 0,
+      expected_payout_cents: 4339,
+      confirmed_payout_cents: null,
+      external_financial_snapshot: {
+        provider: '99food',
+        structuredBreakdown: {
+          components: {
+            provider_real_price_unverified: { valueCents: 4339, source: 'official_order_api' },
+          },
+        },
+      },
+      created_at: '2026-11-12T10:00:00Z',
+    },
+    // 2. Pedido com ganhos demonstrados oficiais (R$ 23,64) ainda NÃO liquidados no banco -> pending=2364, received=0
+    {
+      id: 'ord-demonstrated-only',
+      order_number: 5,
+      source: '99food',
+      external_provider: '99food',
+      customer_id: null,
+      customer_name: 'Cliente Demonstrado',
+      payment_method: 'pix',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      total_cents: 940,
+      external_payment_type: 'platform_online',
+      external_payment_status: 'paid',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'pending_settlement',
+      amount_to_collect_cents: 0,
+      expected_payout_cents: null,
+      demonstrated_payout_cents: 2364,
+      confirmed_payout_cents: null,
+      created_at: '2026-11-12T11:00:00Z',
+    },
+    // 3. Pedido com confirmed_payout_cents sem fonte financeira confiável (bloqueado)
+    {
+      id: 'ord-confirmed-untrusted',
+      order_number: 6,
+      source: '99food',
+      external_provider: '99food',
+      customer_id: null,
+      customer_name: 'Cliente Não Confiável',
+      payment_method: 'pix',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      total_cents: 3000,
+      external_payment_type: 'platform_online',
+      external_payment_status: 'paid',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'settled',
+      amount_to_collect_cents: 0,
+      expected_payout_cents: null,
+      confirmed_payout_cents: 2500,
+      financial_provenance: {
+        confirmed_payout: { source: 'internally_calculated' },
+      },
+      created_at: '2026-11-12T12:00:00Z',
+    },
+    // 4. Pedido efetivamente liquidado por extrato oficial com ajuste negativo
+    {
+      id: 'ord-settled-official',
+      order_number: 7,
+      source: '99food',
+      external_provider: '99food',
+      customer_id: null,
+      customer_name: 'Cliente Liquidado',
+      payment_method: 'pix',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      total_cents: 940,
+      external_payment_type: 'platform_online',
+      external_payment_status: 'paid',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'settled',
+      amount_to_collect_cents: 0,
+      expected_payout_cents: null,
+      demonstrated_payout_cents: 2364,
+      confirmed_payout_cents: 2164,
+      financial_provenance: {
+        confirmed_payout: { source: 'official_statement_import' },
+      },
+      created_at: '2026-11-12T13:00:00Z',
+    },
+    // 5. Pedido com saldo líquido negativo devido à plataforma (-150) confirmado por extrato oficial
+    {
+      id: 'ord-negative-settled',
+      order_number: 8,
+      source: '99food',
+      external_provider: '99food',
+      customer_id: null,
+      customer_name: 'Cliente Saldo Negativo',
+      payment_method: 'pix',
+      payment_status: 'paid',
+      operational_status: 'delivered',
+      total_cents: 940,
+      external_payment_type: 'platform_online',
+      external_payment_status: 'paid',
+      collection_responsibility: 'marketplace',
+      financial_reconciliation_status: 'settled',
+      amount_to_collect_cents: 0,
+      expected_payout_cents: null,
+      demonstrated_payout_cents: -150,
+      confirmed_payout_cents: -150,
+      financial_provenance: {
+        confirmed_payout: { source: 'official_statement_import' },
+      },
+      created_at: '2026-11-12T14:00:00Z',
+    },
+  ];
+
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') return makeQueryBuilder({ data: { settings: {} }, error: null });
+        if (table === 'orders') return makeQueryBuilder({ data: ordersData, error: null });
+        if (table === 'payment_events' || table === 'finance_receivable_settlements' || table === 'finance_manual_receivables') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  const res = await service.listReceivables(
+    'ten-1',
+    'sto-1',
+    { period: 'current_month', source: 'all', status: 'all', method: 'all', limit: 50, offset: 0 },
+    new Date('2026-11-13T12:00:00Z'),
+  );
+
+  const rUnverified = res.items.find((i: any) => i.orderId === 'ord-realprice-unverified');
+  const rDemo = res.items.find((i: any) => i.orderId === 'ord-demonstrated-only');
+  const rUntrusted = res.items.find((i: any) => i.orderId === 'ord-confirmed-untrusted');
+  const rSettled = res.items.find((i: any) => i.orderId === 'ord-settled-official');
+  const rNegative = res.items.find((i: any) => i.orderId === 'ord-negative-settled');
+
+  assert.equal(rUnverified?.receivedAmountCents, 0);
+  assert.equal(rUnverified?.pendingAmountCents, 0);
+  assert.equal(rDemo?.receivedAmountCents, 0);
+  assert.equal(rDemo?.pendingAmountCents, 2364);
+  assert.equal(rUntrusted?.receivedAmountCents, 0);
+  assert.equal(rSettled?.receivedAmountCents, 2164);
+  assert.equal(rSettled?.pendingAmountCents, 0);
+  assert.equal(rNegative?.receivedAmountCents, -150);
+  assert.equal(rNegative?.pendingAmountCents, 0);
+});
+

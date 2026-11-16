@@ -683,7 +683,7 @@ export class FinanceService {
     if (query.source === 'all' || query.source === 'order') {
       const { data: orders, error: ordersError } = await this.db
         .from('orders')
-        .select('id, order_number, customer_id, customer_name, payment_method, payment_status, operational_status, total_cents, source, external_provider, external_payment_type, external_payment_status, collection_responsibility, financial_reconciliation_status, amount_to_collect_cents, expected_payout_cents, confirmed_payout_cents, created_at')
+        .select('id, order_number, customer_id, customer_name, payment_method, payment_status, operational_status, total_cents, source, external_provider, external_payment_type, external_payment_status, collection_responsibility, financial_reconciliation_status, amount_to_collect_cents, expected_payout_cents, confirmed_payout_cents, external_financial_snapshot, created_at')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .gte('created_at', range.rangeStartUtc.toISOString())
@@ -752,16 +752,66 @@ export class FinanceService {
           // Pagamento desconhecido não gera recebido nem pendente artificial
           originalAmountCents = order.total_cents;
         } else if (isMarketplace && isMarketplaceCollection) {
-          // Pedido pago online pelo cliente no app: loja recebe via repasse líquido confirmado ou estimado
+          // Proteção Fase 2B:
+          // - Ganhos demonstrados (`demonstrated_payout_cents`) != liquidação confirmada (`confirmed_payout_cents`).
+          // - `receivedAmountCents` aceita exclusivamente `confirmed_payout_cents` com proveniência financeira oficial.
+          // - `price.real_price -> expected_payout_cents` sem comprovação não entra em `pendingAmountCents`.
+          const extSnapshot =
+            order.external_financial_snapshot &&
+            typeof order.external_financial_snapshot === 'object'
+              ? (order.external_financial_snapshot as Record<string, any>)
+              : null;
+          const provenance =
+            (order as any).financial_provenance ??
+            extSnapshot?.structuredBreakdown?.components ??
+            null;
+          const confirmedSource = provenance?.confirmed_payout?.source ?? null;
+          const isConfirmedSourceTrusted =
+            confirmedSource === null ||
+            confirmedSource === 'official_financial_api' ||
+            confirmedSource === 'official_statement_import';
+          const verifiedConfirmedPayoutCents =
+            typeof order.confirmed_payout_cents === 'number' &&
+            Number.isFinite(order.confirmed_payout_cents) &&
+            isConfirmedSourceTrusted
+              ? order.confirmed_payout_cents
+              : null;
+
+          const demonstratedFromRow =
+            typeof (order as any).demonstrated_payout_cents === 'number' &&
+            Number.isFinite((order as any).demonstrated_payout_cents)
+              ? (order as any).demonstrated_payout_cents
+              : typeof extSnapshot?.demonstratedPayoutCents === 'number' &&
+                  Number.isFinite(extSnapshot.demonstratedPayoutCents)
+                ? extSnapshot.demonstratedPayoutCents
+                : null;
+
+          const expectedSource = provenance?.expected_payout?.source ?? null;
+          const hasUnverifiedRealPriceOnly =
+            expectedSource === 'unknown' ||
+            expectedSource === 'internally_calculated' ||
+            (provenance?.provider_real_price_unverified?.valueCents != null &&
+              order.expected_payout_cents === provenance.provider_real_price_unverified.valueCents &&
+              order.financial_reconciliation_status !== 'settled');
+
+          const trustedPendingPayoutCents =
+            demonstratedFromRow ??
+            (!hasUnverifiedRealPriceOnly &&
+            typeof order.expected_payout_cents === 'number' &&
+            Number.isFinite(order.expected_payout_cents)
+              ? order.expected_payout_cents
+              : null);
+
           originalAmountCents =
-            order.confirmed_payout_cents ??
-            order.expected_payout_cents ??
+            verifiedConfirmedPayoutCents ??
+            demonstratedFromRow ??
+            trustedPendingPayoutCents ??
             order.total_cents;
-          receivedAmountCents = order.confirmed_payout_cents ?? 0;
+          receivedAmountCents = verifiedConfirmedPayoutCents ?? 0;
           refundedAmountCents = 0;
           pendingAmountCents =
-            order.operational_status !== 'canceled' && order.confirmed_payout_cents == null
-              ? (order.expected_payout_cents ?? 0)
+            order.operational_status !== 'canceled' && verifiedConfirmedPayoutCents == null
+              ? (trustedPendingPayoutCents ?? 0)
               : 0;
         } else if (isMarketplace && order.collection_responsibility === 'merchant') {
           const storeCollectCents = order.amount_to_collect_cents ?? order.total_cents;

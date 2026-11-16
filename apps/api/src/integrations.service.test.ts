@@ -4595,9 +4595,23 @@ test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado
   });
   assert.equal(rpcPayloads.length, 1);
   assert.equal(rpcPayloads[0].p_payload.platformCommissionCents, 387);
+  assert.equal(rpcPayloads[0].p_payload.logisticsCostCents, 949);
+  assert.equal(rpcPayloads[0].p_payload.storeChargedDeliveryPriceCents, 1799);
+  assert.equal(rpcPayloads[0].p_payload.merchantItemDiscountCents, 1860);
+  assert.equal(rpcPayloads[0].p_payload.platformItemDiscountCents, 1600);
+  assert.equal(rpcPayloads[0].p_payload.merchantDeliverySubsidyCents, 500);
+  assert.equal(rpcPayloads[0].p_payload.platformDeliverySubsidyCents, 1299);
   assert.equal(rpcPayloads[0].p_payload.customerPaidCents, null);
   assert.equal(rpcPayloads[0].p_payload.expectedPayoutCents, null);
   assert.equal(rpcPayloads[0].p_payload.confirmedPayoutCents, null);
+  assert.equal(
+    rpcPayloads[0].p_payload.financialProvenance.platform_commission.source,
+    'official_order_api',
+  );
+  assert.equal(
+    rpcPayloads[0].p_payload.financialProvenance.confirmed_payout.source,
+    'unknown',
+  );
   assert.equal(
     rpcPayloads[0].p_payload.financialSnapshot.structuredBreakdown.logisticsCostCents,
     949,
@@ -4606,6 +4620,38 @@ test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado
     rpcPayloads[0].p_payload.financialSnapshot.structuredBreakdown.partialNetBeforeProcessingFeeCents,
     2503,
   );
+
+  // Fase 2B: reconcileExternalOrderFinancials envia payload sanitizado com proveniência para RPC dedicada
+  let reconcileRpcArgs: any = null;
+  const recDb: any = {
+    rpc: async (fn: string, args: any) => {
+      reconcileRpcArgs = { fn, args };
+      return {
+        data: {
+          orderId: 'ord-349004-sim',
+          externalOrderId: '5764700831228168157',
+          provider: '99food',
+          appliedCount: 8,
+          skippedCount: 0,
+        },
+        error: null,
+      };
+    },
+  };
+  const recSvc = new IntegrationsService({ getAdminClient: () => recDb } as any, adapter);
+  const recRes = await recSvc.reconcileExternalOrderFinancials({
+    tenantId: TENANT_ID,
+    storeId: STORE_ID,
+    provider: '99food',
+    externalOrderId: '5764700831228168157',
+    breakdown: order349004.financialBreakdown!,
+  });
+  assert.equal(recRes.appliedCount, 8);
+  assert.equal(reconcileRpcArgs.fn, 'reconcile_external_order_financials');
+  assert.equal(reconcileRpcArgs.args.p_payload.platformCommissionCents, 387);
+  assert.equal(reconcileRpcArgs.args.p_payload.logisticsCostCents, 949);
+  assert.equal(reconcileRpcArgs.args.p_payload.confirmedPayoutCents, undefined);
+  assert.equal(reconcileRpcArgs.args.p_payload.demonstratedPayoutCents, undefined);
 });
 
 

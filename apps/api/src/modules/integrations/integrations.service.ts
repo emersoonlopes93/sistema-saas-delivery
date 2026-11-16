@@ -45,6 +45,12 @@ import {
   Nine9FoodAdapter,
   Nine9FoodConnectionCredentials,
 } from './nine9food.adapter.js';
+import {
+  build99FoodFinancialReconciliationPayload,
+  BuildFinancialReconciliationRpcPayloadOptions,
+  mapBreakdownToPersistedFinancialColumns,
+  Nine9FoodStructuredFinancialBreakdown,
+} from './nine9food-finance.js';
 
 const STATUS_PROGRESS_RANK: Record<OrderOperationalStatus, number> = {
   pending: 1,
@@ -4119,6 +4125,10 @@ export class IntegrationsService {
         ? params.autoAcceptOverride
         : Boolean(conn.auto_accept_orders);
 
+    const persistedFinancialColumns = params.orderPayload.financialBreakdown
+      ? mapBreakdownToPersistedFinancialColumns(params.orderPayload.financialBreakdown)
+      : null;
+
     const { data: rpcResult, error: rpcErr } = await this.db.rpc(
       'import_external_marketplace_order',
       {
@@ -4150,8 +4160,35 @@ export class IntegrationsService {
           discountCents,
           totalCents,
           serviceFeeCents: params.orderPayload.serviceFeeCents ?? null,
-          platformCommissionCents: params.orderPayload.platformCommissionCents ?? null,
+          platformCommissionCents:
+            persistedFinancialColumns?.platformCommissionCents ??
+            params.orderPayload.platformCommissionCents ??
+            null,
           platformFeeCents: params.orderPayload.platformFeeCents ?? null,
+          logisticsCostCents:
+            persistedFinancialColumns?.logisticsCostCents ??
+            params.orderPayload.logisticsCostCents ??
+            null,
+          storeChargedDeliveryPriceCents:
+            persistedFinancialColumns?.storeChargedDeliveryPriceCents ??
+            params.orderPayload.storeChargedDeliveryPriceCents ??
+            null,
+          merchantItemDiscountCents:
+            persistedFinancialColumns?.merchantItemDiscountCents ??
+            params.orderPayload.merchantItemDiscountCents ??
+            null,
+          platformItemDiscountCents:
+            persistedFinancialColumns?.platformItemDiscountCents ??
+            params.orderPayload.platformItemDiscountCents ??
+            null,
+          merchantDeliverySubsidyCents:
+            persistedFinancialColumns?.merchantDeliverySubsidyCents ??
+            params.orderPayload.merchantDeliverySubsidyCents ??
+            null,
+          platformDeliverySubsidyCents:
+            persistedFinancialColumns?.platformDeliverySubsidyCents ??
+            params.orderPayload.platformDeliverySubsidyCents ??
+            null,
           expectedPayoutCents: params.orderPayload.expectedPayoutCents ?? null,
           confirmedPayoutCents: params.orderPayload.confirmedPayoutCents ?? null,
           customerPaidCents: params.orderPayload.customerPaidCents ?? null,
@@ -4161,6 +4198,7 @@ export class IntegrationsService {
           platformFundedDiscountCents:
             params.orderPayload.platformFundedDiscountCents ?? null,
           financialSnapshot: params.orderPayload.financialSnapshot ?? null,
+          financialProvenance: persistedFinancialColumns?.financialProvenance ?? null,
           autoAccept,
           hasUnmappedItems,
           actorUserId: params.actorUserId ?? null,
@@ -4919,6 +4957,51 @@ export class IntegrationsService {
       throw new ConflictException('Ative a conexão 99Food antes de executar sincronizações');
     }
     return conn;
+  }
+
+  /**
+   * Concilia financeiramente um pedido externo já existente por meio da RPC dedicada
+   * `reconcile_external_order_financials`, sem alterar status operacional, estoque,
+   * caixa ou notificações (usado exclusivamente sob acionamento controlado/extrato).
+   */
+  async reconcileExternalOrderFinancials(params: {
+    tenantId: string;
+    storeId: string;
+    provider: '99food' | 'ifood';
+    externalOrderId: string;
+    breakdown?: Nine9FoodStructuredFinancialBreakdown;
+    payloadOverride?: Record<string, unknown>;
+    options?: BuildFinancialReconciliationRpcPayloadOptions;
+  }) {
+    if (!params.tenantId || !params.storeId || !params.externalOrderId?.trim()) {
+      throw new BadRequestException('Contexto inválido para conciliação financeira externa');
+    }
+
+    const rpcPayload =
+      params.payloadOverride ??
+      (params.breakdown
+        ? build99FoodFinancialReconciliationPayload(params.breakdown, params.options)
+        : null);
+
+    if (!rpcPayload) {
+      throw new BadRequestException('Payload financeiro estruturado ausente para conciliação');
+    }
+
+    const { data, error } = await this.db.rpc('reconcile_external_order_financials', {
+      p_tenant_id: params.tenantId,
+      p_store_id: params.storeId,
+      p_provider: params.provider,
+      p_external_order_id: params.externalOrderId.trim(),
+      p_payload: rpcPayload,
+    });
+
+    if (error || !data) {
+      throw new InternalServerErrorException(
+        `Falha transacional ao conciliar financeiro externo: ${error?.message ?? 'erro_rpc'}`,
+      );
+    }
+
+    return data;
   }
 }
 
