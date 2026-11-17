@@ -54,7 +54,7 @@ function lit(v) {
 }
 
 // Adaptador mínimo Supabase Admin -> psql (PostgreSQL 17.11 real)
-function createPsqlSupabaseAdapter(database) {
+function createPsqlSupabaseAdapter(database, faults = {}) {
   function makeBuilder(table) {
     const wheres = [];
     let selectCols = '*';
@@ -76,6 +76,9 @@ function createPsqlSupabaseAdapter(database) {
           return { data: singleMode ? (rows[0] ?? null) : rows, error: null };
         }
         if (updateObj) {
+          if (table === 'marketplace_settlement_statements' && faults.statementUpdate) {
+            return { data: null, error: faults.statementUpdate === 'empty' ? null : { message: 'injected_statement_update_failure' } };
+          }
           const sets = Object.keys(updateObj).map((c) => `${c} = ${lit(updateObj[c])}`);
           const q = `UPDATE public.${table} SET ${sets.join(', ')} ${buildWhere()} RETURNING row_to_json(${table}.*);`;
           const raw = sql(database, `BEGIN; SET LOCAL ROLE service_role; ${q} COMMIT;`);
@@ -116,6 +119,9 @@ function createPsqlSupabaseAdapter(database) {
     getAdminClient: () => ({
       from: (table) => makeBuilder(table),
       rpc: async (fnName, params) => {
+        if (fnName === 'reconcile_external_order_financials' && faults.reconcile) {
+          return { data: null, error: { message: 'injected_reconciliation_failure' } };
+        }
         try {
           const args = Object.entries(params).map(([k, v]) => `${k} => ${lit(v)}`).join(', ');
           const raw = sql(database, `BEGIN; SET LOCAL ROLE service_role; SELECT public.${fnName}(${args})::text; COMMIT;`);
@@ -244,7 +250,8 @@ function buildSynthetic99FoodXlsx(headers, row) {
     row[30] = '-'; row[31] = '-'; row[39] = '19,55'; row[43] = '19,55'; row[44] = '73.900.123/0001-52';
 
     const xlsxBuf = buildSynthetic99FoodXlsx(NINETY_NINE_FOOD_DETAIL_HEADERS, row);
-    const supabaseAdapter = createPsqlSupabaseAdapter(targetDb);
+    const faults = {};
+    const supabaseAdapter = createPsqlSupabaseAdapter(targetDb, faults);
 
     // Instância 1: Upload + Preview
     const instance1 = new MarketplaceStatementsService(supabaseAdapter);
@@ -256,12 +263,27 @@ function buildSynthetic99FoodXlsx(headers, row) {
 
     // Simula reinício / outra instância da API confirmando a sessão!
     const instance2 = new MarketplaceStatementsService(supabaseAdapter);
+    const confirmBody = { importSessionId: preview.importSessionId, previewToken: preview.previewToken, confirm: true };
+    const entryCount = () => sql(targetDb, 'SELECT count(*) FROM public.marketplace_settlement_entries');
+    let reconciledEntryCount;
+    for (const fault of ['reconcile', 'statementUpdate', 'emptyUpdate']) {
+      faults.reconcile = fault === 'reconcile';
+      faults.statementUpdate = fault === 'emptyUpdate' ? 'empty' : fault === 'statementUpdate';
+      await require('node:assert/strict').rejects(() => instance2.confirmFromHttpRequest(tenA, stoA, usrA, confirmBody));
+      const failed = await instance2.getImportSessionStatus(tenA, stoA, usrA, preview.importSessionId);
+      assert(failed.status === 'failed', `${fault} must leave a retryable failed session`);
+      assert(sql(targetDb, 'SELECT count(*) FROM public.marketplace_settlement_entries WHERE logical_entry_key IS NOT NULL') === '3', `${fault} retry must not duplicate document entries`);
+      if (fault === 'reconcile') assert(entryCount() === '3', 'Failed reconciliation must not write reconciliation entries');
+      if (fault === 'statementUpdate') reconciledEntryCount = entryCount();
+      if (fault === 'emptyUpdate') assert(entryCount() === reconciledEntryCount, 'Retry must not duplicate reconciliation entries');
+    }
+    faults.statementUpdate = false;
     const confirmRes = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, {
       importSessionId: preview.importSessionId,
       previewToken: preview.previewToken,
       confirm: true,
     });
-    assert(confirmRes.status === 'reconciled' && confirmRes.importedEntriesCount === 3 && confirmRes.bankSettlementVerified === false, `Unexpected confirmRes: ${JSON.stringify(confirmRes)}`);
+    assert(confirmRes.status === 'reconciled' && entryCount() === reconciledEntryCount && confirmRes.bankSettlementVerified === false, `Unexpected confirmRes: ${JSON.stringify(confirmRes)}`);
     assert(!('attemptToken' in confirmRes), 'attemptToken must never be exposed in HTTP response');
 
     // Consulta posterior de status da sessão
@@ -287,6 +309,31 @@ function buildSynthetic99FoodXlsx(headers, row) {
     const ordCheck = sql(targetDb, `SELECT subtotal_cents || '|' || total_cents || '|' || COALESCE(demonstrated_payout_cents::text,'NULL') || '|' || COALESCE(confirmed_payout_cents::text,'NULL') || '|' || COALESCE(settled_at::text,'NULL') FROM public.orders WHERE id='${ordA}';`);
     assert(ordCheck === '3599|3599|1955|NULL|NULL', `Order financial state invalid: ${ordCheck}`);
 
+    // The financial document arrives before its order. Replay stays immutable;
+    // a new preview later reuses the document and its original ledger history.
+    row[5] = '7999000000000000102';
+    const lateFile = { originalname: 'late-order.xlsx', buffer: buildSynthetic99FoodXlsx(NINETY_NINE_FOOD_DETAIL_HEADERS, row) };
+    const latePreview = await instance2.previewNinetyNineFoodXlsxUpload(tenA, stoA, usrA, lateFile);
+    const lateBody = { importSessionId: latePreview.importSessionId, previewToken: latePreview.previewToken, confirm: true };
+    const partial = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, lateBody);
+    assert(partial.status === 'partially_reconciled' && partial.unmatchedOrdersCount === 1, 'Missing order must be partial');
+    const historyQuery = `SELECT jsonb_agg(to_jsonb(e) ORDER BY id)::text FROM public.marketplace_settlement_entries e WHERE statement_id='${partial.statementId}' AND logical_entry_key IS NOT NULL`;
+    const history = sql(targetDb, historyQuery);
+    const replay = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, lateBody);
+    require('node:assert/strict').deepEqual(replay, { ...partial, idempotentHit: true });
+    sql(targetDb, `INSERT INTO public.orders (tenant_id, store_id, order_number, idempotency_key, request_hash, fulfillment_type, customer_name, customer_phone, payment_method, operational_status, source, external_provider, external_order_id, subtotal_cents, total_cents)
+      VALUES ('${tenA}', '${stoA}', 102, '${crypto.randomUUID()}', '${reqHash}', 'delivery', 'Cliente tardio', '11999999999', 'pix', 'delivered', '99food', '99food', '${row[5]}', 3599, 3599)`);
+    const retryPreview = await instance2.previewNinetyNineFoodXlsxUpload(tenA, stoA, usrA, lateFile);
+    assert(retryPreview.canConfirmPersistence && retryPreview.importSessionId !== latePreview.importSessionId, 'Partial document must allow a new session');
+    const recovered = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, { importSessionId: retryPreview.importSessionId, previewToken: retryPreview.previewToken, confirm: true });
+    assert(recovered.status === 'reconciled' && recovered.statementId === partial.statementId && recovered.reconciledOrdersCount === 1, 'Late order must reconcile using the same document');
+    assert(history === sql(targetDb, historyQuery), 'Original financial history must remain unchanged');
+    assert(sql(targetDb, 'SELECT count(*) FROM public.marketplace_settlement_statements') === '2', 'Late order retry must not duplicate the document');
+    const lateEntryCount = entryCount();
+    await instance2.confirmFromHttpRequest(tenA, stoA, usrA, { importSessionId: retryPreview.importSessionId, previewToken: retryPreview.previewToken, confirm: true });
+    assert(entryCount() === lateEntryCount, 'Recovered session replay must not duplicate financial entries');
+    assert(sql(targetDb, `SELECT demonstrated_payout_cents || '|' || COALESCE(confirmed_payout_cents::text,'NULL') FROM public.orders WHERE external_order_id='${row[5]}'`) === '1955|NULL', 'Late order must receive financials without bank confirmation');
+    require('node:assert/strict').deepEqual(await instance2.confirmFromHttpRequest(tenA, stoA, usrA, lateBody), replay);
     console.log('ALL MVP10.4 RUNTIME E2E POSTGRESQL 17.11 CHECKS PASSED');
   } finally {
     try { run('docker', ['rm', '-f', dbContainer]); } catch {}

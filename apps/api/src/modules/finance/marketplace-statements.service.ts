@@ -432,7 +432,9 @@ export class MarketplaceStatementsService {
       formulaDivergences: parsed.formulaDivergences.slice(0, 50),
     };
 
-    if (completedSession) {
+    // A completed partial result is immutable on replay, but the same document
+    // can be retried in a new session after its missing orders are imported.
+    if (completedSession && completedSession.result_summary?.status !== 'partially_reconciled') {
       return {
         adapterKind: '99food_xlsx' as const,
         provider: '99food' as const,
@@ -779,10 +781,7 @@ export class MarketplaceStatementsService {
     if (claimRes?.idempotentHit === true) {
       return {
         ...(claimRes.resultSummary ?? {}),
-        statementId: claimRes.statementId ?? null,
-        status: 'reconciled',
         idempotentHit: true,
-        bankSettlementVerified: false,
       };
     }
 
@@ -801,7 +800,7 @@ export class MarketplaceStatementsService {
         throw new BadRequestException('Sessão sem lançamentos válidos para persistência.');
       }
 
-      const { data: existingStmt } = await this.db
+      const { data: existingStmt, error: existingStmtErr } = await this.db
         .from('marketplace_settlement_statements')
         .select('id')
         .eq('tenant_id', tenantId)
@@ -810,6 +809,10 @@ export class MarketplaceStatementsService {
         .eq('statement_ref', dbSession.internal_statement_ref)
         .eq('document_revision', 1)
         .maybeSingle();
+
+      if (existingStmtErr) {
+        throw new InternalServerErrorException(`Falha ao consultar demonstrativo: ${existingStmtErr.message}`);
+      }
 
       if (existingStmt?.id) {
         statementId = String(existingStmt.id);
@@ -842,7 +845,7 @@ export class MarketplaceStatementsService {
       }
 
       const extIds = Array.from(new Set(rows.map((r) => r.externalDocumentId)));
-      const { data: matchedOrders } =
+      const { data: matchedOrders, error: matchedOrdersErr } =
         extIds.length > 0
           ? await this.db
               .from('orders')
@@ -851,7 +854,10 @@ export class MarketplaceStatementsService {
               .eq('store_id', storeId)
               .eq('external_provider', dbSession.provider)
               .in('external_order_id', extIds)
-          : { data: [] as any[] };
+          : { data: [] as any[], error: null };
+      if (matchedOrdersErr) {
+        throw new InternalServerErrorException(`Falha ao consultar pedidos: ${matchedOrdersErr.message}`);
+      }
       const orderIdByExt = new Map<string, string>(
         (matchedOrders ?? []).map((o: any) => [String(o.external_order_id), String(o.id)]),
       );
@@ -860,6 +866,7 @@ export class MarketplaceStatementsService {
       let skippedDuplicateCount = 0;
       let supersededRevisionsCount = 0;
       let reconciledOrdersCount = 0;
+      let rejectedReconciliationCount = 0;
 
       for (const row of rows) {
         const orderId = orderIdByExt.get(row.externalDocumentId) ?? null;
@@ -931,7 +938,7 @@ export class MarketplaceStatementsService {
         }
 
         if (orderId && row.formulaValid && row.documentType === 'Ganhos do pedido') {
-          const { error: recErr } = await this.db.rpc('reconcile_external_order_financials', {
+          const { data: recRes, error: recErr } = await this.db.rpc('reconcile_external_order_financials', {
             p_tenant_id: tenantId,
             p_store_id: storeId,
             p_provider: dbSession.provider,
@@ -947,14 +954,24 @@ export class MarketplaceStatementsService {
               actorUserId,
             },
           });
-          if (!recErr) {
+          if (recErr || !recRes?.orderId) {
+            throw new InternalServerErrorException(
+              `Falha ao conciliar pedido ${row.externalDocumentId}: ${recErr?.message ?? 'resultado sem pedido conciliado'}`,
+            );
+          }
+          // Valid precedence/unchanged decisions are successful RPC outcomes.
+          if (Object.values(recRes.decisions ?? {}).some((decision) => String(decision).startsWith('rejected_'))) {
+            rejectedReconciliationCount += 1;
+          } else {
             reconciledOrdersCount += 1;
           }
         }
       }
 
       const unmatchedOrdersCount = extIds.filter((id) => !orderIdByExt.has(id)).length;
-      const finalStatus = unmatchedOrdersCount > 0 ? 'partially_reconciled' : 'reconciled';
+      const reviewRequiredRowsCount = rows.filter((row) => !row.formulaValid).length;
+      const finalStatus = unmatchedOrdersCount > 0 || rejectedReconciliationCount > 0 || reviewRequiredRowsCount > 0
+        ? 'partially_reconciled' : 'reconciled';
       const resultSummary = {
         statementId,
         status: finalStatus,
@@ -963,15 +980,24 @@ export class MarketplaceStatementsService {
         supersededRevisionsCount,
         reconciledOrdersCount,
         unmatchedOrdersCount,
+        rejectedReconciliationCount,
+        reviewRequiredRowsCount,
         bankSettlementVerified: false,
       };
 
-      await this.db
+      const { data: updatedStatement, error: updateErr } = await this.db
         .from('marketplace_settlement_statements')
         .update({ status: finalStatus, metadata_sanitized: resultSummary })
         .eq('id', statementId)
         .eq('tenant_id', tenantId)
-        .eq('store_id', storeId);
+        .eq('store_id', storeId)
+        .select('id, status')
+        .single();
+      if (updateErr || updatedStatement?.id !== statementId || updatedStatement?.status !== finalStatus) {
+        throw new InternalServerErrorException(
+          `Falha ao atualizar demonstrativo: ${updateErr?.message ?? 'persistencia nao confirmada'}`,
+        );
+      }
 
       const { error: compErr } = await this.db.rpc(
         'transition_marketplace_import_session_state',
