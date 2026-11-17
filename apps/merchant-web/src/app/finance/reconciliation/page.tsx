@@ -85,8 +85,13 @@ function ReconciliationContent() {
 
   const [selectedXlsxFile, setSelectedXlsxFile] = React.useState<File | null>(null);
   const [previewLoading, setPreviewLoading] = React.useState(false);
+  const [confirmLoading, setConfirmLoading] = React.useState(false);
   const [previewError, setPreviewError] = React.useState('');
+  const [importSuccess, setImportSuccess] = React.useState('');
   const [xlsxPreview, setXlsxPreview] = React.useState<{
+    sessionState: 'previewed' | 'duplicate_completed';
+    importSessionId: string;
+    previewToken: string | null;
     summary: {
       totalRows: number;
       earningsCount: number;
@@ -106,7 +111,7 @@ function ReconciliationContent() {
     bankSettlementVerified: boolean;
     pendingBankProofCents: number;
     canConfirmPersistence: boolean;
-    confirmBlockedReason: string;
+    confirmBlockedReason: string | null;
   } | null>(null);
 
   const load = React.useCallback(async () => {
@@ -152,6 +157,7 @@ function ReconciliationContent() {
     if (!selectedXlsxFile || !tenantId || !storeId) return;
     setPreviewLoading(true);
     setPreviewError('');
+    setImportSuccess('');
     setXlsxPreview(null);
     try {
       const formData = new FormData();
@@ -170,6 +176,43 @@ function ReconciliationContent() {
       setPreviewError(err instanceof Error ? err.message : 'Falha ao pré-visualizar planilha XLSX.');
     } finally {
       setPreviewLoading(false);
+    }
+  }
+
+  async function handleConfirm99FoodXlsx() {
+    if (!xlsxPreview?.importSessionId || !xlsxPreview?.previewToken || !tenantId || !storeId) return;
+    setConfirmLoading(true);
+    setPreviewError('');
+    setImportSuccess('');
+    try {
+      const res = await apiClient<{
+        status: string;
+        idempotentHit?: boolean;
+        importedEntriesCount?: number;
+        skippedDuplicateCount?: number;
+        supersededRevisionsCount?: number;
+      }>('/finance/marketplace-statements/confirm', {
+        method: 'POST',
+        tenantId,
+        storeId,
+        body: JSON.stringify({
+          importSessionId: xlsxPreview.importSessionId,
+          previewToken: xlsxPreview.previewToken,
+          confirm: true,
+        }),
+      });
+      setImportSuccess(
+        res.idempotentHit
+          ? 'Documento já importado anteriormente (nenhum lançamento duplicado).'
+          : `Importação concluída: ${res.importedEntriesCount ?? 0} novo(s), ${res.supersededRevisionsCount ?? 0} revisão(ões), ${res.skippedDuplicateCount ?? 0} já conhecido(s).`,
+      );
+      setXlsxPreview(null);
+      setSelectedXlsxFile(null);
+      await load();
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'Falha recuperável ao confirmar importação.');
+    } finally {
+      setConfirmLoading(false);
     }
   }
 
@@ -427,10 +470,22 @@ function ReconciliationContent() {
             </div>
           ) : null}
 
+          {importSuccess ? (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-900 dark:text-emerald-200">
+              {importSuccess}
+            </div>
+          ) : null}
+
           {xlsxPreview ? (
             <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-sm font-medium">Pré-visualização da planilha 99Food (não persistida)</p>
+                <p className="text-sm font-medium">
+                  {xlsxPreview.sessionState === 'duplicate_completed'
+                    ? 'Documento duplicado (já importado anteriormente)'
+                    : confirmLoading
+                      ? 'Importação em andamento...'
+                      : 'Prévia disponível (aguardando confirmação)'}
+                </p>
                 <Badge variant="secondary">Sem comprovação bancária</Badge>
               </div>
               <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -470,9 +525,17 @@ function ReconciliationContent() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200">
-                <span>{xlsxPreview.confirmBlockedReason}</span>
-                <Button type="button" size="sm" disabled>
-                  Confirmar importação (indisponível)
+                <span>
+                  {xlsxPreview.confirmBlockedReason ??
+                    'Conferência pronta. A confirmação grava os demonstrativos sem marcar repasse bancário como transferido.'}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={!xlsxPreview.canConfirmPersistence || !xlsxPreview.previewToken || confirmLoading}
+                  onClick={handleConfirm99FoodXlsx}
+                >
+                  {confirmLoading ? 'Importando...' : 'Confirmar importação'}
                 </Button>
               </div>
             </div>

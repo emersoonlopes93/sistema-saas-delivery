@@ -241,6 +241,20 @@ export class FinanceController {
     return this.marketplaceStatements.listMarketplaceStatements(req.tenant.id, req.store.id);
   }
 
+  @Get('marketplace-statements/sessions/:id')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  getMarketplaceImportSessionStatus(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.marketplaceStatements.getImportSessionStatus(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      id,
+    );
+  }
+
   @Get('marketplace-statements/:id')
   @RequirePermissions(Permissions.FINANCE_VIEW)
   getMarketplaceStatementDetail(

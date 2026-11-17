@@ -196,6 +196,21 @@ export class MarketplaceStatementsService {
     return this.supabase.getAdminClient();
   }
 
+  private canonicalJsonStringify(value: unknown): string {
+    if (value === null || typeof value !== 'object') {
+      return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => this.canonicalJsonStringify(item)).join(',')}]`;
+    }
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries
+      .map(([k, v]) => `${JSON.stringify(k)}:${this.canonicalJsonStringify(v)}`)
+      .join(',')}}`;
+  }
+
   private assertNoArbitraryClientFinancialBody(body: unknown): void {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new BadRequestException('Corpo da requisição inválido.');
@@ -349,29 +364,47 @@ export class MarketplaceStatementsService {
       new Set(parsed.rows.map((r) => r.externalDocumentId)),
     );
 
-    const [{ data: matchingOrders }, { data: existingEntries }] = await Promise.all([
-      distinctExtIds.length > 0
-        ? this.db
-            .from('orders')
-            .select('id, external_order_id')
-            .eq('tenant_id', tenantId)
-            .eq('store_id', storeId)
-            .eq('external_provider', '99food')
-            .in('external_order_id', distinctExtIds)
-        : Promise.resolve({ data: [] as any[] }),
-      distinctExtIds.length > 0
-        ? this.db
-            .from('marketplace_settlement_entries')
-            .select('external_order_id, component_type, amount_cents')
-            .eq('tenant_id', tenantId)
-            .eq('store_id', storeId)
-            .eq('provider', '99food')
-            .in('external_order_id', distinctExtIds)
-        : Promise.resolve({ data: [] as any[] }),
-    ]);
+    const [{ data: matchingOrders }, { data: existingEntries }, { data: completedSession }] =
+      await Promise.all([
+        distinctExtIds.length > 0
+          ? this.db
+              .from('orders')
+              .select('id, external_order_id')
+              .eq('tenant_id', tenantId)
+              .eq('store_id', storeId)
+              .eq('external_provider', '99food')
+              .in('external_order_id', distinctExtIds)
+          : Promise.resolve({ data: [] as any[] }),
+        distinctExtIds.length > 0
+          ? this.db
+              .from('marketplace_settlement_entries')
+              .select('external_order_id, component_type, amount_cents, logical_entry_key, content_fingerprint_sha256')
+              .eq('tenant_id', tenantId)
+              .eq('store_id', storeId)
+              .eq('provider', '99food')
+              .eq('is_effective', true)
+              .in('external_order_id', distinctExtIds)
+          : Promise.resolve({ data: [] as any[] }),
+        this.db
+          .from('marketplace_statement_import_sessions')
+          .select('id, statement_id, result_summary, import_status')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('provider', '99food')
+          .eq('file_sha256', parsed.fileSha256)
+          .eq('import_status', 'completed')
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
 
     const matchedExtSet = new Set(
       (matchingOrders ?? []).map((o: any) => String(o.external_order_id)),
+    );
+    const knownFingerprints = new Set(
+      (existingEntries ?? [])
+        .map((e: any) => e.content_fingerprint_sha256)
+        .filter(Boolean),
     );
     const knownKeySet = new Set(
       (existingEntries ?? []).map(
@@ -382,35 +415,112 @@ export class MarketplaceStatementsService {
     let alreadyKnownRowsCount = 0;
     let newRowsCount = 0;
     for (const row of parsed.rows) {
-      const comp = row.documentType === 'Reembolsos de pedido' ? 'adjustment' : 'demonstrated_payout';
+      const comp = row.documentType === 'Reembolsos de pedido' ? 'refund' : 'demonstrated_payout';
       const key = `${row.externalDocumentId}::${comp}::${row.orderGainCents}`;
-      if (knownKeySet.has(key)) {
+      if (knownFingerprints.has(row.rowFingerprintSha256) || knownKeySet.has(key)) {
         alreadyKnownRowsCount += 1;
       } else {
         newRowsCount += 1;
       }
     }
 
+    const previewSummary = {
+      matchedOrdersCount: matchedExtSet.size,
+      unmatchedOrdersCount: distinctExtIds.filter((id) => !matchedExtSet.has(id)).length,
+      alreadyKnownRowsCount,
+      newRowsCount,
+      formulaDivergences: parsed.formulaDivergences.slice(0, 50),
+    };
+
+    if (completedSession) {
+      return {
+        adapterKind: '99food_xlsx' as const,
+        provider: '99food' as const,
+        trustLevel: 'user_uploaded_validated_layout' as const,
+        sessionState: 'duplicate_completed' as const,
+        importSessionId: String(completedSession.id),
+        previewToken: null as string | null,
+        statementId: completedSession.statement_id ? String(completedSession.statement_id) : null,
+        fileMeta,
+        sheetsPresent: parsed.sheetsPresent,
+        monthlyFeeSheetHasDataRows: parsed.monthlyFeeSheetHasDataRows,
+        summary: parsed.summary,
+        reconciliationPreview: previewSummary,
+        bankSettlementVerified: false,
+        pendingBankProofCents: parsed.summary.netDemonstratedGainCents,
+        canConfirmPersistence: false,
+        confirmBlockedReason: 'Este arquivo já foi importado e conciliado anteriormente para esta loja.',
+        previewedByUserId: actorUserId,
+      };
+    }
+
+    const internalStatementRef = `SAAS-99FOOD-XLSX-${parsed.fileSha256.slice(0, 12).toUpperCase()}`;
+    const frozenPayload = {
+      adapterKind: '99food_xlsx',
+      provider: '99food',
+      internalStatementRef,
+      referenceOrigin: 'saas_internal_file_hash',
+      trustLevel: 'user_uploaded_validated_layout',
+      fileSha256: parsed.fileSha256,
+      rows: parsed.rows,
+    };
+    const payloadSha256 = createHash('sha256')
+      .update(this.canonicalJsonStringify(frozenPayload))
+      .digest('hex');
+    const previewToken = randomBytes(32).toString('hex');
+    const previewTokenHash = createHash('sha256').update(previewToken).digest('hex');
+    const expiresAtIso = new Date(Date.now() + IMPORT_SESSION_TTL_MS).toISOString();
+
+    const { data: createdSession, error: sessErr } = await this.db
+      .from('marketplace_statement_import_sessions')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        provider: '99food',
+        adapter_kind: '99food_xlsx',
+        actor_user_id: actorUserId,
+        file_sha256: parsed.fileSha256,
+        payload_sha256: payloadSha256,
+        preview_token_hash: previewTokenHash,
+        import_status: 'previewed',
+        internal_statement_ref: internalStatementRef,
+        reference_origin: 'saas_internal_file_hash',
+        trust_level: 'user_uploaded_validated_layout',
+        frozen_payload: frozenPayload,
+        preview_summary: { summary: parsed.summary, reconciliationPreview: previewSummary },
+        expires_at: expiresAtIso,
+      })
+      .select('id')
+      .single();
+
+    if (sessErr || !createdSession) {
+      throw new InternalServerErrorException(
+        `Falha ao registrar sessão de importação: ${sessErr?.message ?? 'erro_sessao'}`,
+      );
+    }
+
+    const canConfirmPersistence =
+      parsed.summary.totalRows > 0 && parsed.summary.formulaMismatchCount === 0;
+
     return {
       adapterKind: '99food_xlsx' as const,
       provider: '99food' as const,
-      trustLevel: 'user_uploaded_structurally_validated' as const,
+      trustLevel: 'user_uploaded_validated_layout' as const,
+      sessionState: 'previewed' as const,
+      importSessionId: String(createdSession.id),
+      previewToken,
+      expiresAt: expiresAtIso,
       fileMeta,
       sheetsPresent: parsed.sheetsPresent,
       monthlyFeeSheetHasDataRows: parsed.monthlyFeeSheetHasDataRows,
       summary: parsed.summary,
-      reconciliationPreview: {
-        matchedOrdersCount: matchedExtSet.size,
-        unmatchedOrdersCount: distinctExtIds.filter((id) => !matchedExtSet.has(id)).length,
-        alreadyKnownRowsCount,
-        newRowsCount,
-        formulaDivergences: parsed.formulaDivergences.slice(0, 50),
-      },
+      reconciliationPreview: previewSummary,
       bankSettlementVerified: false,
       pendingBankProofCents: parsed.summary.netDemonstratedGainCents,
-      canConfirmPersistence: false,
-      confirmBlockedReason:
-        'Pré-visualização concluída. Persistência bloqueada: (1) o XLSX não contém comprovante bancário nem identificador oficial único de fatura/lote da 99Food; (2) requer persistência compartilhada de sessões (eventual migration #32) para operação multi-instância.',
+      canConfirmPersistence,
+      confirmBlockedReason: canConfirmPersistence
+        ? null
+        : 'Planilha possui divergências matemáticas de fórmula e requer revisão antes da importação.',
       previewedByUserId: actorUserId,
     };
   }
@@ -435,7 +545,7 @@ export class MarketplaceStatementsService {
     const normalized = this.normalizeAndValidateCanonical(params.payload);
     const frozenPayload: CanonicalStatementImportPayload = structuredClone(params.payload);
     const payloadSha256 = createHash('sha256')
-      .update(JSON.stringify(frozenPayload))
+      .update(this.canonicalJsonStringify(frozenPayload))
       .digest('hex');
 
     const preview = await this.previewStatementImport(
@@ -514,7 +624,7 @@ export class MarketplaceStatementsService {
       }
     }
     const currentHash = createHash('sha256')
-      .update(JSON.stringify(session.frozenPayload))
+      .update(this.canonicalJsonStringify(session.frozenPayload))
       .digest('hex');
     if (currentHash !== session.payloadSha256) {
       throw new ConflictException('Integridade da sessão de pré-visualização violada.');
@@ -551,15 +661,50 @@ export class MarketplaceStatementsService {
     storeId: string,
     actorUserId: string,
     body: unknown,
-  ): Promise<StatementConfirmResult> {
+  ): Promise<any> {
     const raw = (body ?? {}) as Record<string, unknown>;
-    this.assertProviderAvailableForImport(raw.provider);
+    if (!raw.importSessionId) {
+      this.assertProviderAvailableForImport(raw.provider);
+    }
     this.assertNoArbitraryClientFinancialBody(raw);
     if (raw.confirm !== true) {
       throw new BadRequestException('Confirmação explícita (confirm=true) é obrigatória.');
     }
+
+    const sessionId = raw.importSessionId;
+    if (
+      typeof sessionId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId)
+    ) {
+      this.assertProviderAvailableForImport(raw.provider);
+      throw new BadRequestException(
+        'importSessionId inválido ou ausente. Envie o arquivo oficial para iniciar uma sessão.',
+      );
+    }
+
+    // 1. Verifica sessão distribuída persistida no PostgreSQL (fluxo Migration #32)
+    const { data: dbSession } = await this.db
+      .from('marketplace_statement_import_sessions')
+      .select(
+        'id, tenant_id, store_id, provider, adapter_kind, actor_user_id, file_sha256, payload_sha256, internal_statement_ref, reference_origin, trust_level, frozen_payload, import_status',
+      )
+      .eq('id', sessionId)
+      .maybeSingle();
+
+    if (dbSession) {
+      return this.confirmDistributedSession(
+        dbSession,
+        tenantId,
+        storeId,
+        actorUserId,
+        raw.previewToken,
+      );
+    }
+
+    // 2. Fallback para sessões internas de teste em memória (não-99Food)
+    this.assertProviderAvailableForImport(raw.provider);
     const session = this.resolveVerifiedSession(
-      raw.importSessionId,
+      sessionId,
       tenantId,
       storeId,
       actorUserId,
@@ -572,6 +717,342 @@ export class MarketplaceStatementsService {
       ...session.frozenPayload,
       confirm: true,
     });
+  }
+
+  private async confirmDistributedSession(
+    dbSession: Record<string, any>,
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    previewToken: unknown,
+  ) {
+    if (
+      dbSession.tenant_id !== tenantId ||
+      dbSession.store_id !== storeId ||
+      dbSession.actor_user_id !== actorUserId
+    ) {
+      throw new ForbiddenException('Sessão de importação não pertence ao tenant, loja ou usuário atual.');
+    }
+
+    if (typeof previewToken !== 'string' || !previewToken.trim()) {
+      throw new ForbiddenException('Token de confirmação de pré-visualização inválido.');
+    }
+    const previewTokenHash = createHash('sha256').update(previewToken).digest('hex');
+
+    const computedPayloadHash = createHash('sha256')
+      .update(this.canonicalJsonStringify(dbSession.frozen_payload))
+      .digest('hex');
+    if (computedPayloadHash !== dbSession.payload_sha256) {
+      throw new ConflictException('Integridade da sessão de pré-visualização violada.');
+    }
+
+    const { data: claimRes, error: claimErr } = await this.db.rpc(
+      'transition_marketplace_import_session_state',
+      {
+        p_session_id: dbSession.id,
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_actor_user_id: actorUserId,
+        p_preview_token_hash: previewTokenHash,
+        p_target_status: 'processing',
+      },
+    );
+
+    if (claimErr) {
+      const msg = String(claimErr.message ?? '');
+      if (msg.includes('import_session_already_processing')) {
+        throw new ConflictException('Importação já está em andamento em outro processo.');
+      }
+      if (msg.includes('invalid_preview_token') || msg.includes('import_session_scope_forbidden')) {
+        throw new ForbiddenException('Autorização de sessão inválida para confirmação.');
+      }
+      if (msg.includes('import_session_expired')) {
+        throw new BadRequestException('Sessão de importação expirada. Reenvie o arquivo.');
+      }
+      throw new BadRequestException(`Não foi possível iniciar a importação: ${msg}`);
+    }
+
+    if (claimRes?.expired === true) {
+      throw new BadRequestException('Sessão de importação expirada. Reenvie o arquivo.');
+    }
+
+    if (claimRes?.idempotentHit === true) {
+      return {
+        ...(claimRes.resultSummary ?? {}),
+        statementId: claimRes.statementId ?? null,
+        status: 'reconciled',
+        idempotentHit: true,
+        bankSettlementVerified: false,
+      };
+    }
+
+    const attemptToken = claimRes?.attemptToken;
+    if (!attemptToken) {
+      throw new InternalServerErrorException('Falha ao adquirir trava de execução da importação.');
+    }
+
+    let statementId: string | null = null;
+    try {
+      const frozen = (dbSession.frozen_payload ?? {}) as {
+        rows?: ParsedNinetyNineFoodRow[];
+      };
+      const rows = Array.isArray(frozen.rows) ? frozen.rows : [];
+      if (rows.length === 0) {
+        throw new BadRequestException('Sessão sem lançamentos válidos para persistência.');
+      }
+
+      const { data: existingStmt } = await this.db
+        .from('marketplace_settlement_statements')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('provider', dbSession.provider)
+        .eq('statement_ref', dbSession.internal_statement_ref)
+        .eq('document_revision', 1)
+        .maybeSingle();
+
+      if (existingStmt?.id) {
+        statementId = String(existingStmt.id);
+      } else {
+        const { data: createdStmt, error: stmtErr } = await this.db
+          .from('marketplace_settlement_statements')
+          .insert({
+            tenant_id: tenantId,
+            store_id: storeId,
+            provider: dbSession.provider,
+            statement_ref: dbSession.internal_statement_ref,
+            document_revision: 1,
+            source: 'official_statement_import',
+            reference_origin: dbSession.reference_origin,
+            trust_level: dbSession.trust_level,
+            file_sha256: dbSession.file_sha256,
+            currency: 'BRL',
+            status: 'imported',
+            imported_by_user_id: actorUserId,
+          })
+          .select('id')
+          .single();
+
+        if (stmtErr || !createdStmt) {
+          throw new InternalServerErrorException(
+            `Falha ao registrar documento de importação: ${stmtErr?.message ?? 'erro_stmt'}`,
+          );
+        }
+        statementId = String(createdStmt.id);
+      }
+
+      const extIds = Array.from(new Set(rows.map((r) => r.externalDocumentId)));
+      const { data: matchedOrders } =
+        extIds.length > 0
+          ? await this.db
+              .from('orders')
+              .select('id, external_order_id')
+              .eq('tenant_id', tenantId)
+              .eq('store_id', storeId)
+              .eq('external_provider', dbSession.provider)
+              .in('external_order_id', extIds)
+          : { data: [] as any[] };
+      const orderIdByExt = new Map<string, string>(
+        (matchedOrders ?? []).map((o: any) => [String(o.external_order_id), String(o.id)]),
+      );
+
+      let importedEntriesCount = 0;
+      let skippedDuplicateCount = 0;
+      let supersededRevisionsCount = 0;
+      let reconciledOrdersCount = 0;
+
+      for (const row of rows) {
+        const orderId = orderIdByExt.get(row.externalDocumentId) ?? null;
+        const reviewStatus = row.formulaValid ? 'verified' : 'ambiguous_review_required';
+        const components: Array<{
+          componentType: string;
+          amountCents: number;
+        }> = [
+          {
+            componentType:
+              row.documentType === 'Reembolsos de pedido' ? 'refund' : 'demonstrated_payout',
+            amountCents: row.orderGainCents,
+          },
+          {
+            componentType: 'payment_processing_fee',
+            amountCents: Math.abs(row.paymentProcessingFeeCents),
+          },
+          {
+            componentType: 'logistics_cost',
+            amountCents: Math.abs(row.logisticsCostCents),
+          },
+        ];
+
+        for (const comp of components) {
+          if (comp.amountCents === 0 && comp.componentType !== 'demonstrated_payout') continue;
+          const logicalEntryKey = `${dbSession.provider}::${row.documentType}::${row.externalDocumentId}::${row.orderDate ?? row.chargeDate ?? ''}::${row.pickupNumber}::${comp.componentType}`;
+          const contentFingerprintSha256 = createHash('sha256')
+            .update(
+              JSON.stringify({
+                componentType: comp.componentType,
+                amountCents: comp.amountCents,
+                rowFingerprintSha256: row.rowFingerprintSha256,
+              }),
+            )
+            .digest('hex');
+          const idempotencyHash = createHash('sha256')
+            .update(`${dbSession.internal_statement_ref}::${logicalEntryKey}::${contentFingerprintSha256}`)
+            .digest('hex');
+
+          const { data: revRes, error: revErr } = await this.db.rpc(
+            'upsert_marketplace_settlement_entry_revision',
+            {
+              p_tenant_id: tenantId,
+              p_store_id: storeId,
+              p_order_id: orderId,
+              p_statement_id: statementId,
+              p_provider: dbSession.provider,
+              p_external_order_id: row.externalDocumentId,
+              p_statement_ref: dbSession.internal_statement_ref,
+              p_component_type: comp.componentType,
+              p_amount_cents: comp.amountCents,
+              p_source: 'official_statement_import',
+              p_idempotency_hash: idempotencyHash,
+              p_logical_entry_key: logicalEntryKey,
+              p_content_fingerprint_sha256: contentFingerprintSha256,
+              p_document_type: row.documentType,
+              p_entry_trust_level: dbSession.trust_level,
+              p_review_status: reviewStatus,
+              p_actor_user_id: actorUserId,
+            },
+          );
+
+          if (revErr) {
+            throw new InternalServerErrorException(`Erro ao registrar lançamento: ${revErr.message}`);
+          }
+          if (revRes?.action === 'inserted') importedEntriesCount += 1;
+          else if (revRes?.action === 'superseded_revision') supersededRevisionsCount += 1;
+          else skippedDuplicateCount += 1;
+        }
+
+        if (orderId && row.formulaValid && row.documentType === 'Ganhos do pedido') {
+          const { error: recErr } = await this.db.rpc('reconcile_external_order_financials', {
+            p_tenant_id: tenantId,
+            p_store_id: storeId,
+            p_provider: dbSession.provider,
+            p_external_order_id: row.externalDocumentId,
+            p_payload: {
+              source: 'official_statement_import',
+              statementId,
+              statementRef: dbSession.internal_statement_ref,
+              documentRevision: 1,
+              demonstratedPayoutCents: row.orderGainCents,
+              paymentProcessingFeeCents: Math.abs(row.paymentProcessingFeeCents),
+              logisticsCostCents: Math.abs(row.logisticsCostCents),
+              actorUserId,
+            },
+          });
+          if (!recErr) {
+            reconciledOrdersCount += 1;
+          }
+        }
+      }
+
+      const unmatchedOrdersCount = extIds.filter((id) => !orderIdByExt.has(id)).length;
+      const finalStatus = unmatchedOrdersCount > 0 ? 'partially_reconciled' : 'reconciled';
+      const resultSummary = {
+        statementId,
+        status: finalStatus,
+        importedEntriesCount,
+        skippedDuplicateCount,
+        supersededRevisionsCount,
+        reconciledOrdersCount,
+        unmatchedOrdersCount,
+        bankSettlementVerified: false,
+      };
+
+      await this.db
+        .from('marketplace_settlement_statements')
+        .update({ status: finalStatus, metadata_sanitized: resultSummary })
+        .eq('id', statementId)
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId);
+
+      const { error: compErr } = await this.db.rpc(
+        'transition_marketplace_import_session_state',
+        {
+          p_session_id: dbSession.id,
+          p_tenant_id: tenantId,
+          p_store_id: storeId,
+          p_actor_user_id: actorUserId,
+          p_preview_token_hash: null,
+          p_target_status: 'completed',
+          p_statement_id: statementId,
+          p_result_summary: resultSummary,
+          p_failure_reason: null,
+          p_attempt_token: attemptToken,
+        },
+      );
+      if (compErr) {
+        throw new ConflictException(`Não foi possível finalizar a sessão: ${compErr.message}`);
+      }
+
+      return {
+        ...resultSummary,
+        idempotentHit: false,
+      };
+    } catch (err: any) {
+      try {
+        await this.db.rpc('transition_marketplace_import_session_state', {
+          p_session_id: dbSession.id,
+          p_tenant_id: tenantId,
+          p_store_id: storeId,
+          p_actor_user_id: actorUserId,
+          p_preview_token_hash: null,
+          p_target_status: 'failed',
+          p_statement_id: statementId,
+          p_result_summary: null,
+          p_failure_reason: String(err?.message ?? 'import_failed').slice(0, 400),
+          p_attempt_token: attemptToken,
+        });
+      } catch {
+        // Ignora erro secundário caso o lease tenha expirado/sido recuperado
+      }
+      throw err;
+    }
+  }
+
+  async getImportSessionStatus(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    sessionId: string,
+  ) {
+    const { data, error } = await this.db
+      .from('marketplace_statement_import_sessions')
+      .select(
+        'id, provider, adapter_kind, import_status, statement_id, result_summary, failure_reason, expires_at, confirmed_at, created_at',
+      )
+      .eq('id', sessionId)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('actor_user_id', actorUserId)
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Erro ao consultar status da sessão de importação.');
+    }
+    if (!data) {
+      throw new NotFoundException('Sessão de importação não encontrada.');
+    }
+
+    return {
+      importSessionId: String(data.id),
+      provider: data.provider,
+      adapterKind: data.adapter_kind,
+      status: data.import_status,
+      statementId: data.statement_id ? String(data.statement_id) : null,
+      resultSummary: data.result_summary ?? null,
+      failureReason: data.failure_reason ?? null,
+      expiresAt: data.expires_at,
+      confirmedAt: data.confirmed_at ?? null,
+      createdAt: data.created_at,
+    };
   }
 
   private normalizeAndValidateCanonical(raw: CanonicalStatementImportPayload): {

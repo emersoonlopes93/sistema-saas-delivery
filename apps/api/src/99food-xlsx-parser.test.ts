@@ -253,17 +253,29 @@ test('99food XLSX parser preserves 19-digit IDs as strings, handles earnings+ref
 
   const supabaseMock = {
     getAdminClient: () => ({
-      from: () => ({
-        select: () => ({
-          eq: () => ({
-            eq: () => ({
-              eq: () => ({
-                in: async () => ({ data: [], error: null }),
+      from: (table: string) => {
+        if (table === 'marketplace_statement_import_sessions') {
+          const chain: any = {
+            select: () => chain,
+            eq: () => chain,
+            order: () => chain,
+            limit: () => chain,
+            maybeSingle: async () => ({ data: null, error: null }),
+            insert: () => ({
+              select: () => ({
+                single: async () => ({ data: { id: '11111111-1111-4111-8111-111111111111' }, error: null }),
               }),
             }),
-          }),
-        }),
-      }),
+          };
+          return chain;
+        }
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          in: async () => ({ data: [], error: null }),
+        };
+        return chain;
+      },
     }),
   } as any;
 
@@ -275,13 +287,16 @@ test('99food XLSX parser preserves 19-digit IDs as strings, handles earnings+ref
   assert.equal(diff.newPaymentProcessingFeeCents, -87);
   assert.equal(diff.newLogisticsCostCents, -349);
 
-  // Preview via service never marks bank settlement verified or enables persistence
+  // Preview creates distributed session without ever marking bank settlement verified
   const preview = await service.previewNinetyNineFoodXlsxUpload('ten-1', 'sto-1', 'usr-1', {
     originalname: '99food.xlsx',
     buffer: snap2Buf,
   });
   assert.equal(preview.bankSettlementVerified, false);
-  assert.equal(preview.canConfirmPersistence, false);
+  assert.equal(preview.canConfirmPersistence, true);
+  assert.equal(preview.sessionState, 'previewed');
+  assert.ok(preview.importSessionId);
+  assert.ok(preview.previewToken);
   assert.equal(preview.pendingBankProofCents, 1955);
 
   // CSV remains blocked with 422

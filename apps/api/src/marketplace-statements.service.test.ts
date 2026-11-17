@@ -139,6 +139,8 @@ function createStatefulSupabaseMock(initialOrders: Array<Record<string, any>>) {
         return state.entries;
       case 'marketplace_financial_reconciliation_audit':
         return state.audits;
+      case 'marketplace_statement_import_sessions':
+        return [];
       default:
         throw new Error(`Unexpected table ${name}`);
     }
