@@ -125,11 +125,19 @@ test('iFood pending/expired connection never grants operational credentials even
   assert.equal(f.remoteCalls,0);
 });
 
-test('iFood expired/invalid credentials persist local denial, with sanitized errors and no claimed remote revoke',async t=>{
-  const f=fixture(t,args=>args.p_action==='deny'?ok(operation({status:'error',version:1,revokedAt:new Date().toISOString()},{appliedVersion:1,outcome:'denied'})):error('ifood_verification_required'));
+test('iFood merchant denial records only its attempted merchant/generation and leaves another pending selection intact',async t=>{
+  const pendingA=operation({connectionId:CONNECTION,status:'awaiting_authorization',version:1,merchantId:MERCHANT,merchantName:'Merchant A'}, {appliedVersion:1,outcome:'denied'});
+  const f=fixture(t,args=>args.p_action==='deny'?ok(pendingA):error('ifood_verification_required'));
+  (f.service as any).client=()=>({getMerchantAccess:async()=>{throw new IFoodApiError('merchant_forbidden',403);}});
+  await assert.rejects(f.service.requestBinding(context,{merchantId:FOREIGN,expectedVersion:1},randomUUID()),ServiceUnavailableException);
+  assert.equal(f.calls.length,2);assert.equal(f.calls[1].p_action,'deny');assert.equal(f.calls[1].p_merchant_id,FOREIGN);
+});
+
+test('iFood application credential failure never records a merchant denial or local revocation',async t=>{
+  const f=fixture(t,()=>error('ifood_verification_required'));
   (f.service as any).client=()=>({getMerchantAccess:async()=>{throw new IFoodApiError('authentication_failed',401);}});
   await assert.rejects(f.service.requestBinding(context,{merchantId:MERCHANT,expectedVersion:0},randomUUID()),ServiceUnavailableException);
-  assert.equal(f.calls.length,2);assert.equal(f.calls[1].p_action,'deny');
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].p_action,'request');
 });
 
 test('iFood denial receipt replay does not reauthenticate or masquerade as successful reconnection',async t=>{

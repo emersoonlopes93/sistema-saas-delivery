@@ -43,6 +43,13 @@ test('iFood #34 static: receipt/audit and current state replay are atomic and co
   assert.equal((migration.match(/\$\$/g)??[]).length%2,0);
 });
 
+test('iFood #34 static: denial is isolated to its exact merchant/generation and lifecycle commands fence rechecks',()=>{
+  assert.match(migration,/p_action='deny' AND \(c\.id IS NULL OR c\.external_store_id IS DISTINCT FROM p_merchant_id::text/);
+  assert.match(migration,/'ifood\.connection\.deny'/);
+  assert.match(migration,/WHEN 'request' THEN[\s\S]*?v_changed := true;/);
+  assert.match(migration,/WHEN 'disconnect' THEN[\s\S]*?v_changed := true;/);
+});
+
 test('iFood #34 static: execution restricted to service role and historical RLS not relaxed',()=>{
   assert.match(migration,/REVOKE ALL ON FUNCTION public\.ifood_connection_command[^;]+FROM PUBLIC,anon,authenticated;/);
   assert.match(migration,/GRANT EXECUTE ON FUNCTION public\.ifood_connection_command[^;]+TO service_role;/);

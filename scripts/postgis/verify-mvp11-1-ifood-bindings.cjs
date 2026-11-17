@@ -65,17 +65,27 @@ async function main(){
   assert(connectionSnapshot()===beforeConnection,'upgrade preserves non-UUID 99Food connection byte projection');
   sql(core);pass('core PostgreSQL suite: '+countAssertions(core)+' assertion templates');
   sql(security);pass('effective-role/security/atomicity suite: '+countAssertions(security)+' assertion templates');
-  const request=key=>`BEGIN; SELECT public.ifood_connection_command('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333','request',0,'${key}','44444444-4444-4444-8444-444444444444','Synthetic',clock_timestamp()); SELECT pg_sleep(0.2); COMMIT;`;
+  const request=(key,version=0)=>`BEGIN; SELECT public.ifood_connection_command('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333','request',${version},'${key}','44444444-4444-4444-8444-444444444444','Synthetic',clock_timestamp()); SELECT pg_sleep(0.2); COMMIT;`;
   const parallel=query=>new Promise(resolve=>{const p=spawn('docker',['exec','-i',container,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d',database]);let error='';p.stderr.on('data',c=>error+=c);p.stdout.resume();p.on('error',()=>resolve({code:-1,stale:false}));p.on('close',code=>resolve({code,stale:error.includes('ifood_stale_version')}));p.stdin.end(query);});
   const results=await Promise.all([parallel(request(crypto.randomUUID())),parallel(request(crypto.randomUUID()))]);
   assert(results.filter(r=>r.code===0).length===1&&results.filter(r=>r.stale).length===1,'two-session same-store CAS: one commit and one stale version');
   assert(sql("SELECT count(*) FROM public.integration_connections WHERE provider='ifood'").trim()==='1','same-store race leaves one connection');
+  const rechecks=await Promise.all([parallel(request(crypto.randomUUID(),1)),parallel(request(crypto.randomUUID(),1))]);
+  assert(rechecks.filter(r=>r.code===0).length===1&&rechecks.filter(r=>r.stale).length===1,'same-merchant concurrent rechecks: timestamps consume one generation');
+  assert(sql("SELECT ifood_authorization_version=2 AND ifood_access_verified_at IS NOT NULL AND ifood_verification_expires_at IS NOT NULL FROM public.integration_connections WHERE provider='ifood'").trim()==='t','recheck stores fresh verification timestamps behind new generation');
+  assert((await parallel(`SELECT ${rpc('disconnect',2,crypto.randomUUID())};`)).code===0,'first disconnect fences pending generation');
+  const delayedRequest=parallel(`BEGIN; SELECT pg_sleep(0.3); SELECT ${rpc('request',3,crypto.randomUUID())}; COMMIT;`);
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert((await parallel(`SELECT ${rpc('disconnect',3,crypto.randomUUID())};`)).code===0,'repeated disconnect consumes generation while request is in flight');
+  const delayedResult=await delayedRequest;
+  assert(delayedResult.stale,'late verification after repeated disconnect is fenced');
+  assert(sql("SELECT status='disconnected' AND ifood_authorization_version=4 FROM public.integration_connections WHERE provider='ifood'").trim()==='t','repeated disconnect leaves durable fenced state');
   const sharedKey=crypto.randomUUID();
-  const idempotent=await Promise.all([parallel(`SELECT ${rpc('request',1,sharedKey)};`),parallel(`SELECT ${rpc('request',1,sharedKey)};`)]);
+  const idempotent=await Promise.all([parallel(`SELECT ${rpc('request',4,sharedKey)};`),parallel(`SELECT ${rpc('request',4,sharedKey)};`)]);
   assert(idempotent.every(r=>r.code===0),'two-session identical-key replay succeeds');
   assert(sql(`SELECT count(*) FROM public.integration_audit_logs WHERE details->>'idempotencyKey'='${sharedKey}'`).trim()==='1','identical-key race leaves one durable receipt');
   const crossed=await Promise.all([
-   parallel(`SELECT ${rpc('request',1,crypto.randomUUID())};`),
+   parallel(`SELECT ${rpc('request',5,crypto.randomUUID())};`),
    parallel(`SELECT ${rpc('request',0,crypto.randomUUID(),'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')};`),
   ]);
   assert(crossed.every(r=>r.code===0),'two tenants may select same merchant without creating ownership');
@@ -93,7 +103,7 @@ async function main(){
   assert(connectionSnapshot()===beforeConnection,'all tests preserve 99Food connection');
   console.log(JSON.stringify({postgres:sql('SHOW server_version').trim(),migrationsApplied:migrations.length,
    coreAssertionTemplates:countAssertions(core),securityAssertionTemplates:countAssertions(security),
-   concurrencyScenarios:4,migration34Sha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'supabase/migrations',last))).digest('hex')}));
+   concurrencyScenarios:6,migration34Sha256:crypto.createHash('sha256').update(fs.readFileSync(path.join(root,'supabase/migrations',last))).digest('hex')}));
   console.log('ALL MVP11.1 DISPOSABLE POSTGRESQL CHECKS PASSED');
  }finally{try{run(['rm','-f',container]);}catch{}try{run(['network','rm',network]);}catch{}}
 }

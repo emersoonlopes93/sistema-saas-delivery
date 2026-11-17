@@ -1,6 +1,18 @@
 # MVP-11.1 — vinculação pendente, lifecycle e segurança iFood
 
-> Preparação posterior para auditoria GitHub: commits locais autorizados; publicação bloqueada antes do push por risco de deployments automáticos nos dois projetos Vercel ligados ao repositório. A exclusão da branch MVP-11 não pôde ser comprovada e não há configuração versionada que a desative. Não foram alterados controles de infraestrutura. Referências a “sem commit/push” neste relatório preservam o checkpoint das validações anteriores; SHAs e estado final desta preparação são entregues no relatório da execução de Git.
+> PR #20 Draft publicado para auditoria: `feat/mvp11-ifood-foundation` em `4ece5f378c08ba5227cccb0164294f06da1c3155`, com base em `feat/mvp10-99food-selfservice-ux` (PR #19). A publicação autorizou somente previews automáticos; não houve promoção Production, migration DEV, ativação iFood ou merge. Referências históricas a “sem commit/push” abaixo preservam os checkpoints anteriores.
+
+## Correções da auditoria independente do PR #20 — 17/11/2026
+
+Esta rodada permanece **local e sem commit/push** para avaliação. Ela corrige três condições de corrida/isolamento sem alterar o bloqueio de titularidade:
+
+- `deny` agora só muda a conexão quando o merchant e a geração ainda são exatamente os da seleção pendente. Negação para merchant B, enquanto A está pendente, gera receipt/auditoria idempotente de B e devolve o estado atual de A sem criar, revogar ou colocar A em erro. O mesmo vale para uma conclusão tardia cuja geração já foi substituída.
+- Toda verificação bem-sucedida, inclusive uma rechecagem do mesmo merchant, consome uma nova `ifood_authorization_version` ao atualizar `accessVerifiedAt`/`verificationExpiresAt`. `disconnect` e `revoke` com nova chave também consomem geração mesmo quando o estado visível já é desconectado. Assim uma conclusão antiga não pode sobrescrever a geração posterior.
+- `merchant_forbidden` e `merchant_not_found` permanecem negações específicas do merchant e podem gerar receipt local isolado. `authentication_failed` de `client_credentials` é falha global da aplicação: não chama `deny`, não cria receipt de merchant e não altera/revoga seleção local.
+
+Evidência executada em PostgreSQL 17.11 descartável: 33 predecessoras + #34, 27 assertions do roteiro de binding, 22 de segurança/RLS/atomicidade e seis cenários concorrentes. Estes incluem A pendente/B negado com replay, duas rechecagens simultâneas do mesmo merchant com chaves distintas, timestamps de verificação sob nova geração, e request atrasado após disconnect repetido. O runner preservou os fingerprints de oito tabelas financeiro/pedidos e a conexão sintética 99Food; containers e rede foram removidos. Nenhum banco remoto foi acessado ou modificado.
+
+SHA-256 revisado da migration #34: **2AB9235A4B46D0A9CDFDE0E7BB3030F3FC91B6F802F0B4DD3D71E71C819C4095**.
 
 **Situação para avaliação: #34 validada efetivamente em PostgreSQL 17.11 descartável; MVP-11.1 ainda não declarado funcionalmente concluído.** Persistência, permissões/RLS, idempotência e concorrência foram exercitadas em banco real criado exclusivamente para o teste, após autorização específica. Não foi identificada nas referências consultadas uma prova suficiente da associação tenant → merchant. Ativação continua bloqueada em contrato, serviço e SQL. Nenhuma migration foi aplicada no DEV/produção e não houve escrita remota.
 
@@ -61,7 +73,7 @@ Questões para esclarecimento oficial antes de concluir a associação: existe i
 | `apps/api/src/modules/integrations/ifood-connections.service.ts` | Probe de autorização/versão/receipt antes de acessar credenciais; verificação server-side do merchant; chamada à RPC transacional; CAS; erros sanitizados; replay com estado atual. |
 | `ifood-connections.controller.ts` | Rotas com Auth/Tenant/Store/Entitlements/Permissions guards e Idempotency-Key UUID obrigatório em mutações. |
 | `integrations.module.ts` | Registra controller/serviço sem timer ou inicialização de client/consulta remota. |
-| `supabase/migrations/20261117180000_mvp11_1_ifood_pending_bindings.sql` | #34: quatro colunas, constraint de bloqueio, índices, helpers privados, RPC, proteção de receipts e auditoria. Aplicada e validada somente no PostgreSQL descartável; não aplicada no DEV/produção. SQL preservado, sem necessidade de correção. |
+| `supabase/migrations/20261117180000_mvp11_1_ifood_pending_bindings.sql` | #34: quatro colunas, constraint de bloqueio, índices, helpers privados, RPC, proteção de receipts e auditoria. Revisada nesta rodada para isolar `deny` por merchant/geração e consumir geração em rechecagens/lifecycle. Aplicada e validada somente no PostgreSQL descartável; não aplicada no DEV/produção. |
 | `apps/api/src/ifood-connections.test.ts` | Testes do serviço e HTTP loopback com guards reais e banco/provedor simulados. |
 | `apps/api/src/ifood-migration-contract.test.ts` | Invariantes estáticas do SQL e do bloqueio do runner; não é validação semântica PL/pgSQL. |
 | `scripts/postgis/fixtures/mvp11-1-ifood.sql`, `mvp11-1-ifood-bindings.sql`, `mvp11-1-ifood-security.sql`, `verify-mvp11-1-ifood-bindings.cjs` | Testes executados em PostgreSQL real descartável; runner ampliado com upgrade 33→34, legado incompatível, RLS/papéis efetivos, atomicidade e quatro cenários concorrentes. Mantém bloqueio por padrão para qualquer execução futura. |
@@ -87,7 +99,7 @@ São endpoints internos do PedeHub, não endpoints inventados do iFood. Não exi
 
 Migration #34: `20261117180000_mvp11_1_ifood_pending_bindings.sql`.
 
-SHA-256 do arquivo na entrega: **B762082E8C911800E00B1269EE5DEE076526AB22AA09FB5334320B345D2374C4**. Não usar esse hash se o SQL receber novas revisões; recalcular antes de qualquer autorização futura.
+SHA-256 do arquivo nesta revisão: **2AB9235A4B46D0A9CDFDE0E7BB3030F3FC91B6F802F0B4DD3D71E71C819C4095**. Não usar esse hash se o SQL receber novas revisões; recalcular antes de qualquer autorização futura.
 
 - Quatro colunas em integration_connections: ifood_authorization_version, ifood_access_verified_at, ifood_verification_expires_at e ifood_revoked_at. A constraint se restringe a provider=ifood e exige disabled, ausência de token/credencial por loja e automações desligadas.
 - Preflight SQL aborta genericamente se houver conexão iFood preexistente incompatível. Não desativa/converte conexões silenciosamente, nem gera detalhe de erro contendo linha com segredos. Sem DELETE/backfill de conexões ou dados comerciais.
@@ -143,7 +155,7 @@ Autenticação centralizada confirmada em [Centralized / API Reference](https://
 | Invariantes estáticas #34 | 6/6 aprovadas na suíte API; não equivalem a parsing/execução PL/pgSQL |
 | Build completo `pnpm.cmd -r run build` | Reexecutado após validação PostgreSQL: exit 0, incluindo API, painel e storefront |
 | `pnpm.cmd test` | Reexecutado: exit 0, API 258/258 (227 anteriores + 25 serviço/HTTP + 6 estáticos); contracts 38/38, permissions 11/11, utils 5/5, migration gate unitário 7/7 |
-| PostgreSQL #34, execução efetiva | **Aprovado, exit 0**: 34 arquivos aplicados, 25 assertion templates no roteiro principal e 22 no roteiro de segurança; três verificações de papéis repetidas para anon/authenticated; quatro cenários concorrentes, além das verificações de upgrade/preservação |
+| PostgreSQL #34, execução efetiva | **Aprovado, exit 0**: 34 arquivos aplicados, 27 assertion templates no roteiro principal e 22 no roteiro de segurança; três verificações de papéis repetidas para anon/authenticated; seis cenários concorrentes, incluindo deny isolado, rechecagens simultâneas e disconnect repetido contra request atrasado |
 | Autenticação/conexão iFood real | **BLOQUEADA/NÃO EXECUTADA**; credenciais/autorização/titularidade oficiais pendentes |
 | Migration gate DEV | Checkpoint da etapa anterior: 34 locais / 33 aplicadas, somente #34 pendente, 0 versões não rastreadas. Não foi consultado o banco DEV nesta validação local |
 | Syntax check JS do runner e git diff --check | Aprovados; não executam SQL |

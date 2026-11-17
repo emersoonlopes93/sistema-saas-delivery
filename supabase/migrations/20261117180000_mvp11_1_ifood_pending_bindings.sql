@@ -106,6 +106,20 @@ BEGIN
     RETURN jsonb_build_object('state',private.ifood_connection_state(c),'replayed',true,
       'appliedVersion',(receipt.details->>'appliedVersion')::integer,'outcome',receipt.details->>'outcome');
   END IF;
+  -- A provider denial belongs to the attempted merchant/generation, not merely to the
+  -- store. Record a durable receipt for a stale or different selection, but never let
+  -- it overwrite the current selection or manufacture a connection row.
+  IF p_action='deny' AND (c.id IS NULL OR c.external_store_id IS DISTINCT FROM p_merchant_id::text
+    OR coalesce(c.ifood_authorization_version,0)<>p_expected_version) THEN
+    v_outcome := 'denied';
+    INSERT INTO public.integration_audit_logs(tenant_id,store_id,provider,actor_user_id,action,details)
+    VALUES(p_tenant_id,p_store_id,'ifood',p_actor_user_id,'ifood.connection.deny',
+      jsonb_build_object('schema','mvp11.1','idempotencyKey',p_idempotency_key,'intentHash',v_hash,
+        'appliedVersion',CASE WHEN c.id IS NULL THEN NULL ELSE c.ifood_authorization_version END,
+        'outcome',v_outcome,'connectionId',c.id));
+    RETURN jsonb_build_object('state',private.ifood_connection_state(c),'replayed',false,
+      'appliedVersion',CASE WHEN c.id IS NULL THEN NULL ELSE c.ifood_authorization_version END,'outcome',v_outcome);
+  END IF;
   IF coalesce(c.ifood_authorization_version,0)<>p_expected_version THEN RAISE EXCEPTION 'ifood_stale_version'; END IF;
   v_now := clock_timestamp();
   IF p_action='request' THEN
@@ -128,17 +142,21 @@ BEGIN
   END IF;
   CASE p_action
     WHEN 'request' THEN
-      v_changed := c.status<>'awaiting_authorization' OR c.external_store_id IS DISTINCT FROM p_merchant_id::text OR c.ifood_revoked_at IS NOT NULL;
+      -- A successful recheck of the same merchant refreshes timestamps and therefore
+      -- consumes a generation, fencing older in-flight verification results.
+      v_changed := true;
       c.status := 'awaiting_authorization'; c.external_store_id := p_merchant_id::text; c.external_store_name := p_merchant_name;
       c.ifood_access_verified_at := p_verified_at; c.ifood_verification_expires_at := v_now+interval '15 minutes';
       c.ifood_revoked_at := NULL; v_outcome := 'pending_ownership';
     WHEN 'disconnect' THEN
-      v_changed := c.status<>'disconnected'; c.status := 'disconnected'; v_outcome := 'disconnected';
+      -- A distinct disconnect command fences even an already-disconnected selection.
+      v_changed := true; c.status := 'disconnected'; v_outcome := 'disconnected';
     WHEN 'revoke' THEN
-      v_changed := c.status<>'disconnected' OR c.ifood_revoked_at IS NULL;
+      v_changed := true;
       c.status := 'disconnected'; c.ifood_revoked_at := coalesce(c.ifood_revoked_at,v_now); v_outcome := 'revoked';
     WHEN 'deny' THEN
-      v_changed := c.status<>'error' OR c.ifood_revoked_at IS NULL;
+      -- The guard above ensures this is the exact merchant/generation.
+      v_changed := true;
       c.status := 'error'; c.ifood_revoked_at := coalesce(c.ifood_revoked_at,v_now); v_outcome := 'denied';
     WHEN 'expire' THEN
       IF c.status='awaiting_authorization' THEN

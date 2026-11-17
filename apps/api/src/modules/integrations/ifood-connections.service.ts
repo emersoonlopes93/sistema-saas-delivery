@@ -89,9 +89,11 @@ export class IFoodConnectionsService {
     let merchant: { merchantId: string; name: string };
     try { merchant = await this.client().getMerchantAccess(merchantId); }
     catch (error) {
-      if (error instanceof IFoodApiError && ['merchant_forbidden', 'merchant_not_found', 'authentication_failed'].includes(error.code)) {
+      if (error instanceof IFoodApiError && ['merchant_forbidden', 'merchant_not_found'].includes(error.code)) {
         this.enabled();
-        // Persist local revocation only if this generation still owns the request. No new token/job can use it.
+        // A local merchant denial may fence only its exact pending generation. A failed
+        // application client_credentials grant is global/transient and must not revoke
+        // any merchant selection.
         await this.command(context, 'deny', expectedVersion, idempotencyKey, merchantId);
       }
       if (error instanceof IFoodApiError) throw new ServiceUnavailableException(`IFOOD_${error.code.toUpperCase()}`);

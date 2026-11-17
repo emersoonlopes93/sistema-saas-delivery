@@ -4,7 +4,7 @@ DO $$
 DECLARE
  t uuid:='11111111-1111-4111-8111-111111111111'; s uuid:='22222222-2222-4222-8222-222222222222';
  u uuid:='33333333-3333-4333-8333-333333333333'; m uuid:='44444444-4444-4444-8444-444444444444';
- k uuid:=gen_random_uuid(); j jsonb; n integer; v integer;
+ k uuid:=gen_random_uuid(); denied_key uuid:=gen_random_uuid(); j jsonb; n integer; v integer;
 BEGIN
  IF has_function_privilege('anon','public.ifood_connection_command(uuid,uuid,uuid,text,integer,uuid,uuid,text,timestamptz)','EXECUTE')
  OR has_function_privilege('authenticated','public.ifood_connection_command(uuid,uuid,uuid,text,integer,uuid,uuid,text,timestamptz)','EXECUTE') THEN RAISE EXCEPTION 'ASSERT: public RPC privileges'; END IF;
@@ -27,25 +27,31 @@ BEGIN
  IF j->'state'->>'status'<>'awaiting_authorization' OR (j->'state'->>'enabled')::boolean
  OR (j->'state'->>'ownershipVerified')::boolean THEN RAISE EXCEPTION 'ASSERT: unsupported activation'; END IF;
  IF (j->'state'->>'version')::integer<>1 THEN RAISE EXCEPTION 'ASSERT: initial version'; END IF;
+ -- A failed probe for merchant B records a receipt but cannot invalidate pending merchant A.
+ j:=public.ifood_connection_command(t,s,u,'deny',1,denied_key,'dddddddd-dddd-4ddd-8ddd-dddddddddddd',NULL,NULL);
+ IF j->'state'->>'status'<>'awaiting_authorization' OR j->'state'->>'merchantId'<>m::text
+ OR (j->'state'->>'version')::integer<>1 OR j->>'outcome'<>'denied' THEN RAISE EXCEPTION 'ASSERT: foreign merchant denial changed pending selection'; END IF;
+ j:=public.ifood_connection_command(t,s,u,'request',1,denied_key,'dddddddd-dddd-4ddd-8ddd-dddddddddddd',NULL,NULL);
+ IF NOT (j->>'replayed')::boolean OR j->>'outcome'<>'denied' OR j->'state'->>'merchantId'<>m::text THEN RAISE EXCEPTION 'ASSERT: foreign merchant denial receipt is not idempotent'; END IF;
  j:=public.ifood_connection_command(t,s,u,'request',0,k,m,NULL,NULL);
  IF NOT (j->>'replayed')::boolean THEN RAISE EXCEPTION 'ASSERT: durable replay'; END IF;
  SELECT count(*) INTO n FROM public.integration_audit_logs WHERE provider='ifood';
- IF n<>1 THEN RAISE EXCEPTION 'ASSERT: duplicate audit receipt'; END IF;
+ IF n<>2 THEN RAISE EXCEPTION 'ASSERT: durable denial receipt missing'; END IF;
  BEGIN
   PERFORM public.ifood_connection_command(t,s,u,'request',0,k,'dddddddd-dddd-4ddd-8ddd-dddddddddddd',NULL,NULL);
   RAISE EXCEPTION 'ASSERT: key reuse accepted';
  EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'ifood_idempotency_conflict' THEN RAISE; END IF; END;
  j:=public.ifood_connection_command(t,s,u,'request',1,gen_random_uuid(),m,'Synthetic',clock_timestamp());
- IF (j->'state'->>'version')::integer<>1 THEN RAISE EXCEPTION 'ASSERT: same selection not idempotent'; END IF;
- j:=public.ifood_connection_command(t,s,u,'disconnect',1,gen_random_uuid(),NULL,NULL,NULL);
- IF (j->'state'->>'version')::integer<>2 THEN RAISE EXCEPTION 'ASSERT: disconnect fencing'; END IF;
+ IF (j->'state'->>'version')::integer<>2 THEN RAISE EXCEPTION 'ASSERT: same selection recheck fences prior verification'; END IF;
+ j:=public.ifood_connection_command(t,s,u,'disconnect',2,gen_random_uuid(),NULL,NULL,NULL);
+ IF (j->'state'->>'version')::integer<>3 THEN RAISE EXCEPTION 'ASSERT: disconnect fencing'; END IF;
  BEGIN
   PERFORM public.ifood_connection_command(t,s,u,'request',1,gen_random_uuid(),m,'Synthetic',clock_timestamp());
   RAISE EXCEPTION 'ASSERT: late request accepted';
  EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'ifood_stale_version' THEN RAISE; END IF; END;
  j:=public.ifood_connection_command(t,s,u,'request',0,k,m,NULL,NULL);
  IF j->'state'->>'status'<>'disconnected' OR (j->>'appliedVersion')::integer<>1 THEN RAISE EXCEPTION 'ASSERT: replay resurrected state'; END IF;
- j:=public.ifood_connection_command(t,s,u,'revoke',2,gen_random_uuid(),NULL,NULL,NULL);
+ j:=public.ifood_connection_command(t,s,u,'revoke',3,gen_random_uuid(),NULL,NULL,NULL);
  IF j->'state'->>'revokedAt' IS NULL THEN RAISE EXCEPTION 'ASSERT: local revocation missing'; END IF;
  v:=(j->'state'->>'version')::integer;
  j:=public.ifood_connection_command(t,s,u,'request',v,gen_random_uuid(),m,'Synthetic',clock_timestamp());
