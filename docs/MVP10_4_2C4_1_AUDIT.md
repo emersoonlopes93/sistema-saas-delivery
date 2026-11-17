@@ -1,5 +1,7 @@
 # MVP-10.4 / Fase 2C.4.1 — auditoria final e backup pré-#33
 
+> Registro histórico anterior à promoção. Em 17/11/2026 a #33 foi aplicada mediante autorização e o proprietário encerrou a homologação funcional do MVP-10.4 após publicação de `8e6f906`. DEV com 33 migrations; PR #19 continua Draft, sem merge. Ver [encerramento consolidado](MVP10_4_ENCERRAMENTO.md). O parecer abaixo preserva a evidência pré-migration, não o estado corrente.
+
 **APTO PARA AUTORIZAÇÃO. Nenhuma migration aplicada no DEV.**
 
 Base auditada: branch `feat/mvp10-99food-selfservice-ux`, commit local `5a86ddf4342df1e1d6471c87746cfa6e888c098f`. PR #19 não alterado. Foram lidos o relatório 2C.4, a estratégia de impacto/rollback, a #33 integral, a RPC financeira da #32 e os caminhos alterados de confirmação, recuperação, worker e leitura protegida.

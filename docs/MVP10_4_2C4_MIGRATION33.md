@@ -1,6 +1,6 @@
 # Migration #33 — leitura canônica e recuperação de demonstrativos
 
-Arquivo: `20261117055214_mvp10_4_canonical_statement_financials.sql`. **Somente local; não aplicada no DEV.**
+Arquivo: `20261117055214_mvp10_4_canonical_statement_financials.sql`. **Aplicada no DEV mediante autorização em 17/11/2026; 33 migrations aplicadas.** SHA-256: `A0A49F79F3D045EC310937250C329D25DD7C969147B3EE312191A747CDBF7F41`. Encerramento funcional e homologação manual do proprietário: [MVP10_4_ENCERRAMENTO.md](MVP10_4_ENCERRAMENTO.md). As condições de promoção abaixo foram registradas antes da execução autorizada; não reaplicar esta migration.
 
 Auditoria 2C.4.1: a identificação da materialização passou a exigir a identidade determinística da RPC e o mesmo nível de confiança/fonte; registros independentes não são excluídos apenas por igualdade de contexto ou valor. Limites SQL NULL são rejeitados. Hash e evidências atuais em [MVP10_4_2C4_1_AUDIT.md](MVP10_4_2C4_1_AUDIT.md), que substitui o parecer do SQL anterior.
 
