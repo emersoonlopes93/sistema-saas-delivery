@@ -436,25 +436,130 @@ function sha256(str) {
       `,
     );
 
-    // Scenario C: Revision on keyGain (different content_fingerprint_sha256) is allowed & detectable as revision
+    // Scenario C: Atomic supersession revision on keyGain (1955 -> 1850) via upsert_marketplace_settlement_entry_revision
     const fpGainRevised = sha256('gain-1850-revised');
-    sql(
-      targetDb,
-      `
-      INSERT INTO public.marketplace_settlement_entries (
-        tenant_id, store_id, order_id, statement_id, provider, external_order_id,
-        statement_ref, component_type, amount_cents, source, idempotency_hash, document_revision,
-        logical_entry_key, content_fingerprint_sha256, document_type, entry_trust_level
-      ) VALUES (
-        '${tenA}', '${stoA}', '${ordA}', '${stmt2Id}', '99food', '${extId}',
-        'SAAS-99FOOD-XLSX-SNAP2', 'demonstrated_payout', 1850, 'official_statement_import', '${sha256('s2-rev')}', 2,
-        '${keyGain}', '${fpGainRevised}', 'Ganhos do pedido', 'user_uploaded_validated_layout'
-      );
-      `,
+    const revOut = JSON.parse(
+      sqlAsRole(
+        targetDb,
+        'service_role',
+        `SELECT public.upsert_marketplace_settlement_entry_revision(
+          '${tenA}', '${stoA}', '${ordA}', '${stmt2Id}', '99food', '${extId}',
+          'SAAS-99FOOD-XLSX-SNAP2', 'demonstrated_payout', 1850, 'official_statement_import',
+          '${sha256('s2-rev')}', '${keyGain}', '${fpGainRevised}',
+          'Ganhos do pedido', 'user_uploaded_validated_layout', 'verified', '${usrA}'
+        )::text;`,
+      ),
     );
+    assert(revOut.action === 'superseded_revision' && revOut.entryRevision === 2, `Expected superseded_revision rev 2, got ${JSON.stringify(revOut)}`);
+
+    // Repeat of revised document must be skipped as duplicate
+    const revRepeatOut = JSON.parse(
+      sqlAsRole(
+        targetDb,
+        'service_role',
+        `SELECT public.upsert_marketplace_settlement_entry_revision(
+          '${tenA}', '${stoA}', '${ordA}', '${stmt2Id}', '99food', '${extId}',
+          'SAAS-99FOOD-XLSX-SNAP2', 'demonstrated_payout', 1850, 'official_statement_import',
+          '${sha256('s2-rev-dup')}', '${keyGain}', '${fpGainRevised}',
+          'Ganhos do pedido', 'user_uploaded_validated_layout', 'verified', '${usrA}'
+        )::text;`,
+      ),
+    );
+    assert(revRepeatOut.action === 'skipped_duplicate', `Expected skipped_duplicate on repeat, got ${JSON.stringify(revRepeatOut)}`);
+
+    // Effective sum for keyGain must be 1850 (no double counting!), while total historical rows = 2
+    const effectiveSum = Number(sql(targetDb, `SELECT COALESCE(SUM(amount_cents),0) FROM public.marketplace_settlement_entries WHERE tenant_id='${tenA}' AND logical_entry_key='${keyGain}' AND is_effective=true;`));
+    assert(effectiveSum === 1850, `Expected effective sum 1850 (no double counting), got ${effectiveSum}`);
 
     const entryCount = Number(sql(targetDb, `SELECT count(*) FROM public.marketplace_settlement_entries WHERE tenant_id='${tenA}';`));
     assert(entryCount === 5, `Expected 5 entries (3 snap1 + 1 new snap2 + 1 revision), got ${entryCount}`);
+
+    // Ambiguous identification must NEVER be effective
+    const ambigKey = `99food::Ganhos do pedido::7999000000000000999::ambiguous`;
+    const ambigOut = JSON.parse(
+      sqlAsRole(
+        targetDb,
+        'service_role',
+        `SELECT public.upsert_marketplace_settlement_entry_revision(
+          '${tenA}', '${stoA}', NULL, '${stmt2Id}', '99food', '7999000000000000999',
+          'SAAS-99FOOD-XLSX-SNAP2', 'demonstrated_payout', 2500, 'official_statement_import',
+          '${sha256('ambig')}', '${ambigKey}', '${sha256('ambig-fp')}',
+          'Ganhos do pedido', 'user_uploaded_validated_layout', 'ambiguous_review_required', '${usrA}'
+        )::text;`,
+      ),
+    );
+    assert(ambigOut.isEffective === false, 'Ambiguous entry must have is_effective = false');
+
+    // Forged trust_level checks:
+    // (a) saas_internal_file_hash cannot claim official_api
+    assertThrows(
+      () =>
+        sql(
+          targetDb,
+          `INSERT INTO public.marketplace_settlement_statements (
+            tenant_id, store_id, provider, statement_ref, document_revision,
+            source, reference_origin, trust_level, file_sha256, status
+          ) VALUES (
+            '${tenA}', '${stoA}', '99food', 'SAAS-FORGED-TRUST', 1,
+            'official_statement_import', 'saas_internal_file_hash', 'official_api', '${sha256('ft')}', 'imported'
+          );`,
+        ),
+      'marketplace_stmt_internal_hash_trust_chk',
+      'saas_internal_file_hash must not allow trust_level=official_api',
+    );
+    // (b) confirmed_payout without bank_receipt_verified blocked
+    assertThrows(
+      () =>
+        sqlAsRole(
+          targetDb,
+          'service_role',
+          `SELECT public.upsert_marketplace_settlement_entry_revision(
+            '${tenA}', '${stoA}', '${ordA}', '${stmt2Id}', '99food', '${extId}',
+            'SAAS-99FOOD-XLSX-SNAP2', 'confirmed_payout', 1850, 'official_statement_import',
+            '${sha256('forged-cp')}', '99food::confirmed::${extId}', '${sha256('forged-cp-fp')}',
+            'Ganhos do pedido', 'user_uploaded_validated_layout', 'verified', '${usrA}'
+          );`,
+        ),
+      'confirmed_payout_requires_bank_receipt_verified',
+      'confirmed_payout must require bank_receipt_verified',
+    );
+
+    // Precedence: official_api (rank 2) cannot be overwritten by user_uploaded_validated_layout (rank 1)
+    const apiStmtId = '77777777-7777-4777-8777-777777777709';
+    const apiKey = `99food::commission::${extId}::official-api`;
+    sql(
+      targetDb,
+      `INSERT INTO public.marketplace_settlement_statements (
+        id, tenant_id, store_id, provider, statement_ref, document_revision,
+        source, reference_origin, trust_level, status
+      ) VALUES (
+        '${apiStmtId}', '${tenA}', '${stoA}', '99food', 'OFFICIAL-API-99-1', 1,
+        'official_financial_api', 'platform_issued', 'official_api', 'reconciled'
+      );`,
+    );
+    sqlAsRole(
+      targetDb,
+      'service_role',
+      `SELECT public.upsert_marketplace_settlement_entry_revision(
+        '${tenA}', '${stoA}', '${ordA}', '${apiStmtId}', '99food', '${extId}',
+        'OFFICIAL-API-99-1', 'commission', 235, 'official_financial_api',
+        '${sha256('api-c')}', '${apiKey}', '${sha256('api-c-fp')}',
+        'Comissão API', 'official_api', 'verified', '${usrA}'
+      );`,
+    );
+    const uploadOverwriteOut = JSON.parse(
+      sqlAsRole(
+        targetDb,
+        'service_role',
+        `SELECT public.upsert_marketplace_settlement_entry_revision(
+          '${tenA}', '${stoA}', '${ordA}', '${stmt2Id}', '99food', '${extId}',
+          'SAAS-99FOOD-XLSX-SNAP2', 'commission', 999, 'official_statement_import',
+          '${sha256('up-c')}', '${apiKey}', '${sha256('up-c-fp')}',
+          'Comissão Upload', 'user_uploaded_validated_layout', 'verified', '${usrA}'
+        )::text;`,
+      ),
+    );
+    assert(uploadOverwriteOut.action === 'skipped_trust_precedence', `Expected skipped_trust_precedence, got ${JSON.stringify(uploadOverwriteOut)}`);
 
     // Reconcile demonstrated_payout via #31 RPC and verify confirmed_payout_cents & settled_at remain NULL and commercial totals untouched
     sqlAsRole(
@@ -505,6 +610,23 @@ function sha256(str) {
     const rejected = [r1, r2].filter((r) => r.status === 'rejected').length;
     assert(fulfilled === 1 && rejected === 1, `Expected 1 winner & 1 loser in parallel session race, got ${fulfilled}/${rejected}`);
     console.log('OK: Parallel connection race on transition_marketplace_import_session_state verified (1 winner, 1 blocked)');
+
+    // Stale 'processing' lease recovery after simulated process crash
+    sql(
+      targetDb,
+      `UPDATE public.marketplace_statement_import_sessions
+       SET processing_lease_expires_at = now() - interval '5 seconds'
+       WHERE id='${raceSessId}';`,
+    );
+    const staleRecoverOut = JSON.parse(
+      sqlAsRole(
+        targetDb,
+        'service_role',
+        `SELECT public.transition_marketplace_import_session_state('${raceSessId}', '${tenA}', '${stoA}', '${usrA}', '${tokHash}', 'processing')::text;`,
+      ),
+    );
+    assert(staleRecoverOut.recoveredFromStaleProcessing === true && staleRecoverOut.attemptCount === 2, `Expected stale processing recovery, got ${JSON.stringify(staleRecoverOut)}`);
+    console.log('OK: Stale processing lease recovery after process crash verified');
 
     console.log('ALL MIGRATION #32 POSTGRESQL 17.11 CHECKS PASSED');
   } finally {
