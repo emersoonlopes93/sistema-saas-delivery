@@ -1,5 +1,7 @@
 # MVP-10.4 / Fase 2C.4 — implementação local
 
+Registro da entrega no commit 5a86ddf. A #33 recebeu reforços posteriores de auditoria ainda antes de sua aplicação no DEV; para o SQL e SHA-256 atuais, consultar [auditoria 2C.4.1](MVP10_4_2C4_1_AUDIT.md).
+
 ## Estado anterior e preservação
 
 Retomado o branch `feat/mvp10-99food-selfservice-ux` no commit `0ebb933`, preservando integralmente os ajustes não commitados de contadores/UI, STATUS, ROADMAP e estudo do legado. Não foram repetidas as implementações da Fase 2C.3.3.

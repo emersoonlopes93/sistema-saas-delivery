@@ -1,6 +1,6 @@
 // E2E local do runtime MarketplaceStatementsService integrado às RPCs da Migration #32
 // em PostgreSQL 17.11 descartável (sem conexão com DEV).
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -32,6 +32,15 @@ function sql(database, statement) {
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+}
+
+function concurrentRecovery() {
+  return new Promise((resolve, reject) => {
+    const p = spawn('docker', ['exec','-i',dbContainer,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d',targetDb]);
+    let out='',err=''; p.stdout.on('data',c=>out+=c); p.stderr.on('data',c=>err+=c);
+    p.on('error',reject); p.on('close',code=>code===0 ? resolve(JSON.parse(out.trim().split(/\r?\n/).find(line=>line.startsWith('{')))) : reject(new Error(err)));
+    p.stdin.end('BEGIN; SET LOCAL ROLE service_role; SELECT public.recover_marketplace_statement_orders(1); SELECT pg_sleep(0.5); COMMIT;');
+  });
 }
 
 async function waitReady() {
@@ -373,11 +382,23 @@ function buildSynthetic99FoodXlsx(headers, row) {
     // Preserve a legacy #31 materialization as history; it must not double totals.
     sql(targetDb, `ALTER TABLE public.marketplace_settlement_entries DISABLE TRIGGER prevent_xlsx_reconciliation_materialization;
       INSERT INTO public.marketplace_settlement_entries(tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,idempotency_hash)
-      SELECT tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,repeat('a',64)
+      SELECT tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,
+        encode(sha256(convert_to(tenant_id::text||'|'||store_id::text||'|'||provider||'|'||external_order_id||'|'||statement_ref||'|'||document_revision::text||'|'||component_type||'|'||amount_cents::text,'UTF8')),'hex')
       FROM public.marketplace_settlement_entries WHERE statement_id='${confirmRes.statementId}' AND component_type='demonstrated_payout' AND logical_entry_key IS NOT NULL;
       ALTER TABLE public.marketplace_settlement_entries ENABLE TRIGGER prevent_xlsx_reconciliation_materialization;`);
     const historical = await instance2.getMarketplaceStatementDetail(tenA, stoA, confirmRes.statementId);
     assert(historical.totals.demonstrated_payout === 1955 && historical.total === 4 && historical.counts.historicalEntries === 1, 'Legacy materialization must remain auditable without double counting');
+    // Same amount is insufficient evidence to discard an independent event.
+    sql(targetDb, `INSERT INTO public.marketplace_settlement_entries(tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,idempotency_hash)
+      SELECT tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,repeat('b',64)
+      FROM public.marketplace_settlement_entries WHERE statement_id='${confirmRes.statementId}' AND component_type='demonstrated_payout' AND logical_entry_key IS NOT NULL;`);
+    const independent = await instance2.getMarketplaceStatementDetail(tenA, stoA, confirmRes.statementId);
+    assert(independent.totals.demonstrated_payout === 3910 && independent.counts.historicalEntries === 1, 'Unknown identity must remain distinct from a proven RPC materialization');
+    sql(targetDb, `INSERT INTO public.marketplace_settlement_entries(tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,idempotency_hash,entry_trust_level)
+      SELECT tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,'official_financial_api',repeat('c',64),'official_api'
+      FROM public.marketplace_settlement_entries WHERE statement_id='${confirmRes.statementId}' AND component_type='demonstrated_payout' AND logical_entry_key IS NOT NULL;`);
+    const otherSource = await instance2.getMarketplaceStatementDetail(tenA, stoA, confirmRes.statementId);
+    assert(otherSource.totals.demonstrated_payout === 5865 && otherSource.counts.historicalEntries === 1, 'Independent provenance must not be collapsed');
     const original = JSON.parse(sql(targetDb, `SELECT row_to_json(e)::text FROM public.marketplace_settlement_entries e WHERE statement_id='${confirmRes.statementId}' AND component_type='demonstrated_payout' AND logical_entry_key IS NOT NULL`));
     async function revision(ref, amount, key = original.logical_entry_key) {
       const stmt = sql(targetDb, `INSERT INTO public.marketplace_settlement_statements(tenant_id,store_id,provider,statement_ref,source,trust_level,reference_origin,status)
@@ -414,6 +435,31 @@ function buildSynthetic99FoodXlsx(headers, row) {
     assert(refundConfirm.reconciledOrdersCount === 1, 'A refund-only document must reconcile its existing order on confirmation');
     assert(sql(targetDb, `SELECT demonstrated_payout_cents::text FROM public.orders WHERE id='${ordA}'`) === '1955', 'Refund event must affect the aggregate exactly once');
     assert(sql(targetDb, 'SELECT count(*) FROM public.orders WHERE confirmed_payout_cents IS NOT NULL OR settled_at IS NOT NULL') === '0', 'No XLSX recovery may confirm bank settlement');
+    sql(targetDb, `UPDATE public.marketplace_statement_recovery SET state='pending',next_retry_at=now() WHERE external_order_id='${extId}';`);
+    const beforeRace = entryCount();
+    const racers = await Promise.all([concurrentRecovery(),concurrentRecovery()]);
+    assert(racers.reduce((sum,r)=>sum+r.processed,0)===1 && racers.every(r=>r.failed===0), 'Only one concurrent worker may consume the pending item');
+    assert(entryCount()===beforeRace, 'Concurrent workers must never duplicate financial components');
+    for (const query of ['SELECT public.recover_marketplace_statement_orders(NULL)', `SELECT public.marketplace_statement_detail('${tenA}','${stoA}','${confirmRes.statementId}',NULL,0)`]) {
+      let rejected=false; try { sql(targetDb, query); } catch { rejected=true; }
+      assert(rejected, 'NULL pagination must never turn into an unbounded operation');
+    }
+    const fingerprintQuery = `SELECT md5(coalesce((SELECT string_agg(row_to_json(e)::text,'' ORDER BY id) FROM public.marketplace_settlement_entries e),'') || coalesce((SELECT string_agg(row_to_json(o)::text,'' ORDER BY id) FROM public.orders o),''))`;
+    const beforeRollback = sql(targetDb, fingerprintQuery);
+    const baselineSql = fs.readFileSync(path.join(migDir, '20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql'),'utf8');
+    const baselineFunction = baselineSql.slice(baselineSql.indexOf('CREATE OR REPLACE FUNCTION public.reconcile_external_order_financials'), baselineSql.lastIndexOf('COMMIT;'));
+    sql(targetDb, `BEGIN;
+      DROP TRIGGER queue_statement_order ON public.orders;
+      DROP TRIGGER queue_statement_entry ON public.marketplace_settlement_entries;
+      DROP TRIGGER prevent_xlsx_reconciliation_materialization ON public.marketplace_settlement_entries;
+      DROP FUNCTION public.queue_marketplace_statement_recovery();
+      DROP FUNCTION public.prevent_xlsx_reconciliation_materialization();
+      DROP FUNCTION public.recover_marketplace_statement_orders(integer,uuid,uuid,text,text);
+      DROP FUNCTION public.marketplace_statement_detail(uuid,uuid,uuid,integer,integer);
+      DROP VIEW public.marketplace_effective_settlement_entries;
+      ${baselineFunction} COMMIT;`);
+    assert(sql(targetDb, fingerprintQuery) === beforeRollback, 'Rollback must preserve financial history and all order values');
+    assert(sql(targetDb, `SELECT to_regclass('public.marketplace_statement_recovery') IS NOT NULL`) === 't', 'Rollback must preserve durable recovery evidence');
     console.log('ALL MVP10.4 RUNTIME E2E POSTGRESQL 17.11 CHECKS PASSED');
   } finally {
     try { run('docker', ['rm', '-f', dbContainer]); } catch {}

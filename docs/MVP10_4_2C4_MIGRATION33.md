@@ -2,6 +2,8 @@
 
 Arquivo: `20261117055214_mvp10_4_canonical_statement_financials.sql`. **Somente local; não aplicada no DEV.**
 
+Auditoria 2C.4.1: a identificação da materialização passou a exigir a identidade determinística da RPC e o mesmo nível de confiança/fonte; registros independentes não são excluídos apenas por igualdade de contexto ou valor. Limites SQL NULL são rejeitados. Hash e evidências atuais em [MVP10_4_2C4_1_AUDIT.md](MVP10_4_2C4_1_AUDIT.md), que substitui o parecer do SQL anterior.
+
 ## Impacto
 
 A #32 permanece aplicada. A #33 é necessária antes da publicação do novo runtime e detalhe HTTP. Não é executado backfill, DELETE ou UPDATE de dados financeiros históricos na aplicação da migration.

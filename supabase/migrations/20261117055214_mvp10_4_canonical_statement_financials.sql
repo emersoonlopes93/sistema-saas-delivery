@@ -10,6 +10,10 @@ SELECT e.* FROM public.marketplace_settlement_entries e
 WHERE e.is_effective AND e.review_status = 'verified'
 AND NOT (
   e.logical_entry_key IS NULL AND e.source = 'official_statement_import'
+  AND e.entry_trust_level='user_uploaded_validated_layout'
+  AND e.idempotency_hash=encode(pg_catalog.sha256(convert_to(
+    e.tenant_id::text||'|'||e.store_id::text||'|'||e.provider||'|'||e.external_order_id||'|'||
+    e.statement_ref||'|'||e.document_revision::text||'|'||e.component_type||'|'||e.amount_cents::text,'UTF8')),'hex')
   AND EXISTS (
     SELECT 1 FROM public.marketplace_settlement_statements s
     WHERE s.id=e.statement_id AND s.tenant_id=e.tenant_id AND s.store_id=e.store_id
@@ -20,6 +24,7 @@ AND NOT (
     WHERE k.tenant_id=e.tenant_id AND k.store_id=e.store_id AND k.provider=e.provider
       AND k.statement_id=e.statement_id AND k.external_order_id=e.external_order_id
       AND k.component_type=e.component_type AND k.logical_entry_key IS NOT NULL
+      AND k.source=e.source AND k.entry_trust_level=e.entry_trust_level
   )
 );
 REVOKE ALL ON public.marketplace_effective_settlement_entries FROM PUBLIC, anon, authenticated;
@@ -29,13 +34,18 @@ CREATE FUNCTION public.prevent_xlsx_reconciliation_materialization() RETURNS tri
 LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN
   IF NEW.logical_entry_key IS NULL AND NEW.source='official_statement_import'
+    AND NEW.entry_trust_level='user_uploaded_validated_layout'
+    AND NEW.idempotency_hash=encode(pg_catalog.sha256(convert_to(
+      NEW.tenant_id::text||'|'||NEW.store_id::text||'|'||NEW.provider||'|'||NEW.external_order_id||'|'||
+      NEW.statement_ref||'|'||NEW.document_revision::text||'|'||NEW.component_type||'|'||NEW.amount_cents::text,'UTF8')),'hex')
     AND EXISTS (SELECT 1 FROM public.marketplace_settlement_statements s
       WHERE s.id=NEW.statement_id AND s.tenant_id=NEW.tenant_id AND s.store_id=NEW.store_id
         AND s.provider=NEW.provider AND s.trust_level='user_uploaded_validated_layout')
     AND EXISTS (SELECT 1 FROM public.marketplace_settlement_entries k
       WHERE k.tenant_id=NEW.tenant_id AND k.store_id=NEW.store_id AND k.provider=NEW.provider
         AND k.statement_id=NEW.statement_id AND k.external_order_id=NEW.external_order_id
-        AND k.component_type=NEW.component_type AND k.logical_entry_key IS NOT NULL)
+        AND k.component_type=NEW.component_type AND k.logical_entry_key IS NOT NULL
+        AND k.source=NEW.source AND k.entry_trust_level=NEW.entry_trust_level)
   THEN RETURN NULL; END IF;
   RETURN NEW;
 END $$;
@@ -95,7 +105,7 @@ CREATE FUNCTION public.recover_marketplace_statement_orders(
 DECLARE q record; v_order record; s record; payload jsonb; result jsonb;
   processed integer:=0; failed integer:=0; review_required integer:=0; rejected boolean;
 BEGIN
-  IF p_limit<1 OR p_limit>100 OR (p_tenant_id IS NULL)<>(p_store_id IS NULL)
+  IF p_limit IS NULL OR p_limit<1 OR p_limit>100 OR (p_tenant_id IS NULL)<>(p_store_id IS NULL)
     OR (p_external_order_id IS NOT NULL AND p_tenant_id IS NULL)
     OR (p_provider IS NOT NULL AND p_provider NOT IN ('99food','ifood')) THEN
     RAISE EXCEPTION 'invalid_recovery_scope';
@@ -196,7 +206,7 @@ CREATE FUNCTION public.marketplace_statement_detail(
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE s record; result jsonb;
 BEGIN
-  IF p_limit<1 OR p_limit>100 OR p_offset<0 THEN RAISE EXCEPTION 'invalid_pagination'; END IF;
+  IF p_limit IS NULL OR p_offset IS NULL OR p_limit<1 OR p_limit>100 OR p_offset<0 THEN RAISE EXCEPTION 'invalid_pagination'; END IF;
   SELECT * INTO s FROM public.marketplace_settlement_statements
     WHERE tenant_id=p_tenant_id AND store_id=p_store_id AND id=p_statement_id;
   IF NOT FOUND THEN RETURN NULL; END IF;
