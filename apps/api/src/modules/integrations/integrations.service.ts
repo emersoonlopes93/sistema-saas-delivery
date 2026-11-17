@@ -4216,6 +4216,10 @@ export class IntegrationsService {
     const orderId = String((rpcResult as any).orderId);
     const idempotentHit = Boolean((rpcResult as any).idempotentHit);
 
+    // Durable queue is populated transactionally by order/document triggers (#33).
+    // A financial failure never loses the operational order; the worker retries.
+    await this.recoverStatementFinancials(tenantId, storeId, params.orderPayload.externalOrderId);
+
     const finalEventStatus = idempotentHit
       ? 'duplicate_ignored'
       : hasUnmappedItems
@@ -4486,6 +4490,7 @@ export class IntegrationsService {
     let pollsExecuted = 0;
 
     try {
+      await this.recoverStatementFinancials();
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
       const { data: dueJobs } = await this.db
@@ -4964,6 +4969,21 @@ export class IntegrationsService {
    * `reconcile_external_order_financials`, sem alterar status operacional, estoque,
    * caixa ou notificações (usado exclusivamente sob acionamento controlado/extrato).
    */
+  private async recoverStatementFinancials(tenantId?: string, storeId?: string, externalOrderId?: string) {
+    try {
+      const { data, error } = await this.db.rpc('recover_marketplace_statement_orders', {
+        p_limit: 25, p_tenant_id: tenantId ?? null, p_store_id: storeId ?? null,
+        p_external_order_id: externalOrderId ?? null,
+        p_provider: tenantId ? '99food' : null,
+      });
+      if (error || Number(data?.failed ?? 0) > 0) {
+        this.logger.warn('Conciliação de demonstrativos pendente; fila durável será retomada.');
+      }
+    } catch {
+      this.logger.warn('Recuperação financeira indisponível; verificar migration #33 e worker.');
+    }
+  }
+
   async reconcileExternalOrderFinancials(params: {
     tenantId: string;
     storeId: string;

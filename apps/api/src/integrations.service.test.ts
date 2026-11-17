@@ -4547,6 +4547,7 @@ test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado
 
   // 11. Integração com importNewExternalOrder preserva proveniência no snapshot sem fabricar liquidação
   const rpcPayloads: any[] = [];
+  const statementRecoveryCalls: any[] = [];
   const mockDb: any = {
     from(table: string) {
       if (table === 'integration_product_mappings' || table === 'catalog_products' || table === 'catalog_variants') {
@@ -4566,6 +4567,10 @@ test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado
       throw new Error(`Unexpected table ${table}`);
     },
     rpc: async (_fn: string, args: any) => {
+      if (_fn === 'recover_marketplace_statement_orders') {
+        statementRecoveryCalls.push(args);
+        return { data: { processed: 0, failed: 0, reviewRequired: 0 }, error: null };
+      }
       rpcPayloads.push(args);
       return {
         data: {
@@ -4594,6 +4599,11 @@ test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado
     orderPayload: order349004,
   });
   assert.equal(rpcPayloads.length, 1);
+  assert.equal(statementRecoveryCalls.length, 1);
+  assert.deepEqual(statementRecoveryCalls[0], {
+    p_limit: 25, p_tenant_id: TENANT_ID, p_store_id: STORE_ID,
+    p_external_order_id: order349004.externalOrderId, p_provider: '99food',
+  });
   assert.equal(rpcPayloads[0].p_payload.platformCommissionCents, 387);
   assert.equal(rpcPayloads[0].p_payload.logisticsCostCents, 949);
   assert.equal(rpcPayloads[0].p_payload.storeChargedDeliveryPriceCents, 1799);

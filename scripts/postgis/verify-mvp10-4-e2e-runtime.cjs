@@ -252,6 +252,18 @@ function buildSynthetic99FoodXlsx(headers, row) {
     const xlsxBuf = buildSynthetic99FoodXlsx(NINETY_NINE_FOOD_DETAIL_HEADERS, row);
     const faults = {};
     const supabaseAdapter = createPsqlSupabaseAdapter(targetDb, faults);
+    for (const query of [
+      'SELECT * FROM public.marketplace_statement_recovery',
+      'SELECT * FROM public.marketplace_effective_settlement_entries',
+      'SELECT public.recover_marketplace_statement_orders()',
+      `SELECT public.marketplace_statement_detail('${tenA}','${stoA}','${crypto.randomUUID()}')`,
+    ]) {
+      let denied = false;
+      try { sql(targetDb, `BEGIN; SET LOCAL ROLE anon; ${query}; ROLLBACK;`); } catch (error) {
+        denied = String(error.stderr ?? error.message).includes('permission denied');
+      }
+      assert(denied, 'Canonical finance data/RPCs must be inaccessible to anon');
+    }
 
     // Instância 1: Upload + Preview
     const instance1 = new MarketplaceStatementsService(supabaseAdapter);
@@ -284,6 +296,11 @@ function buildSynthetic99FoodXlsx(headers, row) {
       confirm: true,
     });
     assert(confirmRes.status === 'reconciled' && entryCount() === reconciledEntryCount && confirmRes.bankSettlementVerified === false, `Unexpected confirmRes: ${JSON.stringify(confirmRes)}`);
+    assert(entryCount() === '3', 'XLSX reconciliation must not create a second representation');
+    const detail = await instance2.getMarketplaceStatementDetail(tenA, stoA, confirmRes.statementId, 2, 0);
+    assert(detail.entries.length === 2 && detail.total === 3 && detail.totals.demonstrated_payout === 1955, 'Canonical paginated detail must sum each event once');
+    await require('node:assert/strict').rejects(() => instance2.getMarketplaceStatementDetail(tenA, crypto.randomUUID(), confirmRes.statementId));
+    assert(!JSON.stringify(detail).includes('fingerprint') && !JSON.stringify(detail).includes('token'), 'Detail must not expose hashes or tokens');
     assert(!('attemptToken' in confirmRes), 'attemptToken must never be exposed in HTTP response');
 
     // Consulta posterior de status da sessão
@@ -317,12 +334,30 @@ function buildSynthetic99FoodXlsx(headers, row) {
     const lateBody = { importSessionId: latePreview.importSessionId, previewToken: latePreview.previewToken, confirm: true };
     const partial = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, lateBody);
     assert(partial.status === 'partially_reconciled' && partial.unmatchedOrdersCount === 1, 'Missing order must be partial');
-    const historyQuery = `SELECT jsonb_agg(to_jsonb(e) ORDER BY id)::text FROM public.marketplace_settlement_entries e WHERE statement_id='${partial.statementId}' AND logical_entry_key IS NOT NULL`;
+    const historyQuery = `SELECT jsonb_agg(to_jsonb(e)-'order_id' ORDER BY id)::text FROM public.marketplace_settlement_entries e WHERE statement_id='${partial.statementId}' AND logical_entry_key IS NOT NULL`;
     const history = sql(targetDb, historyQuery);
     const replay = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, lateBody);
     require('node:assert/strict').deepEqual(replay, { ...partial, idempotentHit: true });
     sql(targetDb, `INSERT INTO public.orders (tenant_id, store_id, order_number, idempotency_key, request_hash, fulfillment_type, customer_name, customer_phone, payment_method, operational_status, source, external_provider, external_order_id, subtotal_cents, total_cents)
       VALUES ('${tenA}', '${stoA}', 102, '${crypto.randomUUID()}', '${reqHash}', 'delivery', 'Cliente tardio', '11999999999', 'pix', 'delivered', '99food', '99food', '${row[5]}', 3599, 3599)`);
+    // Simulate a restarted worker. No new preview or upload is involved.
+    const wrongScope = JSON.parse(sql(targetDb, `SELECT public.recover_marketplace_statement_orders(25,'${crypto.randomUUID()}','${stoA}','${row[5]}')::text`));
+    assert(wrongScope.processed === 0, 'A different tenant must never recover this financial evidence');
+    const approximateId = JSON.parse(sql(targetDb, `SELECT public.recover_marketplace_statement_orders(25,'${tenA}','${stoA}','${row[5]} ')::text`));
+    assert(approximateId.processed === 0, 'External identifiers must match exactly');
+    sql(targetDb, `CREATE FUNCTION public.inject_recovery_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.external_order_id='${row[5]}' THEN RAISE EXCEPTION 'injected_recovery_failure'; END IF; RETURN NEW; END $$;
+      CREATE TRIGGER inject_recovery_failure BEFORE UPDATE ON public.orders FOR EACH ROW EXECUTE FUNCTION public.inject_recovery_failure();`);
+    const failedAutomatic = JSON.parse(sql(targetDb, `SELECT public.recover_marketplace_statement_orders(25,'${tenA}','${stoA}','${row[5]}')::text`));
+    assert(failedAutomatic.failed === 1, 'Technical recovery failure must remain retryable');
+    assert(sql(targetDb, `SELECT coalesce(demonstrated_payout_cents::text,'NULL') FROM public.orders WHERE external_order_id='${row[5]}'`) === 'NULL', 'Failed recovery must roll back partial financial state');
+    sql(targetDb, `DROP TRIGGER inject_recovery_failure ON public.orders; DROP FUNCTION public.inject_recovery_failure();
+      UPDATE public.marketplace_statement_recovery SET next_retry_at=now() WHERE external_order_id='${row[5]}';`);
+    const automatic = sql(targetDb, `SELECT public.recover_marketplace_statement_orders(25)::text`);
+    assert(JSON.parse(automatic).processed === 1 && JSON.parse(automatic).failed === 0, 'Late order must reconcile from durable queue without upload');
+    assert(sql(targetDb, `SELECT demonstrated_payout_cents::text FROM public.orders WHERE external_order_id='${row[5]}'`) === '1955', 'Automatic recovery must apply the existing financial evidence');
+    const automaticCount = entryCount();
+    sql(targetDb, `SELECT public.recover_marketplace_statement_orders(25,'${tenA}','${stoA}','${row[5]}')`);
+    assert(entryCount() === automaticCount, 'Worker replay must not duplicate components');
     const retryPreview = await instance2.previewNinetyNineFoodXlsxUpload(tenA, stoA, usrA, lateFile);
     assert(retryPreview.canConfirmPersistence && retryPreview.importSessionId !== latePreview.importSessionId, 'Partial document must allow a new session');
     const recovered = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, { importSessionId: retryPreview.importSessionId, previewToken: retryPreview.previewToken, confirm: true });
@@ -334,6 +369,51 @@ function buildSynthetic99FoodXlsx(headers, row) {
     assert(entryCount() === lateEntryCount, 'Recovered session replay must not duplicate financial entries');
     assert(sql(targetDb, `SELECT demonstrated_payout_cents || '|' || COALESCE(confirmed_payout_cents::text,'NULL') FROM public.orders WHERE external_order_id='${row[5]}'`) === '1955|NULL', 'Late order must receive financials without bank confirmation');
     require('node:assert/strict').deepEqual(await instance2.confirmFromHttpRequest(tenA, stoA, usrA, lateBody), replay);
+
+    // Preserve a legacy #31 materialization as history; it must not double totals.
+    sql(targetDb, `ALTER TABLE public.marketplace_settlement_entries DISABLE TRIGGER prevent_xlsx_reconciliation_materialization;
+      INSERT INTO public.marketplace_settlement_entries(tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,idempotency_hash)
+      SELECT tenant_id,store_id,provider,external_order_id,statement_id,statement_ref,component_type,amount_cents,source,repeat('a',64)
+      FROM public.marketplace_settlement_entries WHERE statement_id='${confirmRes.statementId}' AND component_type='demonstrated_payout' AND logical_entry_key IS NOT NULL;
+      ALTER TABLE public.marketplace_settlement_entries ENABLE TRIGGER prevent_xlsx_reconciliation_materialization;`);
+    const historical = await instance2.getMarketplaceStatementDetail(tenA, stoA, confirmRes.statementId);
+    assert(historical.totals.demonstrated_payout === 1955 && historical.total === 4 && historical.counts.historicalEntries === 1, 'Legacy materialization must remain auditable without double counting');
+    const original = JSON.parse(sql(targetDb, `SELECT row_to_json(e)::text FROM public.marketplace_settlement_entries e WHERE statement_id='${confirmRes.statementId}' AND component_type='demonstrated_payout' AND logical_entry_key IS NOT NULL`));
+    async function revision(ref, amount, key = original.logical_entry_key) {
+      const stmt = sql(targetDb, `INSERT INTO public.marketplace_settlement_statements(tenant_id,store_id,provider,statement_ref,source,trust_level,reference_origin,status)
+        VALUES('${tenA}','${stoA}','99food','${ref}','official_statement_import','user_uploaded_validated_layout','saas_internal_file_hash','imported') RETURNING id`);
+      const result = await supabaseAdapter.getAdminClient().rpc('upsert_marketplace_settlement_entry_revision', {
+        p_tenant_id: tenA, p_store_id: stoA, p_order_id: ordA, p_statement_id: stmt,
+        p_provider: '99food', p_external_order_id: extId, p_statement_ref: ref,
+        p_component_type: 'demonstrated_payout', p_amount_cents: amount, p_source: 'official_statement_import',
+        p_idempotency_hash: crypto.createHash('sha256').update(ref).digest('hex'),
+        p_logical_entry_key: key, p_content_fingerprint_sha256: crypto.createHash('sha256').update(String(amount)).digest('hex'),
+        p_document_type: 'Ganhos do pedido', p_entry_trust_level: 'user_uploaded_validated_layout',
+        p_review_status: 'verified', p_actor_user_id: usrA,
+      });
+      assert(!result.error, `Revision must persist: ${JSON.stringify(result.error)}`);
+      const recovered = JSON.parse(sql(targetDb, `SELECT public.recover_marketplace_statement_orders(25,'${tenA}','${stoA}','${extId}')::text`));
+      assert(recovered.failed === 0, 'Revision recovery must succeed');
+    }
+    await revision('revision-B', 2100);
+    await revision('revision-A-return', 1955);
+    assert(sql(targetDb, `SELECT demonstrated_payout_cents::text FROM public.orders WHERE id='${ordA}'`) === '1955', 'A to B to A must restore the effective value');
+    assert(sql(targetDb, `SELECT count(*) FROM public.marketplace_settlement_entries WHERE logical_entry_key=${lit(original.logical_entry_key)}`) === '3', 'All three revisions must remain in history');
+    await revision('second-financial-event', 100, original.logical_entry_key + ':second-event');
+    assert(sql(targetDb, `SELECT demonstrated_payout_cents::text FROM public.orders WHERE id='${ordA}'`) === '2055', 'Multiple events must aggregate, rather than last-event wins');
+    sql(targetDb, `SELECT public.reconcile_external_order_financials('${tenA}','${stoA}','99food','${extId}','{"source":"official_order_api","logisticsCostCents":999}'::jsonb);
+      SELECT public.recover_marketplace_statement_orders(25,'${tenA}','${stoA}','${extId}');`);
+    assert(sql(targetDb, `SELECT platform_logistics_cost_cents::text FROM public.orders WHERE id='${ordA}'`) === '999', 'XLSX recovery must preserve higher source confidence');
+    const refundRow = [...row];
+    for (let i = 13; i <= 43; i++) refundRow[i] = '0,00';
+    refundRow[5] = extId; refundRow[9] = 'Reembolsos de pedido';
+    refundRow[13] = '-1,00'; refundRow[39] = '-1,00'; refundRow[43] = '-1,00';
+    const refundPreview = await instance2.previewNinetyNineFoodXlsxUpload(tenA, stoA, usrA, { originalname: 'refund.xlsx', buffer: buildSynthetic99FoodXlsx(NINETY_NINE_FOOD_DETAIL_HEADERS, refundRow) });
+    assert(refundPreview.canConfirmPersistence, 'Synthetic refund must pass workbook validation');
+    const refundConfirm = await instance2.confirmFromHttpRequest(tenA, stoA, usrA, { importSessionId: refundPreview.importSessionId, previewToken: refundPreview.previewToken, confirm: true });
+    assert(refundConfirm.reconciledOrdersCount === 1, 'A refund-only document must reconcile its existing order on confirmation');
+    assert(sql(targetDb, `SELECT demonstrated_payout_cents::text FROM public.orders WHERE id='${ordA}'`) === '1955', 'Refund event must affect the aggregate exactly once');
+    assert(sql(targetDb, 'SELECT count(*) FROM public.orders WHERE confirmed_payout_cents IS NOT NULL OR settled_at IS NOT NULL') === '0', 'No XLSX recovery may confirm bank settlement');
     console.log('ALL MVP10.4 RUNTIME E2E POSTGRESQL 17.11 CHECKS PASSED');
   } finally {
     try { run('docker', ['rm', '-f', dbContainer]); } catch {}

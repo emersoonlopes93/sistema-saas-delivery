@@ -237,8 +237,13 @@ export class FinanceController {
 
   @Get('marketplace-statements')
   @RequirePermissions(Permissions.FINANCE_VIEW)
-  listMarketplaceStatements(@Req() req: any) {
-    return this.marketplaceStatements.listMarketplaceStatements(req.tenant.id, req.store.id);
+  listMarketplaceStatements(@Req() req: any, @Query('limit') limitRaw?: string, @Query('offset') offsetRaw?: string) {
+    const limit = limitRaw === undefined ? 25 : Number(limitRaw);
+    const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0) {
+      throw new BadRequestException('Paginação inválida.');
+    }
+    return this.marketplaceStatements.listMarketplaceStatements(req.tenant.id, req.store.id, limit, offset);
   }
 
   @Get('marketplace-statements/sessions/:id')
@@ -260,11 +265,20 @@ export class FinanceController {
   getMarketplaceStatementDetail(
     @Req() req: any,
     @Param('id', ParseUUIDPipe) id: string,
+    @Query('limit') limitRaw?: string,
+    @Query('offset') offsetRaw?: string,
   ) {
+    const limit = limitRaw === undefined ? 25 : Number(limitRaw);
+    const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0) {
+      throw new BadRequestException('Paginação inválida.');
+    }
     return this.marketplaceStatements.getMarketplaceStatementDetail(
       req.tenant.id,
       req.store.id,
       id,
+      limit,
+      offset,
     );
   }
 

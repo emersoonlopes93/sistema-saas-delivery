@@ -21,6 +21,8 @@ import { CheckCircle2, Scale } from 'lucide-react';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
+import { StatementDetail } from './statement-detail';
+import { StatementCounters } from './statement-counters';
 import {
   FinanceAccessGuard,
   FinanceNavTabs,
@@ -36,6 +38,13 @@ const REC_STATUS_LABELS: Record<string, string> = {
   divergent: 'Divergente',
 };
 
+const STATEMENT_STATUS_LABELS: Record<string, string> = {
+  reconciled: 'Conciliado',
+  partially_reconciled: 'Conciliação parcial',
+  imported: 'Importado',
+  superseded: 'Substituído',
+};
+
 function ReconciliationContent() {
   const { tenantId, storeId, can } = useMerchantAdmin();
   const canManage = can(Permissions.FINANCE_MANAGE);
@@ -47,7 +56,9 @@ function ReconciliationContent() {
   const [reconciliationStatus, setReconciliationStatus] = React.useState('all');
 
   const [data, setData] = React.useState<ReconciliationResponse | null>(null);
+  const [statementOffset, setStatementOffset] = React.useState(0);
   const [statementsData, setStatementsData] = React.useState<{
+    hasMore?: boolean;
     statements: Array<{
       id: string;
       provider: string;
@@ -60,6 +71,13 @@ function ReconciliationContent() {
       captured_at: string;
       metadata_sanitized?: {
         importedOrdersCount?: number;
+        reconciledOrdersCount?: number;
+        unmatchedOrdersCount?: number;
+        importedEntriesCount?: number;
+        supersededRevisionsCount?: number;
+        skippedDuplicateCount?: number;
+        reviewRequiredRowsCount?: number;
+        rejectedReconciliationCount?: number;
         divergencesCount?: number;
       } | null;
     }>;
@@ -76,6 +94,8 @@ function ReconciliationContent() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+  const [statementDetailId, setStatementDetailId] = React.useState<string | null>(null);
+  const loadEpoch = React.useRef(0);
 
   const [target, setTarget] = React.useState<ReconciliationItem | null>(null);
   const [idemKey, setIdemKey] = React.useState('');
@@ -117,6 +137,7 @@ function ReconciliationContent() {
   const load = React.useCallback(async () => {
     if (!tenantId || !storeId) return;
     if (period === 'custom' && (!startDate || !endDate || startDate > endDate)) return;
+    const epoch = ++loadEpoch.current;
     setLoading(true);
     setError('');
     try {
@@ -134,23 +155,30 @@ function ReconciliationContent() {
           tenantId,
           storeId,
         }),
-        apiClient<{ statements: any[]; batches: any[] }>(`/finance/marketplace-statements`, {
+        apiClient<{ statements: any[]; batches: any[]; hasMore?: boolean }>(`/finance/marketplace-statements?limit=25&offset=${statementOffset}`, {
           tenantId,
           storeId,
-        }).catch(() => ({ statements: [], batches: [] })),
+        }),
       ]);
+      if (epoch !== loadEpoch.current) return;
       setData(res);
       setStatementsData(stmtRes);
     } catch (err) {
+      if (epoch !== loadEpoch.current) return;
+      setStatementsData(null);
       setError(err instanceof Error ? err.message : 'Erro ao carregar conciliação');
     } finally {
-      setLoading(false);
+      if (epoch === loadEpoch.current) setLoading(false);
     }
-  }, [tenantId, storeId, period, startDate, endDate, method, reconciliationStatus]);
+  }, [tenantId, storeId, period, startDate, endDate, method, reconciliationStatus, statementOffset]);
 
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => {
+    setStatementsData(null); setStatementDetailId(null); setStatementOffset(0);
+  }, [tenantId, storeId]);
 
   async function handlePreview99FoodXlsx(e: React.FormEvent) {
     e.preventDefault();
@@ -540,7 +568,7 @@ function ReconciliationContent() {
               </div>
             </div>
           ) : null}
-          {!statementsData || statementsData.statements.length === 0 ? (
+          {loading ? <p role="status">Carregando demonstrativos…</p> : !statementsData || statementsData.statements.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               Nenhum demonstrativo financeiro importado para esta loja até o momento.
             </p>
@@ -552,7 +580,9 @@ function ReconciliationContent() {
                     <th className="py-2 pr-3">Plataforma</th>
                     <th className="py-2 pr-3">Documento</th>
                     <th className="py-2 pr-3">Período</th>
-                    <th className="py-2 pr-3">Pedidos</th>
+                    <th className="py-2 pr-3">Pedidos conciliados</th>
+                    <th className="py-2 pr-3">Pedidos não localizados</th>
+                    <th className="py-2 pr-3">Lançamentos</th>
                     <th className="py-2 pr-3">Divergências</th>
                     <th className="py-2">Situação</th>
                   </tr>
@@ -563,16 +593,23 @@ function ReconciliationContent() {
                       <td className="py-2 pr-3 font-medium uppercase">{st.provider}</td>
                       <td className="py-2 pr-3">
                         {st.statement_ref} (rev. {st.document_revision})
+                        <Button variant="outline" size="sm" className="ml-2" onClick={() => setStatementDetailId(st.id)}>Ver detalhes</Button>
                       </td>
                       <td className="py-2 pr-3 text-xs text-muted-foreground">
                         {st.period_start && st.period_end
                           ? `${st.period_start} — ${st.period_end}`
                           : '—'}
                       </td>
-                      <td className="py-2 pr-3">{st.metadata_sanitized?.importedOrdersCount ?? 0}</td>
-                      <td className="py-2 pr-3">{st.metadata_sanitized?.divergencesCount ?? 0}</td>
+                      <StatementCounters summary={st.metadata_sanitized} />
+                      <td className="py-2 pr-3 text-xs">
+                        <div>Novos: {st.metadata_sanitized?.importedEntriesCount ?? 'Não informado'}</div>
+                        <div>Revisados: {st.metadata_sanitized?.supersededRevisionsCount ?? 'Não informado'}</div>
+                        <div>Já conhecidos: {st.metadata_sanitized?.skippedDuplicateCount ?? 'Não informado'}</div>
+                      </td>
+                      <td className="py-2 pr-3">{st.metadata_sanitized?.divergencesCount ?? st.metadata_sanitized?.reviewRequiredRowsCount ?? 'Não informado'}</td>
                       <td className="py-2">
-                        <Badge variant="outline">{st.status}</Badge>
+                        <Badge variant="outline">{STATEMENT_STATUS_LABELS[st.status] ?? 'Em conferência'}</Badge>
+                        <div className="mt-1 text-xs text-muted-foreground">Comprovação bancária separada do demonstrativo</div>
                       </td>
                     </tr>
                   ))}
@@ -583,6 +620,11 @@ function ReconciliationContent() {
         </CardContent>
       </Card>
 
+      {statementDetailId && tenantId && storeId && <StatementDetail key={`${tenantId}:${storeId}:${statementDetailId}`} id={statementDetailId} tenantId={tenantId} storeId={storeId} onClose={() => setStatementDetailId(null)} />}
+      <div className="flex items-center gap-3">
+        <Button variant="outline" disabled={statementOffset === 0 || loading} onClick={() => setStatementOffset(value => Math.max(0, value - 25))}>Demonstrativos anteriores</Button>
+        <Button variant="outline" disabled={!statementsData?.hasMore || loading} onClick={() => setStatementOffset(value => value + 25)}>Próximos demonstrativos</Button>
+      </div>
       {target && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6">

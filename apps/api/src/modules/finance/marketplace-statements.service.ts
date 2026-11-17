@@ -8,6 +8,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { MarketplaceStatementDetail } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
   sanitizeCsvCell,
@@ -866,6 +867,7 @@ export class MarketplaceStatementsService {
       let skippedDuplicateCount = 0;
       let supersededRevisionsCount = 0;
       let reconciledOrdersCount = 0;
+      const reconciledOrderIds = new Set<string>();
       let rejectedReconciliationCount = 0;
 
       for (const row of rows) {
@@ -891,7 +893,7 @@ export class MarketplaceStatementsService {
         ];
 
         for (const comp of components) {
-          if (comp.amountCents === 0 && comp.componentType !== 'demonstrated_payout') continue;
+          // Zero is evidence too: a revision may legitimately remove a fee.
           const logicalEntryKey = `${dbSession.provider}::${row.documentType}::${row.externalDocumentId}::${row.orderDate ?? row.chargeDate ?? ''}::${row.pickupNumber}::${comp.componentType}`;
           const contentFingerprintSha256 = createHash('sha256')
             .update(
@@ -963,18 +965,38 @@ export class MarketplaceStatementsService {
           if (Object.values(recRes.decisions ?? {}).some((decision) => String(decision).startsWith('rejected_'))) {
             rejectedReconciliationCount += 1;
           } else {
-            reconciledOrdersCount += 1;
+            reconciledOrderIds.add(row.externalDocumentId);
+            reconciledOrdersCount = reconciledOrderIds.size;
           }
+        }
+        if (orderId && row.formulaValid && row.documentType === 'Reembolsos de pedido') {
+          reconciledOrderIds.add(row.externalDocumentId);
         }
       }
 
       const unmatchedOrdersCount = extIds.filter((id) => !orderIdByExt.has(id)).length;
+      for (const externalOrderId of reconciledOrderIds) {
+        const { data: recovery, error: recoveryError } = await this.db.rpc('recover_marketplace_statement_orders', {
+          p_limit: 1, p_tenant_id: tenantId, p_store_id: storeId, p_external_order_id: externalOrderId,
+          p_provider: dbSession.provider,
+        });
+        if (recoveryError || !recovery || recovery.failed > 0) {
+          throw new InternalServerErrorException('Conciliação agregada pendente; tente novamente.');
+        }
+        if (recovery.reviewRequired > 0) {
+          rejectedReconciliationCount += 1;
+          reconciledOrderIds.delete(externalOrderId);
+        }
+      }
+      reconciledOrdersCount = reconciledOrderIds.size;
       const reviewRequiredRowsCount = rows.filter((row) => !row.formulaValid).length;
       const finalStatus = unmatchedOrdersCount > 0 || rejectedReconciliationCount > 0 || reviewRequiredRowsCount > 0
         ? 'partially_reconciled' : 'reconciled';
       const resultSummary = {
         statementId,
         status: finalStatus,
+        totalRows: rows.length,
+        distinctOrdersCount: extIds.length,
         importedEntriesCount,
         skippedDuplicateCount,
         supersededRevisionsCount,
@@ -1729,7 +1751,7 @@ export class MarketplaceStatementsService {
     }
   }
 
-  async listMarketplaceStatements(tenantId: string, storeId: string) {
+  async listMarketplaceStatements(tenantId: string, storeId: string, limit = 25, offset = 0) {
     const [{ data: statements, error: stmtErr }, { data: batches, error: batchErr }] =
       await Promise.all([
         this.db
@@ -1740,7 +1762,7 @@ export class MarketplaceStatementsService {
           .eq('tenant_id', tenantId)
           .eq('store_id', storeId)
           .order('created_at', { ascending: false })
-          .limit(50),
+          .range(offset, offset + limit - 1),
         this.db
           .from('marketplace_payout_batches')
           .select(
@@ -1759,51 +1781,18 @@ export class MarketplaceStatementsService {
     return {
       statements: statements ?? [],
       batches: batches ?? [],
+      limit, offset, hasMore: (statements?.length ?? 0) === limit,
     };
   }
 
-  async getMarketplaceStatementDetail(tenantId: string, storeId: string, statementId: string) {
-    const { data: statement, error } = await this.db
-      .from('marketplace_settlement_statements')
-      .select('*')
-      .eq('id', statementId)
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .maybeSingle();
-
-    if (error) {
-      throw new InternalServerErrorException('Não foi possível consultar detalhe do extrato.');
-    }
-    if (!statement) {
-      throw new NotFoundException('Extrato financeiro não encontrado para esta loja.');
-    }
-
-    const [{ data: batches }, { data: entries }] = await Promise.all([
-      this.db
-        .from('marketplace_payout_batches')
-        .select(
-          'id, provider, batch_ref, net_transfer_cents, currency, transfer_status, scheduled_at, transferred_at',
-        )
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('statement_id', statementId),
-      this.db
-        .from('marketplace_settlement_entries')
-        .select(
-          'id, order_id, external_order_id, component_type, amount_cents, currency, source, batch_ref, settled_at, created_at',
-        )
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('statement_id', statementId)
-        .order('created_at', { ascending: true })
-        .limit(500),
-    ]);
-
-    return {
-      statement,
-      batches: batches ?? [],
-      entries: entries ?? [],
-    };
+  async getMarketplaceStatementDetail(tenantId: string, storeId: string, statementId: string, limit = 25, offset = 0): Promise<MarketplaceStatementDetail> {
+    const { data: detail, error: detailError } = await this.db.rpc('marketplace_statement_detail', {
+      p_tenant_id: tenantId, p_store_id: storeId, p_statement_id: statementId,
+      p_limit: limit, p_offset: offset,
+    });
+    if (detailError) throw new InternalServerErrorException('Detalhamento indisponível. Verifique a atualização financeira do sistema.');
+    if (!detail) throw new NotFoundException('Extrato financeiro não encontrado para esta loja.');
+    return detail;
   }
+
 }
-

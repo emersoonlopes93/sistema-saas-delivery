@@ -1,15 +1,24 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-10.4 / Fase 2C.4 — 17/11/2026
+
+Implementação local de leitura canônica dos demonstrativos, prevenção da segunda representação contábil, recuperação durável de pedidos posteriores e detalhe financeiro paginado. O trabalho anterior foi preservado. **DEV continua com 32 migrations aplicadas; a nova #33 (`20261117055214_mvp10_4_canonical_statement_financials.sql`) não foi aplicada remotamente.** Gate atual esperado: 33 locais/32 aplicadas, uma pendente, zero não rastreadas.
+
+- Lista exibe conciliados/pendentes, contadores reais e status comercial; detalhe separa componentes efetivos, histórico, revisões, precedência e recebimentos, sem hashes/payloads/tokens.
+- Fila transacional por tenant/loja/provider/ID oficial, acionada na importação e retomada pelo worker, sem novo upload; projeção soma eventos efetivos e preserva A → B → A, fontes superiores e ausência de liquidação por XLSX.
+- API financeira oficial: apenas arquitetura e planejador puro local desativado por padrão. Sem client financeiro real, timers, jobs financeiros ou chamadas 99Food; ativação depende de contrato e autorizações próprios comprovados.
+- Evidências e limites: [relatório da Fase 2C.4](docs/MVP10_4_2C4_REPORT.md) e [impacto/rollback da #33](docs/MVP10_4_2C4_MIGRATION33.md). Publicação, migration remota, recuperação histórica e push permanecem sujeitos a autorização separada. PR #19 mantido Draft, sem deploy ou merge nesta etapa.
+
 ## MVP-10.4 (Conciliação Financeira Oficial 99Food, Parser XLSX e Sessões Distribuídas) — 16/11/2026
 
-Incremento implementado e validado localmente na branch `feat/mvp10-99food-selfservice-ux` (PR #19 contra `main`; **31 migrations aplicadas no Supabase Cloud DEV `zuysaglsyixtxszmrlex`**, migration **#32 validada em PostgreSQL 17.11 descartável e pendente de promoção controlada ao DEV**):
+Incremento implementado e validado localmente na branch `feat/mvp10-99food-selfservice-ux` (PR #19 contra `main`; **32 migrations aplicadas no Supabase Cloud DEV `zuysaglsyixtxszmrlex`**, incluindo a **#32, confirmada pelo migration gate somente-leitura em 17/11/2026**):
 
 - **Fases 2A/2B (Migration #31 aplicada no DEV — `20261116030040_mvp10_4_official_financial_reconciliation.sql`):**
   - Extração tipada de componentes financeiros oficiais na API de pedidos da 99Food, persistência auditável multi-tenant (`marketplace_settlement_statements`, `marketplace_payout_batches`, `marketplace_settlement_entries`, `marketplace_financial_reconciliation_audits`), RPC `reconcile_external_order_financials` com precedência de fonte e separação estrita entre venda comercial, ganho demonstrado (`demonstrated_payout_cents`) e liquidação bancária confirmada (`confirmed_payout_cents`).
 - **Fases 2C / 2C.1 / 2C.2 (Segurança de Upload, Parser XLSX Real 99Food e UI em 3 Blocos):**
   - Validação de upload (`statement-file-validator.ts`) contra ZIP bombs, macros, `xl/activeX/`, `xl/embeddings/`, `xl/externalLinks/`, assinaturas `MZ`/`ELF`, UTF-16 e CSV formula injection; bloqueio de JSON financeiro arbitrário enviado diretamente pelo navegador; parser OpenXML (`99food-xlsx-parser.ts`) homologado localmente para as 3 abas e 45 colunas oficiais (`A..AS`) preservando identificadores de 19 dígitos como texto, aritmética inteira em centavos e validação matemática por linha. Parser `99food_csv` mantido bloqueado com `422 OFFICIAL_99FOOD_STATEMENT_SAMPLE_REQUIRED`.
   - Detalhe do pedido (`order-modals.tsx`) estruturado em 3 blocos financeiros (**Resumo do pedido**, **Demonstrativo do marketplace**, **Recebimento**) com badges de proveniência e sem mascarar `null` como `R$ 0,00`.
-- **Fases 2C.3 / 2C.3.1 / 2C.3.2 / 2C.3.3 (Migration #32 + Integração do Runtime Distribuído — pendente de aplicação no DEV):**
+- **Fases 2C.3 / 2C.3.1 / 2C.3.2 / 2C.3.3 (Migration #32 + Integração do Runtime Distribuído — aplicada no DEV):**
   - Migration #32 (`20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql`, SHA-256 `0B98CCF560FC583540BE39082917488A5A546ECE038882B1718C53E7B5D11BFA`) criando `marketplace_statement_import_sessions` com RLS, token de fencing por tentativa (`active_attempt_token`), lease de processamento para recuperação após queda, expiração persistida sem rollback, supersessão contábil `A -> B -> A` (`upsert_marketplace_settlement_entry_revision`) com granularidade por componente e precedência por `trust_level` em `reconcile_external_order_financials`.
   - `MarketplaceStatementsService`, `FinanceController` (`POST /finance/marketplace-statements/99food-xlsx/preview`, `POST /finance/marketplace-statements/confirm`, `GET /finance/marketplace-statements/sessions/:id`) e `/finance/reconciliation` integrados ponta a ponta ao fluxo distribuído sem expor tokens/hashes internos ao cliente e mantendo `confirmed_payout_cents = null` / `settled_at = null` para planilhas sem comprovante bancário.
 

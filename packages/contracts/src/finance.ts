@@ -1,5 +1,21 @@
 import { z } from 'zod';
 
+/** Safe projection: never includes payloads, hashes, preview tokens or bank credentials. */
+export interface MarketplaceStatementDetail {
+  statement: { id: string; provider: string; statement_ref: string; document_revision: number;
+    period_start: string | null; period_end: string | null; status: string };
+  counts: { documentRows: number | null; distinctOrders: number; matchedOrders: number;
+    unmatchedOrders: number; reviewEntries: number; effectiveEvents: number; historicalEntries: number };
+  totals: Record<string, number>;
+  receipts: { demonstratedCents: number | null; processedCents: number | null; confirmedCents: number | null };
+  entries: Array<{ id: string; external_order_id: string; order_id: string | null; order_number: number | null;
+    component_type: string; amount_cents: number; entry_revision: number; document_revision: number;
+    is_effective: boolean; review_status: string; included_in_totals: boolean; source: string;
+    entry_trust_level: string; financial_reconciliation_status: string | null; decision: string | null;
+    recovery_state: string | null; recovery_attempts: number | null }>;
+  total: number; limit: number; offset: number; bankEvidenceRequired: boolean;
+}
+
 export const FINANCE_PERIOD_PRESETS = [
   'today',
   '7d',
