@@ -100,6 +100,102 @@ async function assertConcurrency(database) {
   if (!staleRejected) throw new Error(`Stale concurrent schedule update was not rejected: ${staleError || 'RPC succeeded'}`);
 }
 
+async function assertOrderCloseConcurrency(database) {
+  const store = '12000000-0000-4000-8000-000000000011';
+  const tenant = '12000000-0000-4000-8000-000000000001';
+  const customer = '12000000-0000-4000-8000-000000000021';
+
+  // Ensure store is open (manual_override='none', schedule_enforced=false, is_paused=false)
+  const versionOutput = sql(database, `SELECT version FROM public.store_operating_status WHERE store_id='${store}'`);
+  const version1 = Number(versionOutput.match(/\b\d+\b/)?.[0]);
+  sql(database, `SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${version1},'none',NULL,NULL,false,NULL,NULL);`);
+  const version2 = version1 + 1;
+
+  // Direction A: Order starts BEFORE manual close and holds transaction while close waits on advisory lock.
+  const orderTx = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', database], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+  const orderStarted = new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error('Order tx did not start in time')), 5000);
+    orderTx.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      if (out.includes('ORDER_FIRST_INSERTED')) { clearTimeout(timer); resolve(); }
+    });
+  });
+  const idemA = '12000000-0000-4000-8000-000000000901';
+  orderTx.stdin.end(`
+    BEGIN;
+    INSERT INTO public.orders(tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+      source, fulfillment_type, customer_name, customer_phone, subtotal_cents, total_cents, payment_method)
+    VALUES ('${tenant}', '${store}', '${customer}', 91, '${idemA}', repeat('x', 64),
+      'storefront', 'pickup', 'Cliente Concorrência A', '11999999999', 1000, 1000, 'card');
+    SELECT 'ORDER_FIRST_INSERTED';
+    SELECT pg_sleep(1.5);
+    COMMIT;
+  `);
+  await orderStarted;
+
+  // Close starts concurrently while orderTx holds the store advisory lock; it must wait and then close cleanly.
+  sql(database, `SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${version2},'closed','fechamento concorrente',NULL,false,NULL,NULL);`);
+  await new Promise((resolve, reject) => orderTx.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`Order-first tx failed (${code})`))));
+
+  // Re-open for Direction B
+  const version3 = version2 + 1;
+  sql(database, `SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${version3},'none',NULL,NULL,false,NULL,NULL);`);
+  const version4 = version3 + 1;
+
+  // Direction B: Manual close starts BEFORE order and holds advisory lock; concurrent order must wait and be rejected.
+  const closeTx = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', database], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closeStarted = new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error('Close tx did not start in time')), 5000);
+    closeTx.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      if (out.includes('CLOSE_FIRST_LOCKED')) { clearTimeout(timer); resolve(); }
+    });
+  });
+  closeTx.stdin.end(`
+    BEGIN;
+    SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${version4},'closed','fechamento prioritário',NULL,false,NULL,NULL);
+    SELECT 'CLOSE_FIRST_LOCKED';
+    SELECT pg_sleep(1.5);
+    COMMIT;
+  `);
+  await closeStarted;
+
+  let orderRejected = false;
+  let orderErr = '';
+  try {
+    sql(database, `
+      INSERT INTO public.orders(tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+        source, fulfillment_type, customer_name, customer_phone, subtotal_cents, total_cents, payment_method)
+      VALUES ('${tenant}', '${store}', '${customer}', 92, '12000000-0000-4000-8000-000000000902', repeat('y', 64),
+        'storefront', 'pickup', 'Cliente Concorrência B', '11999999999', 1000, 1000, 'card');
+    `);
+  } catch (err) {
+    orderErr = String(err.stderr || err.message);
+    orderRejected = orderErr.includes('store_not_accepting_orders:manual_closed');
+  }
+  await new Promise((resolve, reject) => closeTx.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`Close-first tx failed (${code})`))));
+  if (!orderRejected) throw new Error(`Concurrent order after close was not rejected deterministically: ${orderErr}`);
+
+  // Idempotency / retry check: duplicate idempotency_key on orders never creates a second row
+  const countBefore = Number(sql(database, `SELECT count(*) FROM public.orders WHERE store_id='${store}' AND idempotency_key='${idemA}'`).match(/\b\d+\b/)?.[0]);
+  if (countBefore !== 1) throw new Error(`Expected 1 order for idemA, got ${countBefore}`);
+  let dupRejected = false;
+  try {
+    sql(database, `
+      INSERT INTO public.orders(tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+        source, fulfillment_type, customer_name, customer_phone, subtotal_cents, total_cents, payment_method)
+      VALUES ('${tenant}', '${store}', '${customer}', 93, '${idemA}', repeat('x', 64),
+        'storefront', 'pickup', 'Cliente Concorrência A', '11999999999', 1000, 1000, 'card');
+    `);
+  } catch {
+    dupRejected = true;
+  }
+  const countAfter = Number(sql(database, `SELECT count(*) FROM public.orders WHERE store_id='${store}' AND idempotency_key='${idemA}'`).match(/\b\d+\b/)?.[0]);
+  if (!dupRejected || countAfter !== 1) throw new Error(`Idempotency duplicate check failed: dupRejected=${dupRejected}, countAfter=${countAfter}`);
+}
+
 (async () => {
   let created = false;
   try {
@@ -123,6 +219,7 @@ async function assertConcurrency(database) {
       const result = sql(database.name, fs.readFileSync(path.join(__dirname, 'operating-hours.sql'), 'utf8'));
       if (!result.includes('MVP12_OPERATING_HOURS_SQL_PASS')) throw new Error(`${database.label} SQL scenario marker missing`);
       await assertConcurrency(database.name);
+      await assertOrderCloseConcurrency(database.name);
       console.log(`MVP12_${database.label}_MIGRATION_COMPATIBILITY_PASS`);
     }
     console.log('MVP12_OPERATING_HOURS_ISOLATED_EXIT_CODE=0');

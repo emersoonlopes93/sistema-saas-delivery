@@ -27,25 +27,76 @@ function todayInTimezone(timezone: string): string {
 }
 
 export default function OperatingHoursPage() {
-  const { storeId, can } = useMerchantAdmin();
+  const { tenantId, storeId, can } = useMerchantAdmin();
   const [config, setConfig] = React.useState<StoreOperatingConfiguration | null>(null);
+  const [loadedContext, setLoadedContext] = React.useState<{ tenantId: string; storeId: string } | null>(null);
+  const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  const requestSeqRef = React.useRef(0);
+  const activeContextRef = React.useRef({ tenantId, storeId });
+  activeContextRef.current = { tenantId, storeId };
 
-  const load = React.useCallback(async () => {
-    if (!storeId || !can(Permissions.STORE_SETTINGS_MANAGE)) return;
+  const contextReady = Boolean(
+    tenantId &&
+    storeId &&
+    loadedContext &&
+    loadedContext.tenantId === tenantId &&
+    loadedContext.storeId === storeId &&
+    config &&
+    !loading
+  );
+
+  React.useEffect(() => {
+    const seq = ++requestSeqRef.current;
+    setConfig(null);
+    setLoadedContext(null);
     setError('');
-    try {
-      setConfig(await apiClient<StoreOperatingConfiguration>('/operating-hours'));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível carregar os horários.');
-    }
-  }, [storeId, can]);
+    setNotice('');
 
-  React.useEffect(() => { void load(); }, [load]);
+    if (!tenantId || !storeId || !can(Permissions.STORE_SETTINGS_MANAGE)) {
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLoading(true);
+
+    apiClient<StoreOperatingConfiguration>('/operating-hours', {
+      tenantId,
+      storeId,
+      signal: controller.signal,
+    })
+      .then((value) => {
+        if (
+          controller.signal.aborted ||
+          requestSeqRef.current !== seq ||
+          activeContextRef.current.tenantId !== tenantId ||
+          activeContextRef.current.storeId !== storeId
+        ) {
+          return;
+        }
+        setConfig(value);
+        setLoadedContext({ tenantId, storeId });
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted || requestSeqRef.current !== seq) return;
+        setError(cause instanceof Error ? cause.message : 'Não foi possível carregar os horários.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && requestSeqRef.current === seq) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [tenantId, storeId, can]);
 
   function change(mutator: (draft: StoreOperatingConfiguration) => void) {
+    if (!contextReady) return;
     setConfig((current) => {
       if (!current) return current;
       const draft = copyConfig(current);
@@ -55,11 +106,16 @@ export default function OperatingHoursPage() {
   }
 
   async function saveSchedule() {
-    if (!config) return;
+    if (!config || !contextReady) return;
+    const targetTenantId = tenantId;
+    const targetStoreId = storeId;
+    const expectedSeq = requestSeqRef.current;
     setSaving(true); setError(''); setNotice('');
     try {
       const updated = await apiClient<StoreOperatingConfiguration>('/operating-hours/schedule', {
         method: 'PUT',
+        tenantId: targetTenantId,
+        storeId: targetStoreId,
         body: JSON.stringify({
           expectedVersion: config.version,
           timezone: config.timezone,
@@ -70,20 +126,38 @@ export default function OperatingHoursPage() {
           exceptions: config.exceptions,
         }),
       });
-      setConfig(updated); setNotice('Horários salvos com nova versão de controle.');
+      if (
+        requestSeqRef.current !== expectedSeq ||
+        activeContextRef.current.tenantId !== targetTenantId ||
+        activeContextRef.current.storeId !== targetStoreId
+      ) {
+        return;
+      }
+      setConfig(updated);
+      setLoadedContext({ tenantId: targetTenantId, storeId: targetStoreId });
+      setNotice('Horários salvos com nova versão de controle.');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível salvar os horários.');
-    } finally { setSaving(false); }
+      if (requestSeqRef.current === expectedSeq) {
+        setError(cause instanceof Error ? cause.message : 'Não foi possível salvar os horários.');
+      }
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function saveStatus(next: Partial<Pick<StoreOperatingConfiguration, 'manualOverride' | 'isPaused'>>) {
-    if (!config) return;
+    if (!config || !contextReady) return;
+    const targetTenantId = tenantId;
+    const targetStoreId = storeId;
+    const expectedSeq = requestSeqRef.current;
     setSaving(true); setError(''); setNotice('');
     try {
       const manualOverride = next.manualOverride ?? config.manualOverride;
       const isPaused = next.isPaused ?? config.isPaused;
       const updated = await apiClient<StoreOperatingConfiguration>('/operating-hours/status', {
         method: 'PUT',
+        tenantId: targetTenantId,
+        storeId: targetStoreId,
         body: JSON.stringify({
           expectedVersion: config.version,
           manualOverride,
@@ -94,10 +168,23 @@ export default function OperatingHoursPage() {
           pauseUntil: isPaused ? config.pauseUntil : null,
         }),
       });
-      setConfig(updated); setNotice('Estado operacional atualizado.');
+      if (
+        requestSeqRef.current !== expectedSeq ||
+        activeContextRef.current.tenantId !== targetTenantId ||
+        activeContextRef.current.storeId !== targetStoreId
+      ) {
+        return;
+      }
+      setConfig(updated);
+      setLoadedContext({ tenantId: targetTenantId, storeId: targetStoreId });
+      setNotice('Estado operacional atualizado.');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível alterar o estado da loja.');
-    } finally { setSaving(false); }
+      if (requestSeqRef.current === expectedSeq) {
+        setError(cause instanceof Error ? cause.message : 'Não foi possível alterar o estado da loja.');
+      }
+    } finally {
+      setSaving(false);
+    }
   }
 
   if (!can(Permissions.STORE_SETTINGS_MANAGE)) {
@@ -121,10 +208,10 @@ export default function OperatingHoursPage() {
             <div><Label htmlFor="pauseReason">Motivo da pausa</Label><Input id="pauseReason" value={config.pauseReason ?? ''} maxLength={300} onChange={(event) => change((draft) => { draft.pauseReason = event.target.value || null; })} /></div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={saving} onClick={() => void saveStatus({ manualOverride: 'open', isPaused: false })}>Abrir manualmente</Button>
-            <Button type="button" variant="outline" disabled={saving} onClick={() => void saveStatus({ manualOverride: 'closed', isPaused: false })}>Fechar manualmente</Button>
-            <Button type="button" variant="outline" disabled={saving} onClick={() => void saveStatus({ manualOverride: 'none' })}>Seguir horário</Button>
-            <Button type="button" variant="outline" disabled={saving} onClick={() => void saveStatus({ isPaused: !config.isPaused })}>{config.isPaused ? 'Retomar atendimento' : 'Pausar atendimento'}</Button>
+            <Button type="button" disabled={saving || !contextReady} onClick={() => void saveStatus({ manualOverride: 'open', isPaused: false })}>Abrir manualmente</Button>
+            <Button type="button" variant="outline" disabled={saving || !contextReady} onClick={() => void saveStatus({ manualOverride: 'closed', isPaused: false })}>Fechar manualmente</Button>
+            <Button type="button" variant="outline" disabled={saving || !contextReady} onClick={() => void saveStatus({ manualOverride: 'none' })}>Seguir horário</Button>
+            <Button type="button" variant="outline" disabled={saving || !contextReady} onClick={() => void saveStatus({ isPaused: !config.isPaused })}>{config.isPaused ? 'Retomar atendimento' : 'Pausar atendimento'}</Button>
           </div>
         </CardContent></Card>
 
@@ -153,7 +240,7 @@ export default function OperatingHoursPage() {
           {config.exceptions.map((item, index) => <ExceptionEditor key={`${item.date}-${index}`} value={item} onChange={(next) => change((draft) => { draft.exceptions[index] = next; })} onRemove={() => change((draft) => { draft.exceptions.splice(index, 1); })} />)}
           {!config.exceptions.length && <p className="text-sm text-muted-foreground">Nenhuma exceção cadastrada.</p>}
         </CardContent></Card>
-        <Button disabled={saving} onClick={() => void saveSchedule()}>{saving ? 'Salvando...' : 'Salvar horários e regras'}</Button>
+        <Button disabled={saving || !contextReady} onClick={() => void saveSchedule()}>{saving ? 'Salvando...' : 'Salvar horários e regras'}</Button>
       </>}
     </div>
   );

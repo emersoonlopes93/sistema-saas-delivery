@@ -16,7 +16,7 @@ A causa foi confirmada na configuração Vercel: `NEXT_PUBLIC_DELIVERY_MAP_STYLE
 
 ### Horários e autoridade de checkout
 
-A migration local `20261117213853_store_operating_hours_and_status.sql` (SHA-256 `9C7CE1AC176F2F179AF75D02009FF529EE1A9A138EAB8191A5BA9666DD6B1C8F`) substitui a proposta histórica sem removê-la. Ela adiciona:
+A migration local `20261117213853_store_operating_hours_and_status.sql` (SHA-256 `0D707476521E0A2D066D14186065B3C12103DBE3312D954CCD95AA1D93D51DE1`) substitui a proposta histórica sem removê-la. Ela adiciona:
 
 - status por tenant/store com versão, política por delivery/retirada, override manual e pausa;
 - múltiplos turnos semanais, virada de meia-noite e múltiplas pausas;
@@ -34,12 +34,12 @@ A API exige Auth, tenant, store e `STORE_SETTINGS_MANAGE`. O checkout público e
 | Verificação | Resultado |
 | --- | --- |
 | Build monorepo (11 projetos) | Exit 0; API, storefront e merchant-web, incluindo `/settings/hours` |
-| Testes offline | Exit 0: utils 5/5, contracts 40/40, permissions 11/11, API 155/155, migration gate 7/7 |
-| PostgreSQL 17.11 descartável | Exit 0; todas as migrations predecessoras + MVP-12, overnight, pausas, exceções, isolamento, trigger e duas sessões concorrentes |
-| E2E horários com Auth/API/PostgREST reais | 1/1; persistência, reload, pause, 409 concorrente e viewports 390/768/1280 |
+| Testes offline | Exit 0: utils 5/5, contracts 41/41, permissions 11/11, API 155/155 |
+| PostgreSQL 17.11 descartável | Exit 0 (`MAIN_28` + `NINE9FOOD_33`); precedência manual/pausa/exceção/intervalo, pausas overnight (`23:30–00:15`, `00:30–01:00`, rejeição de `00:30–00:15` e sobreposição pós-meia-noite), concorrência bidirecional pedido × fechamento e idempotência |
+| E2E horários com Auth/API/PostgREST reais | 2/2 (`exit 0`); turnos/fencing/viewports 390/768/1280 + isolamento multi-loja com respostas HTTP atrasadas |
 | E2E checkout comercial | 1/1; configuração estável e autoridade do backend |
 | E2E mapa com Auth/PostGIS reais | áreas 2/2, auth guard 1/1, idempotência 1/1, geometria/segurança 2/2; hosts externos bloqueados |
-| `git diff --check` | Aprovado |
+| `git diff --check` | Exit 0 |
 
 Mocks não foram a única evidência: os E2E utilizaram autenticação, PostgREST e PostgreSQL descartáveis reais; o mapa utilizou PostGIS real e bloqueou rede externa para comprovar o fallback seguro.
 

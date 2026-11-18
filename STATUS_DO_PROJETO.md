@@ -1,8 +1,14 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-12 — estabilização comercial (auditoria pré-publicação de 18/11/2026)
+## MVP-12 — estabilização comercial (correções pós-auditoria PR #23 publicadas — 18/11/2026)
 
-Trabalho preparado e auditado na branch `feat/mvp12-commercial-readiness`, criada de `main` em `4762fa4f5b92e8faf3e70ddb04beee006e66eb19`, publicado em PR Draft contra `main` (Issue #22) para auditoria independente. Não houve merge, deploy Production, backfill ou migration remota nesta etapa.
+Correções publicadas na branch `feat/mvp12-commercial-readiness` (PR Draft #23) para nova auditoria independente, **sem merge, migration remota ou promoção Production**:
+
+- **Precedência comercial (`enforce_storefront_operating_state`):** `manual_closed`, `manual_pause`, `exception_closed` e `scheduled_break` bloqueiam novos pedidos storefront mesmo quando `deliveryOutsideHoursPolicy` ou `pickupOutsideHoursPolicy` for `accept` (e `manual_closed`/`manual_pause` bloqueiam mesmo com `schedule_enforced=false`).
+- **Pausas overnight (`validate_store_operating_break` e `operatingShiftSchema`):** validação em minutos absolutos relativos ao turno rejeita intervalos invertidos (`00:30–00:15` com `spansNextDay=true`), pausas fora dos limites do turno e sobreposições após a meia-noite, mantendo `23:30–00:15` (`spansNextDay=true`) e `00:30–01:00` (`spansNextDay=false`).
+- **Isolamento visual multi-loja (`/settings/hours/page.tsx`):** invalidação imediata ao trocar tenant/loja, `AbortController` + guarda de sequência, bloqueio de salvamento durante carregamento e headers explícitos `tenantId`/`storeId`.
+- **Concorrência pedido × fechamento:** `run-operating-hours-isolated.cjs` ampliado com sessões concorrentes bidirecionais (pedido antes do fechamento e fechamento antes do pedido) sob advisory lock + idempotência, aprovado em `MAIN_28` e `NINE9FOOD_33` (`exit 0`).
+- **Validação reexecutada:** build monorepo (`exit 0`), `utils` 5/5, `contracts` 41/41, `permissions` 11/11, `api` 155/155, Playwright `mvp12-operating-hours.spec.cjs` 2/2 (`exit 0`), `git diff --check` (`exit 0`). SHA-256 atualizado da migration: `0D707476521E0A2D066D14186065B3C12103DBE3312D954CCD95AA1D93D51DE1`.
 
 - **99Food:** o aceite funcional do proprietário para o MVP-10.4 foi registrado, mas o PR #19 permanece Draft e sem merge. O merge está bloqueado porque ainda não há evidência conclusiva do webhook oficial/compatibilidade com o aplicativo legado, segurança do worker em múltiplas instâncias, CI final e ausência de efeitos Production. O PR #20 permanece Draft, dependente do #19 e não foi alterado.
 - **Mapa:** a variável aprovada apontava para um endpoint de geocodificação, não para um Style JSON MapLibre; a resposta não possui `layers`. O editor agora valida `version`, `sources` e `layers`, informa a configuração inválida e usa somente um estilo local neutro para manter desenho/edição disponíveis, sem enviar localização a tiles públicos e sem habilitar `GEOGRAPHIC`.

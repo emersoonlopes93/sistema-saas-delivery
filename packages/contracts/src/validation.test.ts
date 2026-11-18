@@ -62,6 +62,43 @@ test('MVP-12 operating contracts reject duplicate days and incoherent status pay
   }).success, false);
 });
 
+test('MVP-12 overnight break validation rejects inverted, overlapping, and out-of-shift breaks', () => {
+  const base = (breaks: Array<{ startTime: string; endTime: string; spansNextDay: boolean }>) => replaceOperatingScheduleSchema.safeParse({
+    expectedVersion: 1,
+    timezone: 'America/Sao_Paulo',
+    scheduleEnforced: true,
+    deliveryOutsideHoursPolicy: 'reject',
+    pickupOutsideHoursPolicy: 'reject',
+    weekly: [{
+      dayOfWeek: 5,
+      shifts: [{ openTime: '18:00', closeTime: '02:00', spansNextDay: true, breaks }],
+    }],
+    exceptions: [],
+  });
+
+  // Valid: 23:30-00:15 (spansNextDay=true) and 00:30-01:00 (spansNextDay=false)
+  assert.equal(base([
+    { startTime: '23:30', endTime: '00:15', spansNextDay: true },
+    { startTime: '00:30', endTime: '01:00', spansNextDay: false },
+  ]).success, true);
+
+  // Invalid: 00:30-00:15 with spansNextDay=true
+  assert.equal(base([
+    { startTime: '00:30', endTime: '00:15', spansNextDay: true },
+  ]).success, false);
+
+  // Invalid: overlapping after midnight (23:45-00:45 spansNextDay=true + 00:30-01:00 spansNextDay=false)
+  assert.equal(base([
+    { startTime: '23:45', endTime: '00:45', spansNextDay: true },
+    { startTime: '00:30', endTime: '01:00', spansNextDay: false },
+  ]).success, false);
+
+  // Invalid: exceeds shift close (01:30-02:30)
+  assert.equal(base([
+    { startTime: '01:30', endTime: '02:30', spansNextDay: false },
+  ]).success, false);
+});
+
 test('Contracts Validation - signUpSchema', () => {
   const valid = signUpSchema.safeParse({
     fullName: 'Maria Oliveira',

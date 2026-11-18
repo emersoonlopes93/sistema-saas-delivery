@@ -13,6 +13,11 @@ export const operatingBreakSchema = z.object({
   }
 });
 
+function toMinutes(hhmm: string): number {
+  const [hours = 0, minutes = 0] = hhmm.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
 export const operatingShiftSchema = z.object({
   openTime: timeSchema,
   closeTime: timeSchema,
@@ -22,6 +27,29 @@ export const operatingShiftSchema = z.object({
   if ((!value.spansNextDay && value.openTime >= value.closeTime)
     || (value.spansNextDay && value.closeTime > value.openTime)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Turno inválido' });
+    return;
+  }
+  const shiftOpen = toMinutes(value.openTime);
+  const shiftClose = toMinutes(value.closeTime) + (value.spansNextDay ? 1440 : 0);
+  const ranges: Array<[number, number]> = [];
+  for (const [index, br] of value.breaks.entries()) {
+    const startRaw = toMinutes(br.startTime);
+    const endRaw = toMinutes(br.endTime);
+    let start = startRaw;
+    let end = endRaw + (br.spansNextDay ? 1440 : 0);
+    if (!br.spansNextDay && value.spansNextDay && startRaw < shiftOpen) {
+      start += 1440;
+      end += 1440;
+    }
+    if (end <= start || start <= shiftOpen || end >= shiftClose) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['breaks', index], message: 'Intervalo fora dos limites do turno' });
+      continue;
+    }
+    if (ranges.some(([s, e]) => start < e && s < end)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['breaks', index], message: 'Intervalos sobrepostos no mesmo turno' });
+      continue;
+    }
+    ranges.push([start, end]);
   }
 });
 

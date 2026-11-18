@@ -203,9 +203,13 @@ DECLARE
   v_open time;
   v_close time;
   v_shift_spans boolean;
+  v_open_min integer;
+  v_start_raw integer;
+  v_end_raw integer;
   v_start integer;
   v_end integer;
   v_shift_end integer;
+  v_overlap boolean := false;
 BEGIN
   IF TG_TABLE_NAME = 'store_operating_breaks' THEN
     SELECT open_time, close_time, spans_next_day
@@ -220,18 +224,62 @@ BEGIN
   END IF;
   IF NOT FOUND THEN RAISE EXCEPTION 'operating_shift_not_found' USING ERRCODE = '23503'; END IF;
 
-  v_start := extract(hour FROM NEW.break_start_time)::integer * 60 + extract(minute FROM NEW.break_start_time)::integer;
-  v_end := extract(hour FROM NEW.break_end_time)::integer * 60 + extract(minute FROM NEW.break_end_time)::integer
-    + CASE WHEN NEW.spans_next_day THEN 1440 ELSE 0 END;
-  IF v_shift_spans AND v_start < (extract(hour FROM v_open)::integer * 60 + extract(minute FROM v_open)::integer) THEN
-    v_start := v_start + 1440;
-    v_end := v_end + CASE WHEN NEW.spans_next_day THEN 0 ELSE 1440 END;
-  END IF;
+  v_open_min := extract(hour FROM v_open)::integer * 60 + extract(minute FROM v_open)::integer;
   v_shift_end := extract(hour FROM v_close)::integer * 60 + extract(minute FROM v_close)::integer
     + CASE WHEN v_shift_spans THEN 1440 ELSE 0 END;
-  IF v_start <= (extract(hour FROM v_open)::integer * 60 + extract(minute FROM v_open)::integer)
-     OR v_end >= v_shift_end THEN
+
+  v_start_raw := extract(hour FROM NEW.break_start_time)::integer * 60 + extract(minute FROM NEW.break_start_time)::integer;
+  v_end_raw := extract(hour FROM NEW.break_end_time)::integer * 60 + extract(minute FROM NEW.break_end_time)::integer;
+
+  IF NEW.spans_next_day THEN
+    v_start := v_start_raw;
+    v_end := v_end_raw + 1440;
+  ELSIF v_shift_spans AND v_start_raw < v_open_min THEN
+    v_start := v_start_raw + 1440;
+    v_end := v_end_raw + 1440;
+  ELSE
+    v_start := v_start_raw;
+    v_end := v_end_raw;
+  END IF;
+
+  IF v_end <= v_start THEN
+    RAISE EXCEPTION 'operating_break_invalid_range' USING ERRCODE = '23514';
+  END IF;
+
+  IF v_start <= v_open_min OR v_end >= v_shift_end THEN
     RAISE EXCEPTION 'operating_break_outside_shift' USING ERRCODE = '23514';
+  END IF;
+
+  IF TG_TABLE_NAME = 'store_operating_breaks' THEN
+    SELECT EXISTS (
+      SELECT 1 FROM public.store_operating_breaks b
+      WHERE b.operating_hour_id = NEW.operating_hour_id
+        AND b.id <> NEW.id
+        AND int4range(
+          extract(hour FROM b.break_start_time)::integer * 60 + extract(minute FROM b.break_start_time)::integer
+            + CASE WHEN (NOT b.spans_next_day AND v_shift_spans AND (extract(hour FROM b.break_start_time)::integer * 60 + extract(minute FROM b.break_start_time)::integer) < v_open_min) THEN 1440 ELSE 0 END,
+          extract(hour FROM b.break_end_time)::integer * 60 + extract(minute FROM b.break_end_time)::integer
+            + CASE WHEN b.spans_next_day OR (v_shift_spans AND (extract(hour FROM b.break_start_time)::integer * 60 + extract(minute FROM b.break_start_time)::integer) < v_open_min) THEN 1440 ELSE 0 END,
+          '[)'
+        ) && int4range(v_start, v_end, '[)')
+    ) INTO v_overlap;
+  ELSE
+    SELECT EXISTS (
+      SELECT 1 FROM public.store_operating_exception_breaks b
+      WHERE b.exception_hour_id = NEW.exception_hour_id
+        AND b.id <> NEW.id
+        AND int4range(
+          extract(hour FROM b.break_start_time)::integer * 60 + extract(minute FROM b.break_start_time)::integer
+            + CASE WHEN (NOT b.spans_next_day AND v_shift_spans AND (extract(hour FROM b.break_start_time)::integer * 60 + extract(minute FROM b.break_start_time)::integer) < v_open_min) THEN 1440 ELSE 0 END,
+          extract(hour FROM b.break_end_time)::integer * 60 + extract(minute FROM b.break_end_time)::integer
+            + CASE WHEN b.spans_next_day OR (v_shift_spans AND (extract(hour FROM b.break_start_time)::integer * 60 + extract(minute FROM b.break_start_time)::integer) < v_open_min) THEN 1440 ELSE 0 END,
+          '[)'
+        ) && int4range(v_start, v_end, '[)')
+    ) INTO v_overlap;
+  END IF;
+
+  IF v_overlap THEN
+    RAISE EXCEPTION 'operating_break_overlap' USING ERRCODE = '23P01';
   END IF;
   RETURN NEW;
 END;
@@ -573,17 +621,21 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-DECLARE v_state jsonb; v_policy text;
+DECLARE v_state jsonb; v_policy text; v_reason text;
 BEGIN
   IF NEW.source <> 'storefront' THEN RETURN NEW; END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(1297303636, pg_catalog.hashtext(NEW.store_id::text));
   v_state := public.evaluate_store_operating_state(NEW.tenant_id, NEW.store_id, clock_timestamp());
   IF v_state->>'status' <> 'open' THEN
+    v_reason := v_state->>'reason';
+    IF v_reason IN ('manual_closed', 'manual_pause', 'exception_closed', 'scheduled_break') THEN
+      RAISE EXCEPTION 'store_not_accepting_orders:%', v_reason USING ERRCODE = 'P0001';
+    END IF;
     v_policy := CASE WHEN NEW.fulfillment_type = 'delivery'
       THEN v_state->>'deliveryOutsideHoursPolicy'
       ELSE v_state->>'pickupOutsideHoursPolicy' END;
     IF v_policy = 'reject' THEN
-      RAISE EXCEPTION 'store_not_accepting_orders:%', v_state->>'status' USING ERRCODE = 'P0001';
+      RAISE EXCEPTION 'store_not_accepting_orders:%', v_reason USING ERRCODE = 'P0001';
     END IF;
   END IF;
   RETURN NEW;

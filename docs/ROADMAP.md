@@ -4,7 +4,7 @@
 
 | MVP | Objetivo | Estado/gate |
 | --- | --- | --- |
-| **MVP-12** | Estabilização da loja: mapa, horários, status operacional e checkout comercial | Auditoria pré-publicação concluída (18/11/2026); publicada em PR Draft contra `main` (Issue #22); migration não aplicada no DEV e sem promoção Production. |
+| **MVP-12** | Estabilização da loja: mapa, horários, status operacional e checkout comercial | Correções da auditoria do PR #23 publicadas no PR Draft #23 para nova auditoria independente (18/11/2026); migration não aplicada no DEV e sem promoção Production. |
 | **MVP-13** | Pix dinâmico e gateway de pagamentos | Planejado; depende de provedor, contrato, webhooks assinados, idempotência, reembolso e homologação. |
 | **MVP-14** | Impressão térmica ESC/POS | Planejado; depende de arquitetura de spooler/agente, hardware alvo, filas/retry e testes reais. |
 | **MVP-15** | Super Admin SaaS e cobrança de assinaturas | Planejado; depende de administração global, planos, recorrência, inadimplência, auditoria e suporte seguro. |
