@@ -6,11 +6,13 @@ import { IntegrationsSyncWorker } from './integrations-sync.worker.js';
 import { IntegrationsWebhookController } from './integrations-webhook.controller.js';
 import { IntegrationsService } from './integrations.service.js';
 import { Nine9FoodAdapter } from './nine9food.adapter.js';
+import { IFoodConnectionsController } from './ifood-connections.controller.js';
+import { IFoodConnectionsService } from './ifood-connections.service.js';
 
 @Module({
   imports: [EntitlementsModule, NotificationsModule],
-  controllers: [IntegrationsController, IntegrationsWebhookController],
-  providers: [Nine9FoodAdapter, IntegrationsService, IntegrationsSyncWorker],
+  controllers: [IntegrationsController, IntegrationsWebhookController, IFoodConnectionsController],
+  providers: [Nine9FoodAdapter, IntegrationsService, IntegrationsSyncWorker, IFoodConnectionsService],
   exports: [IntegrationsService, Nine9FoodAdapter],
 })
 export class IntegrationsModule {}

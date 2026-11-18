@@ -1,5 +1,7 @@
 # MVP-10.4 / Fase 2C.4 — implementação local
 
+**Atualização de encerramento em 17/11/2026:** #33 promovida mediante autorização, DEV com 33 migrations, backend/frontend publicados em `8e6f906` e homologação manual concluída pelo proprietário. MVP-10.4 encerrado funcionalmente; PR #19 ainda Draft e sem merge. Este relatório preserva o histórico da implementação; o estado consolidado está em [MVP10_4_ENCERRAMENTO.md](MVP10_4_ENCERRAMENTO.md).
+
 Registro da entrega no commit 5a86ddf. A #33 recebeu reforços posteriores de auditoria ainda antes de sua aplicação no DEV; para o SQL e SHA-256 atuais, consultar [auditoria 2C.4.1](MVP10_4_2C4_1_AUDIT.md).
 
 ## Estado anterior e preservação

@@ -1,5 +1,23 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## Estado atual — encerramento funcional MVP-10.4 e início MVP-11 (17/11/2026)
+
+**Preparação Git para auditoria:** commit local das alterações MVP-11.0/11.1 autorizado posteriormente. Push bloqueado nesta execução: painel e storefront estão vinculados ao GitHub pela Vercel, sem exclusão desta branch comprovada. Backend no Dokploy com autoDeploy=false. Nenhum controle de deploy foi alterado; a autorização atual não abrange previews automáticos. Os registros de ausência de commit abaixo descrevem o checkpoint das validações anteriores.
+
+**MVP-10.4 encerrado funcionalmente por homologação manual e autorização expressa do proprietário.** Importação oficial XLSX 99Food, conciliação dos pedidos encontrados, recuperação de pedidos tardios, deduplicação canônica da migration #33 e interface de demonstrativos foram homologadas. Backend e frontend publicados no commit `8e6f90661cc50bd22e1fe1f586384ce9aa002295`. Supabase DEV `zuysaglsyixtxszmrlex`: **33 migrations aplicadas**.
+
+O **PR #19 permanece Draft e sem merge na main**: encerramento funcional não representa fechamento administrativo. A Financial API 99Food continua uma evolução dependente de contrato, credenciais e autorização oficial próprios. Registro consolidado e distinção entre homologação manual e verificações automatizadas: [encerramento MVP-10.4](docs/MVP10_4_ENCERRAMENTO.md).
+
+**MVP-11.0:** auditoria e fundação preservadas em [MVP11_0_IFOOD.md](docs/MVP11_0_IFOOD.md). **MVP-11.1:** serviço/rotas locais de seleção pendente persistente, lifecycle, versão/CAS, replay e auditoria transacionais propostos na #34; feature gate desligado por padrão, sem ativação de conexão. Acesso pelo token central não prova titularidade do tenant; nenhum fluxo fictício de ownership foi criado. Ver [relatório MVP-11.1](docs/MVP11_1_IFOOD.md).
+
+**Validação posterior autorizada:** #34 aplicada após as 33 predecessoras em PostgreSQL 17.11 descartável criado exclusivamente para testes: 25 verificações SQL principais, 22 de segurança/papéis efetivos e quatro cenários concorrentes aprovados. Upgrade, rollback em legado incompatível, RLS, FKs, receipts, fencing, revogação de membership e atomicidade após falha de auditoria exercitados. SQL #34 preservado; corrigido delimitador do novo script de teste. Nenhum banco local preexistente foi alterado.
+
+**Estado DEV:** permanece no checkpoint informado de 33 migrations, com a #34 local pendente (34 locais). Nenhuma consulta/escrita ao banco DEV nesta validação. MVP-11.1 continua sem conclusão funcional porque não foi identificado contrato oficial que prove associação tenant → merchant a partir do token central. Procedimento administrativo auditável proposto, não implementado como autorização fictícia; ativação segue bloqueada. Sem commit, push, deploy, merge, eventos/pedidos iFood ou alteração financeira. Evidências e critérios em [MVP11_1_IFOOD.md](docs/MVP11_1_IFOOD.md).
+
+Branch local `feat/mvp11-ifood-foundation`, base explícita `8e6f906` (30 commits além de `origin/main` `4762fa4`). A branch MVP-10 permanece preservada. Push, merge e publicação dependem de autorização própria; integração administrativa do PR #19 precede uma entrega independente do MVP-11 na main.
+
+As seções abaixo são registros históricos das respectivas fases; as referências a 29/32 migrations e promoção pendente descrevem o estado da época, não o estado atual acima.
+
 ## MVP-10.4 / Fase 2C.4 — 17/11/2026
 
 Implementação local de leitura canônica dos demonstrativos, prevenção da segunda representação contábil, recuperação durável de pedidos posteriores e detalhe financeiro paginado. O trabalho anterior foi preservado. **DEV continua com 32 migrations aplicadas; a nova #33 (`20261117055214_mvp10_4_canonical_statement_financials.sql`) não foi aplicada remotamente.** Gate atual esperado: 33 locais/32 aplicadas, uma pendente, zero não rastreadas.
