@@ -19,6 +19,7 @@ import { InventoryModule } from './modules/inventory/inventory.module.js';
 import { FinanceModule } from './modules/finance/finance.module.js';
 import { MarketingModule } from './modules/marketing/marketing.module.js';
 import { IntegrationsModule } from './modules/integrations/integrations.module.js';
+import { OperatingHoursModule } from './modules/operating-hours/operating-hours.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
 
 @Controller('health')
@@ -55,6 +56,7 @@ class HealthController {
     FinanceModule,
     MarketingModule,
     IntegrationsModule,
+    OperatingHoursModule,
     NotificationsModule,
   ],
 })
