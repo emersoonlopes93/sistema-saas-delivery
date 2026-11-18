@@ -1,0 +1,48 @@
+name: CI Build and Offline Tests
+
+on:
+  pull_request:
+    branches: [main, 'feat/**']
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a7487c7e89a18df299074cd228e97f2ba5f8984b # v4
+        with:
+          version: 10.30.3
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check diff formatting
+        run: git diff --check
+
+      - name: Build monorepo
+        run: pnpm -r run build
+
+      - name: Run offline unit and contract suites
+        run: |
+          pnpm --filter @saas/utils test
+          pnpm --filter @saas/contracts test
+          pnpm --filter @saas/permissions test
+          pnpm --filter api test

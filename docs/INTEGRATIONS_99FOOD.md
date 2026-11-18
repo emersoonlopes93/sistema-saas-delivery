@@ -88,6 +88,18 @@ Comprovado em resposta real do ambiente conectado:
 - **Regras de proteção da Fase 2A (`nine9food-finance.ts` + `nine9food.adapter.ts`):**
   - Distinção estrita entre campo `missing`, zero legítimo (`present_zero`), válido (`present_valid`) e `invalid` em centavos inteiros.
   - Nenhum percentual fixo aplicado para comissão, processamento ou repasse.
+
+---
+
+## 7. Separação entre Integração de Código e Ativação Externa (Saneamento PR #19)
+
+- **Fluxo homologado pelo proprietário:** conciliação financeira por importação de demonstrativo XLSX da 99Food (preview validado, sessões distribuídas, view canônica `marketplace_effective_settlement_entries` e fila durável `marketplace_statement_recovery`, sem inferir repasse bancário).
+- **Código implementado e desativado com segurança (fail-closed):**
+  - **Financial API oficial:** `financial-sync-policy.ts` implementa apenas planejamento puro (`disabled` / `authorization_required`), sem cliente HTTP, credenciais, dispatcher ou timer.
+  - **Polling em segundo plano:** só executa quando `NINE9FOOD_POLLING_ENABLED === 'true'` e com conexão explicitamente `enabled = true`, `polling_enabled = true`, `mode = 'live_api'`, protegido por lease atômico em `last_sync_at`.
+  - **Webhook oficial (`POST /api/public/integrations/99food/webhook` e `.../webhook/:connectionId`):** rejeita requisições sem assinatura válida (`401`) ou para conexões inexistentes/desativadas (`403`/`404`), não cria conexões automaticamente e não altera o callback do aplicativo legado que compartilha o `App ID`.
+  - **Worker (`IntegrationsSyncWorker` / `runBackgroundTick` / `enqueueOutboundOrderStatusSync` / `retrySyncJob`):** `recover_marketplace_statement_orders` opera com fila durável e locks em linha; todas as entradas de `integration_sync_jobs` usam o mesmo claim atômico por CAS (`pending`/`failed`/`dead_letter` ou `processing` expirado > 5 min → `processing` com `updated_at` único) e fencing explícito em todas as escritas terminais (`eq('status','processing').eq('updated_at', claimUpdatedAt)`), impedindo que uma tentativa antiga suspensa sobrescreva o resultado durável de uma tentativa mais recente. (Nota: a entrega HTTP externa à 99Food permanece *at-least-once* em falhas pós-envio antes do retorno.)
+- **Fluxos dependentes de homologação externa (permanecem pausados):** entrega real de webhook oficial no callback compartilhado com o app legado e sincronização automática via Financial API oficial.
   - `customerPaidCents` permanece `null` quando `price.real_pay_price` está ausente (não é declarado como pago pelo cliente por fallback de `payment_status`), separando `reconstructed_customer_payable` (`internally_calculated`).
   - `price.real_price` nunca é classificado como repasse oficial ou liquidação confirmada; `order_items[].real_price` permanece em escopo de item (`itemRealPriceCents`).
   - Códigos desconhecidos de `promo_type` são preservados sem inferir escopo (`item` vs `delivery`).

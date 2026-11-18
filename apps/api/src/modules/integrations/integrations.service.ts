@@ -2967,7 +2967,7 @@ export class IntegrationsService {
           } else if (parsedEv.eventType === 'ORDER_CREATED') {
             throw new BadRequestException(
               detail.errorMessage ??
-                `Falha ao buscar detalhes do pedido ${parsedEv.externalOrderId} na 99Food`,
+              `Falha ao buscar detalhes do pedido ${parsedEv.externalOrderId} na 99Food`,
             );
           }
         }
@@ -3313,7 +3313,7 @@ export class IntegrationsService {
           if (arrivalRes && arrivalRes.ok === false) {
             throw new ServiceUnavailableException(
               arrivalRes.errorMessage ??
-                'Falha ao persistir alerta operacional de chegada do entregador.',
+              'Falha ao persistir alerta operacional de chegada do entregador.',
             );
           }
         }
@@ -3400,8 +3400,8 @@ export class IntegrationsService {
             linkedOrderId = String(extOrder.order_id);
             const prevRaw =
               extOrder.raw_payload_sanitized &&
-              typeof extOrder.raw_payload_sanitized === 'object' &&
-              !Array.isArray(extOrder.raw_payload_sanitized)
+                typeof extOrder.raw_payload_sanitized === 'object' &&
+                !Array.isArray(extOrder.raw_payload_sanitized)
                 ? (extOrder.raw_payload_sanitized as Record<string, unknown>)
                 : {};
             const nextRaw: Record<string, unknown> = {
@@ -3469,7 +3469,7 @@ export class IntegrationsService {
           } else if (arrivalRes && arrivalRes.ok === false) {
             throw new ServiceUnavailableException(
               arrivalRes.errorMessage ??
-                'Falha ao persistir alerta operacional de chegada do entregador.',
+              'Falha ao persistir alerta operacional de chegada do entregador.',
             );
           }
         }
@@ -3612,12 +3612,12 @@ export class IntegrationsService {
       const check = canConfirmLateOnlineRefund
         ? ({ allowed: true } as const)
         : this.checkExternalStatusTransition(
-            currentStatus,
-            targetInternalStatus,
-            currentOrder.fulfillment_type,
-            newOccurredMs,
-            lastOccurredMs,
-          );
+          currentStatus,
+          targetInternalStatus,
+          currentOrder.fulfillment_type,
+          newOccurredMs,
+          lastOccurredMs,
+        );
 
       if (!check.allowed) {
         if (check.idempotent) {
@@ -3646,7 +3646,7 @@ export class IntegrationsService {
             if (arrivalRes && arrivalRes.ok === false) {
               throw new ServiceUnavailableException(
                 arrivalRes.errorMessage ??
-                  'Falha ao persistir alerta operacional de chegada do entregador.',
+                'Falha ao persistir alerta operacional de chegada do entregador.',
               );
             }
           }
@@ -3713,7 +3713,7 @@ export class IntegrationsService {
         if (reconciled.kind === 'technical_error') {
           throw new ServiceUnavailableException(
             reconciled.errorMessage ??
-              'Falha transacional ao reconciliar status externo na base de dados.',
+            'Falha transacional ao reconciliar status externo na base de dados.',
           );
         }
 
@@ -3771,7 +3771,7 @@ export class IntegrationsService {
         if (arrivalRes && arrivalRes.ok === false) {
           throw new ServiceUnavailableException(
             arrivalRes.errorMessage ??
-              'Falha ao persistir alerta operacional de chegada do entregador.',
+            'Falha ao persistir alerta operacional de chegada do entregador.',
           );
         }
       }
@@ -4365,13 +4365,125 @@ export class IntegrationsService {
       return this.mapSyncJobRow(skipped ?? inserted, null);
     }
 
-    return this.executeSyncJob(inserted, conn);
+    const { record } = await this.claimAndExecuteSyncJob(inserted, conn, {
+      allowDeadLetter: false,
+      allowStaleProcessing: false,
+    });
+    return record ?? this.mapSyncJobRow(inserted, null);
   }
 
-  private async executeSyncJob(job: any, conn: any): Promise<IntegrationSyncJobRecord> {
+  private async claimSyncJob(
+    job: any,
+    options: { allowDeadLetter?: boolean; allowStaleProcessing?: boolean } = {},
+  ): Promise<{ claimedJob: any; claimUpdatedAt: string } | null> {
+    const prevUpdatedAt = job.updated_at ? String(job.updated_at) : null;
+    const nowMs = Date.now();
+    let claimIso = new Date(nowMs).toISOString();
+    if (prevUpdatedAt && claimIso === prevUpdatedAt) {
+      claimIso = new Date(nowMs + 1).toISOString();
+    }
+
+    const claimBase = this.db
+      .from('integration_sync_jobs')
+      .update({ status: 'processing', updated_at: claimIso })
+      .eq('id', job.id);
+
+    const eligibleStatuses = options.allowDeadLetter
+      ? ['pending', 'failed', 'dead_letter']
+      : ['pending', 'failed'];
+
+    let res: { data: any; error: any };
+    if (options.allowStaleProcessing && prevUpdatedAt) {
+      res = await claimBase
+        .eq('status', 'processing')
+        .eq('updated_at', prevUpdatedAt)
+        .select('*')
+        .maybeSingle();
+    } else {
+      res = await claimBase.in('status', eligibleStatuses).select('*').maybeSingle();
+    }
+
+    if (res.error || !res.data) {
+      return null;
+    }
+    return {
+      claimedJob: res.data,
+      claimUpdatedAt: String(res.data.updated_at ?? claimIso),
+    };
+  }
+
+  private async claimAndExecuteSyncJob(
+    job: any,
+    conn: any,
+    options: { allowDeadLetter?: boolean; allowStaleProcessing?: boolean } = {},
+  ): Promise<{ claimed: boolean; record: IntegrationSyncJobRecord | null }> {
+    const claim = await this.claimSyncJob(job, options);
+    if (!claim) {
+      return { claimed: false, record: null };
+    }
+    const { claimedJob, claimUpdatedAt } = claim;
+
+    if (!conn || (!conn.enabled && claimedJob.job_type === 'status_sync') || conn.status === 'disconnected') {
+      const { data: skipped } = await this.db
+        .from('integration_sync_jobs')
+        .update({
+          status: 'skipped',
+          last_error: 'Conexão 99Food desabilitada ou desconectada durante processamento.',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', claimedJob.id)
+        .eq('status', 'processing')
+        .eq('updated_at', claimUpdatedAt)
+        .select('*')
+        .maybeSingle();
+      return { claimed: true, record: this.mapSyncJobRow(skipped ?? claimedJob, null) };
+    }
+
+    try {
+      const record = await this.executeSyncJob(claimedJob, conn, claimUpdatedAt);
+      return { claimed: true, record };
+    } catch (err) {
+      await this.db
+        .from('integration_sync_jobs')
+        .update({
+          status: 'failed',
+          last_error: err instanceof Error ? err.message : 'erro_desconhecido',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', claimedJob.id)
+        .eq('status', 'processing')
+        .eq('updated_at', claimUpdatedAt);
+      throw err;
+    }
+  }
+
+  private async executeSyncJob(
+    job: any,
+    conn: any,
+    claimUpdatedAt?: string,
+  ): Promise<IntegrationSyncJobRecord> {
     const attempts = Number(job.attempt_count ?? 0) + 1;
     let activeConn = conn;
     const jobType = String(job.job_type ?? 'status_sync');
+    const fenceUpdatedAt = claimUpdatedAt ?? (job.updated_at ? String(job.updated_at) : null);
+
+    // Revalidate connection state right before external dispatch
+    if (!activeConn || (!activeConn.enabled && jobType === 'status_sync') || activeConn.status === 'disconnected') {
+      let skipQuery = this.db
+        .from('integration_sync_jobs')
+        .update({
+          status: 'skipped',
+          last_error: 'Conexão 99Food desabilitada ou desconectada antes do envio.',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', job.id)
+        .eq('status', 'processing');
+      if (fenceUpdatedAt) {
+        skipQuery = skipQuery.eq('updated_at', fenceUpdatedAt);
+      }
+      const { data: skipped } = await skipQuery.select('*').maybeSingle();
+      return this.mapSyncJobRow(skipped ?? job, null);
+    }
 
     let ok = false;
     let errorMessage: string | null = null;
@@ -4441,7 +4553,7 @@ export class IntegrationsService {
     }
 
     if (ok) {
-      const { data: updated } = await this.db
+      let completeQuery = this.db
         .from('integration_sync_jobs')
         .update({
           status: 'completed',
@@ -4451,16 +4563,27 @@ export class IntegrationsService {
           completed_at: new Date().toISOString(),
         })
         .eq('id', job.id)
+        .eq('status', 'processing');
+      if (fenceUpdatedAt) {
+        completeQuery = completeQuery.eq('updated_at', fenceUpdatedAt);
+      }
+      const { data: updated } = await completeQuery.select('*').maybeSingle();
+      if (updated) {
+        await this.notifications?.recordIntegrationRecoverySafe({ connection: activeConn });
+        return this.mapSyncJobRow(updated, null);
+      }
+      const { data: current } = await this.db
+        .from('integration_sync_jobs')
         .select('*')
-        .single();
-      await this.notifications?.recordIntegrationRecoverySafe({ connection: activeConn });
-      return this.mapSyncJobRow(updated ?? job, null);
+        .eq('id', job.id)
+        .maybeSingle();
+      return this.mapSyncJobRow(current ?? job, null);
     }
 
     const maxAttempts = Number(job.max_attempts ?? 5);
     const exhausted = attempts >= maxAttempts;
     const retryDelayMs = Math.min(60_000 * Math.pow(2, attempts - 1), 15 * 60_000);
-    const { data: failed } = await this.db
+    let failQuery = this.db
       .from('integration_sync_jobs')
       .update({
         status: exhausted ? 'dead_letter' : 'failed',
@@ -4469,16 +4592,25 @@ export class IntegrationsService {
         next_retry_at: exhausted ? null : new Date(Date.now() + retryDelayMs).toISOString(),
       })
       .eq('id', job.id)
+      .eq('status', 'processing');
+    if (fenceUpdatedAt) {
+      failQuery = failQuery.eq('updated_at', fenceUpdatedAt);
+    }
+    const { data: failed } = await failQuery.select('*').maybeSingle();
+    if (failed) {
+      await this.notifications?.recordIntegrationFailureSafe({
+        connection: activeConn,
+        reason: errorMessage ?? 'Falha ao sincronizar status com 99Food',
+        immediateDegrade: exhausted,
+      });
+      return this.mapSyncJobRow(failed, null);
+    }
+    const { data: current } = await this.db
+      .from('integration_sync_jobs')
       .select('*')
-      .single();
-
-    await this.notifications?.recordIntegrationFailureSafe({
-      connection: activeConn,
-      reason: errorMessage ?? 'Falha ao sincronizar status com 99Food',
-      immediateDegrade: exhausted,
-    });
-
-    return this.mapSyncJobRow(failed ?? job, null);
+      .eq('id', job.id)
+      .maybeSingle();
+    return this.mapSyncJobRow(current ?? job, null);
   }
 
   async runBackgroundTick(): Promise<{ jobsProcessed: number; pollsExecuted: number }> {
@@ -4493,16 +4625,38 @@ export class IntegrationsService {
       await this.recoverStatementFinancials();
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
-      const { data: dueJobs } = await this.db
-        .from('integration_sync_jobs')
-        .select('*')
-        .eq('provider', '99food')
-        .in('status', ['pending', 'failed'])
-        .limit(25);
+      const staleProcessingCutoffMs = nowMs - 300_000;
 
-      if (Array.isArray(dueJobs) && dueJobs.length > 0) {
+      const [{ data: dueJobs }, { data: processingJobs }] = await Promise.all([
+        this.db
+          .from('integration_sync_jobs')
+          .select('*')
+          .eq('provider', '99food')
+          .in('status', ['pending', 'failed'])
+          .limit(25),
+        this.db
+          .from('integration_sync_jobs')
+          .select('*')
+          .eq('provider', '99food')
+          .eq('status', 'processing')
+          .limit(25),
+      ]);
+
+      const staleProcessing = Array.isArray(processingJobs)
+        ? processingJobs.filter((job) => {
+          const updatedMs = Date.parse(String(job.updated_at ?? ''));
+          return Number.isFinite(updatedMs) && updatedMs <= staleProcessingCutoffMs;
+        })
+        : [];
+      const staleJobIds = new Set(staleProcessing.map((job) => String(job.id)));
+      const candidateJobs = [
+        ...(Array.isArray(dueJobs) ? dueJobs : []),
+        ...staleProcessing,
+      ];
+
+      if (candidateJobs.length > 0) {
         const connCache = new Map<string, any>();
-        for (const job of dueJobs) {
+        for (const job of candidateJobs) {
           if (job.next_retry_at && Date.parse(String(job.next_retry_at)) > nowMs) {
             continue;
           }
@@ -4518,26 +4672,17 @@ export class IntegrationsService {
             connCache.set(connId, conn);
           }
 
-          if (!conn || (!conn.enabled && job.job_type === 'status_sync') || conn.status === 'disconnected') {
-            await this.db
-              .from('integration_sync_jobs')
-              .update({
-                status: 'skipped',
-                last_error: 'Conexão 99Food desabilitada ou desconectada durante retry em segundo plano.',
-                updated_at: nowIso,
-              })
-              .eq('id', job.id);
-            jobsProcessed += 1;
-            continue;
-          }
-
           try {
-            await this.executeSyncJob(job, conn);
-            jobsProcessed += 1;
+            const { claimed } = await this.claimAndExecuteSyncJob(job, conn, {
+              allowDeadLetter: false,
+              allowStaleProcessing: staleJobIds.has(String(job.id)),
+            });
+            if (claimed) {
+              jobsProcessed += 1;
+            }
           } catch (err) {
             this.logger.warn(
-              `Falha ao processar job ${String(job.id)} em background: ${
-                err instanceof Error ? err.message : 'erro_desconhecido'
+              `Falha ao processar job ${String(job.id)} em background: ${err instanceof Error ? err.message : 'erro_desconhecido'
               }`,
             );
           }
@@ -4547,7 +4692,7 @@ export class IntegrationsService {
       if (process.env.NINE9FOOD_POLLING_ENABLED === 'true') {
         const { data: pollConns } = await this.db
           .from('integration_connections')
-          .select('id,tenant_id,store_id,mode,status,enabled,polling_enabled')
+          .select('id,tenant_id,store_id,mode,status,enabled,polling_enabled,last_sync_at')
           .eq('provider', '99food')
           .eq('status', 'connected')
           .eq('enabled', true)
@@ -4555,6 +4700,7 @@ export class IntegrationsService {
           .eq('mode', 'live_api')
           .limit(25);
 
+        const pollLeaseCutoffMs = nowMs - 25_000;
         if (Array.isArray(pollConns)) {
           for (const c of pollConns) {
             const cid = String(c.id);
@@ -4562,6 +4708,23 @@ export class IntegrationsService {
               this.activePollingConnections.has(cid) ||
               this.openDeliveryPollingUnsupported.has(cid)
             ) {
+              continue;
+            }
+            const lastSyncMs = c.last_sync_at ? Date.parse(String(c.last_sync_at)) : NaN;
+            if (Number.isFinite(lastSyncMs) && lastSyncMs > pollLeaseCutoffMs) {
+              continue;
+            }
+            let leaseQuery = this.db
+              .from('integration_connections')
+              .update({ last_sync_at: nowIso, updated_at: nowIso })
+              .eq('id', cid)
+              .eq('enabled', true)
+              .eq('polling_enabled', true);
+            leaseQuery = c.last_sync_at
+              ? leaseQuery.eq('last_sync_at', String(c.last_sync_at))
+              : leaseQuery.is('last_sync_at', null);
+            const { data: leasedConn } = await leaseQuery.select('id').maybeSingle();
+            if (!leasedConn) {
               continue;
             }
             try {
@@ -4574,8 +4737,7 @@ export class IntegrationsService {
               pollsExecuted += 1;
             } catch (err) {
               this.logger.warn(
-                `Polling em background ignorado para conexão ${cid}: ${
-                  err instanceof Error ? err.message : 'erro_desconhecido'
+                `Polling em background ignorado para conexão ${cid}: ${err instanceof Error ? err.message : 'erro_desconhecido'
                 }`,
               );
             }
@@ -4614,15 +4776,21 @@ export class IntegrationsService {
     }
 
     const conn = await this.requireEnabledConnection(tenantId, storeId, '99food');
-    const updated = await this.executeSyncJob(job, conn);
+    const { claimed, record } = await this.claimAndExecuteSyncJob(job, conn, {
+      allowDeadLetter: true,
+      allowStaleProcessing: false,
+    });
+    if (!claimed || !record) {
+      throw new ConflictException('Job de sincronização já está em processamento por outra instância.');
+    }
 
     await this.logAudit(tenantId, storeId, '99food', actorUserId, 'sync_job_retried', {
       jobId,
-      resultStatus: updated.status,
-      attemptCount: updated.attemptCount,
+      resultStatus: record.status,
+      attemptCount: record.attemptCount,
     });
 
-    return updated;
+    return record;
   }
 
   async reprocessEvent(
@@ -4675,8 +4843,8 @@ export class IntegrationsService {
 
     const payloadSanitized =
       eventRow.payload_sanitized &&
-      typeof eventRow.payload_sanitized === 'object' &&
-      !Array.isArray(eventRow.payload_sanitized)
+        typeof eventRow.payload_sanitized === 'object' &&
+        !Array.isArray(eventRow.payload_sanitized)
         ? (eventRow.payload_sanitized as Record<string, unknown>)
         : null;
     const isRetryableArrivalEvent =
@@ -4697,7 +4865,7 @@ export class IntegrationsService {
         externalOrderId: String(eventRow.external_order_id),
         deliveryStatusCode:
           payloadSanitized?.deliveryStatusCode !== undefined &&
-          payloadSanitized?.deliveryStatusCode !== null
+            payloadSanitized?.deliveryStatusCode !== null
             ? String(payloadSanitized.deliveryStatusCode)
             : '130',
         courierArrivedAtStore: true,
@@ -4725,7 +4893,7 @@ export class IntegrationsService {
       if (arrivalRes && arrivalRes.ok === false) {
         throw new ServiceUnavailableException(
           arrivalRes.errorMessage ??
-            'Falha ao persistir alerta operacional de chegada do entregador.',
+          'Falha ao persistir alerta operacional de chegada do entregador.',
         );
       }
 
@@ -4766,7 +4934,7 @@ export class IntegrationsService {
           externalOrderId: String(eventRow.external_order_id),
           deliveryStatusCode:
             payloadSanitized?.deliveryStatusCode !== undefined &&
-            payloadSanitized?.deliveryStatusCode !== null
+              payloadSanitized?.deliveryStatusCode !== null
               ? String(payloadSanitized.deliveryStatusCode)
               : '130',
           courierArrivedAtStore: true,

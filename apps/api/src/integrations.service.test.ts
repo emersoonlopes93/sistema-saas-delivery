@@ -2094,7 +2094,7 @@ function createOperationalMockDb(initialConn?: Partial<any>) {
         return { data: singleMode === 'none' ? matched : matched[0] ?? null, error: null };
       }
 
-      let matched = applyFilters();
+      let matched = applyFilters().map((r) => ({ ...r }));
       if (limitCount !== null) matched = matched.slice(0, limitCount);
       if (singleMode === 'single' || singleMode === 'maybeSingle') {
         return { data: matched[0] ?? null, error: null };
@@ -4686,6 +4686,199 @@ test('MVP-10.4 Fase 2A: extração financeira oficial 99Food (#349004 sanitizado
       }),
     /Falha transacional ao conciliar financeiro externo/,
   );
+});
+
+test('MVP-10 Worker: multi-instance CAS claim prevents duplicate job execution, recovers stale processing jobs, and keeps polling disabled by default', async () => {
+  const restoreEnv = withEnv({
+    INTEGRATIONS_ENCRYPTION_KEY: TEST_ENC_KEY,
+    NINE9FOOD_POLLING_ENABLED: undefined,
+  });
+
+  try {
+    const db = createOperationalMockDb({
+      mode: 'live_api',
+      status: 'connected',
+      enabled: true,
+      polling_enabled: true,
+    });
+    let ackCalls = 0;
+    const adapter = {
+      acknowledgeEvents: async () => {
+        ackCalls += 1;
+        return { ok: true };
+      },
+    } as any;
+
+    const workerA = new IntegrationsService({ getAdminClient: () => db } as any, adapter);
+    const workerB = new IntegrationsService({ getAdminClient: () => db } as any, adapter);
+
+    db.syncJobs.push({
+      id: 'job-cas-1',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      connection_id: db.connections[0].id,
+      provider: '99food',
+      job_type: 'event_ack',
+      status: 'pending',
+      attempt_count: 0,
+      max_attempts: 5,
+      payload_json: { events: [{ eventId: 'evt-1' }] },
+      updated_at: new Date().toISOString(),
+    });
+
+    const [resA, resB] = await Promise.all([
+      workerA.runBackgroundTick(),
+      workerB.runBackgroundTick(),
+    ]);
+
+    assert.equal(resA.jobsProcessed + resB.jobsProcessed, 1, JSON.stringify({ resA, resB, ackCalls, jobs: db.syncJobs }));
+    assert.equal(ackCalls, 1);
+    assert.equal(resA.pollsExecuted, 0);
+    assert.equal(resB.pollsExecuted, 0);
+
+    // Stale 'processing' job (> 5 min) after crash/restart is recovered and executed once
+    db.syncJobs.push({
+      id: 'job-stale-2',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      connection_id: db.connections[0].id,
+      provider: '99food',
+      job_type: 'event_ack',
+      status: 'processing',
+      attempt_count: 0,
+      max_attempts: 5,
+      payload_json: { events: [{ eventId: 'evt-2' }] },
+      updated_at: new Date(Date.now() - 360_000).toISOString(),
+    });
+
+    const [resA2, resB2] = await Promise.all([
+      workerA.runBackgroundTick(),
+      workerB.runBackgroundTick(),
+    ]);
+
+    assert.equal(resA2.jobsProcessed + resB2.jobsProcessed, 1);
+    assert.equal(ackCalls, 2);
+
+    // 3) Adversarial Fencing: Worker A claims job, suspends, lease expires, Worker B reclaims & completes,
+    //    then Worker A wakes up and tries to fail — durable result from B MUST remain intact!
+    let releaseWorkerA!: () => void;
+    const workerASuspended = new Promise<void>((resolve) => { releaseWorkerA = resolve; });
+    let workerAClaimed = false;
+    const fencingAdapterA = {
+      acknowledgeEvents: async () => {
+        workerAClaimed = true;
+        await workerASuspended;
+        return { ok: false, errorMessage: 'stale_timeout_from_worker_a' };
+      },
+    } as any;
+    const fencingAdapterB = {
+      acknowledgeEvents: async () => ({ ok: true }),
+    } as any;
+    const fencedWorkerA = new IntegrationsService({ getAdminClient: () => db } as any, fencingAdapterA);
+    const fencedWorkerB = new IntegrationsService({ getAdminClient: () => db } as any, fencingAdapterB);
+
+    db.syncJobs.push({
+      id: 'job-fence-3',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      connection_id: db.connections[0].id,
+      provider: '99food',
+      job_type: 'event_ack',
+      status: 'pending',
+      attempt_count: 0,
+      max_attempts: 5,
+      payload_json: { events: [{ eventId: 'evt-3' }] },
+      updated_at: new Date().toISOString(),
+    });
+
+    const promiseA = fencedWorkerA.runBackgroundTick();
+    while (!workerAClaimed) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // Simulate > 5 min lease expiration while Worker A is suspended
+    const fencedRow = db.syncJobs.find((j: any) => j.id === 'job-fence-3');
+    fencedRow.updated_at = new Date(Date.now() - 360_000).toISOString();
+
+    const resFenceB = await fencedWorkerB.runBackgroundTick();
+    assert.equal(resFenceB.jobsProcessed, 1);
+    assert.equal(fencedRow.status, 'completed');
+    assert.equal(fencedRow.attempt_count, 1);
+
+    // Now Worker A wakes up and tries to write 'failed' — must be fenced out!
+    releaseWorkerA();
+    await promiseA;
+    assert.equal(fencedRow.status, 'completed');
+    assert.equal(fencedRow.attempt_count, 1);
+    assert.equal(fencedRow.last_error, null);
+
+    // 4) Concurrent manual retrySyncJob: only one executes, second gets ConflictException
+    let releaseRetry!: () => void;
+    const retryWait = new Promise<void>((resolve) => { releaseRetry = resolve; });
+    let retryDispatches = 0;
+    const retryAdapter = {
+      dispatchOrderStatusSync: async () => {
+        retryDispatches += 1;
+        await retryWait;
+        return { ok: true };
+      },
+    } as any;
+    const retrySvc = new IntegrationsService({ getAdminClient: () => db } as any, retryAdapter);
+    db.syncJobs.push({
+      id: 'job-retry-4',
+      tenant_id: TENANT_ID,
+      store_id: STORE_ID,
+      connection_id: db.connections[0].id,
+      provider: '99food',
+      external_order_id: 'ext-retry-4',
+      internal_status: 'accepted',
+      job_type: 'status_sync',
+      status: 'failed',
+      attempt_count: 1,
+      max_attempts: 5,
+      payload_json: {},
+      updated_at: new Date().toISOString(),
+    });
+    const retryP1 = retrySvc.retrySyncJob(TENANT_ID, STORE_ID, 'actor-1', 'job-retry-4');
+    while (retryDispatches === 0) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    await assert.rejects(
+      () => retrySvc.retrySyncJob(TENANT_ID, STORE_ID, 'actor-2', 'job-retry-4'),
+      /já está em processamento/,
+    );
+    releaseRetry();
+    const retryDone = await retryP1;
+    assert.equal(retryDone.status, 'completed');
+    assert.equal(retryDispatches, 1);
+
+    // 5) Multi-instance background polling CAS lease on last_sync_at
+    const restorePollEnv = withEnv({ NINE9FOOD_POLLING_ENABLED: 'true' });
+    try {
+      db.connections[0].last_sync_at = new Date(Date.now() - 60_000).toISOString();
+      let pollCalls = 0;
+      const pollAdapter = {
+        pollRemoteEvents: async () => {
+          pollCalls += 1;
+          return { ok: true, events: [] };
+        },
+      } as any;
+      const pollWorkerA = new IntegrationsService({ getAdminClient: () => db } as any, pollAdapter);
+      const pollWorkerB = new IntegrationsService({ getAdminClient: () => db } as any, pollAdapter);
+      const [pA, pB] = await Promise.all([
+        pollWorkerA.runBackgroundTick(),
+        pollWorkerB.runBackgroundTick(),
+      ]);
+      assert.equal(pA.pollsExecuted + pB.pollsExecuted, 1);
+      assert.equal(pollCalls, 1);
+      // Immediate second tick within 25s lease window skips polling
+      const pAfter = await pollWorkerA.runBackgroundTick();
+      assert.equal(pAfter.pollsExecuted, 0);
+    } finally {
+      restorePollEnv();
+    }
+  } finally {
+    restoreEnv();
+  }
 });
 
 
