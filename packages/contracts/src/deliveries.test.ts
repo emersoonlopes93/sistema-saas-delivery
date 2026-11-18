@@ -5,7 +5,10 @@ import {
   canAssignDriverToOrder,
   deliveryStatusTransitionSchema,
   getNextDeliveryAction,
+  isDeliveryOwnershipUnknown,
+  isMarketplacePlatformDelivery,
   isTerminalOrderStatus,
+  resolveOrderDeliveryOwnership,
   sanitizeDriverPublicDisplayName,
 } from './index.js';
 
@@ -75,6 +78,95 @@ test('deliveries contracts enforce ready -> dispatched -> delivered transitions 
 
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'ready' }), true);
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'accepted' }), true);
+
+  // Entrega parceira explícita (99Food / iFood) bloqueia atribuição de entregador próprio
+  assert.equal(
+    canAssignDriverToOrder({
+      fulfillment_type: 'delivery',
+      operational_status: 'ready',
+      source: '99food',
+      delivery_ownership: 'marketplace',
+    }),
+    false,
+  );
+  assert.equal(
+    isMarketplacePlatformDelivery({
+      fulfillment_type: 'delivery',
+      source: '99food',
+      delivery_ownership: 'marketplace',
+    }),
+    true,
+  );
+
+  // Entrega própria explícita no marketplace (Flex / Loja) permite entregador próprio
+  assert.equal(
+    canAssignDriverToOrder({
+      fulfillment_type: 'delivery',
+      operational_status: 'ready',
+      source: '99food',
+      delivery_ownership: 'merchant',
+    }),
+    true,
+  );
+  assert.equal(
+    isMarketplacePlatformDelivery({
+      fulfillment_type: 'delivery',
+      source: '99food',
+      delivery_ownership: 'merchant',
+    }),
+    false,
+  );
+
+  // Nunca presumir logística da plataforma apenas por `source === '99food'` ou `'ifood'`
+  assert.equal(
+    resolveOrderDeliveryOwnership({
+      fulfillment_type: 'delivery',
+      source: '99food',
+      delivery_zone_name: 'Entrega 99Food',
+    }),
+    'unknown',
+  );
+  assert.equal(
+    resolveOrderDeliveryOwnership({
+      fulfillment_type: 'delivery',
+      source: 'ifood',
+      delivery_ownership: 'unknown',
+    }),
+    'unknown',
+  );
+  assert.equal(
+    isMarketplacePlatformDelivery({
+      fulfillment_type: 'delivery',
+      source: '99food',
+      delivery_zone_name: 'Entrega 99Food',
+    }),
+    false,
+  );
+  assert.equal(
+    isDeliveryOwnershipUnknown({
+      fulfillment_type: 'delivery',
+      source: '99food',
+      delivery_zone_name: null,
+    }),
+    true,
+  );
+  assert.equal(
+    canAssignDriverToOrder({
+      fulfillment_type: 'delivery',
+      operational_status: 'ready',
+      source: '99food',
+      delivery_ownership: 'unknown',
+    }),
+    false,
+  );
+  assert.equal(
+    isMarketplacePlatformDelivery({
+      fulfillment_type: 'pickup',
+      source: '99food',
+      delivery_zone_name: null,
+    }),
+    false,
+  );
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'pickup', operational_status: 'ready' }), false);
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'pending' }), false);
   assert.equal(canAssignDriverToOrder({ fulfillment_type: 'delivery', operational_status: 'delivered' }), false);

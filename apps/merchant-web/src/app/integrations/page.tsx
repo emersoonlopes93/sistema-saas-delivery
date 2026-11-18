@@ -5,18 +5,29 @@ import Link from 'next/link';
 import {
   Activity,
   AlertTriangle,
-  CheckCircle2,
-  GitMerge,
-  Link2,
+  ChevronDown,
+  ChevronUp,
   Plug,
+  Printer,
+  QrCode,
   RefreshCw,
-  ShieldAlert,
+  ShoppingBag,
 } from 'lucide-react';
-import { Badge, Button, Card, CardContent, EmptyState, ErrorState, LoadingState } from '@saas/ui';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+} from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import type { IntegrationConnectionStatus, IntegrationsOverviewResponse } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
+import { Nine9FoodConnectModal } from '@/components/integrations/nine9food-connect-modal';
+import { ResolveUnmappedProductModal } from '@/components/integrations/resolve-unmapped-product-modal';
 import { apiClient } from '@/lib/api-client';
 
 const STATUS_META: Record<
@@ -25,8 +36,8 @@ const STATUS_META: Record<
 > = {
   connected: { label: 'Conectado', variant: 'success' },
   awaiting_authorization: { label: 'Aguardando autorização', variant: 'default' },
-  not_configured: { label: 'Não configurado', variant: 'outline' },
-  error: { label: 'Com erro', variant: 'destructive' },
+  not_configured: { label: 'Não conectado', variant: 'outline' },
+  error: { label: 'Atenção necessária', variant: 'destructive' },
   disconnected: { label: 'Desconectado', variant: 'secondary' },
 };
 
@@ -39,226 +50,373 @@ export default function IntegrationsHubPage() {
     loading: shellLoading,
     error: shellError,
   } = useMerchantAdmin();
+
   const [data, setData] = React.useState<IntegrationsOverviewResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [modalOpen, setModalOpen] = React.useState(false);
+  const [resolveModalOpen, setResolveModalOpen] = React.useState(false);
+  const [showAdvanced, setShowAdvanced] = React.useState(false);
+  const hasLoadedRef = React.useRef(false);
 
-  const allowed = integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW);
+  const canView = integrationsEnabled && can(Permissions.INTEGRATIONS_VIEW);
+  const canManage = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
+  const canSync = integrationsEnabled && can(Permissions.INTEGRATIONS_SYNC);
 
-  const load = React.useCallback(async () => {
-    if (!tenantId || !storeId || !allowed) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      const res = await apiClient<IntegrationsOverviewResponse>('/integrations/overview', {
-        tenantId,
-        storeId,
-      });
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar Hub de Integrações.');
-    } finally {
-      setLoading(false);
-    }
-  }, [tenantId, storeId, allowed]);
+  const load = React.useCallback(
+    async (options?: { background?: boolean }) => {
+      if (!tenantId || !storeId || !canView) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+      const isBackground = Boolean(options?.background) || hasLoadedRef.current;
+      if (isBackground) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+        setError('');
+      }
+      try {
+        const res = await apiClient<IntegrationsOverviewResponse>('/integrations/overview', {
+          tenantId,
+          storeId,
+        });
+        hasLoadedRef.current = true;
+        setData(res);
+        setError('');
+      } catch (err) {
+        if (!hasLoadedRef.current) {
+          setError(err instanceof Error ? err.message : 'Erro ao carregar integrações.');
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [tenantId, storeId, canView],
+  );
+
+  const handleBackgroundRefresh = React.useCallback(() => load({ background: true }), [load]);
+  const handleCloseModal = React.useCallback(() => setModalOpen(false), []);
+  const handleCloseResolveModal = React.useCallback(() => setResolveModalOpen(false), []);
+
+  React.useEffect(() => {
+    hasLoadedRef.current = false;
+  }, [tenantId, storeId]);
 
   React.useEffect(() => {
     if (!shellLoading) void load();
   }, [shellLoading, load]);
 
   React.useEffect(() => {
-    const onStoreChange = () => void load();
+    const onStoreChange = () => void load({ background: true });
     window.addEventListener('saas:store-change', onStoreChange);
     return () => window.removeEventListener('saas:store-change', onStoreChange);
   }, [load]);
 
-  if (shellLoading || loading) return <LoadingState message="Carregando Hub de Integrações..." />;
+  if (shellLoading || loading) return <LoadingState message="Carregando integrações..." />;
   if (shellError) return <ErrorState message={shellError} />;
   if (!integrationsEnabled) {
     return (
       <EmptyState
         icon={Plug}
-        title="Hub de Integrações não habilitado"
-        description="O módulo integrations (dependente de orders) não está ativo no plano desta empresa."
+        title="Integrações não habilitadas"
+        description="Este módulo não está disponível no plano atual desta empresa."
       />
     );
   }
-  if (!can(Permissions.INTEGRATIONS_VIEW)) {
-    return <ErrorState message="Você não tem permissão para visualizar o Hub de Integrações." />;
+  if (!canView) {
+    return <ErrorState message="Você não tem permissão para visualizar integrações." />;
   }
   if (error) return <ErrorState message={error} onRetry={() => void load()} />;
 
-  const nine9 = data?.nine9Food;
-  const connBadge = nine9 ? STATUS_META[nine9.status] : STATUS_META.not_configured;
+  const nine9 = data?.nine9Food ?? null;
+  const connStatus = nine9?.status ?? 'not_configured';
+  const statusMeta = STATUS_META[connStatus];
+  const is99Connected = connStatus === 'connected';
+  const unmappedOrdersCount = data?.metrics.unmappedOrdersCount ?? 0;
+
+  const actionLabel =
+    connStatus === 'connected'
+      ? 'Gerenciar'
+      : connStatus === 'awaiting_authorization'
+        ? 'Continuar conexão'
+        : connStatus === 'error'
+          ? 'Verificar conexão'
+          : 'Conectar';
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Hub de Integrações Externas"
-        description="Conectores multi-provider da loja com prioridade oficial na 99Food antes de iFood, gateways Pix e impressoras térmicas."
+        title="Hub de Integrações"
+        description="Conecte os canais de venda e ferramentas operacionais da sua loja com segurança."
         action={
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => void load()}>
-              <RefreshCw className="mr-1.5 h-4 w-4" />
-              Atualizar
-            </Button>
-            <Link href="/integrations/99food">
-              <Button size="sm">
-                <Link2 className="mr-1.5 h-4 w-4" />
-                Configurar 99Food
-              </Button>
-            </Link>
-          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void handleBackgroundRefresh()}
+          >
+            <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+            Atualizar
+          </Button>
         }
       />
 
-      {nine9 && (
-        <Card className="border-amber-500/40 bg-amber-500/[0.04]">
-          <CardContent className="flex flex-col gap-4 p-5 lg:flex-row lg:items-center lg:justify-between">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge className="bg-amber-400 text-slate-950 font-bold">
-                  Prioridade 1 · Ativo no MVP-10
-                </Badge>
-                <Badge variant={connBadge.variant}>{connBadge.label}</Badge>
-                <Badge variant="outline">
-                  {nine9.mode === 'live_api' ? 'API Oficial 99Food' : 'Modo Simulação Local'}
-                </Badge>
-              </div>
-              <h2 className="text-lg font-bold text-foreground">Integração Oficial 99Food</h2>
-              <p className="text-sm text-muted-foreground">
-                {nine9.externalStoreId
-                  ? `Loja externa vinculada: ${nine9.externalStoreName || nine9.externalStoreId} (${nine9.externalStoreId})`
-                  : 'Configure o ID externo da loja e os segredos OAuth/HMAC para iniciar recepção de pedidos 99Food.'}
+      {unmappedOrdersCount > 0 && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-5 py-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-foreground">
+                Itens aguardando associação no cardápio
               </p>
-              {nine9.mode === 'sandbox_simulation' && (
-                <p className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                  <ShieldAlert className="h-4 w-4 shrink-0" />
-                  Operando em simulação local controlada. Conexão produtiva exige Client ID, Client Secret e homologação no portal 99Food.
+              <p className="text-xs text-muted-foreground">
+                {unmappedOrdersCount} pedido(s) recebido(s) possui(em) item(ns) ainda não vinculados
+                ao cardápio da loja. O preparo e a entrega seguem liberados normalmente.
+              </p>
+            </div>
+          </div>
+          {canManage && (
+            <Button size="sm" variant="outline" onClick={() => setResolveModalOpen(true)}>
+              Associar produto
+            </Button>
+          )}
+        </div>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        {/* Card 1: 99Food (Prioridade Ativa) */}
+        <Card className="min-w-0 border-amber-500/40 transition-shadow hover:shadow-md">
+          <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-400 text-slate-950 font-black text-base shadow-sm">
+                    99
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-foreground">99Food</h2>
+                    <p className="text-xs text-muted-foreground">Marketplace de delivery</p>
+                  </div>
+                </div>
+                <Badge variant={statusMeta.variant} className="shrink-0">{statusMeta.label}</Badge>
+              </div>
+
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Receba seus pedidos da 99Food diretamente na sua central de pedidos e acompanhe o
+                preparo em tempo real.
+              </p>
+
+              {is99Connected && nine9?.externalStoreName && (
+                <p className="break-words text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  Loja vinculada: {nine9.externalStoreName}
                 </p>
               )}
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Link href="/integrations/99food">
-                <Button size="sm">Abrir conector 99Food</Button>
-              </Link>
-              <Link href="/integrations/mappings">
-                <Button variant="outline" size="sm">
-                  <GitMerge className="mr-1.5 h-4 w-4" />
-                  Mapear produtos
-                </Button>
-              </Link>
-              <Link href="/integrations/events">
-                <Button variant="outline" size="sm">
-                  <Activity className="mr-1.5 h-4 w-4" />
-                  Eventos & Fila
-                </Button>
-              </Link>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
+              <span className="text-xs text-muted-foreground">
+                {data && data.metrics.totalExternalOrders > 0
+                  ? `${data.metrics.totalExternalOrders} pedido(s) recebido(s)`
+                  : 'Conexão oficial por autorização'}
+              </span>
+              <Button
+                size="sm"
+                variant={is99Connected ? 'outline' : 'primary'}
+                onClick={() => setModalOpen(true)}
+              >
+                {actionLabel}
+              </Button>
             </div>
           </CardContent>
         </Card>
-      )}
 
-      {data && (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card>
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-muted-foreground">Pedidos 99Food importados</p>
-              <p className="mt-1 text-2xl font-bold">{data.metrics.totalExternalOrders}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Últimas 24h: {data.metrics.ordersLast24h}
-              </p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-muted-foreground">Produtos mapeados</p>
-              <p className="mt-1 text-2xl font-bold">{data.metrics.mappedProductsCount}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Pedidos com item sem vínculo: {data.metrics.unmappedOrdersCount}
-              </p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-muted-foreground">Fila de sincronização</p>
-              <p className="mt-1 text-2xl font-bold">{data.metrics.pendingSyncJobsCount}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Jobs com falha/retry: {data.metrics.failedSyncJobsCount}
-              </p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <p className="text-xs font-medium text-muted-foreground">Eventos com erro</p>
-              <p className="mt-1 text-2xl font-bold">{data.metrics.failedEventsCount}</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Inbox idempotente de webhooks/polling
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      <div className="space-y-3">
-        <h3 className="text-base font-semibold">Ordem Oficial de Conectores no Hub</h3>
-        <div className="grid gap-4 md:grid-cols-2">
-          {(data?.priorityOrder ?? []).map((item) => {
-            const isActive = item.status === 'active_priority';
-            return (
-              <Card key={item.provider} className={isActive ? 'border-primary/40' : 'opacity-90'}>
-                <CardContent className="space-y-3 p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Badge variant={isActive ? 'default' : 'secondary'}>#{item.rank}</Badge>
-                      <h4 className="font-semibold">{item.name}</h4>
-                    </div>
-                    {isActive ? (
-                      <Badge variant={STATUS_META[item.connectionStatus].variant}>
-                        {STATUS_META[item.connectionStatus].label}
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline">Planejado (Roadmap)</Badge>
-                    )}
+        {/* Card 2: iFood (Planejado) */}
+        <Card className="min-w-0 opacity-85">
+          <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                    <ShoppingBag className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-foreground">iFood</h2>
+                    <p className="text-xs text-muted-foreground">Marketplace de delivery</p>
                   </div>
-                  <p className="text-sm text-muted-foreground">{item.description}</p>
-                  {isActive && (
-                    <Link href="/integrations/99food" className="inline-block">
-                      <Button variant="outline" size="sm">
-                        Gerenciar 99Food
-                      </Button>
-                    </Link>
-                  )}
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
+                </div>
+                <Badge variant="outline" className="shrink-0">Planejado</Badge>
+              </div>
+
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Recepção automática de pedidos, catálogo integrado e atualização de status no iFood.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
+              <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
+              <Button size="sm" variant="outline" disabled>
+                Em breve
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Card 3: Pix e Gateways (Planejado) */}
+        <Card className="min-w-0 opacity-85">
+          <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                    <QrCode className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-foreground">
+                      Pix e Gateways de Pagamento
+                    </h2>
+                    <p className="text-xs text-muted-foreground">Pagamentos digitais</p>
+                  </div>
+                </div>
+                <Badge variant="outline" className="shrink-0">Planejado</Badge>
+              </div>
+
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Geração automática de cobranças Pix dinâmicas com conciliação direta no financeiro.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
+              <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
+              <Button size="sm" variant="outline" disabled>
+                Em breve
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Card 4: Impressoras Térmicas (Planejado) */}
+        <Card className="min-w-0 opacity-85">
+          <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
+            <div className="min-w-0 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-500/15 text-slate-600 dark:text-slate-300">
+                    <Printer className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-foreground">Impressoras Térmicas</h2>
+                    <p className="text-xs text-muted-foreground">Cozinha e balcão</p>
+                  </div>
+                </div>
+                <Badge variant="outline" className="shrink-0">Planejado</Badge>
+              </div>
+
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Impressão automática de comandas de preparo na cozinha e recibos de entrega.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
+              <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
+              <Button size="sm" variant="outline" disabled>
+                Em breve
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
-      {data && (
-        <Card>
-          <CardContent className="space-y-2 p-4">
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              {nine9?.mode === 'live_api' ? (
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              ) : (
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
+      {/* Área avançada recolhível para diagnóstico e mapeamento */}
+      {(canManage || canSync || canView) && (
+        <div className="rounded-2xl border border-border bg-card">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            aria-expanded={showAdvanced}
+            className="flex w-full items-center justify-between px-5 py-4 text-left text-sm font-medium text-muted-foreground hover:text-foreground"
+          >
+            <span>Diagnóstico e ferramentas avançadas</span>
+            {showAdvanced ? (
+              <ChevronUp className="h-4 w-4 shrink-0" />
+            ) : (
+              <ChevronDown className="h-4 w-4 shrink-0" />
+            )}
+          </button>
+
+          {showAdvanced && (
+            <div className="border-t border-border px-5 py-4 space-y-4">
+              {data && (
+                <div className="grid gap-3 text-sm sm:grid-cols-3">
+                  <div className="rounded-xl border border-border bg-muted/30 p-3">
+                    <p className="text-xs text-muted-foreground">Pedidos 99Food recebidos</p>
+                    <p className="mt-1 text-lg font-bold">{data.metrics.totalExternalOrders}</p>
+                  </div>
+                  <div className="rounded-xl border border-border bg-muted/30 p-3">
+                    <p className="text-xs text-muted-foreground">Itens aguardando vínculo</p>
+                    <p className="mt-1 text-lg font-bold">{data.metrics.unmappedOrdersCount}</p>
+                  </div>
+                  <div className="rounded-xl border border-border bg-muted/30 p-3">
+                    <p className="text-xs text-muted-foreground">Pendências de sincronização</p>
+                    <p className="mt-1 text-lg font-bold">
+                      {data.metrics.failedSyncJobsCount + data.metrics.failedEventsCount}
+                    </p>
+                  </div>
+                </div>
               )}
-              Pré-requisitos Oficiais para Produção 99Food (Open Platform / Open Delivery)
+
+              <div className="flex flex-wrap gap-2">
+                {unmappedOrdersCount > 0 && canManage && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setResolveModalOpen(true)}
+                  >
+                    <AlertTriangle className="mr-1.5 h-4 w-4 text-amber-500" />
+                    Associar produto
+                  </Button>
+                )}
+                <Link href="/integrations/events">
+                  <Button variant="outline" size="sm">
+                    <Activity className="mr-1.5 h-4 w-4" />
+                    Histórico técnico de sincronização
+                  </Button>
+                </Link>
+              </div>
             </div>
-            <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-              {data.officialPrerequisites.map((req, idx) => (
-                <li key={idx}>{req}</li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
+          )}
+        </div>
+      )}
+
+      {tenantId && storeId && (
+        <Nine9FoodConnectModal
+          open={modalOpen}
+          onClose={handleCloseModal}
+          tenantId={tenantId}
+          storeId={storeId}
+          connection={nine9}
+          canManage={canManage}
+          canSync={canSync}
+          onUpdated={handleBackgroundRefresh}
+        />
+      )}
+
+      {tenantId && storeId && (
+        <ResolveUnmappedProductModal
+          open={resolveModalOpen}
+          onClose={handleCloseResolveModal}
+          tenantId={tenantId}
+          storeId={storeId}
+          canManage={canManage}
+          onResolved={handleBackgroundRefresh}
+        />
       )}
     </div>
   );
 }
-

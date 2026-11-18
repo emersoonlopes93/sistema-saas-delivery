@@ -14,6 +14,7 @@ import {
   Input,
   Label,
   LoadingState,
+  ModalForm,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import type { CouponRecord, CrmSegmentType } from '@saas/contracts';
@@ -239,13 +240,19 @@ export default function MarketingSegmentsPage() {
       />
 
       {error ? (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
           {error}
         </div>
       ) : null}
 
       {feedback ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-900 dark:text-emerald-200"
+        >
           {feedback}
         </div>
       ) : null}
@@ -254,7 +261,7 @@ export default function MarketingSegmentsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Users className="h-4 w-4 text-slate-700" />
+            <Users className="h-4 w-4 text-muted-foreground" />
             Segmentos Dinâmicos ({total})
           </CardTitle>
         </CardHeader>
@@ -270,8 +277,8 @@ export default function MarketingSegmentsPage() {
                 }}
                 className={`rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
                   segment === tab.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-muted text-muted-foreground hover:bg-muted/80 hover:text-foreground'
                 }`}
               >
                 {tab.label}
@@ -283,7 +290,7 @@ export default function MarketingSegmentsPage() {
             <div className="min-w-[200px] flex-1">
               <Label htmlFor="seg-search">Buscar cliente</Label>
               <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
                   id="seg-search"
                   className="pl-8"
@@ -296,11 +303,11 @@ export default function MarketingSegmentsPage() {
                 />
               </div>
             </div>
-            <div>
+            <div className="w-full sm:w-auto">
               <Label htmlFor="seg-period">Período</Label>
               <select
                 id="seg-period"
-                className="h-9 rounded-md border border-slate-300 bg-white px-3 text-sm"
+                className="min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground sm:w-auto"
                 value={period}
                 onChange={(e) => {
                   setOffset(0);
@@ -315,7 +322,7 @@ export default function MarketingSegmentsPage() {
               </select>
             </div>
             {segment === 'inactive' ? (
-              <div className="w-32">
+              <div className="w-full sm:w-32">
                 <Label htmlFor="seg-inactive-days">Inativo há (dias)</Label>
                 <Input
                   id="seg-inactive-days"
@@ -337,46 +344,96 @@ export default function MarketingSegmentsPage() {
               description="Ajuste os filtros ou o período para visualizar outros clientes."
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 text-xs text-slate-500">
-                  <tr>
-                    <th className="py-2 pr-4">Cliente</th>
-                    <th className="py-2 pr-4">Pedidos</th>
-                    <th className="py-2 pr-4">Total Gasto</th>
-                    <th className="py-2 pr-4">Ticket Médio</th>
-                    <th className="py-2 pr-4">Último Pedido</th>
-                    <th className="py-2 pr-4">Cashback / Pontos</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {items.map((c) => (
-                    <tr key={c.customerId}>
-                      <td className="py-2.5 pr-4">
-                        <div className="font-medium text-slate-900">{c.name}</div>
-                        <div className="text-xs text-slate-500">{c.phone}</div>
-                      </td>
-                      <td className="py-2.5 pr-4">{c.validOrders}</td>
-                      <td className="py-2.5 pr-4">{formatCurrencyCentsBRL(c.totalSpentCents)}</td>
-                      <td className="py-2.5 pr-4">{formatCurrencyCentsBRL(c.avgTicketCents)}</td>
-                      <td className="py-2.5 pr-4 text-xs text-slate-600">
-                        {c.daysSinceLastOrder != null ? `há ${c.daysSinceLastOrder}d` : '—'}
-                      </td>
-                      <td className="py-2.5 pr-4 text-xs">
-                        <span className="font-medium text-emerald-700">
-                          {formatCurrencyCentsBRL(c.cashbackBalanceCents)}
-                        </span>{' '}
-                        · <span className="text-indigo-700">{c.pointsBalance} pts</span>
-                      </td>
+            <>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border text-xs text-muted-foreground">
+                    <tr>
+                      <th className="py-2 pr-4">Cliente</th>
+                      <th className="py-2 pr-4">Pedidos</th>
+                      <th className="py-2 pr-4">Total Gasto</th>
+                      <th className="py-2 pr-4">Ticket Médio</th>
+                      <th className="py-2 pr-4">Último Pedido</th>
+                      <th className="py-2 pr-4">Cashback / Pontos</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-border/70">
+                    {items.map((c) => (
+                      <tr key={c.customerId}>
+                        <td className="py-2.5 pr-4">
+                          <div className="font-medium text-foreground">{c.name}</div>
+                          <div className="text-xs text-muted-foreground">{c.phone}</div>
+                        </td>
+                        <td className="py-2.5 pr-4 text-foreground">{c.validOrders}</td>
+                        <td className="py-2.5 pr-4 text-foreground">
+                          {formatCurrencyCentsBRL(c.totalSpentCents)}
+                        </td>
+                        <td className="py-2.5 pr-4 text-foreground">
+                          {formatCurrencyCentsBRL(c.avgTicketCents)}
+                        </td>
+                        <td className="py-2.5 pr-4 text-xs text-muted-foreground">
+                          {c.daysSinceLastOrder != null ? `há ${c.daysSinceLastOrder}d` : '—'}
+                        </td>
+                        <td className="py-2.5 pr-4 text-xs">
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            {formatCurrencyCentsBRL(c.cashbackBalanceCents)}
+                          </span>{' '}
+                          · <span className="text-primary">{c.pointsBalance} pts</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="space-y-3 md:hidden">
+                {items.map((c) => (
+                  <div
+                    key={c.customerId}
+                    className="space-y-2 rounded-lg border border-border bg-muted/20 p-3 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-medium text-foreground">{c.name}</div>
+                        <div className="text-muted-foreground">{c.phone}</div>
+                      </div>
+                      <Badge variant="outline">{c.validOrders} pedido(s)</Badge>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-muted-foreground">
+                      <div>
+                        <span className="block">Total gasto</span>
+                        <strong className="text-foreground">
+                          {formatCurrencyCentsBRL(c.totalSpentCents)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block">Ticket médio</span>
+                        <strong className="text-foreground">
+                          {formatCurrencyCentsBRL(c.avgTicketCents)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block">Último pedido</span>
+                        <strong className="text-foreground">
+                          {c.daysSinceLastOrder != null ? `há ${c.daysSinceLastOrder}d` : '—'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block">Cashback / Pontos</span>
+                        <strong className="text-emerald-700 dark:text-emerald-400">
+                          {formatCurrencyCentsBRL(c.cashbackBalanceCents)}
+                        </strong>{' '}
+                        · <span className="text-primary">{c.pointsBalance} pts</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
 
           {total > limit ? (
-            <div className="flex items-center justify-between pt-2 text-xs text-slate-600">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs text-muted-foreground">
               <span>
                 Mostrando {offset + 1}–{Math.min(offset + limit, total)} de {total}
               </span>
@@ -407,7 +464,7 @@ export default function MarketingSegmentsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <Megaphone className="h-4 w-4 text-slate-700" />
+            <Megaphone className="h-4 w-4 text-muted-foreground" />
             Campanhas Promocionais ({campaigns.length})
           </CardTitle>
         </CardHeader>
@@ -418,25 +475,25 @@ export default function MarketingSegmentsPage() {
               description="Crie campanhas vinculadas a segmentos e cupons para acompanhar suas ações."
             />
           ) : (
-            <div className="divide-y divide-slate-200">
+            <div className="divide-y divide-border">
               {campaigns.map((camp) => (
                 <div key={camp.id} className="flex flex-wrap items-center justify-between gap-4 py-3">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-medium text-slate-900">{camp.name}</span>
+                      <span className="font-medium text-foreground">{camp.name}</span>
                       <Badge variant={STATUS_BADGE[camp.status]}>
                         {STATUS_LABEL[camp.status]}
                       </Badge>
                     </div>
                     {camp.description ? (
-                      <p className="text-xs text-slate-500">{camp.description}</p>
+                      <p className="text-xs text-muted-foreground">{camp.description}</p>
                     ) : null}
-                    <p className="mt-1 text-xs text-slate-600">
-                      Segmento: <strong>{camp.segmentType}</strong>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Segmento: <strong className="text-foreground">{camp.segmentType}</strong>
                       {camp.couponCode ? (
                         <>
                           {' '}
-                          · Cupom vinculado: <strong>{camp.couponCode}</strong>
+                          · Cupom vinculado: <strong className="text-foreground">{camp.couponCode}</strong>
                         </>
                       ) : null}
                     </p>
@@ -454,88 +511,81 @@ export default function MarketingSegmentsPage() {
       </Card>
 
       {/* Campaign Modal */}
-      {modalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
-            <h3 className="text-lg font-semibold text-slate-900">
-              {editingCampaign ? 'Editar campanha' : 'Nova campanha promocional'}
-            </h3>
-            <form onSubmit={handleSaveCampaign} className="mt-4 space-y-4">
-              <div>
-                <Label htmlFor="camp-name">Nome da campanha</Label>
-                <Input
-                  id="camp-name"
-                  required
-                  value={campName}
-                  onChange={(e) => setCampName(e.target.value)}
-                  placeholder="Ex.: Reativação 30 dias"
-                />
-              </div>
-              <div>
-                <Label htmlFor="camp-desc">Descrição (opcional)</Label>
-                <Input
-                  id="camp-desc"
-                  value={campDescription}
-                  onChange={(e) => setCampDescription(e.target.value)}
-                />
-              </div>
-              <div>
-                <Label htmlFor="camp-seg">Segmento alvo</Label>
-                <select
-                  id="camp-seg"
-                  className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
-                  value={campSegment}
-                  onChange={(e) => setCampSegment(e.target.value as CrmSegmentType)}
-                >
-                  {SEGMENT_TABS.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <Label htmlFor="camp-coupon">Cupom associado (opcional)</Label>
-                <select
-                  id="camp-coupon"
-                  className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
-                  value={campCouponId}
-                  onChange={(e) => setCampCouponId(e.target.value)}
-                >
-                  <option value="">Sem cupom vinculado</option>
-                  {coupons.map((cp) => (
-                    <option key={cp.id} value={cp.id}>
-                      {cp.code} — {cp.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <Label htmlFor="camp-status">Status</Label>
-                <select
-                  id="camp-status"
-                  className="mt-1 h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
-                  value={campStatus}
-                  onChange={(e) => setCampStatus(e.target.value as CampaignRecord['status'])}
-                >
-                  <option value="draft">Rascunho</option>
-                  <option value="active">Ativa</option>
-                  <option value="paused">Pausada</option>
-                  <option value="ended">Encerrada</option>
-                </select>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>
-                  Cancelar
-                </Button>
-                <Button type="submit" disabled={savingCamp}>
-                  {savingCamp ? 'Salvando...' : 'Salvar'}
-                </Button>
-              </div>
-            </form>
+      <ModalForm
+        open={modalOpen}
+        onOpenChange={setModalOpen}
+        title={editingCampaign ? 'Editar campanha' : 'Nova campanha promocional'}
+        submitLabel="Salvar"
+        isLoading={savingCamp}
+        maxWidth="md"
+        onSubmit={handleSaveCampaign}
+      >
+        <div className="space-y-4">
+          <div>
+            <Label htmlFor="camp-name">Nome da campanha</Label>
+            <Input
+              id="camp-name"
+              required
+              value={campName}
+              onChange={(e) => setCampName(e.target.value)}
+              placeholder="Ex.: Reativação 30 dias"
+            />
+          </div>
+          <div>
+            <Label htmlFor="camp-desc">Descrição (opcional)</Label>
+            <Input
+              id="camp-desc"
+              value={campDescription}
+              onChange={(e) => setCampDescription(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="camp-seg">Segmento alvo</Label>
+            <select
+              id="camp-seg"
+              className="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+              value={campSegment}
+              onChange={(e) => setCampSegment(e.target.value as CrmSegmentType)}
+            >
+              {SEGMENT_TABS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <Label htmlFor="camp-coupon">Cupom associado (opcional)</Label>
+            <select
+              id="camp-coupon"
+              className="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+              value={campCouponId}
+              onChange={(e) => setCampCouponId(e.target.value)}
+            >
+              <option value="">Sem cupom vinculado</option>
+              {coupons.map((cp) => (
+                <option key={cp.id} value={cp.id}>
+                  {cp.code} — {cp.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <Label htmlFor="camp-status">Status</Label>
+            <select
+              id="camp-status"
+              className="mt-1 min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+              value={campStatus}
+              onChange={(e) => setCampStatus(e.target.value as CampaignRecord['status'])}
+            >
+              <option value="draft">Rascunho</option>
+              <option value="active">Ativa</option>
+              <option value="paused">Pausada</option>
+              <option value="ended">Encerrada</option>
+            </select>
           </div>
         </div>
-      ) : null}
+      </ModalForm>
     </div>
   );
 }

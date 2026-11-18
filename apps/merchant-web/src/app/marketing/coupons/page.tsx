@@ -12,6 +12,7 @@ import {
   Input,
   Label,
   LoadingState,
+  ModalForm,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import type { CouponRecord } from '@saas/contracts';
@@ -251,156 +252,150 @@ export default function MarketingCouponsPage() {
         </div>
       )}
 
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="max-h-[90vh] w-full max-w-lg overflow-y-auto">
-            <CardContent className="space-y-4 p-6">
-              <h2 className="text-lg font-semibold">Novo cupom promocional</h2>
-              <form onSubmit={(e) => void handleCreate(e)} className="space-y-3">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <Label htmlFor="cp-code">Código</Label>
-                    <Input
-                      id="cp-code"
-                      required
-                      placeholder="BEMVINDO10"
-                      value={code}
-                      onChange={(e) => setCode(e.target.value.toUpperCase())}
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="cp-name">Nome</Label>
-                    <Input
-                      id="cp-name"
-                      required
-                      placeholder="Boas-vindas"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <Label htmlFor="cp-desc">Descrição (opcional)</Label>
-                  <Input
-                    id="cp-desc"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                  />
-                </div>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div>
-                    <Label htmlFor="cp-type">Tipo</Label>
-                    <select
-                      id="cp-type"
-                      className="min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                      value={discountType}
-                      onChange={(e) => setDiscountType(e.target.value as 'percentage' | 'fixed')}
-                    >
-                      <option value="percentage">Percentual (%)</option>
-                      <option value="fixed">Valor fixo (R$)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <Label htmlFor="cp-val">
-                      {discountType === 'percentage' ? 'Percentual (%)' : 'Valor (R$)'}
-                    </Label>
-                    <Input
-                      id="cp-val"
-                      required
-                      value={discountValue}
-                      onChange={(e) => setDiscountValue(e.target.value)}
-                    />
-                  </div>
-                  {discountType === 'percentage' && (
-                    <div>
-                      <Label htmlFor="cp-cap">Teto (R$ opcional)</Label>
-                      <Input
-                        id="cp-cap"
-                        placeholder="12,00"
-                        value={maxDiscountReais}
-                        onChange={(e) => setMaxDiscountReais(e.target.value)}
-                      />
-                    </div>
-                  )}
-                </div>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div>
-                    <Label htmlFor="cp-min">Pedido mínimo (R$)</Label>
-                    <Input
-                      id="cp-min"
-                      value={minOrderReais}
-                      onChange={(e) => setMinOrderReais(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="cp-total-uses">Limite global</Label>
-                    <Input
-                      id="cp-total-uses"
-                      type="number"
-                      min={1}
-                      placeholder="Ilimitado"
-                      value={maxTotalUses}
-                      onChange={(e) => setMaxTotalUses(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <Label htmlFor="cp-cust-uses">Por cliente</Label>
-                    <Input
-                      id="cp-cust-uses"
-                      type="number"
-                      min={1}
-                      value={maxUsesPerCustomer}
-                      onChange={(e) => setMaxUsesPerCustomer(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <Label htmlFor="cp-scope">Aplicação</Label>
-                    <select
-                      id="cp-scope"
-                      className="min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-                      value={fulfillmentScope}
-                      onChange={(e) =>
-                        setFulfillmentScope(e.target.value as 'both' | 'delivery' | 'pickup')
-                      }
-                    >
-                      <option value="both">Delivery e Retirada</option>
-                      <option value="delivery">Somente Delivery</option>
-                      <option value="pickup">Somente Retirada</option>
-                    </select>
-                  </div>
-                  <div>
-                    <Label htmlFor="cp-exp">Expiração (opcional)</Label>
-                    <Input
-                      id="cp-exp"
-                      type="datetime-local"
-                      value={expiresAt}
-                      onChange={(e) => setExpiresAt(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={firstOrderOnly}
-                    onChange={(e) => setFirstOrderOnly(e.target.checked)}
-                  />
-                  Válido apenas para primeira compra do cliente
-                </label>
-                <div className="flex justify-end gap-2 pt-2">
-                  <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>
-                    Cancelar
-                  </Button>
-                  <Button type="submit" disabled={saving}>
-                    {saving ? 'Salvando...' : 'Salvar cupom'}
-                  </Button>
-                </div>
-              </form>
-            </CardContent>
-          </Card>
+      <ModalForm
+        open={modalOpen}
+        onOpenChange={setModalOpen}
+        title="Novo cupom promocional"
+        submitLabel="Salvar cupom"
+        isLoading={saving}
+        maxWidth="lg"
+        onSubmit={(e) => void handleCreate(e)}
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="cp-code">Código</Label>
+              <Input
+                id="cp-code"
+                required
+                placeholder="BEMVINDO10"
+                value={code}
+                onChange={(e) => setCode(e.target.value.toUpperCase())}
+              />
+            </div>
+            <div>
+              <Label htmlFor="cp-name">Nome</Label>
+              <Input
+                id="cp-name"
+                required
+                placeholder="Boas-vindas"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+          </div>
+          <div>
+            <Label htmlFor="cp-desc">Descrição (opcional)</Label>
+            <Input
+              id="cp-desc"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="cp-type">Tipo</Label>
+              <select
+                id="cp-type"
+                className="min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+                value={discountType}
+                onChange={(e) => setDiscountType(e.target.value as 'percentage' | 'fixed')}
+              >
+                <option value="percentage">Percentual (%)</option>
+                <option value="fixed">Valor fixo (R$)</option>
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="cp-val">
+                {discountType === 'percentage' ? 'Percentual (%)' : 'Valor (R$)'}
+              </Label>
+              <Input
+                id="cp-val"
+                required
+                value={discountValue}
+                onChange={(e) => setDiscountValue(e.target.value)}
+              />
+            </div>
+            {discountType === 'percentage' && (
+              <div>
+                <Label htmlFor="cp-cap">Teto (R$ opcional)</Label>
+                <Input
+                  id="cp-cap"
+                  placeholder="12,00"
+                  value={maxDiscountReais}
+                  onChange={(e) => setMaxDiscountReais(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="cp-min">Pedido mínimo (R$)</Label>
+              <Input
+                id="cp-min"
+                value={minOrderReais}
+                onChange={(e) => setMinOrderReais(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="cp-total-uses">Limite global</Label>
+              <Input
+                id="cp-total-uses"
+                type="number"
+                min={1}
+                placeholder="Ilimitado"
+                value={maxTotalUses}
+                onChange={(e) => setMaxTotalUses(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="cp-cust-uses">Por cliente</Label>
+              <Input
+                id="cp-cust-uses"
+                type="number"
+                min={1}
+                value={maxUsesPerCustomer}
+                onChange={(e) => setMaxUsesPerCustomer(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="cp-scope">Aplicação</Label>
+              <select
+                id="cp-scope"
+                className="min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+                value={fulfillmentScope}
+                onChange={(e) =>
+                  setFulfillmentScope(e.target.value as 'both' | 'delivery' | 'pickup')
+                }
+              >
+                <option value="both">Delivery e Retirada</option>
+                <option value="delivery">Somente Delivery</option>
+                <option value="pickup">Somente Retirada</option>
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="cp-exp">Expiração (opcional)</Label>
+              <Input
+                id="cp-exp"
+                type="datetime-local"
+                value={expiresAt}
+                onChange={(e) => setExpiresAt(e.target.value)}
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-foreground">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded border-input accent-primary"
+              checked={firstOrderOnly}
+              onChange={(e) => setFirstOrderOnly(e.target.checked)}
+            />
+            Válido apenas para primeira compra do cliente
+          </label>
         </div>
-      )}
+      </ModalForm>
     </div>
   );
 }

@@ -42,6 +42,80 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     finally { this.cleanupRunning = false; }
   }
   private get db() { return this.supabase.getAdminClient(); }
+  private normalizeCatalogCode(value?: string | null): string | null {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  private escapeIlike(value: string): string {
+    return value.replace(/[\\%_]/g, '\\$&');
+  }
+  private async findProductsByCode(tenantId: string, code: string) {
+    let query: any = this.db
+      .from('catalog_products')
+      .select('id,name,internal_code')
+      .eq('tenant_id', tenantId);
+    if (typeof query.ilike === 'function') query = query.ilike('internal_code', this.escapeIlike(code));
+    if (typeof query.limit === 'function') query = query.limit(10);
+    const { data, error } = await query;
+    if (error) this.fail(error);
+    return (data ?? []).filter(
+      (row: any) => String(row?.internal_code ?? '').trim().toLowerCase() === code.toLowerCase(),
+    );
+  }
+  private async findVariantsBySku(tenantId: string, code: string) {
+    let query: any = this.db
+      .from('catalog_variants')
+      .select('id,product_id,name,sku')
+      .eq('tenant_id', tenantId);
+    if (typeof query.ilike === 'function') query = query.ilike('sku', this.escapeIlike(code));
+    if (typeof query.limit === 'function') query = query.limit(10);
+    const { data, error } = await query;
+    if (error) this.fail(error);
+    return (data ?? []).filter(
+      (row: any) => String(row?.sku ?? '').trim().toLowerCase() === code.toLowerCase(),
+    );
+  }
+  private async assertUniqueInternalCode(tenantId: string, code: string, excludeProductId?: string) {
+    const [products, variants] = await Promise.all([
+      this.findProductsByCode(tenantId, code),
+      this.findVariantsBySku(tenantId, code),
+    ]);
+    const prodConflict = products.find((row: any) => row.id !== excludeProductId);
+    if (prodConflict) {
+      throw new ConflictException(
+        `O código / SKU "${code}" já está em uso pelo produto "${prodConflict.name}".`,
+      );
+    }
+    const varConflict = variants.find((row: any) => row.product_id !== excludeProductId);
+    if (varConflict) {
+      throw new ConflictException(
+        `O código / SKU "${code}" já está em uso pela variação "${varConflict.name}" de outro produto.`,
+      );
+    }
+  }
+  private async assertUniqueVariantSku(
+    tenantId: string,
+    productId: string,
+    sku: string,
+    excludeVariantId?: string,
+  ) {
+    const [variants, products] = await Promise.all([
+      this.findVariantsBySku(tenantId, sku),
+      this.findProductsByCode(tenantId, sku),
+    ]);
+    const varConflict = variants.find((row: any) => row.id !== excludeVariantId);
+    if (varConflict) {
+      throw new ConflictException(
+        `O SKU "${sku}" já está em uso pela variação "${varConflict.name}".`,
+      );
+    }
+    const prodConflict = products.find((row: any) => row.id !== productId);
+    if (prodConflict) {
+      throw new ConflictException(
+        `O código / SKU "${sku}" já está em uso pelo produto "${prodConflict.name}".`,
+      );
+    }
+  }
   private fail(error: any): never {
     if (error?.code === '23505') throw new ConflictException('Já existe um registro com este identificador');
     if (error?.code === '23503' || error?.code === '23514') throw new BadRequestException('Relacionamento ou dados de catálogo inválidos');
@@ -91,7 +165,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }
     }
     await this.get('catalog_categories', tenantId, value.category_id);
-    const createPayload = { ...value, status: 'draft' as const };
+    const normalizedCode = this.normalizeCatalogCode(value.internal_code);
+    if (normalizedCode) {
+      await this.assertUniqueInternalCode(tenantId, normalizedCode, value.id);
+    }
+    const createPayload = {
+      ...value,
+      ...(value.internal_code !== undefined ? { internal_code: normalizedCode } : {}),
+      status: 'draft' as const,
+    };
     return this.create('catalog_products', tenantId, createPayload as Record<string, unknown>);
   }
   async update(table: Table, tenantId: string, id: string, value: Record<string, unknown>) {
@@ -127,6 +209,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
 
     const { expectedUpdatedAt, ...updatePayload } = value;
+    if (updatePayload.internal_code !== undefined) {
+      const normalizedCode = this.normalizeCatalogCode(updatePayload.internal_code);
+      if (normalizedCode) {
+        await this.assertUniqueInternalCode(tenantId, normalizedCode, id);
+      }
+      updatePayload.internal_code = normalizedCode;
+    }
     if (!updatePayload.status) {
       updatePayload.status = current.status;
     }
@@ -139,6 +228,37 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (error) this.fail(error);
     if (!data) throw new ConflictException('Conflito de concorrência: o produto foi modificado durante a atualização.');
     return data;
+  }
+  async createVariant(
+    tenantId: string,
+    productId: string,
+    value: { name: string; sku?: string | null; price_cents: number; active: boolean; position: number },
+  ) {
+    await this.get('catalog_products', tenantId, productId);
+    const normalizedSku = this.normalizeCatalogCode(value.sku);
+    if (normalizedSku) {
+      await this.assertUniqueVariantSku(tenantId, productId, normalizedSku);
+    }
+    return this.create('catalog_variants', tenantId, {
+      ...value,
+      product_id: productId,
+      ...(value.sku !== undefined ? { sku: normalizedSku } : {}),
+    });
+  }
+  async updateVariant(
+    tenantId: string,
+    id: string,
+    value: { name: string; sku?: string | null; price_cents: number; active: boolean; position: number },
+  ) {
+    const current = await this.get('catalog_variants', tenantId, id);
+    const normalizedSku = this.normalizeCatalogCode(value.sku);
+    if (normalizedSku) {
+      await this.assertUniqueVariantSku(tenantId, String(current.product_id), normalizedSku, id);
+    }
+    return this.update('catalog_variants', tenantId, id, {
+      ...value,
+      ...(value.sku !== undefined ? { sku: normalizedSku } : {}),
+    });
   }
   async image(tenantId: string, productId: string) {
     const product = await this.get('catalog_products', tenantId, productId);

@@ -524,8 +524,11 @@ export default function KdsPage() {
                                   </Badge>
                                 )}
                                 {order.hasUnmappedItems && (
-                                  <Badge variant="destructive" className="text-xs">
-                                    Item s/ vínculo
+                                  <Badge
+                                    variant="outline"
+                                    className="border-amber-500/50 bg-amber-500/15 text-xs font-medium text-amber-900 dark:text-amber-200"
+                                  >
+                                    Item sem associação
                                   </Badge>
                                 )}
                                 <Badge variant="outline" className="text-xs font-semibold">

@@ -1,5 +1,21 @@
 import { z } from 'zod';
 
+/** Safe projection: never includes payloads, hashes, preview tokens or bank credentials. */
+export interface MarketplaceStatementDetail {
+  statement: { id: string; provider: string; statement_ref: string; document_revision: number;
+    period_start: string | null; period_end: string | null; status: string };
+  counts: { documentRows: number | null; distinctOrders: number; matchedOrders: number;
+    unmatchedOrders: number; reviewEntries: number; effectiveEvents: number; historicalEntries: number };
+  totals: Record<string, number>;
+  receipts: { demonstratedCents: number | null; processedCents: number | null; confirmedCents: number | null };
+  entries: Array<{ id: string; external_order_id: string; order_id: string | null; order_number: number | null;
+    component_type: string; amount_cents: number; entry_revision: number; document_revision: number;
+    is_effective: boolean; review_status: string; included_in_totals: boolean; source: string;
+    entry_trust_level: string; financial_reconciliation_status: string | null; decision: string | null;
+    recovery_state: string | null; recovery_attempts: number | null }>;
+  total: number; limit: number; offset: number; bankEvidenceRequired: boolean;
+}
+
 export const FINANCE_PERIOD_PRESETS = [
   'today',
   '7d',
@@ -240,7 +256,17 @@ export const listReceivablesQuerySchema = z.object({
   endDate: isoDateSchema.optional(),
   source: z.enum(['all', 'order', 'manual']).default('all'),
   method: z.enum(['all', 'cash', 'pix', 'card', 'bank_transfer', 'other']).default('all'),
-  status: z.enum(['all', 'pending', 'paid', 'canceled', 'refunded', 'partially_received']).default('all'),
+  status: z
+    .enum([
+      'all',
+      'pending',
+      'paid',
+      'canceled',
+      'refund_pending',
+      'refunded',
+      'partially_received',
+    ])
+    .default('all'),
   search: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),
@@ -271,6 +297,8 @@ export interface ReceivableItem {
   pendingAmountCents: number;
   refundedAmountCents: number;
   status: string;
+  externalPaymentStatus?: string | null;
+  financialReconciliationStatus?: string | null;
   operationalStatus: string | null;
   competenceDate: string;
   dueDate: string | null;
@@ -318,6 +346,8 @@ export interface ReconciliationItem {
   customerName: string | null;
   method: 'cash' | 'pix' | 'card';
   paymentStatus: 'pending' | 'paid' | 'canceled' | 'refunded';
+  externalPaymentStatus?: string | null;
+  financialReconciliationStatus?: string | null;
   operationalStatus: string;
   expectedCents: number;
   informedCents: number | null;

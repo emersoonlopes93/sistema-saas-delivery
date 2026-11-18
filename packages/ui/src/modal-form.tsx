@@ -18,6 +18,8 @@ export interface ModalFormProps {
   isLoading?: boolean;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   trigger?: React.ReactNode;
+  hideCancelButton?: boolean;
+  disableDirtyGuard?: boolean;
 }
 
 export function ModalForm({
@@ -32,12 +34,14 @@ export function ModalForm({
   isLoading = false,
   maxWidth = 'md',
   trigger,
+  hideCancelButton = false,
+  disableDirtyGuard = false,
 }: ModalFormProps) {
   const dirty = React.useRef(false);
   React.useEffect(() => { if (!open) dirty.current = false; }, [open]);
 
   const requestOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && (isLoading || (dirty.current && !window.confirm('Descartar as alterações não salvas?')))) return;
+    if (!nextOpen && (isLoading || (!disableDirtyGuard && dirty.current && !window.confirm('Descartar as alterações não salvas?')))) return;
     onOpenChange(nextOpen);
   };
   const maxWidthClasses = {
@@ -64,16 +68,16 @@ export function ModalForm({
         <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm transition-opacity duration-200 animate-in fade-in" />
 
         {/* Dialog Content */}
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6 overflow-y-auto">
           <DialogPrimitive.Content
             className={cn(
-              'relative w-full rounded-2xl bg-card border border-border p-6 shadow-2xl transition-all duration-200 animate-in fade-in zoom-in-95',
+              'relative flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl transition-all duration-200 animate-in fade-in zoom-in-95 sm:max-h-[90vh] sm:rounded-2xl',
               maxWidthClasses[maxWidth]
             )}
           >
             {/* Header */}
-            <div className="flex items-start justify-between pb-4 border-b border-border/60">
-              <div className="space-y-1 pr-6">
+            <div className="flex shrink-0 items-start justify-between border-b border-border/60 px-4 py-4 sm:px-6">
+              <div className="min-w-0 space-y-1 pr-6">
                 <DialogPrimitive.Title className="text-lg font-bold text-foreground">
                   {title}
                 </DialogPrimitive.Title>
@@ -86,7 +90,7 @@ export function ModalForm({
               <DialogPrimitive.Close asChild disabled={isLoading}>
                 <button
                   type="button"
-                  className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:opacity-50"
+                  className="shrink-0 rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:opacity-50"
                   aria-label="Fechar"
                 >
                   <X className="h-4 w-4" />
@@ -95,20 +99,28 @@ export function ModalForm({
             </div>
 
             {/* Form Body & Footer */}
-            <form onSubmit={handleSubmit} onChangeCapture={() => { dirty.current = true; }} className="mt-4 space-y-4">
-              <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+            <form
+              onSubmit={handleSubmit}
+              onChangeCapture={() => {
+                if (!disableDirtyGuard) dirty.current = true;
+              }}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
                 {children}
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-4 border-t border-border/60">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => requestOpenChange(false)}
-                  disabled={isLoading}
-                >
-                  {cancelLabel}
-                </Button>
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/60 bg-card px-4 py-3 sm:gap-3 sm:px-6 sm:py-4">
+                {!hideCancelButton && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => requestOpenChange(false)}
+                    disabled={isLoading}
+                  >
+                    {cancelLabel}
+                  </Button>
+                )}
                 <Button type="submit" variant="primary" isLoading={isLoading} disabled={isLoading}>
                   {submitLabel}
                 </Button>
