@@ -17,7 +17,50 @@ import {
   deliveryAddressAutocompleteQuerySchema,
   deliveryAddressAutocompleteResponseSchema,
   GEOAPIFY_ATTRIBUTION_TEXT,
+  replaceOperatingScheduleSchema,
+  setOperatingStatusSchema,
 } from './index.js';
+
+test('MVP-12 operating schedule accepts multiple shifts, overnight hours and breaks', () => {
+  const parsed = replaceOperatingScheduleSchema.safeParse({
+    expectedVersion: 3,
+    timezone: 'America/Sao_Paulo',
+    scheduleEnforced: true,
+    deliveryOutsideHoursPolicy: 'reject',
+    pickupOutsideHoursPolicy: 'accept',
+    weekly: [{
+      dayOfWeek: 6,
+      shifts: [
+        { openTime: '11:00', closeTime: '15:00', spansNextDay: false, breaks: [] },
+        { openTime: '18:00', closeTime: '02:00', spansNextDay: true, breaks: [{ startTime: '23:30', endTime: '00:10', spansNextDay: true }] },
+      ],
+    }],
+    exceptions: [{ date: '2026-12-25', isClosed: true, description: 'Natal', shifts: [] }],
+  });
+  assert.equal(parsed.success, true);
+});
+
+test('MVP-12 operating contracts reject duplicate days and incoherent status payloads', () => {
+  const repeatedDay = {
+    expectedVersion: 1,
+    timezone: 'America/Sao_Paulo',
+    scheduleEnforced: true,
+    deliveryOutsideHoursPolicy: 'reject',
+    pickupOutsideHoursPolicy: 'reject',
+    weekly: [0, 0].map((dayOfWeek) => ({ dayOfWeek, shifts: [] })),
+    exceptions: [],
+  };
+  assert.equal(replaceOperatingScheduleSchema.safeParse(repeatedDay).success, false);
+  assert.equal(setOperatingStatusSchema.safeParse({
+    expectedVersion: 1,
+    manualOverride: 'none',
+    manualOverrideReason: 'não deveria existir',
+    manualOverrideUntil: null,
+    isPaused: false,
+    pauseReason: null,
+    pauseUntil: null,
+  }).success, false);
+});
 
 test('Contracts Validation - signUpSchema', () => {
   const valid = signUpSchema.safeParse({

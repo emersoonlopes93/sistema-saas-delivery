@@ -3,6 +3,12 @@
 -- Fase 03C.3: Horários de Funcionamento, Exceções de Calendário, Status Operacional e Branding
 -- Status: PROPOSAL / PENDING GATE — NÃO EXECUTAR AUTOMATICAMENTE
 -- ============================================================================
+-- SUPERSEDIDA NO MVP-12 (NÃO EXECUTAR): a auditoria identificou que esta versão
+-- não suportava múltiplas pausas, abertura manual, políticas por modalidade,
+-- fencing/versionamento das edições, nem autoridade transacional no INSERT do
+-- pedido. A implementação revisada está em:
+--   supabase/migrations/20261117213853_store_operating_hours_and_status.sql
+-- Este arquivo permanece somente como registro histórico da proposta original.
 --
 -- Revisão pós-auditoria independente contemplando:
 -- 1. Consistência relacional estrita entre (tenant_id, store_id) via FK composta em public.stores.

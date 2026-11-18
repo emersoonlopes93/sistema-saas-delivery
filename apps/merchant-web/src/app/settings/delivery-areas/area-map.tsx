@@ -26,26 +26,24 @@ const DEFAULT_FALLBACK_CENTER: [number, number] = [-46.6333, -23.5505];
 const DEFAULT_FALLBACK_ZOOM = 11;
 const STORE_CENTER_ZOOM = 13;
 
-const DEFAULT_OSM_STYLE: maplibregl.StyleSpecification = {
+// No third-party tiles are loaded by this fallback. This keeps the editor
+// usable without disclosing coordinates to an unapproved provider.
+const SAFE_DRAWING_STYLE: maplibregl.StyleSpecification = {
   version: 8,
-  sources: {
-    'osm-basemap': {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      maxzoom: 19,
-      attribution: '© OpenStreetMap contributors',
-    },
-  },
+  sources: {},
   layers: [
     {
-      id: 'osm-basemap-layer',
-      type: 'raster',
-      source: 'osm-basemap',
-      minzoom: 0,
-      maxzoom: 22,
+      id: 'safe-drawing-background',
+      type: 'background',
+      paint: { 'background-color': '#eef2f6' },
     },
   ],
+};
+
+type MapStyleResolution = {
+  style: maplibregl.StyleSpecification;
+  usingCustomStyle: boolean;
+  warning?: string;
 };
 
 export function detectWebGLSupport(): { supported: boolean; reason?: string } {
@@ -74,13 +72,57 @@ export function detectWebGLSupport(): { supported: boolean; reason?: string } {
   }
 }
 
-export function resolveMapStyle(): { style: string | maplibregl.StyleSpecification; usingCustomStyle: boolean } {
+export function resolveMapStyle(): { styleUrl: string | null; providerApproved: boolean } {
   const configuredStyle = process.env.NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL?.trim();
   const providerApproved = process.env.NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED === 'true';
-  if (providerApproved && configuredStyle?.startsWith('https://')) {
-    return { style: configuredStyle, usingCustomStyle: true };
+  return {
+    styleUrl: providerApproved && configuredStyle?.startsWith('https://') ? configuredStyle : null,
+    providerApproved,
+  };
+}
+
+export function isMapLibreStyle(value: unknown): value is maplibregl.StyleSpecification {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as { version?: unknown; sources?: unknown; layers?: unknown };
+  return candidate.version === 8
+    && !!candidate.sources
+    && typeof candidate.sources === 'object'
+    && !Array.isArray(candidate.sources)
+    && Array.isArray(candidate.layers);
+}
+
+export async function loadMapStyle(fetchStyle: typeof fetch = fetch): Promise<MapStyleResolution> {
+  const { styleUrl, providerApproved } = resolveMapStyle();
+  if (!styleUrl) {
+    return {
+      style: SAFE_DRAWING_STYLE,
+      usingCustomStyle: false,
+      warning: providerApproved
+        ? 'O estilo comercial configurado não usa HTTPS. O editor seguro sem mapa-base foi ativado.'
+        : 'Nenhum provedor comercial de mapa foi aprovado. O editor seguro sem mapa-base foi ativado.',
+    };
   }
-  return { style: DEFAULT_OSM_STYLE, usingCustomStyle: false };
+
+  try {
+    const response = await fetchStyle(styleUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const candidate: unknown = await response.json();
+    if (!isMapLibreStyle(candidate)) {
+      throw new Error('JSON não é um Style Specification v8 (sources/layers ausentes)');
+    }
+    return { style: candidate, usingCustomStyle: true };
+  } catch (cause) {
+    const detail = cause instanceof Error && cause.message ? ` (${cause.message})` : '';
+    return {
+      style: SAFE_DRAWING_STYLE,
+      usingCustomStyle: false,
+      warning: `O estilo comercial configurado é inválido ou indisponível${detail}. O editor seguro sem mapa-base continua disponível.`,
+    };
+  }
 }
 
 export function classifyMapError(event: unknown): string {
@@ -97,6 +139,9 @@ export function classifyMapError(event: unknown): string {
   }
   if (status === 401 || status === 403) {
     return `O provedor do mapa recusou a requisição (HTTP ${status}). Verifique a configuração pública do estilo ou continue pelas coordenadas.`;
+  }
+  if (lower.includes('missing required property') && lower.includes('layers')) {
+    return 'O endereço configurado não retornou um estilo MapLibre válido (layers ausente). O editor seguro continua disponível.';
   }
   if (evt.sourceId === 'osm-basemap' || lower.includes('tile')) {
     return 'Não foi possível carregar os tiles do mapa-base (rede indisponível ou bloqueada). O desenho e o formulário de coordenadas continuam funcionando.';
@@ -169,8 +214,12 @@ export default function AreaMap({
 
     let map: maplibregl.Map | undefined;
     let draw: TerraDraw | undefined;
+    let disposed = false;
+    const initialize = async () => {
     try {
-      const { style } = resolveMapStyle();
+      const resolvedStyle = await loadMapStyle();
+      if (disposed || !container.current) return;
+      if (resolvedStyle.warning) setError(resolvedStyle.warning);
       const initialCenter = storeCenter ?? DEFAULT_FALLBACK_CENTER;
       const initialZoom = storeCenter ? STORE_CENTER_ZOOM : DEFAULT_FALLBACK_ZOOM;
       if (storeCenter) hasCenteredRef.current = true;
@@ -179,7 +228,7 @@ export default function AreaMap({
         container: container.current,
         center: initialCenter,
         zoom: initialZoom,
-        style,
+        style: resolvedStyle.style,
       });
       mapRef.current = map;
       map.addControl(new maplibregl.NavigationControl(), 'top-right');
@@ -253,7 +302,10 @@ export default function AreaMap({
       const detail = err instanceof Error && err.message ? `: ${err.message}` : '';
       setError(`Não foi possível inicializar o mapa${detail}. Use o formulário de coordenadas.`);
     }
+    };
+    void initialize();
     return () => {
+      disposed = true;
       draw?.stop();
       map?.remove();
       mapRef.current = null;

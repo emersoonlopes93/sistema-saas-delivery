@@ -166,6 +166,17 @@ export default function SettingsHubPage() {
           </Card>
         </Link>
 
+        {can(Permissions.STORE_SETTINGS_MANAGE) && !!storeId && (
+          <Link href="/settings/hours" className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
+            <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+              <CardContent className="flex h-full flex-col justify-between p-6">
+                <div><div className="flex items-center justify-between gap-3"><span className="grid h-12 w-12 place-items-center rounded-xl bg-violet-500/10 text-violet-600"><Clock className="h-6 w-6" /></span><Badge variant="outline">Operação</Badge></div><h2 className="mt-4 text-lg font-semibold">Horários de funcionamento</h2><p className="mt-1.5 text-sm text-muted-foreground">Turnos, pausas, feriados e abertura, fechamento ou pausa manual da unidade.</p></div>
+                <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground"><span>Autoridade no servidor</span><span className="flex items-center gap-1 text-violet-600 group-hover:underline">Gerenciar<ArrowRight className="h-3.5 w-3.5" /></span></div>
+              </CardContent>
+            </Card>
+          </Link>
+        )}
+
         {can(Permissions.TENANT_MEMBERS_MANAGE) && (
           <Link
             href="/settings/team"
@@ -209,26 +220,6 @@ export default function SettingsHubPage() {
           Recursos Arquiteturais Modelados (Aguardando Liberação de Migração)
         </h3>
         <div className="mt-3 grid gap-5 md:grid-cols-2">
-          {/* Horários de Funcionamento */}
-          <Card className="border border-dashed border-border/80 bg-muted/20">
-            <CardContent className="flex gap-4 p-5">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-                <Clock className="h-5 w-5" />
-              </span>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <h4 className="text-sm font-semibold text-foreground">Horários de funcionamento</h4>
-                  <Badge variant="secondary" className="text-[10px]">
-                    Proposta DDL
-                  </Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Tabela relacional <code className="text-[11px] font-mono text-foreground">store_operating_hours</code> modelada na ADR 012. Permite múltiplos turnos diários, pausas e status operacional dinâmico.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-
           {/* Identidade Visual / Branding */}
           <Card className="border border-dashed border-border/80 bg-muted/20">
             <CardContent className="flex gap-4 p-5">

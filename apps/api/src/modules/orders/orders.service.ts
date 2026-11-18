@@ -122,12 +122,14 @@ export class OrdersService {
 
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
-    const [settings, zones] = await Promise.all([
+    const [settings, zones, operating] = await Promise.all([
       this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
       this.db.from('delivery_zones').select('id,name,fee_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).order('position').order('name'),
+      this.db.rpc('evaluate_store_operating_state', { p_tenant_id: tenant.id, p_store_id: store.id }),
     ]);
-    if (settings.error || zones.error || !settings.data) throw new InternalServerErrorException('Checkout indisponível');
-    return { deliveryEnabled: settings.data.delivery_enabled, pickupEnabled: settings.data.pickup_enabled, payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled }, zones: zones.data ?? [] };
+    if (settings.error || zones.error || operating.error || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
+    const { localDateTime: _volatileLocalDateTime, ...publicOperating } = operating.data as Record<string, unknown>;
+    return { deliveryEnabled: settings.data.delivery_enabled, pickupEnabled: settings.data.pickup_enabled, payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled }, zones: zones.data ?? [], operating: publicOperating };
   }
 
   async autocompletePublicDeliveryAddress(
@@ -407,6 +409,9 @@ export class OrdersService {
     }
     if (error?.message?.includes('coupon_')) {
       throw new ConflictException('O cupom informado não está mais disponível ou atingiu o limite de utilizações.');
+    }
+    if (error?.message?.includes('store_not_accepting_orders')) {
+      throw new ConflictException('A loja não está aceitando pedidos neste momento. Atualize o checkout para consultar o estado atual.');
     }
     if (error) {
       console.error('[OrdersService] create_public_order RPC error:', error.message, error.details, error.hint);

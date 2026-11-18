@@ -1,5 +1,21 @@
 # ROADMAP DE DESENVOLVIMENTO DO PRODUTO
 
+## Sequência comercial oficial — 17/11/2026
+
+| MVP | Objetivo | Estado/gate |
+| --- | --- | --- |
+| **MVP-12** | Estabilização da loja: mapa, horários, status operacional e checkout comercial | Auditoria pré-publicação concluída (18/11/2026); publicada em PR Draft contra `main` (Issue #22); migration não aplicada no DEV e sem promoção Production. |
+| **MVP-13** | Pix dinâmico e gateway de pagamentos | Planejado; depende de provedor, contrato, webhooks assinados, idempotência, reembolso e homologação. |
+| **MVP-14** | Impressão térmica ESC/POS | Planejado; depende de arquitetura de spooler/agente, hardware alvo, filas/retry e testes reais. |
+| **MVP-15** | Super Admin SaaS e cobrança de assinaturas | Planejado; depende de administração global, planos, recorrência, inadimplência, auditoria e suporte seguro. |
+| **MVP-16** | Homologação comercial e preparação de lançamento | Planejado; depende de QA ponta a ponta, piloto, observabilidade, segurança/LGPD e restore testado. |
+
+Trilhas preservadas e pausadas:
+
+- **99Food (MVP-10 a 10.4):** aceite funcional registrado, mas PR #19 ainda Draft. Retomar merge somente após comprovar webhook oficial/legado, worker multi-instância, documentação, CI e impacto de publicação. Evolução Financial API depende de contratos e credenciais oficiais.
+- **iFood (MVP-11.0/11.1):** PR #20 Draft e dependente do #19; migration #34 segue fora do DEV. Retomar quando houver comprovação oficial e auditável da associação tenant/store → merchant, credenciais de teste e contratos Events/Order confirmados.
+- Nenhuma funcionalidade adiada foi removida: pagamentos online, impressão, administração SaaS, branding, integrações, aplicativo de entregador e IA permanecem no planejamento histórico abaixo.
+
 ## Estado Atual Consolidado (13/11/2026)
 
 | Estado | Entrega |

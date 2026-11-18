@@ -1,5 +1,17 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-12 — estabilização comercial (auditoria pré-publicação de 18/11/2026)
+
+Trabalho preparado e auditado na branch `feat/mvp12-commercial-readiness`, criada de `main` em `4762fa4f5b92e8faf3e70ddb04beee006e66eb19`, publicado em PR Draft contra `main` (Issue #22) para auditoria independente. Não houve merge, deploy Production, backfill ou migration remota nesta etapa.
+
+- **99Food:** o aceite funcional do proprietário para o MVP-10.4 foi registrado, mas o PR #19 permanece Draft e sem merge. O merge está bloqueado porque ainda não há evidência conclusiva do webhook oficial/compatibilidade com o aplicativo legado, segurança do worker em múltiplas instâncias, CI final e ausência de efeitos Production. O PR #20 permanece Draft, dependente do #19 e não foi alterado.
+- **Mapa:** a variável aprovada apontava para um endpoint de geocodificação, não para um Style JSON MapLibre; a resposta não possui `layers`. O editor agora valida `version`, `sources` e `layers`, informa a configuração inválida e usa somente um estilo local neutro para manter desenho/edição disponíveis, sem enviar localização a tiles públicos e sem habilitar `GEOGRAPHIC`.
+- **Horários:** preparada a migration local `20261117213853_store_operating_hours_and_status.sql`, API protegida, contratos e painel. O modelo cobre múltiplos turnos, virada de dia, pausas, exceções, fuso, abertura/fechamento manual, pausa e políticas distintas para delivery/retirada. A decisão final de aceitar pedido do storefront ocorre no banco, sob advisory lock e versão otimista; agendamento futuro continua explicitamente não suportado.
+- **Validação:** build monorepo aprovado; testes offline aprovados (utils 5/5, contracts 40/40, permissions 11/11, API 155/155, migration gate 7/7); migration e concorrência aprovadas em PostgreSQL 17.11 descartável; E2E reais de mapa, checkout e horários aprovados conforme `docs/MVP12_COMMERCIAL_READINESS.md`.
+- **Estado:** implementação local apta para auditoria, mas bloqueada para Production até revisão/commit autorizados, aplicação controlada da migration, publicação separada e homologação comercial.
+
+Detalhes, lacunas, responsáveis e critérios de retomada: `docs/MVP12_COMMERCIAL_READINESS.md`.
+
 ## MVP-10 (Hub de Integrações Externas — Prioridade 99Food) — 13/11/2026
 
 Incremento implementado e validado localmente na branch `feat/mvp10-integrations-99food` (Draft PR contra `main`; migration ainda não aplicada no Supabase Cloud DEV):
