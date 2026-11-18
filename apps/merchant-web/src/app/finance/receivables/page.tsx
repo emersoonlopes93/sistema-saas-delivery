@@ -34,8 +34,10 @@ const RECEIVABLE_STATUS_LABELS: Record<string, string> = {
   pending: 'Pendente',
   paid: 'Recebido',
   partially_received: 'Parcialmente recebido',
+  refund_pending: 'Estorno pendente',
   refunded: 'Estornado',
   canceled: 'Cancelado',
+  unknown: 'Não informado',
 };
 
 function ReceivablesContent() {
@@ -293,6 +295,7 @@ function ReceivablesContent() {
             <option value="all">Todos os status</option>
             <option value="pending">Pendente</option>
             <option value="paid">Recebido</option>
+            <option value="refund_pending">Estorno pendente</option>
             <option value="refunded">Estornado</option>
             <option value="canceled">Cancelado</option>
           </select>
@@ -341,7 +344,15 @@ function ReceivablesContent() {
                         {formatCentsBRL(item.pendingAmountCents)}
                       </td>
                       <td className="px-4 py-3">
-                        <Badge variant={item.status === 'paid' ? 'default' : 'secondary'}>
+                        <Badge
+                          variant={
+                            item.status === 'paid'
+                              ? 'default'
+                              : item.status === 'refund_pending'
+                                ? 'destructive'
+                                : 'secondary'
+                          }
+                        >
                           {RECEIVABLE_STATUS_LABELS[item.status] ?? item.status}
                         </Badge>
                       </td>
@@ -383,8 +394,8 @@ function ReceivablesContent() {
       </Card>
 
       {selected && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="max-h-[92dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6">
             <div className="flex items-start justify-between">
               <div>
                 <h2 className="text-lg font-semibold">{selected.description}</h2>
@@ -396,6 +407,15 @@ function ReceivablesContent() {
                 Fechar
               </Button>
             </div>
+            {(selected.status === 'refund_pending' ||
+              selected.externalPaymentStatus === 'refund_pending' ||
+              selected.financialReconciliationStatus === 'refund_pending') && (
+              <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                Pedido cancelado com estorno pendente (<code>refund_pending</code>). Nenhuma saída de
+                caixa foi gerada automaticamente até confirmação oficial do marketplace ou devolução
+                registrada no caixa.
+              </p>
+            )}
             <div>
               <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2">
                 Histórico de eventos financeiros
@@ -422,8 +442,8 @@ function ReceivablesContent() {
       )}
 
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold mb-3">Novo Recebível Avulso</h2>
             <form onSubmit={(e) => void handleCreateManual(e)} className="space-y-3">
               <div>
@@ -474,8 +494,8 @@ function ReceivablesContent() {
       )}
 
       {settling && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold mb-2">Registrar Recebimento Avulso</h2>
             <form onSubmit={(e) => void handleSettleManual(e)} className="space-y-3">
               <div>

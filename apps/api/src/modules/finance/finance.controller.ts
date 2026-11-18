@@ -9,8 +9,11 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   cancelFinanceItemSchema,
   createFinanceCategorySchema,
@@ -33,6 +36,12 @@ import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissi
 import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { FinanceService } from './finance.service.js';
+import {
+  MarketplaceStatementsService,
+  StatementAdapterKind,
+  StatementProvider,
+} from './marketplace-statements.service.js';
+import { MAX_STATEMENT_FILE_BYTES } from './statement-file-validator.js';
 
 function parseOrThrow<T>(schema: { safeParse: (d: unknown) => any }, data: unknown, msg: string): T {
   const parsed = schema.safeParse(data);
@@ -46,7 +55,10 @@ function parseOrThrow<T>(schema: { safeParse: (d: unknown) => any }, data: unkno
 @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard)
 @RequireModule('finance')
 export class FinanceController {
-  constructor(private readonly financeService: FinanceService) {}
+  constructor(
+    private readonly financeService: FinanceService,
+    private readonly marketplaceStatements: MarketplaceStatementsService,
+  ) {}
 
   @Get('overview')
   @RequirePermissions(Permissions.FINANCE_VIEW)
@@ -221,6 +233,115 @@ export class FinanceController {
   getDre(@Req() req: any, @Query() query: Record<string, unknown>) {
     const parsed = parseOrThrow(financePeriodQuerySchema, query, 'Parâmetros de período inválidos');
     return this.financeService.getDre(req.tenant.id, req.store.id, parsed as any);
+  }
+
+  @Get('marketplace-statements')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  listMarketplaceStatements(@Req() req: any, @Query('limit') limitRaw?: string, @Query('offset') offsetRaw?: string) {
+    const limit = limitRaw === undefined ? 25 : Number(limitRaw);
+    const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0) {
+      throw new BadRequestException('Paginação inválida.');
+    }
+    return this.marketplaceStatements.listMarketplaceStatements(req.tenant.id, req.store.id, limit, offset);
+  }
+
+  @Get('marketplace-statements/sessions/:id')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  getMarketplaceImportSessionStatus(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.marketplaceStatements.getImportSessionStatus(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      id,
+    );
+  }
+
+  @Get('marketplace-statements/:id')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  getMarketplaceStatementDetail(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('limit') limitRaw?: string,
+    @Query('offset') offsetRaw?: string,
+  ) {
+    const limit = limitRaw === undefined ? 25 : Number(limitRaw);
+    const offset = offsetRaw === undefined ? 0 : Number(offsetRaw);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0) {
+      throw new BadRequestException('Paginação inválida.');
+    }
+    return this.marketplaceStatements.getMarketplaceStatementDetail(
+      req.tenant.id,
+      req.store.id,
+      id,
+      limit,
+      offset,
+    );
+  }
+
+  @Post('marketplace-statements/validate-file')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_STATEMENT_FILE_BYTES, files: 1 } }),
+  )
+  validateMarketplaceStatementFile(
+    @Body() body: Record<string, unknown>,
+    @UploadedFile() file?: { buffer?: Buffer; originalname?: string; mimetype?: string; size?: number },
+  ) {
+    const provider = body?.provider === 'ifood' ? 'ifood' : '99food';
+    const adapterKind: StatementAdapterKind =
+      body?.adapterKind === '99food_csv'
+        ? '99food_csv'
+        : body?.adapterKind === 'canonical_statement_v1'
+          ? 'canonical_statement_v1'
+          : '99food_xlsx';
+    return this.marketplaceStatements.validateUploadedStatementFile(
+      provider as StatementProvider,
+      adapterKind,
+      file,
+    );
+  }
+
+  @Post('marketplace-statements/99food-xlsx/preview')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_STATEMENT_FILE_BYTES, files: 1 } }),
+  )
+  previewNinetyNineFoodXlsx(
+    @Req() req: any,
+    @UploadedFile() file?: { buffer?: Buffer; originalname?: string; mimetype?: string; size?: number },
+  ) {
+    return this.marketplaceStatements.previewNinetyNineFoodXlsxUpload(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      file,
+    );
+  }
+
+  @Post('marketplace-statements/preview')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  previewMarketplaceStatement(@Req() req: any, @Body() body: unknown) {
+    return this.marketplaceStatements.previewFromHttpRequest(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      body,
+    );
+  }
+
+  @Post('marketplace-statements/confirm')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  confirmMarketplaceStatement(@Req() req: any, @Body() body: unknown) {
+    return this.marketplaceStatements.confirmFromHttpRequest(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      body,
+    );
   }
 }
 

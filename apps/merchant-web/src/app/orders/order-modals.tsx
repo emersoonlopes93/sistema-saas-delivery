@@ -4,20 +4,47 @@ import * as React from 'react';
 import { Badge, Button, Input, Label, ModalForm } from '@saas/ui';
 import {
   canAssignDriverToOrder,
+  getMarketplaceProviderLabel,
+  resolveOrderDeliveryOwnership,
   DELIVERY_AVAILABILITY_LABELS,
   type DeliveryDriverSummary,
   type OrderOperationalStatus,
 } from '@saas/contracts';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import {
   canCancelOrder,
   formatAddressLine,
   formatMoney,
+  formatOperationalPaymentPresentation,
+  formatPendingCatalogSummary,
+  formatShortDateTimeBR,
+  formatSimpleOrderTimeline,
   getNextActionMeta,
   ORDER_STATUS_LABELS,
-  PAYMENT_METHOD_LABELS,
-  PAYMENT_STATUS_LABELS,
   type OrderRecord,
 } from './order-kanban';
+
+const UNKNOWN_PLATFORM_LABEL = 'Não informado pela plataforma';
+
+function formatMoneyOrUnknown(cents?: number | null): string {
+  if (typeof cents !== 'number' || !Number.isFinite(cents)) {
+    return UNKNOWN_PLATFORM_LABEL;
+  }
+  return formatMoney(cents);
+}
+
+function formatProvenanceBadgeLabel(source?: string | null): string {
+  if (source === 'official_statement_import' || source === 'official_financial_api') {
+    return 'Extrato oficial';
+  }
+  if (source === 'official_order_api') {
+    return 'API oficial';
+  }
+  if (source === 'internally_calculated') {
+    return 'Cálculo interno';
+  }
+  return 'Indisponível';
+}
 
 type OrderDetailModalProps = {
   detail: OrderRecord | null;
@@ -25,10 +52,18 @@ type OrderDetailModalProps = {
   canUpdateStatus: boolean;
   canCancel: boolean;
   canDispatchDeliveries?: boolean;
+  canResolveUnmapped?: boolean;
+  canViewFinance?: boolean;
+  financeEnabled?: boolean;
   onClose: () => void;
   onTransition: (order: OrderRecord, nextStatus: OrderOperationalStatus) => void;
   onRequestCancel: (order: OrderRecord) => void;
   onRequestAssignDriver?: (order: OrderRecord) => void;
+  onRequestResolveUnmapped?: (order: OrderRecord) => void;
+  onUpdateDeliveryOwnership?: (
+    order: OrderRecord,
+    deliveryOwnership: 'merchant' | 'marketplace',
+  ) => void;
 };
 
 export function OrderDetailModal({
@@ -37,17 +72,51 @@ export function OrderDetailModal({
   canUpdateStatus,
   canCancel,
   canDispatchDeliveries = false,
+  canResolveUnmapped = false,
+  canViewFinance = false,
+  financeEnabled = true,
   onClose,
   onTransition,
   onRequestCancel,
   onRequestAssignDriver,
+  onRequestResolveUnmapped,
+  onUpdateDeliveryOwnership,
 }: OrderDetailModalProps) {
+  const [financeExpanded, setFinanceExpanded] = React.useState(false);
+  const [historyExpanded, setHistoryExpanded] = React.useState(false);
+
+  React.useEffect(() => {
+    setFinanceExpanded(false);
+    setHistoryExpanded(false);
+  }, [detail?.id]);
+
   const nextAction = detail ? getNextActionMeta(detail) : null;
   const cancellable = detail ? canCancelOrder(detail) : false;
   const assignable = detail ? canAssignDriverToOrder(detail) : false;
   const addressLine = detail ? formatAddressLine(detail.delivery_address) : '';
   const assignedDriverName =
     detail?.assigned_driver?.full_name || detail?.assigned_driver?.email || null;
+  const deliveryOwnership = detail ? resolveOrderDeliveryOwnership(detail) : null;
+  const providerOrigin = detail
+    ? (detail.external_provider ??
+        (detail.source === '99food' || detail.source === 'ifood' ? detail.source : null))
+    : null;
+  const providerLabel = getMarketplaceProviderLabel(providerOrigin);
+  const isMarketplaceOrder = Boolean(providerOrigin);
+  const pendingCatalogLabel = detail ? formatPendingCatalogSummary(detail) : null;
+  const paymentInfo = detail ? formatOperationalPaymentPresentation(detail) : null;
+  const timeline = detail ? formatSimpleOrderTimeline(detail) : [];
+
+  const commissionCents = detail
+    ? (detail.platform_commission_cents ?? detail.platform_fee_cents ?? null)
+    : null;
+  const payoutCents = detail
+    ? (detail.confirmed_payout_cents ?? detail.expected_payout_cents ?? detail.platform_net_cents ?? null)
+    : null;
+  const payoutLabel =
+    detail?.confirmed_payout_cents != null
+      ? 'Repasse líquido confirmado'
+      : 'Repasse estimado à loja';
 
   return (
     <ModalForm
@@ -57,105 +126,265 @@ export function OrderDetailModal({
       }}
       title={detail ? `Pedido #${detail.order_number}` : ''}
       submitLabel="Fechar"
+      hideCancelButton
+      disableDirtyGuard
       maxWidth="lg"
       onSubmit={(e) => {
         e.preventDefault();
         onClose();
       }}
     >
-      {detail && (
+      {detail && paymentInfo && (
         <div className="space-y-4 text-sm">
+          {/* 1. Cabeçalho operacional */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge variant={detail.operational_status === 'canceled' ? 'destructive' : 'outline'}>
-              {ORDER_STATUS_LABELS[detail.operational_status]}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={detail.operational_status === 'canceled' ? 'destructive' : 'outline'}>
+                {ORDER_STATUS_LABELS[detail.operational_status]}
+              </Badge>
+              {providerLabel && (
+                <Badge className="bg-amber-400 font-bold text-slate-950 hover:bg-amber-400">
+                  {providerLabel}
+                  {detail.external_display_id ? ` · #${detail.external_display_id}` : ''}
+                </Badge>
+              )}
+            </div>
             <span className="text-xs text-muted-foreground">
-              {new Date(detail.created_at).toLocaleString('pt-BR')}
+              {formatShortDateTimeBR(detail.created_at) ||
+                new Date(detail.created_at).toLocaleString('pt-BR')}
             </span>
           </div>
 
-          <div className="space-y-1 rounded-lg border border-border/70 bg-muted/30 p-3">
-            <p className="font-medium text-foreground">
-              {detail.customer_name} · {detail.fulfillment_type === 'delivery' ? 'Entrega' : 'Retirada'}
-            </p>
-            {detail.customer_phone && (
-              <p className="text-xs text-muted-foreground">Telefone: {detail.customer_phone}</p>
-            )}
-            {detail.delivery_zone_name && (
-              <p className="text-xs text-muted-foreground">Região: {detail.delivery_zone_name}</p>
-            )}
-            {addressLine && (
-              <p className="text-xs text-muted-foreground">Endereço: {addressLine}</p>
-            )}
-            {detail.delivery_address?.reference && (
-              <p className="text-xs text-muted-foreground">
-                Referência: {detail.delivery_address.reference}
-              </p>
-            )}
-            {detail.notes && (
-              <p className="text-xs text-foreground">Observações: {detail.notes}</p>
-            )}
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>
-                Pagamento:{' '}
-                {detail.payment_method
-                  ? (PAYMENT_METHOD_LABELS[detail.payment_method] ?? detail.payment_method)
-                  : 'Não informado'}{' '}
-                · {PAYMENT_STATUS_LABELS[detail.payment_status] ?? detail.payment_status}
+          <div className="space-y-1.5 rounded-xl border border-border/80 bg-muted/30 p-3.5">
+            <p className="font-semibold text-foreground">{detail.customer_name}</p>
+            <p className="text-xs text-muted-foreground">
+              Telefone:{' '}
+              <span className="text-foreground">
+                {detail.customer_phone ? detail.customer_phone : UNKNOWN_PLATFORM_LABEL}
               </span>
-              <a
-                href={`/payments?search=${encodeURIComponent(detail.order_number)}`}
-                className="font-medium text-primary hover:underline"
-              >
-                Central de pagamentos &rarr;
-              </a>
-            </div>
-            {detail.fulfillment_type === 'delivery' && (
-              <p className="text-xs text-muted-foreground">
-                Entregador:{' '}
-                <strong className="text-foreground">
-                  {assignedDriverName || 'Aguardando atribuição'}
-                </strong>
+            </p>
+            {detail.notes && (
+              <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-950 dark:text-amber-200">
+                Obs. do cliente: {detail.notes}
               </p>
             )}
           </div>
 
-          <div className="space-y-2">
-            <p className="font-semibold text-foreground">Itens</p>
-            {detail.order_items?.map((item, idx) => (
-              <div key={item.id ?? `${detail.id}-item-${idx}`} className="border-b border-border/50 pb-2 last:border-b-0 last:pb-0">
-                <div className="flex justify-between gap-2">
-                  <span>
-                    {item.quantity}× {item.product_name}
-                    {item.variant_name ? ` · ${item.variant_name}` : ''}
-                  </span>
-                  {typeof item.total_cents === 'number' && (
-                    <span className="font-medium">{formatMoney(item.total_cents)}</span>
-                  )}
+          {/* 2. Itens do pedido */}
+          <div className="space-y-2.5 rounded-xl border border-border/80 bg-card p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-foreground">Itens do pedido</p>
+              {typeof detail.total_cents === 'number' && (
+                <span className="text-xs font-semibold text-foreground">
+                  Total: {formatMoney(detail.total_cents)}
+                </span>
+              )}
+            </div>
+
+            {pendingCatalogLabel && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-medium text-amber-900 dark:text-amber-200">
+                    Vinculação de catálogo pendente · {pendingCatalogLabel}
+                  </p>
+                  <p className="text-muted-foreground">
+                    O pedido continua liberado para preparo e entrega. Associe ao cardápio quando quiser atualizar o estoque.
+                  </p>
                 </div>
-                {item.order_item_modifiers?.map((modifier) => (
-                  <p key={modifier.id} className="pl-3 text-xs text-muted-foreground">
-                    + {modifier.quantity || 1} {modifier.modifier_name || modifier.name}
-                  </p>
-                ))}
-                {item.notes && (
-                  <p className="pl-3 text-xs italic text-amber-700 dark:text-amber-400">
-                    Obs: {item.notes}
-                  </p>
+                {canResolveUnmapped && onRequestResolveUnmapped && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onRequestResolveUnmapped(detail)}
+                  >
+                    Associar produto
+                  </Button>
                 )}
               </div>
-            ))}
+            )}
+
+            <div className="space-y-2">
+              {detail.order_items?.map((item, idx) => (
+                <div
+                  key={item.id ?? `${detail.id}-item-${idx}`}
+                  className="border-b border-border/50 pb-2 last:border-b-0 last:pb-0"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="font-medium text-foreground">
+                        {item.quantity}× {item.product_name}
+                        {item.variant_name ? ` · ${item.variant_name}` : ''}
+                      </p>
+                      {item.is_unmapped && (
+                        <span className="inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                          Aguardando associação no cardápio
+                        </span>
+                      )}
+                    </div>
+                    {typeof item.total_cents === 'number' && (
+                      <span className="shrink-0 font-medium text-foreground">
+                        {formatMoney(item.total_cents)}
+                      </span>
+                    )}
+                  </div>
+                  {item.order_item_modifiers?.map((modifier) => (
+                    <p key={modifier.id} className="pl-3 text-xs text-muted-foreground">
+                      + {modifier.quantity || 1} {modifier.modifier_name || modifier.name}
+                    </p>
+                  ))}
+                  {item.notes && (
+                    <p className="pl-3 text-xs italic text-amber-700 dark:text-amber-400">
+                      Obs: {item.notes}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
 
-          <div className="flex items-center justify-between border-t border-border pt-2">
-            <span className="text-xs text-muted-foreground">
-              {typeof detail.delivery_fee_cents === 'number' && detail.delivery_fee_cents > 0
-                ? `Taxa de entrega: ${formatMoney(detail.delivery_fee_cents)}`
-                : 'Total do pedido'}
-            </span>
-            <b className="text-base text-foreground">{formatMoney(detail.total_cents)}</b>
+          {/* 3. Entrega / Retirada */}
+          <div className="space-y-2 rounded-xl border border-border/80 bg-muted/20 p-3.5">
+            <p className="font-semibold text-foreground">
+              {detail.fulfillment_type === 'delivery' ? 'Entrega' : 'Retirada na loja'}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Modalidade:{' '}
+              <strong className="text-foreground">
+                {detail.fulfillment_type === 'delivery' ? 'Delivery' : 'Retirada no balcão'}
+              </strong>
+            </p>
+            {detail.fulfillment_type === 'delivery' && (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  Responsabilidade logística:{' '}
+                  <strong className="text-foreground">
+                    {deliveryOwnership === 'marketplace'
+                      ? `Entrega parceira ${providerLabel ?? 'da plataforma'}`
+                      : deliveryOwnership === 'merchant'
+                        ? 'Entrega própria da loja'
+                        : 'Aguardando confirmação logística'}
+                  </strong>
+                </p>
+                {deliveryOwnership === 'unknown' && (
+                  <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs">
+                    <p className="font-medium text-amber-900 dark:text-amber-200">
+                      Confirme quem realiza esta entrega antes de despachar ou atribuir entregador:
+                    </p>
+                    {canUpdateStatus &&
+                      onUpdateDeliveryOwnership &&
+                      detail.operational_status !== 'delivered' &&
+                      detail.operational_status !== 'canceled' && (
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => onUpdateDeliveryOwnership(detail, 'merchant')}
+                          >
+                            Entrega própria da loja
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => onUpdateDeliveryOwnership(detail, 'marketplace')}
+                          >
+                            Entrega parceira ({providerLabel ?? 'Plataforma'})
+                          </Button>
+                        </div>
+                      )}
+                  </div>
+                )}
+                {detail.delivery_zone_name && (
+                  <p className="text-xs text-muted-foreground">
+                    Região: <span className="text-foreground">{detail.delivery_zone_name}</span>
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Endereço:{' '}
+                  <span className="text-foreground">
+                    {detail.delivery_address?.privacyProtected && !addressLine
+                      ? 'Endereço protegido pela plataforma'
+                      : addressLine || UNKNOWN_PLATFORM_LABEL}
+                  </span>
+                </p>
+                {detail.delivery_address?.reference && (
+                  <p className="text-xs text-muted-foreground">
+                    Referência: <span className="text-foreground">{detail.delivery_address.reference}</span>
+                  </p>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Entregador:{' '}
+                  <strong className="text-foreground">
+                    {assignedDriverName ||
+                      (deliveryOwnership === 'marketplace'
+                        ? `Entregador parceiro ${providerLabel ?? 'da plataforma'}`
+                        : deliveryOwnership === 'unknown'
+                          ? 'Aguardando definição logística'
+                          : 'Aguardando atribuição')}
+                  </strong>
+                </p>
+              </>
+            )}
           </div>
 
+          {/* 4. Pagamento operacional */}
+          <div className="space-y-2 rounded-xl border border-border/80 bg-muted/20 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-foreground">Pagamento operacional</p>
+              <a
+                href={`/payments?search=${encodeURIComponent(detail.order_number)}`}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                Central de pagamentos →
+              </a>
+            </div>
+            <div className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+              <p>
+                Forma / canal:{' '}
+                <strong className="text-foreground">{paymentInfo.channelLabel}</strong>
+              </p>
+              <p>
+                Status:{' '}
+                <strong className="text-foreground">{paymentInfo.statusLabel}</strong>
+              </p>
+            </div>
+            <div
+              className={
+                paymentInfo.alreadyPaidOnline
+                  ? 'rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-900 dark:text-emerald-200'
+                  : 'rounded-lg border border-border bg-card px-3 py-2 text-xs font-medium text-foreground'
+              }
+            >
+              {paymentInfo.collectInstruction}
+            </div>
+            {detail.payment_status === 'paid' &&
+              detail.operational_status === 'canceled' &&
+              (detail.financial_reconciliation_status === 'refund_pending' ||
+                detail.external_payment_status === 'refund_pending') && (
+                <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
+                  Pedido cancelado após pagamento confirmado na loja. Registre a devolução na Central
+                  de Pagamentos somente após reembolsar o cliente.
+                </p>
+              )}
+            {detail.payment_status !== 'paid' &&
+              detail.operational_status === 'canceled' &&
+              (detail.external_payment_status === 'refund_pending' ||
+                detail.financial_reconciliation_status === 'refund_pending') && (
+                <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-900 dark:text-amber-200">
+                  Pedido pago online e cancelado sem comprovação automática de estorno pela plataforma.
+                  Nenhum estorno automático foi lançado no caixa da loja.
+                </p>
+              )}
+          </div>
+
+          {/* 5. Ações operacionais */}
           {((nextAction && canUpdateStatus) ||
             (assignable && canDispatchDeliveries && onRequestAssignDriver) ||
             (cancellable && canCancel)) && (
@@ -166,6 +395,7 @@ export function OrderDetailModal({
                   size="sm"
                   disabled={busy}
                   onClick={() => onTransition(detail, nextAction.nextStatus)}
+                  className="w-full sm:w-auto"
                 >
                   {busy ? 'Atualizando...' : nextAction.label}
                 </Button>
@@ -177,6 +407,7 @@ export function OrderDetailModal({
                   variant="outline"
                   disabled={busy}
                   onClick={() => onRequestAssignDriver(detail)}
+                  className="w-full sm:w-auto"
                 >
                   {detail.assigned_driver_id ? 'Reatribuir entregador' : 'Atribuir entregador'}
                 </Button>
@@ -188,6 +419,7 @@ export function OrderDetailModal({
                   variant="destructive"
                   disabled={busy}
                   onClick={() => onRequestCancel(detail)}
+                  className="w-full sm:w-auto"
                 >
                   {detail.operational_status === 'pending' ? 'Recusar pedido' : 'Cancelar pedido'}
                 </Button>
@@ -195,21 +427,239 @@ export function OrderDetailModal({
             </div>
           )}
 
-          <div className="space-y-1 border-t border-border pt-2">
-            <p className="font-semibold text-foreground">Histórico</p>
-            {detail.order_status_history?.length ? (
-              detail.order_status_history.map((history) => (
-                <p key={history.id} className="text-xs text-muted-foreground">
-                  {history.previous_status
-                    ? ORDER_STATUS_LABELS[history.previous_status]
-                    : 'Criado'}{' '}
-                  → {ORDER_STATUS_LABELS[history.new_status]} ·{' '}
-                  {new Date(history.created_at).toLocaleString('pt-BR')}
-                  {history.reason ? ` · ${history.reason}` : ''}
-                </p>
-              ))
-            ) : (
-              <p className="text-xs text-muted-foreground">Sem registros de transição.</p>
+          {/* Seção gerencial colapsada por padrão e restrita a quem possui FINANCE_VIEW */}
+          {canViewFinance && (
+            <div className="rounded-xl border border-border/80 bg-muted/15">
+              <button
+                type="button"
+                aria-expanded={financeExpanded}
+                onClick={() => setFinanceExpanded((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-foreground transition hover:bg-muted/30"
+              >
+                <span>Detalhes financeiros e repasse</span>
+                {financeExpanded ? (
+                  <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                )}
+              </button>
+              {financeExpanded && (
+                <div className="space-y-3 border-t border-border/70 px-3.5 py-3 text-xs text-muted-foreground">
+                  {/* Bloco 1: Resumo comercial do pedido */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">
+                      Resumo do pedido
+                    </p>
+                    {typeof detail.subtotal_cents === 'number' && (
+                      <div className="flex justify-between gap-2">
+                        <span>Valor bruto dos itens</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoney(detail.subtotal_cents)}
+                        </span>
+                      </div>
+                    )}
+                    {typeof detail.discount_cents === 'number' && detail.discount_cents > 0 && (
+                      <div className="flex justify-between gap-2">
+                        <span>Desconto total / cupom</span>
+                        <span className="font-medium text-foreground">
+                          -{formatMoney(detail.discount_cents)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-2">
+                      <span>Taxa de entrega</span>
+                      <span className="font-medium text-foreground">
+                        {typeof detail.delivery_fee_cents === 'number'
+                          ? formatMoney(detail.delivery_fee_cents)
+                          : UNKNOWN_PLATFORM_LABEL}
+                      </span>
+                    </div>
+                    {typeof detail.service_fee_cents === 'number' && (
+                      <div className="flex justify-between gap-2">
+                        <span>Taxa de serviço do app</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoney(detail.service_fee_cents)}
+                        </span>
+                      </div>
+                    )}
+                    {typeof detail.customer_paid_cents === 'number' && (
+                      <div className="flex justify-between gap-2">
+                        <span>Valor pago pelo cliente (oficial)</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoney(detail.customer_paid_cents)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-2 pt-0.5 text-foreground">
+                      <span className="font-medium">Total do pedido</span>
+                      <b>{formatMoney(detail.total_cents)}</b>
+                    </div>
+                  </div>
+
+                  {/* Bloco 2: Demonstrativo do marketplace */}
+                  {isMarketplaceOrder && (
+                    <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">
+                        Demonstrativo do marketplace
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Comissão marketplace{' '}
+                          {commissionCents !== null && (
+                            <span className="text-[10px] text-muted-foreground">
+                              ({formatProvenanceBadgeLabel(detail.financial_provenance?.platform_commission?.source)})
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-medium text-foreground">
+                          {commissionCents !== null ? `-${formatMoney(commissionCents)}` : UNKNOWN_PLATFORM_LABEL}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Processamento de pagamento{' '}
+                          {typeof detail.payment_processing_fee_cents === 'number' && (
+                            <span className="text-[10px] text-muted-foreground">
+                              ({formatProvenanceBadgeLabel(detail.financial_provenance?.payment_processing_fee?.source)})
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-medium text-foreground">
+                          {typeof detail.payment_processing_fee_cents === 'number'
+                            ? `-${formatMoney(detail.payment_processing_fee_cents)}`
+                            : 'Aguardando extrato oficial'}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Logística de entrega{' '}
+                          {typeof detail.platform_logistics_cost_cents === 'number' && (
+                            <span className="text-[10px] text-muted-foreground">
+                              ({formatProvenanceBadgeLabel(detail.financial_provenance?.logistics_cost?.source)})
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-medium text-foreground">
+                          {typeof detail.platform_logistics_cost_cents === 'number'
+                            ? `-${formatMoney(detail.platform_logistics_cost_cents)}`
+                            : UNKNOWN_PLATFORM_LABEL}
+                        </span>
+                      </div>
+                      {(typeof detail.merchant_item_discount_cents === 'number' ||
+                        typeof detail.merchant_funded_discount_cents === 'number') && (
+                        <div className="flex justify-between gap-2">
+                          <span>Subsídio da loja em produtos</span>
+                          <span className="font-medium text-foreground">
+                            -
+                            {formatMoney(
+                              detail.merchant_item_discount_cents ??
+                                detail.merchant_funded_discount_cents ??
+                                0,
+                            )}
+                          </span>
+                        </div>
+                      )}
+                      {typeof detail.merchant_delivery_subsidy_cents === 'number' && (
+                        <div className="flex justify-between gap-2">
+                          <span>Subsídio líquido da loja no frete</span>
+                          <span className="font-medium text-foreground">
+                            -{formatMoney(detail.merchant_delivery_subsidy_cents)}
+                          </span>
+                        </div>
+                      )}
+                      {typeof detail.platform_adjustments_cents === 'number' && (
+                        <div className="flex justify-between gap-2">
+                          <span>Ajustes / estornos oficiais</span>
+                          <span className="font-medium text-foreground">
+                            {formatMoney(detail.platform_adjustments_cents)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Bloco 3: Recebimento e liquidação */}
+                  {isMarketplaceOrder && (
+                    <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-foreground/80">
+                        Recebimento
+                      </p>
+                      <div className="flex justify-between gap-2">
+                        <span>{payoutLabel}</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoneyOrUnknown(payoutCents)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Ganho demonstrado (extrato)</span>
+                        <span className="font-medium text-foreground">
+                          {formatMoneyOrUnknown(detail.demonstrated_payout_cents)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span>Repasse liquidado (lote)</span>
+                        <span className="font-semibold text-foreground">
+                          {formatMoneyOrUnknown(detail.confirmed_payout_cents)}
+                        </span>
+                      </div>
+                      {(detail.settlement_batch_ref || detail.settled_at) && (
+                        <div className="flex flex-wrap justify-between gap-2 text-[11px]">
+                          <span>Lote / liquidação</span>
+                          <span className="text-foreground">
+                            {detail.settlement_batch_ref ?? '—'}
+                            {detail.settled_at
+                              ? ` · ${formatShortDateTimeBR(detail.settled_at)}`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
+                      <p className="rounded-md border border-border/70 bg-muted/30 p-2 text-[11px] leading-relaxed text-muted-foreground">
+                        Ganhos demonstrados no pedido/extrato não equivalem a transferência bancária
+                        liquidada. Valores não informados permanecem ocultos até evidência oficial.
+                      </p>
+                    </div>
+                  )}
+                  {!financeEnabled && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Módulo Financeiro gerencial não habilitado no plano atual; exibindo resumo do pedido.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Histórico operacional colapsado por padrão e sem jargões técnicos */}
+          <div className="rounded-xl border border-border/80 bg-muted/15">
+            <button
+              type="button"
+              aria-expanded={historyExpanded}
+              onClick={() => setHistoryExpanded((prev) => !prev)}
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-foreground transition hover:bg-muted/30"
+            >
+              <span>Histórico do pedido</span>
+              {historyExpanded ? (
+                <ChevronDown className="h-4 w-4 text-muted-foreground" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-muted-foreground" />
+              )}
+            </button>
+            {historyExpanded && (
+              <div className="space-y-1.5 border-t border-border/70 px-3.5 py-3">
+                {timeline.length > 0 ? (
+                  timeline.map((entry) => (
+                    <div
+                      key={entry.key}
+                      className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+                    >
+                      <span className="font-medium text-foreground">{entry.label}</span>
+                      <span>{entry.timestampLabel}</span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-muted-foreground">Sem movimentações registradas.</p>
+                )}
+              </div>
             )}
           </div>
         </div>

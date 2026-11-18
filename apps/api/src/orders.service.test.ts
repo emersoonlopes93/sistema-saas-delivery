@@ -92,6 +92,7 @@ function createFakeDatabase() {
   const profiles = [
     { id: USERS.driver.id, full_name: 'Carlos Eduardo Motorista', email: USERS.driver.email },
   ];
+  const orderDriverAssignments: Record<string, unknown>[] = [];
 
   const orders: StoredOrder[] = [
     {
@@ -224,6 +225,7 @@ function createFakeDatabase() {
         }
         if (table === 'orders') return orders as unknown as Record<string, unknown>[];
         if (table === 'profiles') return profiles as unknown as Record<string, unknown>[];
+        if (table === 'order_driver_assignments') return orderDriverAssignments;
         return [];
       };
 
@@ -283,6 +285,9 @@ function createFakeDatabase() {
           const { data } = executeQuery();
           return Promise.resolve({ data: data[0] ?? null, error: null });
         },
+        then(onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) {
+          return Promise.resolve(executeQuery()).then(onFulfilled, onRejected);
+        },
       };
       return builder;
     },
@@ -339,7 +344,7 @@ function createFakeDatabase() {
     },
   };
 
-  return { client, orders, stores };
+  return { client, orders, stores, orderDriverAssignments };
 }
 
 async function setupOrdersHttpApp() {
@@ -1518,6 +1523,306 @@ test('03C.6 GET /orders/dashboard enforces RBAC, tenant/store isolation, period 
     // Tenant B user cannot access Tenant A store -> 403
     const crossTenantRes = await call('/dashboard?period=7d', {}, { token: 'tenantB', tenantId: TENANT_A, storeId: STORE_A1 });
     assert.equal(crossTenantRes.status, 403);
+  } finally {
+    await app.close();
+  }
+});
+
+test('MVP-10.2 Hardening: OrdersService.updateDeliveryOwnership atualiza logística manual e registra auditoria, excluindo unknown de paidTotalCents', async () => {
+  const orders: Array<Record<string, any>> = [
+    {
+      id: 'ord-unk-1',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      source: '99food',
+      external_provider: '99food',
+      fulfillment_type: 'delivery',
+      operational_status: 'accepted',
+      payment_status: 'pending',
+      external_payment_status: 'unknown',
+      delivery_ownership: 'unknown',
+      delivery_ownership_source: 'provider_payload',
+      delivery_ownership_evidence: { deliveryType: null },
+      delivery_zone_name: 'Logística não identificada',
+      total_cents: 4500,
+      created_at: '2026-11-12T10:00:00.000Z',
+    },
+    {
+      id: 'ord-pick-1',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      source: 'storefront',
+      external_provider: null,
+      fulfillment_type: 'pickup',
+      operational_status: 'accepted',
+      payment_status: 'paid',
+      external_payment_status: null,
+      total_cents: 2500,
+      created_at: '2026-11-12T11:00:00.000Z',
+    },
+  ];
+  const audits: Array<Record<string, any>> = [];
+
+  const mockClient: any = {
+    from(table: string) {
+      let pendingUpdate: Record<string, any> | null = null;
+      let pendingInsert: Record<string, any> | null = null;
+      const filters: Array<(r: Record<string, any>) => boolean> = [];
+      const exec = () => {
+        if (table === 'stores') {
+          return { data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null };
+        }
+        if (table === 'audit_logs' && pendingInsert) {
+          audits.push(pendingInsert);
+          return { data: [pendingInsert], error: null };
+        }
+        if (table === 'orders') {
+          let rows = orders.filter((r) => filters.every((fn) => fn(r)));
+          if (pendingUpdate) {
+            rows = rows.map((r) => Object.assign(r, pendingUpdate));
+          }
+          return { data: rows, error: null };
+        }
+        return { data: [], error: null };
+      };
+      const q: any = {
+        select: () => q,
+        update: (u: Record<string, any>) => {
+          pendingUpdate = u;
+          return q;
+        },
+        insert: (ins: Record<string, any>) => {
+          pendingInsert = ins;
+          return exec();
+        },
+        eq: (k: string, v: unknown) => {
+          filters.push((r) => r[k] === v);
+          return q;
+        },
+        gte: () => q,
+        lte: () => q,
+        order: () => q,
+        range: () => q,
+        maybeSingle: async () => {
+          const r = exec();
+          return { data: Array.isArray(r.data) ? r.data[0] ?? null : r.data, error: r.error };
+        },
+        single: async () => {
+          const r = exec();
+          return { data: Array.isArray(r.data) ? r.data[0] : r.data, error: r.error };
+        },
+        then: (resolve: (v: any) => void) => resolve(exec()),
+      };
+      return q;
+    },
+  };
+
+  const service = new OrdersService({ getAdminClient: () => mockClient } as any, {} as any, {} as any);
+
+  const metrics = await service.dashboardMetrics(TENANT_A, STORE_A1, 'today', new Date('2026-11-12T15:00:00.000Z'));
+  assert.equal(metrics.financial.paidTotalCents, 2500);
+  assert.equal(metrics.financial.pendingPaymentTotalCents, 0);
+
+  const updated = await service.updateDeliveryOwnership(TENANT_A, STORE_A1, 'ord-unk-1', USERS.owner.id, {
+    deliveryOwnership: 'merchant',
+    reason: 'Motoboy próprio confirmado no painel 99Food',
+  });
+  assert.equal(updated.delivery_ownership, 'merchant');
+  assert.equal(updated.delivery_ownership_source, 'operator_manual');
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].action, 'ORDER_DELIVERY_OWNERSHIP_UPDATED');
+
+  await assert.rejects(() =>
+    service.updateDeliveryOwnership(TENANT_A, STORE_A1, 'ord-pick-1', USERS.owner.id, {
+      deliveryOwnership: 'merchant',
+    }),
+  );
+});
+
+test('MVP-10.2B RBAC: strips managerial finance fields and internal history audit details for non-finance/non-audit roles', async () => {
+  const { app, db, call } = await setupOrdersHttpApp();
+  try {
+    const order = db.orders[0] as any;
+    order.source = '99food';
+    order.external_provider = '99food';
+    order.platform_commission_cents = 350;
+    order.platform_fee_cents = 350;
+    order.platform_net_cents = 4640;
+    order.service_fee_cents = 105;
+    order.expected_payout_cents = 4640;
+    order.confirmed_payout_cents = 4640;
+    order.platform_logistics_cost_cents = 949;
+    order.payment_processing_fee_cents = 139;
+    order.platform_adjustments_cents = -200;
+    order.merchant_item_discount_cents = 1860;
+    order.platform_item_discount_cents = 1600;
+    order.merchant_delivery_subsidy_cents = 500;
+    order.platform_delivery_subsidy_cents = 1299;
+    order.store_charged_delivery_price_cents = 1799;
+    order.demonstrated_payout_cents = 2364;
+    order.financial_provenance = { platform_commission: { source: 'official_order_api' } };
+    order.settlement_batch_ref = 'BATCH-2026-W46';
+    order.settled_at = '2026-11-15T18:00:00.000Z';
+    order.merchant_funded_discount_cents = 200;
+    order.platform_funded_discount_cents = 500;
+    order.financial_reconciliation_status = 'estimated';
+    order.total_cents = 4990;
+    order.customer_paid_cents = 4990;
+    order.amount_to_collect_cents = 0;
+    order.external_financial_snapshot = { expectedPayoutCents: 4640 };
+    order.order_status_history = [
+      {
+        id: 'hist-tech-1',
+        previous_status: null,
+        new_status: 'pending',
+        changed_by_user_id: USERS.owner.id,
+        reason: 'Pedido importado via Hub de Integrações (ORDER_CREATED)',
+        created_at: new Date().toISOString(),
+      },
+    ];
+
+    // Owner (FINANCE_VIEW + AUDIT_VIEW) receives managerial finance and full history
+    const ownerListRes = await call('?active=true&limit=100', {}, { token: 'owner' });
+    assert.equal(ownerListRes.status, 200);
+    const ownerListJson = (await ownerListRes.json()) as { items: any[] };
+    const ownerOrderInList = ownerListJson.items.find((o) => o.id === order.id);
+    assert.equal(ownerOrderInList.expected_payout_cents, 4640);
+    assert.equal(ownerOrderInList.platform_commission_cents, 350);
+
+    const ownerDetailRes = await call(`/${order.id}`, {}, { token: 'owner' });
+    assert.equal(ownerDetailRes.status, 200);
+    const ownerDetail = (await ownerDetailRes.json()) as any;
+    assert.equal(ownerDetail.expected_payout_cents, 4640);
+    assert.equal(ownerDetail.service_fee_cents, 105);
+    assert.equal(ownerDetail.external_financial_snapshot.expectedPayoutCents, 4640);
+    assert.equal(ownerDetail.order_status_history[0].reason, 'Pedido importado via Hub de Integrações (ORDER_CREATED)');
+
+    // Attendant (ORDERS_VIEW only, no FINANCE_VIEW / AUDIT_VIEW) keeps operational totals but never receives managerial finance or technical reason/actor IDs
+    const attendantListRes = await call('?active=true&limit=100', {}, { token: 'attendant' });
+    assert.equal(attendantListRes.status, 200);
+    const attendantListJson = (await attendantListRes.json()) as { items: any[] };
+    const attendantOrderInList = attendantListJson.items.find((o) => o.id === order.id);
+    assert.equal(attendantOrderInList.total_cents, 4990);
+    assert.equal(attendantOrderInList.amount_to_collect_cents, 0);
+    assert.equal('expected_payout_cents' in attendantOrderInList, false);
+    assert.equal('platform_commission_cents' in attendantOrderInList, false);
+    assert.equal('service_fee_cents' in attendantOrderInList, false);
+    assert.equal('merchant_funded_discount_cents' in attendantOrderInList, false);
+    assert.equal('platform_funded_discount_cents' in attendantOrderInList, false);
+
+    const attendantDetailRes = await call(`/${order.id}`, {}, { token: 'attendant' });
+    assert.equal(attendantDetailRes.status, 200);
+    const attendantDetail = (await attendantDetailRes.json()) as any;
+    assert.equal(attendantDetail.total_cents, 4990);
+    assert.equal(attendantDetail.customer_paid_cents, 4990);
+    assert.equal(attendantDetail.amount_to_collect_cents, 0);
+    assert.equal('expected_payout_cents' in attendantDetail, false);
+    assert.equal('confirmed_payout_cents' in attendantDetail, false);
+    assert.equal('demonstrated_payout_cents' in attendantDetail, false);
+    assert.equal('platform_commission_cents' in attendantDetail, false);
+    assert.equal('platform_logistics_cost_cents' in attendantDetail, false);
+    assert.equal('payment_processing_fee_cents' in attendantDetail, false);
+    assert.equal('platform_adjustments_cents' in attendantDetail, false);
+    assert.equal('merchant_item_discount_cents' in attendantDetail, false);
+    assert.equal('platform_item_discount_cents' in attendantDetail, false);
+    assert.equal('merchant_delivery_subsidy_cents' in attendantDetail, false);
+    assert.equal('platform_delivery_subsidy_cents' in attendantDetail, false);
+    assert.equal('store_charged_delivery_price_cents' in attendantDetail, false);
+    assert.equal('financial_provenance' in attendantDetail, false);
+    assert.equal('settlement_batch_ref' in attendantDetail, false);
+    assert.equal('settled_at' in attendantDetail, false);
+    assert.equal('service_fee_cents' in attendantDetail, false);
+    assert.equal('external_financial_snapshot' in attendantDetail, false);
+    assert.equal(attendantDetail.order_status_history[0].new_status, 'pending');
+    assert.equal('reason' in attendantDetail.order_status_history[0], false);
+    assert.equal('changed_by_user_id' in attendantDetail.order_status_history[0], false);
+  } finally {
+    await app.close();
+  }
+});
+
+test('MVP-10.2B RBAC: sanitizes order_driver_assignments and payment_records for attendant while preserving full data for owner and enforcing least-privilege defaults', async () => {
+  const { app, db, call } = await setupOrdersHttpApp();
+  try {
+    const order = db.orders[0] as any;
+    order.assigned_driver_id = USERS.driver.id;
+    order.assigned_at = '2026-11-15T12:00:00.000Z';
+    order.assignment_version = 2;
+    order.expected_payout_cents = 4640;
+    order.payment_records = [
+      {
+        id: 'payrec-1',
+        tenant_id: TENANT_A,
+        order_id: order.id,
+        method: 'cash',
+        status: 'pending',
+        amount_cents: 4500,
+        created_at: '2026-11-15T11:55:00.000Z',
+        updated_at: '2026-11-15T11:55:00.000Z',
+        gateway_settlement_note: 'internal-audit-only',
+      },
+    ];
+    db.orderDriverAssignments.push({
+      id: 'assign-1',
+      tenant_id: TENANT_A,
+      store_id: STORE_A1,
+      order_id: order.id,
+      previous_driver_id: '10000000-0000-4000-8000-000000000099',
+      driver_id: USERS.driver.id,
+      assigned_by_user_id: USERS.owner.id,
+      order_status: 'ready',
+      assignment_version: 2,
+      reason: 'Reatribuicao manual por atraso na rota anterior',
+      created_at: '2026-11-15T12:00:00.000Z',
+    });
+
+    // Owner receives full driver assignment audit trail and full payment record
+    const ownerRes = await call(`/${order.id}`, {}, { token: 'owner' });
+    assert.equal(ownerRes.status, 200);
+    const ownerDetail = (await ownerRes.json()) as any;
+    assert.equal(ownerDetail.assigned_driver?.id, USERS.driver.id);
+    assert.equal(ownerDetail.order_driver_assignments.length, 1);
+    assert.equal(ownerDetail.order_driver_assignments[0].reason, 'Reatribuicao manual por atraso na rota anterior');
+    assert.equal(ownerDetail.order_driver_assignments[0].assigned_by_user_id, USERS.owner.id);
+    assert.equal(ownerDetail.order_driver_assignments[0].previous_driver_id, '10000000-0000-4000-8000-000000000099');
+    assert.equal(ownerDetail.payment_records[0].tenant_id, TENANT_A);
+    assert.equal(ownerDetail.payment_records[0].gateway_settlement_note, 'internal-audit-only');
+
+    // Attendant receives driver assignment operational summary without internal audit fields and collection-only payment record fields
+    const attendantRes = await call(`/${order.id}`, {}, { token: 'attendant' });
+    assert.equal(attendantRes.status, 200);
+    const attendantDetail = (await attendantRes.json()) as any;
+    assert.equal(attendantDetail.assigned_driver?.id, USERS.driver.id);
+    assert.equal(attendantDetail.order_driver_assignments.length, 1);
+    assert.equal(attendantDetail.order_driver_assignments[0].driver_id, USERS.driver.id);
+    assert.equal(attendantDetail.order_driver_assignments[0].order_status, 'ready');
+    assert.equal(attendantDetail.order_driver_assignments[0].assignment_version, 2);
+    assert.equal('reason' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('assigned_by_user_id' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('previous_driver_id' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('tenant_id' in attendantDetail.order_driver_assignments[0], false);
+    assert.equal('store_id' in attendantDetail.order_driver_assignments[0], false);
+
+    assert.deepEqual(attendantDetail.payment_records, [
+      {
+        id: 'payrec-1',
+        method: 'cash',
+        status: 'pending',
+        amount_cents: 4500,
+      },
+    ]);
+
+    // Least-privilege defaults when calling OrdersService directly without options
+    const ordersService = app.get(OrdersService);
+    const defaultList = await ordersService.listAdmin(TENANT_A, STORE_A1, { limit: 20, offset: 0 });
+    const defaultListOrder = defaultList.items.find((o: any) => o.id === order.id);
+    assert.equal('expected_payout_cents' in defaultListOrder, false);
+
+    const defaultDetail = await ordersService.adminDetail(TENANT_A, STORE_A1, order.id);
+    assert.equal('expected_payout_cents' in defaultDetail, false);
+    assert.equal('reason' in defaultDetail.order_driver_assignments[0], false);
+    assert.equal('assigned_by_user_id' in defaultDetail.order_driver_assignments[0], false);
+    assert.equal('tenant_id' in defaultDetail.payment_records[0], false);
   } finally {
     await app.close();
   }

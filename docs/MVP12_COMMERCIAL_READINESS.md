@@ -1,6 +1,6 @@
 # MVP-12 — estabilização comercial e preparação para venda
 
-Checkpoint local: 17/11/2026 (auditoria pré-publicação em 18/11/2026). Branch: `feat/mvp12-commercial-readiness`, baseada em `main` no SHA `4762fa4f5b92e8faf3e70ddb04beee006e66eb19`. Publicação autorizada apenas como PR Draft contra `main` (vinculado ao Issue #22), sem merge, deploy Production, migration remota ou alteração de variáveis remotas.
+Checkpoint local: 17/11/2026 (reconciliação com `origin/main` após merge do PR #19 e endurecimento fail-closed em 18/11/2026). Branch: `feat/mvp12-commercial-readiness`, reconciliada localmente (sem commit/push) com `origin/main` no SHA `8ee17b6843245a079ce80f193fcb3ddc002f8cef`. Publicação autorizada apenas como PR Draft contra `main` (vinculado ao Issue #22), sem merge, deploy Production, migration remota ou alteração de variáveis remotas.
 
 ## Decisões e implementação
 
@@ -16,7 +16,7 @@ A causa foi confirmada na configuração Vercel: `NEXT_PUBLIC_DELIVERY_MAP_STYLE
 
 ### Horários e autoridade de checkout
 
-A migration local `20261117213853_store_operating_hours_and_status.sql` (SHA-256 `0D707476521E0A2D066D14186065B3C12103DBE3312D954CCD95AA1D93D51DE1`) substitui a proposta histórica sem removê-la. Ela adiciona:
+A migration local `20261117213853_store_operating_hours_and_status.sql` (SHA-256 `673DD995290BD70A7C0E41620475F08FE08FA27E5710161D9105FE3A187CDCC9`) substitui a proposta histórica sem removê-la. Ela adiciona:
 
 - status por tenant/store com versão, política por delivery/retirada, override manual e pausa;
 - múltiplos turnos semanais, virada de meia-noite e múltiplas pausas;
@@ -24,7 +24,7 @@ A migration local `20261117213853_store_operating_hours_and_status.sql` (SHA-256
 - avaliação no fuso IANA da loja, com precedência exceção → grade e override/pausa explícitos;
 - RPCs transacionais `SECURITY DEFINER`, grants somente a `service_role`, RLS e auditoria;
 - advisory lock por loja e `expectedVersion`, impedindo atualização perdida e pedido concorrente durante troca de configuração;
-- trigger final em `orders` para pedidos `storefront`; POS e marketplaces permanecem fora desta política;
+- trigger final em `orders` para pedidos `storefront`, com bloqueio fail-closed para níveis de isolamento diferentes de `read committed` (`operating_state_requires_read_committed` antes de qualquer persistência); POS e marketplaces permanecem fora desta política;
 - compatibilidade retroativa: lojas existentes começam com `schedule_enforced=false`.
 
 A API exige Auth, tenant, store e `STORE_SETTINGS_MANAGE`. O checkout público expõe somente o estado necessário e transforma rejeição no banco em 409. A tela `/settings/hours` permite configurar todos os casos suportados. Agendamento futuro é declarado como não suportado; nenhuma promessa é criada silenciosamente.
@@ -34,9 +34,10 @@ A API exige Auth, tenant, store e `STORE_SETTINGS_MANAGE`. O checkout público e
 | Verificação | Resultado |
 | --- | --- |
 | Build monorepo (11 projetos) | Exit 0; API, storefront e merchant-web, incluindo `/settings/hours` |
-| Testes offline | Exit 0: utils 5/5, contracts 41/41, permissions 11/11, API 155/155 |
-| PostgreSQL 17.11 descartável | Exit 0 (`MAIN_28` + `NINE9FOOD_33`); precedência manual/pausa/exceção/intervalo, pausas overnight (`23:30–00:15`, `00:30–01:00`, rejeição de `00:30–00:15` e sobreposição pós-meia-noite), concorrência bidirecional pedido × fechamento e idempotência |
-| E2E horários com Auth/API/PostgREST reais | 2/2 (`exit 0`); turnos/fencing/viewports 390/768/1280 + isolamento multi-loja com respostas HTTP atrasadas |
+| Testes offline | Exit 0: utils 5/5, contracts 41/41, permissions 11/11, API 204/204 |
+| PostgreSQL 17.11 descartável | Exit 0 (`MAIN_33` — 33 migrations da `main` + MVP-12); precedência manual/pausa/exceção/intervalo, `scheduled_break` incondicional (24h, sem dependência do relógio), pausas overnight (`23:30–00:15`, `00:30–01:00`, rejeição de `00:30–00:15` e sobreposição pós-meia-noite), concorrência bidirecional pedido × fechamento, idempotência, `create_public_order` pós-lock sob `READ COMMITTED` e rejeição fail-closed sob `REPEATABLE READ` (`operating_state_requires_read_committed`, `PERSISTED_AFTER_ROLLBACK=0`) |
+| E2E horários com Auth/API/PostgREST reais | `E2E_MVP12_HOURS=1`: 2/2 (`exit 0`); turnos/fencing/viewports 390/768/1280 + isolamento multi-loja com respostas HTTP atrasadas |
+| E2E 99Food preservado (MVP-10) | `E2E_MVP10_INTEGRATIONS=1`: 4/4 (`exit 0`); Hub 99Food, bind, RBAC financeiro/temas/responsividade e alertas operacionais |
 | E2E checkout comercial | 1/1; configuração estável e autoridade do backend |
 | E2E mapa com Auth/PostGIS reais | áreas 2/2, auth guard 1/1, idempotência 1/1, geometria/segurança 2/2; hosts externos bloqueados |
 | `git diff --check` | Exit 0 |

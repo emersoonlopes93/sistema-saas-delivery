@@ -1382,9 +1382,9 @@ export default function PosPage() {
           role="dialog"
           aria-modal="true"
           aria-label={`Configurar ${configuringProduct.name}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
         >
-          <Card className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden">
+          <Card className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl">
             <CardHeader className="flex flex-row items-center justify-between border-b border-border py-4">
               <div>
                 <CardTitle className="text-lg">{configuringProduct.name}</CardTitle>

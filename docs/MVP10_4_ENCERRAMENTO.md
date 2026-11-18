@@ -10,3 +10,15 @@ O PR #19 (`feat/mvp10-99food-selfservice-ux`, HEAD remoto conhecido `8e6f90661cc
 
 Critério de retomada: concluir e registrar cada gate do PR #19, confirmar que o merge não executa migration nem promoção Production não autorizada e obter evidência final de CI. A retomada da Financial API requer documentação/credenciais oficiais e preservação integral das regras financeiras já homologadas.
 
+## Auditoria GO/NO-GO para encerramento do PR #19 (18/11/2026)
+
+- **Recomendação:** **NO-GO para merge irrestrito na `main`** até fechamento ou aceite controlado dos gates abaixo:
+  1. **Efeito automático em Production (Vercel):** merge na `main` dispara deploy Production em `apps/merchant-web` e `apps/storefront`. Exige alinhamento prévio do backend/banco Production para as migrations `#29–#33` (já aplicadas apenas no DEV `zuysaglsyixtxszmrlex`).
+  2. **Webhook oficial & aplicativo legado (`App ID` compartilhado):** recebimento real via `POST /api/public/integrations/99food/webhook` e convivência sem conflito de ACK/auto-aceite com o aplicativo legado ainda não homologados externamente.
+  3. **Worker em múltiplas instâncias:** `IntegrationsSyncWorker` / `runBackgroundTick()` usa travas em memória (`backgroundTickRunning`, `activePollingConnections`) sem lease distribuído em `integration_sync_jobs`/polling; exige instância única de worker (`INTEGRATIONS_WORKER_ENABLED=false` em réplicas) ou trava distribuída no banco.
+  4. **CI automatizado:** não há workflow GitHub Actions executando na `main` ou em `feat/mvp10-99food-selfservice-ux` (apenas Vercel Preview Comments/Storefront).
+- **O que já está seguro/isolado no código (`8e6f906`):**
+  - `financial-sync-policy.ts` contém apenas planejamento puro (`disabled` / `authorization_required` sem cliente HTTP, timer ou credenciais).
+  - Conexões `99food` por loja iniciam desabilitadas (`enabled = false`); `recover_marketplace_statement_orders` (migration `#33`) já possui fila durável e locks em linha.
+  - Ancestralidade preservada: PR `#20` (`ff769db`) deriva diretamente de `8e6f906`; PR `#23` (`feat/mvp12-commercial-readiness`) possui 6 arquivos em comum para resolução aditiva após merge de `#19`.
+

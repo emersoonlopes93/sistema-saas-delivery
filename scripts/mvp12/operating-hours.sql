@@ -175,7 +175,7 @@ DO $$ DECLARE v_version bigint; v_state jsonb; v_shift_id uuid; v_today date; v_
     IF SQLERRM <> 'store_not_accepting_orders:exception_closed' THEN RAISE; END IF;
   END;
 
-  -- Scheduled break must reject even when outside-hours policy is 'accept'.
+  -- Scheduled break must reject unconditionally at ANY time of day, even when outside-hours policy is 'accept'.
   v_now := (clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::time;
   IF v_now >= time '01:00' AND v_now < time '22:00' THEN
     v_open := (date_trunc('minute', v_now) - interval '30 minutes')::time;
@@ -204,17 +204,43 @@ DO $$ DECLARE v_version bigint; v_state jsonb; v_shift_id uuid; v_today date; v_
         ))
       )
     );
-    BEGIN
-      INSERT INTO public.orders(tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
-        source, fulfillment_type, customer_name, customer_phone, subtotal_cents, total_cents, payment_method)
-      VALUES ('12000000-0000-4000-8000-000000000001', '12000000-0000-4000-8000-000000000011',
-        '12000000-0000-4000-8000-000000000021', 5, gen_random_uuid(), repeat('j', 64),
-        'storefront', 'pickup', 'Cliente MVP12', '11999999999', 1000, 1000, 'card');
-      RAISE EXCEPTION 'scheduled_break storefront order unexpectedly inserted';
-    EXCEPTION WHEN raise_exception THEN
-      IF SQLERRM <> 'store_not_accepting_orders:scheduled_break' THEN RAISE; END IF;
-    END;
+  ELSE
+    -- Covers 22:00..23:59:59 (today's overnight shift) and 00:00..00:59:59 (yesterday's overnight shift)
+    v_state := public.replace_store_operating_schedule(
+      '12000000-0000-4000-8000-000000000001', '12000000-0000-4000-8000-000000000011', NULL, (v_state->>'version')::bigint,
+      jsonb_build_object(
+        'timezone', 'America/Sao_Paulo',
+        'scheduleEnforced', true,
+        'deliveryOutsideHoursPolicy', 'accept',
+        'pickupOutsideHoursPolicy', 'accept',
+        'weekly', '[]'::jsonb,
+        'exceptions', jsonb_build_array(jsonb_build_object(
+          'date', (CASE WHEN v_now >= time '22:00' THEN v_today ELSE v_today - 1 END)::text,
+          'isClosed', false,
+          'shifts', jsonb_build_array(jsonb_build_object(
+            'openTime', '21:00',
+            'closeTime', '02:00',
+            'spansNextDay', true,
+            'breaks', jsonb_build_array(jsonb_build_object(
+              'startTime', '21:30',
+              'endTime', '01:00',
+              'spansNextDay', true
+            ))
+          ))
+        ))
+      )
+    );
   END IF;
+  BEGIN
+    INSERT INTO public.orders(tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+      source, fulfillment_type, customer_name, customer_phone, subtotal_cents, total_cents, payment_method)
+    VALUES ('12000000-0000-4000-8000-000000000001', '12000000-0000-4000-8000-000000000011',
+      '12000000-0000-4000-8000-000000000021', 5, gen_random_uuid(), repeat('j', 64),
+      'storefront', 'pickup', 'Cliente MVP12', '11999999999', 1000, 1000, 'card');
+    RAISE EXCEPTION 'scheduled_break storefront order unexpectedly inserted';
+  EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'store_not_accepting_orders:scheduled_break' THEN RAISE; END IF;
+  END;
 
   -- Overnight break validation on 18:00-02:00 shift (spans_next_day = true):
   -- 1) Valid 23:30-00:15 (spans_next_day=true) and 00:30-01:00 (spans_next_day=false)

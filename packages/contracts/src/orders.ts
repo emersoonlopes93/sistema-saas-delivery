@@ -250,9 +250,100 @@ export const ACTIVE_ORDER_STATUSES = [
   'dispatched',
 ] as const;
 
-export const ORDER_SOURCES = ['storefront', 'pos', '99food'] as const;
+export const ORDER_SOURCES = ['storefront', 'pos', '99food', 'ifood'] as const;
 export const orderSourceSchema = z.enum(ORDER_SOURCES);
 export type OrderSource = z.infer<typeof orderSourceSchema>;
+
+export const MARKETPLACE_PROVIDER_LABELS: Record<string, string> = {
+  '99food': '99Food',
+  ifood: 'iFood',
+  storefront: 'Cardápio Digital',
+  pos: 'PDV',
+};
+
+export function getMarketplaceProviderLabel(provider?: string | null): string | null {
+  if (!provider) return null;
+  return MARKETPLACE_PROVIDER_LABELS[provider] ?? provider;
+}
+
+export const DELIVERY_OWNERSHIPS = ['merchant', 'marketplace', 'unknown'] as const;
+export const deliveryOwnershipSchema = z.enum(DELIVERY_OWNERSHIPS);
+export type DeliveryOwnership = z.infer<typeof deliveryOwnershipSchema>;
+
+export const DELIVERY_OWNERSHIP_SOURCES = [
+  'official_api',
+  'webhook_event',
+  'operator_manual',
+  'legacy_inferred',
+  'unavailable',
+] as const;
+export type DeliveryOwnershipSource = (typeof DELIVERY_OWNERSHIP_SOURCES)[number];
+
+export interface DeliveryOwnershipEvidence {
+  provider?: string | null;
+  rawDeliveryType?: number | string | null;
+  deliveredBy?: string | null;
+  deliveryStatusCode?: string | null;
+  detectedAt?: string | null;
+  operatorNote?: string | null;
+}
+
+export const updateOrderDeliveryOwnershipSchema = z
+  .object({
+    deliveryOwnership: z.enum(['merchant', 'marketplace']),
+    reason: z.string().trim().min(3, 'Informe o motivo com ao menos 3 caracteres').max(500).optional(),
+  })
+  .strict();
+export type UpdateOrderDeliveryOwnershipInput = z.infer<typeof updateOrderDeliveryOwnershipSchema>;
+
+export const EXTERNAL_COLLECTION_RESPONSIBILITIES = ['marketplace', 'merchant', 'unknown'] as const;
+export type ExternalCollectionResponsibility =
+  (typeof EXTERNAL_COLLECTION_RESPONSIBILITIES)[number];
+
+export const EXTERNAL_PAYMENT_STATUSES = [
+  'paid',
+  'pending',
+  'unknown',
+  'refund_pending',
+  'refunded',
+  'canceled',
+] as const;
+export type ExternalPaymentStatus = (typeof EXTERNAL_PAYMENT_STATUSES)[number];
+
+export const FINANCIAL_RECONCILIATION_STATUSES = [
+  'pending_settlement',
+  'estimated',
+  'settled',
+  'not_applicable',
+  'refund_pending',
+  'refunded',
+  'canceled',
+  'unknown',
+] as const;
+export type FinancialReconciliationStatus = (typeof FINANCIAL_RECONCILIATION_STATUSES)[number];
+
+export interface OrderExternalFinancialSnapshot {
+  provider: string;
+  grossItemsCents: number;
+  deliveryFeeCents: number;
+  serviceFeeCents: number | null;
+  totalDiscountCents: number;
+  merchantFundedDiscountCents: number | null;
+  platformFundedDiscountCents: number | null;
+  customerPayableCents: number | null;
+  customerPaidCents: number | null;
+  amountToCollectCents: number | null;
+  platformCommissionCents: number | null;
+  expectedPayoutCents: number | null;
+  confirmedPayoutCents: number | null;
+  payChannelCode?: string | number | null;
+  payTypeCode?: string | number | null;
+  collectionResponsibility: ExternalCollectionResponsibility;
+  externalPaymentStatus: ExternalPaymentStatus;
+  reconciliationStatus: FinancialReconciliationStatus;
+  commissionRateAvailable: boolean;
+  notes?: string | null;
+}
 
 export const orderOperationalStatusSchema = z.enum(ORDER_OPERATIONAL_STATUSES);
 export type OrderOperationalStatus = z.infer<typeof orderOperationalStatusSchema>;

@@ -27,7 +27,21 @@ import type { DeliveryDriverSummary, OrderOperationalStatus } from '@saas/contra
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 import { PageHeader } from '@/components/page-header';
-import { OrderAlertController, type OrderAudioState } from './order-alerts';
+import {
+  DEFAULT_ORDER_CENTER_PREFERENCES,
+  emitOperationalAlertPrefsUpdated,
+  emitOperationalNotificationsRefreshRequest,
+  loadCachedOperationalAlertPreferences,
+  loadOrderCenterPreferences,
+  OPEN_ORDER_DETAIL_EVENT,
+  OPERATIONAL_ALERT_PREFS_EVENT,
+  OrderAlertController,
+  saveCachedOperationalAlertPreferences,
+  saveOrderCenterPreferences,
+  type OpenOrderDetailPayload,
+  type OperationalAlertPrefsSyncPayload,
+  type OrderAudioState,
+} from './order-alerts';
 import { OrderCard } from './order-card';
 import {
   canMoveOrderToStage,
@@ -42,21 +56,34 @@ import {
   OrderDetailModal,
   type AssignDriverTarget,
 } from './order-modals';
+import { ResolveUnmappedProductModal } from '@/components/integrations/resolve-unmapped-product-modal';
 
 type ViewMode = 'kanban' | 'list';
 const LIST_PAGE_SIZE = 20;
 const POLL_INTERVAL_MS = 5000;
 
 export default function OrdersPage() {
-  const { tenantId, storeId, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
+  const {
+    tenantId,
+    storeId,
+    userId,
+    integrationsEnabled,
+    financeEnabled,
+    loading: contextLoading,
+    error: contextError,
+    can,
+  } = useMerchantAdmin();
   const canViewOrders = can(Permissions.ORDERS_VIEW);
   const canUpdateStatus = can(Permissions.ORDERS_UPDATE_STATUS);
   const canCancel = can(Permissions.ORDERS_CANCEL);
   const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
+  const canResolveUnmapped = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
+  const canViewFinance = can(Permissions.FINANCE_VIEW);
 
-  const [viewMode, setViewMode] = React.useState<ViewMode>('kanban');
-  const [showClosed, setShowClosed] = React.useState(true);
-  const [autoRefresh, setAutoRefresh] = React.useState(true);
+  const [viewMode, setViewMode] = React.useState<ViewMode>(DEFAULT_ORDER_CENTER_PREFERENCES.viewMode);
+  const [showClosed, setShowClosed] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.showClosed);
+  const [autoRefresh, setAutoRefresh] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.autoRefresh);
+  const [hydratedPrefsScope, setHydratedPrefsScope] = React.useState('');
 
   const [items, setItems] = React.useState<OrderRecord[]>([]);
   const [total, setTotal] = React.useState(0);
@@ -82,14 +109,19 @@ export default function OrdersPage() {
   const [assignTarget, setAssignTarget] = React.useState<AssignDriverTarget | null>(null);
   const [assignBusy, setAssignBusy] = React.useState(false);
   const [assignError, setAssignError] = React.useState('');
+  const [resolveOrderId, setResolveOrderId] = React.useState<string | null>(null);
   const [draggingOrder, setDraggingOrder] = React.useState<OrderRecord | null>(null);
   const [dragOverStage, setDragOverStage] = React.useState<OrderOperationalStatus | null>(null);
 
-  const [soundEnabled, setSoundEnabled] = React.useState(false);
+  const [soundEnabled, setSoundEnabled] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.soundEnabled);
+  const [soundVolume, setSoundVolume] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.soundVolume);
+  const soundVolumeRef = React.useRef(soundVolume);
+  soundVolumeRef.current = soundVolume;
   const [audioState, setAudioState] = React.useState<OrderAudioState>('off');
   const [nowMs, setNowMs] = React.useState(() => Date.now());
 
   const scopeKey = `${tenantId}:${storeId}`;
+  const prefsScopeKey = !contextLoading && tenantId && storeId ? `${userId || 'anon'}:${tenantId}:${storeId}` : '';
   const activeScopeRef = React.useRef(scopeKey);
   activeScopeRef.current = scopeKey;
 
@@ -97,6 +129,10 @@ export default function OrdersPage() {
   const inFlightRef = React.useRef(false);
   const abortControllerRef = React.useRef<AbortController | null>(null);
   const knownIdsRef = React.useRef<Set<string> | null>(null);
+  const handledQueryOrderRef = React.useRef('');
+  const prevScopeKeyRef = React.useRef(scopeKey);
+  const detailRequestGenRef = React.useRef(0);
+  const volumeSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const alertControllerRef = React.useRef<OrderAlertController | null>(null);
   if (!alertControllerRef.current) {
     alertControllerRef.current = new OrderAlertController();
@@ -104,10 +140,70 @@ export default function OrdersPage() {
 
   React.useEffect(() => {
     return () => {
+      if (volumeSyncTimerRef.current) {
+        clearTimeout(volumeSyncTimerRef.current);
+      }
       abortControllerRef.current?.abort();
       alertControllerRef.current?.dispose();
     };
   }, []);
+
+  React.useEffect(() => {
+    if (!prefsScopeKey) {
+      setHydratedPrefsScope('');
+      return;
+    }
+    const loaded = loadOrderCenterPreferences({ userId, tenantId, storeId });
+    const cachedOp = loadCachedOperationalAlertPreferences({ userId, tenantId, storeId });
+    setViewMode(loaded.viewMode);
+    setShowClosed(loaded.showClosed);
+    setAutoRefresh(loaded.autoRefresh);
+    setSoundEnabled(loaded.soundEnabled);
+    setSoundVolume(loaded.soundVolume);
+    alertControllerRef.current!.syncOperationalPreferences({
+      ...cachedOp,
+      soundEnabled: loaded.soundEnabled,
+      soundVolume: loaded.soundVolume,
+    });
+    const nextAudioState = alertControllerRef.current!.syncPreference(
+      loaded.soundEnabled,
+      loaded.soundVolume,
+    );
+    setAudioState(nextAudioState);
+    setHydratedPrefsScope(prefsScopeKey);
+  }, [prefsScopeKey, userId, tenantId, storeId]);
+
+  React.useEffect(() => {
+    if (!tenantId || !storeId) return;
+    const onPrefsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<OperationalAlertPrefsSyncPayload>).detail;
+      if (!detail || detail.tenantId !== tenantId || detail.storeId !== storeId) return;
+      setSoundEnabled(detail.preferences.soundEnabled);
+      setSoundVolume(detail.preferences.soundVolume);
+      const nextAudioState = alertControllerRef.current!.syncOperationalPreferences(detail.preferences);
+      setAudioState(nextAudioState);
+    };
+    window.addEventListener(OPERATIONAL_ALERT_PREFS_EVENT, onPrefsUpdated);
+    return () => window.removeEventListener(OPERATIONAL_ALERT_PREFS_EVENT, onPrefsUpdated);
+  }, [tenantId, storeId]);
+
+  React.useEffect(() => {
+    if (!prefsScopeKey || hydratedPrefsScope !== prefsScopeKey) return;
+    saveOrderCenterPreferences(
+      { userId, tenantId, storeId },
+      { viewMode, showClosed, autoRefresh, soundEnabled, soundVolume },
+    );
+    const nextAudioState = alertControllerRef.current!.syncPreference(soundEnabled, soundVolume);
+    setAudioState(nextAudioState);
+  }, [prefsScopeKey, hydratedPrefsScope, userId, tenantId, storeId, viewMode, showClosed, autoRefresh, soundEnabled, soundVolume]);
+
+  React.useEffect(() => {
+    const controller = alertControllerRef.current;
+    if (!controller || !soundEnabled || audioState !== 'blocked') return;
+    return controller.attachGestureUnlock((nextState) => {
+      setAudioState(nextState);
+    });
+  }, [soundEnabled, audioState]);
 
   React.useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30000);
@@ -115,9 +211,15 @@ export default function OrdersPage() {
   }, []);
 
   React.useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    prevScopeKeyRef.current = scopeKey;
     abortControllerRef.current?.abort();
     inFlightRef.current = false;
     knownIdsRef.current = null;
+    if (scopeChanged) {
+      handledQueryOrderRef.current = '';
+      detailRequestGenRef.current += 1;
+    }
     setHighlightedIds(new Set());
     setItems([]);
     setTotal(0);
@@ -127,6 +229,7 @@ export default function OrdersPage() {
     setStoreDrivers([]);
     setAssignTarget(null);
     setAssignError('');
+    setResolveOrderId(null);
     setNotice('');
     setError('');
     setLastUpdatedAt(null);
@@ -236,13 +339,25 @@ export default function OrdersPage() {
         );
         knownIdsRef.current = nextKnownIds;
 
+        if (!statusFilter && !fulfillmentFilter && !appliedSearch) {
+          alertControllerRef.current?.reconcileActiveOrderRepeats(
+            fetchedItems
+              .filter((order) => order.operational_status === 'pending')
+              .map((order) => order.id),
+          );
+        }
+
         if (newlyArrivedIds.length > 0) {
           setHighlightedIds((prev) => {
             const next = new Set(prev);
             for (const newId of newlyArrivedIds) next.add(newId);
             return next;
           });
-          const audioResult = await alertControllerRef.current!.playNewOrderAlert();
+          const audioResult = await alertControllerRef.current!.playNewOrderAlertForOrders(
+            tenantId,
+            storeId,
+            newlyArrivedIds,
+          );
           setAudioState(audioResult.state);
           if (soundEnabled && !audioResult.played && audioResult.state === 'blocked') {
             setNotice(
@@ -251,6 +366,7 @@ export default function OrdersPage() {
           } else {
             setNotice(`${newlyArrivedIds.length} novo(s) pedido(s) recebido(s).`);
           }
+          emitOperationalNotificationsRefreshRequest();
         }
 
         setItems(fetchedItems);
@@ -318,17 +434,77 @@ export default function OrdersPage() {
     });
   }, []);
 
+  const handleUnlockSound = async () => {
+    const res = await alertControllerRef.current!.unlockFromGesture(true);
+    setAudioState(res.state);
+    if (res.unlocked) {
+      setNotice('Áudio liberado no navegador para novos pedidos.');
+    } else if (res.message) {
+      setNotice(res.message);
+    }
+  };
+
+  const syncSoundPrefsToBackend = React.useCallback(
+    (partial: { soundEnabled?: boolean; soundVolume?: number }) => {
+      if (!tenantId || !storeId || !canViewOrders) return;
+      const updated = saveCachedOperationalAlertPreferences(
+        { userId, tenantId, storeId },
+        partial,
+      );
+      emitOperationalAlertPrefsUpdated({
+        tenantId,
+        storeId,
+        userId,
+        preferences: updated,
+      });
+      void apiClient('/notifications/preferences', {
+        method: 'PUT',
+        tenantId,
+        storeId,
+        keepalive: true,
+        body: JSON.stringify(partial),
+      }).catch(() => {});
+    },
+    [tenantId, storeId, userId, canViewOrders],
+  );
+
+  const handleTestSound = async () => {
+    if (volumeSyncTimerRef.current) {
+      clearTimeout(volumeSyncTimerRef.current);
+      volumeSyncTimerRef.current = null;
+    }
+    syncSoundPrefsToBackend({ soundVolume: soundVolumeRef.current });
+    const res = await alertControllerRef.current!.testSound();
+    setAudioState(res.state);
+    if (!res.played && res.message) {
+      setNotice(res.message);
+    }
+  };
+
   const handleToggleSound = async () => {
     const controller = alertControllerRef.current!;
+    if (volumeSyncTimerRef.current) {
+      clearTimeout(volumeSyncTimerRef.current);
+      volumeSyncTimerRef.current = null;
+    }
+    if (soundEnabled && audioState === 'blocked') {
+      syncSoundPrefsToBackend({ soundEnabled: true, soundVolume: soundVolumeRef.current });
+      await handleUnlockSound();
+      return;
+    }
     if (soundEnabled) {
       const result = controller.disable();
       setSoundEnabled(result.enabled);
       setAudioState(result.state);
+      syncSoundPrefsToBackend({ soundEnabled: false, soundVolume: soundVolumeRef.current });
       return;
     }
     const result = await controller.enableFromGesture(true);
     setSoundEnabled(result.enabled);
     setAudioState(result.state);
+    if (result.enabled) {
+      syncSoundPrefsToBackend({ soundEnabled: true, soundVolume: soundVolumeRef.current });
+    }
     if (result.message) {
       setNotice(result.message);
     } else if (result.enabled) {
@@ -336,19 +512,75 @@ export default function OrdersPage() {
     }
   };
 
-  const openDetail = async (order: OrderRecord) => {
-    if (!tenantId || !storeId) return;
-    dismissHighlight(order.id);
-    try {
-      const fullOrder = await apiClient<OrderRecord>(`/orders/${order.id}`, {
-        tenantId,
-        storeId,
-      });
-      if (activeScopeRef.current !== `${tenantId}:${storeId}`) return;
-      setDetail(fullOrder);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Não foi possível abrir os detalhes do pedido.');
+  const closeDetail = React.useCallback(() => {
+    detailRequestGenRef.current += 1;
+    setDetail(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('orderId=')) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('orderId')) {
+        params.delete('orderId');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
     }
+  }, []);
+
+  const openOrderById = React.useCallback(
+    async (orderId: string) => {
+      if (!tenantId || !storeId || !canViewOrders || !orderId) return;
+      const capturedScope = `${tenantId}:${storeId}`;
+      const reqGen = ++detailRequestGenRef.current;
+      dismissHighlight(orderId);
+      alertControllerRef.current?.stopOrderRepeat(orderId);
+      try {
+        const fullOrder = await apiClient<OrderRecord>(
+          `/orders/${encodeURIComponent(orderId)}`,
+          {
+            tenantId,
+            storeId,
+          },
+        );
+        if (activeScopeRef.current !== capturedScope || reqGen !== detailRequestGenRef.current) {
+          return;
+        }
+        setDetail(fullOrder);
+      } catch (caught) {
+        if (activeScopeRef.current !== capturedScope || reqGen !== detailRequestGenRef.current) {
+          return;
+        }
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : 'Não foi possível abrir os detalhes do pedido.',
+        );
+      }
+    },
+    [tenantId, storeId, canViewOrders, dismissHighlight],
+  );
+
+  React.useEffect(() => {
+    if (contextLoading || !tenantId || !storeId || !canViewOrders) return;
+    if (typeof window !== 'undefined') {
+      const queryOrderId = new URLSearchParams(window.location.search).get('orderId')?.trim();
+      if (queryOrderId && handledQueryOrderRef.current !== `${scopeKey}:${queryOrderId}`) {
+        handledQueryOrderRef.current = `${scopeKey}:${queryOrderId}`;
+        void openOrderById(queryOrderId);
+      }
+    }
+    const onOpenOrderDetail = (event: Event) => {
+      const payload = (event as CustomEvent<OpenOrderDetailPayload>).detail;
+      if (!payload?.orderId) return;
+      if (payload.tenantId && payload.tenantId !== tenantId) return;
+      if (payload.storeId && payload.storeId !== storeId) return;
+      void openOrderById(payload.orderId);
+    };
+    window.addEventListener(OPEN_ORDER_DETAIL_EVENT, onOpenOrderDetail);
+    return () => window.removeEventListener(OPEN_ORDER_DETAIL_EVENT, onOpenOrderDetail);
+  }, [contextLoading, tenantId, storeId, canViewOrders, scopeKey, openOrderById]);
+
+  const openDetail = async (order: OrderRecord) => {
+    await openOrderById(order.id);
   };
 
   const transitionOrder = async (
@@ -371,6 +603,8 @@ export default function OrdersPage() {
         }),
       });
       dismissHighlight(order.id);
+      alertControllerRef.current?.stopOrderRepeat(order.id);
+      emitOperationalNotificationsRefreshRequest();
       setNotice(`Pedido #${order.order_number} atualizado para ${ORDER_STATUS_LABELS[nextStatus]}.`);
       setCancelTarget(null);
       setCancelReason('');
@@ -385,6 +619,41 @@ export default function OrdersPage() {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Atualização recusada.');
       await loadOrders(true);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const updateDeliveryOwnership = async (
+    order: OrderRecord,
+    deliveryOwnership: 'merchant' | 'marketplace',
+  ) => {
+    if (!tenantId || !storeId) return;
+    setBusyId(order.id);
+    try {
+      await apiClient(`/orders/${order.id}/delivery-ownership`, {
+        method: 'PATCH',
+        tenantId,
+        storeId,
+        body: JSON.stringify({ deliveryOwnership }),
+      });
+      setNotice(
+        `Responsabilidade logística do pedido #${order.order_number} definida como ${deliveryOwnership === 'merchant' ? 'Entrega própria da loja' : 'Entrega parceira'}.`,
+      );
+      await loadOrders(true);
+      if (detail?.id === order.id) {
+        const updatedDetail = await apiClient<OrderRecord>(`/orders/${order.id}`, {
+          tenantId,
+          storeId,
+        });
+        setDetail(updatedDetail);
+      }
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : 'Não foi possível atualizar a responsabilidade logística do pedido.',
+      );
     } finally {
       setBusyId(null);
     }
@@ -493,23 +762,78 @@ export default function OrdersPage() {
             : 'Pedidos atualizados automaticamente.'
         }
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant={soundEnabled ? 'secondary' : 'outline'}
-              disabled={audioState === 'unsupported'}
-              onClick={() => void handleToggleSound()}
-            >
-              {soundEnabled ? (
-                <Volume2 className="mr-2 h-4 w-4" aria-hidden="true" />
-              ) : (
-                <VolumeX className="mr-2 h-4 w-4" aria-hidden="true" />
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+            <div className="flex max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={soundEnabled ? 'secondary' : 'outline'}
+                disabled={audioState === 'unsupported'}
+                data-testid="orders-sound-toggle"
+                onClick={() => void handleToggleSound()}
+              >
+                {soundEnabled ? (
+                  <Volume2 className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                )}
+                {soundLabel}
+              </Button>
+              <label htmlFor="orders-sound-volume" className="sr-only">
+                Volume do alerta sonoro
+              </label>
+              <input
+                id="orders-sound-volume"
+                data-testid="orders-sound-volume"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={soundVolume}
+                aria-label="Volume do alerta sonoro"
+                title={`Volume: ${Math.round(soundVolume * 100)}%`}
+                disabled={audioState === 'unsupported'}
+                onChange={(event) => {
+                  const clamped = alertControllerRef.current!.setVolume(Number(event.target.value));
+                  setSoundVolume(clamped);
+                  if (volumeSyncTimerRef.current) {
+                    clearTimeout(volumeSyncTimerRef.current);
+                  }
+                  volumeSyncTimerRef.current = setTimeout(() => {
+                    syncSoundPrefsToBackend({ soundVolume: clamped });
+                  }, 80);
+                }}
+                className="h-6 w-24 cursor-pointer accent-primary sm:h-2 sm:w-20"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={audioState === 'unsupported'}
+                data-testid="orders-sound-test"
+                onClick={() => void handleTestSound()}
+              >
+                Testar som
+              </Button>
+              {soundEnabled && audioState === 'blocked' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  data-testid="orders-sound-unlock"
+                  onClick={() => void handleUnlockSound()}
+                >
+                  Liberar áudio
+                </Button>
               )}
-              {soundLabel}
-            </Button>
+            </div>
             <Button
               type="button"
-              variant="outline"
+              variant={autoRefresh ? 'outline' : 'secondary'}
+              data-testid="orders-auto-refresh-toggle"
+              className={cn(
+                !autoRefresh && 'border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300',
+              )}
               onClick={() => setAutoRefresh((v) => !v)}
               title="Alternar atualização automática a cada 5 segundos"
             >
@@ -708,11 +1032,12 @@ export default function OrdersPage() {
             })}
           </div>
 
-          <div className="md:overflow-x-auto md:pb-2">
+          <div className="md:overflow-x-auto md:pb-3">
             <div
+              data-testid="orders-kanban-board"
               className={cn(
                 'grid gap-4',
-                showClosed ? 'md:min-w-[1680px] md:grid-cols-7' : 'md:min-w-[1250px] md:grid-cols-5',
+                showClosed ? 'md:min-w-[2170px] md:grid-cols-7' : 'md:min-w-[1550px] md:grid-cols-5',
               )}
             >
               {visibleColumns.map((col) => {
@@ -779,11 +1104,13 @@ export default function OrdersPage() {
                             canUpdateStatus={canUpdateStatus}
                             canCancel={canCancel}
                             canDispatchDeliveries={canDispatchDeliveries}
+                            canResolveUnmapped={canResolveUnmapped}
                             nowMs={nowMs}
                             onOpenDetail={(target) => void openDetail(target)}
                             onTransition={(target, next) => void transitionOrder(target, next)}
                             onRequestCancel={requestCancel}
                             onRequestAssignDriver={requestAssignDriver}
+                            onRequestResolveUnmapped={(target) => setResolveOrderId(target.id)}
                             onDismissHighlight={dismissHighlight}
                             onDragStartOrder={setDraggingOrder}
                             onDragEndOrder={() => {
@@ -822,11 +1149,13 @@ export default function OrdersPage() {
                     canUpdateStatus={canUpdateStatus}
                     canCancel={canCancel}
                     canDispatchDeliveries={canDispatchDeliveries}
+                    canResolveUnmapped={canResolveUnmapped}
                     nowMs={nowMs}
                     onOpenDetail={(target) => void openDetail(target)}
                     onTransition={(target, next) => void transitionOrder(target, next)}
                     onRequestCancel={requestCancel}
                     onRequestAssignDriver={requestAssignDriver}
+                    onRequestResolveUnmapped={(target) => setResolveOrderId(target.id)}
                     onDismissHighlight={dismissHighlight}
                   />
                 ))}
@@ -864,10 +1193,20 @@ export default function OrdersPage() {
         canUpdateStatus={canUpdateStatus}
         canCancel={canCancel}
         canDispatchDeliveries={canDispatchDeliveries}
-        onClose={() => setDetail(null)}
+        canResolveUnmapped={canResolveUnmapped}
+        canViewFinance={canViewFinance}
+        financeEnabled={financeEnabled}
+        onClose={closeDetail}
         onTransition={(target, next) => void transitionOrder(target, next)}
         onRequestCancel={requestCancel}
         onRequestAssignDriver={requestAssignDriver}
+        onRequestResolveUnmapped={(target) => {
+          closeDetail();
+          setResolveOrderId(target.id);
+        }}
+        onUpdateDeliveryOwnership={(target, ownership) =>
+          void updateDeliveryOwnership(target, ownership)
+        }
       />
 
       <OrderCancelModal
@@ -893,6 +1232,18 @@ export default function OrdersPage() {
         }}
         onConfirm={(driverId, reason) => void handleConfirmAssignDriver(driverId, reason)}
       />
+
+      {tenantId && storeId && (
+        <ResolveUnmappedProductModal
+          open={!!resolveOrderId}
+          orderId={resolveOrderId}
+          onClose={() => setResolveOrderId(null)}
+          tenantId={tenantId}
+          storeId={storeId}
+          canManage={canResolveUnmapped}
+          onResolved={() => loadOrders(true)}
+        />
+      )}
     </div>
   );
 }

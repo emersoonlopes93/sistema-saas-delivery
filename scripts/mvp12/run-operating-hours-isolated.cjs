@@ -6,18 +6,9 @@ const root = path.resolve(__dirname, '../..');
 const container = 'saas-mvp12-operating-hours-test';
 const image = 'supabase/postgres:17.11.0.011';
 const databases = [
-  { name: 'mvp12_main', label: 'MAIN_28', include99Food: false },
-  { name: 'mvp12_99food', label: 'NINE9FOOD_33', include99Food: true },
+  { name: 'mvp12_main', label: 'MAIN_33', include99Food: true },
 ];
 const migrationName = '20261117213853_store_operating_hours_and_status.sql';
-const nine9FoodRef = 'origin/feat/mvp10-99food-selfservice-ux';
-const nine9FoodMigrations = [
-  '20261115180000_mvp10_2_external_order_reconciliation.sql',
-  '20261116000000_mvp10_3_operational_notifications_engine.sql',
-  '20261116030040_mvp10_4_official_financial_reconciliation.sql',
-  '20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql',
-  '20261117055214_mvp10_4_canonical_statement_financials.sql',
-];
 
 function run(args, options = {}) {
   return execFileSync('docker', args, { cwd: root, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...options });
@@ -35,15 +26,8 @@ function applyBaseline(database, include99Food) {
   const mainMigrations = fs.readdirSync(migrationDirectory)
     .filter((item) => item.endsWith('.sql') && item !== migrationName)
     .sort();
-  if (mainMigrations.length !== 28) throw new Error(`Expected 28 main migrations, found ${mainMigrations.length}`);
+  if (mainMigrations.length !== 33) throw new Error(`Expected 33 main migrations, found ${mainMigrations.length}`);
   for (const name of mainMigrations) sql(database, fs.readFileSync(path.join(migrationDirectory, name), 'utf8'));
-  if (include99Food) {
-    for (const name of nine9FoodMigrations) {
-      const remotePath = `supabase/migrations/${name}`;
-      const contents = execFileSync('git', ['show', `${nine9FoodRef}:${remotePath}`], { cwd: root, encoding: 'utf8' });
-      sql(database, contents);
-    }
-  }
 }
 
 function seedAndAssertCompatibility(database, include99Food) {
@@ -196,6 +180,129 @@ async function assertOrderCloseConcurrency(database) {
   if (!dupRejected || countAfter !== 1) throw new Error(`Idempotency duplicate check failed: dupRejected=${dupRejected}, countAfter=${countAfter}`);
 }
 
+async function assertCreatePublicOrderSnapshotConcurrency(database) {
+  const store = '12000000-0000-4000-8000-000000000011';
+  const tenant = '12000000-0000-4000-8000-000000000001';
+  const catId = '12000000-0000-4000-8000-000000000201';
+  const prodId = '12000000-0000-4000-8000-000000000202';
+  const varId = '12000000-0000-4000-8000-000000000203';
+
+  // Seed minimal store_order_settings for create_public_order
+  sql(database, `
+    INSERT INTO public.store_order_settings(tenant_id, store_id, delivery_enabled, pickup_enabled, cash_enabled, card_enabled, pix_enabled)
+    VALUES ('${tenant}', '${store}', true, true, true, true, true)
+    ON CONFLICT DO NOTHING;
+  `);
+
+  const payload = JSON.stringify({
+    fulfillmentType: 'pickup',
+    paymentMethod: 'card',
+    customerName: 'Cliente RPC Concorrência',
+    customerPhone: '11999990000',
+    items: [{
+      productId: prodId,
+      variantId: varId,
+      productName: 'Produto Concorrência',
+      variantName: 'Padrão',
+      quantity: 1,
+      unitPriceCents: 1500,
+      extrasCents: 0,
+      totalCents: 1500,
+      modifiers: [],
+    }],
+  });
+
+  // 1) READ COMMITTED: create_public_order waits on pg_advisory_xact_lock while manual close commits;
+  // evaluate_store_operating_state (STABLE) MUST observe the newly committed manual_closed under READ COMMITTED.
+  const versionOutput = sql(database, `SELECT version FROM public.store_operating_status WHERE store_id='${store}'`);
+  const versionOpen = Number(versionOutput.match(/\b\d+\b/)?.[0]);
+  sql(database, `SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${versionOpen},'none',NULL,NULL,false,NULL,NULL);`);
+  const versionClose = versionOpen + 1;
+
+  const closeTx = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', database], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closeLocked = new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error('RPC Close tx did not acquire lock')), 5000);
+    closeTx.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      if (out.includes('RPC_CLOSE_LOCKED')) { clearTimeout(timer); resolve(); }
+    });
+  });
+  closeTx.stdin.end(`
+    BEGIN;
+    SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${versionClose},'closed','fechamento rpc',NULL,false,NULL,NULL);
+    SELECT 'RPC_CLOSE_LOCKED';
+    SELECT pg_sleep(1.5);
+    COMMIT;
+  `);
+  await closeLocked;
+
+  let rcRejected = false;
+  let rcErr = '';
+  try {
+    sql(database, `
+      BEGIN;
+      SELECT count(*) FROM public.store_operating_status WHERE store_id='${store}';
+      SELECT public.create_public_order('${tenant}', '${store}', '12000000-0000-4000-8000-000000000911', repeat('a', 64), '${payload}'::jsonb);
+      COMMIT;
+    `);
+  } catch (err) {
+    rcErr = String(err.stderr || err.message);
+    rcRejected = rcErr.includes('store_not_accepting_orders:manual_closed');
+  }
+  await new Promise((resolve, reject) => closeTx.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`RPC Close tx failed (${code})`))));
+  if (!rcRejected) throw new Error(`create_public_order under READ COMMITTED did not observe post-lock close: ${rcErr}`);
+
+  // 2) REPEATABLE READ probe: verify behavior when transaction snapshot is pinned BEFORE close commits
+  const versionReopen = versionClose + 1;
+  sql(database, `SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${versionReopen},'none',NULL,NULL,false,NULL,NULL);`);
+  const versionClose2 = versionReopen + 1;
+
+  const closeTx2 = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', database], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closeLocked2 = new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error('RPC Close2 tx did not acquire lock')), 5000);
+    closeTx2.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      if (out.includes('RPC_CLOSE2_LOCKED')) { clearTimeout(timer); resolve(); }
+    });
+  });
+  closeTx2.stdin.end(`
+    BEGIN;
+    SELECT public.set_store_operating_status('${tenant}','${store}',NULL,${versionClose2},'closed','fechamento repeatable',NULL,false,NULL,NULL);
+    SELECT 'RPC_CLOSE2_LOCKED';
+    SELECT pg_sleep(1.5);
+    COMMIT;
+  `);
+  await closeLocked2;
+
+  let rrOutcome = 'allowed';
+  let rrDetail = '';
+  try {
+    sql(database, `
+      BEGIN ISOLATION LEVEL REPEATABLE READ;
+      SELECT count(*) FROM public.store_operating_status WHERE store_id='${store}';
+      SELECT public.create_public_order('${tenant}', '${store}', '12000000-0000-4000-8000-000000000912', repeat('b', 64), '${payload}'::jsonb);
+      COMMIT;
+    `);
+  } catch (err) {
+    rrDetail = String(err.stderr || err.message).replace(/\s+/g, ' ').slice(0, 180);
+    rrOutcome = rrDetail.includes('operating_state_requires_read_committed')
+      ? 'rejected_fail_closed_isolation'
+      : 'rejected_other';
+  }
+  await new Promise((resolve, reject) => closeTx2.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`RPC Close2 tx failed (${code})`))));
+  if (rrOutcome !== 'rejected_fail_closed_isolation') {
+    throw new Error(`Expected REPEATABLE READ fail-closed rejection, got ${rrOutcome}: ${rrDetail}`);
+  }
+  const persistedOrders = Number(sql(database, `SELECT count(*) FROM public.orders WHERE store_id='${store}' AND idempotency_key='12000000-0000-4000-8000-000000000912'`).match(/\b\d+\b/)?.[0]);
+  const persistedCustomers = Number(sql(database, `SELECT count(*) FROM public.customers WHERE tenant_id='${tenant}' AND phone='11999990000'`).match(/\b\d+\b/)?.[0]);
+  if (persistedOrders !== 0 || persistedCustomers !== 0) {
+    throw new Error(`REPEATABLE READ rollback incomplete: orders=${persistedOrders}, customers=${persistedCustomers}`);
+  }
+  console.log(`MVP12_${database}_CREATE_PUBLIC_ORDER_RC_REJECTED=true REPEATABLE_READ_OUTCOME=${rrOutcome} PERSISTED_AFTER_ROLLBACK=0`);
+}
+
 (async () => {
   let created = false;
   try {
@@ -220,6 +327,7 @@ async function assertOrderCloseConcurrency(database) {
       if (!result.includes('MVP12_OPERATING_HOURS_SQL_PASS')) throw new Error(`${database.label} SQL scenario marker missing`);
       await assertConcurrency(database.name);
       await assertOrderCloseConcurrency(database.name);
+      await assertCreatePublicOrderSnapshotConcurrency(database.name);
       console.log(`MVP12_${database.label}_MIGRATION_COMPATIBILITY_PASS`);
     }
     console.log('MVP12_OPERATING_HOURS_ISOLATED_EXIT_CODE=0');

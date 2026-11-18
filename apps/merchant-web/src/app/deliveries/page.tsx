@@ -228,6 +228,35 @@ export default function DeliveriesPage() {
     }
   };
 
+  const handleResolveUnknownOwnership = async (
+    order: DeliveryOrderItem,
+    deliveryOwnership: 'merchant' | 'marketplace',
+  ) => {
+    if (!tenantId || !storeId) return;
+    setBusyOrderId(order.id);
+    setError('');
+    try {
+      await apiClient(`/orders/${order.id}/delivery-ownership`, {
+        method: 'PATCH',
+        tenantId,
+        storeId,
+        body: JSON.stringify({ deliveryOwnership }),
+      });
+      setNotice(
+        `Pedido #${order.orderNumber} classificado como ${deliveryOwnership === 'merchant' ? 'Entrega própria da loja' : 'Entrega parceira'}.`,
+      );
+      await loadOverview(true);
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : 'Não foi possível identificar a logística do pedido.',
+      );
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
   if (contextLoading) {
     return <LoadingState message="Carregando contexto da loja..." />;
   }
@@ -254,6 +283,7 @@ export default function DeliveriesPage() {
   const isDriverScope = overview?.scope === 'driver' || role === 'driver';
   const drivers = overview?.drivers ?? [];
   const awaitingAssignment = overview?.awaitingAssignment ?? [];
+  const unknownOwnershipDeliveries = overview?.unknownOwnershipDeliveries ?? [];
   const activeDeliveries = overview?.activeDeliveries ?? [];
   const completedDeliveries = overview?.completedDeliveries ?? [];
   const assignmentHistory = overview?.assignmentHistory ?? [];
@@ -529,6 +559,60 @@ export default function DeliveriesPage() {
               )}
             </CardContent>
           </Card>
+
+          {/* Section 1.5: Entregas com logística pendente de identificação */}
+          {unknownOwnershipDeliveries.length > 0 && (
+            <Card className="border-amber-500/40 bg-amber-500/[0.04]">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-lg">
+                  <Clock className="h-5 w-5 text-amber-500" />
+                  Logística não identificada ({unknownOwnershipDeliveries.length})
+                </CardTitle>
+                <CardDescription>
+                  Pedidos recebidos sem confirmação automática do entregador (próprio vs plataforma). Confirme a operação antes de atribuir motoboy da loja.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="grid gap-3 md:grid-cols-2">
+                {unknownOwnershipDeliveries.map((order) => (
+                  <div
+                    key={order.id}
+                    data-testid={`unknown-ownership-order-${order.id}`}
+                    className="space-y-3 rounded-xl border border-amber-500/30 bg-card p-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-foreground">Pedido #{order.orderNumber}</span>
+                      <Badge variant="outline">Logística não identificada</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {order.customerName || 'Cliente'} • {formatMoney(order.totalCents)}
+                    </p>
+                    {canDispatchDeliveries && (
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busyOrderId === order.id}
+                          onClick={() => void handleResolveUnknownOwnership(order, 'merchant')}
+                        >
+                          Entrega própria
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={busyOrderId === order.id}
+                          onClick={() => void handleResolveUnknownOwnership(order, 'marketplace')}
+                        >
+                          Entrega parceira
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
 
           {/* Section 2: Awaiting Assignment & Active Deliveries */}
           <div className="grid gap-6 lg:grid-cols-2">

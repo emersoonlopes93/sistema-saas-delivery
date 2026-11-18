@@ -91,5 +91,20 @@ export class DeliveriesController {
       body,
     );
   }
+
+  @Post('orders/:orderId/courier-arrived')
+  @RequirePermissions(Permissions.DELIVERIES_VIEW)
+  reportCourierArrived(
+    @Req() req: any,
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+  ) {
+    return this.deliveriesService.reportOwnCourierArrival(
+      req.tenant.id,
+      req.store.id,
+      orderId,
+      req.user.id,
+      req.tenant.role as RoleCode,
+    );
+  }
 }
 

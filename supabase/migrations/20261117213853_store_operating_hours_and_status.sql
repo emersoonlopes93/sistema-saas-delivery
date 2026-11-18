@@ -624,6 +624,9 @@ AS $$
 DECLARE v_state jsonb; v_policy text; v_reason text;
 BEGIN
   IF NEW.source <> 'storefront' THEN RETURN NEW; END IF;
+  IF pg_catalog.current_setting('transaction_isolation', true) <> 'read committed' THEN
+    RAISE EXCEPTION 'operating_state_requires_read_committed' USING ERRCODE = 'P0001';
+  END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock(1297303636, pg_catalog.hashtext(NEW.store_id::text));
   v_state := public.evaluate_store_operating_state(NEW.tenant_id, NEW.store_id, clock_timestamp());
   IF v_state->>'status' <> 'open' THEN

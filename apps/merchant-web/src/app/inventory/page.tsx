@@ -974,8 +974,8 @@ export default function InventoryPage() {
 
       {/* MODAL: CRIAR / EDITAR INGREDIENTE */}
       {ingFormOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-md p-6">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold">
               {editingIng ? 'Editar ingrediente' : 'Novo ingrediente'}
             </h2>
@@ -1046,8 +1046,8 @@ export default function InventoryPage() {
 
       {/* MODAL: MOVIMENTAÇÃO DE ESTOQUE */}
       {movFormOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="w-full max-w-md p-6">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold">Movimentar estoque</h2>
             <form onSubmit={(e) => void saveMovement(e)} className="mt-4 space-y-4">
               <div>
@@ -1144,8 +1144,8 @@ export default function InventoryPage() {
 
       {/* MODAL: FICHA TÉCNICA */}
       {editingTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <Card className="max-h-[90vh] w-full max-w-2xl overflow-y-auto p-6">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
+          <Card className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold">Ficha técnica — {editingTarget.label}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
               Preço de venda: {formatCurrencyBRL(editingTarget.salePriceCents / 100)} · Custo estimado:{' '}

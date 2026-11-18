@@ -338,14 +338,17 @@ export function SectionVariants({
           </div>
 
           <div>
-            <Label htmlFor="variant-sku">SKU / Código (opcional)</Label>
+            <Label htmlFor="variant-sku">SKU / Código da variação (opcional)</Label>
             <Input
               id="variant-sku"
               value={formSku}
               onChange={e => setFormSku(e.target.value)}
-              placeholder="Ex: TAM-IND"
+              placeholder="Ex: ACAI-330ML"
               maxLength={100}
             />
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Código único desta variação no cardápio. Usado para identificar automaticamente pedidos do PDV, 99Food e futuros marketplaces.
+            </p>
           </div>
 
           <div className="flex items-center gap-2 pt-2">
