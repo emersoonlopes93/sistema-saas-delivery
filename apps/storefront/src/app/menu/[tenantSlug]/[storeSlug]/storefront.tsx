@@ -92,6 +92,7 @@ export default function Menu({
     "loading" | "ready" | "error"
   >("loading");
   const operatingSeq = useRef(0);
+  const operatingAbortRef = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const cartDialog = useRef<HTMLDialogElement>(null);
   const request = useRef(0);
@@ -123,29 +124,45 @@ export default function Menu({
   }, [path, read]);
   const handleOperatingUpdate = useCallback(
     (next: PublicStoreOperatingState) => {
+      operatingAbortRef.current?.abort();
+      operatingSeq.current += 1;
       setOperatingState(next);
       setOperatingLoadState("ready");
     },
     [],
   );
   const refreshOperatingState = useCallback(async () => {
+    operatingAbortRef.current?.abort();
+    const controller = new AbortController();
+    operatingAbortRef.current = controller;
     const seq = ++operatingSeq.current;
     setOperatingLoadState((prev) => (prev === "ready" ? "ready" : "loading"));
     try {
-      const res = await fetch(`${path}/checkout`, { cache: "no-store" });
+      const res = await fetch(`${path}/checkout`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error("unavailable");
       const json = (await res.json()) as {
         operating?: PublicStoreOperatingState;
       };
-      if (seq !== operatingSeq.current) return;
+      if (controller.signal.aborted || seq !== operatingSeq.current) return;
       if (json.operating) {
         setOperatingState(json.operating);
         setOperatingLoadState("ready");
       } else {
+        setOperatingState(null);
         setOperatingLoadState("error");
       }
-    } catch {
-      if (seq !== operatingSeq.current) return;
+    } catch (reason: any) {
+      if (
+        reason?.name === "AbortError" ||
+        controller.signal.aborted ||
+        seq !== operatingSeq.current
+      ) {
+        return;
+      }
+      setOperatingState(null);
       setOperatingLoadState("error");
     }
   }, [path]);

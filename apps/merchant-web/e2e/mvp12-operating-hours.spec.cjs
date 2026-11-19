@@ -314,3 +314,135 @@ test('MVP-12.1 exibe status operacional no painel/header e no cardápio/checkout
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
 });
+
+test('MVP-12.1 revisao: disponibilidade desconhecida, 409 de preco/cupom preservado e respostas concorrentes fora de ordem', async ({ page, request }) => {
+  const [owner] = JSON.parse(fs.readFileSync(process.env.MVP_P1_USERS_FILE, 'utf8'));
+  const auth = await request.post('http://127.0.0.1:55441/token?grant_type=password', {
+    headers: { apikey: process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY },
+    data: { email: owner.email, password: owner.password },
+  });
+  expect(auth.status()).toBe(200);
+  const token = (await auth.json()).access_token;
+  const suffix = `${Date.now().toString(36)}-rev`;
+  const tenantSlug = `mvp12rev-${suffix}`;
+  const storeSlug = `loja-${suffix}`;
+
+  const onboarding = await request.post('http://127.0.0.1:3001/api/onboarding', {
+    headers: { authorization: `Bearer ${token}` },
+    data: {
+      tenant: { name: 'MVP12.1 Rev', slug: tenantSlug },
+      store: { name: 'Loja Rev', slug: storeSlug, phone: '11999990010', address: { city: 'São Paulo', state: 'SP' } },
+    },
+  });
+  expect(onboarding.status()).toBe(201);
+  const ctx = await onboarding.json();
+  const headers = { authorization: `Bearer ${token}`, 'x-tenant-id': ctx.tenant.id, 'x-store-id': ctx.store.id };
+
+  const catRes = await request.post('http://127.0.0.1:3001/api/catalog/categories', {
+    headers,
+    data: { name: 'Bebidas', slug: `bebidas-${suffix}` },
+  });
+  expect(catRes.status()).toBe(201);
+  const category = await catRes.json();
+  const prodRes = await request.post('http://127.0.0.1:3001/api/catalog/products', {
+    headers,
+    data: { name: 'Suco Rev', category_id: category.id, status: 'draft', position: 0 },
+  });
+  expect(prodRes.status()).toBe(201);
+  const prod = await prodRes.json();
+  const varRes = await request.post(`http://127.0.0.1:3001/api/catalog/products/${prod.id}/variants`, {
+    headers,
+    data: { name: '300ml', price_cents: 1200, active: true, position: 0 },
+  });
+  expect(varRes.status()).toBe(201);
+  const pubRes = await request.post(`http://127.0.0.1:3001/api/catalog/products/${prod.id}/publish`, { headers });
+  expect(pubRes.status()).toBe(201);
+
+  await page.goto(`http://localhost:3002/menu/${tenantSlug}/${storeSlug}`);
+  await expect(page.getByTestId('storefront-operating-status')).toContainText('Aberta');
+
+  await page.getByRole('button', { name: /Suco Rev/i }).click();
+  await page.getByRole('button', { name: /^Adicionar/i }).click();
+  await page.getByRole('button', { name: /Ver carrinho/i }).click();
+  await page.getByRole('button', { name: /Finalizar pedido/i }).click();
+
+  await page.getByPlaceholder('Como podemos te chamar?').fill('Cliente Rev');
+  await page.getByPlaceholder('(00) 00000-0000').fill('11999997777');
+  await expect(page.getByRole('button', { name: 'Confirmar pedido' })).toBeEnabled();
+
+  // 1) HTTP 409 de preço/cupom (não é loja fechada) -> preserva mensagem original e não mostra alerta de loja fechada
+  await page.route(`**/public/menu/${tenantSlug}/${storeSlug}/orders`, async (route) => {
+    await route.fulfill({
+      status: 409,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        statusCode: 409,
+        message: 'O cupom informado não está mais disponível ou atingiu o limite de utilizações.',
+      }),
+    });
+  });
+  await page.getByRole('button', { name: 'Confirmar pedido' }).click();
+  await expect(page.getByRole('alert').first()).toContainText('cupom informado não está mais disponível');
+  await expect(page.getByTestId('checkout-operating-alert')).toHaveCount(0);
+  await page.unroute(`**/public/menu/${tenantSlug}/${storeSlug}/orders`);
+
+  // 2) Resposta sem campo `operating` -> nunca autoriza positivamente; bloqueia confirmação preservando formulário
+  let stripOperating = true;
+  await page.route(`**/public/menu/${tenantSlug}/${storeSlug}/checkout`, async (route) => {
+    if (!stripOperating) return route.continue();
+    const res = await route.fetch();
+    const json = await res.json();
+    delete json.operating;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(json) });
+  });
+  await page.getByRole('button', { name: 'Fechar checkout' }).click();
+  await page.getByRole('button', { name: /Ver carrinho/i }).click();
+  await page.getByRole('button', { name: /Finalizar pedido/i }).click();
+  await expect(page.getByTestId('checkout-operating-alert')).toContainText('Disponibilidade indisponível');
+  await expect(page.getByRole('button', { name: 'Disponibilidade indisponível' })).toBeDisabled();
+
+  // Recupera quando a rede retorna
+  stripOperating = false;
+  await page.getByRole('button', { name: 'Consultar disponibilidade novamente' }).click();
+  await expect(page.getByRole('button', { name: 'Confirmar pedido' })).toBeEnabled();
+  await page.unroute(`**/public/menu/${tenantSlug}/${storeSlug}/checkout`);
+
+  // 3) Respostas concorrentes fora de ordem entre cabeçalho e checkout -> checkout mais recente (Fechada) prevalece
+  let releaseSlowHeader;
+  const slowHeaderGate = new Promise((resolve) => { releaseSlowHeader = resolve; });
+  let firstHeaderPaused = false;
+  await page.route(`**/public/menu/${tenantSlug}/${storeSlug}/checkout`, async (route) => {
+    if (!firstHeaderPaused) {
+      firstHeaderPaused = true;
+      const res = await route.fetch();
+      const body = await res.text();
+      await slowHeaderGate;
+      return route.fulfill({ status: 200, contentType: 'application/json', body });
+    }
+    return route.continue();
+  });
+
+  // Dispara refresh do cabeçalho (captura 'open' e fica pendente)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(() => firstHeaderPaused).toBe(true);
+
+  // Fecha a loja no backend enquanto o fetch do cabeçalho ainda está pendente
+  const cfg = await (await request.get('http://127.0.0.1:3001/api/operating-hours', { headers })).json();
+  const closeRes = await request.put('http://127.0.0.1:3001/api/operating-hours/status', {
+    headers,
+    data: { expectedVersion: cfg.version, manualOverride: 'closed', manualOverrideReason: 'concorrente', manualOverrideUntil: null, isPaused: false, pauseReason: null, pauseUntil: null },
+  });
+  expect(closeRes.status()).toBe(200);
+
+  // Checkout consulta estado mais novo (Fechada) -> depois liberamos o header atrasado (Aberta)
+  await page.getByRole('button', { name: 'Fechar checkout' }).click();
+  await page.getByRole('button', { name: /Ver carrinho/i }).click();
+  await page.getByRole('button', { name: /Finalizar pedido/i }).click();
+  await expect(page.getByTestId('checkout-operating-alert')).toContainText('fechada manualmente');
+  await expect(page.getByTestId('storefront-operating-status')).toContainText('Fechada');
+
+  releaseSlowHeader();
+  await page.waitForTimeout(300);
+  // Cabeçalho NÃO deve voltar para 'Aberta' com a resposta atrasada!
+  await expect(page.getByTestId('storefront-operating-status')).toContainText('Fechada');
+});
