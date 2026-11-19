@@ -135,6 +135,7 @@ export default function OperatingHoursPage() {
       }
       setConfig(updated);
       setLoadedContext({ tenantId: targetTenantId, storeId: targetStoreId });
+      window.dispatchEvent(new Event('saas:operating-status-changed'));
       setNotice('Horários salvos com nova versão de controle.');
     } catch (cause) {
       if (requestSeqRef.current === expectedSeq) {
@@ -177,6 +178,7 @@ export default function OperatingHoursPage() {
       }
       setConfig(updated);
       setLoadedContext({ tenantId: targetTenantId, storeId: targetStoreId });
+      window.dispatchEvent(new Event('saas:operating-status-changed'));
       setNotice('Estado operacional atualizado.');
     } catch (cause) {
       if (requestSeqRef.current === expectedSeq) {

@@ -1,7 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {
+  evaluateStorefrontCheckoutAvailability,
+  type PublicStoreOperatingState,
+} from "./operating-status";
 
 type Line = {
   productId: string;
@@ -18,6 +22,7 @@ type Config = {
   pickupEnabled: boolean;
   payments: { cash: boolean; card: boolean; pix: boolean };
   zones: { id: string; name: string; fee_cents: number }[];
+  operating?: PublicStoreOperatingState;
 };
 type AddressSuggestion = {
   suggestionId: string;
@@ -46,6 +51,7 @@ export function CheckoutPanel({
   cart,
   subtotal,
   onConfirmed,
+  onOperatingUpdate,
 }: {
   open: boolean;
   onClose: () => void;
@@ -53,9 +59,14 @@ export function CheckoutPanel({
   cart: Line[];
   subtotal: number;
   onConfirmed: () => void;
+  onOperatingUpdate?: (operating: PublicStoreOperatingState) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [config, setConfig] = useState<Config | null>(null);
+  const [refreshingAvailability, setRefreshingAvailability] = useState(false);
+  const configSeqRef = useRef(0);
+  const onOperatingUpdateRef = useRef(onOperatingUpdate);
+  onOperatingUpdateRef.current = onOperatingUpdate;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmed, setConfirmed] = useState<any>(null);
@@ -100,6 +111,40 @@ export function CheckoutPanel({
     if (!open && node.open) node.close();
   }, [open]);
 
+  const refreshAvailability = useCallback(
+    async (preserveSelection: boolean) => {
+      const seq = ++configSeqRef.current;
+      setRefreshingAvailability(true);
+      try {
+        const response = await fetch(`${path}/checkout`, { cache: "no-store" });
+        if (!response.ok) throw Error();
+        const value: Config = await response.json();
+        if (seq !== configSeqRef.current) return;
+        setConfig(value);
+        if (value.operating) {
+          onOperatingUpdateRef.current?.(value.operating);
+        }
+        if (!preserveSelection) {
+          setFulfillment(value.pickupEnabled ? "pickup" : "delivery");
+          setPayment(
+            value.payments.cash ? "cash" : value.payments.card ? "card" : "pix",
+          );
+        }
+        setError("");
+      } catch {
+        if (seq !== configSeqRef.current) return;
+        setError(
+          "Não foi possível consultar a disponibilidade da loja. Tente novamente.",
+        );
+      } finally {
+        if (seq === configSeqRef.current) {
+          setRefreshingAvailability(false);
+        }
+      }
+    },
+    [path],
+  );
+
   useEffect(() => {
     if (!open) {
       autocompleteAbortRef.current?.abort();
@@ -118,24 +163,8 @@ export function CheckoutPanel({
     setAppliedCoupon(null);
     setCouponFeedback(null);
     key.current = crypto.randomUUID();
-    fetch(`${path}/checkout`, { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw Error();
-        return response.json();
-      })
-      .then((value: Config) => {
-        setConfig(value);
-        setFulfillment(value.pickupEnabled ? "pickup" : "delivery");
-        setPayment(
-          value.payments.cash ? "cash" : value.payments.card ? "card" : "pix",
-        );
-      })
-      .catch(() =>
-        setError(
-          "Não foi possível carregar as opções de atendimento. Tente novamente.",
-        ),
-      );
-  }, [open, path]);
+    void refreshAvailability(false);
+  }, [open, refreshAvailability]);
 
   const isGeoQuoteFlow = Boolean(config && config.zones.length === 0);
   const selectedZone = config?.zones.find((item) => item.id === zone);
@@ -448,10 +477,16 @@ export function CheckoutPanel({
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
-        if (response.status === 409 && isGeoQuoteFlow) {
-          setGeoQuote(null);
-          setQuoteNotice("");
-          key.current = crypto.randomUUID();
+        if (response.status === 409) {
+          void refreshAvailability(true);
+          if (
+            isGeoQuoteFlow &&
+            !String(data?.message || "").includes("aceitando pedidos")
+          ) {
+            setGeoQuote(null);
+            setQuoteNotice("");
+            key.current = crypto.randomUUID();
+          }
         }
         throw Error(
           data?.message ||
@@ -518,6 +553,61 @@ export function CheckoutPanel({
             {!config ? (
               <p className="state">Preparando checkout...</p>
             ) : (
+              (() => {
+                const availability = config.operating
+                  ? evaluateStorefrontCheckoutAvailability(
+                      config.operating,
+                      fulfillment,
+                    )
+                  : null;
+                const blockedByStore = Boolean(
+                  availability && !availability.canConfirm,
+                );
+                const confirmLabel = saving
+                  ? "Confirmando..."
+                  : blockedByStore
+                    ? availability?.badgeLabel === "Em pausa"
+                      ? "Loja em pausa no momento"
+                      : "Loja fechada no momento"
+                    : "Confirmar pedido";
+                return (
+              <>
+                {availability && !availability.canConfirm && (
+                  <div
+                    role="alert"
+                    className="operating-alert blocked"
+                    data-testid="checkout-operating-alert"
+                  >
+                    <div>
+                      <strong>
+                        {availability.badgeLabel === "Em pausa"
+                          ? "Loja em pausa no momento"
+                          : "Não é possível confirmar o pedido agora"}
+                      </strong>
+                      <p>{availability.reasonText}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={refreshingAvailability}
+                      onClick={() => void refreshAvailability(true)}
+                    >
+                      {refreshingAvailability
+                        ? "Consultando..."
+                        : "Consultar disponibilidade novamente"}
+                    </button>
+                  </div>
+                )}
+                {availability &&
+                  availability.state === "outside_hours_accepted" && (
+                    <div
+                      role="status"
+                      className="operating-alert notice"
+                      data-testid="checkout-operating-notice"
+                    >
+                      <p>{availability.reasonText}</p>
+                    </div>
+                  )}
               <div className="checkout-grid">
                 <section>
                   <h3>1. Seus dados</h3>
@@ -884,14 +974,19 @@ export function CheckoutPanel({
                     className="primary full"
                     disabled={
                       saving ||
+                      refreshingAvailability ||
+                      blockedByStore ||
                       (fulfillment === "delivery" &&
                         (isGeoQuoteFlow ? !activeGeoQuote : !zone))
                     }
                   >
-                    {saving ? "Confirmando..." : "Confirmar pedido"}
+                    {confirmLabel}
                   </button>
                 </aside>
               </div>
+              </>
+                );
+              })()
             )}
           </>
         )}

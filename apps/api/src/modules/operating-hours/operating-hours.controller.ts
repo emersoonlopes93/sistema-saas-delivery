@@ -9,16 +9,23 @@ import { OperatingHoursService } from './operating-hours.service.js';
 
 @Controller('operating-hours')
 @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard)
-@RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
 export class OperatingHoursController {
   constructor(private readonly operatingHours: OperatingHoursService) {}
 
+  @Get('status')
+  @RequirePermissions(Permissions.STORE_VIEW)
+  getStatus(@Req() req: any) {
+    return this.operatingHours.getStatus(req.tenant.id, req.store.id);
+  }
+
   @Get()
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
   get(@Req() req: any) {
     return this.operatingHours.getConfiguration(req.tenant.id, req.store.id);
   }
 
   @Put('schedule')
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
   replace(@Req() req: any, @Body() body: unknown) {
     const parsed = replaceOperatingScheduleSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException('Configuração de horários inválida');
@@ -26,6 +33,7 @@ export class OperatingHoursController {
   }
 
   @Put('status')
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
   status(@Req() req: any, @Body() body: unknown) {
     const parsed = setOperatingStatusSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException('Estado operacional inválido');
