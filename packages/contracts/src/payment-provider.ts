@@ -52,7 +52,7 @@ export type TenantProviderConfig = {
 export type TenantProviderResolution = {
   providerCode: string;
   strategy: SplitStrategy;
-  blockedReason: 'unknown_provider' | 'provider_disabled' | 'unverified_native_split' | null;
+  blockedReason: 'unknown_provider' | 'provider_disabled' | 'unverified_native_split' | 'ledger_receivable_not_approved' | null;
 };
 
 export function resolveTenantPaymentProvider(input: {
@@ -72,8 +72,13 @@ export function resolveTenantPaymentProvider(input: {
     return { providerCode, strategy: 'disabled', blockedReason: 'provider_disabled' };
   }
   const { activation } = tenantConfig;
-  if (activation.splitEnabled && activation.requireNativeSplit && descriptor.capabilities.nativeSplit !== 'verified') {
-    return { providerCode, strategy: 'disabled', blockedReason: 'unverified_native_split' };
+  if (activation.splitEnabled && descriptor.capabilities.nativeSplit !== 'verified') {
+    if (activation.requireNativeSplit) {
+      return { providerCode, strategy: 'disabled', blockedReason: 'unverified_native_split' };
+    }
+    if (!activation.allowLedgerReceivable) {
+      return { providerCode, strategy: 'disabled', blockedReason: 'ledger_receivable_not_approved' };
+    }
   }
   const strategy = resolveSplitStrategy({ activation, capabilities: descriptor.capabilities });
   return {

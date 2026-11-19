@@ -63,11 +63,20 @@ export const appliedCommissionSnapshotSchema = z.object({
   feeType: commissionFeeTypeEnum,
   feeCents: z.number().int().min(0).max(MAX_PIX_AMOUNT_CENTS),
   currency: z.literal('BRL'),
+  effectiveFrom: z.string().datetime({ offset: true }),
   capturedAt: z.string().datetime({ offset: true }),
-}).strict();
+}).strict().superRefine((snap, ctx) => {
+  if (Date.parse(snap.effectiveFrom) > Date.parse(snap.capturedAt)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['effectiveFrom'],
+      message: 'Snapshot não pode congelar regra com vigência futura',
+    });
+  }
+});
 export type AppliedCommissionSnapshot = z.infer<typeof appliedCommissionSnapshotSchema>;
 
-/** Regra inicial padrão: R$ 0,20 fixos em centavos, alterável por novas versões futuras. */
+/** Regra inicial padrão: R$ 0,20 fixos em centavos, usada apenas como dado inicial explícito (não fallback implícito). */
 export const INITIAL_GLOBAL_PIX_COMMISSION_RULE: CommissionRuleVersion = commissionRuleVersionSchema.parse({
   ruleId: 'pix_default_fixed',
   version: 1,
@@ -82,16 +91,46 @@ export const INITIAL_GLOBAL_PIX_COMMISSION_RULE: CommissionRuleVersion = commiss
   reason: 'Política comercial inicial padrão',
 });
 
+/** Rejeita versões duplicadas ou conflitantes no histórico de regras de comissão. */
+export function validateCommissionRuleHistory(rules: readonly CommissionRuleVersion[]): void {
+  const seenRuleVersions = new Set<string>();
+  const seenScopeVersions = new Set<string>();
+  const seenEffectiveVersions = new Set<string>();
+
+  for (const rule of rules) {
+    const scopeKey = `${rule.scope}:${rule.tenantId ?? 'global'}`;
+    const ruleVersionKey = `${rule.ruleId}:v${rule.version}`;
+    if (seenRuleVersions.has(ruleVersionKey)) {
+      throw new RangeError(`Versão duplicada para regra ${ruleVersionKey}`);
+    }
+    seenRuleVersions.add(ruleVersionKey);
+
+    const scopeVersionKey = `${scopeKey}:v${rule.version}`;
+    if (seenScopeVersions.has(scopeVersionKey)) {
+      throw new RangeError(`Versão conflitante no escopo ${scopeVersionKey}`);
+    }
+    seenScopeVersions.add(scopeVersionKey);
+
+    const effKey = `${scopeKey}:${Date.parse(rule.effectiveFrom)}:v${rule.version}`;
+    if (seenEffectiveVersions.has(effKey)) {
+      throw new RangeError(`Regra conflitante com mesma vigência e versão em ${scopeKey}`);
+    }
+    seenEffectiveVersions.add(effKey);
+  }
+}
+
 /**
  * Resolve a regra vigente no instante `at` (sem efeito retroativo).
  * Override do tenant tem precedência sobre regra global vigente; dentro do mesmo escopo,
- * vence a regra de `effectiveFrom` mais recente (desempate por maior `version`).
+ * vence a regra de `effectiveFrom` mais recente, com desempate determinístico por maior `version`.
  */
 export function resolveEffectiveCommissionRule(input: {
   rules: readonly CommissionRuleVersion[];
   tenantId: string;
   at: Date | string;
 }): CommissionRuleVersion {
+  if (!input.tenantId) throw new RangeError('tenantId é obrigatório para resolver regra de comissão');
+  validateCommissionRuleHistory(input.rules);
   const atMs = typeof input.at === 'string' ? Date.parse(input.at) : input.at.getTime();
   if (Number.isNaN(atMs)) throw new RangeError('Instante de vigência inválido');
 
@@ -102,7 +141,10 @@ export function resolveEffectiveCommissionRule(input: {
         if (scope === 'tenant' && r.tenantId !== input.tenantId) return false;
         return Date.parse(r.effectiveFrom) <= atMs;
       })
-      .sort((a, b) => Date.parse(b.effectiveFrom) - Date.parse(a.effectiveFrom) || b.version - a.version);
+      .sort((a, b) =>
+        Date.parse(b.effectiveFrom) - Date.parse(a.effectiveFrom)
+        || b.version - a.version
+        || b.ruleId.localeCompare(a.ruleId));
 
   const tenantRule = activeAt('tenant')[0];
   if (tenantRule) return tenantRule;
@@ -111,14 +153,22 @@ export function resolveEffectiveCommissionRule(input: {
   return globalRule;
 }
 
-/** Congela o snapshot imutável da regra na criação da cobrança. */
+/** Congela o snapshot imutável da regra na criação da cobrança, validando escopo e vigência. */
 export function createChargeCommissionSnapshot(input: {
   rule: CommissionRuleVersion;
+  tenantId: string;
   capturedAt: Date | string;
 }): AppliedCommissionSnapshot {
-  const iso = typeof input.capturedAt === 'string'
-    ? new Date(input.capturedAt).toISOString()
-    : input.capturedAt.toISOString();
+  if (!input.tenantId) throw new RangeError('tenantId é obrigatório para criar snapshot de comissão');
+  if (input.rule.scope === 'tenant' && input.rule.tenantId !== input.tenantId) {
+    throw new RangeError('Regra de outro tenant não pode ser congelada neste snapshot');
+  }
+  const capturedDate = typeof input.capturedAt === 'string' ? new Date(input.capturedAt) : input.capturedAt;
+  if (Number.isNaN(capturedDate.getTime())) throw new RangeError('capturedAt inválido');
+  const effMs = Date.parse(input.rule.effectiveFrom);
+  if (Number.isNaN(effMs) || effMs > capturedDate.getTime()) {
+    throw new RangeError('Não é permitido gerar snapshot de regra com vigência futura');
+  }
   return appliedCommissionSnapshotSchema.parse({
     ruleId: input.rule.ruleId,
     ruleVersion: input.rule.version,
@@ -128,7 +178,8 @@ export function createChargeCommissionSnapshot(input: {
     feeType: input.rule.feeType,
     feeCents: input.rule.enabled ? input.rule.feeCents : 0,
     currency: input.rule.currency,
-    capturedAt: iso,
+    effectiveFrom: new Date(effMs).toISOString(),
+    capturedAt: capturedDate.toISOString(),
   });
 }
 
@@ -142,6 +193,8 @@ export const paymentActivationSchema = z.object({
   pixEnabled: z.boolean().default(false),
   splitEnabled: z.boolean().default(false),
   requireNativeSplit: z.boolean().default(false),
+  /** Exige política comercial explícita para usar recebível sem split nativo (`unknown`/`unsupported`). */
+  allowLedgerReceivable: z.boolean().default(false),
   marketplaceContractEnabled: z.boolean().default(false),
 }).strict();
 export type PaymentActivation = z.infer<typeof paymentActivationSchema>;
@@ -164,9 +217,10 @@ export const DEFAULT_PROVIDER_CAPABILITIES: ProviderCapabilities = providerCapab
 export type SplitStrategy = 'disabled' | 'pix_no_commission' | 'native_split' | 'ledger_receivable';
 
 /**
- * Resolve a estratégia efetiva. Split nativo só é usado com capacidade `verified`;
- * `unknown` nunca é tratado como suporte. Se `requireNativeSplit` estiver ativo sem
- * homologação (`verified`), o fluxo falha fechado (`disabled`). Sem assinatura de webhook, bloqueia.
+ * Resolve a estratégia efetiva:
+ * - Split nativo só é usado com capacidade `verified`.
+ * - Sem split nativo verificável, `ledger_receivable` só pode ser usado se `allowLedgerReceivable === true`
+ *   e `requireNativeSplit === false`; caso contrário, falha fechado (`disabled`).
  */
 export function resolveSplitStrategy(input: {
   activation: PaymentActivation;
@@ -184,7 +238,7 @@ export function resolveSplitStrategy(input: {
   }
   if (!activation.splitEnabled) return 'pix_no_commission';
   if (capabilities.nativeSplit === 'verified') return 'native_split';
-  if (activation.requireNativeSplit) return 'disabled';
+  if (activation.requireNativeSplit || !activation.allowLedgerReceivable) return 'disabled';
   return 'ledger_receivable';
 }
 
@@ -247,14 +301,21 @@ export function computePixSplit(input: {
   gatewayFeeCents: number;
   eligible: boolean;
   gatewayFeeBearer?: GatewayFeeBearer;
-  commissionCents?: number;
-  commissionSnapshot?: Pick<AppliedCommissionSnapshot, 'ruleId' | 'ruleVersion' | 'enabled' | 'feeCents'>;
+  tenantId?: string;
+  commissionSnapshot?: AppliedCommissionSnapshot;
 }): PixSplitBreakdown {
   const snapshot = input.commissionSnapshot;
+  if (snapshot) {
+    appliedCommissionSnapshotSchema.parse(snapshot);
+    if (input.tenantId && snapshot.scope === 'tenant' && snapshot.tenantId !== input.tenantId) {
+      throw new RangeError('Snapshot de comissão pertence a outro tenant');
+    }
+  } else if (input.eligible) {
+    throw new RangeError('commissionSnapshot vigente é obrigatório para operação elegível');
+  }
+
   const snapshotDisabled = Boolean(snapshot && !snapshot.enabled);
-  const commissionRate = snapshot
-    ? (snapshot.enabled ? snapshot.feeCents : 0)
-    : (input.commissionCents ?? INITIAL_DEFAULT_PIX_COMMISSION_CENTS);
+  const commissionRate = snapshot && snapshot.enabled ? snapshot.feeCents : 0;
   const bearer = input.gatewayFeeBearer ?? 'restaurant';
   assertCents('grossCents', input.grossCents, { allowZero: false });
   assertCents('gatewayFeeCents', input.gatewayFeeCents);
@@ -297,6 +358,8 @@ export type ChargeEventType = z.infer<typeof chargeEventTypeEnum>;
 export const chargeEventSchema = z.object({
   providerEventId: z.string().min(1).max(200),
   chargeId: z.string().min(1).max(200),
+  providerCode: z.string().min(1).max(60).optional(),
+  tenantId: z.string().min(1).max(80).optional(),
   type: chargeEventTypeEnum,
   occurredAt: z.string().datetime({ offset: true }),
   amountCents: z.number().int().min(0).max(MAX_PIX_AMOUNT_CENTS).optional(),
@@ -318,6 +381,8 @@ export type ChargeAggregate = {
   /** Estornos recebidos antes da confirmação do pagamento (aplicados quando este chegar). */
   deferredRefundCents: number;
   duplicatesIgnored: number;
+  rejectedEvents: number;
+  conflictsDetected: number;
   anomalies: string[];
 };
 
@@ -326,27 +391,101 @@ function eventDedupeKey(event: ChargeEvent): string {
   return `${event.type}:${event.providerEventId}`;
 }
 
+function eventFinancialFingerprint(event: ChargeEvent): string {
+  return `${event.chargeId}|${event.type}|${event.amountCents ?? 'none'}|${event.refundId ?? 'none'}`;
+}
+
 /**
- * Agregação comutativa: o resultado independe da ordem de entrega e de reentregas.
- * Pagamento com valor diferente do bruto NÃO confirma a cobrança (anomalia para conciliação).
+ * Agregação comutativa e isolada:
+ * - Rejeita fail-closed eventos de outra cobrança/provedor/tenant.
+ * - Detecta duplicidade conflitante (mesmo `providerEventId` ou `eventDedupeKey` com payload
+ *   financeiro distinto), colocando a chave em quarentena independente da ordem de chegada.
+ * - Reentregas idênticas colapsam no menor `occurredAt` (comutatividade estrita).
  */
-export function aggregateChargeEvents(events: readonly ChargeEvent[], context: { grossCents: number }): ChargeAggregate {
+export function aggregateChargeEvents(
+  events: readonly ChargeEvent[],
+  context: { chargeId: string; grossCents: number; providerCode?: string; tenantId?: string },
+): ChargeAggregate {
+  if (!context.chargeId) throw new RangeError('context.chargeId é obrigatório para agregação de eventos');
   assertCents('grossCents', context.grossCents, { allowZero: false });
-  const unique = new Map<string, ChargeEvent>();
-  let duplicatesIgnored = 0;
+
+  const anomaliesSet = new Set<string>();
+  let rejectedEvents = 0;
+
+  const scopedEvents: ChargeEvent[] = [];
   for (const event of events) {
-    const key = eventDedupeKey(event);
-    if (unique.has(key)) { duplicatesIgnored += 1; continue; }
-    unique.set(key, event);
+    const wrongCharge = event.chargeId !== context.chargeId;
+    const wrongProvider = Boolean(context.providerCode && event.providerCode && event.providerCode !== context.providerCode);
+    const wrongTenant = Boolean(context.tenantId && event.tenantId && event.tenantId !== context.tenantId);
+    if (wrongCharge || wrongProvider || wrongTenant) {
+      rejectedEvents += 1;
+      anomaliesSet.add('foreign_charge_event_rejected');
+      continue;
+    }
+    scopedEvents.push(event);
   }
-  const list = [...unique.values()];
-  const anomalies: string[] = [];
-  const byTime = (a: ChargeEvent, b: ChargeEvent) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt);
+
+  // Agrupamento comutativo por providerEventId e por dedupeKey para quarentena de conflitos
+  const byProviderEvent = new Map<string, ChargeEvent[]>();
+  const byDedupeKey = new Map<string, ChargeEvent[]>();
+  for (const event of scopedEvents) {
+    const pList = byProviderEvent.get(event.providerEventId) ?? [];
+    pList.push(event);
+    byProviderEvent.set(event.providerEventId, pList);
+
+    const dKey = eventDedupeKey(event);
+    const dList = byDedupeKey.get(dKey) ?? [];
+    dList.push(event);
+    byDedupeKey.set(dKey, dList);
+  }
+
+  const quarantinedIds = new Set<string>();
+  const quarantinedKeys = new Set<string>();
+  let conflictsDetected = 0;
+
+  for (const [id, group] of byProviderEvent.entries()) {
+    const fps = new Set(group.map(eventFinancialFingerprint));
+    if (fps.size > 1) {
+      quarantinedIds.add(id);
+      for (const e of group) quarantinedKeys.add(eventDedupeKey(e));
+      conflictsDetected += 1;
+      anomaliesSet.add('conflicting_duplicate_event');
+    }
+  }
+  for (const [dKey, group] of byDedupeKey.entries()) {
+    const fps = new Set(group.map(eventFinancialFingerprint));
+    if (fps.size > 1) {
+      if (!quarantinedKeys.has(dKey)) conflictsDetected += 1;
+      quarantinedKeys.add(dKey);
+      for (const e of group) quarantinedIds.add(e.providerEventId);
+      anomaliesSet.add('conflicting_duplicate_event');
+    }
+  }
+
+  const cleanByKey = new Map<string, ChargeEvent>();
+  let duplicatesIgnored = 0;
+  for (const event of scopedEvents) {
+    const dKey = eventDedupeKey(event);
+    if (quarantinedIds.has(event.providerEventId) || quarantinedKeys.has(dKey)) continue;
+    const prev = cleanByKey.get(dKey);
+    if (!prev) {
+      cleanByKey.set(dKey, event);
+    } else {
+      duplicatesIgnored += 1;
+      if (Date.parse(event.occurredAt) < Date.parse(prev.occurredAt)) {
+        cleanByKey.set(dKey, event);
+      }
+    }
+  }
+
+  const list = [...cleanByKey.values()];
+  const byTime = (a: ChargeEvent, b: ChargeEvent) =>
+    Date.parse(a.occurredAt) - Date.parse(b.occurredAt) || a.providerEventId.localeCompare(b.providerEventId);
 
   const paidCandidates = list.filter((e) => e.type === 'paid').sort(byTime);
   const validPaid = paidCandidates.find((e) => e.amountCents === context.grossCents) ?? null;
-  if (paidCandidates.length > 0 && !validPaid) anomalies.push('paid_amount_mismatch');
-  if (new Set(paidCandidates.map((e) => e.providerEventId)).size > 1 && validPaid) anomalies.push('multiple_paid_events');
+  if (paidCandidates.length > 0 && !validPaid) anomaliesSet.add('paid_amount_mismatch');
+  if (new Set(paidCandidates.map((e) => e.providerEventId)).size > 1 && validPaid) anomaliesSet.add('multiple_paid_events');
 
   const refundTotal = list.filter((e) => e.type === 'refunded').reduce((sum, e) => sum + (e.amountCents ?? 0), 0);
   const expired = list.filter((e) => e.type === 'expired').sort(byTime)[0] ?? null;
@@ -358,7 +497,8 @@ export function aggregateChargeEvents(events: readonly ChargeEvent[], context: {
     else if (expired) status = 'expired';
     return {
       status, paidAt: null, lateConfirmation: false, refundedCents: 0,
-      deferredRefundCents: refundTotal, duplicatesIgnored, anomalies,
+      deferredRefundCents: refundTotal, duplicatesIgnored, rejectedEvents, conflictsDetected,
+      anomalies: [...anomaliesSet].sort(),
     };
   }
 
@@ -366,15 +506,16 @@ export function aggregateChargeEvents(events: readonly ChargeEvent[], context: {
     (expired && Date.parse(expired.occurredAt) < Date.parse(validPaid.occurredAt))
     || (canceled && Date.parse(canceled.occurredAt) < Date.parse(validPaid.occurredAt)),
   );
-  if (lateConfirmation) anomalies.push('paid_after_expiry_or_cancel');
-  if (refundTotal > context.grossCents) anomalies.push('refund_exceeds_gross');
+  if (lateConfirmation) anomaliesSet.add('paid_after_expiry_or_cancel');
+  if (refundTotal > context.grossCents) anomaliesSet.add('refund_exceeds_gross');
   const refundedCents = Math.min(refundTotal, context.grossCents);
   const status: ChargeStatus = refundedCents === context.grossCents
     ? 'refunded'
     : refundedCents > 0 ? 'partially_refunded' : 'paid';
   return {
     status, paidAt: validPaid.occurredAt, lateConfirmation, refundedCents,
-    deferredRefundCents: 0, duplicatesIgnored, anomalies,
+    deferredRefundCents: 0, duplicatesIgnored, rejectedEvents, conflictsDetected,
+    anomalies: [...anomaliesSet].sort(),
   };
 }
 
