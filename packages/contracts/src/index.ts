@@ -22,3 +22,7 @@ export * from './marketing.js';
 export * from './integrations.js';
 export * from './operating-hours.js';
 export * from './notifications.js';
+export * from './pix-split.js';
+export * from './payment-provider.js';
+export * from './monetization.js';
+export * from './saas-admin.js';
