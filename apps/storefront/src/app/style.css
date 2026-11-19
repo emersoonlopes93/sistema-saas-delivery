@@ -583,3 +583,61 @@ legend {
   .tracking-card { padding: 20px 16px; }
   .tracking-actions button.primary { width: 100%; }
 }
+.store-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  white-space: nowrap;
+}
+.store-status-pill .status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+.store-status-pill.open { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.store-status-pill.paused { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.store-status-pill.closed { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.store-status-pill.loading,
+.store-status-pill.unknown { background: var(--bg); border-color: var(--border); color: var(--muted); }
+.operating-banner,
+.operating-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  margin-bottom: 18px;
+  font-size: 14px;
+}
+.operating-banner p,
+.operating-alert p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+.operating-banner.closed,
+.operating-alert.blocked { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+.operating-banner.paused { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+.operating-banner.unknown { background: var(--card); border: 1px solid var(--border); color: var(--text); }
+.operating-alert.notice { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+.site.dark .store-status-pill.open { background: #064e3b; border-color: #065f46; color: #a7f3d0; }
+.site.dark .store-status-pill.paused { background: #78350f; border-color: #92400e; color: #fde68a; }
+.site.dark .store-status-pill.closed { background: #7f1d1d; border-color: #991b1b; color: #fecaca; }
+.site.dark .operating-banner.closed,
+.site.dark .operating-alert.blocked { background: #450a0a; border-color: #7f1d1d; color: #fecaca; }
+.site.dark .operating-banner.paused { background: #451a03; border-color: #78350f; color: #fde68a; }
+.site.dark .operating-alert.notice { background: #172554; border-color: #1e3a8a; color: #bfdbfe; }
+@media (max-width: 640px) {
+  .top { flex-wrap: wrap; gap: 10px; }
+  .brand { flex-wrap: wrap; }
+}

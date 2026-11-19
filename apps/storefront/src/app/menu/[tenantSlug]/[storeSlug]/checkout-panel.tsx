@@ -1,7 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {
+  evaluateStorefrontCheckoutAvailability,
+  type PublicStoreOperatingState,
+} from "./operating-status";
 
 type Line = {
   productId: string;
@@ -18,6 +22,7 @@ type Config = {
   pickupEnabled: boolean;
   payments: { cash: boolean; card: boolean; pix: boolean };
   zones: { id: string; name: string; fee_cents: number }[];
+  operating?: PublicStoreOperatingState;
 };
 type AddressSuggestion = {
   suggestionId: string;
@@ -46,6 +51,7 @@ export function CheckoutPanel({
   cart,
   subtotal,
   onConfirmed,
+  onOperatingUpdate,
 }: {
   open: boolean;
   onClose: () => void;
@@ -53,9 +59,18 @@ export function CheckoutPanel({
   cart: Line[];
   subtotal: number;
   onConfirmed: () => void;
+  onOperatingUpdate?: (operating: PublicStoreOperatingState) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [config, setConfig] = useState<Config | null>(null);
+  const [availabilityStatus, setAvailabilityStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const [refreshingAvailability, setRefreshingAvailability] = useState(false);
+  const configSeqRef = useRef(0);
+  const configAbortRef = useRef<AbortController | null>(null);
+  const onOperatingUpdateRef = useRef(onOperatingUpdate);
+  onOperatingUpdateRef.current = onOperatingUpdate;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmed, setConfirmed] = useState<any>(null);
@@ -100,12 +115,72 @@ export function CheckoutPanel({
     if (!open && node.open) node.close();
   }, [open]);
 
+  const refreshAvailability = useCallback(
+    async (preserveSelection: boolean, clearSubmitError = false) => {
+      configAbortRef.current?.abort();
+      const controller = new AbortController();
+      configAbortRef.current = controller;
+      const seq = ++configSeqRef.current;
+      setRefreshingAvailability(true);
+      if (clearSubmitError) {
+        setError("");
+      }
+      try {
+        const response = await fetch(`${path}/checkout`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!response.ok) throw Error();
+        const value: Config = await response.json();
+        if (controller.signal.aborted || seq !== configSeqRef.current) return;
+        if (!value.operating) {
+          setConfig({ ...value, operating: undefined });
+          setAvailabilityStatus("error");
+          return;
+        }
+        setConfig(value);
+        setAvailabilityStatus("ready");
+        onOperatingUpdateRef.current?.(value.operating);
+        if (!preserveSelection) {
+          setFulfillment(value.pickupEnabled ? "pickup" : "delivery");
+          setPayment(
+            value.payments.cash ? "cash" : value.payments.card ? "card" : "pix",
+          );
+        }
+      } catch (reason: any) {
+        if (
+          reason?.name === "AbortError" ||
+          controller.signal.aborted ||
+          seq !== configSeqRef.current
+        ) {
+          return;
+        }
+        setAvailabilityStatus("error");
+        setConfig((prev) => (prev ? { ...prev, operating: undefined } : null));
+        if (!preserveSelection) {
+          setError(
+            "Não foi possível consultar a disponibilidade da loja. Tente novamente.",
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted && seq === configSeqRef.current) {
+          setRefreshingAvailability(false);
+        }
+      }
+    },
+    [path],
+  );
+
   useEffect(() => {
     if (!open) {
+      configAbortRef.current?.abort();
+      configSeqRef.current += 1;
       autocompleteAbortRef.current?.abort();
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       return;
     }
+    setConfig(null);
+    setAvailabilityStatus("loading");
     setError("");
     setConfirmed(null);
     setGeoQuote(null);
@@ -118,24 +193,8 @@ export function CheckoutPanel({
     setAppliedCoupon(null);
     setCouponFeedback(null);
     key.current = crypto.randomUUID();
-    fetch(`${path}/checkout`, { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw Error();
-        return response.json();
-      })
-      .then((value: Config) => {
-        setConfig(value);
-        setFulfillment(value.pickupEnabled ? "pickup" : "delivery");
-        setPayment(
-          value.payments.cash ? "cash" : value.payments.card ? "card" : "pix",
-        );
-      })
-      .catch(() =>
-        setError(
-          "Não foi possível carregar as opções de atendimento. Tente novamente.",
-        ),
-      );
-  }, [open, path]);
+    void refreshAvailability(false, true);
+  }, [open, refreshAvailability]);
 
   const isGeoQuoteFlow = Boolean(config && config.zones.length === 0);
   const selectedZone = config?.zones.find((item) => item.id === zone);
@@ -255,7 +314,7 @@ export function CheckoutPanel({
         setSuggestions([]);
         setError(
           data?.message ||
-            "Não foi possível buscar sugestões de endereço no momento.",
+          "Não foi possível buscar sugestões de endereço no momento.",
         );
         return;
       }
@@ -359,7 +418,7 @@ export function CheckoutPanel({
       if (!response.ok) {
         throw Error(
           data?.message ||
-            "Não foi possível validar o endereço para entrega.",
+          "Não foi possível validar o endereço para entrega.",
         );
       }
       setGeoQuote(data);
@@ -448,14 +507,20 @@ export function CheckoutPanel({
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
-        if (response.status === 409 && isGeoQuoteFlow) {
-          setGeoQuote(null);
-          setQuoteNotice("");
-          key.current = crypto.randomUUID();
+        if (response.status === 409) {
+          const msg = String(data?.message || "");
+          const isOperatingConflict = msg.includes("não está aceitando pedidos");
+          const isCouponConflict = msg.toLowerCase().includes("cupom");
+          void refreshAvailability(true, false);
+          if (isGeoQuoteFlow && !isOperatingConflict && !isCouponConflict) {
+            setGeoQuote(null);
+            setQuoteNotice("");
+            key.current = crypto.randomUUID();
+          }
         }
         throw Error(
           data?.message ||
-            "Não foi possível confirmar o pedido. Revise os dados e tente novamente.",
+          "Não foi possível confirmar o pedido. Revise os dados e tente novamente.",
         );
       }
       setConfirmed(data);
@@ -516,382 +581,477 @@ export function CheckoutPanel({
               </p>
             )}
             {!config ? (
-              <p className="state">Preparando checkout...</p>
-            ) : (
-              <div className="checkout-grid">
-                <section>
-                  <h3>1. Seus dados</h3>
-                  <label>
-                    Nome
-                    <input
-                      name="name"
-                      required
-                      minLength={2}
-                      maxLength={160}
-                      placeholder="Como podemos te chamar?"
-                    />
-                  </label>
-                  <label>
-                    Telefone
-                    <input
-                      name="phone"
-                      required
-                      minLength={8}
-                      maxLength={30}
-                      inputMode="tel"
-                      placeholder="(00) 00000-0000"
-                    />
-                  </label>
-                  <h3>2. Como receber?</h3>
-                  <div className="choice-row">
-                    {config.pickupEnabled && (
-                      <label>
-                        <input
-                          type="radio"
-                          checked={fulfillment === "pickup"}
-                          onChange={() => setFulfillment("pickup")}
-                        />{" "}
-                        Retirar na loja
-                      </label>
-                    )}
-                    {config.deliveryEnabled && (
-                      <label>
-                        <input
-                          type="radio"
-                          checked={fulfillment === "delivery"}
-                          onChange={() => setFulfillment("delivery")}
-                        />{" "}
-                        Entrega
-                      </label>
-                    )}
-                  </div>
-                  {fulfillment === "delivery" && (
-                    <>
-                      {!isGeoQuoteFlow && (
-                        <label>
-                          Região atendida
-                          <select
-                            value={zone}
-                            onChange={(event) => setZone(event.target.value)}
-                            required
-                          >
-                            <option value="">Selecione a região</option>
-                            {config.zones.map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.name} · {money(item.fee_cents)}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
-                      {isGeoQuoteFlow && (
-                        <div className="address-autocomplete-box">
-                          <label>
-                            Buscar sugestões de endereço
-                            <input
-                              type="search"
-                              data-testid="address-autocomplete-input"
-                              value={searchQuery}
-                              onChange={(event) =>
-                                handleSearchInputChange(event.target.value)
-                              }
-                              placeholder="Digite rua, número e cidade..."
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            className="secondary full"
-                            data-testid="address-autocomplete-btn"
-                            disabled={
-                              searchingAddress || searchQuery.trim().length < 3
-                            }
-                            onClick={() =>
-                              void fetchAddressSuggestions(searchQuery)
-                            }
-                          >
-                            {searchingAddress
-                              ? "Buscando sugestões..."
-                              : "Buscar sugestões"}
-                          </button>
-                          {suggestions.length > 0 && (
-                            <ul
-                              data-testid="address-suggestions-list"
-                              className="suggestions-list"
-                            >
-                              {suggestions.map((item) => (
-                                <li key={item.suggestionId}>
-                                  <button
-                                    type="button"
-                                    className="secondary full"
-                                    data-testid={`address-suggestion-${item.suggestionId}`}
-                                    onClick={() => applySuggestion(item)}
-                                  >
-                                    <span>{item.label}</span>{" "}
-                                    <small>
-                                      {item.isConfirmableBuildingLevel
-                                        ? "· Imóvel confirmado"
-                                        : "· Localização aproximada (informe o número)"}
-                                    </small>
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {selectedSuggestion && (
-                            <p
-                              data-testid="selected-address-confirmation"
-                              className="hint"
-                            >
-                              Endereço selecionado: {selectedSuggestion.label}
-                            </p>
-                          )}
-                          {precisionWarning && (
-                            <p
-                              role="status"
-                              data-testid="address-precision-warning"
-                              className="state"
-                            >
-                              {precisionWarning}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                      <div
-                        className="address-grid"
-                        onChange={() => {
-                          if (isGeoQuoteFlow && geoQuote) {
-                            setGeoQuote(null);
-                            setQuoteNotice("");
-                            key.current = crypto.randomUUID();
-                          }
-                        }}
-                      >
-                        <label>
-                          CEP
-                          <input name="zipCode" required />
-                        </label>
-                        <label>
-                          Número
-                          <input name="number" required />
-                        </label>
-                        <label className="wide">
-                          Rua
-                          <input name="street" required />
-                        </label>
-                        <label>
-                          Bairro
-                          <input name="neighborhood" required />
-                        </label>
-                        <label>
-                          Cidade
-                          <input name="city" required />
-                        </label>
-                        {isGeoQuoteFlow && (
-                          <label>
-                            UF
-                            <input
-                              name="state"
-                              maxLength={2}
-                              placeholder="SP"
-                            />
-                          </label>
-                        )}
-                        <label>
-                          Complemento
-                          <input name="complement" />
-                        </label>
-                        <label>
-                          Referência
-                          <input name="reference" />
-                        </label>
-                      </div>
-                      {isGeoQuoteFlow && (
-                        <div className="quote-box">
-                          <button
-                            type="button"
-                            className="secondary full"
-                            disabled={quoting}
-                            onClick={() => void requestDeliveryQuote()}
-                          >
-                            {quoting
-                              ? "Consultando cobertura..."
-                              : "Calcular cobertura e frete"}
-                          </button>
-                          {quoteNotice && (
-                            <p
-                              data-testid="delivery-quote-notice"
-                              className="hint"
-                            >
-                              {quoteNotice}
-                            </p>
-                          )}
-                          <small
-                            data-testid="geoapify-attribution"
-                            className="hint"
-                          >
-                            {attributionText}
-                          </small>
-                        </div>
-                      )}
-                    </>
-                  )}
-                  <h3>3. Pagamento</h3>
-                  <div className="choice-row">
-                    {config.payments.cash && (
-                      <label>
-                        <input
-                          type="radio"
-                          checked={payment === "cash"}
-                          onChange={() => setPayment("cash")}
-                        />{" "}
-                        Dinheiro
-                      </label>
-                    )}
-                    {config.payments.card && (
-                      <label>
-                        <input
-                          type="radio"
-                          checked={payment === "card"}
-                          onChange={() => setPayment("card")}
-                        />{" "}
-                        Cartão no recebimento
-                      </label>
-                    )}
-                    {config.payments.pix && (
-                      <label>
-                        <input
-                          type="radio"
-                          checked={payment === "pix"}
-                          onChange={() => setPayment("pix")}
-                        />{" "}
-                        Pix no recebimento
-                      </label>
-                    )}
-                  </div>
-                  {payment === "cash" && (
-                    <label>
-                      Troco para (em centavos, opcional)
-                      <input
-                        name="changeForCents"
-                        inputMode="numeric"
-                        placeholder="Ex.: 5000"
-                      />
-                    </label>
-                  )}
-                  <label>
-                    Observações
-                    <textarea
-                      name="notes"
-                      maxLength={1000}
-                      placeholder="Alguma observação para a loja?"
-                    />
-                  </label>
-                </section>
-                <aside className="checkout-summary">
-                  <h3>4. Revisão do pedido</h3>
-                  {cart.map((line) => (
-                    <div
-                      className="review-line"
-                      key={`${line.productId}-${line.variantId}-${line.name}`}
-                    >
-                      <span>
-                        {line.quantity}× {line.name}
-                        <small>
-                          {line.variantName}
-                          {line.selections
-                            .map((item) => ` · ${item.quantity}× ${item.name}`)
-                            .join("")}
-                        </small>
-                      </span>
-                      <b>{money(line.price * line.quantity)}</b>
-                    </div>
-                  ))}
-                  <div className="review-line">
-                    <span>Subtotal</span>
-                    <b>{money(subtotal)}</b>
-                  </div>
-                  <div style={{ margin: "10px 0", display: "grid", gap: "6px" }}>
-                    <label style={{ fontSize: "0.875rem", fontWeight: 500 }}>
-                      Cupom promocional
-                      <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
-                        <input
-                          type="text"
-                          value={couponInput}
-                          onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                          placeholder="Ex.: BEMVINDO10"
-                          maxLength={32}
-                          disabled={Boolean(appliedCoupon)}
-                          style={{ flex: 1 }}
-                        />
-                        {appliedCoupon ? (
-                          <button
-                            type="button"
-                            className="secondary"
-                            onClick={removeCoupon}
-                          >
-                            Remover
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={applyingCoupon || !couponInput.trim()}
-                            onClick={() => void applyCoupon()}
-                          >
-                            {applyingCoupon ? "..." : "Aplicar"}
-                          </button>
-                        )}
-                      </div>
-                    </label>
-                    {couponFeedback && (
-                      <p
-                        role="status"
-                        style={{
-                          margin: 0,
-                          fontSize: "0.8rem",
-                          color: couponFeedback.valid ? "#15803d" : "#b91c1c",
-                        }}
-                      >
-                        {couponFeedback.message}
-                      </p>
-                    )}
-                  </div>
-                  {discountCents > 0 && (
-                    <div className="review-line" style={{ color: "#15803d" }}>
-                      <span>Desconto ({appliedCoupon?.code})</span>
-                      <b>-{money(discountCents)}</b>
-                    </div>
-                  )}
-                  {fulfillment === "delivery" && (
-                    <div className="review-line">
-                      <span>Taxa de entrega</span>
-                      <b>
-                        {isGeoQuoteFlow
-                          ? activeGeoQuote
-                            ? money(deliveryFee)
-                            : "Calcule o frete"
-                          : selectedZone
-                            ? money(deliveryFee)
-                            : "Selecione a região"}
-                      </b>
-                    </div>
-                  )}
-                  <div className="review-total">
-                    <span>Total</span>
-                    <strong>{money(total)}</strong>
+              availabilityStatus === "error" ? (
+                <div
+                  role="alert"
+                  className="operating-alert blocked"
+                  data-testid="checkout-operating-alert"
+                >
+                  <div>
+                    <strong>Disponibilidade indisponível</strong>
+                    <p>
+                      Não foi possível confirmar se a loja está aceitando pedidos
+                      no momento.
+                    </p>
                   </div>
                   <button
-                    className="primary full"
-                    disabled={
-                      saving ||
-                      (fulfillment === "delivery" &&
-                        (isGeoQuoteFlow ? !activeGeoQuote : !zone))
-                    }
+                    type="button"
+                    className="secondary"
+                    disabled={refreshingAvailability}
+                    onClick={() => void refreshAvailability(false, true)}
                   >
-                    {saving ? "Confirmando..." : "Confirmar pedido"}
+                    {refreshingAvailability
+                      ? "Consultando..."
+                      : "Tentar novamente"}
                   </button>
-                </aside>
-              </div>
+                </div>
+              ) : (
+                <p className="state">Preparando checkout...</p>
+              )
+            ) : (
+              (() => {
+                const availability =
+                  availabilityStatus === "ready" && config.operating
+                    ? evaluateStorefrontCheckoutAvailability(
+                      config.operating,
+                      fulfillment,
+                    )
+                    : {
+                      state: "unknown" as const,
+                      canConfirm: false,
+                      badgeLabel: "Indisponível" as const,
+                      reasonText:
+                        "Não foi possível confirmar se a loja está aceitando pedidos no momento.",
+                    };
+                const blockedByStore = !availability.canConfirm;
+                const confirmLabel = saving
+                  ? "Confirmando..."
+                  : blockedByStore
+                    ? availability.state === "unknown"
+                      ? "Disponibilidade indisponível"
+                      : availability.badgeLabel === "Em pausa"
+                        ? "Loja em pausa no momento"
+                        : "Loja fechada no momento"
+                    : "Confirmar pedido";
+                return (
+                  <>
+                    {!availability.canConfirm && (
+                      <div
+                        role="alert"
+                        className="operating-alert blocked"
+                        data-testid="checkout-operating-alert"
+                      >
+                        <div>
+                          <strong>
+                            {availability.state === "unknown"
+                              ? "Disponibilidade indisponível"
+                              : availability.badgeLabel === "Em pausa"
+                                ? "Loja em pausa no momento"
+                                : "Não é possível confirmar o pedido agora"}
+                          </strong>
+                          <p>{availability.reasonText}</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={refreshingAvailability}
+                          onClick={() => void refreshAvailability(true, true)}
+                        >
+                          {refreshingAvailability
+                            ? "Consultando..."
+                            : "Consultar disponibilidade novamente"}
+                        </button>
+                      </div>
+                    )}
+                    {availability &&
+                      availability.state === "outside_hours_accepted" && (
+                        <div
+                          role="status"
+                          className="operating-alert notice"
+                          data-testid="checkout-operating-notice"
+                        >
+                          <p>{availability.reasonText}</p>
+                        </div>
+                      )}
+                    <div className="checkout-grid">
+                      <section>
+                        <h3>1. Seus dados</h3>
+                        <label>
+                          Nome
+                          <input
+                            name="name"
+                            required
+                            minLength={2}
+                            maxLength={160}
+                            placeholder="Como podemos te chamar?"
+                          />
+                        </label>
+                        <label>
+                          Telefone
+                          <input
+                            name="phone"
+                            required
+                            minLength={8}
+                            maxLength={30}
+                            inputMode="tel"
+                            placeholder="(00) 00000-0000"
+                          />
+                        </label>
+                        <h3>2. Como receber?</h3>
+                        <div className="choice-row">
+                          {config.pickupEnabled && (
+                            <label>
+                              <input
+                                type="radio"
+                                checked={fulfillment === "pickup"}
+                                onChange={() => setFulfillment("pickup")}
+                              />{" "}
+                              Retirar na loja
+                            </label>
+                          )}
+                          {config.deliveryEnabled && (
+                            <label>
+                              <input
+                                type="radio"
+                                checked={fulfillment === "delivery"}
+                                onChange={() => setFulfillment("delivery")}
+                              />{" "}
+                              Entrega
+                            </label>
+                          )}
+                        </div>
+                        {fulfillment === "delivery" && (
+                          <>
+                            {!isGeoQuoteFlow && (
+                              <label>
+                                Região atendida
+                                <select
+                                  value={zone}
+                                  onChange={(event) => setZone(event.target.value)}
+                                  required
+                                >
+                                  <option value="">Selecione a região</option>
+                                  {config.zones.map((item) => (
+                                    <option key={item.id} value={item.id}>
+                                      {item.name} · {money(item.fee_cents)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                            {isGeoQuoteFlow && (
+                              <div className="address-autocomplete-box">
+                                <label>
+                                  Buscar sugestões de endereço
+                                  <input
+                                    type="search"
+                                    data-testid="address-autocomplete-input"
+                                    value={searchQuery}
+                                    onChange={(event) =>
+                                      handleSearchInputChange(event.target.value)
+                                    }
+                                    placeholder="Digite rua, número e cidade..."
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  className="secondary full"
+                                  data-testid="address-autocomplete-btn"
+                                  disabled={
+                                    searchingAddress || searchQuery.trim().length < 3
+                                  }
+                                  onClick={() =>
+                                    void fetchAddressSuggestions(searchQuery)
+                                  }
+                                >
+                                  {searchingAddress
+                                    ? "Buscando sugestões..."
+                                    : "Buscar sugestões"}
+                                </button>
+                                {suggestions.length > 0 && (
+                                  <ul
+                                    data-testid="address-suggestions-list"
+                                    className="suggestions-list"
+                                  >
+                                    {suggestions.map((item) => (
+                                      <li key={item.suggestionId}>
+                                        <button
+                                          type="button"
+                                          className="secondary full"
+                                          data-testid={`address-suggestion-${item.suggestionId}`}
+                                          onClick={() => applySuggestion(item)}
+                                        >
+                                          <span>{item.label}</span>{" "}
+                                          <small>
+                                            {item.isConfirmableBuildingLevel
+                                              ? "· Imóvel confirmado"
+                                              : "· Localização aproximada (informe o número)"}
+                                          </small>
+                                        </button>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                                {selectedSuggestion && (
+                                  <p
+                                    data-testid="selected-address-confirmation"
+                                    className="hint"
+                                  >
+                                    Endereço selecionado: {selectedSuggestion.label}
+                                  </p>
+                                )}
+                                {precisionWarning && (
+                                  <p
+                                    role="status"
+                                    data-testid="address-precision-warning"
+                                    className="state"
+                                  >
+                                    {precisionWarning}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                            <div
+                              className="address-grid"
+                              onChange={() => {
+                                if (isGeoQuoteFlow && geoQuote) {
+                                  setGeoQuote(null);
+                                  setQuoteNotice("");
+                                  key.current = crypto.randomUUID();
+                                }
+                              }}
+                            >
+                              <label>
+                                CEP
+                                <input name="zipCode" required />
+                              </label>
+                              <label>
+                                Número
+                                <input name="number" required />
+                              </label>
+                              <label className="wide">
+                                Rua
+                                <input name="street" required />
+                              </label>
+                              <label>
+                                Bairro
+                                <input name="neighborhood" required />
+                              </label>
+                              <label>
+                                Cidade
+                                <input name="city" required />
+                              </label>
+                              {isGeoQuoteFlow && (
+                                <label>
+                                  UF
+                                  <input
+                                    name="state"
+                                    maxLength={2}
+                                    placeholder="SP"
+                                  />
+                                </label>
+                              )}
+                              <label>
+                                Complemento
+                                <input name="complement" />
+                              </label>
+                              <label>
+                                Referência
+                                <input name="reference" />
+                              </label>
+                            </div>
+                            {isGeoQuoteFlow && (
+                              <div className="quote-box">
+                                <button
+                                  type="button"
+                                  className="secondary full"
+                                  disabled={quoting}
+                                  onClick={() => void requestDeliveryQuote()}
+                                >
+                                  {quoting
+                                    ? "Consultando cobertura..."
+                                    : "Calcular cobertura e frete"}
+                                </button>
+                                {quoteNotice && (
+                                  <p
+                                    data-testid="delivery-quote-notice"
+                                    className="hint"
+                                  >
+                                    {quoteNotice}
+                                  </p>
+                                )}
+                                <small
+                                  data-testid="geoapify-attribution"
+                                  className="hint"
+                                >
+                                  {attributionText}
+                                </small>
+                              </div>
+                            )}
+                          </>
+                        )}
+                        <h3>3. Pagamento</h3>
+                        <div className="choice-row">
+                          {config.payments.cash && (
+                            <label>
+                              <input
+                                type="radio"
+                                checked={payment === "cash"}
+                                onChange={() => setPayment("cash")}
+                              />{" "}
+                              Dinheiro
+                            </label>
+                          )}
+                          {config.payments.card && (
+                            <label>
+                              <input
+                                type="radio"
+                                checked={payment === "card"}
+                                onChange={() => setPayment("card")}
+                              />{" "}
+                              Cartão no recebimento
+                            </label>
+                          )}
+                          {config.payments.pix && (
+                            <label>
+                              <input
+                                type="radio"
+                                checked={payment === "pix"}
+                                onChange={() => setPayment("pix")}
+                              />{" "}
+                              Pix no recebimento
+                            </label>
+                          )}
+                        </div>
+                        {payment === "cash" && (
+                          <label>
+                            Troco para (em centavos, opcional)
+                            <input
+                              name="changeForCents"
+                              inputMode="numeric"
+                              placeholder="Ex.: 5000"
+                            />
+                          </label>
+                        )}
+                        <label>
+                          Observações
+                          <textarea
+                            name="notes"
+                            maxLength={1000}
+                            placeholder="Alguma observação para a loja?"
+                          />
+                        </label>
+                      </section>
+                      <aside className="checkout-summary">
+                        <h3>4. Revisão do pedido</h3>
+                        {cart.map((line) => (
+                          <div
+                            className="review-line"
+                            key={`${line.productId}-${line.variantId}-${line.name}`}
+                          >
+                            <span>
+                              {line.quantity}× {line.name}
+                              <small>
+                                {line.variantName}
+                                {line.selections
+                                  .map((item) => ` · ${item.quantity}× ${item.name}`)
+                                  .join("")}
+                              </small>
+                            </span>
+                            <b>{money(line.price * line.quantity)}</b>
+                          </div>
+                        ))}
+                        <div className="review-line">
+                          <span>Subtotal</span>
+                          <b>{money(subtotal)}</b>
+                        </div>
+                        <div style={{ margin: "10px 0", display: "grid", gap: "6px" }}>
+                          <label style={{ fontSize: "0.875rem", fontWeight: 500 }}>
+                            Cupom promocional
+                            <div style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
+                              <input
+                                type="text"
+                                value={couponInput}
+                                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                                placeholder="Ex.: BEMVINDO10"
+                                maxLength={32}
+                                disabled={Boolean(appliedCoupon)}
+                                style={{ flex: 1 }}
+                              />
+                              {appliedCoupon ? (
+                                <button
+                                  type="button"
+                                  className="secondary"
+                                  onClick={removeCoupon}
+                                >
+                                  Remover
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="secondary"
+                                  disabled={applyingCoupon || !couponInput.trim()}
+                                  onClick={() => void applyCoupon()}
+                                >
+                                  {applyingCoupon ? "..." : "Aplicar"}
+                                </button>
+                              )}
+                            </div>
+                          </label>
+                          {couponFeedback && (
+                            <p
+                              role="status"
+                              style={{
+                                margin: 0,
+                                fontSize: "0.8rem",
+                                color: couponFeedback.valid ? "#15803d" : "#b91c1c",
+                              }}
+                            >
+                              {couponFeedback.message}
+                            </p>
+                          )}
+                        </div>
+                        {discountCents > 0 && (
+                          <div className="review-line" style={{ color: "#15803d" }}>
+                            <span>Desconto ({appliedCoupon?.code})</span>
+                            <b>-{money(discountCents)}</b>
+                          </div>
+                        )}
+                        {fulfillment === "delivery" && (
+                          <div className="review-line">
+                            <span>Taxa de entrega</span>
+                            <b>
+                              {isGeoQuoteFlow
+                                ? activeGeoQuote
+                                  ? money(deliveryFee)
+                                  : "Calcule o frete"
+                                : selectedZone
+                                  ? money(deliveryFee)
+                                  : "Selecione a região"}
+                            </b>
+                          </div>
+                        )}
+                        <div className="review-total">
+                          <span>Total</span>
+                          <strong>{money(total)}</strong>
+                        </div>
+                        <button
+                          className="primary full"
+                          disabled={
+                            saving ||
+                            refreshingAvailability ||
+                            blockedByStore ||
+                            (fulfillment === "delivery" &&
+                              (isGeoQuoteFlow ? !activeGeoQuote : !zone))
+                          }
+                        >
+                          {confirmLabel}
+                        </button>
+                      </aside>
+                    </div>
+                  </>
+                );
+              })()
             )}
           </>
         )}

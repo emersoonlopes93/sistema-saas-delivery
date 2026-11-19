@@ -3,9 +3,9 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LogOut, Megaphone, Menu, Package, Plug, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X } from 'lucide-react';
+import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
-import type { RoleCode } from '@saas/contracts';
+import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { ThemeToggle } from './theme-provider';
@@ -13,7 +13,8 @@ import { NotificationCenter } from './notifications/notification-center';
 
 type Store = { id: string; name: string; slug: string; status: string };
 type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string }[] };
-type AdminContext = { tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; inventoryEnabled: boolean; financeEnabled: boolean; crmLoyaltyEnabled: boolean; integrationsEnabled: boolean; loading: boolean; error: string; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
+type OperatingStatusLoadState = 'idle' | 'loading' | 'ready' | 'error';
+type AdminContext = { tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; inventoryEnabled: boolean; financeEnabled: boolean; crmLoyaltyEnabled: boolean; integrationsEnabled: boolean; loading: boolean; error: string; operatingState: StoreOperatingState | null; operatingStatusState: OperatingStatusLoadState; refreshOperatingStatus: () => Promise<void>; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
 const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
@@ -129,15 +130,115 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   React.useEffect(() => { const dialog = dialogRef.current; if (!dialog) return; if (drawer && !dialog.open) dialog.showModal(); if (!drawer && dialog.open) dialog.close(); }, [drawer]);
   React.useEffect(() => { if (!menuOpen) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); }; document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close); }, [menuOpen]);
   const can = React.useCallback((permission: PermissionCode) => !!role && hasPermission(role, permission), [role]);
+  const [operatingState, setOperatingState] = React.useState<StoreOperatingState | null>(null);
+  const [operatingStatusState, setOperatingStatusState] = React.useState<OperatingStatusLoadState>('idle');
+  const operatingSeqRef = React.useRef(0);
+  const operatingContextRef = React.useRef({ tenantId: '', storeId: '' });
+  const operatingAbortRef = React.useRef<AbortController | null>(null);
+
+  const refreshOperatingStatus = React.useCallback(async () => {
+    operatingAbortRef.current?.abort();
+    if (!tenantId || !storeId || !can(Permissions.STORE_VIEW)) {
+      operatingSeqRef.current += 1;
+      setOperatingState(null);
+      setOperatingStatusState('idle');
+      return;
+    }
+    const seq = ++operatingSeqRef.current;
+    const targetTenantId = tenantId;
+    const targetStoreId = storeId;
+    const controller = new AbortController();
+    operatingAbortRef.current = controller;
+    setOperatingStatusState((prev) =>
+      operatingContextRef.current.tenantId === targetTenantId &&
+      operatingContextRef.current.storeId === targetStoreId &&
+      prev === 'ready'
+        ? 'ready'
+        : 'loading',
+    );
+    try {
+      const next = await apiClient<StoreOperatingState>('/operating-hours/status', {
+        tenantId: targetTenantId,
+        storeId: targetStoreId,
+        signal: controller.signal,
+      });
+      if (
+        controller.signal.aborted ||
+        operatingSeqRef.current !== seq ||
+        operatingContextRef.current.tenantId !== targetTenantId ||
+        operatingContextRef.current.storeId !== targetStoreId
+      ) {
+        return;
+      }
+      setOperatingState(next);
+      setOperatingStatusState('ready');
+    } catch {
+      if (
+        controller.signal.aborted ||
+        operatingSeqRef.current !== seq ||
+        operatingContextRef.current.tenantId !== targetTenantId ||
+        operatingContextRef.current.storeId !== targetStoreId
+      ) {
+        return;
+      }
+      setOperatingState(null);
+      setOperatingStatusState('error');
+    }
+  }, [tenantId, storeId, can]);
+
+  React.useEffect(() => {
+    operatingContextRef.current = { tenantId, storeId };
+    operatingSeqRef.current += 1;
+    setOperatingState(null);
+    void refreshOperatingStatus();
+    return () => {
+      operatingAbortRef.current?.abort();
+    };
+  }, [tenantId, storeId, refreshOperatingStatus]);
+
+  React.useEffect(() => {
+    if (!tenantId || !storeId || !can(Permissions.STORE_VIEW)) return;
+    const timer = window.setInterval(() => {
+      void refreshOperatingStatus();
+    }, 30000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshOperatingStatus();
+      }
+    };
+    const onFocus = () => {
+      void refreshOperatingStatus();
+    };
+    const onChanged = () => {
+      void refreshOperatingStatus();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('saas:operating-status-changed', onChanged);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('saas:operating-status-changed', onChanged);
+    };
+  }, [tenantId, storeId, can, refreshOperatingStatus]);
   const changeStore = React.useCallback((id: string) => {
     const store = stores.find(item => item.id === id); if (!store) return;
     if (id !== storeId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
+    operatingAbortRef.current?.abort();
+    operatingSeqRef.current += 1;
+    setOperatingState(null);
+    setOperatingStatusState('loading');
     localStorage.setItem('saas_store_id', store.id); localStorage.setItem('saas_store_name', store.name); setStoreId(store.id);
     window.dispatchEvent(new Event('saas:store-change'));
   }, [stores,storeId]);
   async function changeTenant(id: string) {
     const membership = memberships.find(item => item.tenantId === id && item.tenantStatus === 'active'); if (!membership) return;
     if (id !== tenantId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
+    operatingAbortRef.current?.abort();
+    operatingSeqRef.current += 1;
+    setOperatingState(null);
+    setOperatingStatusState('loading');
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
     await reload(); router.push('/dashboard');
   }
@@ -279,7 +380,55 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     </nav>
     <div className="hidden border-t border-border p-3 lg:block"><button type="button" onClick={() => setCollapsed(v => !v)} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm text-muted-foreground hover:bg-muted" aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}>{collapsed ? <ChevronRight className="h-4 w-4" /> : <><ChevronLeft className="h-4 w-4" /> Recolher menu</>}</button></div>
   </div>;
-  return <Context.Provider value={{ tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, can, changeStore, reload }}>
+  const operatingPresentation = operatingState ? describeStoreOperatingState(operatingState) : null;
+  const operatingBadgeNode = !storeId || !can(Permissions.STORE_VIEW) ? null : (() => {
+    const label =
+      operatingStatusState === 'error'
+        ? 'Indisponível'
+        : operatingStatusState === 'loading' && !operatingState
+          ? 'Consultando'
+          : operatingPresentation?.panelLabel ?? 'Consultando';
+    const title =
+      operatingStatusState === 'error'
+        ? 'Não foi possível consultar o estado operacional da loja'
+        : operatingPresentation?.reasonText ?? 'Consultando estado operacional da loja';
+    const toneClass =
+      operatingStatusState === 'error' || (operatingStatusState === 'loading' && !operatingState)
+        ? 'border-border bg-muted text-muted-foreground'
+        : operatingState?.status === 'open'
+          ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+          : operatingState?.status === 'paused'
+            ? 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+            : 'border-destructive/30 bg-destructive/15 text-destructive';
+    const Icon =
+      operatingStatusState === 'error' || (operatingStatusState === 'loading' && !operatingState)
+        ? AlertCircle
+        : operatingState?.status === 'open'
+          ? CheckCircle2
+          : operatingState?.status === 'paused'
+            ? PauseCircle
+            : XCircle;
+    const inner = (
+      <span
+        data-testid="shell-operating-status"
+        role="status"
+        aria-label={`Estado da loja: ${label}. ${title}`}
+        title={title}
+        className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium whitespace-nowrap ${toneClass}`}
+      >
+        <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="hidden md:inline">{label}</span>
+        <span className="md:hidden">{label}</span>
+      </span>
+    );
+    return can(Permissions.STORE_SETTINGS_MANAGE) ? (
+      <Link href="/settings/hours" className="shrink-0 hover:opacity-85 transition-opacity">
+        {inner}
+      </Link>
+    ) : inner;
+  })();
+
+  return <Context.Provider value={{ tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
       <dialog ref={dialogRef} onClose={() => setDrawer(false)} onCancel={() => setDrawer(false)} onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }} className="m-0 h-full max-h-none w-72 max-w-[85vw] border-0 bg-transparent p-0 shadow-2xl backdrop:bg-black/50 md:hidden"><div className="relative h-full">{sidebar(false)}<button aria-label="Fechar navegação" onClick={() => setDrawer(false)} className="absolute right-4 top-7 rounded-md p-1 text-muted-foreground"><X className="h-5 w-5" /></button></div></dialog>
@@ -287,7 +436,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1.5 border-b border-border bg-background px-2.5 sm:gap-3 sm:px-7">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3"><button type="button" className="rounded-lg p-2 hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="font-medium text-foreground">{breadcrumb}</span></div></div>
           <div className="flex min-w-0 items-center gap-1 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="min-w-0 max-w-[72px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-40 sm:px-2 sm:py-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
-            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="min-w-0 max-w-[88px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-44 sm:px-2 sm:py-2 sm:text-sm" disabled={!stores.length}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select><NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} /><ThemeToggle />
+            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="min-w-0 max-w-[88px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-44 sm:px-2 sm:py-2 sm:text-sm" disabled={!stores.length}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select>{operatingBadgeNode}<NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} /><ThemeToggle />
             <div className="relative shrink-0"><button type="button" aria-label="Menu do usuário" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-card text-primary"><Building2 className="h-4 w-4" /></button>{menuOpen && <div className="absolute right-0 top-11 w-48 rounded-xl border border-border bg-popover p-1 shadow-lg"><button type="button" title="Sair do sistema" onClick={() => void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da conta</button></div>}</div>
           </div>
         </header>

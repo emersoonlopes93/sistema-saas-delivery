@@ -7,19 +7,23 @@ import {
   ArrowRight,
   BarChart3,
   Building2,
+  CheckCircle2,
   Clock,
   Info,
   Package,
+  PauseCircle,
   Plus,
   Receipt,
   RefreshCw,
   ShoppingBag,
   Store,
   Truck,
+  XCircle,
 } from 'lucide-react';
 import {
   CommercialDashboardResponse,
   DashboardPeriod,
+  describeStoreOperatingState,
   ORDER_OPERATIONAL_STATUSES,
   OrderOperationalStatus,
 } from '@saas/contracts';
@@ -70,6 +74,9 @@ export default function DashboardPage() {
     loading,
     error,
     catalogEnabled,
+    operatingState,
+    operatingStatusState,
+    refreshOperatingStatus,
     can,
     changeStore,
     reload,
@@ -197,6 +204,77 @@ export default function DashboardPage() {
       />
 
       {loading && <p className="text-sm text-muted-foreground">Carregando seu painel...</p>}
+
+      {storeId && can(Permissions.STORE_VIEW) && (() => {
+        const described = operatingState ? describeStoreOperatingState(operatingState) : null;
+        const activeStoreName = stores.find((item) => item.id === storeId)?.name || 'Loja ativa';
+        const statusLabel =
+          operatingStatusState === 'error'
+            ? 'Disponibilidade indisponível'
+            : operatingStatusState === 'loading' && !operatingState
+              ? 'Consultando disponibilidade'
+              : described?.panelLabel ?? 'Consultando disponibilidade';
+        const reasonText =
+          operatingStatusState === 'error'
+            ? 'Não foi possível consultar o estado operacional da loja no momento.'
+            : described?.reasonText ?? 'Verificando horários e bloqueios operacionais da loja.';
+        const toneClasses =
+          operatingStatusState === 'error' || (operatingStatusState === 'loading' && !operatingState)
+            ? 'border-border bg-card text-foreground'
+            : operatingState?.status === 'open'
+              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+              : operatingState?.status === 'paused'
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                : 'border-destructive/30 bg-destructive/10 text-destructive';
+        const StatusIcon =
+          operatingStatusState === 'error' || (operatingStatusState === 'loading' && !operatingState)
+            ? AlertCircle
+            : operatingState?.status === 'open'
+              ? CheckCircle2
+              : operatingState?.status === 'paused'
+                ? PauseCircle
+                : XCircle;
+        return (
+          <Card data-testid="dashboard-operating-status" className={`border ${toneClasses}`}>
+            <CardContent className="flex flex-col gap-4 py-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <StatusIcon className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium uppercase tracking-wide opacity-80">
+                      Estado operacional · {activeStoreName}
+                    </span>
+                    <span className="rounded-full border border-current/25 px-2.5 py-0.5 text-xs font-semibold">
+                      {statusLabel}
+                    </span>
+                  </div>
+                  <p className="text-sm">{reasonText}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void refreshOperatingStatus()}
+                  className="gap-1.5"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Atualizar
+                </Button>
+                {can(Permissions.STORE_SETTINGS_MANAGE) && (
+                  <Link href="/settings/hours">
+                    <Button type="button" size="sm" className="gap-1.5">
+                      <Clock className="h-3.5 w-3.5" />
+                      Gerenciar horários
+                    </Button>
+                  </Link>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       {error && (
         <div

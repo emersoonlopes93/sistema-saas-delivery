@@ -1,6 +1,10 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckoutPanel } from "./checkout-panel";
+import {
+  describeStoreOperatingState,
+  type PublicStoreOperatingState,
+} from "./operating-status";
 
 type Item = {
   id: string;
@@ -82,6 +86,13 @@ export default function Menu({
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [dark, setDark] = useState(false);
   const [loadedStorage, setLoadedStorage] = useState("");
+  const [operatingState, setOperatingState] =
+    useState<PublicStoreOperatingState | null>(null);
+  const [operatingLoadState, setOperatingLoadState] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const operatingSeq = useRef(0);
+  const operatingAbortRef = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const cartDialog = useRef<HTMLDialogElement>(null);
   const request = useRef(0);
@@ -111,9 +122,74 @@ export default function Menu({
       setLoading(false);
     }
   }, [path, read]);
+  const handleOperatingUpdate = useCallback(
+    (next: PublicStoreOperatingState) => {
+      operatingAbortRef.current?.abort();
+      operatingSeq.current += 1;
+      setOperatingState(next);
+      setOperatingLoadState("ready");
+    },
+    [],
+  );
+  const refreshOperatingState = useCallback(async () => {
+    operatingAbortRef.current?.abort();
+    const controller = new AbortController();
+    operatingAbortRef.current = controller;
+    const seq = ++operatingSeq.current;
+    setOperatingLoadState((prev) => (prev === "ready" ? "ready" : "loading"));
+    try {
+      const res = await fetch(`${path}/checkout`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error("unavailable");
+      const json = (await res.json()) as {
+        operating?: PublicStoreOperatingState;
+      };
+      if (controller.signal.aborted || seq !== operatingSeq.current) return;
+      if (json.operating) {
+        setOperatingState(json.operating);
+        setOperatingLoadState("ready");
+      } else {
+        setOperatingState(null);
+        setOperatingLoadState("error");
+      }
+    } catch (reason: any) {
+      if (
+        reason?.name === "AbortError" ||
+        controller.signal.aborted ||
+        seq !== operatingSeq.current
+      ) {
+        return;
+      }
+      setOperatingState(null);
+      setOperatingLoadState("error");
+    }
+  }, [path]);
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => {
+    void refreshOperatingState();
+    const timer = window.setInterval(() => {
+      void refreshOperatingState();
+    }, 30000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshOperatingState();
+      }
+    };
+    const onFocus = () => {
+      void refreshOperatingState();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refreshOperatingState]);
   useEffect(() => {
     try {
       const value = JSON.parse(localStorage.getItem(storage) || "[]");
@@ -257,6 +333,25 @@ export default function Menu({
   const total = cart
     .filter((x) => x.valid)
     .reduce((n, x) => n + x.price * x.quantity, 0);
+  const operatingSummary = operatingState
+    ? describeStoreOperatingState(operatingState)
+    : null;
+  const headerBadgeClass =
+    operatingLoadState === "error"
+      ? "store-status-pill unknown"
+      : operatingLoadState === "loading" && !operatingState
+        ? "store-status-pill loading"
+        : operatingState?.status === "open"
+          ? "store-status-pill open"
+          : operatingState?.status === "paused"
+            ? "store-status-pill paused"
+            : "store-status-pill closed";
+  const headerBadgeLabel =
+    operatingLoadState === "error"
+      ? "Disponibilidade indisponível"
+      : operatingLoadState === "loading" && !operatingState
+        ? "Consultando disponibilidade"
+        : (operatingSummary?.badgeLabel ?? "Consultando disponibilidade");
   return (
     <div className={dark ? "site dark" : "site"}>
       <header className="top">
@@ -265,6 +360,15 @@ export default function Menu({
           <span>
             <strong>{data?.store.businessName || "Cardápio"}</strong>
             <small>{data?.store.name || "Sua escolha, do seu jeito"}</small>
+          </span>
+          <span
+            className={headerBadgeClass}
+            role="status"
+            aria-live="polite"
+            data-testid="storefront-operating-status"
+          >
+            <span className="status-dot" aria-hidden="true" />
+            <span>{headerBadgeLabel}</span>
           </span>
         </div>
         <div className="top-actions">
@@ -286,6 +390,50 @@ export default function Menu({
           <h1>O que vamos saborear hoje?</h1>
           <span>Escolha seus favoritos e personalize cada detalhe.</span>
         </section>
+        {operatingLoadState === "error" && (
+          <div
+            role="status"
+            className="operating-banner unknown"
+            data-testid="storefront-operating-banner"
+          >
+            <div>
+              <strong>Disponibilidade indisponível</strong>
+              <p>
+                Não foi possível consultar se a loja está aceitando pedidos no
+                momento.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void refreshOperatingState()}
+            >
+              Atualizar
+            </button>
+          </div>
+        )}
+        {operatingLoadState !== "error" &&
+          operatingState &&
+          operatingState.status !== "open" &&
+          operatingSummary && (
+            <div
+              role="status"
+              className={`operating-banner ${operatingState.status}`}
+              data-testid="storefront-operating-banner"
+            >
+              <div>
+                <strong>{operatingSummary.badgeLabel}</strong>
+                <p>{operatingSummary.reasonText}</p>
+              </div>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void refreshOperatingState()}
+              >
+                Atualizar
+              </button>
+            </div>
+          )}
         {loading && <p className="state">Preparando o cardápio...</p>}
         {error && (
           <div role="alert" className="state">
@@ -617,7 +765,15 @@ export default function Menu({
           </button>
         </div>
       </dialog>
-      <CheckoutPanel open={checkoutOpen} onClose={() => setCheckoutOpen(false)} path={path} cart={cart} subtotal={total} onConfirmed={() => setCart([])} />
+      <CheckoutPanel
+        open={checkoutOpen}
+        onClose={() => setCheckoutOpen(false)}
+        path={path}
+        cart={cart}
+        subtotal={total}
+        onConfirmed={() => setCart([])}
+        onOperatingUpdate={handleOperatingUpdate}
+      />
     </div>
   );
 }

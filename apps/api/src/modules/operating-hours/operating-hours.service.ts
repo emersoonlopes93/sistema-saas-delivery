@@ -16,6 +16,17 @@ export class OperatingHoursService {
   constructor(private readonly supabase: SupabaseService) {}
   private get db() { return this.supabase.getAdminClient(); }
 
+  async getStatus(tenantId: string, storeId: string): Promise<StoreOperatingState> {
+    const { data, error } = await this.db.rpc('evaluate_store_operating_state', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+    });
+    if (error || !data) {
+      throw new InternalServerErrorException('Não foi possível consultar o estado operacional da loja');
+    }
+    return data as StoreOperatingState;
+  }
+
   async getConfiguration(tenantId: string, storeId: string): Promise<StoreOperatingConfiguration> {
     const [status, store, hours, breaks, exceptionDays, exceptionHours, exceptionBreaks, state] = await Promise.all([
       this.db.from('store_operating_status').select('*').eq('tenant_id', tenantId).eq('store_id', storeId).single(),
