@@ -161,13 +161,94 @@ async function main() {
   const fC2 = createIsolatedFixture('p0c2');
   const wC2 = await runWorker('p0c2');
   const finAfterPayC2 = snapshotFin(fC2.orderId);
+  const evidBeforeC2 = sqlScalar(`SELECT COALESCE(processed_at::text,'') || '|' || COALESCE(provider_lookup_payload::text,'') FROM public.payment_provider_events WHERE provider_event_id='${fC2.eventIdKey}';`);
   sql(`SELECT public.record_online_pix_event_observation('mercado_pago','${fC2.eventIdKey}',repeat('e',64),'${fC2.providerChargeId}','charge.confirmed','{}','{"order2":true}');`);
   const orderPayC2 = sqlScalar(`SELECT payment_status FROM public.orders WHERE id='${fC2.orderId}';`);
+  const evtStatusC2 = sqlScalar(`SELECT processing_status FROM public.payment_provider_events WHERE provider_event_id='${fC2.eventIdKey}';`);
+  const evidAfterC2 = sqlScalar(`SELECT COALESCE(processed_at::text,'') || '|' || COALESCE(provider_lookup_payload::text,'') FROM public.payment_provider_events WHERE provider_event_id='${fC2.eventIdKey}';`);
+  const finCountC2 = sqlScalar(`SELECT count(*) FROM public.payment_events WHERE order_id='${fC2.orderId}' AND action='confirm';`);
   const conflictCountC2 = sqlScalar(`SELECT count(*) FROM public.payment_provider_event_conflicts WHERE provider_event_id='${fC2.eventIdKey}' AND resolution_status='unresolved';`);
-  if(wC2.code !== 0 || orderPayC2 !== 'paid' || conflictCountC2 !== '1' || snapshotFin(fC2.orderId) !== finAfterPayC2) throw Error(`P0.2-C2 failed: pay=${orderPayC2} conflicts=${conflictCountC2}`);
-  console.log(`MVP13B_P02_C_PASS order1=quarantined order2=paid/conflict_recorded`);
+  if(wC2.code !== 0 || orderPayC2 !== 'paid' || evtStatusC2 !== 'processed' || evidAfterC2 !== evidBeforeC2 || !evidAfterC2.includes('|{') || finCountC2 !== '1' || conflictCountC2 !== '1' || snapshotFin(fC2.orderId) !== finAfterPayC2) throw Error(`P0.2-C2 failed: pay=${orderPayC2} evt=${evtStatusC2} finCount=${finCountC2} conflicts=${conflictCountC2}`);
+  console.log(`MVP13B_P02_C_PASS order1=quarantined order2=paid/processed_preserved/finCount=1/conflict_recorded`);
 
-  // P0.2-D: conflict after valid financial confirmation on a new event for the same confirmed order
+  // P0.2-C-LOCK: simultaneous advisory lock contention with two open PostgreSQL transactions (both lock acquisition orders)
+  function openPsqlTx(label) {
+    const p = spawn('docker', ['exec','-i',names.db,'psql','-X','-tA','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','audit'], { stdio: ['pipe','pipe','pipe'], windowsHide: true });
+    activeChildren.add(p);
+    let buf = '', errBuf = '';
+    p.stdout.on('data', d => buf += d.toString());
+    p.stderr.on('data', d => errBuf += d.toString());
+    const execMarker = async (cmd, marker, timeoutMs = 15000) => {
+      p.stdin.write(`${cmd}\nSELECT '${marker}';\n`);
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (buf.includes(marker)) { const out = buf; buf = ''; return out; }
+        if (p.exitCode !== null) throw Error(`${label} exited(${p.exitCode}): ${errBuf}`);
+        await wait(10);
+      }
+      throw Error(`${label} timeout waiting ${marker}: err=${errBuf}`);
+    };
+    const send = cmd => p.stdin.write(`${cmd}\n`);
+    const waitClose = async (timeoutMs = 15000) => {
+      if (p.exitCode !== null) { activeChildren.delete(p); return { code: p.exitCode, out: buf, err: errBuf }; }
+      return new Promise((res, rej) => {
+        const t = setTimeout(() => rej(Error(`${label} close timeout: ${errBuf}`)), timeoutMs);
+        p.on('close', code => { clearTimeout(t); activeChildren.delete(p); res({ code, out: buf, err: errBuf }); });
+      });
+    };
+    return { execMarker, send, waitClose, getErr: () => errBuf, getOut: () => buf, proc: p };
+  }
+  async function waitAdvisoryLockWaiter(querySubstr) {
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const pid = sqlScalar(`SELECT pid FROM pg_stat_activity WHERE datname='audit' AND state='active' AND wait_event_type='Lock' AND wait_event='advisory' AND query LIKE '%${querySubstr}%' LIMIT 1;`);
+      if (pid) return pid;
+      await wait(15);
+    }
+    throw Error(`Advisory lock waiter not observed for ${querySubstr}`);
+  }
+
+  // Lock Order A: Session 1 holds advisory lock via record_online_pix_event_observation; Session 2 blocks on apply_online_pix_event
+  const fLockA = createIsolatedFixture('p0clocka');
+  const claimLockA = JSON.parse(sqlScalar(`SELECT public.claim_online_pix_event_recovery('mercado_pago', 1);`));
+  const sA1 = openPsqlTx('lockA-s1');
+  const sA2 = openPsqlTx('lockA-s2');
+  await sA1.execMarker(`BEGIN; SELECT public.record_online_pix_event_observation('mercado_pago','${fLockA.eventIdKey}',repeat('1',64),'${fLockA.providerChargeId}','charge.confirmed','{}','{"lockOrder":"A"}');`, '__SA1_HELD__');
+  sA2.send(`BEGIN; SELECT public.apply_online_pix_event('${claimLockA.eventId}','${claimLockA.leaseToken}','processed','{"status":"approved","amountCents":1000}'::jsonb); COMMIT;`);
+  const waiterPidA = await waitAdvisoryLockWaiter('apply_online_pix_event');
+  await sA1.execMarker('COMMIT;', '__SA1_COMMITTED__');
+  sA1.send('\\q'); await sA1.waitClose();
+  sA2.send('\\q');
+  const resA2 = await sA2.waitClose();
+  const payLockA = sqlScalar(`SELECT payment_status FROM public.orders WHERE id='${fLockA.orderId}';`);
+  const finLockA = sqlScalar(`SELECT count(*) FROM public.payment_events WHERE order_id='${fLockA.orderId}';`);
+  const confLockA = sqlScalar(`SELECT count(*) FROM public.payment_provider_event_conflicts WHERE provider_event_id='${fLockA.eventIdKey}' AND resolution_status='unresolved';`);
+  if ((!resA2.err.includes('event_conflict_unresolved') && !resA2.err.includes('stale_event_attempt')) || payLockA !== 'pending' || finLockA !== '0' || confLockA !== '1') {
+    throw Error(`P0.2-C-LOCK Order A failed: err=${resA2.err} pay=${payLockA} fin=${finLockA} conf=${confLockA}`);
+  }
+
+  // Lock Order B: Session 1 holds advisory lock via apply_online_pix_event; Session 2 blocks on record_online_pix_event_observation
+  const fLockB = createIsolatedFixture('p0clockb');
+  const claimLockB = JSON.parse(sqlScalar(`SELECT public.claim_online_pix_event_recovery('mercado_pago', 1);`));
+  const sB1 = openPsqlTx('lockB-s1');
+  const sB2 = openPsqlTx('lockB-s2');
+  await sB1.execMarker(`BEGIN; SELECT public.apply_online_pix_event('${claimLockB.eventId}','${claimLockB.leaseToken}','processed','{"status":"approved","amountCents":1000}'::jsonb);`, '__SB1_HELD__');
+  sB2.send(`BEGIN; SELECT public.record_online_pix_event_observation('mercado_pago','${fLockB.eventIdKey}',repeat('2',64),'${fLockB.providerChargeId}','charge.confirmed','{}','{"lockOrder":"B"}'); COMMIT;`);
+  const waiterPidB = await waitAdvisoryLockWaiter('record_online_pix_event_observation');
+  await sB1.execMarker('COMMIT;', '__SB1_COMMITTED__');
+  sB1.send('\\q'); await sB1.waitClose();
+  sB2.send('\\q');
+  const resB2 = await sB2.waitClose();
+  const payLockB = sqlScalar(`SELECT payment_status FROM public.orders WHERE id='${fLockB.orderId}';`);
+  const evtLockB = sqlScalar(`SELECT processing_status FROM public.payment_provider_events WHERE provider_event_id='${fLockB.eventIdKey}';`);
+  const finLockB = sqlScalar(`SELECT count(*) FROM public.payment_events WHERE order_id='${fLockB.orderId}' AND action='confirm';`);
+  const confLockB = sqlScalar(`SELECT count(*) FROM public.payment_provider_event_conflicts WHERE provider_event_id='${fLockB.eventIdKey}' AND resolution_status='unresolved';`);
+  if (resB2.code !== 0 || payLockB !== 'paid' || evtLockB !== 'processed' || finLockB !== '1' || confLockB !== '1') {
+    throw Error(`P0.2-C-LOCK Order B failed: code=${resB2.code} err=${resB2.err} pay=${payLockB} evt=${evtLockB} fin=${finLockB} conf=${confLockB}`);
+  }
+  console.log(`MVP13B_P02_C_LOCK_PASS orderA_waiterPid=${waiterPidA}/blocked_on_advisory/conflict_blocks_payment orderB_waiterPid=${waiterPidB}/blocked_on_advisory/payment_preserved_and_conflict_recorded`);
+
+  // P0.2-D: new conflicting event (evt-p0d) arriving for an already-paid order is quarantined without duplicating or reversing payment
   const finBeforeD = snapshotFin(fC2.orderId);
   sql(`SELECT public.record_online_pix_event_observation('mercado_pago','evt-p0d',repeat('d',64),'${fC2.providerChargeId}','charge.confirmed','{}','{}'); SELECT public.resolve_online_pix_event_identity((SELECT id FROM public.payment_provider_events WHERE provider_event_id='evt-p0d'),'${fC2.providerChargeId}'); SELECT public.record_online_pix_event_observation('mercado_pago','evt-p0d',repeat('c',64),'${fC2.providerChargeId}','charge.confirmed','{}','{"conflictD":true}');`);
   const wD = await runWorker('p0d');
