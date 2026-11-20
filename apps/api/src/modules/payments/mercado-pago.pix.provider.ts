@@ -43,6 +43,7 @@ export interface MercadoPagoOAuthTokenResponse {
 }
 
 export interface MercadoPagoExecutionContext {
+  expiresAt?: string;
   sellerAccessToken: string;
   nativeSplitVerified?: boolean;
   notificationUrl?: string;
@@ -54,6 +55,11 @@ export interface MercadoPagoWebhookInput extends WebhookInput {
 }
 
 export interface MercadoPagoNormalizedChargeDetails {
+  refunds: Array<{ id: string; paymentId: string; amountCents: number; status: string }>;
+  currency: string | null;
+  paymentMethod: string | null;
+  externalReference: string | null;
+  liveMode: boolean | null;
   charge: PixCharge;
   rawStatus: string;
   rawStatusDetail: string | null;
@@ -299,6 +305,9 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
     request: PixChargeRequest,
     context?: MercadoPagoExecutionContext,
   ): Promise<ProviderResult<MercadoPagoNormalizedChargeDetails>> {
+    if (!context?.payerEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(context.payerEmail)) {
+      return { ok: false, error: { code: 'invalid_request', message: 'E-mail real do pagador obrigatório', retryable: false } };
+    }
     const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
     if (!token) {
       return {
@@ -311,7 +320,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
       };
     }
 
-    const expiresAtIso = new Date(Date.now() + request.expiresInSeconds * 1000).toISOString();
+    const expiresAtIso = context?.expiresAt ?? new Date(Date.now() + request.expiresInSeconds * 1000).toISOString();
 
     const payload: Record<string, unknown> = {
       transaction_amount: centsToDecimalBrl(request.amountCents),
@@ -320,7 +329,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
       external_reference: request.orderId,
       date_of_expiration: expiresAtIso,
       payer: {
-        email: context?.payerEmail || 'pagador@pedehub.local',
+        email: context.payerEmail,
       },
       metadata: {
         tenant_id: request.tenantId,
@@ -397,10 +406,27 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
     );
     if (!result.ok) return result;
 
-    return {
-      ok: true,
-      value: this.normalizePaymentResponse(result.value),
-    };
+    const refunds = await this.requestJson<any[]>('GET', `/v1/payments/${encodeURIComponent(providerChargeId)}/refunds`, { token });
+    if (!refunds.ok) return refunds;
+    if (!Array.isArray(refunds.value)) return { ok: false, error: { code: 'provider_unavailable', message: 'Lista de estornos inválida', retryable: true } };
+    const approvedTotal = refunds.value.filter(r => r.status === 'approved')
+      .reduce((sum,r) => sum + (typeof r.amount === 'number' ? decimalBrlToCents(r.amount) : 0), 0);
+    if ((result.value.status === 'refunded' && approvedTotal !== decimalBrlToCents(result.value.transaction_amount))
+      || (typeof result.value.transaction_amount_refunded === 'number'
+        && approvedTotal !== decimalBrlToCents(result.value.transaction_amount_refunded))) {
+      return { ok: false, error: { code: 'provider_unavailable', message: 'Evidências de estorno ainda inconsistentes', retryable: true } };
+    }
+    return { ok: true, value: { ...this.normalizePaymentResponse(result.value), refunds: refunds.value.map(r => ({
+      id: String(r.id ?? ''), paymentId: String(r.payment_id ?? ''),
+      amountCents: typeof r.amount === 'number' ? decimalBrlToCents(r.amount) : -1,
+      status: String(r.status ?? 'unknown'),
+    })) } };
+  }
+
+  async verifySandboxAccount(token: string, expectedSellerId: string): Promise<boolean> {
+    const result = await this.requestJson<Record<string, any>>('GET', '/users/me', { token });
+    return result.ok && String(result.value?.id) === expectedSellerId
+      && Array.isArray(result.value?.tags) && result.value.tags.includes('test_user');
   }
 
   async refundPixCharge(
@@ -436,10 +462,15 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
     );
     if (!result.ok) return result;
 
+    if (result.value.status !== 'approved' || !result.value.id
+      || String(result.value.payment_id ?? '') !== request.providerChargeId
+      || typeof result.value.amount !== 'number') {
+      return { ok: false, error: { code: 'provider_unavailable', message: 'Estorno ainda não confirmado pelo provedor', retryable: true } };
+    }
     return {
       ok: true,
       value: {
-        providerRefundId: String(result.value.id ?? request.idempotencyKey),
+        providerRefundId: String(result.value.id),
         amountCents:
           typeof result.value.amount === 'number'
             ? decimalBrlToCents(result.value.amount)
@@ -652,6 +683,11 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
     };
 
     return {
+      refunds: [],
+      currency: typeof data.currency_id === 'string' ? data.currency_id : null,
+      paymentMethod: typeof data.payment_method_id === 'string' ? data.payment_method_id : null,
+      externalReference: typeof data.external_reference === 'string' ? data.external_reference : null,
+      liveMode: typeof data.live_mode === 'boolean' ? data.live_mode : null,
       charge,
       rawStatus,
       rawStatusDetail: typeof data.status_detail === 'string' ? data.status_detail : null,
@@ -669,6 +705,8 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
   private async requestOAuthToken(
     form: URLSearchParams,
   ): Promise<ProviderResult<MercadoPagoOAuthTokenResponse>> {
+    // MVP-13B has no production authorization path. Request an actual sandbox grant.
+    form.set('test_token', 'true');
     let response: Response;
     try {
       response = await this.fetchFn(`${this.apiBaseUrl}/oauth/token`, {
@@ -691,8 +729,8 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
       };
     }
 
-    const json = (await response.json().catch(() => ({}))) as Record<string, any>;
-    if (!response.ok || !json.access_token) {
+    const json = ((await response.json().catch(() => ({}))) ?? {}) as Record<string, any>;
+    if (!response.ok || !json.access_token || typeof json.live_mode !== 'boolean') {
       return {
         ok: false,
         error: {
@@ -761,7 +799,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
       return { ok: false, error: errorObj };
     }
 
-    const json = (await response.json().catch(() => ({}))) as Record<string, any>;
+    const json = ((await response.json().catch(() => ({}))) ?? {}) as Record<string, any>;
     if (!response.ok) {
       const detail =
         typeof json.message === 'string'

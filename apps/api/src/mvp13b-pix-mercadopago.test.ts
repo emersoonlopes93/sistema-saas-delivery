@@ -42,6 +42,34 @@ function signMpWebhook(params: {
   return `ts=${params.ts},v1=${v1}`;
 }
 
+test('Commission snapshot fails closed on database error, absence, expiry and unsupported fees', async () => {
+  const registry = new PaymentProviderRegistry();
+  let response: any = { data: null, error: { message: 'offline' } };
+  const db: any = { from: () => ({ select: () => ({ eq: async () => response }) }) };
+  const service = new PixPaymentsService({ getAdminClient: () => db } as any, registry);
+  await assert.rejects(() => service.resolveEffectiveCommissionSnapshot('tenant'));
+  response = { data: [], error: null };
+  await assert.rejects(() => service.resolveEffectiveCommissionSnapshot('tenant'));
+  response.data = [{ rule_code: 'expired', scope: 'global', is_active: true,
+    platform_commission_rule_versions: [{ version: 1, rule_type: 'fixed', fixed_cents: 20,
+      currency: 'BRL', effective_from: '2020-01-01', effective_to: '2021-01-01' }] }];
+  await assert.rejects(() => service.resolveEffectiveCommissionSnapshot('tenant'));
+  response.data[0].platform_commission_rule_versions[0].effective_to = null;
+  response.data[0].platform_commission_rule_versions[0].rule_type = 'percentage';
+  await assert.rejects(() => service.resolveEffectiveCommissionSnapshot('tenant'));
+});
+
+test('Provider rejects missing payer email and pending refund without inventing confirmation', async () => {
+  let calls = 0;
+  const provider = new MercadoPagoPixProvider({ fetchImpl: async () => {
+    calls++; return new Response(JSON.stringify({ id: 'refund-1', amount: 10, status: 'pending' }));
+  } });
+  const refund = await provider.refundPixCharge({ providerChargeId: '1', amountCents: 1000,
+    idempotencyKey: 'same-operation' }, { sellerAccessToken: 'test-only' });
+  assert.equal(refund.ok, false);
+  assert.equal(calls, 1);
+});
+
 test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pix com idempotência', async () => {
   assert.equal(centsToDecimalBrl(1590), 15.9);
   assert.equal(centsToDecimalBrl(20), 0.2);
@@ -91,7 +119,7 @@ test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pi
       description: 'Pedido #101',
       nativeSplit: { platformCommissionCents: 20 },
     },
-    { sellerAccessToken: 'APP_USR_MOCK_SELLER', nativeSplitVerified: false },
+    { sellerAccessToken: 'APP_USR_MOCK_SELLER', nativeSplitVerified: false, payerEmail: 'buyer@example.invalid' },
   );
 
   assert.equal(res.ok, true);
@@ -129,7 +157,7 @@ test('MercadoPagoPixProvider: normaliza 429 rate-limit, timeout e estorno com X-
       refundHeaders = (init?.headers as Record<string, string>) || {};
       refundBody = JSON.parse(String(init?.body || '{}'));
       return new Response(
-        JSON.stringify({ id: 554433, status: 'approved', amount: 10.5 }),
+        JSON.stringify({ id: 554433, payment_id: '99887766', status: 'approved', amount: 10.5 }),
         { status: 201 },
       );
     },
@@ -362,6 +390,8 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       webhookSecret: secret,
       webhookMaxAgeSeconds: 0,
       fetchImpl: async (url) => {
+        if (String(url).endsWith('/users/me')) return new Response(JSON.stringify({ id: 'seller-1', tags: ['test_user'] }));
+        if (String(url).endsWith('/refunds')) return new Response('[]');
         if (String(url).includes('/v1/payments/777001')) {
           return new Response(
             JSON.stringify({
@@ -369,6 +399,8 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
               status: mockProviderLookupStatus,
               status_detail: 'accredited',
               transaction_amount: mockProviderLookupAmount,
+              currency_id: 'BRL', payment_method_id: 'pix', external_reference: 'order-1',
+              collector_id: 'seller-1', live_mode: false,
               date_approved: '2026-11-19T20:00:00.000Z',
             }),
             { status: 200 },
@@ -391,11 +423,14 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       provider_code: 'mercado_pago',
       provider_charge_id: '777001',
       gross_cents: 2500,
+      receiving_account_id: 'seller-1',
       status: 'pending',
       split_strategy: 'ledger_receivable',
     };
 
     const accountRow = {
+      environment: 'sandbox', verified_live_mode: false, external_account_id: 'seller-1',
+      auth_status: 'authorized',
       id: 'acc-1',
       tenant_id: 'tenant-1',
       store_id: 'store-1',
@@ -417,24 +452,32 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
                 }),
               }),
             }),
-            insert: (row: any) => ({
-              select: () => ({
-                single: async () => {
+            insert: (row: any) => {
+              const persist = async () => {
                   const id = `evt-db-${eventsStore.size + 1}`;
                   const stored = { id, ...row };
                   eventsStore.set(`${row.provider_code}:${row.provider_event_id}`, stored);
                   return { data: stored, error: null };
-                },
-              }),
-            }),
-            update: (patch: any) => ({
-              eq: async (_c: string, id: string) => {
-                for (const [k, v] of eventsStore.entries()) {
-                  if (v.id === id) eventsStore.set(k, { ...v, ...patch });
+              };
+              return { select: () => ({ single: persist }), then: (f:any) => persist().then(f) };
+            },
+            update: (patch: any) => {
+              const filters: Array<(v: any) => boolean> = [];
+              const apply = () => {
+                let data: any = null;
+                for (const [k,v] of eventsStore.entries()) if(filters.every(f=>f(v))) {
+                  data={...v,...patch}; eventsStore.set(k,data);
                 }
-                return { error: null };
-              },
-            }),
+                return { data, error: null };
+              };
+              const chain: any = {
+                eq: (key: string,value: any) => { filters.push(v=>v[key]===value); return chain; },
+                in: (key: string,values: any[]) => { filters.push(v=>values.includes(v[key])); return chain; },
+                or: () => { filters.push(v=>!v.lease_until || Date.parse(v.lease_until)<Date.now()); return chain; },
+                select: () => chain, single: async()=>apply(), maybeSingle: async()=>apply(),
+                then: (resolve: any) => Promise.resolve(apply()).then(resolve),
+              }; return chain;
+            },
           };
         }
         if (table === 'payment_charges') {
@@ -465,6 +508,12 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       },
       rpc: async (fn: string, args: Record<string, any>) => {
         rpcCalls.push({ fn, args });
+        if (fn === 'apply_online_pix_event') {
+          for (const [key,value] of eventsStore.entries()) if (value.id === args.p_event_id) {
+            if (value.lease_token !== args.p_token) return { error: { message: 'stale' } };
+            eventsStore.set(key,{...value,processing_status:args.p_action,lease_until:null});
+          }
+        }
         return { data: { ok: true }, error: null };
       },
     };
@@ -502,7 +551,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     });
     assert.equal(resMismatch.status, 'quarantined');
     assert.equal(resMismatch.reason, 'amount_mismatch');
-    assert.equal(rpcCalls.length, 0);
+    assert.equal(rpcCalls.filter(c=>c.args.p_action === 'processed').length, 0);
 
     // 3. Consulta válida com valor exato confirma atomicamente via RPC
     mockProviderLookupAmount = 25.0;
@@ -525,9 +574,9 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       headers: validHeaders,
     });
     assert.equal(resOk.status, 'processed');
-    assert.equal(rpcCalls.length, 1);
-    assert.equal(rpcCalls[0]!.fn, 'confirm_online_pix_charge');
-    assert.equal(rpcCalls[0]!.args.p_paid_cents, 2500);
+    assert.equal(rpcCalls.length, 2);
+    assert.equal(rpcCalls[1]!.fn, 'apply_online_pix_event');
+    assert.equal(rpcCalls[1]!.args.p_payload.amountCents, 2500);
 
     // 4. Replay idêntico -> ignored_duplicate
     const resDup = await service.ingestMercadoPagoWebhook({
@@ -535,7 +584,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       headers: validHeaders,
     });
     assert.equal(resDup.status, 'ignored_duplicate');
-    assert.equal(rpcCalls.length, 1);
+    assert.equal(rpcCalls.length, 2);
 
     // 5. Mesmo providerEventId com payload alterado -> conflicting_duplicate
     const bodyConflicting = JSON.stringify({
@@ -549,7 +598,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     });
     assert.equal(resConflict.status, 'conflicting_duplicate');
     assert.equal((resConflict as any).quarantined, true);
-    assert.equal(rpcCalls.length, 1);
+    assert.equal(rpcCalls.length, 2);
 
     // 6. Webhook para cobrança desconhecida -> quarantined
     const bodyUnknown = JSON.stringify({
@@ -571,6 +620,23 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     });
     assert.equal(resUnknown.status, 'quarantined');
     assert.equal(resUnknown.reason, 'unknown_provider_charge_id');
+
+    // Simulate crash after INSERT: persisted received rows must be processed on redelivery.
+    const recoveredKey = 'mercado_pago:evt-ok-1';
+    const recoveredRow = eventsStore.get(recoveredKey);
+    // Restore the original hash from the actual received document, not a new event identity.
+    const { createHash } = await import('node:crypto');
+    eventsStore.set(recoveredKey, { ...recoveredRow,
+      content_hash: createHash('sha256').update(bodyValid).digest('hex'),
+      processing_status: 'received', lease_until: null, lease_token: null });
+    const callsBeforeRecovery = rpcCalls.length;
+    const recovered = await service.ingestMercadoPagoWebhook({ rawBody: bodyValid, headers: validHeaders });
+    assert.equal(recovered.status, 'processed');
+    assert.equal(rpcCalls.length, callsBeforeRecovery + 1);
+    // An unexpired processing lease must not ACK a duplicate as completed.
+    eventsStore.set(recoveredKey, { ...eventsStore.get(recoveredKey), processing_status: 'processing',
+      lease_until: new Date(Date.now() + 60000).toISOString() });
+    await assert.rejects(() => service.ingestMercadoPagoWebhook({ rawBody: bodyValid, headers: validHeaders }));
   } finally {
     if (prevSecret === undefined) delete process.env.MERCADO_PAGO_WEBHOOK_SECRET;
     else process.env.MERCADO_PAGO_WEBHOOK_SECRET = prevSecret;

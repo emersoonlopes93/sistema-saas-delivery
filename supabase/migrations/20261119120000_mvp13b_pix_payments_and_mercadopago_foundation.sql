@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS public.payment_provider_accounts (
     AND provider_code ~ '^[a-z][a-z0-9_]*$'
   ),
   environment text NOT NULL DEFAULT 'sandbox' CHECK (environment IN ('sandbox', 'production')),
+  verified_live_mode boolean NULL,
+  refresh_lease_token text NULL,
+  refresh_lease_until timestamptz NULL,
+  refresh_state text NOT NULL DEFAULT 'idle' CHECK (refresh_state IN ('idle','refreshing','reauthorization_required')),
   external_account_id text NULL,
   external_public_key text NULL,
   auth_status text NOT NULL DEFAULT 'disconnected' CHECK (
@@ -104,12 +108,16 @@ CREATE TABLE IF NOT EXISTS public.payment_charges (
     AND provider_code ~ '^[a-z][a-z0-9_]*$'
   ),
   provider_charge_id text NULL,
+  provider_request jsonb NOT NULL DEFAULT '{}'::jsonb,
+  creation_lease text NULL,
+  creation_lease_until timestamptz NULL,
   idempotency_key text NOT NULL CHECK (char_length(trim(idempotency_key)) > 0),
   gross_cents integer NOT NULL CHECK (gross_cents > 0 AND gross_cents <= 100000000),
   currency text NOT NULL DEFAULT 'BRL' CHECK (currency = 'BRL'),
   status text NOT NULL DEFAULT 'created' CHECK (
     status IN (
       'created',
+      'unknown',
       'pending',
       'confirmed',
       'expired',
@@ -170,7 +178,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_charges_single_confirmed_payment_re
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_charges_single_active_payment_record
   ON public.payment_charges (payment_record_id)
-  WHERE status IN ('created', 'pending');
+  WHERE status IN ('created', 'pending', 'unknown');
 
 CREATE INDEX IF NOT EXISTS idx_payment_charges_tenant_order
   ON public.payment_charges (tenant_id, store_id, order_id, created_at DESC);
@@ -207,6 +215,7 @@ CREATE TABLE IF NOT EXISTS public.payment_provider_events (
   processing_status text NOT NULL DEFAULT 'received' CHECK (
     processing_status IN (
       'received',
+      'processing',
       'processed',
       'ignored_duplicate',
       'conflicting_duplicate',
@@ -215,6 +224,8 @@ CREATE TABLE IF NOT EXISTS public.payment_provider_events (
     )
   ),
   quarantine_reason text NULL,
+  lease_token text NULL,
+  lease_until timestamptz NULL,
   raw_payload jsonb NOT NULL,
   provider_lookup_payload jsonb NULL,
   processed_at timestamptz NULL,
@@ -410,6 +421,9 @@ BEGIN
 
   IF p_paid_cents IS NULL OR p_paid_cents <> v_charge.gross_cents THEN
     RAISE EXCEPTION 'payment_amount_mismatch' USING ERRCODE = 'PT409';
+  END IF;
+  IF p_provider_status IS DISTINCT FROM 'approved' OR NULLIF(trim(p_provider_charge_id),'') IS NULL THEN
+    RAISE EXCEPTION 'provider_payment_not_approved' USING ERRCODE='PT409';
   END IF;
 
   -- Replay idempotente se esta mesma cobrança já foi confirmada anteriormente
@@ -637,7 +651,14 @@ BEGIN
     RAISE EXCEPTION 'invalid_refund_amount' USING ERRCODE = 'PT409';
   END IF;
 
-  IF v_charge.status = 'refunded' AND p_refunded_cents = v_charge.refunded_cents THEN
+  -- This RPC accepts the authoritative cumulative refunded total, never an operation delta.
+  IF p_refunded_cents < v_charge.refunded_cents THEN
+    RAISE EXCEPTION 'refund_total_regression' USING ERRCODE = 'PT409';
+  END IF;
+  IF p_provider_status <> 'refunded' THEN
+    RAISE EXCEPTION 'refund_not_confirmed' USING ERRCODE = 'PT409';
+  END IF;
+  IF p_refunded_cents = v_charge.refunded_cents THEN
     RETURN jsonb_build_object(
       'ok', true,
       'idempotentReplay', true,
@@ -717,7 +738,7 @@ BEGIN
     RETURNING id INTO v_event_id;
   END IF;
 
-  IF p_record_commission_reversal AND v_charge.commission_cents > 0 THEN
+  IF v_is_full AND p_record_commission_reversal AND v_charge.commission_cents > 0 THEN
     INSERT INTO public.platform_commission_entries (
       tenant_id,
       store_id,
@@ -774,4 +795,197 @@ GRANT EXECUTE ON FUNCTION public.refund_online_pix_charge(
   uuid, uuid, uuid, integer, text, text, text, timestamptz, uuid, boolean, text
 ) TO service_role;
 
+CREATE TABLE public.payment_refund_operations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL,
+  charge_id uuid NOT NULL,
+  idempotency_key text NOT NULL,
+  amount_cents integer NOT NULL CHECK (amount_cents > 0),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','unknown','failed','confirmed')),
+  lease_token text,
+  lease_until timestamptz,
+  provider_refund_id text UNIQUE,
+  FOREIGN KEY (tenant_id, charge_id) REFERENCES public.payment_charges(tenant_id,id),
+  UNIQUE (tenant_id, charge_id, idempotency_key)
+);
+CREATE UNIQUE INDEX payment_refund_one_pending ON public.payment_refund_operations(charge_id) WHERE status IN ('pending','unknown');
+ALTER TABLE public.payment_refund_operations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.payment_refund_operations FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.payment_refund_operations TO service_role;
+
+CREATE FUNCTION public.complete_online_pix_refund(p_operation_id uuid, p_tenant_id uuid,
+ p_provider_refund_id text, p_amount_cents integer) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE op public.payment_refund_operations%ROWTYPE; c public.payment_charges%ROWTYPE; result jsonb;
+BEGIN
+ SELECT * INTO op FROM public.payment_refund_operations WHERE id=p_operation_id AND tenant_id=p_tenant_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'refund_operation_not_found'; END IF;
+ SELECT * INTO c FROM public.payment_charges WHERE id=op.charge_id AND tenant_id=p_tenant_id FOR UPDATE;
+ SELECT * INTO op FROM public.payment_refund_operations WHERE id=p_operation_id FOR UPDATE;
+ IF op.amount_cents <> p_amount_cents OR NULLIF(trim(p_provider_refund_id),'') IS NULL THEN RAISE EXCEPTION 'refund_evidence_mismatch'; END IF;
+ IF op.status='confirmed' THEN
+   IF op.provider_refund_id <> p_provider_refund_id THEN RAISE EXCEPTION 'refund_identity_mismatch'; END IF;
+   RETURN jsonb_build_object('ok',true,'idempotentReplay',true,'refundedCents',c.refunded_cents);
+ END IF;
+ result := public.refund_online_pix_charge(c.tenant_id,c.store_id,c.id,c.refunded_cents+p_amount_cents,
+   p_record_commission_reversal => c.split_strategy <> 'none');
+ UPDATE public.payment_refund_operations SET status='confirmed',provider_refund_id=p_provider_refund_id WHERE id=op.id;
+ RETURN result;
+END $$;
+REVOKE ALL ON FUNCTION public.complete_online_pix_refund(uuid,uuid,text,integer) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_online_pix_refund(uuid,uuid,text,integer) TO service_role;
+
+-- A receipt represents an individual authoritative refund, regardless of which
+-- transport (webhook or administrative response) first observed it.
+CREATE TABLE public.payment_refund_receipts (
+ provider_code text NOT NULL, provider_refund_id text NOT NULL,
+ tenant_id uuid NOT NULL, charge_id uuid NOT NULL,
+ amount_cents integer NOT NULL CHECK(amount_cents>0),
+ PRIMARY KEY(provider_code,provider_refund_id),
+ FOREIGN KEY(tenant_id,charge_id) REFERENCES public.payment_charges(tenant_id,id)
+);
+ALTER TABLE public.payment_refund_receipts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.payment_refund_receipts FROM PUBLIC,anon,authenticated;
+GRANT ALL ON public.payment_refund_receipts TO service_role;
+
+CREATE FUNCTION public.reconcile_online_pix_refunds(p_tenant_id uuid,p_charge_id uuid,p_refunds jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE c public.payment_charges%ROWTYPE; r jsonb; receipt public.payment_refund_receipts%ROWTYPE; total bigint;
+BEGIN
+ SELECT * INTO c FROM public.payment_charges WHERE tenant_id=p_tenant_id AND id=p_charge_id FOR UPDATE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'charge_not_found'; END IF;
+ IF jsonb_typeof(p_refunds) IS DISTINCT FROM 'array' THEN RAISE EXCEPTION 'invalid_refund_evidence'; END IF;
+ FOR r IN SELECT value FROM jsonb_array_elements(p_refunds) LOOP
+  IF r->>'status' IS DISTINCT FROM 'approved' THEN CONTINUE; END IF;
+  IF r->>'paymentId' IS DISTINCT FROM c.provider_charge_id OR NULLIF(r->>'id','') IS NULL
+    OR (r->>'amountCents')::integer <= 0 THEN RAISE EXCEPTION 'refund_identity_mismatch'; END IF;
+  INSERT INTO public.payment_refund_receipts VALUES(c.provider_code,r->>'id',c.tenant_id,c.id,(r->>'amountCents')::integer)
+   ON CONFLICT DO NOTHING;
+  SELECT * INTO receipt FROM public.payment_refund_receipts WHERE provider_code=c.provider_code AND provider_refund_id=r->>'id';
+  IF receipt.tenant_id<>c.tenant_id OR receipt.charge_id<>c.id OR receipt.amount_cents<>(r->>'amountCents')::integer THEN RAISE EXCEPTION 'conflicting_refund_receipt'; END IF;
+ END LOOP;
+ SELECT COALESCE(sum(amount_cents),0) INTO total FROM public.payment_refund_receipts WHERE charge_id=c.id AND tenant_id=c.tenant_id;
+ IF total>c.gross_cents THEN RAISE EXCEPTION 'refund_above_gross'; END IF;
+ IF total>c.refunded_cents THEN
+  PERFORM public.refund_online_pix_charge(c.tenant_id,c.store_id,c.id,total::integer,p_record_commission_reversal=>c.split_strategy<>'none');
+ END IF;
+ RETURN jsonb_build_object('ok',true,'refundedCents',GREATEST(total,c.refunded_cents));
+END $$;
+REVOKE ALL ON FUNCTION public.reconcile_online_pix_refunds(uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.reconcile_online_pix_refunds(uuid,uuid,jsonb) TO service_role;
+
+-- Replace the earlier operation completion: receipts, rather than deltas on an
+-- already-updated charge, make webhook-before-response and replay converge.
+DROP FUNCTION public.complete_online_pix_refund(uuid,uuid,text,integer);
+CREATE FUNCTION public.complete_online_pix_refund(p_operation_id uuid,p_tenant_id uuid,
+ p_provider_refund_id text,p_amount_cents integer,p_token text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE op public.payment_refund_operations%ROWTYPE; c public.payment_charges%ROWTYPE; result jsonb;
+BEGIN
+ SELECT * INTO op FROM public.payment_refund_operations WHERE id=p_operation_id AND tenant_id=p_tenant_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'refund_operation_not_found'; END IF;
+ SELECT * INTO c FROM public.payment_charges WHERE id=op.charge_id AND tenant_id=p_tenant_id FOR UPDATE;
+ SELECT * INTO op FROM public.payment_refund_operations WHERE id=p_operation_id FOR UPDATE;
+ IF op.lease_token IS DISTINCT FROM p_token OR p_token IS NULL OR op.lease_until IS NULL OR op.lease_until<=clock_timestamp()
+   OR op.status NOT IN ('pending','unknown') THEN RAISE EXCEPTION 'stale_refund_attempt'; END IF;
+ IF op.amount_cents<>p_amount_cents THEN RAISE EXCEPTION 'refund_amount_mismatch'; END IF;
+ result:=public.reconcile_online_pix_refunds(c.tenant_id,c.id,jsonb_build_array(jsonb_build_object(
+   'id',p_provider_refund_id,'paymentId',c.provider_charge_id,'amountCents',p_amount_cents,'status','approved')));
+ UPDATE public.payment_refund_operations SET status='confirmed',provider_refund_id=p_provider_refund_id WHERE id=op.id;
+ RETURN result;
+END $$;
+REVOKE ALL ON FUNCTION public.complete_online_pix_refund(uuid,uuid,text,integer,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_online_pix_refund(uuid,uuid,text,integer,text) TO service_role;
+
+-- Hold the event row lock only during local financial changes, never during HTTP.
+CREATE FUNCTION public.apply_online_pix_event(p_event_id uuid,p_token text,p_action text,p_payload jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.payment_provider_events%ROWTYPE; c public.payment_charges%ROWTYPE;
+BEGIN
+ SELECT * INTO e FROM public.payment_provider_events WHERE id=p_event_id FOR UPDATE;
+ IF NOT FOUND OR e.lease_token IS DISTINCT FROM p_token OR p_token IS NULL
+  OR e.lease_until IS NULL OR e.lease_until<=clock_timestamp() OR e.processing_status<>'processing' THEN RAISE EXCEPTION 'stale_event_attempt'; END IF;
+ IF p_action IN ('failed','quarantined') THEN
+  UPDATE public.payment_provider_events SET processing_status=p_action,quarantine_reason=p_payload->>'reason',lease_until=NULL WHERE id=e.id;
+  RETURN jsonb_build_object('ok',true);
+ END IF;
+ IF p_action IS DISTINCT FROM 'processed' THEN RAISE EXCEPTION 'invalid_event_action'; END IF;
+ SELECT * INTO c FROM public.payment_charges WHERE id=e.charge_id AND tenant_id=e.tenant_id AND store_id=e.store_id FOR UPDATE;
+ IF NOT FOUND OR c.provider_charge_id IS DISTINCT FROM e.provider_charge_id THEN RAISE EXCEPTION 'event_charge_mismatch'; END IF;
+ IF p_payload->>'status' IN ('approved','refunded') AND c.status NOT IN ('confirmed','partially_refunded','refunded') THEN
+  PERFORM public.confirm_online_pix_charge(c.tenant_id,c.store_id,c.id,c.provider_charge_id,(p_payload->>'amountCents')::integer,'approved',p_record_commission=>c.split_strategy<>'none',p_commission_entry_type=>CASE WHEN c.split_strategy='native_split' THEN 'processed' ELSE 'accrued' END);
+ END IF;
+ PERFORM public.reconcile_online_pix_refunds(c.tenant_id,c.id,COALESCE(p_payload->'refunds','[]'::jsonb));
+ IF p_payload->>'status' IN ('cancelled','expired') THEN
+  UPDATE public.payment_charges SET status=CASE WHEN p_payload->>'status'='cancelled' THEN 'canceled' ELSE 'expired' END
+   WHERE id=c.id AND status IN ('created','pending','unknown');
+ END IF;
+ UPDATE public.payment_provider_events SET processing_status='processed',provider_lookup_payload=p_payload,processed_at=now() WHERE id=e.id;
+ RETURN jsonb_build_object('ok',true);
+END $$;
+REVOKE ALL ON FUNCTION public.apply_online_pix_event(uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.apply_online_pix_event(uuid,text,text,jsonb) TO service_role;
+CREATE FUNCTION public.payment_oauth_attempt(p_account_id uuid,p_tenant_id uuid,p_token text,p_action text,p_payload jsonb DEFAULT '{}')
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE a public.payment_provider_accounts%ROWTYPE;
+BEGIN
+ SELECT * INTO a FROM public.payment_provider_accounts WHERE id=p_account_id AND tenant_id=p_tenant_id FOR UPDATE;
+ IF NOT FOUND OR a.auth_status<>'authorized' THEN RAISE EXCEPTION 'oauth_account_unavailable'; END IF;
+ IF p_action='claim' THEN
+  IF a.refresh_state='refreshing' AND a.refresh_lease_until<=clock_timestamp() THEN
+   UPDATE public.payment_provider_accounts SET refresh_state='reauthorization_required',refresh_lease_token=p_token WHERE id=a.id;
+   RETURN jsonb_build_object('state','reauthorization_required');
+  END IF;
+  IF a.refresh_state<>'idle' THEN RETURN jsonb_build_object('state',a.refresh_state); END IF;
+  UPDATE public.payment_provider_accounts SET refresh_state='refreshing',refresh_lease_token=p_token,refresh_lease_until=clock_timestamp()+interval '2 minutes' WHERE id=a.id;
+  RETURN jsonb_build_object('state','claimed','refreshToken',a.oauth_refresh_token_enc);
+ END IF;
+ IF a.refresh_state<>'refreshing' OR a.refresh_lease_token IS DISTINCT FROM p_token OR p_token IS NULL
+   OR a.refresh_lease_until IS NULL OR a.refresh_lease_until<=clock_timestamp() THEN RAISE EXCEPTION 'stale_oauth_attempt'; END IF;
+ IF p_action='fail' THEN
+  UPDATE public.payment_provider_accounts SET refresh_state='reauthorization_required' WHERE id=a.id;
+ ELSIF p_action='complete' THEN
+  IF NULLIF(p_payload->>'access','') IS NULL OR NULLIF(p_payload->>'refresh','') IS NULL
+   OR (p_payload->>'expiresAt')::timestamptz<=clock_timestamp()
+   OR p_payload->>'sellerId' IS DISTINCT FROM a.external_account_id THEN RAISE EXCEPTION 'invalid_oauth_response'; END IF;
+  UPDATE public.payment_provider_accounts SET oauth_access_token_enc=p_payload->>'access',oauth_refresh_token_enc=p_payload->>'refresh',
+   token_expires_at=(p_payload->>'expiresAt')::timestamptz,refresh_state='idle',refresh_lease_token=NULL,refresh_lease_until=NULL,updated_at=now() WHERE id=a.id;
+ ELSE RAISE EXCEPTION 'invalid_oauth_command'; END IF;
+ RETURN jsonb_build_object('ok',true);
+END $$;
+REVOKE ALL ON FUNCTION public.payment_oauth_attempt(uuid,uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.payment_oauth_attempt(uuid,uuid,text,text,jsonb) TO service_role;
+CREATE FUNCTION public.finish_online_pix_creation(p_charge_id uuid,p_tenant_id uuid,p_token text,p_status text,p_payload jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE c public.payment_charges%ROWTYPE;
+BEGIN
+ SELECT * INTO c FROM public.payment_charges WHERE id=p_charge_id AND tenant_id=p_tenant_id FOR UPDATE;
+ IF NOT FOUND OR c.status<>'unknown' OR c.creation_lease IS DISTINCT FROM p_token OR p_token IS NULL
+  OR c.creation_lease_until IS NULL OR c.creation_lease_until<=clock_timestamp() THEN RAISE EXCEPTION 'stale_creation_attempt'; END IF;
+ IF p_status='pending' THEN
+  IF NULLIF(p_payload->>'providerChargeId','') IS NULL OR (c.provider_charge_id IS NOT NULL AND c.provider_charge_id<>p_payload->>'providerChargeId') THEN RAISE EXCEPTION 'charge_identity_mismatch'; END IF;
+  UPDATE public.payment_charges SET status='pending',provider_charge_id=p_payload->>'providerChargeId',
+   qr_code=p_payload->>'qrCode',qr_code_base64=p_payload->>'qrCodeBase64',ticket_url=p_payload->>'ticketUrl',
+   expires_at=(p_payload->>'expiresAt')::timestamptz,last_provider_status=p_payload->>'rawStatus',updated_at=now() WHERE id=c.id;
+ ELSIF p_status IN ('unknown','failed') THEN
+  UPDATE public.payment_charges SET status=p_status,last_provider_status_detail=p_payload->>'reason',creation_lease_until=NULL,updated_at=now() WHERE id=c.id;
+ ELSE RAISE EXCEPTION 'invalid_creation_transition'; END IF;
+ SELECT * INTO c FROM public.payment_charges WHERE id=c.id;
+ RETURN to_jsonb(c);
+END $$;
+REVOKE ALL ON FUNCTION public.finish_online_pix_creation(uuid,uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.finish_online_pix_creation(uuid,uuid,text,text,jsonb) TO service_role;
+CREATE FUNCTION public.fail_online_pix_refund(p_operation_id uuid,p_tenant_id uuid,p_token text,p_status text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE op public.payment_refund_operations%ROWTYPE;
+BEGIN
+ SELECT * INTO op FROM public.payment_refund_operations WHERE id=p_operation_id AND tenant_id=p_tenant_id FOR UPDATE;
+ IF NOT FOUND OR op.status NOT IN ('pending','unknown') OR op.lease_token IS DISTINCT FROM p_token OR p_token IS NULL
+  OR op.lease_until IS NULL OR op.lease_until<=clock_timestamp() THEN RAISE EXCEPTION 'stale_refund_attempt'; END IF;
+ IF p_status NOT IN ('failed','unknown') THEN RAISE EXCEPTION 'invalid_refund_transition'; END IF;
+ UPDATE public.payment_refund_operations SET status=p_status,lease_until=NULL WHERE id=op.id;
+ RETURN jsonb_build_object('ok',true);
+END $$;
+REVOKE ALL ON FUNCTION public.fail_online_pix_refund(uuid,uuid,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.fail_online_pix_refund(uuid,uuid,text,text) TO service_role;
 COMMIT;

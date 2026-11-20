@@ -20,7 +20,6 @@ import {
   computePixSplit,
   createChargeCommissionSnapshot,
   evaluateCommissionEligibility,
-  INITIAL_GLOBAL_PIX_COMMISSION_RULE,
   MERCADO_PAGO_DEFAULT_CAPABILITIES,
   PREFERRED_PAYMENT_PROVIDER_CODE,
   resolveChargeProviderCode,
@@ -273,6 +272,10 @@ export class PixPaymentsService {
     if (!tokenResult.ok) {
       throw new BadRequestException(tokenResult.error.message);
     }
+    if (environment !== 'sandbox' || tokenResult.value.liveMode !== false || !tokenResult.value.userId
+      || !await mp.verifySandboxAccount(tokenResult.value.accessToken, tokenResult.value.userId)) {
+      throw new ForbiddenException('Ambiente OAuth não comprovado como sandbox');
+    }
 
     const encAccess = encryptPaymentSecret(tokenResult.value.accessToken, {
       tenantId,
@@ -300,7 +303,9 @@ export class PixPaymentsService {
       .from('payment_provider_accounts')
       .update({
         auth_status: 'authorized',
+        refresh_state: 'idle', refresh_lease_token: null, refresh_lease_until: null,
         external_account_id: tokenResult.value.userId,
+        verified_live_mode: tokenResult.value.liveMode,
         external_public_key: tokenResult.value.publicKey,
         oauth_access_token_enc: encAccess.ciphertext,
         oauth_refresh_token_enc: encRefresh ? encRefresh.ciphertext : null,
@@ -349,6 +354,7 @@ export class PixPaymentsService {
       .from('payment_provider_accounts')
       .update({
         auth_status: 'revoked',
+        refresh_state: 'reauthorization_required', refresh_lease_token: null, refresh_lease_until: null,
         oauth_access_token_enc: null,
         oauth_refresh_token_enc: null,
         oauth_state_hash: null,
@@ -374,7 +380,7 @@ export class PixPaymentsService {
     tenantId: string,
     atDate: string = new Date().toISOString(),
   ): Promise<AppliedCommissionSnapshot> {
-    const { data: rules } = await this.db
+    const { data: rules, error: rulesError } = await this.db
       .from('platform_commission_rules')
       .select(`
         id,
@@ -396,6 +402,8 @@ export class PixPaymentsService {
       `)
       .eq('is_active', true);
 
+    if (rulesError || !rules) throw new ServiceUnavailableException('Configuração de comissão indisponível');
+
     const mappedRules: CommissionRuleVersion[] = [];
     for (const row of rules || []) {
       if (row.scope === 'tenant' && row.tenant_id !== tenantId) continue;
@@ -404,6 +412,14 @@ export class PixPaymentsService {
         ? row.platform_commission_rule_versions
         : [];
       for (const v of versions) {
+      if (!Number.isFinite(Date.parse(v.effective_from)) || !Number.isFinite(Date.parse(atDate))) throw new ServiceUnavailableException('Vigência de comissão inválida');
+        if (Date.parse(v.effective_from) > Date.parse(atDate)
+          || (v.effective_to && Date.parse(v.effective_to) <= Date.parse(atDate))) continue;
+        if (!['fixed', 'exempt'].includes(v.rule_type) || v.currency !== 'BRL'
+          || !Number.isInteger(Number(v.version)) || Number(v.version) < 1
+          || !Number.isInteger(Number(v.fixed_cents)) || Number(v.fixed_cents) < 0) {
+          throw new ServiceUnavailableException('Regra de comissão vigente não suportada');
+        }
         mappedRules.push({
           ruleId: row.rule_code,
           version: Number(v.version),
@@ -411,7 +427,7 @@ export class PixPaymentsService {
           tenantId: row.scope === 'tenant' ? row.tenant_id : null,
           enabled: Boolean(row.is_active),
           feeType: 'fixed',
-          feeCents: Number(v.fixed_cents ?? 0),
+          feeCents: v.rule_type === 'exempt' ? 0 : Number(v.fixed_cents),
           currency: 'BRL',
           effectiveFrom: new Date(v.effective_from).toISOString(),
           reason: 'Regra de comissão configurada no banco',
@@ -420,8 +436,8 @@ export class PixPaymentsService {
       }
     }
 
-    const candidates =
-      mappedRules.length > 0 ? mappedRules : [INITIAL_GLOBAL_PIX_COMMISSION_RULE];
+    if (!mappedRules.length) throw new ServiceUnavailableException('Nenhuma regra de comissão vigente');
+    const candidates = mappedRules;
     const resolved = resolveEffectiveCommissionRule({
       rules: candidates,
       tenantId,
@@ -449,6 +465,9 @@ export class PixPaymentsService {
       throw new ForbiddenException(
         'Pagamento Pix online está desativado por política de ativação (fail-closed).',
       );
+    }
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false) {
+      throw new ForbiddenException('Conta sandbox não verificada pelo provedor');
     }
 
     if (account.auth_status !== 'authorized' || !account.oauth_access_token_enc) {
@@ -519,11 +538,13 @@ export class PixPaymentsService {
       .maybeSingle();
 
     if (existingCharge) {
-      return existingCharge;
+      if (existingCharge.order_id !== order.id) throw new ConflictException('Chave vinculada a outro pedido');
+      if (existingCharge.status === 'failed') throw new ConflictException('Cobrança recusada pelo provedor');
+      if (!['created', 'unknown'].includes(existingCharge.status)) return existingCharge;
     }
 
     const grossCents = Number(payrec.amount_cents);
-    const fullSnapshot = await this.resolveEffectiveCommissionSnapshot(tenantId);
+    const fullSnapshot = existingCharge?.commission_snapshot ?? await this.resolveEffectiveCommissionSnapshot(tenantId);
 
     const splitBreakdown = computePixSplit({
       grossCents,
@@ -540,7 +561,7 @@ export class PixPaymentsService {
           ? 'ledger_receivable'
           : 'none';
 
-    const { data: insertedCharge, error: insertErr } = await this.db
+    const { data: insertedCharge, error: insertErr } = existingCharge ? { data: existingCharge, error: null } : await this.db
       .from('payment_charges')
       .insert({
         tenant_id: tenantId,
@@ -558,6 +579,8 @@ export class PixPaymentsService {
         merchant_net_cents: splitBreakdown.restaurantNetCents,
         commission_snapshot: fullSnapshot,
         receiving_account_id: account.external_account_id,
+        provider_request: { payerEmail: input.payerEmail, description: input.description || `Pedido #${order.order_number}`,
+          expiresAt: new Date(Date.now() + (input.expiresInSeconds ?? 1800) * 1000).toISOString() },
       })
       .select('*')
       .single();
@@ -567,9 +590,17 @@ export class PixPaymentsService {
         'Não foi possível iniciar cobrança Pix para este pedido: ' + (insertErr?.message || ''),
       );
     }
+    const creationLease = randomBytes(24).toString('hex');
+    const { data: creationClaim, error: creationClaimError } = await this.db.from('payment_charges')
+      .update({ status: 'unknown', creation_lease: creationLease, creation_lease_until: new Date(Date.now() + 120000).toISOString() })
+      .eq('id', insertedCharge.id).in('status', ['created', 'unknown'])
+      .or(`creation_lease_until.is.null,creation_lease_until.lt.${new Date().toISOString()}`)
+      .select('id').maybeSingle();
+    if (creationClaimError || !creationClaim) throw new ServiceUnavailableException('Cobrança em processamento');
 
     const sellerToken = await this.getValidAccessToken(account);
     const mp = this.registry.getMercadoPagoProvider();
+    await this.assertSandboxIdentity(account, sellerToken);
     const providerResult = await mp.createPixChargeDetailed(
       {
         providerCode,
@@ -580,7 +611,7 @@ export class PixPaymentsService {
         amountCents: grossCents,
         expiresInSeconds: input.expiresInSeconds ?? 1800,
         idempotencyKey,
-        description: input.description || `Pedido #${order.order_number}`,
+        description: insertedCharge.provider_request.description,
         commissionSnapshot: fullSnapshot,
         ...(dbSplitStrategy === 'native_split' && splitBreakdown.platformCommissionCents > 0
           ? { nativeSplit: { platformCommissionCents: splitBreakdown.platformCommissionCents } }
@@ -589,41 +620,32 @@ export class PixPaymentsService {
       {
         sellerAccessToken: sellerToken,
         nativeSplitVerified: capabilities.nativeSplit === 'verified',
-        payerEmail: input.payerEmail,
+        payerEmail: insertedCharge.provider_request.payerEmail,
+        expiresAt: insertedCharge.provider_request.expiresAt,
       },
     );
 
     if (!providerResult.ok) {
-      await this.db
-        .from('payment_charges')
-        .update({
-          status: 'failed',
-          last_provider_status_detail: providerResult.error.code,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', insertedCharge.id);
+      const { data: failedCharge, error: failureError } = await this.db.rpc('finish_online_pix_creation', {
+        p_charge_id: insertedCharge.id, p_tenant_id: tenantId, p_token: creationLease,
+        p_status: providerResult.error.retryable ? 'unknown' : 'failed', p_payload: { reason: providerResult.error.code },
+      });
+      if (failureError || !failedCharge) throw new ServiceUnavailableException('Falha de criação não persistida ou tentativa obsoleta');
 
       throw new BadRequestException(providerResult.error.message);
     }
 
-    const { data: updatedCharge, error: updErr } = await this.db
-      .from('payment_charges')
-      .update({
-        provider_charge_id: providerResult.value.charge.providerChargeId,
-        status: 'pending',
-        qr_code: providerResult.value.charge.qrCodePayload,
-        qr_code_base64: providerResult.value.qrCodeBase64,
-        ticket_url: providerResult.value.ticketUrl,
-        expires_at: providerResult.value.charge.expiresAt,
-        receiving_account_id:
-          providerResult.value.receivingAccountId ?? account.external_account_id,
-        last_provider_status: providerResult.value.rawStatus,
-        last_provider_status_detail: providerResult.value.rawStatusDetail,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', insertedCharge.id)
-      .select('*')
-      .single();
+    if (providerResult.value.liveMode !== false || providerResult.value.receivingAccountId !== account.external_account_id
+      || providerResult.value.currency !== 'BRL' || providerResult.value.paymentMethod !== 'pix'
+      || providerResult.value.externalReference !== order.id || providerResult.value.charge.amountCents !== grossCents) {
+      throw new ServiceUnavailableException('Resposta de cobrança incompatível; tentativa permanece desconhecida');
+    }
+    const { data: updatedCharge, error: updErr } = await this.db.rpc('finish_online_pix_creation', {
+      p_charge_id: insertedCharge.id, p_tenant_id: tenantId, p_token: creationLease, p_status: 'pending',
+      p_payload: { providerChargeId: providerResult.value.charge.providerChargeId,
+        qrCode: providerResult.value.charge.qrCodePayload, qrCodeBase64: providerResult.value.qrCodeBase64,
+        ticketUrl: providerResult.value.ticketUrl, expiresAt: providerResult.value.charge.expiresAt, rawStatus: providerResult.value.rawStatus },
+    });
 
     if (updErr) {
       throw new InternalServerErrorException('Falha ao atualizar cobrança Pix: ' + updErr.message);
@@ -663,7 +685,7 @@ export class PixPaymentsService {
     // 1. Deduplicação + detecção de duplicidade conflitante (fail-closed)
     const { data: existingEvent, error: lookupEventErr } = await this.db
       .from('payment_provider_events')
-      .select('id, content_hash, processing_status')
+      .select('id, content_hash, processing_status, quarantine_reason')
       .eq('provider_code', mp.code)
       .eq('provider_event_id', providerEventId)
       .maybeSingle();
@@ -675,7 +697,8 @@ export class PixPaymentsService {
     let retryEventId: string | null = null;
     if (existingEvent) {
       if (existingEvent.content_hash === contentHash) {
-        if (existingEvent.processing_status === 'failed') {
+        if (['received', 'failed', 'processing'].includes(existingEvent.processing_status)
+          || (existingEvent.processing_status === 'quarantined' && existingEvent.quarantine_reason === 'unknown_provider_charge_id')) {
           retryEventId = existingEvent.id;
         } else {
           return {
@@ -685,15 +708,13 @@ export class PixPaymentsService {
           };
         }
       } else {
-        const { error: conflictUpdErr } = await this.db
-          .from('payment_provider_events')
-          .update({
-            processing_status: 'conflicting_duplicate',
-            quarantine_reason: 'conflicting_payload_same_event_id',
-          })
-          .eq('id', existingEvent.id);
+        const { error: conflictUpdErr } = await this.db.from('payment_provider_events').insert({
+          provider_code: mp.code, provider_event_id: `${providerEventId}:conflict:${contentHash}`,
+          content_hash: contentHash, event_type: 'unknown', signature_verified: true,
+          processing_status: 'conflicting_duplicate', quarantine_reason: 'conflicting_payload_same_event_id', raw_payload: rawJson,
+        });
 
-        if (conflictUpdErr) {
+        if (conflictUpdErr && conflictUpdErr.code !== '23505') {
           throw new InternalServerErrorException('Falha ao registrar quarentena de webhook conflitante');
         }
 
@@ -707,14 +728,15 @@ export class PixPaymentsService {
     }
 
     // 2. Resolução de identidade pelo backend (NUNCA confiar em tenant/order do payload)
-    const { data: charge } = providerChargeId
+    const { data: charge, error: chargeLookupError } = providerChargeId
       ? await this.db
           .from('payment_charges')
           .select('*')
           .eq('provider_code', mp.code)
           .eq('provider_charge_id', providerChargeId)
           .maybeSingle()
-      : { data: null };
+      : { data: null, error: null };
+    if (chargeLookupError) throw new ServiceUnavailableException('Consulta de cobrança temporariamente indisponível');
 
     const eventTypeMap: Record<string, string> = {
       paid: 'charge.confirmed',
@@ -728,10 +750,10 @@ export class PixPaymentsService {
       ? await this.db
           .from('payment_provider_events')
           .update({
-            processing_status: charge ? 'received' : 'quarantined',
+            processing_status: charge ? (existingEvent?.processing_status === 'processing' ? 'processing' : 'received') : 'quarantined',
             quarantine_reason: charge ? null : 'unknown_provider_charge_id',
           })
-          .eq('id', retryEventId)
+      .eq('id', retryEventId).eq('processing_status', existingEvent?.processing_status)
           .select('id')
           .single()
       : await this.db
@@ -770,29 +792,45 @@ export class PixPaymentsService {
       };
     }
 
+    const leaseToken = randomBytes(24).toString('hex');
+    const { data: leased, error: leaseError } = await this.db
+      .from('payment_provider_events')
+      .update({ processing_status: 'processing', lease_token: leaseToken,
+        lease_until: new Date(Date.now() + 120000).toISOString() })
+      .eq('id', eventRow.id)
+      .or(`lease_until.is.null,lease_until.lt.${new Date().toISOString()}`)
+      .in('processing_status', ['received', 'failed', 'processing'])
+      .select('id').maybeSingle();
+    if (leaseError || !leased) throw new ServiceUnavailableException('Evento aguardando processamento recuperável');
+
     // 3. Consulta direta no provedor (source of truth) usando conta do tenant
-    const { data: account } = await this.db
+    const { data: account, error: accountLookupError } = await this.db
       .from('payment_provider_accounts')
       .select('*')
       .eq('id', charge.provider_account_id)
       .eq('tenant_id', charge.tenant_id)
       .single();
+    if (accountLookupError) throw new ServiceUnavailableException('Consulta de conta temporariamente indisponível');
 
     if (!account) {
-      await this.quarantineEvent(eventRow.id, 'provider_account_not_found');
+      await this.quarantineEvent(eventRow.id, leaseToken, 'provider_account_not_found');
       return { ok: true, status: 'quarantined', reason: 'provider_account_not_found' };
+    }
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false) {
+      await this.quarantineEvent(eventRow.id, leaseToken, 'unverified_provider_environment');
+      return { ok: true, status: 'quarantined' };
     }
 
     const sellerToken = await this.getValidAccessToken(account);
+    await this.assertSandboxIdentity(account, sellerToken);
     const lookup = await mp.getPixChargeDetailed(providerChargeId, {
       sellerAccessToken: sellerToken,
     });
 
     if (!lookup.ok) {
-      const { error: failUpdErr } = await this.db
-        .from('payment_provider_events')
-        .update({ processing_status: 'failed', quarantine_reason: lookup.error.code })
-        .eq('id', eventRow.id);
+      const { error: failUpdErr } = await this.db.rpc('apply_online_pix_event', {
+        p_event_id: eventRow.id, p_token: leaseToken, p_action: 'failed', p_payload: { reason: lookup.error.code },
+      });
       if (failUpdErr) {
         throw new InternalServerErrorException('Falha ao persistir erro de consulta no webhook');
       }
@@ -805,71 +843,25 @@ export class PixPaymentsService {
     }
 
     // 4. Validação estrita de valor e integridade
-    if (lookup.value.charge.amountCents !== Number(charge.gross_cents)) {
-      await this.quarantineEvent(eventRow.id, 'amount_mismatch');
+    if (lookup.value.charge.amountCents !== Number(charge.gross_cents)
+      || lookup.value.charge.providerChargeId !== providerChargeId
+      || lookup.value.currency !== 'BRL' || lookup.value.paymentMethod !== 'pix'
+      || lookup.value.externalReference !== charge.order_id
+      || !account.external_account_id
+      || lookup.value.receivingAccountId !== account.external_account_id
+      || lookup.value.receivingAccountId !== charge.receiving_account_id
+      || lookup.value.liveMode !== false) {
+      await this.quarantineEvent(eventRow.id, leaseToken, 'amount_mismatch');
       return { ok: true, status: 'quarantined', reason: 'amount_mismatch' };
     }
 
     const rawStatus = lookup.value.rawStatus.toLowerCase();
 
-    if (rawStatus === 'approved') {
-      const { error: rpcErr } = await this.db.rpc('confirm_online_pix_charge', {
-        p_tenant_id: charge.tenant_id,
-        p_store_id: charge.store_id,
-        p_charge_id: charge.id,
-        p_provider_charge_id: providerChargeId,
-        p_paid_cents: lookup.value.charge.amountCents,
-        p_provider_status: lookup.value.rawStatus,
-        p_provider_status_detail: lookup.value.rawStatusDetail,
-        p_confirmed_at: new Date().toISOString(),
-        p_record_commission: charge.split_strategy !== 'none',
-        p_commission_entry_type:
-          charge.split_strategy === 'native_split' ? 'processed' : 'accrued',
-      });
-
-      if (rpcErr) {
-        await this.quarantineEvent(eventRow.id, rpcErr.message);
-        return { ok: true, status: 'quarantined', reason: rpcErr.message };
-      }
-    } else if (rawStatus === 'refunded') {
-      const { error: rpcErr } = await this.db.rpc('refund_online_pix_charge', {
-        p_tenant_id: charge.tenant_id,
-        p_store_id: charge.store_id,
-        p_charge_id: charge.id,
-        p_refunded_cents: Number(charge.gross_cents),
-        p_reason: 'Estorno confirmado via webhook Mercado Pago',
-        p_provider_status: lookup.value.rawStatus,
-        p_provider_status_detail: lookup.value.rawStatusDetail,
-        p_record_commission_reversal: charge.split_strategy !== 'none',
-      });
-
-      if (rpcErr) {
-        await this.quarantineEvent(eventRow.id, rpcErr.message);
-        return { ok: true, status: 'quarantined', reason: rpcErr.message };
-      }
-    } else if (rawStatus === 'cancelled' || rawStatus === 'expired') {
-      if (charge.status === 'created' || charge.status === 'pending') {
-        await this.db
-          .from('payment_charges')
-          .update({
-            status: rawStatus === 'cancelled' ? 'canceled' : 'expired',
-            canceled_at: rawStatus === 'cancelled' ? new Date().toISOString() : null,
-            last_provider_status: lookup.value.rawStatus,
-            last_provider_status_detail: lookup.value.rawStatusDetail,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', charge.id);
-      }
-    }
-
-    await this.db
-      .from('payment_provider_events')
-      .update({
-        processing_status: 'processed',
-        provider_lookup_payload: lookup.value,
-        processed_at: new Date().toISOString(),
-      })
-      .eq('id', eventRow.id);
+    const { error: finishError } = await this.db.rpc('apply_online_pix_event', {
+      p_event_id: eventRow.id, p_token: leaseToken, p_action: 'processed',
+      p_payload: { status: rawStatus, amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds },
+    });
+    if (finishError) throw new ServiceUnavailableException('Conclusão financeira não persistida ou tentativa obsoleta');
 
     return {
       ok: true,
@@ -908,9 +900,30 @@ export class PixPaymentsService {
       throw new ConflictException('Cobrança ainda não possui identificador no provedor');
     }
 
-    const refundCents = input.amountCents ?? Number(charge.gross_cents);
+    // Provider operation amount is a delta; the financial RPC accepts a cumulative total.
+    let refundCents = input.amountCents ?? Number(charge.gross_cents) - Number(charge.refunded_cents);
     const idempotencyKey =
-      input.idempotencyKey?.trim() || `refund:${charge.id}:${refundCents}`;
+      input.idempotencyKey?.trim() || `refund:${charge.id}:default`;
+    const { data: priorRefund, error: priorRefundError } = await this.db.from('payment_refund_operations')
+      .select('*').eq('tenant_id', tenantId).eq('charge_id', charge.id).eq('idempotency_key', idempotencyKey).maybeSingle();
+    if (priorRefundError) throw new ServiceUnavailableException('Consulta de estorno indisponível');
+    if (priorRefund && input.amountCents === undefined) refundCents = Number(priorRefund.amount_cents);
+    if (priorRefund && priorRefund.amount_cents !== refundCents) throw new ConflictException('Chave de estorno reutilizada com outro valor');
+    if (priorRefund?.status === 'confirmed') return { ok: true, idempotentReplay: true, providerRefundId: priorRefund.provider_refund_id };
+    if (!Number.isInteger(refundCents) || refundCents <= 0
+      || (!priorRefund && refundCents + Number(charge.refunded_cents) > Number(charge.gross_cents))) {
+      throw new ConflictException('Valor de estorno inválido');
+    }
+    const operationResult = priorRefund ? { data: priorRefund, error: null } : await this.db
+      .from('payment_refund_operations').insert({ tenant_id: tenantId, charge_id: charge.id,
+        idempotency_key: idempotencyKey, amount_cents: refundCents }).select('*').single();
+    if (operationResult.error || !operationResult.data) throw new ConflictException('Existe estorno pendente de reconciliação');
+    const refundToken = randomBytes(24).toString('hex');
+    const { data: refundClaim, error: refundClaimError } = await this.db.from('payment_refund_operations')
+      .update({ lease_token: refundToken, lease_until: new Date(Date.now() + 120000).toISOString() })
+      .eq('id', operationResult.data.id).eq('tenant_id', tenantId).in('status', ['pending','unknown'])
+      .or(`lease_until.is.null,lease_until.lt.${new Date().toISOString()}`).select('id').maybeSingle();
+    if (refundClaimError || !refundClaim) throw new ServiceUnavailableException('Estorno em processamento');
 
     const { data: account } = await this.db
       .from('payment_provider_accounts')
@@ -922,9 +935,11 @@ export class PixPaymentsService {
     if (!account) {
       throw new ConflictException('Conta do provedor não encontrada para estorno');
     }
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false) throw new ForbiddenException('Ambiente do provedor não verificado');
 
     const sellerToken = await this.getValidAccessToken(account);
     const mp = this.registry.getMercadoPagoProvider();
+    await this.assertSandboxIdentity(account, sellerToken);
     if (originalProviderCode !== mp.code) {
       throw new BadRequestException(`Provedor ${originalProviderCode} não suportado para estorno neste runtime`);
     }
@@ -940,18 +955,20 @@ export class PixPaymentsService {
     );
 
     if (!refundRes.ok) {
-      throw new BadRequestException(refundRes.error.message);
+      const { data: failed, error: failureError } = await this.db.rpc('fail_online_pix_refund', {
+        p_operation_id: operationResult.data.id, p_tenant_id: tenantId, p_token: refundToken,
+        p_status: refundRes.error.retryable ? 'unknown' : 'failed',
+      });
+      if (failureError || !failed) throw new ServiceUnavailableException('Falha de estorno não persistida ou tentativa obsoleta');
+      throw new ServiceUnavailableException(refundRes.error.message);
     }
 
-    const { data: rpcData, error: rpcErr } = await this.db.rpc('refund_online_pix_charge', {
+    const { data: rpcData, error: rpcErr } = await this.db.rpc('complete_online_pix_refund', {
+      p_operation_id: operationResult.data.id,
       p_tenant_id: tenantId,
-      p_store_id: storeId,
-      p_charge_id: charge.id,
-      p_refunded_cents: refundCents,
-      p_reason: input.reason || 'Estorno via painel Pix online',
-      p_provider_status: 'refunded',
-      p_actor_id: actorId,
-      p_record_commission_reversal: charge.split_strategy !== 'none',
+      p_provider_refund_id: refundRes.value.providerRefundId,
+      p_amount_cents: refundRes.value.amountCents,
+      p_token: refundToken,
     });
 
     if (rpcErr) {
@@ -961,18 +978,15 @@ export class PixPaymentsService {
     return rpcData;
   }
 
-  private async quarantineEvent(eventId: string, reason: string) {
-    await this.db
-      .from('payment_provider_events')
-      .update({
-        processing_status: 'quarantined',
-        quarantine_reason: reason,
-        processed_at: new Date().toISOString(),
-      })
-      .eq('id', eventId);
+  private async quarantineEvent(eventId: string, token: string, reason: string) {
+    const { error } = await this.db.rpc('apply_online_pix_event', {
+      p_event_id: eventId, p_token: token, p_action: 'quarantined', p_payload: { reason },
+    });
+    if (error) throw new ServiceUnavailableException('Quarentena não persistida');
   }
 
   private async getValidAccessToken(account: Record<string, any>): Promise<string> {
+    if (account.refresh_state === 'reauthorization_required') throw new UnauthorizedException('Nova autorização OAuth necessária');
     if (!account.oauth_access_token_enc) {
       throw new UnauthorizedException('Token OAuth ausente na conta de pagamento');
     }
@@ -991,6 +1005,10 @@ export class PixPaymentsService {
     const expiresAtMs = account.token_expires_at
       ? new Date(account.token_expires_at).getTime()
       : null;
+    if (!expiresAtMs || !Number.isFinite(expiresAtMs)
+      || (expiresAtMs <= Date.now() && !account.oauth_refresh_token_enc)) {
+      throw new UnauthorizedException('Credencial expirada ou sem validade comprovada');
+    }
 
     // Renova proativamente se expirar em menos de 5 minutos (single-flight + concorrência otimista)
     if (expiresAtMs && expiresAtMs - Date.now() < 5 * 60 * 1000 && account.oauth_refresh_token_enc) {
@@ -1000,29 +1018,22 @@ export class PixPaymentsService {
       }
 
       const refreshPromise = (async () => {
-        const refreshToken = decryptPaymentSecret(account.oauth_refresh_token_enc, {
+        const refreshLeaseToken = randomBytes(24).toString('hex');
+        const { data: refreshClaim, error: refreshClaimError } = await this.db.rpc('payment_oauth_attempt', {
+          p_account_id: account.id, p_tenant_id: account.tenant_id, p_token: refreshLeaseToken, p_action: 'claim',
+        });
+        if (refreshClaimError || refreshClaim?.state !== 'claimed') throw new ServiceUnavailableException('OAuth em renovação ou exigindo reautorização');
+        const refreshToken = decryptPaymentSecret(refreshClaim.refreshToken, {
           ...contextBase,
           field: 'oauth_refresh_token_enc',
         });
         const mp = this.registry.getMercadoPagoProvider();
         const refreshed = await mp.refreshAccessToken({ refreshToken });
         if (!refreshed.ok) {
-          // Outra instância pode ter acabado de rotacionar o refresh_token no banco
-          const { data: reloaded } = await this.db
-            .from('payment_provider_accounts')
-            .select('oauth_access_token_enc, updated_at')
-            .eq('id', account.id)
-            .maybeSingle();
-
-          if (reloaded && reloaded.updated_at !== account.updated_at && reloaded.oauth_access_token_enc) {
-            return decryptPaymentSecret(reloaded.oauth_access_token_enc, {
-              ...contextBase,
-              field: 'oauth_access_token_enc',
-            });
-          }
-
-          this.logger.warn(`Falha ao renovar token OAuth para conta ${account.id}`);
-          return accessToken;
+          const { error: failureError } = await this.db.rpc('payment_oauth_attempt', { p_account_id: account.id, p_tenant_id: account.tenant_id,
+            p_token: refreshLeaseToken, p_action: 'fail' });
+          if (failureError) throw new ServiceUnavailableException('Renovação incerta; reautorização será exigida após expiração do lease');
+          throw new ServiceUnavailableException('Renovação OAuth indisponível');
         }
 
         const encAccess = encryptPaymentSecret(refreshed.value.accessToken, {
@@ -1036,15 +1047,15 @@ export class PixPaymentsService {
             })
           : null;
 
-        await this.db
-          .from('payment_provider_accounts')
-          .update({
-            oauth_access_token_enc: encAccess.ciphertext,
-            oauth_refresh_token_enc: encRefresh ? encRefresh.ciphertext : account.oauth_refresh_token_enc,
-            token_expires_at: new Date(Date.now() + refreshed.value.expiresInSeconds * 1000).toISOString(),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', account.id);
+        if (refreshed.value.liveMode !== false || !encRefresh
+          || refreshed.value.userId !== account.external_account_id) throw new ForbiddenException('Identidade OAuth incompatível; reautorize após o lease');
+        await this.assertSandboxIdentity(account, refreshed.value.accessToken);
+        const { data: persisted, error: persistError } = await this.db.rpc('payment_oauth_attempt', {
+          p_account_id: account.id, p_tenant_id: account.tenant_id, p_token: refreshLeaseToken, p_action: 'complete',
+          p_payload: { access: encAccess.ciphertext, refresh: encRefresh.ciphertext,
+            sellerId: refreshed.value.userId, expiresAt: new Date(Date.now() + refreshed.value.expiresInSeconds * 1000).toISOString() },
+        });
+        if (persistError || !persisted) throw new ServiceUnavailableException('Novas credenciais OAuth não persistidas');
 
         return refreshed.value.accessToken;
       })();
@@ -1058,6 +1069,14 @@ export class PixPaymentsService {
     }
 
     return accessToken;
+  }
+
+  private async assertSandboxIdentity(account: Record<string, any>, token: string) {
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false
+      || !account.external_account_id || account.auth_status !== 'authorized'
+      || !await this.registry.getMercadoPagoProvider().verifySandboxAccount(token, account.external_account_id)) {
+      throw new ForbiddenException('Identidade de conta de teste não comprovada pelo provedor');
+    }
   }
 
   private async findExactProviderAccount(
