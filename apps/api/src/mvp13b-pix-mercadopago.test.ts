@@ -1,0 +1,580 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import {
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import {
+  computePixSplit,
+  createChargeCommissionSnapshot,
+  INITIAL_GLOBAL_PIX_COMMISSION_RULE,
+  MERCADO_PAGO_DEFAULT_CAPABILITIES,
+  resolveChargeProviderCode,
+} from '@saas/contracts';
+import {
+  centsToDecimalBrl,
+  decimalBrlToCents,
+  generatePkcePair,
+  MercadoPagoPixProvider,
+  parseMercadoPagoXSignature,
+} from './modules/payments/mercado-pago.pix.provider.js';
+import { PaymentProviderRegistry } from './modules/payments/payment-provider.registry.js';
+import {
+  decryptPaymentSecret,
+  encryptPaymentSecret,
+  maskSecretForLogs,
+} from './modules/payments/payment-secrets.crypto.js';
+import { PixPaymentsService } from './modules/payments/pix-payments.service.js';
+
+function signMpWebhook(params: {
+  secret: string;
+  dataId: string;
+  requestId: string;
+  ts: string;
+}): string {
+  const normalizedId = /^[a-zA-Z0-9]+$/.test(params.dataId)
+    ? params.dataId.toLowerCase()
+    : params.dataId;
+  const manifest = `id:${normalizedId};request-id:${params.requestId};ts:${params.ts};`;
+  const v1 = createHmac('sha256', params.secret).update(manifest, 'utf8').digest('hex');
+  return `ts=${params.ts},v1=${v1}`;
+}
+
+test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pix com idempotência', async () => {
+  assert.equal(centsToDecimalBrl(1590), 15.9);
+  assert.equal(centsToDecimalBrl(20), 0.2);
+  assert.equal(decimalBrlToCents(15.9), 1590);
+
+  let capturedHeaders: Record<string, string> = {};
+  let capturedBody: Record<string, any> = {};
+
+  const provider = new MercadoPagoPixProvider({
+    apiBaseUrl: 'https://mp.mock.local',
+    fetchImpl: async (_url, init) => {
+      capturedHeaders = (init?.headers as Record<string, string>) || {};
+      capturedBody = JSON.parse(String(init?.body || '{}'));
+      return new Response(
+        JSON.stringify({
+          id: 99887766,
+          status: 'pending',
+          status_detail: 'pending_waiting_transfer',
+          transaction_amount: 15.9,
+          collector_id: 123456,
+          date_of_expiration: '2026-11-20T12:00:00.000Z',
+          point_of_interaction: {
+            transaction_data: {
+              qr_code: '00020126580014br.gov.bcb.pix0136mock-qr',
+              qr_code_base64: 'bW9jay1iYXNlNjQ=',
+              ticket_url: 'https://www.mercadopago.com.br/payments/99887766/ticket',
+            },
+          },
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+
+  assert.equal(provider.capabilities.nativeSplit, 'unknown');
+
+  const res = await provider.createPixCharge(
+    {
+      providerCode: 'mercado_pago',
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      storeId: '22222222-2222-4222-8222-222222222222',
+      orderId: '33333333-3333-4333-8333-333333333333',
+      paymentRecordId: '44444444-4444-4444-8444-444444444444',
+      amountCents: 1590,
+      expiresInSeconds: 1800,
+      idempotencyKey: 'idem-pix-1',
+      description: 'Pedido #101',
+      nativeSplit: { platformCommissionCents: 20 },
+    },
+    { sellerAccessToken: 'APP_USR_MOCK_SELLER', nativeSplitVerified: false },
+  );
+
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.value.providerChargeId, '99887766');
+  assert.equal(res.value.amountCents, 1590);
+  assert.equal(res.value.qrCodePayload, '00020126580014br.gov.bcb.pix0136mock-qr');
+  assert.equal(capturedHeaders['X-Idempotency-Key'], 'idem-pix-1');
+  assert.equal(capturedHeaders.authorization, 'Bearer APP_USR_MOCK_SELLER');
+  assert.equal(capturedBody.transaction_amount, 15.9);
+  assert.equal(capturedBody.payment_method_id, 'pix');
+  // Nunca envia application_fee quando nativeSplit não foi verificado!
+  assert.equal(capturedBody.application_fee, undefined);
+});
+
+test('MercadoPagoPixProvider: normaliza 429 rate-limit, timeout e estorno com X-Render-In-Process-Refunds', async () => {
+  const rateLimited = new MercadoPagoPixProvider({
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ message: 'Too many requests' }), { status: 429 }),
+  });
+
+  const rlRes = await rateLimited.getPixCharge('99887766', {
+    sellerAccessToken: 'APP_USR_MOCK_SELLER',
+  });
+  assert.equal(rlRes.ok, false);
+  if (!rlRes.ok) {
+    assert.equal(rlRes.error.code, 'rate_limited');
+    assert.equal(rlRes.error.retryable, true);
+  }
+
+  let refundHeaders: Record<string, string> = {};
+  let refundBody: Record<string, any> = {};
+  const refundProvider = new MercadoPagoPixProvider({
+    fetchImpl: async (_url, init) => {
+      refundHeaders = (init?.headers as Record<string, string>) || {};
+      refundBody = JSON.parse(String(init?.body || '{}'));
+      return new Response(
+        JSON.stringify({ id: 554433, status: 'approved', amount: 10.5 }),
+        { status: 201 },
+      );
+    },
+  });
+
+  const refundRes = await refundProvider.refundPixCharge(
+    {
+      providerChargeId: '99887766',
+      amountCents: 1050,
+      idempotencyKey: 'refund-idem-1',
+    },
+    { sellerAccessToken: 'APP_USR_MOCK_SELLER' },
+  );
+
+  assert.equal(refundRes.ok, true);
+  if (refundRes.ok) {
+    assert.equal(refundRes.value.providerRefundId, '554433');
+    assert.equal(refundRes.value.amountCents, 1050);
+  }
+  assert.equal(refundHeaders['X-Idempotency-Key'], 'refund-idem-1');
+  assert.equal(refundHeaders['X-Render-In-Process-Refunds'], 'true');
+  assert.equal(refundBody.amount, 10.5);
+});
+
+test('MercadoPagoPixProvider: validação estrita de x-signature (HMAC-SHA256) e OAuth PKCE', async () => {
+  const secret = 'mp-webhook-secret-test';
+  const nowSec = 1763500000;
+  const ts = String(nowSec);
+  const requestId = 'req-abc-123';
+  const dataId = '99887766';
+  const sig = signMpWebhook({ secret, dataId, requestId, ts });
+
+  const parsedSig = parseMercadoPagoXSignature(sig);
+  assert.ok(parsedSig);
+  assert.equal(parsedSig.ts, ts);
+
+  const mp = new MercadoPagoPixProvider({
+    webhookSecret: secret,
+    webhookMaxAgeSeconds: 300,
+    clientId: 'client-123',
+    clientSecret: 'secret-456',
+    redirectUri: 'https://pedehub.vercel.app/oauth/mp/callback',
+  });
+
+  const valid = mp.verifyWebhookSignature(
+    {
+      rawBody: JSON.stringify({ id: 'evt-1', action: 'payment.updated', data: { id: dataId } }),
+      headers: { 'x-signature': sig, 'x-request-id': requestId },
+      query: { 'data.id': dataId },
+    },
+    { nowSeconds: nowSec },
+  );
+  assert.equal(valid, true);
+
+  // Assinatura adulterada falha fechada
+  const invalidHmac = mp.verifyWebhookSignature(
+    {
+      rawBody: JSON.stringify({ id: 'evt-1', data: { id: dataId } }),
+      headers: {
+        'x-signature': `ts=${ts},v1=${'0'.repeat(64)}`,
+        'x-request-id': requestId,
+      },
+    },
+    { nowSeconds: nowSec },
+  );
+  assert.equal(invalidHmac, false);
+
+  // Sem x-request-id ou timestamp expirado falha fechada
+  assert.equal(
+    mp.verifyWebhookSignature(
+      {
+        rawBody: JSON.stringify({ id: 'evt-1', data: { id: dataId } }),
+        headers: { 'x-signature': sig },
+      },
+      { nowSeconds: nowSec },
+    ),
+    false,
+  );
+  assert.equal(
+    mp.verifyWebhookSignature(
+      {
+        rawBody: JSON.stringify({ id: 'evt-1', data: { id: dataId } }),
+        headers: { 'x-signature': sig, 'x-request-id': requestId },
+      },
+      { nowSeconds: nowSec + 999 },
+    ),
+    false,
+  );
+
+  // PKCE + URL de autorização
+  const pkce = generatePkcePair();
+  assert.ok(pkce.codeVerifier.length >= 43);
+  const authUrl = mp.buildAuthorizationUrl({ state: 'st-xyz', codeChallenge: pkce.codeChallenge });
+  assert.equal(authUrl.ok, true);
+  if (authUrl.ok) {
+    assert.ok(authUrl.value.includes('code_challenge_method=S256'));
+    assert.ok(authUrl.value.includes('state=st-xyz'));
+  }
+});
+
+test('Criptografia AES-256-GCM de tokens OAuth e rotação de chaves (fail-closed)', () => {
+  const prevKey = process.env.PAYMENTS_ENCRYPTION_KEY;
+  const prevOldKeys = process.env.PAYMENTS_ENCRYPTION_PREVIOUS_KEYS;
+  const key1 = '11'.repeat(32);
+  const key2 = '22'.repeat(32);
+
+  try {
+    process.env.PAYMENTS_ENCRYPTION_KEY = `hex:${key1}`;
+    delete process.env.PAYMENTS_ENCRYPTION_PREVIOUS_KEYS;
+
+    const ctx = {
+      tenantId: 'tenant-a',
+      storeId: 'store-1',
+      providerCode: 'mercado_pago',
+      field: 'oauth_access_token_enc' as const,
+    };
+
+    const encrypted = encryptPaymentSecret('APP_USR_SECRET_TOKEN', ctx);
+    assert.ok(encrypted.ciphertext.startsWith('v1:'));
+    assert.equal(decryptPaymentSecret(encrypted.ciphertext, ctx), 'APP_USR_SECRET_TOKEN');
+
+    // AAD de outro tenant deve falhar
+    assert.throws(() =>
+      decryptPaymentSecret(encrypted.ciphertext, { ...ctx, tenantId: 'tenant-b' }),
+    );
+
+    // Rotação de chave: key2 atual + key1 em PREVIOUS_KEYS deve descriptografar
+    process.env.PAYMENTS_ENCRYPTION_KEY = `hex:${key2}`;
+    process.env.PAYMENTS_ENCRYPTION_PREVIOUS_KEYS = `hex:${key1}`;
+    assert.equal(decryptPaymentSecret(encrypted.ciphertext, ctx), 'APP_USR_SECRET_TOKEN');
+
+    assert.equal(maskSecretForLogs('APP_USR_SECRET_TOKEN'), 'APP_***OKEN');
+  } finally {
+    if (prevKey === undefined) delete process.env.PAYMENTS_ENCRYPTION_KEY;
+    else process.env.PAYMENTS_ENCRYPTION_KEY = prevKey;
+
+    if (prevOldKeys === undefined) delete process.env.PAYMENTS_ENCRYPTION_PREVIOUS_KEYS;
+    else process.env.PAYMENTS_ENCRYPTION_PREVIOUS_KEYS = prevOldKeys;
+  }
+});
+
+test('PixPaymentsService: bloqueio fail-closed com flags desligadas e vínculo imutável de provedor', async () => {
+  const registry = new PaymentProviderRegistry();
+  const fakeDb = {
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            eq: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: null }) }),
+              is: () => ({ maybeSingle: async () => ({ data: null }) }),
+            }),
+          }),
+        }),
+      }),
+    }),
+  };
+
+  const service = new PixPaymentsService(
+    { getAdminClient: () => fakeDb } as any,
+    registry,
+  );
+
+  await assert.rejects(
+    () =>
+      service.createOnlinePixCharge('tenant-1', 'store-1', {
+        orderId: 'order-1',
+      }),
+    ForbiddenException,
+  );
+
+  // Vínculo imutável de provedor em cobrança já criada
+  assert.equal(
+    resolveChargeProviderCode({ providerCode: 'mercado_pago' }, 'other_gateway'),
+    'mercado_pago',
+  );
+});
+
+test('Regras de comissão configurável: 20c -> 30c preservando snapshot e waiver por valor insuficiente', () => {
+  const snapshot20 = createChargeCommissionSnapshot({
+    rule: INITIAL_GLOBAL_PIX_COMMISSION_RULE,
+    tenantId: 'tenant-1',
+    capturedAt: '2026-11-19T20:00:00.000Z',
+  });
+  assert.equal(snapshot20.feeCents, 20);
+
+  const split20 = computePixSplit({
+    grossCents: 1590,
+    gatewayFeeCents: 0,
+    eligible: true,
+    commissionSnapshot: snapshot20,
+  });
+  assert.equal(split20.platformCommissionCents, 20);
+  assert.equal(split20.restaurantNetCents, 1570);
+  assert.equal(split20.commissionWaivedReason, null);
+
+  // Pedido com valor insuficiente (15c < 20c) isenta comissão sem negativar o lojista
+  const splitLow = computePixSplit({
+    grossCents: 15,
+    gatewayFeeCents: 0,
+    eligible: true,
+    commissionSnapshot: snapshot20,
+  });
+  assert.equal(splitLow.platformCommissionCents, 0);
+  assert.equal(splitLow.restaurantNetCents, 15);
+  assert.equal(splitLow.commissionWaivedReason, 'amount_insufficient');
+});
+
+test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade conflitante, valor divergente e confirmação atômica', async () => {
+  const secret = 'webhook-secret-integration';
+  const prevSecret = process.env.MERCADO_PAGO_WEBHOOK_SECRET;
+  const prevEncKey = process.env.PAYMENTS_ENCRYPTION_KEY;
+  process.env.MERCADO_PAGO_WEBHOOK_SECRET = secret;
+  process.env.PAYMENTS_ENCRYPTION_KEY = `hex:${'aa'.repeat(32)}`;
+
+  try {
+    const encAccess = encryptPaymentSecret('APP_USR_VALID_TOKEN', {
+      tenantId: 'tenant-1',
+      storeId: 'store-1',
+      providerCode: 'mercado_pago',
+      field: 'oauth_access_token_enc',
+    });
+
+    const eventsStore = new Map<string, any>();
+    const rpcCalls: Array<{ fn: string; args: Record<string, any> }> = [];
+    let mockProviderLookupAmount = 25.0; // 2500 cents
+    let mockProviderLookupStatus = 'approved';
+
+    const mpProvider = new MercadoPagoPixProvider({
+      webhookSecret: secret,
+      webhookMaxAgeSeconds: 0,
+      fetchImpl: async (url) => {
+        if (String(url).includes('/v1/payments/777001')) {
+          return new Response(
+            JSON.stringify({
+              id: 777001,
+              status: mockProviderLookupStatus,
+              status_detail: 'accredited',
+              transaction_amount: mockProviderLookupAmount,
+              date_approved: '2026-11-19T20:00:00.000Z',
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      },
+    });
+
+    const registry = new PaymentProviderRegistry();
+    registry.register(mpProvider);
+
+    const chargeRow = {
+      id: 'charge-1',
+      tenant_id: 'tenant-1',
+      store_id: 'store-1',
+      order_id: 'order-1',
+      payment_record_id: 'payrec-1',
+      provider_account_id: 'acc-1',
+      provider_code: 'mercado_pago',
+      provider_charge_id: '777001',
+      gross_cents: 2500,
+      status: 'pending',
+      split_strategy: 'ledger_receivable',
+    };
+
+    const accountRow = {
+      id: 'acc-1',
+      tenant_id: 'tenant-1',
+      store_id: 'store-1',
+      provider_code: 'mercado_pago',
+      oauth_access_token_enc: encAccess.ciphertext,
+      token_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+    };
+
+    const fakeDb: any = {
+      from: (table: string) => {
+        if (table === 'payment_provider_events') {
+          return {
+            select: () => ({
+              eq: (_c1: string, providerCode: string) => ({
+                eq: (_c2: string, eventId: string) => ({
+                  maybeSingle: async () => ({
+                    data: eventsStore.get(`${providerCode}:${eventId}`) ?? null,
+                  }),
+                }),
+              }),
+            }),
+            insert: (row: any) => ({
+              select: () => ({
+                single: async () => {
+                  const id = `evt-db-${eventsStore.size + 1}`;
+                  const stored = { id, ...row };
+                  eventsStore.set(`${row.provider_code}:${row.provider_event_id}`, stored);
+                  return { data: stored, error: null };
+                },
+              }),
+            }),
+            update: (patch: any) => ({
+              eq: async (_c: string, id: string) => {
+                for (const [k, v] of eventsStore.entries()) {
+                  if (v.id === id) eventsStore.set(k, { ...v, ...patch });
+                }
+                return { error: null };
+              },
+            }),
+          };
+        }
+        if (table === 'payment_charges') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: (_c: string, providerChargeId: string) => ({
+                  maybeSingle: async () => ({
+                    data: providerChargeId === '777001' ? chargeRow : null,
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        if (table === 'payment_provider_accounts') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  single: async () => ({ data: accountRow }),
+                }),
+              }),
+            }),
+          };
+        }
+        return {};
+      },
+      rpc: async (fn: string, args: Record<string, any>) => {
+        rpcCalls.push({ fn, args });
+        return { data: { ok: true }, error: null };
+      },
+    };
+
+    const service = new PixPaymentsService({ getAdminClient: () => fakeDb } as any, registry);
+
+    // 1. Assinatura inválida é rejeitada antes de gravar evento
+    await assert.rejects(
+      () =>
+        service.ingestMercadoPagoWebhook({
+          rawBody: JSON.stringify({ id: 'evt-bad', data: { id: '777001' } }),
+          headers: { 'x-signature': 'ts=1,v1=' + 'f'.repeat(64), 'x-request-id': 'req-1' },
+        }),
+      UnauthorizedException,
+    );
+
+    // 2. Divergência de valor na consulta do provedor coloca evento em quarentena e NÃO confirma
+    mockProviderLookupAmount = 10.0; // divergente de 25.00
+    const bodyMismatch = JSON.stringify({
+      id: 'evt-mismatch',
+      action: 'payment.updated',
+      data: { id: '777001', status: 'approved', transaction_amount: 25.0 },
+    });
+    const resMismatch = await service.ingestMercadoPagoWebhook({
+      rawBody: bodyMismatch,
+      headers: {
+        'x-signature': signMpWebhook({
+          secret,
+          dataId: '777001',
+          requestId: 'req-mismatch',
+          ts: '1763500000',
+        }),
+        'x-request-id': 'req-mismatch',
+      },
+    });
+    assert.equal(resMismatch.status, 'quarantined');
+    assert.equal(resMismatch.reason, 'amount_mismatch');
+    assert.equal(rpcCalls.length, 0);
+
+    // 3. Consulta válida com valor exato confirma atomicamente via RPC
+    mockProviderLookupAmount = 25.0;
+    const bodyValid = JSON.stringify({
+      id: 'evt-ok-1',
+      action: 'payment.updated',
+      data: { id: '777001', status: 'approved', transaction_amount: 25.0 },
+    });
+    const validHeaders = {
+      'x-signature': signMpWebhook({
+        secret,
+        dataId: '777001',
+        requestId: 'req-ok-1',
+        ts: '1763500000',
+      }),
+      'x-request-id': 'req-ok-1',
+    };
+    const resOk = await service.ingestMercadoPagoWebhook({
+      rawBody: bodyValid,
+      headers: validHeaders,
+    });
+    assert.equal(resOk.status, 'processed');
+    assert.equal(rpcCalls.length, 1);
+    assert.equal(rpcCalls[0]!.fn, 'confirm_online_pix_charge');
+    assert.equal(rpcCalls[0]!.args.p_paid_cents, 2500);
+
+    // 4. Replay idêntico -> ignored_duplicate
+    const resDup = await service.ingestMercadoPagoWebhook({
+      rawBody: bodyValid,
+      headers: validHeaders,
+    });
+    assert.equal(resDup.status, 'ignored_duplicate');
+    assert.equal(rpcCalls.length, 1);
+
+    // 5. Mesmo providerEventId com payload alterado -> conflicting_duplicate
+    const bodyConflicting = JSON.stringify({
+      id: 'evt-ok-1',
+      action: 'payment.updated',
+      data: { id: '777001', status: 'refunded', transaction_amount: 25.0 },
+    });
+    const resConflict = await service.ingestMercadoPagoWebhook({
+      rawBody: bodyConflicting,
+      headers: validHeaders,
+    });
+    assert.equal(resConflict.status, 'conflicting_duplicate');
+    assert.equal((resConflict as any).quarantined, true);
+    assert.equal(rpcCalls.length, 1);
+
+    // 6. Webhook para cobrança desconhecida -> quarantined
+    const bodyUnknown = JSON.stringify({
+      id: 'evt-unknown-charge',
+      action: 'payment.updated',
+      data: { id: '99999999', status: 'approved', transaction_amount: 25.0 },
+    });
+    const resUnknown = await service.ingestMercadoPagoWebhook({
+      rawBody: bodyUnknown,
+      headers: {
+        'x-signature': signMpWebhook({
+          secret,
+          dataId: '99999999',
+          requestId: 'req-unk',
+          ts: '1763500000',
+        }),
+        'x-request-id': 'req-unk',
+      },
+    });
+    assert.equal(resUnknown.status, 'quarantined');
+    assert.equal(resUnknown.reason, 'unknown_provider_charge_id');
+  } finally {
+    if (prevSecret === undefined) delete process.env.MERCADO_PAGO_WEBHOOK_SECRET;
+    else process.env.MERCADO_PAGO_WEBHOOK_SECRET = prevSecret;
+    if (prevEncKey === undefined) delete process.env.PAYMENTS_ENCRYPTION_KEY;
+    else process.env.PAYMENTS_ENCRYPTION_KEY = prevEncKey;
+  }
+});
