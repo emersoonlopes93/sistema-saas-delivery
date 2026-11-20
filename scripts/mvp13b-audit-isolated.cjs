@@ -5,6 +5,7 @@ const { promisify } = require('node:util');
 const execAsync = promisify(require('node:child_process').execFile);
 const root = path.resolve(__dirname, '..');
 const name = 'saas-mvp13b-audit';
+const keepFixture = String(process.env.MVP13B_KEEP_FIXTURE || '').trim().toLowerCase() === 'true';
 const run = (args, input) => execFileSync('docker', args, { encoding: 'utf8', input, stdio: ['pipe','pipe','pipe'] });
 const sql = (input) => run(['exec','-i',name,'psql','-X','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','audit'],input);
 (async () => {
@@ -19,7 +20,7 @@ const sql = (input) => run(['exec','-i',name,'psql','-X','-v','ON_ERROR_STOP=1',
   if(ready<3) throw Error('PostgreSQL not ready');
   run(['exec',name,'createdb','-U','supabase_admin','audit']);
   sql(run(['exec',name,'pg_dump','-s','-U','supabase_admin','-n','auth','postgres']));
-  sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions;');
+  sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
   const files=fs.readdirSync(path.join(root,'supabase/migrations')).filter(x=>x.endsWith('.sql')).sort();
   if(files.length!==35) throw Error(`Expected 35 migrations, got ${files.length}`);
   let legacyBefore;
@@ -39,6 +40,7 @@ const sql = (input) => run(['exec','-i',name,'psql','-X','-v','ON_ERROR_STOP=1',
     legacyBefore=legacyDigest();
    }
    sql(fs.readFileSync(path.join(root,'supabase/migrations',f),'utf8'));
+   sql(`INSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0,f.indexOf('_'))}');`);
   }
   if(!legacyBefore || legacyBefore!==legacyDigest()) throw Error('Migration changed existing manual orders/payments');
   console.log('MVP13B_MANUAL_UPGRADE_PRESERVED');
@@ -96,5 +98,13 @@ const sql = (input) => run(['exec','-i',name,'psql','-X','-v','ON_ERROR_STOP=1',
   console.log('MVP13B_INDEPENDENT_WORKER_FENCING_PASS=4/4');
   console.log('MVP13B_35_MIGRATIONS_EXIT_CODE=0');
  } catch(e) { console.error(e.stderr?.toString()||e.message); process.exitCode=1; }
- finally { if(created) { if(run(['inspect','--format','{{.Name}}',name]).trim()!==`/${name}`) throw Error('Wrong cleanup target'); run(['rm','-f',name]); } }
+ finally {
+  if(created && keepFixture) {
+   const id=run(['inspect','--format','{{.Id}}',name]).trim();
+   console.log(`MVP13B_FIXTURE_PRESERVED name=${name} id=${id}`);
+  } else if(created) {
+   if(run(['inspect','--format','{{.Name}}',name]).trim()!==`/${name}`) throw Error('Wrong cleanup target');
+   run(['rm','-f',name]);
+  }
+ }
 })();

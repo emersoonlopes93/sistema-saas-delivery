@@ -957,7 +957,7 @@ REVOKE ALL ON FUNCTION public.payment_oauth_attempt(uuid,uuid,text,text,jsonb) F
 GRANT EXECUTE ON FUNCTION public.payment_oauth_attempt(uuid,uuid,text,text,jsonb) TO service_role;
 CREATE FUNCTION public.finish_online_pix_creation(p_charge_id uuid,p_tenant_id uuid,p_token text,p_status text,p_payload jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
-DECLARE c public.payment_charges%ROWTYPE;
+DECLARE c public.payment_charges%ROWTYPE; queued_event_id uuid;
 BEGIN
  SELECT * INTO c FROM public.payment_charges WHERE id=p_charge_id AND tenant_id=p_tenant_id FOR UPDATE;
  IF NOT FOUND OR c.status<>'unknown' OR c.creation_lease IS DISTINCT FROM p_token OR p_token IS NULL
@@ -967,6 +967,15 @@ BEGIN
   UPDATE public.payment_charges SET status='pending',provider_charge_id=p_payload->>'providerChargeId',
    qr_code=p_payload->>'qrCode',qr_code_base64=p_payload->>'qrCodeBase64',ticket_url=p_payload->>'ticketUrl',
    expires_at=(p_payload->>'expiresAt')::timestamptz,last_provider_status=p_payload->>'rawStatus',updated_at=now() WHERE id=c.id;
+  -- A verified delivery can precede persistence of the create response.  Bind
+  -- every matching quarantined event in this same transaction so recovery is
+  -- durable even if Mercado Pago never retries its already-acknowledged hook.
+  FOR queued_event_id IN SELECT id FROM public.payment_provider_events
+    WHERE provider_code=c.provider_code AND provider_charge_id=p_payload->>'providerChargeId'
+      AND charge_id IS NULL AND processing_status='quarantined'
+  LOOP
+    PERFORM public.resolve_online_pix_event_identity(queued_event_id,p_payload->>'providerChargeId');
+  END LOOP;
  ELSIF p_status IN ('unknown','failed') THEN
   UPDATE public.payment_charges SET status=p_status,last_provider_status_detail=p_payload->>'reason',creation_lease_until=NULL,updated_at=now() WHERE id=c.id;
  ELSE RAISE EXCEPTION 'invalid_creation_transition'; END IF;
@@ -988,4 +997,202 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.fail_online_pix_refund(uuid,uuid,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.fail_online_pix_refund(uuid,uuid,text,text) TO service_role;
+
+-- Immutable evidence is deliberately separate from the canonical event row.
+-- A provider can replay a delivery with the same logical id but a distinct body;
+-- keeping both payload hashes is required to investigate it without ever silently
+-- choosing one of them for a financial transition.
+CREATE TABLE public.payment_provider_event_evidence (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  provider_code text NOT NULL,
+  provider_event_id text NOT NULL,
+  content_hash text NOT NULL CHECK (char_length(content_hash)=64),
+  provider_charge_id text NULL,
+  signature_evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+  raw_payload jsonb NOT NULL,
+  observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (provider_code, provider_event_id, content_hash)
+);
+ALTER TABLE public.payment_provider_event_evidence ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.payment_provider_event_evidence FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.payment_provider_event_evidence TO service_role;
+
+CREATE TABLE public.payment_provider_event_conflicts (
+  provider_code text NOT NULL,
+  provider_event_id text NOT NULL,
+  first_content_hash text NOT NULL CHECK (char_length(first_content_hash)=64),
+  conflicting_content_hash text NOT NULL CHECK (char_length(conflicting_content_hash)=64),
+  detected_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  resolution_status text NOT NULL DEFAULT 'unresolved' CHECK (resolution_status IN ('unresolved','resolved')),
+  resolution_note text NULL,
+  resolved_at timestamptz NULL,
+  PRIMARY KEY (provider_code, provider_event_id, conflicting_content_hash),
+  CHECK (first_content_hash <> conflicting_content_hash)
+);
+ALTER TABLE public.payment_provider_event_conflicts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.payment_provider_event_conflicts FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.payment_provider_event_conflicts TO service_role;
+
+-- Serializes every observation of one provider event id.  It is intentionally
+-- the only writer used by the application for webhook rows.
+CREATE FUNCTION public.record_online_pix_event_observation(
+  p_provider_code text, p_provider_event_id text, p_content_hash text,
+  p_provider_charge_id text, p_event_type text, p_signature_evidence jsonb,
+  p_raw_payload jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.payment_provider_events%ROWTYPE; is_conflict boolean := false;
+BEGIN
+  IF NULLIF(trim(p_provider_code),'') IS NULL OR NULLIF(trim(p_provider_event_id),'') IS NULL
+    OR p_content_hash !~ '^[0-9a-f]{64}$' THEN RAISE EXCEPTION 'invalid_event_evidence'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_provider_code || ':' || p_provider_event_id, 0));
+  INSERT INTO public.payment_provider_event_evidence(provider_code,provider_event_id,content_hash,provider_charge_id,signature_evidence,raw_payload)
+  VALUES(p_provider_code,p_provider_event_id,p_content_hash,NULLIF(trim(p_provider_charge_id),''),COALESCE(p_signature_evidence,'{}'::jsonb),p_raw_payload)
+  ON CONFLICT(provider_code,provider_event_id,content_hash) DO NOTHING;
+  SELECT * INTO e FROM public.payment_provider_events
+    WHERE provider_code=p_provider_code AND provider_event_id=p_provider_event_id FOR UPDATE;
+  IF NOT FOUND THEN
+    INSERT INTO public.payment_provider_events(provider_code,provider_event_id,provider_charge_id,event_type,content_hash,signature_verified,signature_evidence,processing_status,quarantine_reason,raw_payload)
+    VALUES(p_provider_code,p_provider_event_id,NULLIF(trim(p_provider_charge_id),''),p_event_type,p_content_hash,true,COALESCE(p_signature_evidence,'{}'::jsonb),'quarantined','unknown_provider_charge_id',p_raw_payload)
+    RETURNING * INTO e;
+    RETURN jsonb_build_object('eventId',e.id,'status',e.processing_status,'conflict',false,'new',true);
+  END IF;
+  IF e.content_hash = p_content_hash THEN
+    RETURN jsonb_build_object('eventId',e.id,'status',e.processing_status,'conflict',false,'new',false);
+  END IF;
+  INSERT INTO public.payment_provider_event_conflicts(provider_code,provider_event_id,first_content_hash,conflicting_content_hash)
+  VALUES(p_provider_code,p_provider_event_id,e.content_hash,p_content_hash) ON CONFLICT DO NOTHING;
+  -- Never rewrite a completed financial history.  For all incomplete work,
+  -- quarantine before a worker can claim or finish it.
+  IF e.processing_status <> 'processed' THEN
+    UPDATE public.payment_provider_events SET processing_status='quarantined',quarantine_reason='conflicting_payload_same_event_id',lease_token=NULL,lease_until=NULL WHERE id=e.id;
+  END IF;
+  RETURN jsonb_build_object('eventId',e.id,'status','conflicting_duplicate','conflict',true,'new',false);
+END $$;
+REVOKE ALL ON FUNCTION public.record_online_pix_event_observation(text,text,text,text,text,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.record_online_pix_event_observation(text,text,text,text,text,jsonb,jsonb) TO service_role;
+
+-- Durable identity recovery: an event accepted before a charge was persisted
+-- is atomically bound only when every provider/tenant/store/charge component
+-- matches the persisted charge.  Callers can run this later; no redelivery is
+-- required to leave the unknown-id quarantine.
+CREATE FUNCTION public.resolve_online_pix_event_identity(p_event_id uuid,p_provider_charge_id text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.payment_provider_events%ROWTYPE; c public.payment_charges%ROWTYPE; has_conflict boolean;
+BEGIN
+ SELECT * INTO e FROM public.payment_provider_events WHERE id=p_event_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'provider_event_not_found'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(e.provider_code || ':' || e.provider_event_id, 0));
+ SELECT * INTO e FROM public.payment_provider_events WHERE id=p_event_id FOR UPDATE;
+ IF NULLIF(trim(p_provider_charge_id),'') IS NULL OR (e.provider_charge_id IS NOT NULL AND e.provider_charge_id<>p_provider_charge_id) THEN
+   RAISE EXCEPTION 'event_provider_charge_identity_mismatch'; END IF;
+ SELECT * INTO c FROM public.payment_charges WHERE provider_code=e.provider_code AND provider_charge_id=p_provider_charge_id FOR UPDATE;
+ IF NOT FOUND THEN RETURN jsonb_build_object('resolved',false,'reason','unknown_provider_charge_id'); END IF;
+ IF e.tenant_id IS NOT NULL AND (e.tenant_id<>c.tenant_id OR e.store_id<>c.store_id OR e.charge_id<>c.id) THEN
+   RAISE EXCEPTION 'event_tenant_store_charge_identity_mismatch'; END IF;
+ SELECT EXISTS(SELECT 1 FROM public.payment_provider_event_conflicts x WHERE x.provider_code=e.provider_code AND x.provider_event_id=e.provider_event_id AND x.resolution_status='unresolved') INTO has_conflict;
+ IF has_conflict THEN
+   UPDATE public.payment_provider_events SET tenant_id=c.tenant_id,store_id=c.store_id,charge_id=c.id,provider_charge_id=p_provider_charge_id,
+    processing_status=CASE WHEN processing_status='processed' THEN processing_status ELSE 'quarantined' END,
+    quarantine_reason=CASE WHEN processing_status='processed' THEN quarantine_reason ELSE 'conflicting_payload_same_event_id' END WHERE id=e.id;
+   RETURN jsonb_build_object('resolved',true,'blocked',true,'reason','conflicting_payload_same_event_id','eventId',e.id);
+ END IF;
+ UPDATE public.payment_provider_events SET tenant_id=c.tenant_id,store_id=c.store_id,charge_id=c.id,provider_charge_id=p_provider_charge_id,
+   processing_status=CASE WHEN processing_status='quarantined' AND quarantine_reason='unknown_provider_charge_id' THEN 'received' ELSE processing_status END,
+   quarantine_reason=CASE WHEN processing_status='quarantined' AND quarantine_reason='unknown_provider_charge_id' THEN NULL ELSE quarantine_reason END
+ WHERE id=e.id;
+ RETURN jsonb_build_object('resolved',true,'blocked',false,'eventId',e.id,'chargeId',c.id,'tenantId',c.tenant_id,'storeId',c.store_id);
+END $$;
+REVOKE ALL ON FUNCTION public.resolve_online_pix_event_identity(uuid,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.resolve_online_pix_event_identity(uuid,text) TO service_role;
+
+-- Fence the financial transition against a conflict that was observed before
+-- this worker acquired the same logical-event lock.
+CREATE OR REPLACE FUNCTION public.apply_online_pix_event(p_event_id uuid,p_token text,p_action text,p_payload jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.payment_provider_events%ROWTYPE; c public.payment_charges%ROWTYPE; has_conflict boolean;
+BEGIN
+ SELECT * INTO e FROM public.payment_provider_events WHERE id=p_event_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'stale_event_attempt'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(e.provider_code || ':' || e.provider_event_id, 0));
+ SELECT * INTO e FROM public.payment_provider_events WHERE id=p_event_id FOR UPDATE;
+ IF NOT FOUND OR e.lease_token IS DISTINCT FROM p_token OR p_token IS NULL OR e.lease_until IS NULL OR e.lease_until<=clock_timestamp() OR e.processing_status<>'processing' THEN RAISE EXCEPTION 'stale_event_attempt'; END IF;
+ SELECT EXISTS(SELECT 1 FROM public.payment_provider_event_conflicts x WHERE x.provider_code=e.provider_code AND x.provider_event_id=e.provider_event_id AND x.resolution_status='unresolved') INTO has_conflict;
+ IF has_conflict THEN
+   UPDATE public.payment_provider_events SET processing_status='quarantined',quarantine_reason='conflicting_payload_same_event_id',lease_token=NULL,lease_until=NULL WHERE id=e.id;
+   RAISE EXCEPTION 'event_conflict_unresolved';
+ END IF;
+ IF p_action IN ('failed','quarantined') THEN UPDATE public.payment_provider_events SET processing_status=p_action,quarantine_reason=p_payload->>'reason',lease_until=NULL WHERE id=e.id; RETURN jsonb_build_object('ok',true); END IF;
+ IF p_action IS DISTINCT FROM 'processed' THEN RAISE EXCEPTION 'invalid_event_action'; END IF;
+ SELECT * INTO c FROM public.payment_charges WHERE id=e.charge_id AND tenant_id=e.tenant_id AND store_id=e.store_id FOR UPDATE;
+ IF NOT FOUND OR c.provider_code<>e.provider_code OR c.provider_charge_id IS DISTINCT FROM e.provider_charge_id THEN RAISE EXCEPTION 'event_charge_mismatch'; END IF;
+ IF p_payload->>'status' IN ('approved','refunded') AND c.status NOT IN ('confirmed','partially_refunded','refunded') THEN
+  PERFORM public.confirm_online_pix_charge(c.tenant_id,c.store_id,c.id,c.provider_charge_id,(p_payload->>'amountCents')::integer,'approved',p_record_commission=>c.split_strategy<>'none',p_commission_entry_type=>CASE WHEN c.split_strategy='native_split' THEN 'processed' ELSE 'accrued' END);
+ END IF;
+ PERFORM public.reconcile_online_pix_refunds(c.tenant_id,c.id,COALESCE(p_payload->'refunds','[]'::jsonb));
+ IF p_payload->>'status' IN ('cancelled','expired') THEN UPDATE public.payment_charges SET status=CASE WHEN p_payload->>'status'='cancelled' THEN 'canceled' ELSE 'expired' END WHERE id=c.id AND status IN ('created','pending','unknown'); END IF;
+ UPDATE public.payment_provider_events SET processing_status='processed',provider_lookup_payload=p_payload,processed_at=now(),lease_until=NULL WHERE id=e.id;
+ RETURN jsonb_build_object('ok',true);
+END $$;
+REVOKE ALL ON FUNCTION public.apply_online_pix_event(uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.apply_online_pix_event(uuid,text,text,jsonb) TO service_role;
+ALTER TABLE public.payment_provider_events
+  ADD COLUMN recovery_attempts integer NOT NULL DEFAULT 0 CHECK (recovery_attempts >= 0),
+  ADD COLUMN next_attempt_at timestamptz NULL,
+  ADD COLUMN last_error text NULL;
+CREATE INDEX idx_payment_provider_events_recovery
+ ON public.payment_provider_events(provider_code,next_attempt_at,created_at)
+ WHERE processing_status IN ('received','failed','processing');
+
+-- Finite durable-worker claim.  The worker performs HTTP after this transaction
+-- ends, then must finish through apply_online_pix_event using this fencing token.
+CREATE FUNCTION public.claim_online_pix_event_recovery(p_provider_code text,p_limit integer DEFAULT 25)
+RETURNS SETOF jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.payment_provider_events%ROWTYPE; token text; conflict boolean;
+BEGIN
+ FOR e IN SELECT * FROM public.payment_provider_events
+   WHERE provider_code=p_provider_code AND charge_id IS NOT NULL
+    AND (processing_status='received' OR (processing_status='failed' AND COALESCE(next_attempt_at,'-infinity')<=clock_timestamp())
+      OR (processing_status='processing' AND lease_until<clock_timestamp()))
+   ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT LEAST(GREATEST(p_limit,1),100)
+ LOOP
+  SELECT EXISTS(SELECT 1 FROM public.payment_provider_event_conflicts x WHERE x.provider_code=e.provider_code AND x.provider_event_id=e.provider_event_id AND x.resolution_status='unresolved') INTO conflict;
+  IF conflict THEN
+   UPDATE public.payment_provider_events SET processing_status='quarantined',quarantine_reason='conflicting_payload_same_event_id',lease_token=NULL,lease_until=NULL WHERE id=e.id;
+   CONTINUE;
+  END IF;
+  token:=md5(random()::text || clock_timestamp()::text || e.id::text) || md5(random()::text || e.provider_event_id);
+  UPDATE public.payment_provider_events SET processing_status='processing',lease_token=token,lease_until=clock_timestamp()+interval '2 minutes',recovery_attempts=recovery_attempts+1,last_error=NULL WHERE id=e.id;
+  RETURN NEXT jsonb_build_object('eventId',e.id,'leaseToken',token,'chargeId',e.charge_id,'tenantId',e.tenant_id,'storeId',e.store_id,'providerChargeId',e.provider_charge_id,'attempt',e.recovery_attempts+1);
+ END LOOP;
+END $$;
+REVOKE ALL ON FUNCTION public.claim_online_pix_event_recovery(text,integer) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_online_pix_event_recovery(text,integer) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.apply_online_pix_event(p_event_id uuid,p_token text,p_action text,p_payload jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE e public.payment_provider_events%ROWTYPE; c public.payment_charges%ROWTYPE; has_conflict boolean; delay_seconds integer;
+BEGIN
+ SELECT * INTO e FROM public.payment_provider_events WHERE id=p_event_id;
+ IF NOT FOUND THEN RAISE EXCEPTION 'stale_event_attempt'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(e.provider_code || ':' || e.provider_event_id, 0));
+ SELECT * INTO e FROM public.payment_provider_events WHERE id=p_event_id FOR UPDATE;
+ IF e.lease_token IS DISTINCT FROM p_token OR p_token IS NULL OR e.lease_until IS NULL OR e.lease_until<=clock_timestamp() OR e.processing_status<>'processing' THEN RAISE EXCEPTION 'stale_event_attempt'; END IF;
+ SELECT EXISTS(SELECT 1 FROM public.payment_provider_event_conflicts x WHERE x.provider_code=e.provider_code AND x.provider_event_id=e.provider_event_id AND x.resolution_status='unresolved') INTO has_conflict;
+ IF has_conflict THEN UPDATE public.payment_provider_events SET processing_status='quarantined',quarantine_reason='conflicting_payload_same_event_id',lease_token=NULL,lease_until=NULL WHERE id=e.id; RAISE EXCEPTION 'event_conflict_unresolved'; END IF;
+ IF p_action='failed' THEN
+  delay_seconds:=LEAST(3600, 30 * (2 ^ LEAST(e.recovery_attempts,7)));
+  UPDATE public.payment_provider_events SET processing_status='failed',last_error=left(COALESCE(p_payload->>'reason','unknown'),500),next_attempt_at=clock_timestamp()+make_interval(secs=>delay_seconds),lease_token=NULL,lease_until=NULL WHERE id=e.id;
+  RETURN jsonb_build_object('ok',true,'retryAt',clock_timestamp()+make_interval(secs=>delay_seconds));
+ END IF;
+ IF p_action='quarantined' THEN UPDATE public.payment_provider_events SET processing_status='quarantined',quarantine_reason=p_payload->>'reason',lease_token=NULL,lease_until=NULL WHERE id=e.id; RETURN jsonb_build_object('ok',true); END IF;
+ IF p_action IS DISTINCT FROM 'processed' THEN RAISE EXCEPTION 'invalid_event_action'; END IF;
+ SELECT * INTO c FROM public.payment_charges WHERE id=e.charge_id AND tenant_id=e.tenant_id AND store_id=e.store_id FOR UPDATE;
+ IF NOT FOUND OR c.provider_code<>e.provider_code OR c.provider_charge_id IS DISTINCT FROM e.provider_charge_id THEN RAISE EXCEPTION 'event_charge_mismatch'; END IF;
+ IF p_payload->>'status' IN ('approved','refunded') AND c.status NOT IN ('confirmed','partially_refunded','refunded') THEN PERFORM public.confirm_online_pix_charge(c.tenant_id,c.store_id,c.id,c.provider_charge_id,(p_payload->>'amountCents')::integer,'approved',p_record_commission=>c.split_strategy<>'none',p_commission_entry_type=>CASE WHEN c.split_strategy='native_split' THEN 'processed' ELSE 'accrued' END); END IF;
+ PERFORM public.reconcile_online_pix_refunds(c.tenant_id,c.id,COALESCE(p_payload->'refunds','[]'::jsonb));
+ UPDATE public.payment_provider_events SET processing_status='processed',provider_lookup_payload=p_payload,processed_at=now(),lease_until=NULL,next_attempt_at=NULL,last_error=NULL WHERE id=e.id;
+ RETURN jsonb_build_object('ok',true);
+END $$;
+REVOKE ALL ON FUNCTION public.apply_online_pix_event(uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.apply_online_pix_event(uuid,text,text,jsonb) TO service_role;
 COMMIT;

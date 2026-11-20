@@ -481,17 +481,14 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
           };
         }
         if (table === 'payment_charges') {
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: (_c: string, providerChargeId: string) => ({
-                  maybeSingle: async () => ({
-                    data: providerChargeId === '777001' ? chargeRow : null,
-                  }),
-                }),
-              }),
-            }),
+          const filters: Record<string, any> = {};
+          const chain: any = {
+            select: () => chain,
+            eq: (key: string, value: any) => { filters[key] = value; return chain; },
+            single: async () => ({ data: Object.entries(filters).every(([key, value]) => (chargeRow as any)[key] === value) ? chargeRow : null }),
+            maybeSingle: async () => ({ data: filters.provider_charge_id === '777001' ? chargeRow : null }),
           };
+          return chain;
         }
         if (table === 'payment_provider_accounts') {
           return {
@@ -508,6 +505,23 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       },
       rpc: async (fn: string, args: Record<string, any>) => {
         rpcCalls.push({ fn, args });
+        if (fn === 'record_online_pix_event_observation') {
+          const key = `${args.p_provider_code}:${args.p_provider_event_id}`;
+          const prior = eventsStore.get(key);
+          if (prior && prior.content_hash !== args.p_content_hash) return { data: { eventId: prior.id, conflict: true }, error: null };
+          if (!prior) eventsStore.set(key, { id: `evt-db-${eventsStore.size + 1}`, provider_code: args.p_provider_code,
+            provider_event_id: args.p_provider_event_id, provider_charge_id: args.p_provider_charge_id,
+            content_hash: args.p_content_hash, processing_status: 'quarantined', quarantine_reason: 'unknown_provider_charge_id' });
+          const event = eventsStore.get(key)!;
+          return { data: { eventId: event.id, conflict: false, new: !prior, status: event.processing_status }, error: null };
+        }
+        if (fn === 'resolve_online_pix_event_identity') {
+          const event = [...eventsStore.values()].find((value:any) => value.id === args.p_event_id);
+          if (!event || event.provider_charge_id !== args.p_provider_charge_id || args.p_provider_charge_id !== '777001') return { data: { resolved: false }, error: null };
+          Object.assign(event, { tenant_id: chargeRow.tenant_id, store_id: chargeRow.store_id, charge_id: chargeRow.id,
+            ...(event.processing_status === 'quarantined' ? { processing_status: 'received', quarantine_reason: null } : {}) });
+          return { data: { resolved: true, blocked: false, chargeId: chargeRow.id, tenantId: chargeRow.tenant_id, storeId: chargeRow.store_id }, error: null };
+        }
         if (fn === 'apply_online_pix_event') {
           for (const [key,value] of eventsStore.entries()) if (value.id === args.p_event_id) {
             if (value.lease_token !== args.p_token) return { error: { message: 'stale' } };
@@ -574,9 +588,8 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       headers: validHeaders,
     });
     assert.equal(resOk.status, 'processed');
-    assert.equal(rpcCalls.length, 2);
-    assert.equal(rpcCalls[1]!.fn, 'apply_online_pix_event');
-    assert.equal(rpcCalls[1]!.args.p_payload.amountCents, 2500);
+    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').length, 2);
+    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').at(-1)!.args.p_payload.amountCents, 2500);
 
     // 4. Replay idêntico -> ignored_duplicate
     const resDup = await service.ingestMercadoPagoWebhook({
@@ -584,7 +597,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       headers: validHeaders,
     });
     assert.equal(resDup.status, 'ignored_duplicate');
-    assert.equal(rpcCalls.length, 2);
+    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').length, 2);
 
     // 5. Mesmo providerEventId com payload alterado -> conflicting_duplicate
     const bodyConflicting = JSON.stringify({
@@ -598,7 +611,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     });
     assert.equal(resConflict.status, 'conflicting_duplicate');
     assert.equal((resConflict as any).quarantined, true);
-    assert.equal(rpcCalls.length, 2);
+    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').length, 2);
 
     // 6. Webhook para cobrança desconhecida -> quarantined
     const bodyUnknown = JSON.stringify({
@@ -632,7 +645,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     const callsBeforeRecovery = rpcCalls.length;
     const recovered = await service.ingestMercadoPagoWebhook({ rawBody: bodyValid, headers: validHeaders });
     assert.equal(recovered.status, 'processed');
-    assert.equal(rpcCalls.length, callsBeforeRecovery + 1);
+    assert.equal(rpcCalls.length, callsBeforeRecovery + 3);
     // An unexpired processing lease must not ACK a duplicate as completed.
     eventsStore.set(recoveredKey, { ...eventsStore.get(recoveredKey), processing_status: 'processing',
       lease_until: new Date(Date.now() + 60000).toISOString() });

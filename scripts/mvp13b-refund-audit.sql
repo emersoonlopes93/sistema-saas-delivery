@@ -37,5 +37,33 @@ BEGIN
  EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'refund_operation_not_found' THEN RAISE; END IF; END;
 END $$;
 SELECT 'MVP13B_REFUND_ADVERSARIAL_PASS';
+-- P0 webhook recovery and conflict fencing, entirely in real PostgreSQL.
+DO $$
+DECLARE t uuid:=gen_random_uuid(); s uuid:=gen_random_uuid(); cu uuid:=gen_random_uuid(); o uuid:=gen_random_uuid(); p uuid:=gen_random_uuid(); ch uuid:=gen_random_uuid(); ev uuid; claim jsonb; before_events integer;
+BEGIN
+ INSERT INTO public.tenants VALUES(t,'Webhook audit','webhook-audit');
+ INSERT INTO public.stores(id,tenant_id,name,slug) VALUES(s,t,'Webhook audit','webhook-audit');
+ INSERT INTO public.customers(id,tenant_id,name,phone) VALUES(cu,t,'Webhook','11888888887');
+ INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status) VALUES(o,t,s,cu,1,gen_random_uuid(),repeat('d',64),'storefront','pickup','Webhook','11888888887',1000,1000,'pix','pending');
+ INSERT INTO public.payment_records(id,tenant_id,order_id,method,status,amount_cents) VALUES(p,t,o,'pix','pending',1000);
+ INSERT INTO public.payment_charges(id,tenant_id,store_id,order_id,payment_record_id,provider_code,idempotency_key,gross_cents,status,commission_cents,merchant_net_cents,commission_snapshot,split_strategy,creation_lease,creation_lease_until) VALUES(ch,t,s,o,p,'mercado_pago','webhook-recovery',1000,'unknown',0,1000,'{}','none','create-token',clock_timestamp()+interval '2 minutes');
+ SELECT (public.record_online_pix_event_observation('mercado_pago','late-webhook',repeat('e',64),'late-charge','charge.confirmed','{}','{"id":"late-webhook"}'))->>'eventId' INTO ev;
+ IF (SELECT processing_status FROM public.payment_provider_events WHERE id=ev)<>'quarantined' THEN RAISE EXCEPTION 'unknown event not quarantined'; END IF;
+ PERFORM public.finish_online_pix_creation(ch,t,'create-token','pending',jsonb_build_object('providerChargeId','late-charge','rawStatus','pending','expiresAt',clock_timestamp()+interval '1 hour'));
+ IF (SELECT charge_id FROM public.payment_provider_events WHERE id=ev)<>ch OR (SELECT processing_status FROM public.payment_provider_events WHERE id=ev)<>'received' THEN RAISE EXCEPTION 'durable identity recovery failed'; END IF;
+ SELECT x INTO claim FROM public.claim_online_pix_event_recovery('mercado_pago',1) x WHERE x->>'eventId'=ev::text;
+ IF claim IS NULL THEN RAISE EXCEPTION 'worker did not claim recovered event'; END IF;
+ PERFORM public.apply_online_pix_event(ev,claim->>'leaseToken','processed',jsonb_build_object('status','approved','amountCents',1000,'refunds','[]'::jsonb));
+ IF (SELECT payment_status FROM public.orders WHERE id=o)<>'paid' THEN RAISE EXCEPTION 'worker did not process recovered event'; END IF;
+ SELECT count(*) INTO before_events FROM public.payment_events WHERE order_id=o;
+ IF EXISTS(SELECT 1 FROM public.claim_online_pix_event_recovery('mercado_pago',5) x WHERE x->>'eventId'=ev::text) OR (SELECT count(*) FROM public.payment_events WHERE order_id=o)<>before_events THEN RAISE EXCEPTION 'worker replay duplicated financial effect'; END IF;
+ -- A conflict before a claim blocks all financial work and retains both hashes.
+ PERFORM public.record_online_pix_event_observation('mercado_pago','conflict-before',repeat('1',64),'late-charge','charge.confirmed','{}','{}');
+ PERFORM public.resolve_online_pix_event_identity((SELECT id FROM public.payment_provider_events WHERE provider_event_id='conflict-before'),'late-charge');
+ PERFORM public.record_online_pix_event_observation('mercado_pago','conflict-before',repeat('2',64),'late-charge','charge.confirmed','{}','{"different":true}');
+ IF EXISTS(SELECT 1 FROM public.claim_online_pix_event_recovery('mercado_pago',10) x WHERE x->>'eventId'=(SELECT id::text FROM public.payment_provider_events WHERE provider_event_id='conflict-before')) THEN RAISE EXCEPTION 'conflict was claimed'; END IF;
+ IF (SELECT count(*) FROM public.payment_provider_event_evidence WHERE provider_event_id='conflict-before')<>2 THEN RAISE EXCEPTION 'conflict evidence missing'; END IF;
+END $$;
+SELECT 'MVP13B_WEBHOOK_P0_POSTGRES_PASS';
 ALTER TABLE public.payment_refund_operations ALTER COLUMN lease_token DROP DEFAULT;
 ALTER TABLE public.payment_refund_operations ALTER COLUMN lease_until DROP DEFAULT;

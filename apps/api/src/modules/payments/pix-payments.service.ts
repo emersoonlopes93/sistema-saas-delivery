@@ -37,6 +37,7 @@ import {
   decryptPaymentSecret,
   encryptPaymentSecret,
 } from './payment-secrets.crypto.js';
+import { pixRecoveryTestBarrier } from './pix-recovery-test-hook.js';
 
 export interface StartMercadoPagoOAuthInput {
   environment?: 'sandbox' | 'production';
@@ -682,62 +683,6 @@ export class PixPaymentsService {
       input.headers['x-request-id'] ||
       contentHash;
 
-    // 1. Deduplicação + detecção de duplicidade conflitante (fail-closed)
-    const { data: existingEvent, error: lookupEventErr } = await this.db
-      .from('payment_provider_events')
-      .select('id, content_hash, processing_status, quarantine_reason')
-      .eq('provider_code', mp.code)
-      .eq('provider_event_id', providerEventId)
-      .maybeSingle();
-
-    if (lookupEventErr) {
-      throw new InternalServerErrorException('Falha ao consultar idempotência de webhook');
-    }
-
-    let retryEventId: string | null = null;
-    if (existingEvent) {
-      if (existingEvent.content_hash === contentHash) {
-        if (['received', 'failed', 'processing'].includes(existingEvent.processing_status)
-          || (existingEvent.processing_status === 'quarantined' && existingEvent.quarantine_reason === 'unknown_provider_charge_id')) {
-          retryEventId = existingEvent.id;
-        } else {
-          return {
-            ok: true,
-            status: 'ignored_duplicate',
-            providerEventId,
-          };
-        }
-      } else {
-        const { error: conflictUpdErr } = await this.db.from('payment_provider_events').insert({
-          provider_code: mp.code, provider_event_id: `${providerEventId}:conflict:${contentHash}`,
-          content_hash: contentHash, event_type: 'unknown', signature_verified: true,
-          processing_status: 'conflicting_duplicate', quarantine_reason: 'conflicting_payload_same_event_id', raw_payload: rawJson,
-        });
-
-        if (conflictUpdErr && conflictUpdErr.code !== '23505') {
-          throw new InternalServerErrorException('Falha ao registrar quarentena de webhook conflitante');
-        }
-
-        return {
-          ok: true,
-          status: 'conflicting_duplicate',
-          quarantined: true,
-          providerEventId,
-        };
-      }
-    }
-
-    // 2. Resolução de identidade pelo backend (NUNCA confiar em tenant/order do payload)
-    const { data: charge, error: chargeLookupError } = providerChargeId
-      ? await this.db
-          .from('payment_charges')
-          .select('*')
-          .eq('provider_code', mp.code)
-          .eq('provider_charge_id', providerChargeId)
-          .maybeSingle()
-      : { data: null, error: null };
-    if (chargeLookupError) throw new ServiceUnavailableException('Consulta de cobrança temporariamente indisponível');
-
     const eventTypeMap: Record<string, string> = {
       paid: 'charge.confirmed',
       canceled: 'charge.canceled',
@@ -746,49 +691,40 @@ export class PixPaymentsService {
     };
     const dbEventType = firstEvent ? (eventTypeMap[firstEvent.type] || 'unknown') : 'unknown';
 
-    const { data: eventRow, error: insEventErr } = retryEventId
-      ? await this.db
-          .from('payment_provider_events')
-          .update({
-            processing_status: charge ? (existingEvent?.processing_status === 'processing' ? 'processing' : 'received') : 'quarantined',
-            quarantine_reason: charge ? null : 'unknown_provider_charge_id',
-          })
-      .eq('id', retryEventId).eq('processing_status', existingEvent?.processing_status)
-          .select('id')
-          .single()
-      : await this.db
-          .from('payment_provider_events')
-          .insert({
-            provider_code: mp.code,
-            provider_event_id: providerEventId,
-            tenant_id: charge?.tenant_id ?? null,
-            store_id: charge?.store_id ?? null,
-            charge_id: charge?.id ?? null,
-            provider_charge_id: providerChargeId,
-            event_type: dbEventType,
-            content_hash: contentHash,
-            signature_verified: true,
-            signature_evidence: {
-              xRequestId: input.headers['x-request-id'] ?? null,
-              hasXSignature: Boolean(input.headers['x-signature']),
-            },
-            processing_status: charge ? 'received' : 'quarantined',
-            quarantine_reason: charge ? null : 'unknown_provider_charge_id',
-            raw_payload: rawJson,
-          })
-          .select('id')
-          .single();
-
-    if (insEventErr) {
-      throw new InternalServerErrorException('Erro ao persistir evento do provedor: ' + insEventErr.message);
+    // The RPC records immutable evidence and serializes a divergent payload
+    // with any worker that could otherwise finish the canonical event.
+    const { data: observed, error: observationError } = await this.db.rpc('record_online_pix_event_observation', {
+      p_provider_code: mp.code, p_provider_event_id: providerEventId, p_content_hash: contentHash,
+      p_provider_charge_id: providerChargeId, p_event_type: dbEventType,
+      p_signature_evidence: { xRequestId: input.headers['x-request-id'] ?? null, hasXSignature: Boolean(input.headers['x-signature']) },
+      p_raw_payload: rawJson,
+    });
+    if (observationError || !observed?.eventId) {
+      throw new InternalServerErrorException('Falha ao registrar evidência imutável de webhook');
     }
+    if (observed.conflict) return { ok: true, status: 'conflicting_duplicate', quarantined: true, providerEventId };
+    if (!observed.new && ['processed', 'ignored_duplicate'].includes(observed.status)) {
+      return { ok: true, status: 'ignored_duplicate', providerEventId };
+    }
+
+    // Identity is resolved by a fenced DB operation.  Tenant/order values in a
+    // webhook payload never participate in the lookup.
+    const { data: identity, error: identityError } = providerChargeId
+      ? await this.db.rpc('resolve_online_pix_event_identity', { p_event_id: observed.eventId, p_provider_charge_id: providerChargeId })
+      : { data: null, error: null };
+    if (identityError) throw new ServiceUnavailableException('Falha ao resolver identidade de webhook');
+    const { data: charge, error: chargeLookupError } = identity?.resolved && !identity.blocked
+      ? await this.db.from('payment_charges').select('*').eq('id', identity.chargeId).eq('tenant_id', identity.tenantId).eq('store_id', identity.storeId).single()
+      : { data: null, error: null };
+    if (chargeLookupError) throw new ServiceUnavailableException('Consulta de cobrança temporariamente indisponível');
+    const eventRow = { id: observed.eventId };
 
     if (!charge || !providerChargeId) {
       return {
         ok: true,
-        status: 'quarantined',
-        reason: 'unknown_provider_charge_id',
-        eventId: eventRow?.id,
+        status: identity?.blocked ? 'conflicting_duplicate' : 'quarantined',
+        reason: identity?.blocked ? 'conflicting_payload_same_event_id' : 'unknown_provider_charge_id',
+        eventId: eventRow.id,
       };
     }
 
@@ -869,6 +805,56 @@ export class PixPaymentsService {
       chargeId: charge.id,
       providerStatus: rawStatus,
     };
+  }
+
+  /** Finite, scheduler-safe reconciliation pass.  It opens no HTTP listener. */
+  async runMercadoPagoWebhookRecovery(limit = 25): Promise<{ claimed: number; processed: number; failed: number; quarantined: number }> {
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 25, 1), 100);
+    const { data: claims, error } = await this.db.rpc('claim_online_pix_event_recovery', {
+      p_provider_code: 'mercado_pago', p_limit: safeLimit,
+    });
+    if (error) throw new ServiceUnavailableException('Claim durável de webhooks indisponível');
+    const results = { claimed: Array.isArray(claims) ? claims.length : 0, processed: 0, failed: 0, quarantined: 0 };
+    for (const claim of Array.isArray(claims) ? claims : []) {
+      try {
+        await pixRecoveryTestBarrier('after-claim');
+        const { data: charge, error: chargeError } = await this.db.from('payment_charges').select('*')
+          .eq('id', claim.chargeId).eq('tenant_id', claim.tenantId).eq('store_id', claim.storeId).single();
+        if (chargeError || !charge || charge.provider_code !== 'mercado_pago' || charge.provider_charge_id !== claim.providerChargeId) {
+          await this.quarantineEvent(claim.eventId, claim.leaseToken, 'recovery_charge_identity_mismatch'); results.quarantined++; continue;
+        }
+        const { data: account, error: accountError } = await this.db.from('payment_provider_accounts').select('*')
+          .eq('id', charge.provider_account_id).eq('tenant_id', charge.tenant_id).eq('store_id', charge.store_id).single();
+        if (accountError || !account || account.environment !== 'sandbox' || account.verified_live_mode !== false) {
+          await this.quarantineEvent(claim.eventId, claim.leaseToken, 'recovery_provider_account_invalid'); results.quarantined++; continue;
+        }
+        const mp = this.registry.getMercadoPagoProvider();
+        const token = await this.getValidAccessToken(account);
+        await this.assertSandboxIdentity(account, token);
+        await pixRecoveryTestBarrier('before-lookup');
+        const lookup = await mp.getPixChargeDetailed(claim.providerChargeId, { sellerAccessToken: token });
+        if (!lookup.ok) {
+          await this.db.rpc('apply_online_pix_event', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: lookup.error.retryable ? 'failed' : 'quarantined', p_payload: { reason: lookup.error.code } });
+          if (lookup.error.retryable) results.failed++; else results.quarantined++;
+          continue;
+        }
+        if (lookup.value.charge.amountCents !== Number(charge.gross_cents) || lookup.value.charge.providerChargeId !== claim.providerChargeId
+          || lookup.value.currency !== 'BRL' || lookup.value.paymentMethod !== 'pix' || lookup.value.externalReference !== charge.order_id
+          || lookup.value.receivingAccountId !== account.external_account_id || lookup.value.receivingAccountId !== charge.receiving_account_id || lookup.value.liveMode !== false) {
+          await this.quarantineEvent(claim.eventId, claim.leaseToken, 'recovery_authoritative_identity_mismatch'); results.quarantined++; continue;
+        }
+        await pixRecoveryTestBarrier('before-financial-rpc');
+        const { error: finishError } = await this.db.rpc('apply_online_pix_event', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: 'processed',
+          p_payload: { status: lookup.value.rawStatus.toLowerCase(), amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds } });
+        if (finishError) throw new Error('recovery_financial_persist_failed');
+        await pixRecoveryTestBarrier('after-financial-rpc');
+        results.processed++;
+      } catch (cause) {
+        try { await this.db.rpc('apply_online_pix_event', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: 'failed', p_payload: { reason: cause instanceof Error ? cause.message : 'recovery_error' } }); } catch { /* stale workers are fenced by the database */ }
+        results.failed++;
+      }
+    }
+    return results;
   }
 
   async refundOnlinePixCharge(

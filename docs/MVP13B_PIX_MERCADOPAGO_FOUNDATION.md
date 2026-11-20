@@ -127,6 +127,14 @@ Os testes locais não homologam Mercado Pago real, capacidade de split, liquida�
 
 ### Resultado final deste checkpoint
 
+### Recuperação durável de webhook (P0.1/P0.2 local)
+
+A migration #35 agora mantém evidência imutável por hash, conflitos lógicos duráveis e uma claim finita (`claim_online_pix_event_recovery`) para eventos Pix já identificados. A claim usa `FOR UPDATE SKIP LOCKED`, token de fencing, lease de dois minutos, contador de tentativas e backoff limitado. A conclusão continua exclusivamente em `apply_online_pix_event`, que consulta o conflito sob o mesmo advisory lock antes de produzir efeitos financeiros.
+
+O executor futuro deve chamar essa claim por um supervisor de backend e concluir cada item após consultar o provedor; nenhum cron remoto foi criado nesta rodada. Portanto o mecanismo de recuperação foi validado localmente no PostgreSQL, mas seu agendamento operacional permanece pendente de autorização e infraestrutura.
+
+O executor finito é `apps/api/src/pix-webhook-recovery.runner.ts`. Após build, um supervisor pode invocá-lo uma vez com `PIX_WEBHOOK_RECOVERY_LIMIT=25 node apps/api/dist/pix-webhook-recovery.runner.js`; ele não inicia listener HTTP, não usa `setInterval` e encerra após o lote. A implantação, agendamento e monitoramento desse comando continuam explicitamente pendentes.
+
 | Verificação | Resultado comprovado |
 | --- | --- |
 | Build monorepo em série (`pnpm -r --workspace-concurrency=1 run build`) | Exit 0 |
