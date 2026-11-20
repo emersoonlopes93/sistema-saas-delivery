@@ -181,6 +181,9 @@ async function queryLocalVersions(options = {}) {
 async function main() {
   const args = process.argv.slice(2);
   const targetMatch = args.find(a => a.startsWith('--target='));
+  const containerMatch = args.find(a => a.startsWith('--local-container='));
+  const userMatch = args.find(a => a.startsWith('--local-user='));
+  const databaseMatch = args.find(a => a.startsWith('--local-db='));
   if (!targetMatch) {
     throw new Error('Alvo de verificação não especificado. É obrigatório informar explicitamente --target=dev ou --target=local.');
   }
@@ -193,7 +196,11 @@ async function main() {
   if (targetArg === 'dev') {
     remoteData = await queryRemoteDevVersions();
   } else if (targetArg === 'local') {
-    remoteData = await queryLocalVersions();
+    remoteData = await queryLocalVersions({
+      containerName: containerMatch?.split('=')[1],
+      dbUser: userMatch?.split('=')[1],
+      dbName: databaseMatch?.split('=')[1],
+    });
   } else {
     throw new Error(`Target desconhecido "${targetArg}". É obrigatório informar explicitamente --target=dev ou --target=local.`);
   }

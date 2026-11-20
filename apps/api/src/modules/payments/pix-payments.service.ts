@@ -1,0 +1,1101 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
+import type {
+  AppliedCommissionSnapshot,
+  CommissionRuleVersion,
+  PaymentActivation,
+  ProviderCapabilities,
+} from '@saas/contracts';
+import {
+  computePixSplit,
+  createChargeCommissionSnapshot,
+  evaluateCommissionEligibility,
+  MERCADO_PAGO_DEFAULT_CAPABILITIES,
+  PREFERRED_PAYMENT_PROVIDER_CODE,
+  resolveChargeProviderCode,
+  resolveEffectiveCommissionRule,
+  resolveSplitStrategy,
+} from '@saas/contracts';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import {
+  generatePkcePair,
+  MercadoPagoPixProvider,
+  MercadoPagoWebhookInput,
+} from './mercado-pago.pix.provider.js';
+import { PaymentProviderRegistry } from './payment-provider.registry.js';
+import {
+  decryptPaymentSecret,
+  encryptPaymentSecret,
+} from './payment-secrets.crypto.js';
+import { pixRecoveryTestBarrier } from './pix-recovery-test-hook.js';
+
+export interface StartMercadoPagoOAuthInput {
+  environment?: 'sandbox' | 'production';
+}
+
+export interface CompleteMercadoPagoOAuthInput {
+  code: string;
+  state: string;
+  environment?: 'sandbox' | 'production';
+}
+
+export interface CreateOnlinePixChargeInput {
+  orderId: string;
+  idempotencyKey?: string;
+  description?: string;
+  payerEmail?: string;
+  expiresInSeconds?: number;
+}
+
+export interface RefundOnlinePixChargeInput {
+  amountCents?: number;
+  reason?: string;
+  idempotencyKey?: string;
+}
+
+@Injectable()
+export class PixPaymentsService {
+  private readonly logger = new Logger(PixPaymentsService.name);
+  private readonly refreshInFlight = new Map<string, Promise<string>>();
+
+  constructor(
+    private readonly supabase: SupabaseService,
+    private readonly registry: PaymentProviderRegistry,
+  ) {}
+
+  private get db() {
+    return this.supabase.getAdminClient();
+  }
+
+  private extractActivation(account: Record<string, any> | null): PaymentActivation {
+    if (!account) {
+      return {
+        providerEnabled: false,
+        tenantEnabled: false,
+        pixEnabled: false,
+        splitEnabled: false,
+        requireNativeSplit: false,
+        allowLedgerReceivable: false,
+        marketplaceContractEnabled: false,
+      };
+    }
+    return {
+      providerEnabled: Boolean(account.provider_enabled),
+      tenantEnabled: Boolean(account.tenant_enabled),
+      pixEnabled: Boolean(account.pix_enabled),
+      splitEnabled: Boolean(account.split_enabled),
+      requireNativeSplit: Boolean(account.require_native_split),
+      allowLedgerReceivable: Boolean(account.allow_ledger_receivable),
+      marketplaceContractEnabled: Boolean(account.marketplace_contract_enabled),
+    };
+  }
+
+  private extractCapabilities(account: Record<string, any> | null): ProviderCapabilities {
+    const raw = account?.verified_capabilities;
+    if (!raw || typeof raw !== 'object') {
+      return MERCADO_PAGO_DEFAULT_CAPABILITIES;
+    }
+    return {
+      ...MERCADO_PAGO_DEFAULT_CAPABILITIES,
+      ...raw,
+    };
+  }
+
+  async getProviderAccountStatus(
+    tenantId: string,
+    storeId: string,
+    providerCode: string = PREFERRED_PAYMENT_PROVIDER_CODE,
+    environment: 'sandbox' | 'production' = 'sandbox',
+  ) {
+    const account = await this.findProviderAccount(tenantId, storeId, providerCode, environment);
+    if (!account) {
+      return {
+        configured: false,
+        providerCode,
+        environment,
+        authStatus: 'disconnected',
+        externalAccountId: null,
+        activation: this.extractActivation(null),
+        capabilities: MERCADO_PAGO_DEFAULT_CAPABILITIES,
+      };
+    }
+
+    return {
+      configured: true,
+      id: account.id,
+      providerCode: account.provider_code,
+      environment: account.environment,
+      authStatus: account.auth_status,
+      externalAccountId: account.external_account_id,
+      externalPublicKey: account.external_public_key,
+      tokenExpiresAt: account.token_expires_at,
+      authorizedAt: account.authorized_at,
+      activation: this.extractActivation(account),
+      capabilities: this.extractCapabilities(account),
+    };
+  }
+
+  async startMercadoPagoAuthorization(
+    tenantId: string,
+    storeId: string,
+    input: StartMercadoPagoOAuthInput = {},
+  ) {
+    const environment = input.environment ?? 'sandbox';
+    const mp = this.registry.getMercadoPagoProvider();
+    const state = randomBytes(24).toString('base64url');
+    const stateHash = createHash('sha256').update(state, 'utf8').digest('hex');
+    const { codeVerifier, codeChallenge } = generatePkcePair();
+
+    const encryptedVerifier = encryptPaymentSecret(codeVerifier, {
+      tenantId,
+      storeId,
+      providerCode: mp.code,
+      field: 'oauth_code_verifier_enc',
+    });
+
+    const urlResult = mp.buildAuthorizationUrl({ state, codeChallenge });
+    if (!urlResult.ok) {
+      throw new BadRequestException(urlResult.error.message);
+    }
+
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const existing = await this.findExactProviderAccount(tenantId, storeId, mp.code, environment);
+
+    if (existing) {
+      const { error } = await this.db
+        .from('payment_provider_accounts')
+        .update({
+          auth_status: existing.auth_status === 'authorized' ? 'authorized' : 'pending',
+          oauth_state_hash: stateHash,
+          oauth_code_verifier_enc: encryptedVerifier.ciphertext,
+          oauth_state_expires_at: expiresAt,
+          encryption_key_id: encryptedVerifier.keyId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existing.id)
+        .eq('tenant_id', tenantId);
+      if (error) {
+        throw new InternalServerErrorException('Falha ao iniciar fluxo OAuth Mercado Pago: ' + error.message);
+      }
+    } else {
+      const { error } = await this.db.from('payment_provider_accounts').insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        provider_code: mp.code,
+        environment,
+        auth_status: 'pending',
+        oauth_state_hash: stateHash,
+        oauth_code_verifier_enc: encryptedVerifier.ciphertext,
+        oauth_state_expires_at: expiresAt,
+        encryption_key_id: encryptedVerifier.keyId,
+      });
+      if (error) {
+        throw new InternalServerErrorException('Falha ao registrar conta OAuth Mercado Pago: ' + error.message);
+      }
+    }
+
+    return {
+      providerCode: mp.code,
+      environment,
+      authorizationUrl: urlResult.value,
+      state,
+      expiresAt,
+    };
+  }
+
+  async completeMercadoPagoAuthorization(
+    tenantId: string,
+    storeId: string,
+    input: CompleteMercadoPagoOAuthInput,
+  ) {
+    const environment = input.environment ?? 'sandbox';
+    const mp = this.registry.getMercadoPagoProvider();
+    const account = await this.findExactProviderAccount(tenantId, storeId, mp.code, environment);
+
+    if (!account || !account.oauth_state_hash || !account.oauth_state_expires_at) {
+      throw new BadRequestException('Nenhuma autorização OAuth pendente para esta loja');
+    }
+
+    if (new Date(account.oauth_state_expires_at).getTime() < Date.now()) {
+      throw new BadRequestException('Estado OAuth expirado. Inicie a autorização novamente.');
+    }
+
+    const incomingStateHash = createHash('sha256').update(input.state, 'utf8').digest('hex');
+    if (incomingStateHash !== account.oauth_state_hash) {
+      throw new UnauthorizedException('Parâmetro state OAuth inválido');
+    }
+
+    // Consumo único atômico do state OAuth para impedir replay concorrente
+    const { data: claimedAccount, error: claimErr } = await this.db
+      .from('payment_provider_accounts')
+      .update({
+        oauth_state_hash: null,
+        oauth_code_verifier_enc: null,
+        oauth_state_expires_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', account.id)
+      .eq('tenant_id', tenantId)
+      .eq('oauth_state_hash', incomingStateHash)
+      .select('id')
+      .maybeSingle();
+
+    if (claimErr) {
+      throw new InternalServerErrorException('Falha ao validar consumo único de state OAuth');
+    }
+    if (!claimedAccount) {
+      throw new ConflictException('Autorização OAuth já consumida ou invalidada');
+    }
+
+    const codeVerifier = account.oauth_code_verifier_enc
+      ? decryptPaymentSecret(account.oauth_code_verifier_enc, {
+          tenantId,
+          storeId,
+          providerCode: mp.code,
+          field: 'oauth_code_verifier_enc',
+        })
+      : undefined;
+
+    const tokenResult = await mp.exchangeAuthorizationCode({
+      code: input.code,
+      codeVerifier,
+    });
+    if (!tokenResult.ok) {
+      throw new BadRequestException(tokenResult.error.message);
+    }
+    if (environment !== 'sandbox' || tokenResult.value.liveMode !== false || !tokenResult.value.userId
+      || !await mp.verifySandboxAccount(tokenResult.value.accessToken, tokenResult.value.userId)) {
+      throw new ForbiddenException('Ambiente OAuth não comprovado como sandbox');
+    }
+
+    const encAccess = encryptPaymentSecret(tokenResult.value.accessToken, {
+      tenantId,
+      storeId,
+      providerCode: mp.code,
+      field: 'oauth_access_token_enc',
+    });
+
+    const encRefresh = tokenResult.value.refreshToken
+      ? encryptPaymentSecret(tokenResult.value.refreshToken, {
+          tenantId,
+          storeId,
+          providerCode: mp.code,
+          field: 'oauth_refresh_token_enc',
+        })
+      : null;
+
+    const now = Date.now();
+    const tokenExpiresAt = new Date(now + tokenResult.value.expiresInSeconds * 1000).toISOString();
+    const refreshExpiresAt = tokenResult.value.refreshToken
+      ? new Date(now + 180 * 24 * 60 * 60 * 1000).toISOString()
+      : null;
+
+    const { error } = await this.db
+      .from('payment_provider_accounts')
+      .update({
+        auth_status: 'authorized',
+        refresh_state: 'idle', refresh_lease_token: null, refresh_lease_until: null,
+        external_account_id: tokenResult.value.userId,
+        verified_live_mode: tokenResult.value.liveMode,
+        external_public_key: tokenResult.value.publicKey,
+        oauth_access_token_enc: encAccess.ciphertext,
+        oauth_refresh_token_enc: encRefresh ? encRefresh.ciphertext : null,
+        encryption_key_id: encAccess.keyId,
+        token_expires_at: tokenExpiresAt,
+        refresh_token_expires_at: refreshExpiresAt,
+        oauth_scopes: tokenResult.value.scope,
+        oauth_state_hash: null,
+        oauth_code_verifier_enc: null,
+        oauth_state_expires_at: null,
+        authorized_at: new Date().toISOString(),
+        revoked_at: null,
+        last_error_code: null,
+        last_error_message: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', account.id)
+      .eq('tenant_id', tenantId);
+
+    if (error) {
+      throw new InternalServerErrorException('Falha ao persistir credenciais OAuth: ' + error.message);
+    }
+
+    return {
+      ok: true,
+      providerCode: mp.code,
+      environment,
+      authStatus: 'authorized',
+      externalAccountId: tokenResult.value.userId,
+      tokenExpiresAt,
+    };
+  }
+
+  async revokeProviderAccount(
+    tenantId: string,
+    storeId: string,
+    providerCode: string = PREFERRED_PAYMENT_PROVIDER_CODE,
+    environment: 'sandbox' | 'production' = 'sandbox',
+  ) {
+    const account = await this.findExactProviderAccount(tenantId, storeId, providerCode, environment);
+    if (!account) {
+      throw new NotFoundException('Conta de provedor de pagamento não encontrada para esta loja');
+    }
+
+    const { error } = await this.db
+      .from('payment_provider_accounts')
+      .update({
+        auth_status: 'revoked',
+        refresh_state: 'reauthorization_required', refresh_lease_token: null, refresh_lease_until: null,
+        oauth_access_token_enc: null,
+        oauth_refresh_token_enc: null,
+        oauth_state_hash: null,
+        oauth_code_verifier_enc: null,
+        oauth_state_expires_at: null,
+        tenant_enabled: false,
+        pix_enabled: false,
+        split_enabled: false,
+        revoked_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', account.id)
+      .eq('tenant_id', tenantId);
+
+    if (error) {
+      throw new InternalServerErrorException('Falha ao revogar conta de pagamento: ' + error.message);
+    }
+
+    return { ok: true, authStatus: 'revoked' };
+  }
+
+  async resolveEffectiveCommissionSnapshot(
+    tenantId: string,
+    atDate: string = new Date().toISOString(),
+  ): Promise<AppliedCommissionSnapshot> {
+    const { data: rules, error: rulesError } = await this.db
+      .from('platform_commission_rules')
+      .select(`
+        id,
+        rule_code,
+        scope,
+        plan_code,
+        tenant_id,
+        is_active,
+        platform_commission_rule_versions (
+          version,
+          rule_type,
+          fixed_cents,
+          bps,
+          currency,
+          tiers,
+          effective_from,
+          effective_to
+        )
+      `)
+      .eq('is_active', true);
+
+    if (rulesError || !rules) throw new ServiceUnavailableException('Configuração de comissão indisponível');
+
+    const mappedRules: CommissionRuleVersion[] = [];
+    for (const row of rules || []) {
+      if (row.scope === 'tenant' && row.tenant_id !== tenantId) continue;
+      if (row.scope === 'plan') continue;
+      const versions = Array.isArray(row.platform_commission_rule_versions)
+        ? row.platform_commission_rule_versions
+        : [];
+      for (const v of versions) {
+      if (!Number.isFinite(Date.parse(v.effective_from)) || !Number.isFinite(Date.parse(atDate))) throw new ServiceUnavailableException('Vigência de comissão inválida');
+        if (Date.parse(v.effective_from) > Date.parse(atDate)
+          || (v.effective_to && Date.parse(v.effective_to) <= Date.parse(atDate))) continue;
+        if (!['fixed', 'exempt'].includes(v.rule_type) || v.currency !== 'BRL'
+          || !Number.isInteger(Number(v.version)) || Number(v.version) < 1
+          || !Number.isInteger(Number(v.fixed_cents)) || Number(v.fixed_cents) < 0) {
+          throw new ServiceUnavailableException('Regra de comissão vigente não suportada');
+        }
+        mappedRules.push({
+          ruleId: row.rule_code,
+          version: Number(v.version),
+          scope: row.scope === 'tenant' ? 'tenant' : 'global',
+          tenantId: row.scope === 'tenant' ? row.tenant_id : null,
+          enabled: Boolean(row.is_active),
+          feeType: 'fixed',
+          feeCents: v.rule_type === 'exempt' ? 0 : Number(v.fixed_cents),
+          currency: 'BRL',
+          effectiveFrom: new Date(v.effective_from).toISOString(),
+          reason: 'Regra de comissão configurada no banco',
+          createdByPlatformUserId: 'system',
+        });
+      }
+    }
+
+    if (!mappedRules.length) throw new ServiceUnavailableException('Nenhuma regra de comissão vigente');
+    const candidates = mappedRules;
+    const resolved = resolveEffectiveCommissionRule({
+      rules: candidates,
+      tenantId,
+      at: atDate,
+    });
+
+    return createChargeCommissionSnapshot({
+      rule: resolved,
+      tenantId,
+      capturedAt: atDate,
+    });
+  }
+
+  async createOnlinePixCharge(
+    tenantId: string,
+    storeId: string,
+    input: CreateOnlinePixChargeInput,
+  ) {
+    const providerCode = PREFERRED_PAYMENT_PROVIDER_CODE;
+    const account = await this.findProviderAccount(tenantId, storeId, providerCode, 'sandbox');
+    const activation = this.extractActivation(account);
+    const capabilities = this.extractCapabilities(account);
+
+    if (!account || !activation.providerEnabled || !activation.tenantEnabled || !activation.pixEnabled) {
+      throw new ForbiddenException(
+        'Pagamento Pix online está desativado por política de ativação (fail-closed).',
+      );
+    }
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false) {
+      throw new ForbiddenException('Conta sandbox não verificada pelo provedor');
+    }
+
+    if (account.auth_status !== 'authorized' || !account.oauth_access_token_enc) {
+      throw new ConflictException('Conta do provedor Pix não está autorizada para esta unidade.');
+    }
+
+    const splitStrategy = resolveSplitStrategy({ activation, capabilities });
+    if (splitStrategy === 'disabled') {
+      throw new ForbiddenException('Estratégia de split/pagamento bloqueada para o provedor.');
+    }
+
+    const eligibility = evaluateCommissionEligibility({
+      method: 'pix',
+      collection: 'gateway',
+      origin: 'storefront',
+      activation,
+      strategy: splitStrategy,
+    });
+    if (activation.splitEnabled && !eligibility.eligible) {
+      throw new ForbiddenException(
+        `Comissão/split bloqueado: ${eligibility.reason || 'capacidade não verificada'}`,
+      );
+    }
+
+    const { data: order, error: orderErr } = await this.db
+      .from('orders')
+      .select('id, order_number, total_cents, payment_method, payment_status, operational_status')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', input.orderId)
+      .single();
+
+    if (orderErr || !order) {
+      throw new NotFoundException('Pedido não encontrado nesta loja');
+    }
+
+    if (order.payment_method !== 'pix') {
+      throw new BadRequestException('Pedido não utiliza forma de pagamento Pix');
+    }
+    if (order.operational_status === 'canceled' || order.payment_status === 'canceled') {
+      throw new ConflictException('Pedido cancelado não pode gerar cobrança Pix');
+    }
+    if (order.payment_status === 'paid' || order.payment_status === 'refunded') {
+      throw new ConflictException('Pedido já possui pagamento finalizado');
+    }
+
+    const { data: payrec, error: payrecErr } = await this.db
+      .from('payment_records')
+      .select('id, amount_cents, status, method')
+      .eq('tenant_id', tenantId)
+      .eq('order_id', order.id)
+      .single();
+
+    if (payrecErr || !payrec) {
+      throw new NotFoundException('Registro de pagamento do pedido não encontrado');
+    }
+
+    const idempotencyKey =
+      input.idempotencyKey?.trim() || `pix:${tenantId}:${order.id}:${payrec.id}`;
+
+    // Replay idempotente se a chave já existe
+    const { data: existingCharge } = await this.db
+      .from('payment_charges')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('provider_code', providerCode)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle();
+
+    if (existingCharge) {
+      if (existingCharge.order_id !== order.id) throw new ConflictException('Chave vinculada a outro pedido');
+      if (existingCharge.status === 'failed') throw new ConflictException('Cobrança recusada pelo provedor');
+      if (!['created', 'unknown'].includes(existingCharge.status)) return existingCharge;
+    }
+
+    const grossCents = Number(payrec.amount_cents);
+    const fullSnapshot = existingCharge?.commission_snapshot ?? await this.resolveEffectiveCommissionSnapshot(tenantId);
+
+    const splitBreakdown = computePixSplit({
+      grossCents,
+      gatewayFeeCents: 0,
+      eligible: eligibility.eligible,
+      tenantId,
+      commissionSnapshot: fullSnapshot,
+    });
+
+    const dbSplitStrategy =
+      splitStrategy === 'native_split'
+        ? 'native_split'
+        : splitStrategy === 'ledger_receivable'
+          ? 'ledger_receivable'
+          : 'none';
+
+    const { data: insertedCharge, error: insertErr } = existingCharge ? { data: existingCharge, error: null } : await this.db
+      .from('payment_charges')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        order_id: order.id,
+        payment_record_id: payrec.id,
+        provider_account_id: account.id,
+        provider_code: providerCode,
+        idempotency_key: idempotencyKey,
+        gross_cents: grossCents,
+        currency: 'BRL',
+        status: 'created',
+        split_strategy: dbSplitStrategy,
+        commission_cents: splitBreakdown.platformCommissionCents,
+        merchant_net_cents: splitBreakdown.restaurantNetCents,
+        commission_snapshot: fullSnapshot,
+        receiving_account_id: account.external_account_id,
+        provider_request: { payerEmail: input.payerEmail, description: input.description || `Pedido #${order.order_number}`,
+          expiresAt: new Date(Date.now() + (input.expiresInSeconds ?? 1800) * 1000).toISOString() },
+      })
+      .select('*')
+      .single();
+
+    if (insertErr || !insertedCharge) {
+      throw new ConflictException(
+        'Não foi possível iniciar cobrança Pix para este pedido: ' + (insertErr?.message || ''),
+      );
+    }
+    const creationLease = randomBytes(24).toString('hex');
+    const { data: creationClaim, error: creationClaimError } = await this.db.from('payment_charges')
+      .update({ status: 'unknown', creation_lease: creationLease, creation_lease_until: new Date(Date.now() + 120000).toISOString() })
+      .eq('id', insertedCharge.id).in('status', ['created', 'unknown'])
+      .or(`creation_lease_until.is.null,creation_lease_until.lt.${new Date().toISOString()}`)
+      .select('id').maybeSingle();
+    if (creationClaimError || !creationClaim) throw new ServiceUnavailableException('Cobrança em processamento');
+
+    const sellerToken = await this.getValidAccessToken(account);
+    const mp = this.registry.getMercadoPagoProvider();
+    await this.assertSandboxIdentity(account, sellerToken);
+    const providerResult = await mp.createPixChargeDetailed(
+      {
+        providerCode,
+        tenantId,
+        storeId,
+        orderId: order.id,
+        paymentRecordId: payrec.id,
+        amountCents: grossCents,
+        expiresInSeconds: input.expiresInSeconds ?? 1800,
+        idempotencyKey,
+        description: insertedCharge.provider_request.description,
+        commissionSnapshot: fullSnapshot,
+        ...(dbSplitStrategy === 'native_split' && splitBreakdown.platformCommissionCents > 0
+          ? { nativeSplit: { platformCommissionCents: splitBreakdown.platformCommissionCents } }
+          : {}),
+      },
+      {
+        sellerAccessToken: sellerToken,
+        nativeSplitVerified: capabilities.nativeSplit === 'verified',
+        payerEmail: insertedCharge.provider_request.payerEmail,
+        expiresAt: insertedCharge.provider_request.expiresAt,
+      },
+    );
+
+    if (!providerResult.ok) {
+      const { data: failedCharge, error: failureError } = await this.db.rpc('finish_online_pix_creation', {
+        p_charge_id: insertedCharge.id, p_tenant_id: tenantId, p_token: creationLease,
+        p_status: providerResult.error.retryable ? 'unknown' : 'failed', p_payload: { reason: providerResult.error.code },
+      });
+      if (failureError || !failedCharge) throw new ServiceUnavailableException('Falha de criação não persistida ou tentativa obsoleta');
+
+      throw new BadRequestException(providerResult.error.message);
+    }
+
+    if (providerResult.value.liveMode !== false || providerResult.value.receivingAccountId !== account.external_account_id
+      || providerResult.value.currency !== 'BRL' || providerResult.value.paymentMethod !== 'pix'
+      || providerResult.value.externalReference !== order.id || providerResult.value.charge.amountCents !== grossCents) {
+      throw new ServiceUnavailableException('Resposta de cobrança incompatível; tentativa permanece desconhecida');
+    }
+    const { data: updatedCharge, error: updErr } = await this.db.rpc('finish_online_pix_creation', {
+      p_charge_id: insertedCharge.id, p_tenant_id: tenantId, p_token: creationLease, p_status: 'pending',
+      p_payload: { providerChargeId: providerResult.value.charge.providerChargeId,
+        qrCode: providerResult.value.charge.qrCodePayload, qrCodeBase64: providerResult.value.qrCodeBase64,
+        ticketUrl: providerResult.value.ticketUrl, expiresAt: providerResult.value.charge.expiresAt, rawStatus: providerResult.value.rawStatus },
+    });
+
+    if (updErr) {
+      throw new InternalServerErrorException('Falha ao atualizar cobrança Pix: ' + updErr.message);
+    }
+
+    return updatedCharge;
+  }
+
+  async ingestMercadoPagoWebhook(input: MercadoPagoWebhookInput) {
+    const mp = this.registry.getMercadoPagoProvider();
+
+    if (!mp.verifyWebhookSignature(input)) {
+      throw new UnauthorizedException('Assinatura x-signature do webhook Mercado Pago inválida');
+    }
+
+    const parsedResult = mp.parseWebhook(input);
+    if (!parsedResult.ok) {
+      throw new BadRequestException(parsedResult.error.message);
+    }
+
+    let rawJson: Record<string, any> = {};
+    try {
+      rawJson = input.rawBody ? JSON.parse(input.rawBody) : {};
+    } catch {
+      rawJson = {};
+    }
+
+    const contentHash = createHash('sha256').update(input.rawBody || '').digest('hex');
+    const providerChargeId = mp.extractWebhookDataId(input);
+    const firstEvent = parsedResult.value[0];
+    const providerEventId =
+      firstEvent?.providerEventId ||
+      String(rawJson.id || '').trim() ||
+      input.headers['x-request-id'] ||
+      contentHash;
+
+    const eventTypeMap: Record<string, string> = {
+      paid: 'charge.confirmed',
+      canceled: 'charge.canceled',
+      expired: 'charge.expired',
+      refunded: 'charge.refunded',
+    };
+    const dbEventType = firstEvent ? (eventTypeMap[firstEvent.type] || 'unknown') : 'unknown';
+
+    // The RPC records immutable evidence and serializes a divergent payload
+    // with any worker that could otherwise finish the canonical event.
+    const { data: observed, error: observationError } = await this.db.rpc('record_online_pix_event_observation', {
+      p_provider_code: mp.code, p_provider_event_id: providerEventId, p_content_hash: contentHash,
+      p_provider_charge_id: providerChargeId, p_event_type: dbEventType,
+      p_signature_evidence: { xRequestId: input.headers['x-request-id'] ?? null, hasXSignature: Boolean(input.headers['x-signature']) },
+      p_raw_payload: rawJson,
+    });
+    if (observationError || !observed?.eventId) {
+      throw new InternalServerErrorException('Falha ao registrar evidência imutável de webhook');
+    }
+    if (observed.conflict) return { ok: true, status: 'conflicting_duplicate', quarantined: true, providerEventId };
+    if (!observed.new && ['processed', 'ignored_duplicate'].includes(observed.status)) {
+      return { ok: true, status: 'ignored_duplicate', providerEventId };
+    }
+
+    // Identity is resolved by a fenced DB operation.  Tenant/order values in a
+    // webhook payload never participate in the lookup.
+    const { data: identity, error: identityError } = providerChargeId
+      ? await this.db.rpc('resolve_online_pix_event_identity', { p_event_id: observed.eventId, p_provider_charge_id: providerChargeId })
+      : { data: null, error: null };
+    if (identityError) throw new ServiceUnavailableException('Falha ao resolver identidade de webhook');
+    const { data: charge, error: chargeLookupError } = identity?.resolved && !identity.blocked
+      ? await this.db.from('payment_charges').select('*').eq('id', identity.chargeId).eq('tenant_id', identity.tenantId).eq('store_id', identity.storeId).single()
+      : { data: null, error: null };
+    if (chargeLookupError) throw new ServiceUnavailableException('Consulta de cobrança temporariamente indisponível');
+    const eventRow = { id: observed.eventId };
+
+    if (!charge || !providerChargeId) {
+      return {
+        ok: true,
+        status: identity?.blocked ? 'conflicting_duplicate' : 'quarantined',
+        reason: identity?.blocked ? 'conflicting_payload_same_event_id' : 'unknown_provider_charge_id',
+        eventId: eventRow.id,
+      };
+    }
+
+    const leaseToken = randomBytes(24).toString('hex');
+    const { data: leased, error: leaseError } = await this.db
+      .from('payment_provider_events')
+      .update({ processing_status: 'processing', lease_token: leaseToken,
+        lease_until: new Date(Date.now() + 120000).toISOString() })
+      .eq('id', eventRow.id)
+      .or(`lease_until.is.null,lease_until.lt.${new Date().toISOString()}`)
+      .in('processing_status', ['received', 'failed', 'processing'])
+      .select('id').maybeSingle();
+    if (leaseError || !leased) throw new ServiceUnavailableException('Evento aguardando processamento recuperável');
+
+    // 3. Consulta direta no provedor (source of truth) usando conta do tenant
+    const { data: account, error: accountLookupError } = await this.db
+      .from('payment_provider_accounts')
+      .select('*')
+      .eq('id', charge.provider_account_id)
+      .eq('tenant_id', charge.tenant_id)
+      .single();
+    if (accountLookupError) throw new ServiceUnavailableException('Consulta de conta temporariamente indisponível');
+
+    if (!account) {
+      await this.quarantineEvent(eventRow.id, leaseToken, 'provider_account_not_found');
+      return { ok: true, status: 'quarantined', reason: 'provider_account_not_found' };
+    }
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false) {
+      await this.quarantineEvent(eventRow.id, leaseToken, 'unverified_provider_environment');
+      return { ok: true, status: 'quarantined' };
+    }
+
+    const sellerToken = await this.getValidAccessToken(account);
+    await this.assertSandboxIdentity(account, sellerToken);
+    const lookup = await mp.getPixChargeDetailed(providerChargeId, {
+      sellerAccessToken: sellerToken,
+    });
+
+    if (!lookup.ok) {
+      const { error: failUpdErr } = await this.db.rpc('apply_online_pix_event', {
+        p_event_id: eventRow.id, p_token: leaseToken, p_action: 'failed', p_payload: { reason: lookup.error.code },
+      });
+      if (failUpdErr) {
+        throw new InternalServerErrorException('Falha ao persistir erro de consulta no webhook');
+      }
+      if (lookup.error.retryable) {
+        throw new ServiceUnavailableException(
+          `Consulta autoritativa ao provedor indisponível (${lookup.error.code})`,
+        );
+      }
+      return { ok: false, status: 'failed', reason: lookup.error.code };
+    }
+
+    // 4. Validação estrita de valor e integridade
+    if (lookup.value.charge.amountCents !== Number(charge.gross_cents)
+      || lookup.value.charge.providerChargeId !== providerChargeId
+      || lookup.value.currency !== 'BRL' || lookup.value.paymentMethod !== 'pix'
+      || lookup.value.externalReference !== charge.order_id
+      || !account.external_account_id
+      || lookup.value.receivingAccountId !== account.external_account_id
+      || lookup.value.receivingAccountId !== charge.receiving_account_id
+      || lookup.value.liveMode !== false) {
+      await this.quarantineEvent(eventRow.id, leaseToken, 'amount_mismatch');
+      return { ok: true, status: 'quarantined', reason: 'amount_mismatch' };
+    }
+
+    const rawStatus = lookup.value.rawStatus.toLowerCase();
+
+    const { error: finishError } = await this.db.rpc('apply_online_pix_event', {
+      p_event_id: eventRow.id, p_token: leaseToken, p_action: 'processed',
+      p_payload: { status: rawStatus, amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds },
+    });
+    if (finishError) throw new ServiceUnavailableException('Conclusão financeira não persistida ou tentativa obsoleta');
+
+    return {
+      ok: true,
+      status: 'processed',
+      chargeId: charge.id,
+      providerStatus: rawStatus,
+    };
+  }
+
+  /** Finite, scheduler-safe reconciliation pass.  It opens no HTTP listener. */
+  async runMercadoPagoWebhookRecovery(limit = 25): Promise<{ claimed: number; processed: number; failed: number; quarantined: number }> {
+    const safeLimit = Math.min(Math.max(Math.trunc(limit) || 25, 1), 100);
+    const { data: claims, error } = await this.db.rpc('claim_online_pix_event_recovery', {
+      p_provider_code: 'mercado_pago', p_limit: safeLimit,
+    });
+    if (error) throw new ServiceUnavailableException('Claim durável de webhooks indisponível');
+    const results = { claimed: Array.isArray(claims) ? claims.length : 0, processed: 0, failed: 0, quarantined: 0 };
+    for (const claim of Array.isArray(claims) ? claims : []) {
+      try {
+        await pixRecoveryTestBarrier('after-claim');
+        const { data: charge, error: chargeError } = await this.db.from('payment_charges').select('*')
+          .eq('id', claim.chargeId).eq('tenant_id', claim.tenantId).eq('store_id', claim.storeId).single();
+        if (chargeError || !charge || charge.provider_code !== 'mercado_pago' || charge.provider_charge_id !== claim.providerChargeId) {
+          await this.quarantineEvent(claim.eventId, claim.leaseToken, 'recovery_charge_identity_mismatch'); results.quarantined++; continue;
+        }
+        const { data: account, error: accountError } = await this.db.from('payment_provider_accounts').select('*')
+          .eq('id', charge.provider_account_id).eq('tenant_id', charge.tenant_id).eq('store_id', charge.store_id).single();
+        if (accountError || !account || account.environment !== 'sandbox' || account.verified_live_mode !== false) {
+          await this.quarantineEvent(claim.eventId, claim.leaseToken, 'recovery_provider_account_invalid'); results.quarantined++; continue;
+        }
+        const mp = this.registry.getMercadoPagoProvider();
+        const token = await this.getValidAccessToken(account);
+        await this.assertSandboxIdentity(account, token);
+        await pixRecoveryTestBarrier('before-lookup');
+        const lookup = await mp.getPixChargeDetailed(claim.providerChargeId, { sellerAccessToken: token });
+        if (!lookup.ok) {
+          await this.db.rpc('apply_online_pix_event', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: lookup.error.retryable ? 'failed' : 'quarantined', p_payload: { reason: lookup.error.code } });
+          if (lookup.error.retryable) results.failed++; else results.quarantined++;
+          continue;
+        }
+        if (lookup.value.charge.amountCents !== Number(charge.gross_cents) || lookup.value.charge.providerChargeId !== claim.providerChargeId
+          || lookup.value.currency !== 'BRL' || lookup.value.paymentMethod !== 'pix' || lookup.value.externalReference !== charge.order_id
+          || lookup.value.receivingAccountId !== account.external_account_id || lookup.value.receivingAccountId !== charge.receiving_account_id || lookup.value.liveMode !== false) {
+          await this.quarantineEvent(claim.eventId, claim.leaseToken, 'recovery_authoritative_identity_mismatch'); results.quarantined++; continue;
+        }
+        await pixRecoveryTestBarrier('before-financial-rpc');
+        const { error: finishError } = await this.db.rpc('apply_online_pix_event', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: 'processed',
+          p_payload: { status: lookup.value.rawStatus.toLowerCase(), amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds } });
+        if (finishError) throw new Error('recovery_financial_persist_failed');
+        await pixRecoveryTestBarrier('after-financial-rpc');
+        results.processed++;
+      } catch (cause) {
+        try { await this.db.rpc('apply_online_pix_event', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: 'failed', p_payload: { reason: cause instanceof Error ? cause.message : 'recovery_error' } }); } catch { /* stale workers are fenced by the database */ }
+        results.failed++;
+      }
+    }
+    return results;
+  }
+
+  async refundOnlinePixCharge(
+    tenantId: string,
+    storeId: string,
+    chargeId: string,
+    actorId: string,
+    input: RefundOnlinePixChargeInput,
+  ) {
+    const { data: charge, error: chargeErr } = await this.db
+      .from('payment_charges')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', chargeId)
+      .single();
+
+    if (chargeErr || !charge) {
+      throw new NotFoundException('Cobrança Pix online não encontrada');
+    }
+
+    // Vínculo imutável: usa sempre o provedor gravado na criação da cobrança
+    const originalProviderCode = resolveChargeProviderCode(
+      { providerCode: charge.provider_code },
+      PREFERRED_PAYMENT_PROVIDER_CODE,
+    );
+
+    if (!charge.provider_charge_id) {
+      throw new ConflictException('Cobrança ainda não possui identificador no provedor');
+    }
+
+    // Provider operation amount is a delta; the financial RPC accepts a cumulative total.
+    let refundCents = input.amountCents ?? Number(charge.gross_cents) - Number(charge.refunded_cents);
+    const idempotencyKey =
+      input.idempotencyKey?.trim() || `refund:${charge.id}:default`;
+    const { data: priorRefund, error: priorRefundError } = await this.db.from('payment_refund_operations')
+      .select('*').eq('tenant_id', tenantId).eq('charge_id', charge.id).eq('idempotency_key', idempotencyKey).maybeSingle();
+    if (priorRefundError) throw new ServiceUnavailableException('Consulta de estorno indisponível');
+    if (priorRefund && input.amountCents === undefined) refundCents = Number(priorRefund.amount_cents);
+    if (priorRefund && priorRefund.amount_cents !== refundCents) throw new ConflictException('Chave de estorno reutilizada com outro valor');
+    if (priorRefund?.status === 'confirmed') return { ok: true, idempotentReplay: true, providerRefundId: priorRefund.provider_refund_id };
+    if (!Number.isInteger(refundCents) || refundCents <= 0
+      || (!priorRefund && refundCents + Number(charge.refunded_cents) > Number(charge.gross_cents))) {
+      throw new ConflictException('Valor de estorno inválido');
+    }
+    const operationResult = priorRefund ? { data: priorRefund, error: null } : await this.db
+      .from('payment_refund_operations').insert({ tenant_id: tenantId, charge_id: charge.id,
+        idempotency_key: idempotencyKey, amount_cents: refundCents }).select('*').single();
+    if (operationResult.error || !operationResult.data) throw new ConflictException('Existe estorno pendente de reconciliação');
+    const refundToken = randomBytes(24).toString('hex');
+    const { data: refundClaim, error: refundClaimError } = await this.db.from('payment_refund_operations')
+      .update({ lease_token: refundToken, lease_until: new Date(Date.now() + 120000).toISOString() })
+      .eq('id', operationResult.data.id).eq('tenant_id', tenantId).in('status', ['pending','unknown'])
+      .or(`lease_until.is.null,lease_until.lt.${new Date().toISOString()}`).select('id').maybeSingle();
+    if (refundClaimError || !refundClaim) throw new ServiceUnavailableException('Estorno em processamento');
+
+    const { data: account } = await this.db
+      .from('payment_provider_accounts')
+      .select('*')
+      .eq('id', charge.provider_account_id)
+      .eq('tenant_id', tenantId)
+      .single();
+
+    if (!account) {
+      throw new ConflictException('Conta do provedor não encontrada para estorno');
+    }
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false) throw new ForbiddenException('Ambiente do provedor não verificado');
+
+    const sellerToken = await this.getValidAccessToken(account);
+    const mp = this.registry.getMercadoPagoProvider();
+    await this.assertSandboxIdentity(account, sellerToken);
+    if (originalProviderCode !== mp.code) {
+      throw new BadRequestException(`Provedor ${originalProviderCode} não suportado para estorno neste runtime`);
+    }
+
+    const refundRes = await mp.refundPixCharge(
+      {
+        providerChargeId: charge.provider_charge_id,
+        amountCents: refundCents,
+        idempotencyKey,
+        reason: input.reason,
+      },
+      { sellerAccessToken: sellerToken },
+    );
+
+    if (!refundRes.ok) {
+      const { data: failed, error: failureError } = await this.db.rpc('fail_online_pix_refund', {
+        p_operation_id: operationResult.data.id, p_tenant_id: tenantId, p_token: refundToken,
+        p_status: refundRes.error.retryable ? 'unknown' : 'failed',
+      });
+      if (failureError || !failed) throw new ServiceUnavailableException('Falha de estorno não persistida ou tentativa obsoleta');
+      throw new ServiceUnavailableException(refundRes.error.message);
+    }
+
+    const { data: rpcData, error: rpcErr } = await this.db.rpc('complete_online_pix_refund', {
+      p_operation_id: operationResult.data.id,
+      p_tenant_id: tenantId,
+      p_provider_refund_id: refundRes.value.providerRefundId,
+      p_amount_cents: refundRes.value.amountCents,
+      p_token: refundToken,
+    });
+
+    if (rpcErr) {
+      throw new ConflictException('Falha ao registrar estorno local: ' + rpcErr.message);
+    }
+
+    return rpcData;
+  }
+
+  private async quarantineEvent(eventId: string, token: string, reason: string) {
+    const { error } = await this.db.rpc('apply_online_pix_event', {
+      p_event_id: eventId, p_token: token, p_action: 'quarantined', p_payload: { reason },
+    });
+    if (error) throw new ServiceUnavailableException('Quarentena não persistida');
+  }
+
+  private async getValidAccessToken(account: Record<string, any>): Promise<string> {
+    if (account.refresh_state === 'reauthorization_required') throw new UnauthorizedException('Nova autorização OAuth necessária');
+    if (!account.oauth_access_token_enc) {
+      throw new UnauthorizedException('Token OAuth ausente na conta de pagamento');
+    }
+
+    const contextBase = {
+      tenantId: account.tenant_id,
+      storeId: account.store_id,
+      providerCode: account.provider_code,
+    };
+
+    const accessToken = decryptPaymentSecret(account.oauth_access_token_enc, {
+      ...contextBase,
+      field: 'oauth_access_token_enc',
+    });
+
+    const expiresAtMs = account.token_expires_at
+      ? new Date(account.token_expires_at).getTime()
+      : null;
+    if (!expiresAtMs || !Number.isFinite(expiresAtMs)
+      || (expiresAtMs <= Date.now() && !account.oauth_refresh_token_enc)) {
+      throw new UnauthorizedException('Credencial expirada ou sem validade comprovada');
+    }
+
+    // Renova proativamente se expirar em menos de 5 minutos (single-flight + concorrência otimista)
+    if (expiresAtMs && expiresAtMs - Date.now() < 5 * 60 * 1000 && account.oauth_refresh_token_enc) {
+      const existingFlight = this.refreshInFlight.get(account.id);
+      if (existingFlight) {
+        return existingFlight;
+      }
+
+      const refreshPromise = (async () => {
+        const refreshLeaseToken = randomBytes(24).toString('hex');
+        const { data: refreshClaim, error: refreshClaimError } = await this.db.rpc('payment_oauth_attempt', {
+          p_account_id: account.id, p_tenant_id: account.tenant_id, p_token: refreshLeaseToken, p_action: 'claim',
+        });
+        if (refreshClaimError || refreshClaim?.state !== 'claimed') throw new ServiceUnavailableException('OAuth em renovação ou exigindo reautorização');
+        const refreshToken = decryptPaymentSecret(refreshClaim.refreshToken, {
+          ...contextBase,
+          field: 'oauth_refresh_token_enc',
+        });
+        const mp = this.registry.getMercadoPagoProvider();
+        const refreshed = await mp.refreshAccessToken({ refreshToken });
+        if (!refreshed.ok) {
+          const { error: failureError } = await this.db.rpc('payment_oauth_attempt', { p_account_id: account.id, p_tenant_id: account.tenant_id,
+            p_token: refreshLeaseToken, p_action: 'fail' });
+          if (failureError) throw new ServiceUnavailableException('Renovação incerta; reautorização será exigida após expiração do lease');
+          throw new ServiceUnavailableException('Renovação OAuth indisponível');
+        }
+
+        const encAccess = encryptPaymentSecret(refreshed.value.accessToken, {
+          ...contextBase,
+          field: 'oauth_access_token_enc',
+        });
+        const encRefresh = refreshed.value.refreshToken
+          ? encryptPaymentSecret(refreshed.value.refreshToken, {
+              ...contextBase,
+              field: 'oauth_refresh_token_enc',
+            })
+          : null;
+
+        if (refreshed.value.liveMode !== false || !encRefresh
+          || refreshed.value.userId !== account.external_account_id) throw new ForbiddenException('Identidade OAuth incompatível; reautorize após o lease');
+        await this.assertSandboxIdentity(account, refreshed.value.accessToken);
+        const { data: persisted, error: persistError } = await this.db.rpc('payment_oauth_attempt', {
+          p_account_id: account.id, p_tenant_id: account.tenant_id, p_token: refreshLeaseToken, p_action: 'complete',
+          p_payload: { access: encAccess.ciphertext, refresh: encRefresh.ciphertext,
+            sellerId: refreshed.value.userId, expiresAt: new Date(Date.now() + refreshed.value.expiresInSeconds * 1000).toISOString() },
+        });
+        if (persistError || !persisted) throw new ServiceUnavailableException('Novas credenciais OAuth não persistidas');
+
+        return refreshed.value.accessToken;
+      })();
+
+      this.refreshInFlight.set(account.id, refreshPromise);
+      try {
+        return await refreshPromise;
+      } finally {
+        this.refreshInFlight.delete(account.id);
+      }
+    }
+
+    return accessToken;
+  }
+
+  private async assertSandboxIdentity(account: Record<string, any>, token: string) {
+    if (account.environment !== 'sandbox' || account.verified_live_mode !== false
+      || !account.external_account_id || account.auth_status !== 'authorized'
+      || !await this.registry.getMercadoPagoProvider().verifySandboxAccount(token, account.external_account_id)) {
+      throw new ForbiddenException('Identidade de conta de teste não comprovada pelo provedor');
+    }
+  }
+
+  private async findExactProviderAccount(
+    tenantId: string,
+    storeId: string | null,
+    providerCode: string,
+    environment: 'sandbox' | 'production',
+  ) {
+    let q = this.db
+      .from('payment_provider_accounts')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('provider_code', providerCode)
+      .eq('environment', environment);
+
+    q = storeId ? q.eq('store_id', storeId) : q.is('store_id', null);
+    const { data } = await q.maybeSingle();
+    return data;
+  }
+
+  private async findProviderAccount(
+    tenantId: string,
+    storeId: string,
+    providerCode: string,
+    environment: 'sandbox' | 'production',
+  ) {
+    const storeAccount = await this.findExactProviderAccount(
+      tenantId,
+      storeId,
+      providerCode,
+      environment,
+    );
+    if (storeAccount) return storeAccount;
+    return this.findExactProviderAccount(tenantId, null, providerCode, environment);
+  }
+}

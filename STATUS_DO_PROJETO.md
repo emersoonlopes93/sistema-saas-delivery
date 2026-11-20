@@ -1,8 +1,16 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-13A — Fundação financeira, Split Pix e preparação do SaaS Admin (implementação local — 19/11/2026)
+## MVP-13B — Fundação Transacional Pix e Integração Mercado Pago (implementação local — 19/11/2026)
 
-Branch local `feat/mvp13a-payments-monetization-foundation` (base `main@0b94be2c2f8b4e4ff7efaae0d6ec29a0a24a7e30`), **sem commit, push, PR, merge, deploy ou migration**. Escopo restrito a arquitetura, contratos puros e testes; **nenhuma capacidade foi ativada** (gateway, Pix online, split, cartão online, cobrança e assinaturas permanecem desligados por padrão; SaaS Admin completo permanece no **MVP-15**).
+Branch local `feat/mvp13b-mercadopago-pix-foundation` (base `main@3862d392f8b5f05d15f75517796b2d68bdeca153`), **sem commit, push, PR, merge, deploy ou aplicação remota da migration**. Todas as flags operacionais permanecem `false` (fail-closed) e `MERCADO_PAGO_DEFAULT_CAPABILITIES.nativeSplit` permanece `'unknown'` até homologação real com credenciais de teste.
+
+- **Adapter e Registro Multi-Gateway (`apps/api/src/modules/payments/`):** `MercadoPagoPixProvider` implementando `PixPaymentProvider` (`POST /v1/payments` Pix com `X-Idempotency-Key`, `GET /v1/payments/{id}`, `POST /v1/payments/{id}/refunds` com `X-Render-In-Process-Refunds`, OAuth 2.0 + PKCE + `state`, validação HMAC-SHA256 `x-signature` + `x-request-id` + `data.id`), `PaymentProviderRegistry`, `payment-secrets.crypto.ts` (AES-256-GCM + AAD + rotação de chaves) e `PixPaymentsService` + `PixPaymentsController` + `PaymentWebhooksController`.
+- **Migration Local (`supabase/migrations/20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql`):** `payment_provider_accounts`, `payment_charges`, `payment_provider_events`, `platform_commission_rules`, `platform_commission_rule_versions` (seed `pix_default_fixed` v1 = 20 centavos `BRL`), `platform_commission_entries`, RLS estrita e RPCs `SECURITY DEFINER` (`confirm_online_pix_charge`, `refund_online_pix_charge`).
+- **Documentação:** `docs/MVP13B_PIX_MERCADOPAGO_FOUNDATION.md`.
+
+## MVP-13A — Fundação financeira, Split Pix e preparação do SaaS Admin (integrado na `main@3862d39` — 19/11/2026)
+
+PR #25 integrado na `main@3862d392f8b5f05d15f75517796b2d68bdeca153` com CI aprovada. Escopo restrito a arquitetura, contratos puros e testes; **nenhuma capacidade foi ativada** (gateway, Pix online, split, cartão online, cobrança e assinaturas permanecem desligados por padrão; SaaS Admin completo permanece no **MVP-15**).
 
 - **Estado consolidado da plataforma em 19/11/2026:** PRs **#19 (MVP-10 a 10.4)**, **#23 (MVP-12)** e **#24 (MVP-12.1)** integrados na `main` (`0b94be2c2f8b4e4ff7efaae0d6ec29a0a24a7e30`), Supabase DEV (`zuysaglsyixtxszmrlex`) sincronizado em **34/34 migrations** (iFood #34 permanece fora em PR #20 Draft), e deployments/aliases Vercel (`pedehub.vercel.app`, `cardapio-pedehub.vercel.app`) + API Dokploy (`api2.kigula.dpdns.org`) verificados para `0b94be2`.
 - **Provedor prioritário (`payment-provider.ts`):** `mercado_pago` definido como `PREFERRED_PAYMENT_PROVIDER_CODE` em catálogo desacoplado (`adapterEnabled: false`), com suporte arquitetural a múltiplos provedores, `nativeSplit: 'unknown'` até testes específicos de Pix + `application_fee` e vínculo imutável da cobrança ao `providerCode` original mesmo após troca do provedor preferencial/tenant. Estratégia Mercado Pago (OAuth vendedor, credenciais em backend/cofre, `application_fee` 1:1, `X-Idempotency-Key`, webhooks autenticados e renovação de tokens) documentada com referências oficiais.
