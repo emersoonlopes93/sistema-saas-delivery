@@ -33,10 +33,21 @@ function dotStuffBody(text: string): string {
   return text.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
 }
 
+const EMAIL_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function isProductionEnv(configService: ConfigService): boolean {
+  return (
+    configService.get<string>('NODE_ENV') === 'production' ||
+    configService.get<string>('APP_ENV') === 'production'
+  );
+}
+
 async function sendSmtpMessage(options: {
   host: string;
   port: number;
   secure: boolean;
+  rejectUnauthorized: boolean;
+  requireTls: boolean;
   user?: string;
   pass?: string;
   from: string;
@@ -45,12 +56,17 @@ async function sendSmtpMessage(options: {
   text: string;
   html: string;
 }): Promise<void> {
-  const socket: net.Socket = options.secure
-    ? tls.connect({ host: options.host, port: options.port, servername: options.host })
+  const servername = net.isIP(options.host) ? undefined : options.host;
+  let socket: net.Socket = options.secure
+    ? tls.connect({
+      host: options.host,
+      port: options.port,
+      servername,
+      rejectUnauthorized: options.rejectUnauthorized,
+    })
     : net.connect({ host: options.host, port: options.port });
 
-  socket.setTimeout(10000);
-
+  let isEncrypted = options.secure;
   let buffer = '';
   let lineResolver: ((reply: { code: number; lines: string[] }) => void) | null = null;
   let lineRejecter: ((err: Error) => void) | null = null;
@@ -66,33 +82,38 @@ async function sendSmtpMessage(options: {
     }
   };
 
-  socket.on('timeout', () => fail(new Error('SMTP connection timed out')));
-  socket.on('error', (err) => fail(err));
-  socket.on('data', (chunk) => {
-    buffer += chunk.toString('utf8');
-    while (true) {
-      const idx = buffer.indexOf('\n');
-      if (idx < 0) break;
-      const rawLine = buffer.slice(0, idx).replace(/\r$/, '');
-      buffer = buffer.slice(idx + 1);
-      if (rawLine.length < 3) continue;
-      const code = Number(rawLine.slice(0, 3));
-      const separator = rawLine[3] ?? ' ';
-      multiline.push(rawLine);
-      if (separator === ' ') {
-        const reply = { code, lines: multiline };
-        multiline = [];
-        if (lineResolver) {
-          const resolve = lineResolver;
-          lineResolver = null;
-          lineRejecter = null;
-          resolve(reply);
-        } else {
-          queuedReplies.push(reply);
+  const attachSocketListeners = (target: net.Socket) => {
+    target.setTimeout(10000);
+    target.on('timeout', () => fail(new Error('SMTP connection timed out')));
+    target.on('error', (err) => fail(err));
+    target.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      while (true) {
+        const idx = buffer.indexOf('\n');
+        if (idx < 0) break;
+        const rawLine = buffer.slice(0, idx).replace(/\r$/, '');
+        buffer = buffer.slice(idx + 1);
+        if (rawLine.length < 3) continue;
+        const code = Number(rawLine.slice(0, 3));
+        const separator = rawLine[3] ?? ' ';
+        multiline.push(rawLine);
+        if (separator === ' ') {
+          const reply = { code, lines: multiline };
+          multiline = [];
+          if (lineResolver) {
+            const resolve = lineResolver;
+            lineResolver = null;
+            lineRejecter = null;
+            resolve(reply);
+          } else {
+            queuedReplies.push(reply);
+          }
         }
       }
-    }
-  });
+    });
+  };
+
+  attachSocketListeners(socket);
 
   const nextReply = (): Promise<{ code: number; lines: string[] }> => {
     if (queuedReplies.length > 0) {
@@ -128,7 +149,47 @@ async function sendSmtpMessage(options: {
       throw new Error(`SMTP greeting code ${greeting.code}`);
     }
 
-    await command('EHLO localhost', [250]);
+    let ehloReply = await command('EHLO localhost', [250]);
+
+    // Suporte a STARTTLS quando não há TLS direto
+    const supportsStartTls = ehloReply.lines.some((line) =>
+      /\bSTARTTLS\b/i.test(line),
+    );
+    if (!options.secure && supportsStartTls) {
+      await command('STARTTLS', [220]);
+      socket.removeAllListeners('data');
+      socket.removeAllListeners('error');
+      socket.removeAllListeners('timeout');
+      buffer = '';
+      multiline = [];
+      queuedReplies.length = 0;
+
+      const tlsSocket = tls.connect({
+        socket,
+        servername,
+        rejectUnauthorized: options.rejectUnauthorized,
+      });
+      attachSocketListeners(tlsSocket);
+      await new Promise<void>((resolve, reject) => {
+        const onSecure = () => {
+          tlsSocket.off('error', reject);
+          resolve();
+        };
+        tlsSocket.once('secureConnect', onSecure);
+        tlsSocket.once('error', reject);
+      });
+      socket = tlsSocket;
+      isEncrypted = true;
+      ehloReply = await command('EHLO localhost', [250]);
+    }
+
+    // Proíbe envio de credenciais sobre conexão não criptografada e exige TLS em produção
+    if ((options.user || options.pass) && !isEncrypted) {
+      throw new Error('SMTP authentication requires TLS or STARTTLS encryption');
+    }
+    if (options.requireTls && !isEncrypted) {
+      throw new Error('SMTP encrypted connection (TLS/STARTTLS) is required in production');
+    }
 
     if (options.user && options.pass) {
       await command('AUTH LOGIN', [334]);
@@ -182,17 +243,39 @@ async function sendSmtpMessage(options: {
 export class TeamMailerService {
   private readonly logger = new Logger(TeamMailerService.name);
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(private readonly configService: ConfigService) { }
 
   buildAcceptUrl(rawToken: string): string {
-    const base =
-      this.configService.get<string>('TEAM_INVITE_BASE_URL') ||
-      this.configService.get<string>('NEXT_PUBLIC_MERCHANT_URL') ||
-      'http://localhost:3000';
-    return `${base.replace(/\/$/, '')}/invite?token=${encodeURIComponent(rawToken)}`;
+    const rawBase =
+      this.configService.get<string>('TEAM_INVITE_BASE_URL')?.trim() ||
+      this.configService.get<string>('NEXT_PUBLIC_MERCHANT_URL')?.trim() ||
+      (isProductionEnv(this.configService) ? '' : 'http://localhost:3000');
+
+    let parsed: URL;
+    try {
+      parsed = new URL(rawBase);
+    } catch {
+      throw new ServiceUnavailableException(
+        'URL base de convite (TEAM_INVITE_BASE_URL) inválida ou ausente.',
+      );
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new ServiceUnavailableException(
+        'URL base de convite (TEAM_INVITE_BASE_URL) deve usar http ou https.',
+      );
+    }
+    if (isProductionEnv(this.configService) && parsed.protocol !== 'https:') {
+      throw new ServiceUnavailableException(
+        'URL base de convite (TEAM_INVITE_BASE_URL) deve usar https em produção.',
+      );
+    }
+
+    return `${rawBase.replace(/\/$/, '')}/invite?token=${encodeURIComponent(rawToken)}`;
   }
 
   async sendInvitationEmail(payload: InvitationEmailPayload): Promise<void> {
+    const prod = isProductionEnv(this.configService);
     const host = this.configService.get<string>('SMTP_HOST')?.trim();
     if (!host) {
       throw new ServiceUnavailableException(
@@ -200,12 +283,30 @@ export class TeamMailerService {
       );
     }
 
-    const port = Number(this.configService.get<string>('SMTP_PORT') || '1025');
+    const rawPort = this.configService.get<string>('SMTP_PORT')?.trim() || '587';
+    const port = Number(rawPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new ServiceUnavailableException('Porta SMTP inválida (SMTP_PORT).');
+    }
+
     const secure = this.configService.get<string>('SMTP_SECURE') === 'true' || port === 465;
-    const from =
-      this.configService.get<string>('SMTP_FROM')?.trim() || 'noreply@example.invalid';
+    const rejectUnauthorized =
+      this.configService.get<string>('SMTP_TLS_REJECT_UNAUTHORIZED') !== 'false';
+    const rawFrom = this.configService.get<string>('SMTP_FROM')?.trim();
+    const from = rawFrom || (prod ? '' : 'noreply@example.invalid');
+    if (!from || !EMAIL_REGEX.test(from) || (prod && from.endsWith('.invalid'))) {
+      throw new ServiceUnavailableException(
+        'Remetente SMTP inválido ou ausente (SMTP_FROM).',
+      );
+    }
+
     const user = this.configService.get<string>('SMTP_USER')?.trim() || undefined;
     const pass = this.configService.get<string>('SMTP_PASS')?.trim() || undefined;
+    if ((user && !pass) || (!user && pass)) {
+      throw new ServiceUnavailableException(
+        'Configuração SMTP incompleta: SMTP_USER e SMTP_PASS devem ser informados juntos.',
+      );
+    }
 
     const cleanTenant = stripHeaderBreaks(payload.tenantName);
     const cleanRole = stripHeaderBreaks(payload.roleName);
@@ -230,6 +331,8 @@ export class TeamMailerService {
         host,
         port,
         secure,
+        rejectUnauthorized,
+        requireTls: prod,
         user,
         pass,
         from,
