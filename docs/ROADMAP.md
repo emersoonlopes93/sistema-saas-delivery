@@ -1,7 +1,7 @@
 # ROADMAP OFICIAL DE DESENVOLVIMENTO — PEDEHUB
 
 > **Referência de estado real:** `main@5cd383a1d3c17da5cac512fca159ec5d664819dc` (21/11/2026, PR #28 integrado)
-> **Banco Supabase DEV (`zuysaglsyixtxszmrlex`):** **35/35 migrations sincronizadas** (iFood #34 fora em PR #20 Draft; MVP-13C #36 pendente em PR #27 Draft).
+> **Banco Supabase DEV (`zuysaglsyixtxszmrlex`):** **36/36 migrations sincronizadas** (iFood #34 fora em PR #20 Draft; MVP-13C #36 aplicada exclusivamente no DEV; PR #27 permanece aberto em Draft).
 > **Histórico de planejamento:** preservado integralmente em [`docs/ROADMAP_HISTORICO.md`](ROADMAP_HISTORICO.md). Evidências detalhadas por entrega em [`STATUS_DO_PROJETO.md`](../STATUS_DO_PROJETO.md).
 
 ---
@@ -59,7 +59,7 @@
 
 | Marco | Objetivo | Estado Atual | Pré-requisitos |
 | --- | --- | --- | --- |
-| **MVP-13C** | Conciliação financeira Pix (taxas de gateway, líquido liquidado, estornos e relatórios de liberações) | **Publicado em Draft PR (#27)** (`feat/mvp13c-pix-financial-reconciliation`, fora da `main`, migration #36 não aplicada) | Revisão independente, CI, backup/restore DEV antes da migration #36 e homologação sandbox MP |
+| **MVP-13C** | Conciliação financeira Pix (taxas de gateway, líquido liquidado, estornos e relatórios de liberações) | **Publicado em Draft PR (#27)** (`feat/mvp13c-pix-financial-reconciliation`, sem merge); **migration #36 aplicada exclusivamente no DEV (`36/36`)**; API Dokploy não atualizada e painel Pix desabilitado | Revisão/merge do PR #27, deploy coordenado da API, ativação de `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` e homologação sandbox MP |
 | **MVP-13D** | Planos versionados, assinaturas e cobrança de comissões/recebíveis | **Planejado** | Conclusão do MVP-13C, homologação sandbox MP e decisões comerciais |
 | **MVP-14** | Impressão térmica ESC/POS | **Planejado** | Arquitetura de spooler/agente local, hardware alvo e testes reais |
 | **MVP-15** | Super Admin SaaS (Control Plane completo e faturamento recorrente) | **Planejado** (contratos iniciais no MVP-13A) | App/guard próprios, planos, recorrência, inadimplência e auditoria |

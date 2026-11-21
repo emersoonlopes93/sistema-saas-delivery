@@ -1,8 +1,8 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-13C — Conciliação Financeira Pix (Draft PR #27 — 21/11/2026)
+## MVP-13C — Conciliação Financeira Pix (Draft PR #27 + Migration #36 no DEV — 21/11/2026)
 
-Branch `feat/mvp13c-pix-financial-reconciliation` sincronizada com `main@5cd383a1d3c17da5cac512fca159ec5d664819dc` (PR **#28** de manutenção Roadmap/Env/SMTP integrado na `main`). **PR #27 permanece aberto em Draft (sem merge, sem deploy e sem aplicação da migration #36 no Supabase DEV `zuysaglsyixtxszmrlex`).** Todas as flags operacionais Pix, split, 99Food e workers permanecem desativadas (`false`), e o painel web fica oculto por padrão via `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=false` até atualização coordenada da API e migration #36.
+Branch `feat/mvp13c-pix-financial-reconciliation` sincronizada com `main@5cd383a1d3c17da5cac512fca159ec5d664819dc`. **Migration #36 (`20261120220000_mvp13c_pix_financial_reconciliation.sql`, SHA-256 `10427A3FF58FD750CDD42E74C108C7C45C91036ABD70310FB2473A4A3FE9F749`) aplicada exclusivamente no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, 36/36)** após backup lógico recuperável validado por restauração completa em PostgreSQL 17.11 descartável. **PR #27 permanece aberto em Draft (sem merge), API do Dokploy ainda não atualizada, painel Pix desabilitado (`NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=false`), homologação Mercado Pago pendente e flags Pix/split/99Food/workers desativadas (`false`).**
 
 - **Reconciliação idempotente sobre o ledger existente (`payment_charges` + `platform_commission_entries` + `payment_settlement_reconciliations`):** ingestão autoritativa de evidências financeiras do provedor separando estritamente valor bruto (`gross_cents`), comissão contratual (`commission_cents`), tarifa efetiva do gateway (`gateway_fee_cents`, `NULL` quando desconhecida), líquido estimado (`merchant_net_cents`), líquido efetivamente liquidado (`settled_merchant_net_cents`, exige `money_release_status='released'` + `money_release_date` válido, `NULL` caso contrário) e estornos parciais/totais (`refunded_cents`).
 - **Ingestão de relatórios, deduplicação econômica e hardening de procedência:**
@@ -11,7 +11,7 @@ Branch `feat/mvp13c-pix-financial-reconciliation` sincronizada com `main@5cd383a
   - RPCs `begin_pix_settlement_report_ingestion`, `ingest_pix_settlement_report_line` e `finalize_pix_settlement_report` exigem `payment_provider_accounts` autorizada para `provider_api_async_task`, validam correspondência estrita de `provider_code`, colocam `manual_upload_fixture` exclusivamente em quarentena (`unverified_manual_import`) sem alterar liquidações definitivas/ledger, e colocam em quarentena `unsupported_record_type` e `missing_gross_amount`.
   - Parser `parseMercadoPagoReleaseReportCsv` suporta RFC-4180 e rejeita layout de Dinheiro em Conta, moeda != `BRL`, datas inválidas, crédito/débito simultâneos e aritmética conflitante.
   - Painel **Conciliação Pix Online** em `apps/merchant-web/src/app/finance/reconciliation/pix-reconciliation-panel.tsx` protegido por `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=false` (padrão) e `FINANCE_MANAGE` para importação manual em quarentena.
-- **Migration local #36 (`supabase/migrations/20261120220000_mvp13c_pix_financial_reconciliation.sql`):** pendente no Supabase DEV (`zuysaglsyixtxszmrlex`, atualmente `35/35`); homologação sandbox do Mercado Pago pendente.
+- **Migration #36 (`supabase/migrations/20261120220000_mvp13c_pix_financial_reconciliation.sql`):** aplicada exclusivamente no Supabase DEV (`zuysaglsyixtxszmrlex`, **36/36**); pendente no self-hosted, com PR #27 ainda sem merge, API do Dokploy não atualizada e homologação sandbox do Mercado Pago pendente.
 
 ## MVP-13B — Fundação Transacional Pix e Integração Mercado Pago (integrado na `main@71c31d5` — 20/11/2026)
 
