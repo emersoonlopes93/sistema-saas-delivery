@@ -180,11 +180,15 @@ export class PixPaymentsController {
   async getReconciliationOverview(
     @Req() req: any,
     @Query('status') status?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
     return this.pixReconciliation.listStorePixReconciliationOverview(
       req.tenant.id,
       req.store.id,
       status,
+      limit ? Number(limit) : 50,
+      offset ? Number(offset) : 0,
     );
   }
 

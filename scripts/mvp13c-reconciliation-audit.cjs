@@ -288,7 +288,62 @@ const sqlScalar = input =>
       throw Error('Unsupported record_type or missing_gross_amount quarantine failed: ' + JSON.stringify({ lineAdj, lineNoGross }));
     }
 
-    console.log('MVP13C_RECONCILIATION_AUDIT_PASS migrations=36 concurrency=1_fresh_1_replay divergence=-49 partial_refund_null_fee=preserved full_refund_reversed=20 reports=idempotent_quarantine_recovery provenance=hardened');
+    // 9. Independent review fixes:
+    // (a) Distinct settlement_reference with equal values MUST NOT duplicate ledger entries
+    // (b) Distinct settlement_reference with newer settled_at and different values posts ONLY delta
+    // (c) Distinct settlement_reference at same settled_at with conflicting net raises conflicting_settlement_evidence
+    // (d) Incomplete later evidence (NULL net/settled_at) MUST NOT regress already reconciled/divergent charge
+    // (e) ingest_pix_settlement_report_line rejects provider_code mismatch against report
+    sql(`
+      -- (a) Same economic values as stl-c1-1 (fee=49, comm=20) with new reference
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0001-0000-4000-8000-000000000001','mercado_pago','mp-c1','stl-c1-dup-ref','provider_settlement_report',repeat('f',64),5000,49,20,4931,'2026-11-20T18:05:00Z');
+      -- (d) Incomplete NULL evidence must preserve divergent / 4931 / -49 / settled_at
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0001-0000-4000-8000-000000000001','mercado_pago','mp-c1','stl-c1-incomplete','provider_api_fee_details',repeat('1',64),5000,NULL,NULL,NULL,NULL);
+    `);
+    const c1NoDup = JSON.parse(sqlScalar(`SELECT json_build_object('fee_sum',(SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0001-0000-4000-8000-000000000001' AND entry_type='gateway_fee'),'settled_sum',(SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0001-0000-4000-8000-000000000001' AND entry_type='settled'),'rec_status',(SELECT reconciliation_status FROM public.payment_charges WHERE id='cccc0001-0000-4000-8000-000000000001'),'settled_net',(SELECT settled_merchant_net_cents FROM public.payment_charges WHERE id='cccc0001-0000-4000-8000-000000000001'),'div',(SELECT reconciliation_divergence_cents FROM public.payment_charges WHERE id='cccc0001-0000-4000-8000-000000000001'));`));
+    if (c1NoDup.fee_sum !== 49 || c1NoDup.settled_sum !== 20 || c1NoDup.rec_status !== 'divergent' || c1NoDup.settled_net !== 4931 || c1NoDup.div !== -49) {
+      throw Error('Deduplication or no-regression check failed: ' + JSON.stringify(c1NoDup));
+    }
+
+    // (b) Legitimate adjustment at newer settled_at posts ONLY delta (+11 fee, +5 settled)
+    sql(`
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0001-0000-4000-8000-000000000001','mercado_pago','mp-c1','stl-c1-adj-newer','provider_settlement_report',repeat('2',64),5000,60,25,4915,'2026-11-20T18:10:00Z');
+    `);
+    const c1Adj = JSON.parse(sqlScalar(`SELECT json_build_object('fee_sum',(SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0001-0000-4000-8000-000000000001' AND entry_type='gateway_fee'),'settled_sum',(SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0001-0000-4000-8000-000000000001' AND entry_type='settled'),'fee_count',(SELECT count(*) FROM public.platform_commission_entries WHERE charge_id='cccc0001-0000-4000-8000-000000000001' AND entry_type='gateway_fee'));`));
+    if (c1Adj.fee_sum !== 60 || c1Adj.settled_sum !== 25 || c1Adj.fee_count !== 2) {
+      throw Error('Delta adjustment ledger check failed: ' + JSON.stringify(c1Adj));
+    }
+
+    // (c) Conflicting net at same settled_at with distinct reference MUST fail
+    sql(`
+      DO $$ BEGIN
+        BEGIN
+          PERFORM public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0001-0000-4000-8000-000000000001','mercado_pago','mp-c1','stl-c1-conflict-same-ts','provider_settlement_report',repeat('3',64),5000,60,25,4900,'2026-11-20T18:10:00Z');
+          RAISE EXCEPTION 'Should fail conflicting_settlement_evidence';
+        EXCEPTION WHEN OTHERS THEN
+          IF SQLERRM <> 'conflicting_settlement_evidence' THEN RAISE EXCEPTION 'Unexpected: %', SQLERRM; END IF;
+        END;
+      END $$;
+    `);
+
+    // (e) Provider mismatch on report line MUST fail
+    sql(`
+      DO $$ BEGIN
+        BEGIN
+          PERFORM public.ingest_pix_settlement_report_line('${repId}','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','other_provider','mp-c6:release:mismatch',repeat('4',64),'release','mp-c6',NULL,7000,70,20,6910,NULL,'2026-11-20T20:00:00Z','{}');
+          RAISE EXCEPTION 'Should fail settlement_report_provider_mismatch';
+        EXCEPTION WHEN OTHERS THEN
+          IF SQLERRM <> 'settlement_report_provider_mismatch' THEN RAISE EXCEPTION 'Unexpected: %', SQLERRM; END IF;
+        END;
+      END $$;
+    `);
+
+    const store1Summary = JSON.parse(sqlScalar(`SELECT public.get_store_pix_reconciliation_summary('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',NULL);`));
+    if (store1Summary.totalMatchingCharges !== 5 || store1Summary.totalGrossCents !== 25000) {
+      throw Error('Store summary aggregation check failed: ' + JSON.stringify(store1Summary));
+    }
+
+    console.log('MVP13C_RECONCILIATION_AUDIT_PASS migrations=36 concurrency=1_fresh_1_replay divergence=-49 partial_refund_null_fee=preserved full_refund_reversed=20 reports=idempotent_quarantine_recovery provenance=hardened ledger_dedup=verified');
   } finally {
     if (created) {
       try { run(['rm', '-f', name]); } catch { }

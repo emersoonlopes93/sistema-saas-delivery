@@ -83,19 +83,19 @@ export function extractMercadoPagoSettlementEvidence(
   }
 
   // `transaction_details.net_received_amount` isolado NÃO prova liquidação financeira:
-  // somente quando `money_release_status === 'released'` (com `money_release_date`)
-  // ou via relatório oficial de liberações/dinheiro em conta.
+  // somente quando `money_release_status === 'released'` E `money_release_date` válido.
   const isReleased = String(rawPayment.money_release_status || '').toLowerCase() === 'released';
+  const rawReleaseDate =
+    typeof rawPayment.money_release_date === 'string' ? rawPayment.money_release_date.trim() : '';
+  const hasValidReleaseDate =
+    rawReleaseDate.length > 0 && Number.isFinite(Date.parse(rawReleaseDate));
   const netReceivedRaw = rawPayment.transaction_details?.net_received_amount;
-  const settledMerchantNetCents =
-    isReleased && typeof netReceivedRaw === 'number' && Number.isFinite(netReceivedRaw) && netReceivedRaw >= 0
-      ? decimalBrlToCents(netReceivedRaw)
-      : null;
+  const hasValidNetReceived =
+    typeof netReceivedRaw === 'number' && Number.isFinite(netReceivedRaw) && netReceivedRaw >= 0;
 
-  const settledAt =
-    settledMerchantNetCents !== null && typeof rawPayment.money_release_date === 'string'
-      ? rawPayment.money_release_date
-      : null;
+  const isConsistentRelease = isReleased && hasValidReleaseDate && hasValidNetReceived;
+  const settledMerchantNetCents = isConsistentRelease ? decimalBrlToCents(netReceivedRaw) : null;
+  const settledAt = isConsistentRelease ? rawReleaseDate : null;
 
   return {
     providerChargeId,
@@ -284,7 +284,12 @@ export class PixReconciliationService {
     tenantId: string,
     storeId: string,
     statusFilter?: string,
+    limitRaw = 50,
+    offsetRaw = 0,
   ) {
+    const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : 50, 1), 200);
+    const offset = Math.max(Number.isFinite(offsetRaw) ? Math.trunc(offsetRaw) : 0, 0);
+
     let chargesQuery = this.db
       .from('payment_charges')
       .select(
@@ -293,15 +298,29 @@ export class PixReconciliationService {
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .order('created_at', { ascending: false })
-      .limit(200);
+      .range(offset, offset + limit - 1);
 
     if (statusFilter && statusFilter !== 'all') {
       chargesQuery = chargesQuery.eq('reconciliation_status', statusFilter);
     }
 
-    const { data: charges, error: chargesErr } = await chargesQuery;
+    const [{ data: charges, error: chargesErr }, { data: summaryData, error: summaryErr }] =
+      await Promise.all([
+        chargesQuery,
+        this.db.rpc('get_store_pix_reconciliation_summary', {
+          p_tenant_id: tenantId,
+          p_store_id: storeId,
+          p_status_filter: statusFilter && statusFilter !== 'all' ? statusFilter : null,
+        }),
+      ]);
+
     if (chargesErr) {
       throw new InternalServerErrorException('Erro ao listar conciliações Pix: ' + chargesErr.message);
+    }
+    if (summaryErr || !summaryData) {
+      throw new InternalServerErrorException(
+        'Erro ao agregar indicadores de conciliação Pix: ' + (summaryErr?.message || 'sem resposta'),
+      );
     }
 
     const { data: reports } = await this.db
@@ -333,18 +352,6 @@ export class PixReconciliationService {
       }
     }
 
-    let pendingCount = 0;
-    let reconciledCount = 0;
-    let divergentCount = 0;
-    let refundedCount = 0;
-    let totalGrossCents = 0;
-    let totalCommissionCents = 0;
-    let totalGatewayFeeCents = 0;
-    let totalEstimatedNetCents = 0;
-    let totalSettledNetCents = 0;
-    let totalRefundedCents = 0;
-    let totalDivergenceCents = 0;
-
     const mappedCharges = (charges || []).map((c: any) => {
       const gross = Number(c.gross_cents);
       const comm = Number(c.commission_cents ?? 0);
@@ -359,19 +366,6 @@ export class PixReconciliationService {
           ? null
           : Number(c.reconciliation_divergence_cents);
       const refunded = Number(c.refunded_cents ?? 0);
-
-      totalGrossCents += gross;
-      totalCommissionCents += comm;
-      totalEstimatedNetCents += estNet;
-      totalRefundedCents += refunded;
-      if (fee !== null) totalGatewayFeeCents += fee;
-      if (settledNet !== null) totalSettledNetCents += settledNet;
-      if (div !== null) totalDivergenceCents += div;
-
-      if (c.reconciliation_status === 'pending_settlement') pendingCount++;
-      else if (c.reconciliation_status === 'reconciled') reconciledCount++;
-      else if (c.reconciliation_status === 'divergent') divergentCount++;
-      else if (c.reconciliation_status === 'refunded' || c.reconciliation_status === 'partially_refunded') refundedCount++;
 
       const ev = evidenceByCharge.get(c.id);
       return {
@@ -395,19 +389,28 @@ export class PixReconciliationService {
       };
     });
 
+    const totalMatchingCharges = Number(summaryData.totalMatchingCharges ?? mappedCharges.length);
+
     return {
       summary: {
-        pendingCount,
-        reconciledCount,
-        divergentCount,
-        refundedCount,
-        totalGrossCents,
-        totalCommissionCents,
-        totalGatewayFeeCents,
-        totalEstimatedNetCents,
-        totalSettledNetCents,
-        totalRefundedCents,
-        totalDivergenceCents,
+        pendingCount: Number(summaryData.pendingCount ?? 0),
+        reconciledCount: Number(summaryData.reconciledCount ?? 0),
+        divergentCount: Number(summaryData.divergentCount ?? 0),
+        refundedCount: Number(summaryData.refundedCount ?? 0),
+        totalGrossCents: Number(summaryData.totalGrossCents ?? 0),
+        totalCommissionCents: Number(summaryData.totalCommissionCents ?? 0),
+        totalGatewayFeeCents: Number(summaryData.totalGatewayFeeCents ?? 0),
+        totalEstimatedNetCents: Number(summaryData.totalEstimatedNetCents ?? 0),
+        totalSettledNetCents: Number(summaryData.totalSettledNetCents ?? 0),
+        totalRefundedCents: Number(summaryData.totalRefundedCents ?? 0),
+        totalDivergenceCents: Number(summaryData.totalDivergenceCents ?? 0),
+      },
+      pagination: {
+        limit,
+        offset,
+        totalMatchingCharges,
+        hasMore: offset + mappedCharges.length < totalMatchingCharges,
+        isPartialSummary: false,
       },
       charges: mappedCharges,
       reports: reports || [],

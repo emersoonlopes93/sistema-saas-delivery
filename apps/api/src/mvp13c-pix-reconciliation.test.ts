@@ -56,6 +56,27 @@ test('MVP-13C: extractMercadoPagoSettlementEvidence preserva NULL para pagamento
   assert.equal(approvedWithNetButNotReleased.settledMerchantNetCents, null);
   assert.equal(approvedWithNetButNotReleased.settledAt, null);
 
+  const releasedMissingDate = extractMercadoPagoSettlementEvidence({
+    id: 90031,
+    status: 'approved',
+    money_release_status: 'released',
+    transaction_amount: 100.0,
+    transaction_details: { net_received_amount: 98.81 },
+  });
+  assert.equal(releasedMissingDate.settledMerchantNetCents, null);
+  assert.equal(releasedMissingDate.settledAt, null);
+
+  const releasedInvalidDate = extractMercadoPagoSettlementEvidence({
+    id: 90032,
+    status: 'approved',
+    money_release_status: 'released',
+    money_release_date: 'data-invalida',
+    transaction_amount: 100.0,
+    transaction_details: { net_received_amount: 98.81 },
+  });
+  assert.equal(releasedInvalidDate.settledMerchantNetCents, null);
+  assert.equal(releasedInvalidDate.settledAt, null);
+
   const released = extractMercadoPagoSettlementEvidence({
     id: 9004,
     status: 'approved',
@@ -184,6 +205,82 @@ test('MVP-13C: controller bloqueia prova financeira declarada pelo cliente e for
   });
   assert.equal(capturedInput.sourceOrigin, 'manual_upload_fixture');
   assert.equal(capturedInput.reportType, 'release_report');
+});
+
+test('MVP-13C: listStorePixReconciliationOverview usa agregação completa do RPC e paginação explícita', async () => {
+  const fakeDb: any = {
+    from: (table: string) => {
+      if (table === 'payment_charges') {
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          order: () => chain,
+          range: async () => ({
+            data: [
+              {
+                id: 'c-1',
+                order_id: 'o-1',
+                provider_code: 'mercado_pago',
+                provider_charge_id: 'mp-1',
+                status: 'confirmed',
+                gross_cents: 5000,
+                commission_cents: 20,
+                merchant_net_cents: 4980,
+                gateway_fee_cents: 49,
+                settled_platform_commission_cents: 20,
+                settled_merchant_net_cents: 4931,
+                refunded_cents: 0,
+                reconciliation_status: 'divergent',
+                reconciliation_divergence_cents: -49,
+                settled_at: '2026-11-20T18:00:00Z',
+                receiving_account_id: 'seller-1',
+                created_at: '2026-11-20T17:55:00Z',
+              },
+            ],
+            error: null,
+          }),
+        };
+        return chain;
+      }
+      const chain: any = {
+        select: () => chain,
+        eq: () => chain,
+        order: () => chain,
+        limit: async () => ({ data: [] }),
+      };
+      return chain;
+    },
+    rpc: async (fn: string) => {
+      if (fn === 'get_store_pix_reconciliation_summary') {
+        return {
+          data: {
+            totalMatchingCharges: 250,
+            pendingCount: 10,
+            reconciledCount: 230,
+            divergentCount: 10,
+            refundedCount: 0,
+            totalGrossCents: 1250000,
+            totalCommissionCents: 5000,
+            totalGatewayFeeCents: 12000,
+            totalEstimatedNetCents: 1245000,
+            totalSettledNetCents: 1233000,
+            totalRefundedCents: 0,
+            totalDivergenceCents: -12000,
+          },
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    },
+  };
+
+  const service = new PixReconciliationService({ getAdminClient: () => fakeDb } as any);
+  const overview = await service.listStorePixReconciliationOverview('t-1', 's-1', 'all', 1, 0);
+  assert.equal(overview.charges.length, 1);
+  assert.equal(overview.summary.totalGrossCents, 1250000);
+  assert.equal(overview.pagination.totalMatchingCharges, 250);
+  assert.equal(overview.pagination.hasMore, true);
+  assert.equal(overview.pagination.isPartialSummary, false);
 });
 
 test('MVP-13C: getChargeReconciliationSummary separa os 6 valores financeiros e preserva NULLs', async () => {

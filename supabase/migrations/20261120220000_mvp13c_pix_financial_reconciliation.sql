@@ -139,10 +139,17 @@ DECLARE
   v_charge public.payment_charges%ROWTYPE;
   v_existing public.payment_settlement_reconciliations%ROWTYPE;
   v_divergence_cents integer := NULL;
+  v_effective_gateway_fee integer;
+  v_effective_settled_comm integer;
+  v_effective_settled_net integer;
+  v_effective_settled_at timestamptz;
   v_next_status text;
   v_reconciliation_id uuid;
   v_gateway_fee_entry_id uuid := NULL;
   v_settled_comm_entry_id uuid := NULL;
+  v_posted_gateway_fee_net integer := 0;
+  v_posted_settled_net integer := 0;
+  v_delta integer := 0;
 BEGIN
   IF p_tenant_id IS NULL
      OR p_store_id IS NULL
@@ -208,22 +215,40 @@ BEGIN
     RAISE EXCEPTION 'conflicting_settlement_evidence' USING ERRCODE = 'PT409';
   END IF;
 
-  -- Proteção contra evidência fora de ordem (timestamp anterior ao já liquidado)
-  IF v_charge.settled_at IS NOT NULL
-     AND p_settled_at IS NOT NULL
-     AND p_settled_at < v_charge.settled_at THEN
-    RAISE EXCEPTION 'stale_out_of_order_settlement' USING ERRCODE = 'PT409';
+  -- Proteção contra evidência fora de ordem ou conflitante para o mesmo instante de liquidação
+  IF v_charge.settled_at IS NOT NULL AND p_settled_at IS NOT NULL THEN
+    IF p_settled_at < v_charge.settled_at THEN
+      RAISE EXCEPTION 'stale_out_of_order_settlement' USING ERRCODE = 'PT409';
+    END IF;
+    IF p_settled_at = v_charge.settled_at
+       AND v_charge.settled_merchant_net_cents IS NOT NULL
+       AND p_settled_merchant_net_cents IS NOT NULL
+       AND p_settled_merchant_net_cents <> v_charge.settled_merchant_net_cents THEN
+      RAISE EXCEPTION 'conflicting_settlement_evidence' USING ERRCODE = 'PT409';
+    END IF;
   END IF;
 
-  IF p_settled_merchant_net_cents IS NOT NULL THEN
-    v_divergence_cents := p_settled_merchant_net_cents - v_charge.merchant_net_cents;
+  -- Preserva valores já liquidados caso chegue evidência posterior incompleta (NULL)
+  v_effective_gateway_fee := COALESCE(p_gateway_fee_cents, v_charge.gateway_fee_cents);
+  v_effective_settled_comm := COALESCE(
+    p_settled_platform_commission_cents,
+    v_charge.settled_platform_commission_cents
+  );
+  v_effective_settled_net := COALESCE(
+    p_settled_merchant_net_cents,
+    v_charge.settled_merchant_net_cents
+  );
+  v_effective_settled_at := COALESCE(p_settled_at, v_charge.settled_at);
+
+  IF v_effective_settled_net IS NOT NULL THEN
+    v_divergence_cents := v_effective_settled_net - v_charge.merchant_net_cents;
   END IF;
 
   IF v_charge.status = 'refunded' THEN
     v_next_status := 'refunded';
   ELSIF v_charge.status = 'partially_refunded' THEN
     v_next_status := 'partially_refunded';
-  ELSIF p_settled_merchant_net_cents IS NULL THEN
+  ELSIF v_effective_settled_net IS NULL THEN
     v_next_status := 'pending_settlement';
   ELSIF v_divergence_cents <> 0 THEN
     v_next_status := 'divergent';
@@ -277,84 +302,102 @@ BEGIN
 
   UPDATE public.payment_charges
   SET
-    gateway_fee_cents = COALESCE(p_gateway_fee_cents, gateway_fee_cents),
-    settled_platform_commission_cents = COALESCE(
-      p_settled_platform_commission_cents,
-      settled_platform_commission_cents
-    ),
-    settled_merchant_net_cents = COALESCE(
-      p_settled_merchant_net_cents,
-      settled_merchant_net_cents
-    ),
-    settled_at = COALESCE(p_settled_at, settled_at),
+    gateway_fee_cents = v_effective_gateway_fee,
+    settled_platform_commission_cents = v_effective_settled_comm,
+    settled_merchant_net_cents = v_effective_settled_net,
+    settled_at = v_effective_settled_at,
     reconciliation_status = v_next_status,
     reconciliation_divergence_cents = v_divergence_cents,
     last_settlement_evidence_hash = p_evidence_hash,
     updated_at = now()
   WHERE id = v_charge.id;
 
-  -- Registra tarifa efetiva do gateway no ledger existente somente se conhecida
-  IF p_gateway_fee_cents IS NOT NULL AND p_gateway_fee_cents > 0 THEN
-    INSERT INTO public.platform_commission_entries (
-      tenant_id,
-      store_id,
-      order_id,
-      charge_id,
-      provider_code,
-      entry_type,
-      amount_cents,
-      currency,
-      idempotency_key,
-      commission_snapshot,
-      notes
-    )
-    VALUES (
-      p_tenant_id,
-      p_store_id,
-      v_charge.order_id,
-      v_charge.id,
-      v_charge.provider_code,
-      'gateway_fee',
-      p_gateway_fee_cents,
-      v_charge.currency,
-      'reconcile:' || v_charge.id::text || ':gateway_fee:' || p_settlement_reference,
-      v_charge.commission_snapshot,
-      'Tarifa efetiva de gateway conciliada (' || p_evidence_source || ')'
-    )
-    ON CONFLICT (idempotency_key) DO NOTHING
-    RETURNING id INTO v_gateway_fee_entry_id;
+  -- Deduplicação econômica no ledger para tarifa efetiva do gateway:
+  -- só lança a diferença caso haja ajuste legítimo entre referências distintas.
+  IF p_gateway_fee_cents IS NOT NULL THEN
+    SELECT
+      COALESCE(SUM(CASE WHEN entry_type = 'gateway_fee' THEN amount_cents ELSE 0 END), 0)
+      - COALESCE(SUM(CASE WHEN entry_type = 'credit_due' AND idempotency_key LIKE 'reconcile:' || v_charge.id::text || ':gateway_fee_adj:%' THEN amount_cents ELSE 0 END), 0)
+    INTO v_posted_gateway_fee_net
+    FROM public.platform_commission_entries
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND charge_id = v_charge.id;
+
+    v_delta := p_gateway_fee_cents - v_posted_gateway_fee_net;
+    IF v_delta > 0 THEN
+      INSERT INTO public.platform_commission_entries (
+        tenant_id, store_id, order_id, charge_id, provider_code,
+        entry_type, amount_cents, currency, idempotency_key, commission_snapshot, notes
+      )
+      VALUES (
+        p_tenant_id, p_store_id, v_charge.order_id, v_charge.id, v_charge.provider_code,
+        'gateway_fee', v_delta, v_charge.currency,
+        'reconcile:' || v_charge.id::text || ':gateway_fee:' || p_settlement_reference,
+        v_charge.commission_snapshot,
+        'Tarifa efetiva de gateway conciliada (' || p_evidence_source || ')'
+      )
+      ON CONFLICT (idempotency_key) DO NOTHING
+      RETURNING id INTO v_gateway_fee_entry_id;
+    ELSIF v_delta < 0 THEN
+      INSERT INTO public.platform_commission_entries (
+        tenant_id, store_id, order_id, charge_id, provider_code,
+        entry_type, amount_cents, currency, idempotency_key, commission_snapshot, notes
+      )
+      VALUES (
+        p_tenant_id, p_store_id, v_charge.order_id, v_charge.id, v_charge.provider_code,
+        'credit_due', ABS(v_delta), v_charge.currency,
+        'reconcile:' || v_charge.id::text || ':gateway_fee_adj:' || p_settlement_reference,
+        v_charge.commission_snapshot,
+        'Ajuste redutor de tarifa de gateway (' || p_evidence_source || ')'
+      )
+      ON CONFLICT (idempotency_key) DO NOTHING
+      RETURNING id INTO v_gateway_fee_entry_id;
+    END IF;
   END IF;
 
-  -- Registra comissão efetivamente liquidada somente com evidência real
-  IF p_settled_platform_commission_cents IS NOT NULL AND p_settled_platform_commission_cents > 0 THEN
-    INSERT INTO public.platform_commission_entries (
-      tenant_id,
-      store_id,
-      order_id,
-      charge_id,
-      provider_code,
-      entry_type,
-      amount_cents,
-      currency,
-      idempotency_key,
-      commission_snapshot,
-      notes
-    )
-    VALUES (
-      p_tenant_id,
-      p_store_id,
-      v_charge.order_id,
-      v_charge.id,
-      v_charge.provider_code,
-      'settled',
-      p_settled_platform_commission_cents,
-      v_charge.currency,
-      'reconcile:' || v_charge.id::text || ':settled:' || p_settlement_reference,
-      v_charge.commission_snapshot,
-      'Comissão da plataforma liquidada (' || p_evidence_source || ')'
-    )
-    ON CONFLICT (idempotency_key) DO NOTHING
-    RETURNING id INTO v_settled_comm_entry_id;
+  -- Deduplicação econômica no ledger para comissão efetivamente liquidada:
+  -- só lança delta positivo ('settled') ou reversão ('reversed') em ajuste real.
+  IF p_settled_platform_commission_cents IS NOT NULL THEN
+    SELECT
+      COALESCE(SUM(CASE WHEN entry_type = 'settled' THEN amount_cents ELSE 0 END), 0)
+      - COALESCE(SUM(CASE WHEN entry_type = 'reversed' THEN amount_cents ELSE 0 END), 0)
+    INTO v_posted_settled_net
+    FROM public.platform_commission_entries
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND charge_id = v_charge.id;
+
+    v_delta := p_settled_platform_commission_cents - v_posted_settled_net;
+    IF v_delta > 0 THEN
+      INSERT INTO public.platform_commission_entries (
+        tenant_id, store_id, order_id, charge_id, provider_code,
+        entry_type, amount_cents, currency, idempotency_key, commission_snapshot, notes
+      )
+      VALUES (
+        p_tenant_id, p_store_id, v_charge.order_id, v_charge.id, v_charge.provider_code,
+        'settled', v_delta, v_charge.currency,
+        'reconcile:' || v_charge.id::text || ':settled:' || p_settlement_reference,
+        v_charge.commission_snapshot,
+        'Comissão da plataforma liquidada (' || p_evidence_source || ')'
+      )
+      ON CONFLICT (idempotency_key) DO NOTHING
+      RETURNING id INTO v_settled_comm_entry_id;
+    ELSIF v_delta < 0 THEN
+      INSERT INTO public.platform_commission_entries (
+        tenant_id, store_id, order_id, charge_id, provider_code,
+        entry_type, amount_cents, currency, idempotency_key, commission_snapshot, notes
+      )
+      VALUES (
+        p_tenant_id, p_store_id, v_charge.order_id, v_charge.id, v_charge.provider_code,
+        'reversed', ABS(v_delta), v_charge.currency,
+        'reconcile:' || v_charge.id::text || ':settled_adj:' || p_settlement_reference,
+        v_charge.commission_snapshot,
+        'Ajuste/reversão de comissão liquidada (' || p_evidence_source || ')'
+      )
+      ON CONFLICT (idempotency_key) DO NOTHING
+      RETURNING id INTO v_settled_comm_entry_id;
+    END IF;
   END IF;
 
   RETURN jsonb_build_object(
@@ -632,6 +675,9 @@ BEGIN
   WHERE id = p_report_id AND tenant_id = p_tenant_id AND store_id = p_store_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'settlement_report_not_found' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_report.provider_code <> p_provider_code THEN
+    RAISE EXCEPTION 'settlement_report_provider_mismatch' USING ERRCODE = 'PT409';
   END IF;
 
   SELECT * INTO v_existing
@@ -915,6 +961,47 @@ REVOKE ALL ON FUNCTION public.finalize_pix_settlement_report(
 ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.finalize_pix_settlement_report(
   uuid, uuid, uuid, text
+) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.get_store_pix_reconciliation_summary(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_status_filter text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT jsonb_build_object(
+    'totalMatchingCharges', count(*)::integer,
+    'pendingCount', count(*) FILTER (WHERE reconciliation_status = 'pending_settlement')::integer,
+    'reconciledCount', count(*) FILTER (WHERE reconciliation_status = 'reconciled')::integer,
+    'divergentCount', count(*) FILTER (WHERE reconciliation_status = 'divergent')::integer,
+    'refundedCount', count(*) FILTER (WHERE reconciliation_status IN ('refunded', 'partially_refunded'))::integer,
+    'totalGrossCents', COALESCE(SUM(gross_cents), 0)::bigint,
+    'totalCommissionCents', COALESCE(SUM(commission_cents), 0)::bigint,
+    'totalGatewayFeeCents', COALESCE(SUM(gateway_fee_cents), 0)::bigint,
+    'totalEstimatedNetCents', COALESCE(SUM(merchant_net_cents), 0)::bigint,
+    'totalSettledNetCents', COALESCE(SUM(settled_merchant_net_cents), 0)::bigint,
+    'totalRefundedCents', COALESCE(SUM(refunded_cents), 0)::bigint,
+    'totalDivergenceCents', COALESCE(SUM(reconciliation_divergence_cents), 0)::bigint
+  )
+  FROM public.payment_charges
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND (
+      p_status_filter IS NULL
+      OR p_status_filter = ''
+      OR p_status_filter = 'all'
+      OR reconciliation_status = p_status_filter
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.get_store_pix_reconciliation_summary(
+  uuid, uuid, text
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_store_pix_reconciliation_summary(
+  uuid, uuid, text
 ) TO service_role;
 
 COMMIT;
