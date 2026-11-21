@@ -54,7 +54,7 @@
 | `NINE9FOOD_COURIER_ARRIVAL_ENABLED` | Não (`false` padrão) | Feature flag | Alerta de chegada de entregador |
 | `NINE9FOOD_API_BASE_URL` / `NINE9FOOD_AUTHORIZATION_API_BASE_URL` | Não (padrão oficial) | Config | URLs base 99Food |
 | `NINE9FOOD_SANDBOX_BASE_URL` / `NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL` / `NINE9FOOD_OPENPLATFORM_BASE_URL` | Somente em sandbox | Config | Sem sandbox URL, chamadas sandbox em `live_api` são bloqueadas |
-| `NINE9FOOD_APP_ID` / `NINE9FOOD_CLIENT_ID` / `NINE9FOOD_CLIENT_SECRET` | Somente se 99Food ativo | **Segredo** (`CLIENT_SECRET`) | Também aceita prefixo legado `MARKETPLACE_99FOOD_*` |
+| `NINE9FOOD_APP_ID` / `NINE9FOOD_CLIENT_ID` / `NINE9FOOD_CLIENT_SECRET` | Somente se 99Food ativo | **Segredo** (`CLIENT_SECRET`) | Também aceita aliases legados `MARKETPLACE_99FOOD_APP_ID`, `MARKETPLACE_99FOOD_CLIENT_SECRET`, `MARKETPLACE_99FOOD_API_BASE_URL`, `MARKETPLACE_99FOOD_AUTHORIZATION_API_BASE_URL` |
 
 ### 1.4 Pagamentos Online Pix / Mercado Pago (`MVP-13B` — flags desligadas por padrão)
 

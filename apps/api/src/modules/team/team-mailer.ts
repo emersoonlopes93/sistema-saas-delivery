@@ -290,8 +290,16 @@ export class TeamMailerService {
     }
 
     const secure = this.configService.get<string>('SMTP_SECURE') === 'true' || port === 465;
-    const rejectUnauthorized =
-      this.configService.get<string>('SMTP_TLS_REJECT_UNAUTHORIZED') !== 'false';
+    const rawRejectUnauthorized = this.configService
+      .get<string>('SMTP_TLS_REJECT_UNAUTHORIZED')
+      ?.trim()
+      .toLowerCase();
+    if (prod && rawRejectUnauthorized === 'false') {
+      throw new ServiceUnavailableException(
+        'Verificação de certificado TLS SMTP não pode ser desabilitada em produção (SMTP_TLS_REJECT_UNAUTHORIZED=false).',
+      );
+    }
+    const rejectUnauthorized = prod ? true : rawRejectUnauthorized !== 'false';
     const rawFrom = this.configService.get<string>('SMTP_FROM')?.trim();
     const from = rawFrom || (prod ? '' : 'noreply@example.invalid');
     if (!from || !EMAIL_REGEX.test(from) || (prod && from.endsWith('.invalid'))) {

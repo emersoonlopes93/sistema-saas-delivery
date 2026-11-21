@@ -740,6 +740,33 @@ test('TeamMailerService: valida ausência de SMTP, remetente, porta, URL e crede
     }),
   );
   assert.throws(() => prodHttpUrl.buildAcceptUrl('tok-1'), ServiceUnavailableException);
+
+  for (const [port, secure] of [
+    ['465', 'true'],
+    ['587', 'false'],
+  ] as const) {
+    const prodInsecureTls = new TeamMailerService(
+      createConfigMap({
+        APP_ENV: 'production',
+        SMTP_HOST: 'smtp.example.com',
+        SMTP_PORT: port,
+        SMTP_SECURE: secure,
+        SMTP_TLS_REJECT_UNAUTHORIZED: 'false',
+        SMTP_FROM: 'convites@pedehub.com.br',
+      }),
+    );
+    await assert.rejects(
+      () =>
+        prodInsecureTls.sendInvitationEmail({
+          to: 'user@saas.local',
+          tenantName: 'Empresa',
+          roleName: 'Atendente',
+          acceptUrl: 'https://admin.example.com/invite?token=abc',
+          expiresAt: '2026-11-30T00:00:00Z',
+        }),
+      ServiceUnavailableException,
+    );
+  }
 });
 
 test('TeamMailerService: proíbe AUTH com credenciais sobre conexão sem criptografia', async () => {
