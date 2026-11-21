@@ -1,7 +1,7 @@
 # ROADMAP OFICIAL DE DESENVOLVIMENTO — PEDEHUB
 
-> **Referência de estado real:** `main@71c31d584c7c2e9d38c3cda93111eb0a0fbeb88d` (20/11/2026)
-> **Banco Supabase DEV (`zuysaglsyixtxszmrlex`):** **35/35 migrations sincronizadas** (iFood #34 permanece fora em PR #20 Draft).
+> **Referência de estado real:** `main@5cd383a1d3c17da5cac512fca159ec5d664819dc` (21/11/2026, PR #28 integrado)
+> **Banco Supabase DEV (`zuysaglsyixtxszmrlex`):** **35/35 migrations sincronizadas** (iFood #34 fora em PR #20 Draft; MVP-13C #36 pendente em PR #27 Draft).
 > **Histórico de planejamento:** preservado integralmente em [`docs/ROADMAP_HISTORICO.md`](ROADMAP_HISTORICO.md). Evidências detalhadas por entrega em [`STATUS_DO_PROJETO.md`](../STATUS_DO_PROJETO.md).
 
 ---

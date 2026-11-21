@@ -16,11 +16,14 @@ module.exports = defineConfig({
   },
   webServer: [
     {
-      command: 'node node_modules/next/dist/bin/next start -p 3013 -H 127.0.0.1',
+      command: 'node node_modules/next/dist/bin/next dev -p 3013 -H 127.0.0.1',
       cwd: path.join(__dirname, 'apps/merchant-web'),
       url: 'http://127.0.0.1:3013/login',
-      timeout: 60000,
+      timeout: 180000,
       reuseExistingServer: false,
+      env: {
+        NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED: 'true',
+      },
     },
   ],
 });

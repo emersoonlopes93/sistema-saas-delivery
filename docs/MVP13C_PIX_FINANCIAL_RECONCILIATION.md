@@ -1,8 +1,8 @@
 # MVP-13C — Conciliação Financeira Pix (Incrementos 1 e 2 — Local)
 
-**Branch:** `feat/mvp13c-pix-financial-reconciliation` (base `main@71c31d584c7c2e9d38c3cda93111eb0a0fbeb88d`)
-**Estado:** Publicado em Draft PR para revisão (**sem merge, deploy ou aplicação remota da migration #36**).
-**Ativação:** Todos os recursos Pix online, split e workers remotos permanecem **desativados por padrão**.
+**Branch:** `feat/mvp13c-pix-financial-reconciliation` (sincronizada com `main@5cd383a1d3c17da5cac512fca159ec5d664819dc` após PR #28)
+**Estado:** Publicado no **Draft PR #27** (`b4a0f5d` / `d5cc274`, **sem merge, deploy ou aplicação remota da migration #36 no DEV `zuysaglsyixtxszmrlex`**).
+**Ativação:** Todos os recursos Pix online, split, 99Food e workers remotos permanecem **desativados por padrão**; painel web protegido por `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=false` até deploy coordenado da API + migration #36.
 
 ---
 
@@ -32,11 +32,12 @@
   - `begin_pix_settlement_report_ingestion` exige `payment_provider_accounts` autorizada para `provider_api_async_task`.
   - `ingest_pix_settlement_report_line` coloca em quarentena `unsupported_record_type` e `missing_gross_amount`.
 - **Parsing CSV (`parseMercadoPagoReleaseReportCsv`):** rejeita layout de Dinheiro em Conta (`TRANSACTION_TYPE` / `TRANSACTION_AMOUNT` / `TRANSACTION_DATE`), moeda != `BRL`, datas inválidas, crédito/débito simultâneos e aritmética conflitante.
-- **Evidências de execução local:**
+- **Evidências de execução local (`b4a0f5d` / `d5cc274`):**
+  - `node scripts/check-env-docs.cjs`: **exit 0** (`ENV_DOCS_CHECK_PASS files=4 dynamic_accesses=0`).
   - Build serial (`pnpm.cmd -r --workspace-concurrency=1 run build`): **exit 0** (`11/12` projetos).
-  - Testes da raiz (`pnpm.cmd test`): **exit 0** (`apps/api` **237/237**, `migration-gate` **7/7**).
-  - Auditoria PostgreSQL 17.11 descartável (`node scripts/mvp13c-reconciliation-audit.cjs`): **exit 0**.
-  - E2E Playwright (`playwright.mvp13c-reconciliation.config.cjs`): **exit 0** (**2/2** em `/finance/reconciliation`).
+  - Testes da raiz (`pnpm.cmd test`): **exit 0** (`apps/api` **241/241**, `migration-gate` **7/7**, `check-env-docs` **3/3**).
+  - Auditoria PostgreSQL 17.11 descartável (`node scripts/mvp13c-reconciliation-audit.cjs`): **exit 0** (`ledger_dedup=verified refund_sep=verified`).
+  - E2E Playwright (`playwright.mvp13c-reconciliation.config.cjs` com `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=true`): **exit 0** (**2/2** em `/finance/reconciliation`).
   - `git diff --check`: **exit 0**.
 
 ---

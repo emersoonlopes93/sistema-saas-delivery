@@ -84,7 +84,17 @@ const EVIDENCE_SOURCE_LABELS: Record<string, string> = {
   sandbox_synthetic_fixture: 'Fixture Sandbox',
 };
 
+const PIX_RECONCILIATION_PANEL_ENABLED =
+  process.env.NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED === 'true';
+
 export function PixReconciliationPanel() {
+  if (!PIX_RECONCILIATION_PANEL_ENABLED) {
+    return null;
+  }
+  return <PixReconciliationPanelContent />;
+}
+
+function PixReconciliationPanelContent() {
   const { tenantId, storeId, can } = useMerchantAdmin();
   const canManage = can(Permissions.FINANCE_MANAGE);
   const [statusFilter, setStatusFilter] = React.useState('all');
