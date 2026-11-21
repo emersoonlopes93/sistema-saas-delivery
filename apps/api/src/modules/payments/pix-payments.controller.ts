@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
@@ -18,6 +19,7 @@ import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissi
 import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { PixPaymentsService } from './pix-payments.service.js';
+import { PixReconciliationService } from './pix-reconciliation.service.js';
 
 const environmentSchema = z.enum(['sandbox', 'production']).default('sandbox');
 
@@ -41,11 +43,28 @@ const refundChargeSchema = z.object({
   idempotencyKey: z.string().min(1).max(200).optional(),
 });
 
+const reconcileSettlementSchema = z.object({
+  settlementReference: z.string().min(1).max(200),
+  evidenceSource: z.enum([
+    'provider_api_fee_details',
+    'provider_settlement_report',
+    'sandbox_synthetic_fixture',
+  ]),
+  grossCents: z.number().int().positive().max(100000000),
+  gatewayFeeCents: z.number().int().min(0).max(100000000).nullable(),
+  settledPlatformCommissionCents: z.number().int().min(0).max(100000000).nullable(),
+  settledMerchantNetCents: z.number().int().min(0).max(100000000).nullable(),
+  settledAt: z.string().datetime({ offset: true }).nullable(),
+});
+
 @Controller('payments/online')
 @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard)
 @RequireModule('catalog')
 export class PixPaymentsController {
-  constructor(private readonly pixPayments: PixPaymentsService) {}
+  constructor(
+    private readonly pixPayments: PixPaymentsService,
+    private readonly pixReconciliation: PixReconciliationService,
+  ) { }
 
   @Get('providers/:providerCode/account')
   @RequirePermissions(Permissions.INTEGRATIONS_VIEW)
@@ -153,6 +172,101 @@ export class PixPaymentsController {
       chargeId,
       req.user.id,
       parsed.data,
+    );
+  }
+
+  @Get('pix/reconciliation/overview')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  async getReconciliationOverview(
+    @Req() req: any,
+    @Query('status') status?: string,
+  ) {
+    return this.pixReconciliation.listStorePixReconciliationOverview(
+      req.tenant.id,
+      req.store.id,
+      status,
+    );
+  }
+
+  @Post('pix/reconciliation/reports/ingest')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  async ingestReconciliationReport(@Req() req: any, @Body() body: unknown) {
+    const schema = z.object({
+      providerCode: z.string().min(2).max(40).default('mercado_pago'),
+      reportType: z.enum(['release_report', 'account_money_report', 'sandbox_synthetic_fixture']).optional(),
+      externalReportId: z.string().min(1).max(200),
+      sourceOrigin: z
+        .enum(['provider_api_async_task', 'manual_upload_fixture', 'sandbox_synthetic_fixture'])
+        .optional(),
+      receivingAccountId: z.string().max(120).nullable().optional(),
+      periodStart: z.string().datetime({ offset: true }).nullable().optional(),
+      periodEnd: z.string().datetime({ offset: true }).nullable().optional(),
+      rawCsv: z.string().min(1),
+    });
+    const parsed = schema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Dados inválidos para ingestão de relatório: ' + parsed.error.issues[0]?.message,
+      );
+    }
+
+    if (
+      parsed.data.sourceOrigin &&
+      parsed.data.sourceOrigin !== 'manual_upload_fixture'
+    ) {
+      throw new ForbiddenException(
+        'Relatórios verificados do provedor ou fixtures sintéticas não podem ser declarados pelo cliente HTTP',
+      );
+    }
+
+    if (parsed.data.reportType === 'account_money_report') {
+      throw new BadRequestException(
+        'Layout de Relatório de Dinheiro em Conta não é suportado pelo parser de Relatório de Liberações',
+      );
+    }
+
+    // Upload HTTP é sempre registrado como importação manual não verificada (apenas quarentena/auditoria)
+    return this.pixReconciliation.ingestSettlementReport(req.tenant.id, req.store.id, {
+      providerCode: parsed.data.providerCode,
+      reportType: 'release_report',
+      externalReportId: parsed.data.externalReportId,
+      sourceOrigin: 'manual_upload_fixture',
+      receivingAccountId: parsed.data.receivingAccountId ?? null,
+      periodStart: parsed.data.periodStart ?? null,
+      periodEnd: parsed.data.periodEnd ?? null,
+      rawCsv: parsed.data.rawCsv,
+    });
+  }
+
+  @Get('pix/charges/:chargeId/reconciliation')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  async getReconciliationSummary(
+    @Req() req: any,
+    @Param('chargeId', ParseUUIDPipe) chargeId: string,
+  ) {
+    return this.pixReconciliation.getChargeReconciliationSummary(
+      req.tenant.id,
+      req.store.id,
+      chargeId,
+    );
+  }
+
+  @Post('pix/charges/:chargeId/reconcile')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  async reconcileChargeSettlement(
+    @Req() _req: any,
+    @Param('chargeId', ParseUUIDPipe) _chargeId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = reconcileSettlementSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Dados inválidos para conciliação Pix: ' + parsed.error.issues[0]?.message,
+      );
+    }
+
+    throw new ForbiddenException(
+      'Dados financeiros declarados pelo cliente não são aceitos como prova de liquidação do Mercado Pago',
     );
   }
 }

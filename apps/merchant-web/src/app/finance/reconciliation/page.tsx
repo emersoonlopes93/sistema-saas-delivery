@@ -23,6 +23,7 @@ import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
 import { StatementDetail } from './statement-detail';
 import { StatementCounters } from './statement-counters';
+import { PixReconciliationPanel } from './pix-reconciliation-panel';
 import {
   FinanceAccessGuard,
   FinanceNavTabs,
@@ -662,6 +663,8 @@ function ReconciliationContent() {
           </div>
         </div>
       )}
+
+      <PixReconciliationPanel />
     </div>
   );
 }
