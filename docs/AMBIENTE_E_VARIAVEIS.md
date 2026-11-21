@@ -86,4 +86,5 @@
 | `merchant-web` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API (ex.: `http://localhost:3001/api`) |
 | `merchant-web` | `NEXT_PUBLIC_STOREFRONT_URL` | Recomendada | URL pública da vitrine |
 | `merchant-web` | `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED` / `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` | Não (`false` padrão) | Estilo de mapa público (nunca colocar API key privada) |
+| `merchant-web` | `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` | Não (`false` padrão) | Habilita o painel Pix no `/finance/reconciliation` após deploy da API + migration #36 |
 | `storefront` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API pública |

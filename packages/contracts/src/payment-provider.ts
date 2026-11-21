@@ -170,6 +170,38 @@ export interface PixPaymentProvider {
   listSettlements(input: { from: string; to: string }): Promise<ProviderResult<ProviderSettlement[]>>;
 }
 
+export type SettlementReportRequest = {
+  reportType: 'release_report' | 'account_money_report';
+  beginDate: string;
+  endDate: string;
+};
+
+export type SettlementReportTask = {
+  taskId: string;
+  status: 'pending' | 'processing' | 'ready' | 'failed';
+  fileName?: string | null;
+};
+
+export type SettlementReportLine = {
+  lineKey: string;
+  providerChargeId: string | null;
+  externalReference: string | null;
+  recordType: string;
+  grossCents: number | null;
+  gatewayFeeCents: number | null;
+  settledPlatformCommissionCents: number | null;
+  settledMerchantNetCents: number | null;
+  refundedCents: number | null;
+  settledAt: string | null;
+  rawLine: Record<string, unknown>;
+};
+
+export interface AsyncSettlementReportProvider {
+  createSettlementReport(request: SettlementReportRequest): Promise<ProviderResult<SettlementReportTask>>;
+  getSettlementReportTask(taskId: string): Promise<ProviderResult<SettlementReportTask>>;
+  downloadSettlementReport(fileName: string): Promise<ProviderResult<{ rawContent: string; format: 'csv' | 'xlsx' }>>;
+}
+
 /** Arquitetura apenas: cartão online NÃO está habilitado no MVP-13A. */
 export interface CardPaymentProvider {
   readonly code: string;

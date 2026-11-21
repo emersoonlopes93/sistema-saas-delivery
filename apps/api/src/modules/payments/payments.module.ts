@@ -6,12 +6,13 @@ import { PaymentsController } from './payments.controller.js';
 import { PaymentsService } from './payments.service.js';
 import { PixPaymentsController } from './pix-payments.controller.js';
 import { PixPaymentsService } from './pix-payments.service.js';
+import { PixReconciliationService } from './pix-reconciliation.service.js';
 
 @Module({
   imports: [MarketingModule],
   controllers: [PaymentsController, PixPaymentsController, PaymentWebhooksController],
-  providers: [PaymentsService, PaymentProviderRegistry, PixPaymentsService],
-  exports: [PaymentsService, PaymentProviderRegistry, PixPaymentsService],
+  providers: [PaymentsService, PaymentProviderRegistry, PixPaymentsService, PixReconciliationService],
+  exports: [PaymentsService, PaymentProviderRegistry, PixPaymentsService, PixReconciliationService],
 })
 export class PaymentsModule {}
 
