@@ -12,4 +12,8 @@ if (result.status !== 0) {
   process.exit(result.status ?? 1);
 }
 const gateTest = spawnSync(process.execPath, ['--test', resolve(__dirname, 'migration-gate.test.cjs')], { stdio: 'inherit' });
-process.exit(gateTest.status ?? 0);
+if (gateTest.status !== 0) {
+  process.exit(gateTest.status ?? 1);
+}
+const envDocsTest = spawnSync(process.execPath, ['--test', resolve(__dirname, 'check-env-docs.test.cjs')], { stdio: 'inherit' });
+process.exit(envDocsTest.status ?? 0);

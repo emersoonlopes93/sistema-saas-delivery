@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import 'reflect-metadata';
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as tls from 'node:tls';
+import { execFileSync } from 'node:child_process';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { TeamController } from './modules/team/team.controller.js';
 import { TeamService, type TeamMailerPort } from './modules/team/team.service.js';
@@ -618,5 +625,367 @@ test('Team HTTP: enforces RBAC, multi-tenant bounds, store validation, invite li
     assert.equal(acceptRevoked.status, 409);
   } finally {
     await app.close();
+  }
+});
+
+function createConfigMap(values: Record<string, string | undefined>) {
+  return {
+    get: <T = string>(key: string): T | undefined => values[key] as T | undefined,
+  } as any;
+}
+
+function generateTestTlsCert(): { key: string; cert: string } | null {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pedehub-smtp-tls-'));
+  const keyPath = path.join(dir, 'key.pem');
+  const certPath = path.join(dir, 'cert.pem');
+  const candidates = ['openssl', 'C:\\Program Files\\Git\\ucrt64\\bin\\openssl.exe'];
+  let opensslBin: string | null = null;
+  for (const bin of candidates) {
+    try {
+      execFileSync(bin, ['version'], { stdio: 'ignore' });
+      opensslBin = bin;
+      break;
+    } catch {
+      // try next
+    }
+  }
+  if (!opensslBin) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return null;
+  }
+  try {
+    execFileSync(
+      opensslBin,
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-keyout',
+        keyPath,
+        '-out',
+        certPath,
+        '-days',
+        '1',
+        '-nodes',
+        '-subj',
+        '/CN=127.0.0.1',
+        '-addext',
+        'subjectAltName=DNS:localhost,IP:127.0.0.1',
+      ],
+      { stdio: 'ignore' },
+    );
+    return {
+      key: fs.readFileSync(keyPath, 'utf8'),
+      cert: fs.readFileSync(certPath, 'utf8'),
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('TeamMailerService: valida ausência de SMTP, remetente, porta, URL e credenciais em par', async () => {
+  const missingHost = new TeamMailerService(createConfigMap({}));
+  await assert.rejects(
+    () =>
+      missingHost.sendInvitationEmail({
+        to: 'user@saas.local',
+        tenantName: 'Empresa',
+        roleName: 'Atendente',
+        acceptUrl: 'http://localhost:3000/invite?token=abc',
+        expiresAt: '2026-11-30T00:00:00Z',
+      }),
+    ServiceUnavailableException,
+  );
+
+  const partialAuth = new TeamMailerService(
+    createConfigMap({ SMTP_HOST: '127.0.0.1', SMTP_USER: 'only-user' }),
+  );
+  await assert.rejects(
+    () =>
+      partialAuth.sendInvitationEmail({
+        to: 'user@saas.local',
+        tenantName: 'Empresa',
+        roleName: 'Atendente',
+        acceptUrl: 'http://localhost:3000/invite?token=abc',
+        expiresAt: '2026-11-30T00:00:00Z',
+      }),
+    ServiceUnavailableException,
+  );
+
+  const prodInvalidFrom = new TeamMailerService(
+    createConfigMap({
+      NODE_ENV: 'production',
+      SMTP_HOST: 'smtp.example.com',
+      SMTP_FROM: 'noreply@example.invalid',
+      TEAM_INVITE_BASE_URL: 'https://admin.example.com',
+    }),
+  );
+  await assert.rejects(
+    () =>
+      prodInvalidFrom.sendInvitationEmail({
+        to: 'user@saas.local',
+        tenantName: 'Empresa',
+        roleName: 'Atendente',
+        acceptUrl: 'https://admin.example.com/invite?token=abc',
+        expiresAt: '2026-11-30T00:00:00Z',
+      }),
+    ServiceUnavailableException,
+  );
+
+  const prodHttpUrl = new TeamMailerService(
+    createConfigMap({
+      NODE_ENV: 'production',
+      TEAM_INVITE_BASE_URL: 'http://admin.example.com',
+    }),
+  );
+  assert.throws(() => prodHttpUrl.buildAcceptUrl('tok-1'), ServiceUnavailableException);
+
+  for (const [port, secure] of [
+    ['465', 'true'],
+    ['587', 'false'],
+  ] as const) {
+    const prodInsecureTls = new TeamMailerService(
+      createConfigMap({
+        APP_ENV: 'production',
+        SMTP_HOST: 'smtp.example.com',
+        SMTP_PORT: port,
+        SMTP_SECURE: secure,
+        SMTP_TLS_REJECT_UNAUTHORIZED: 'false',
+        SMTP_FROM: 'convites@pedehub.com.br',
+      }),
+    );
+    await assert.rejects(
+      () =>
+        prodInsecureTls.sendInvitationEmail({
+          to: 'user@saas.local',
+          tenantName: 'Empresa',
+          roleName: 'Atendente',
+          acceptUrl: 'https://admin.example.com/invite?token=abc',
+          expiresAt: '2026-11-30T00:00:00Z',
+        }),
+      ServiceUnavailableException,
+    );
+  }
+});
+
+test('TeamMailerService: proíbe AUTH com credenciais sobre conexão sem criptografia', async () => {
+  let receivedAuth = false;
+  const server = net.createServer((socket) => {
+    socket.write('220 plain.local ESMTP\r\n');
+    let buf = '';
+    socket.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      while (buf.includes('\n')) {
+        const idx = buf.indexOf('\n');
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (line.startsWith('EHLO')) {
+          socket.write('250-plain.local\r\n250 AUTH LOGIN\r\n');
+        } else if (line.startsWith('AUTH')) {
+          receivedAuth = true;
+          socket.write('535 no\r\n');
+        }
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as net.AddressInfo).port;
+
+  try {
+    const mailer = new TeamMailerService(
+      createConfigMap({
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(port),
+        SMTP_SECURE: 'false',
+        SMTP_FROM: 'convites@pedehub.local',
+        SMTP_USER: 'smtp-user',
+        SMTP_PASS: 'smtp-secret',
+      }),
+    );
+
+    await assert.rejects(
+      () =>
+        mailer.sendInvitationEmail({
+          to: 'invitee@saas.local',
+          tenantName: 'Empresa A',
+          roleName: 'Atendente',
+          acceptUrl: 'https://admin.pedehub.local/invite?token=abc',
+          expiresAt: '2026-11-30T00:00:00Z',
+        }),
+      ServiceUnavailableException,
+    );
+    assert.equal(receivedAuth, false, 'Credenciais nunca devem ser enviadas sem TLS/STARTTLS');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('TeamMailerService: suporta TLS direto, STARTTLS, trata falha 535 e TeamService limpa convite pendente', async () => {
+  const certs = generateTestTlsCert();
+  assert.ok(certs, 'OpenSSL deve estar disponível para testar TLS direto e STARTTLS');
+
+  const attachSmtpProtocol = (
+    sock: net.Socket,
+    opts: { failAuth?: boolean; onDelivered?: (mail: string) => void },
+  ) => {
+    let buf = '';
+    let authStep = 0;
+    let inData = false;
+    let dataBuf = '';
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      while (buf.includes('\n')) {
+        const idx = buf.indexOf('\n');
+        const line = buf.slice(0, idx).replace(/\r$/, '');
+        buf = buf.slice(idx + 1);
+        if (inData) {
+          if (line === '.') {
+            inData = false;
+            opts.onDelivered?.(dataBuf);
+            sock.write('250 2.0.0 OK\r\n');
+          } else {
+            dataBuf += line + '\n';
+          }
+          continue;
+        }
+        if (authStep === 1) {
+          authStep = 2;
+          sock.write('334 UGFzc3dvcmQ6\r\n');
+        } else if (authStep === 2) {
+          authStep = 0;
+          sock.write(opts.failAuth ? '535 5.7.8 Authentication failed\r\n' : '235 2.7.0 OK\r\n');
+        } else if (line.startsWith('EHLO')) {
+          sock.write('250-tls.local\r\n250 AUTH LOGIN\r\n');
+        } else if (line === 'AUTH LOGIN') {
+          authStep = 1;
+          sock.write('334 VXNlcm5hbWU6\r\n');
+        } else if (line.startsWith('MAIL FROM:') || line.startsWith('RCPT TO:')) {
+          sock.write('250 OK\r\n');
+        } else if (line === 'DATA') {
+          inData = true;
+          sock.write('354 End data with <CR><LF>.<CR><LF>\r\n');
+        } else if (line === 'QUIT') {
+          sock.write('221 Bye\r\n');
+          sock.end();
+        }
+      }
+    });
+  };
+
+  // 1. TLS direto (sucesso + falha de autenticação 535)
+  let failNextAuth = false;
+  let deliveredDirect = '';
+  const tlsServer = tls.createServer({ key: certs!.key, cert: certs!.cert }, (sock) => {
+    sock.write('220 tls.local ESMTP\r\n');
+    attachSmtpProtocol(sock, {
+      failAuth: failNextAuth,
+      onDelivered: (m) => {
+        deliveredDirect = m;
+      },
+    });
+  });
+  await new Promise<void>((resolve) => tlsServer.listen(0, '127.0.0.1', resolve));
+  const tlsPort = (tlsServer.address() as net.AddressInfo).port;
+
+  // 2. STARTTLS (TCP -> 220 -> EHLO -> 250-STARTTLS -> STARTTLS -> 220 -> TLSSocket -> AUTH LOGIN)
+  let deliveredStartTls = '';
+  const startTlsServer = net.createServer((rawSock) => {
+    rawSock.write('220 starttls.local ESMTP\r\n');
+    let buf = '';
+    const onRaw = (chunk: Buffer) => {
+      buf += chunk.toString('utf8');
+      while (buf.includes('\n')) {
+        const idx = buf.indexOf('\n');
+        const line = buf.slice(0, idx).replace(/\r$/, '');
+        buf = buf.slice(idx + 1);
+        if (line.startsWith('EHLO')) {
+          rawSock.write('250-starttls.local\r\n250-STARTTLS\r\n250 AUTH LOGIN\r\n');
+        } else if (line === 'STARTTLS') {
+          rawSock.off('data', onRaw);
+          rawSock.write('220 Ready to start TLS\r\n');
+          const tlsSock = new tls.TLSSocket(rawSock, {
+            isServer: true,
+            key: certs!.key,
+            cert: certs!.cert,
+          });
+          attachSmtpProtocol(tlsSock, {
+            onDelivered: (m) => {
+              deliveredStartTls = m;
+            },
+          });
+          break;
+        }
+      }
+    };
+    rawSock.on('data', onRaw);
+  });
+  await new Promise<void>((resolve) => startTlsServer.listen(0, '127.0.0.1', resolve));
+  const startTlsPort = (startTlsServer.address() as net.AddressInfo).port;
+
+  try {
+    const directMailer = new TeamMailerService(
+      createConfigMap({
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(tlsPort),
+        SMTP_SECURE: 'true',
+        SMTP_TLS_REJECT_UNAUTHORIZED: 'false',
+        SMTP_FROM: 'convites@pedehub.local',
+        SMTP_USER: 'mailer',
+        SMTP_PASS: 'secret',
+      }),
+    );
+
+    await directMailer.sendInvitationEmail({
+      to: 'invitee1@saas.local',
+      tenantName: 'Empresa A',
+      roleName: 'Atendente',
+      acceptUrl: 'https://admin.pedehub.local/invite?token=tok-direct',
+      expiresAt: '2026-11-30T00:00:00Z',
+    });
+    assert.ok(deliveredDirect.includes('tok-direct'));
+
+    const startTlsMailer = new TeamMailerService(
+      createConfigMap({
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(startTlsPort),
+        SMTP_SECURE: 'false',
+        SMTP_TLS_REJECT_UNAUTHORIZED: 'false',
+        SMTP_FROM: 'convites@pedehub.local',
+        SMTP_USER: 'mailer',
+        SMTP_PASS: 'secret',
+      }),
+    );
+    await startTlsMailer.sendInvitationEmail({
+      to: 'invitee2@saas.local',
+      tenantName: 'Empresa A',
+      roleName: 'Atendente',
+      acceptUrl: 'https://admin.pedehub.local/invite?token=tok-starttls',
+      expiresAt: '2026-11-30T00:00:00Z',
+    });
+    assert.ok(deliveredStartTls.includes('tok-starttls'));
+
+    // Falha de autenticação 535 deve falhar e TeamService deve limpar o convite criado
+    failNextAuth = true;
+    const db = createFakeTeamDatabase();
+    const teamService = new TeamService({ getAdminClient: () => db.client } as any, directMailer);
+    await assert.rejects(
+      () =>
+        teamService.createInvitation(TENANT_A, USERS.ownerA.id, 'owner', {
+          email: 'cleanup-test@saas.local',
+          roleCode: 'attendant',
+          storeIds: [STORE_A1],
+        }),
+      ServiceUnavailableException,
+    );
+    assert.equal(
+      db.client.teamInvitations.length,
+      0,
+      'Convite deve ser removido quando o envio SMTP falhar',
+    );
+  } finally {
+    await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
+    await new Promise<void>((resolve) => startTlsServer.close(() => resolve()));
   }
 });

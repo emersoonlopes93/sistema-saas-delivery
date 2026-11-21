@@ -35,6 +35,11 @@ jobs:
       - name: Check diff formatting
         run: git diff --check
 
+      - name: Check env templates and docs sync
+        run: |
+          node scripts/check-env-docs.cjs
+          node --test scripts/check-env-docs.test.cjs
+
       - name: Build monorepo
         run: pnpm -r run build
 
