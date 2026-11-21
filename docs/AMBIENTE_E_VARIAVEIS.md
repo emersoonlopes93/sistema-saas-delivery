@@ -1,0 +1,89 @@
+# INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
+
+> **Última auditoria:** 20/11/2026 (`main@71c31d5`)
+> **Regra permanente de desenvolvimento:** toda funcionalidade nova ou modificada deve manter os arquivos `.env.example` do serviço correspondente e `docs/AMBIENTE_E_VARIAVEIS.md` sincronizados com o código (novas variáveis, renomeações ou remoções). Use `node scripts/check-env-docs.cjs` para validar consistência automaticamente.
+> **Regra de segurança:** nunca colocar segredos em variáveis `NEXT_PUBLIC_*`, nunca commitar arquivos `.env` reais e nunca habilitar flags de integração/pagamento sem homologação prévia.
+
+---
+
+## 1. Backend (`apps/api`) — Obrigatórias por Ambiente e Módulo
+
+| Variável | Módulo / Escopo | Obrigatória | Tipo | Observações |
+| --- | --- | --- | --- | --- |
+| `NODE_ENV` | Global (`apps/api`) | Sim (`development` / `production`) | Config | Controla modo de erro, CORS e endurecimentos de produção |
+| `APP_ENV` | Global (`apps/api`) | Recomendada | Config | Usada em conjunto com `NODE_ENV` para detectar produção |
+| `PORT` | HTTP NestJS | Não (padrão `3001`) | Config | Porta de escuta da API |
+| `CORS_ORIGINS` | Segurança HTTP | **Sim em produção** | Config | Lista separada por vírgula de origens permitidas |
+| `API_PUBLIC_URL` (`PUBLIC_API_URL` legado) | Integrações / Callbacks | Recomendada em produção | Config | URL pública base da API |
+| `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / Orquestração local | Recomendada em dev | Config | URLs base da API, painel e vitrine no `.env.example` raiz |
+| `SUPABASE_URL` | Core Supabase | **Sim** | Config | URL do projeto Supabase |
+| `SUPABASE_PUBLISHABLE_KEY` (`SUPABASE_ANON_KEY` legado) | Core Supabase | **Sim** | Chave pública | Validação JWT / cliente público |
+| `SUPABASE_SECRET_KEY` (`SUPABASE_SERVICE_ROLE_KEY` legado) | Core Supabase | **Sim** | **Segredo** | Acesso administrativo (`service_role`), exclusivo do backend |
+
+### 1.1 Equipe, Convites e SMTP (`P3A` — `TeamMailerService`)
+
+| Variável | Obrigatória | Tipo | Observações |
+| --- | --- | --- | --- |
+| `TEAM_INVITE_BASE_URL` (`NEXT_PUBLIC_MERCHANT_URL` fallback) | Sim em produção (`https://`) | Config | Base do link `/invite?token=...`; padrão local `http://localhost:3000` |
+| `SMTP_HOST` | **Sim para enviar convites** | Config | Sem ela, envio falha com `503` e o convite é revertido |
+| `SMTP_PORT` | Não (padrão `587` ou `1025` em dev) | Config | Inteiro `1..65535`; porta `465` ativa TLS direto |
+| `SMTP_SECURE` | Não (`false` padrão, `true` p/ `465`) | Config | `true` = TLS direto; `false` = exige `STARTTLS` quando houver auth/produção |
+| `SMTP_TLS_REJECT_UNAUTHORIZED` | Não (`true` padrão) | Config | Nunca usar `false` em produção |
+| `SMTP_FROM` | **Sim em produção** | Config | Endereço de remetente válido (em produção não aceita `.invalid`) |
+| `SMTP_USER` / `SMTP_PASS` | Sim em provedores autenticados | **Segredo** (`PASS`) | Devem ser informados em par; autenticação só ocorre sobre TLS/STARTTLS |
+
+### 1.2 Geocodificação (`03C.5B` — `GeocodingProvider`)
+
+| Variável | Obrigatória | Tipo | Observações |
+| --- | --- | --- | --- |
+| `GEOAPIFY_API_KEY` | Somente se modo geográfico externo ativo | **Segredo** | Opcional enquanto loja opera em modo `LEGACY` |
+| `GEOAPIFY_BASE_URL` | Não (padrão `https://api.geoapify.com`) | Config | Endpoint Geoapify |
+| `GEOAPIFY_TIMEOUT_MS` | Não (padrão `3500`) | Config | Timeout em ms |
+| `GEOAPIFY_CACHE_TTL_MS` | Não (padrão `300000`) | Config | TTL do cache em memória |
+| `GEOAPIFY_STORE_RATE_LIMIT_PER_MINUTE` | Não (padrão `60`) | Config | Limite por loja |
+
+### 1.3 Hub de Integrações e 99Food (`MVP-10` — flags desligadas por padrão)
+
+| Variável | Obrigatória | Tipo | Observações |
+| --- | --- | --- | --- |
+| `INTEGRATIONS_ENCRYPTION_KEY` | **Sim se usar integrações** | **Segredo** | Chave AES-256-GCM (32 bytes hex/base64) |
+| `INTEGRATIONS_ENCRYPTION_PREVIOUS_KEYS` | Não | **Segredo** | Rotação de chaves |
+| `INTEGRATIONS_WORKER_ENABLED` | Não (`false` padrão) | Feature flag | Worker em background desligado por padrão |
+| `INTEGRATIONS_SYNC_INTERVAL_MS` | Não (`60000` padrão) | Config | Intervalo do worker |
+| `NINE9FOOD_POLLING_ENABLED` | Não (`false` padrão) | Feature flag | Polling 99Food desligado até homologação |
+| `NINE9FOOD_COURIER_ARRIVAL_ENABLED` | Não (`false` padrão) | Feature flag | Alerta de chegada de entregador |
+| `NINE9FOOD_API_BASE_URL` / `NINE9FOOD_AUTHORIZATION_API_BASE_URL` | Não (padrão oficial) | Config | URLs base 99Food |
+| `NINE9FOOD_SANDBOX_BASE_URL` / `NINE9FOOD_AUTHORIZATION_SANDBOX_BASE_URL` / `NINE9FOOD_OPENPLATFORM_BASE_URL` | Somente em sandbox | Config | Sem sandbox URL, chamadas sandbox em `live_api` são bloqueadas |
+| `NINE9FOOD_APP_ID` / `NINE9FOOD_CLIENT_ID` / `NINE9FOOD_CLIENT_SECRET` | Somente se 99Food ativo | **Segredo** (`CLIENT_SECRET`) | Também aceita aliases legados `MARKETPLACE_99FOOD_APP_ID`, `MARKETPLACE_99FOOD_CLIENT_SECRET`, `MARKETPLACE_99FOOD_API_BASE_URL`, `MARKETPLACE_99FOOD_AUTHORIZATION_API_BASE_URL` |
+
+### 1.4 Pagamentos Online Pix / Mercado Pago (`MVP-13B` — flags desligadas por padrão)
+
+| Variável | Obrigatória | Tipo | Observações |
+| --- | --- | --- | --- |
+| `PAYMENTS_ENCRYPTION_KEY` | **Sim se usar Pix online** | **Segredo** | AES-256-GCM; faz fallback para `INTEGRATIONS_ENCRYPTION_KEY` se ausente |
+| `PAYMENTS_ENCRYPTION_KEY_ID` | Não (padrão `v1`) | Config | Identificador da chave ativa |
+| `PAYMENTS_ENCRYPTION_PREVIOUS_KEYS` | Não | **Segredo** | Rotação de chaves de tokens OAuth |
+| `MERCADO_PAGO_CLIENT_ID` | Somente com Mercado Pago ativo | Config/OAuth | App ID Mercado Pago |
+| `MERCADO_PAGO_CLIENT_SECRET` | Somente com Mercado Pago ativo | **Segredo** | Client Secret OAuth |
+| `MERCADO_PAGO_REDIRECT_URI` | Somente com Mercado Pago ativo | Config | URI de callback OAuth cadastrada |
+| `MERCADO_PAGO_WEBHOOK_SECRET` | Somente com webhooks ativos | **Segredo** | Assinatura HMAC-SHA256 `x-signature` |
+| `MERCADO_PAGO_API_BASE_URL` / `MERCADO_PAGO_AUTH_BASE_URL` | Não (padrões oficiais) | Config | Endpoints API/Auth Mercado Pago |
+| `PIX_WEBHOOK_RECOVERY_LIMIT` | Não (`50` padrão) | Config | Lote do runner de recuperação `pix-webhook-recovery.runner.ts` |
+
+### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)
+
+- `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH` (`false` obrigatório em produção)
+- `GEO_HARNESS_DETERMINISTIC_GEOCODER`, `GEO_HARNESS_GEOCODER_OFFLINE`, `MVP13B_TEST_HOOKS`, `MVP13B_TEST_HOOK_DIR`, `MVP13B_TEST_HOOK_NONCE`, `MVP13B_TEST_HOOK_POINT`
+
+---
+
+## 2. Frontends (`apps/merchant-web` e `apps/storefront`) — Somente Variáveis Públicas
+
+| App | Variável | Obrigatória | Observações |
+| --- | --- | --- | --- |
+| `merchant-web` | `NEXT_PUBLIC_SUPABASE_URL` | **Sim** | URL pública Supabase |
+| `merchant-web` | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` legado) | **Sim** | Chave pública (nunca `secret`/`service_role`) |
+| `merchant-web` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API (ex.: `http://localhost:3001/api`) |
+| `merchant-web` | `NEXT_PUBLIC_STOREFRONT_URL` | Recomendada | URL pública da vitrine |
+| `merchant-web` | `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED` / `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` | Não (`false` padrão) | Estilo de mapa público (nunca colocar API key privada) |
+| `storefront` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API pública |
