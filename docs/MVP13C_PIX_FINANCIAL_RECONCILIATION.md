@@ -1,7 +1,7 @@
 # MVP-13C — Conciliação Financeira Pix (Incrementos 1 e 2 — Local)
 
-**Branch:** `feat/mvp13c-pix-financial-reconciliation` (sincronizada com `main@5cd383a1d3c17da5cac512fca159ec5d664819dc` após PR #28)
-**Estado:** Publicado no **Draft PR #27** (sem merge); **migration #36 aplicada exclusivamente no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, `36/36`)** após backup lógico recuperável; API do Dokploy ainda não atualizada.
+**Branch:** `main@f4076a58db12439979ead04c6eec56ab27b01333` (PR **#27** integrado)
+**Estado:** Código integrado na `main`; **migration #36 aplicada exclusivamente no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, `36/36`)**; frontend Vercel implantado com painel oculto; **API do Dokploy aguarda implantação manual**.
 **Ativação:** Todos os recursos Pix online, split, 99Food e workers remotos permanecem **desativados por padrão**; painel web protegido por `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=false` e homologação sandbox do Mercado Pago pendente.
 
 ---
