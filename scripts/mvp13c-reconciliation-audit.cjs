@@ -343,7 +343,76 @@ const sqlScalar = input =>
       throw Error('Store summary aggregation check failed: ' + JSON.stringify(store1Summary));
     }
 
-    console.log('MVP13C_RECONCILIATION_AUDIT_PASS migrations=36 concurrency=1_fresh_1_replay divergence=-49 partial_refund_null_fee=preserved full_refund_reversed=20 reports=idempotent_quarantine_recovery provenance=hardened ledger_dedup=verified');
+    // 10. Refund reversals MUST NOT pollute settlement commission deduplication:
+    // (a) Settlement -> partial refund -> new settlement evidence (no duplicate settled)
+    // (b) Settlement -> full refund -> replay with distinct reference (no duplicate settled)
+    // (c) Refund confirmed BEFORE first settlement -> first settlement posts exact 20 (not 40!)
+    // (d) Concurrent refund_online_pix_charge + reconcile_online_pix_settlement
+    sql(`
+      INSERT INTO public.orders(id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status) VALUES
+        ('aaaa0007-0000-4000-8000-000000000007','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',7,gen_random_uuid(),repeat('7',64),'storefront','pickup','Cli 7','11999990007',4000,4000,'pix','pending'),
+        ('aaaa0008-0000-4000-8000-000000000008','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',8,gen_random_uuid(),repeat('8',64),'storefront','pickup','Cli 8','11999990008',4000,4000,'pix','pending'),
+        ('aaaa0009-0000-4000-8000-000000000009','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',9,gen_random_uuid(),repeat('9',64),'storefront','pickup','Cli 9','11999990009',4000,4000,'pix','pending');
+      INSERT INTO public.payment_records(id,tenant_id,order_id,method,status,amount_cents) VALUES
+        ('bbbb0007-0000-4000-8000-000000000007','11111111-1111-4111-8111-111111111111','aaaa0007-0000-4000-8000-000000000007','pix','pending',4000),
+        ('bbbb0008-0000-4000-8000-000000000008','11111111-1111-4111-8111-111111111111','aaaa0008-0000-4000-8000-000000000008','pix','pending',4000),
+        ('bbbb0009-0000-4000-8000-000000000009','11111111-1111-4111-8111-111111111111','aaaa0009-0000-4000-8000-000000000009','pix','pending',4000);
+      INSERT INTO public.payment_charges(id,tenant_id,store_id,order_id,payment_record_id,provider_code,provider_charge_id,idempotency_key,gross_cents,status,split_strategy,commission_cents,merchant_net_cents,commission_snapshot,receiving_account_id) VALUES
+        ('cccc0007-0000-4000-8000-000000000007','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','aaaa0007-0000-4000-8000-000000000007','bbbb0007-0000-4000-8000-000000000007','mercado_pago','mp-c7','idem-c7',4000,'pending','ledger_receivable',20,3980,'{"ruleId":"pix_default_fixed","ruleVersion":1,"feeCents":20}'::jsonb,'seller-t1'),
+        ('cccc0008-0000-4000-8000-000000000008','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','aaaa0008-0000-4000-8000-000000000008','bbbb0008-0000-4000-8000-000000000008','mercado_pago','mp-c8','idem-c8',4000,'pending','ledger_receivable',20,3980,'{"ruleId":"pix_default_fixed","ruleVersion":1,"feeCents":20}'::jsonb,'seller-t1'),
+        ('cccc0009-0000-4000-8000-000000000009','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','aaaa0009-0000-4000-8000-000000000009','bbbb0009-0000-4000-8000-000000000009','mercado_pago','mp-c9','idem-c9',4000,'pending','ledger_receivable',20,3980,'{"ruleId":"pix_default_fixed","ruleVersion":1,"feeCents":20}'::jsonb,'seller-t1');
+      SELECT public.confirm_online_pix_charge('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0007-0000-4000-8000-000000000007','mp-c7',4000,'approved',NULL,now(),true,'accrued');
+      SELECT public.confirm_online_pix_charge('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0008-0000-4000-8000-000000000008','mp-c8',4000,'approved',NULL,now(),true,'accrued');
+      SELECT public.confirm_online_pix_charge('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0009-0000-4000-8000-000000000009','mp-c9',4000,'approved',NULL,now(),true,'accrued');
+
+      -- (a) c7: settlement -> partial refund -> new settlement evidence
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0007-0000-4000-8000-000000000007','mercado_pago','mp-c7','stl-c7-1','provider_settlement_report',repeat('a',64),4000,40,20,3940,'2026-11-20T21:00:00Z');
+      SELECT public.refund_online_pix_charge('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0007-0000-4000-8000-000000000007',2000,'Estorno parcial c7','refunded',NULL,now(),NULL,true);
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0007-0000-4000-8000-000000000007','mercado_pago','mp-c7','stl-c7-2','provider_settlement_report',repeat('b',64),4000,40,20,3940,'2026-11-20T21:05:00Z');
+
+      -- (b) c3 (already fully refunded with reversed=20): settle with 20, then replay with another reference -> must stay 20 (never 40!)
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0003-0000-4000-8000-000000000003','mercado_pago','mp-c3','stl-c3-replay-ref','provider_settlement_report',repeat('c',64),4000,40,20,3960,'2026-11-20T21:05:00Z');
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0003-0000-4000-8000-000000000003','mercado_pago','mp-c3','stl-c3-replay-ref-2','provider_settlement_report',repeat('f',64),4000,40,20,3960,'2026-11-20T21:06:00Z');
+
+      -- (c) c8: full refund BEFORE first settlement -> first settlement must post 20 (not 40!)
+      SELECT public.refund_online_pix_charge('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0008-0000-4000-8000-000000000008',4000,'Estorno total antes da liquidação','refunded',NULL,now(),NULL,true);
+      SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0008-0000-4000-8000-000000000008','mercado_pago','mp-c8','stl-c8-1','provider_settlement_report',repeat('d',64),4000,40,20,3940,'2026-11-20T21:10:00Z');
+    `);
+
+    // (d) Concurrent refund + settlement on c9
+    await Promise.all([
+      execAsync('docker', [
+        'exec', '-i', name, 'psql', '-X', '-tA', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'audit', '-c',
+        `SELECT public.refund_online_pix_charge('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0009-0000-4000-8000-000000000009',4000,'Estorno concorrente c9','refunded',NULL,now(),NULL,true);`,
+      ]),
+      execAsync('docker', [
+        'exec', '-i', name, 'psql', '-X', '-tA', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'audit', '-c',
+        `SELECT public.reconcile_online_pix_settlement('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','cccc0009-0000-4000-8000-000000000009','mercado_pago','mp-c9','stl-c9-conc','provider_settlement_report',repeat('e',64),4000,40,20,3940,'2026-11-20T21:15:00Z');`,
+      ]),
+    ]);
+
+    const refundLedgerCheck = JSON.parse(sqlScalar(`
+      SELECT json_build_object(
+        'c7_settled', (SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0007-0000-4000-8000-000000000007' AND entry_type='settled'),
+        'c7_reversed', (SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0007-0000-4000-8000-000000000007' AND entry_type='reversed'),
+        'c3_settled', (SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0003-0000-4000-8000-000000000003' AND entry_type='settled'),
+        'c8_settled', (SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0008-0000-4000-8000-000000000008' AND entry_type='settled'),
+        'c9_settled', (SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0009-0000-4000-8000-000000000009' AND entry_type='settled'),
+        'c9_reversed', (SELECT COALESCE(SUM(amount_cents),0) FROM public.platform_commission_entries WHERE charge_id='cccc0009-0000-4000-8000-000000000009' AND entry_type='reversed')
+      );
+    `));
+    if (
+      refundLedgerCheck.c7_settled !== 20 ||
+      refundLedgerCheck.c7_reversed !== 0 ||
+      refundLedgerCheck.c3_settled !== 20 ||
+      refundLedgerCheck.c8_settled !== 20 ||
+      refundLedgerCheck.c9_settled !== 20 ||
+      refundLedgerCheck.c9_reversed !== 20
+    ) {
+      throw Error('Refund vs settlement separation check failed: ' + JSON.stringify(refundLedgerCheck));
+    }
+
+    console.log('MVP13C_RECONCILIATION_AUDIT_PASS migrations=36 concurrency=1_fresh_1_replay divergence=-49 partial_refund_null_fee=preserved full_refund_reversed=20 reports=idempotent_quarantine_recovery provenance=hardened ledger_dedup=verified refund_sep=verified');
   } finally {
     if (created) {
       try { run(['rm', '-f', name]); } catch { }

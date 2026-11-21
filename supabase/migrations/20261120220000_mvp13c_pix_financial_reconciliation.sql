@@ -357,11 +357,32 @@ BEGIN
   END IF;
 
   -- Deduplicação econômica no ledger para comissão efetivamente liquidada:
-  -- só lança delta positivo ('settled') ou reversão ('reversed') em ajuste real.
+  -- exclui reversões de estorno ('commission:...:reversed:...' / refund_online_pix_charge)
+  -- considerando somente lançamentos de conciliação/ajuste ('reconcile:<charge_id>:settled:%' e ':settled_adj:%').
   IF p_settled_platform_commission_cents IS NOT NULL THEN
     SELECT
-      COALESCE(SUM(CASE WHEN entry_type = 'settled' THEN amount_cents ELSE 0 END), 0)
-      - COALESCE(SUM(CASE WHEN entry_type = 'reversed' THEN amount_cents ELSE 0 END), 0)
+      COALESCE(
+        SUM(
+          CASE
+            WHEN entry_type = 'settled'
+                 AND idempotency_key LIKE 'reconcile:' || v_charge.id::text || ':settled:%'
+              THEN amount_cents
+            ELSE 0
+          END
+        ),
+        0
+      )
+      - COALESCE(
+        SUM(
+          CASE
+            WHEN entry_type = 'reversed'
+                 AND idempotency_key LIKE 'reconcile:' || v_charge.id::text || ':settled_adj:%'
+              THEN amount_cents
+            ELSE 0
+          END
+        ),
+        0
+      )
     INTO v_posted_settled_net
     FROM public.platform_commission_entries
     WHERE tenant_id = p_tenant_id
