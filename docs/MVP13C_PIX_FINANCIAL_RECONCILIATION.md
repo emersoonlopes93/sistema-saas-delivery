@@ -1,4 +1,4 @@
-# MVP-13C — Conciliação Financeira Pix (Incrementos 1 e 2 — Local)
+# MVP-13C — Conciliação Financeira Pix (Integrado na `main` + Migration #36 no DEV)
 
 **Branch:** `main@f4076a58db12439979ead04c6eec56ab27b01333` (PR **#27** integrado)
 **Estado:** Código integrado na `main`; **migration #36 aplicada exclusivamente no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, `36/36`)**; frontend Vercel implantado com painel oculto; **API do Dokploy aguarda implantação manual**.
