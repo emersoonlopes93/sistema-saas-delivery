@@ -1,5 +1,22 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
+
+Implementado na branch `feat/mvp15-saas-control-plane` (base `main@00d57bb`, sem merge na `main` e **sem promoção da migration #38 para o Supabase DEV**). Todas as flags de cobrança externa automática e split Pix permanecem desativadas por padrão (`false`).
+
+- **Contratos & Motor Comercial (`@saas/contracts`):**
+  - Expansão retrocompatível de `monetization.ts`, `entitlements.ts` e `saas-admin.ts`: modelos `free`, `fixed`, `revenue_tier_hybrid` e `hybrid_composed` (mensalidade base + faixas + excedentes por uso + add-ons), motor detalhado de faturamento elegível com deduplicação por `orderId`, componentes configuráveis (frete, descontos, taxas, reembolsos, fuso comercial), limites quantitativos e política de MFA (`aal2`) para operações privilegiadas.
+- **Migration #38 (`supabase/migrations/20261122180000_mvp15_saas_control_plane.sql`):**
+  - 14 tabelas com RLS estrita e `REVOKE ALL FROM PUBLIC, anon, authenticated`: `platform_users`, `platform_user_invitations`, `platform_settings`, `plan_versions` (com backfill v1 dos planos existentes), `subscription_addons`, `subscription_events`, `saas_revenue_statements`, `saas_invoices`, `saas_invoice_lines`, `support_tickets`, `support_ticket_messages`, `support_ticket_attachments` (+ bucket privado `support-attachments`), `support_access_grants` (segregação `CHECK` contra autoaprovação) e `platform_audit_logs`.
+  - Evolução aditiva de `subscriptions` (ciclo `trialing`, `active`, `grace`, `past_due`, `suspended`, `canceled` + trigger preservando `complete_onboarding`) e RPCs atômicas `SECURITY DEFINER` (`generate_saas_invoice_atomic` com advisory lock e revisões imutáveis, `approve_support_access_grant_atomic`).
+- **Backend (`PlatformAdminModule`, `SupportModule`, `EntitlementsModule`):**
+  - `PlatformAuthGuard` e `PlatformPermissionsGuard` com isolamento estrito do Control Plane (rejeita `super_admin` de tenant, revoga sessões por `session_revoked_after`, exige `aal2` em ações privilegiadas e oculta dados financeiros do papel `support`).
+  - Endpoints `/api/platform/*`, `/api/support/*` (acessível mesmo com assinatura restrita/inadimplente, com validação de anexos por magic bytes) e `/api/billing/subscription-overview`.
+- **Aplicação Super Admin (`apps/platform-admin`) e Painel (`apps/merchant-web`):**
+  - Nova app Next.js `apps/platform-admin` (Dashboard, Tenants e Lojas, Planos e Versões, Billing e Memória de Cálculo, Financeiro SaaS + Regras Pix, Central de Suporte + Grants Temporários, Equipe Interna, Auditoria, Configurações e MFA TOTP).
+  - Novas áreas no `apps/merchant-web`: **Ajuda e Suporte** (`/support`, `/support/[ticketId]`) e **Plano e Assinatura** (`/settings/billing`).
+- **Documentação:** `docs/MVP15_SAAS_CONTROL_PLANE.md`.
+
 ## MVP-14 — Impressão Térmica ESC/POS e Agente Local Windows (Implementado localmente em `feat/mvp14-thermal-printing` — 22/11/2026)
 
 Implementado na branch `feat/mvp14-thermal-printing` (sem merge na `main` e **sem promoção da migration #37 para o Supabase DEV**). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.

@@ -6,6 +6,7 @@ import {
   ArrowRight,
   Building2,
   Clock,
+  CreditCard,
   Palette,
   Printer,
   Settings2,
@@ -195,6 +196,39 @@ export default function SettingsHubPage() {
               <CardContent className="flex h-full flex-col justify-between p-6">
                 <div><div className="flex items-center justify-between gap-3"><span className="grid h-12 w-12 place-items-center rounded-xl bg-violet-500/10 text-violet-600"><Clock className="h-6 w-6" /></span><Badge variant="outline">Operação</Badge></div><h2 className="mt-4 text-lg font-semibold">Horários de funcionamento</h2><p className="mt-1.5 text-sm text-muted-foreground">Turnos, pausas, feriados e abertura, fechamento ou pausa manual da unidade.</p></div>
                 <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground"><span>Autoridade no servidor</span><span className="flex items-center gap-1 text-violet-600 group-hover:underline">Gerenciar<ArrowRight className="h-3.5 w-3.5" /></span></div>
+              </CardContent>
+            </Card>
+          </Link>
+        )}
+
+        {can(Permissions.TENANT_VIEW) && (
+          <Link
+            href="/settings/billing"
+            className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          >
+            <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+              <CardContent className="flex h-full flex-col justify-between p-6">
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
+                      <CreditCard className="h-6 w-6" />
+                    </span>
+                    <Badge variant="outline">Assinatura SaaS</Badge>
+                  </div>
+                  <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                    Plano e assinatura
+                  </h2>
+                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                    Recursos contratados, faturamento elegível apurado e histórico de faturas SaaS.
+                  </p>
+                </div>
+                <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground">
+                  <span>Control Plane SaaS</span>
+                  <span className="flex items-center gap-1 text-primary group-hover:underline">
+                    Visualizar
+                    <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                  </span>
+                </div>
               </CardContent>
             </Card>
           </Link>

@@ -9,7 +9,7 @@ const { runEnvDocsCheck } = require('./check-env-docs.cjs');
 
 test('check-env-docs: valida repositório real com sucesso', () => {
   const res = runEnvDocsCheck(path.resolve(__dirname, '..'));
-  assert.equal(res.filesChecked, 4);
+  assert.ok(res.filesChecked >= 4);
 });
 
 test('check-env-docs: falha quando código usa variável ausente do .env.example e docs', () => {

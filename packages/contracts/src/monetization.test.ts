@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateMonthlyInvoice,
+  computeDetailedEligibleRevenue,
   computeEligibleRevenue,
+  getCompetenceBoundsUtc,
   planVersionSchema,
   resolvePlanChange,
   resolveSubscriptionAccess,
   selectRevenueTier,
   summarizePlatformRevenue,
   toCompetence,
+  type DetailedRevenueOrderRow,
   type EligibleRevenueRule,
   type PlanVersion,
   type RevenueOrderRow,
@@ -110,4 +113,124 @@ test('MVP-13A lifecycle: trial, grace, suspension and plan changes', () => {
   assert.deepEqual(resolvePlanChange({ currentMonthlyFeeCents: 100, nextMonthlyFeeCents: 200, periodEnd, now }).effectiveAt, now);
   const down = resolvePlanChange({ currentMonthlyFeeCents: 200, nextMonthlyFeeCents: 100, periodEnd, now });
   assert.deepEqual([down.direction, down.effectiveAt, down.prorationDefined], ['downgrade', periodEnd, false]);
+});
+
+
+test('MVP-15 hybrid composed plan: base fee + revenue tier + usage overage + add-on + pix commission', () => {
+  const composed = planVersionSchema.parse({
+    planCode: 'synthetic_composed',
+    version: 2,
+    model: 'hybrid_composed',
+    effectiveFrom,
+    baseFeeCents: 1000,
+    tiers: [
+      { fromCents: 0, upToCents: 50_000, monthlyFeeCents: 500 },
+      { fromCents: 50_000, upToCents: null, monthlyFeeCents: 1500 },
+    ],
+    usageRules: [
+      { metric: 'orders', includedQuantity: 100, unitOverageCents: 25 },
+      { metric: 'stores', includedQuantity: 1, unitOverageCents: 2000 },
+    ],
+    addOns: [{ code: 'kds_pro', name: 'KDS Pro', monthlyFeeCents: 900, moduleKey: 'kds' }],
+    moduleKeys: ['core_saas', 'catalog', 'orders'],
+  });
+
+  const inv = calculateMonthlyInvoice({
+    tenantId: 'tenant-1',
+    competence: '2026-11',
+    plan: composed,
+    eligibleRevenueCents: 50_000,
+    activeAddOnCodes: ['kds_pro'],
+    usageMetrics: { orders: 120, stores: 2 },
+    pixCommissionCents: 400,
+  });
+
+  assert.deepEqual(
+    inv.lines.map((l) => [l.lineCategory, l.amountCents]),
+    [
+      ['base_fee', 1000],
+      ['tier_fee', 1500],
+      ['usage_overage', 500], // (120 - 100) * 25
+      ['usage_overage', 2000], // (2 - 1) * 2000
+      ['addon_fee', 900],
+      ['pix_commission', 400],
+    ],
+  );
+  assert.equal(inv.subtotalCents, 6300);
+});
+
+test('MVP-15 detailed eligible revenue: deduplicates orders, handles fees/discounts/refunds and competence bounds', () => {
+  const rows: DetailedRevenueOrderRow[] = [
+    {
+      orderId: 'o-1',
+      storeId: 's-1',
+      origin: 'storefront',
+      status: 'delivered',
+      subtotalCents: 5000,
+      deliveryFeeCents: 700,
+      discountCents: 500,
+      paymentFeeCents: 100,
+      totalCents: 5200,
+      refundedCents: 200,
+    },
+    // Duplicate of o-1 must not be counted twice
+    {
+      orderId: 'o-1',
+      storeId: 's-1',
+      origin: 'storefront',
+      status: 'delivered',
+      subtotalCents: 5000,
+      deliveryFeeCents: 700,
+      discountCents: 500,
+      paymentFeeCents: 100,
+      totalCents: 5200,
+      refundedCents: 200,
+    },
+    {
+      orderId: 'o-2',
+      storeId: 's-2',
+      origin: '99food',
+      status: 'delivered',
+      subtotalCents: 4000,
+      deliveryFeeCents: 0,
+      discountCents: 0,
+      totalCents: 4000,
+      refundedCents: 0,
+    },
+    {
+      orderId: 'o-3',
+      storeId: 's-1',
+      origin: 'pos',
+      status: 'canceled',
+      subtotalCents: 3000,
+      deliveryFeeCents: 0,
+      discountCents: 0,
+      totalCents: 3000,
+      refundedCents: 0,
+    },
+  ];
+
+  const net = computeDetailedEligibleRevenue(rows, {
+    includedOrigins: ['storefront', 'pos', 'marketplace'],
+    includedStatuses: ['delivered'],
+    includeDeliveryFee: false,
+    subtractDiscounts: true,
+    deductPaymentFees: true,
+    subtractRefunds: true,
+    calculationMode: 'net_eligible',
+    timezone: 'America/Sao_Paulo',
+  });
+
+  // o-1: 5000 - 500 (discount) - 100 (fee) - 200 (refund) = 4200
+  // o-2: 4000 (99food matched via 'marketplace')
+  assert.equal(net.eligibleCents, 8200);
+  assert.equal(net.deduplicatedCount, 1);
+  assert.equal(net.includedOrderCount, 2);
+  assert.equal(net.excludedOrderCount, 2);
+  assert.deepEqual(net.byStore, { 's-1': 4200, 's-2': 4000 });
+  assert.deepEqual(net.byOrigin, { storefront: 4200, '99food': 4000 });
+
+  const bounds = getCompetenceBoundsUtc('2026-11', 'America/Sao_Paulo');
+  assert.equal(bounds.startUtc.toISOString(), '2026-11-01T03:00:00.000Z');
+  assert.equal(bounds.endExclusiveUtc.toISOString(), '2026-12-01T03:00:00.000Z');
 });
