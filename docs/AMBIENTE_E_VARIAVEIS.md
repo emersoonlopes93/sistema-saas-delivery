@@ -106,10 +106,29 @@ Todas as variáveis abaixo rodam exclusivamente na estação local da loja (Wind
 | `PRINT_AGENT_DESTINATION` | Não | *(vazio)* | Filtro opcional de destino (`kitchen`, `counter`, `cashier`, `dispatch`) |
 | `PRINT_AGENT_STATE_DIR` | Não | `~/.pedehub-print-agent` | Diretório para diário diagnóstico (`agent-journal.jsonl`) e saída do simulador |
 
+---
+
+## 4. Financial API Automática da 99Food (`apps/api` — MVP-10.5)
+
+Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e permanecem **desligadas por padrão**.
+
+| Variável | Obrigatória | Padrão | Descrição |
+| --- | --- | --- | --- |
+| `NINE9FOOD_FINANCIAL_API_ENABLED` | Não | `false` | Habilita endpoints e worker da Financial API oficial da 99Food |
+| `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED` | Não | `false` | Habilita agendamento automático por atividade de pedido e janela periódica |
+| `NINE9FOOD_FINANCIAL_API_BASE_URL` | Não | *(usa `getBaseUrl`)* | Override explícito da URL base da Financial API (útil em mock/homologação) |
+| `NINE9FOOD_FINANCIAL_CONTRACT_VERSION` | Não | `v3` | Versão do contrato da Financial API exigida pela política de sync |
+| `NINE9FOOD_FINANCIAL_HTTP_TIMEOUT_MS` | Não | `15000` | Timeout HTTP por requisição à 99Food (`2000–60000` ms) |
+| `NINE9FOOD_FINANCIAL_PAGE_SIZE` | Não | `200` | Tamanho de página para Bill Data e Settlements (`10–200`) |
+| `NINE9FOOD_FINANCIAL_HOT_LOOKBACK_DAYS` | Não | `3` | Janela em dias para sync automático após atividade de pedido (`1–31`) |
+| `NINE9FOOD_FINANCIAL_HOT_CADENCE_MS` | Não | `900000` | Janela de coalescing para `order_activity` (15 min padrão) |
+| `NINE9FOOD_FINANCIAL_RECON_LOOKBACK_DAYS` | Não | `31` | Janela em dias para reconciliação periódica (`1–31`) |
+| `NINE9FOOD_FINANCIAL_RECON_CADENCE_MS` | Não | `21600000` | Janela de coalescing para `scheduled` (6 h padrão) |
+| `NINE9FOOD_FINANCIAL_SYNC_LEASE_SECONDS` | Não | `120` | Duração do lease durável na fila `marketplace_financial_sync_runs` (`30–600` s) |
 
 ---
 
-## 4. Control Plane Super Admin SaaS (`apps/platform-admin` e `apps/api` — MVP-15)
+## 5. Control Plane Super Admin SaaS (`apps/platform-admin` e `apps/api` — MVP-15)
 
 | Escopo | Variável | Obrigatória | Padrão | Observações |
 | --- | --- | --- | --- | --- |

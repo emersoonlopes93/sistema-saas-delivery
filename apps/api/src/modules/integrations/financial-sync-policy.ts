@@ -34,3 +34,39 @@ export function planFinancialSync(request: FinancialSyncRequest, authorization: 
     requiresDurableLease: true, requiresFencing: true, source: 'official_financial_api' as const,
   };
 }
+
+export interface Nine9FoodFinancialRuntimeConfig {
+  featureEnabled: boolean;
+  autoSyncEnabled: boolean;
+  contractVersion: string;
+  httpTimeoutMs: number;
+  pageSize: number;
+  hotLookbackDays: number;
+  hotCadenceMs: number;
+  reconLookbackDays: number;
+  reconCadenceMs: number;
+  leaseSeconds: number;
+}
+
+function readBoundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.trunc(n), min), max);
+}
+
+export function getNine9FoodFinancialRuntimeConfig(): Nine9FoodFinancialRuntimeConfig {
+  return {
+    featureEnabled: process.env.NINE9FOOD_FINANCIAL_API_ENABLED === 'true',
+    autoSyncEnabled:
+      process.env.NINE9FOOD_FINANCIAL_API_ENABLED === 'true' &&
+      process.env.NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED === 'true',
+    contractVersion: process.env.NINE9FOOD_FINANCIAL_CONTRACT_VERSION?.trim() || 'v3',
+    httpTimeoutMs: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_HTTP_TIMEOUT_MS, 15_000, 2_000, 60_000),
+    pageSize: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_PAGE_SIZE, 200, 10, 200),
+    hotLookbackDays: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_HOT_LOOKBACK_DAYS, 3, 1, 31),
+    hotCadenceMs: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_HOT_CADENCE_MS, 900_000, 60_000, 86_400_000),
+    reconLookbackDays: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_RECON_LOOKBACK_DAYS, 31, 1, 31),
+    reconCadenceMs: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_RECON_CADENCE_MS, 21_600_000, 300_000, 86_400_000),
+    leaseSeconds: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_SYNC_LEASE_SECONDS, 120, 30, 600),
+  };
+}

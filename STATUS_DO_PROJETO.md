@@ -2,7 +2,7 @@
 
 ## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
 
-Implementado na branch `feat/mvp15-saas-control-plane` (PR #33, base `main@00d57bb`, sem merge na `main` e **sem promoção para o Supabase DEV**). Em convivência com o **MVP-10.5 (`20261122120000_mvp10_5_99food_financial_api.sql`, PR #32)**, não há colisão de timestamps: `20261122180000_mvp15_saas_control_plane.sql` corresponde à **migration #39** na ordem cronológica combinada (totalizando 39 migrations após integração de ambos os PRs), preservando o nome de arquivo já publicado. Todas as flags de cobrança externa automática e split Pix permanecem desativadas por padrão (`false`).
+Implementado na branch `feat/mvp15-saas-control-plane` (PR #33, base sincronizada com `main@7c8e734`, ainda sem merge na `main` e **sem promoção para o Supabase DEV**). Em convivência com o **MVP-10.5 (`20261122120000_mvp10_5_99food_financial_api.sql`, PR #32)**, não há colisão de timestamps: `20261122180000_mvp15_saas_control_plane.sql` corresponde à **migration #39** na ordem cronológica combinada (totalizando 39 migrations após integração de ambos os PRs), preservando o nome de arquivo já publicado. Todas as flags de cobrança externa automática e split Pix permanecem desativadas por padrão (`false`).
 
 - **Contratos & Motor Comercial (`@saas/contracts`):**
   - Expansão retrocompatível de `monetization.ts`, `entitlements.ts` e `saas-admin.ts`: modelos `free`, `fixed`, `revenue_tier_hybrid` e `hybrid_composed` (mensalidade base + faixas + excedentes por uso + add-ons), motor detalhado de faturamento elegível com deduplicação por `orderId`, escolha explícita de evento de competência (`competenceEvent`: `'order_created'` ou `'payment_confirmed'`, com política versionada `unconfirmedPaymentTimestampPolicy` excluindo legados sem timestamp autoritativo para reconciliação por padrão), componentes configuráveis (frete, descontos, taxas, reembolsos, fuso comercial), limites quantitativos, exigência de `manualEvidenceRef` em baixa manual (`mark_paid`) e política de MFA (`aal2`) obrigatória em operações privilegiadas independentemente de ambiente ou flags locais.
@@ -17,9 +17,21 @@ Implementado na branch `feat/mvp15-saas-control-plane` (PR #33, base `main@00d57
   - Novas áreas no `apps/merchant-web`: **Ajuda e Suporte** (`/support`, `/support/[ticketId]`) e **Plano e Assinatura** (`/settings/billing`).
 - **Documentação:** `docs/MVP15_SAAS_CONTROL_PLANE.md`.
 
-## MVP-14 — Impressão Térmica ESC/POS e Agente Local Windows (Implementado localmente em `feat/mvp14-thermal-printing` — 22/11/2026)
+## MVP-10.5 — Financial API Automática da 99Food (Integrado na `main@7c8e734` — 22/11/2026)
 
-Implementado na branch `feat/mvp14-thermal-printing` (sem merge na `main` e **sem promoção da migration #37 para o Supabase DEV**). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.
+Integrado na `main@7c8e734e065414b36f1a7e13b0d6a254fb2d2ca3` pela PR #32 (**sem promoção das migrations #37/#38 para o Supabase DEV** e com flags `NINE9FOOD_FINANCIAL_API_ENABLED=false` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false` por padrão).
+
+- **Migration #38 (`supabase/migrations/20261122120000_mvp10_5_99food_financial_api.sql`):**
+  - Colunas aditivas de autorização financeira isolada em `integration_connections` (sem misturar com o token OAuth operacional da loja).
+  - Tabelas `marketplace_financial_bill_entries` (IDs lossless + centavos `bigint` assinados), `marketplace_financial_bill_revisions` (histórico imutável), `marketplace_financial_settlements` (`bank_confirmed boolean NOT NULL DEFAULT false CHECK (bank_confirmed = false)`), `marketplace_financial_settlement_day_payments` e fila durável `marketplace_financial_sync_runs` (coalescing, single-active-processing, lease, fencing, checkpoints por janela/página e `dead_letter`).
+  - RLS estrita + privilégios revogados para `PUBLIC`/`anon`/`authenticated` + 9 RPCs `SECURITY DEFINER` restritas a `service_role` + trigger de associação tardia de pedidos por `(tenant_id, store_id, external_provider='99food', external_order_id)`.
+- **Backend (`apps/api/src/modules/integrations/`):** `Food99FinancialTokenService` (single-flight `/v3/auth/authtoken/signIn`), `Food99FinancialClientService` (parser JSON lossless, janelas de 31 dias / limite 3 meses, paginação 200, retry 401, proteção HTML/XML e páginas vazias), `Food99FinancialReconciliationService`, `Food99FinancialController` (`/api/finance/marketplaces/99food/*`) e hooks no `IntegrationsService` (`runBackgroundTick` + `order_activity` não-bloqueante).
+- **Frontend (`apps/merchant-web`):** painel `Food99FinancialPanel` montado em `/finance/reconciliation`, destacando explicitamente `Processado ≠ Confirmado em Banco` (`bankConfirmed: false` / `R$ 0,00` sem evidência bancária), composição do repasse por `dayPaymentIds`, filtros e RBAC (`FINANCE_VIEW` / `FINANCE_MANAGE`).
+- **Documentação:** `docs/MVP10_5_99FOOD_FINANCIAL_API.md`.
+
+## MVP-14 — Impressão Térmica ESC/POS e Agente Local Windows (Integrado na `main@00d57bb` — 22/11/2026)
+
+PR **#31** integrado na `main@00d57bb494943fe0b07b5934b0b221891677d063`; **migration #37 ainda pendente de promoção no Supabase Cloud DEV** (`zuysaglsyixtxszmrlex` permanece em 36/36). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.
 
 - **Contratos, Permissões e Motor ESC/POS (`@saas/contracts`, `@saas/permissions`):**
   - Permissões `printing:view`, `printing:print`, `printing:manage` isolando cozinha/caixa/atendimento (podem visualizar/imprimir/reimprimir), gestão (`owner`/`admin`/`manager`/`super_admin`) e bloqueio total para `driver`.

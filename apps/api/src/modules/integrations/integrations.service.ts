@@ -35,6 +35,7 @@ import {
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { PrintingService } from '../printing/printing.service.js';
+import { Food99FinancialReconciliationService } from './food99-financial-reconciliation.service.js';
 import { IntegrationCatalogResolver } from './integration-catalog-resolver.js';
 import {
   decryptIntegrationSecret,
@@ -97,6 +98,7 @@ export class IntegrationsService {
     private readonly nine9Food: Nine9FoodAdapter,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly printing?: PrintingService,
+    @Optional() private readonly food99Financial?: Food99FinancialReconciliationService,
   ) { }
 
   private get db() {
@@ -3528,6 +3530,11 @@ export class IntegrationsService {
           actorUserId: params.actorUserId,
           autoAcceptOverride: params.autoAcceptOverride,
         });
+        void this.food99Financial?.enqueueOrderActivityAutoSync(
+          tenantId,
+          storeId,
+          String(conn.id),
+        );
         return importRes;
       }
 
@@ -4763,6 +4770,15 @@ export class IntegrationsService {
       }
 
       await this.notifications?.reconcilePendingMarketplaceCourierArrivalsSafe();
+
+      try {
+        await this.food99Financial?.enqueueScheduledReconciliationAutoSync();
+        await this.food99Financial?.processNextSyncRun('integrations-sync-worker');
+      } catch (err) {
+        this.logger.warn(
+          `Erro não bloqueante no tick financeiro 99Food: ${err instanceof Error ? err.message : 'erro_desconhecido'}`,
+        );
+      }
 
       return { jobsProcessed, pollsExecuted };
     } finally {
