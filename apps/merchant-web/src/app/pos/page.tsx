@@ -47,6 +47,7 @@ import type {
 import { formatCurrencyBRL } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
+import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import { apiClient } from '@/lib/api-client';
 
 const formatCentsBRL = (cents: number) => formatCurrencyBRL(cents / 100);
@@ -726,7 +727,19 @@ export default function PosPage() {
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {can(Permissions.PRINTING_PRINT) && tenantId && storeId && (
+                <PrintActionButton
+                  mode="order"
+                  targetId={lastOrder.id}
+                  tenantId={tenantId}
+                  storeId={storeId}
+                  destination="counter"
+                  documentType="counter_receipt"
+                  label="Imprimir cupom"
+                  data-testid="pos-print-receipt-button"
+                />
+              )}
               <Link href="/orders">
                 <Button variant="outline" size="sm">
                   Ver na Central

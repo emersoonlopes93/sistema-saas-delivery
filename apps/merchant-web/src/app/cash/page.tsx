@@ -38,6 +38,7 @@ import type {
 } from '@saas/contracts';
 import { formatCurrencyCentsBRL } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
 
@@ -664,6 +665,7 @@ export default function CashPage() {
                       <th className="px-4 py-3">Dinheiro Contado</th>
                       <th className="px-4 py-3">Diferença</th>
                       <th className="px-4 py-3">Justificativa</th>
+                      <th className="px-4 py-3">Impressão</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -707,6 +709,18 @@ export default function CashPage() {
                           </td>
                           <td className="px-4 py-3 text-xs text-muted-foreground max-w-xs truncate">
                             {session.differenceReason || session.notes || '—'}
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            {can(Permissions.PRINTING_PRINT) && tenantId && storeId && (
+                              <PrintActionButton
+                                mode="cash"
+                                targetId={session.id}
+                                tenantId={tenantId}
+                                storeId={storeId}
+                                label="Imprimir fechamento"
+                                data-testid={`cash-print-closure-${session.id}`}
+                              />
+                            )}
                           </td>
                         </tr>
                       );

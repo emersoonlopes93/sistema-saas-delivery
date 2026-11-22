@@ -11,6 +11,7 @@ import {
   type OrderOperationalStatus,
 } from '@saas/contracts';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import {
   canCancelOrder,
   formatAddressLine,
@@ -54,6 +55,9 @@ type OrderDetailModalProps = {
   canDispatchDeliveries?: boolean;
   canResolveUnmapped?: boolean;
   canViewFinance?: boolean;
+  canPrint?: boolean;
+  tenantId?: string;
+  storeId?: string;
   financeEnabled?: boolean;
   onClose: () => void;
   onTransition: (order: OrderRecord, nextStatus: OrderOperationalStatus) => void;
@@ -74,6 +78,9 @@ export function OrderDetailModal({
   canDispatchDeliveries = false,
   canResolveUnmapped = false,
   canViewFinance = false,
+  canPrint = false,
+  tenantId = '',
+  storeId = '',
   financeEnabled = true,
   onClose,
   onTransition,
@@ -387,8 +394,33 @@ export function OrderDetailModal({
           {/* 5. Ações operacionais */}
           {((nextAction && canUpdateStatus) ||
             (assignable && canDispatchDeliveries && onRequestAssignDriver) ||
-            (cancellable && canCancel)) && (
+            (cancellable && canCancel) ||
+            (canPrint && tenantId && storeId)) && (
             <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+              {canPrint && tenantId && storeId && (
+                <>
+                  <PrintActionButton
+                    mode="order"
+                    targetId={detail.id}
+                    tenantId={tenantId}
+                    storeId={storeId}
+                    destination="kitchen"
+                    documentType="kitchen_ticket"
+                    label="Imprimir cozinha"
+                    data-testid="order-print-kitchen-button"
+                  />
+                  <PrintActionButton
+                    mode="order"
+                    targetId={detail.id}
+                    tenantId={tenantId}
+                    storeId={storeId}
+                    destination="counter"
+                    documentType="counter_receipt"
+                    label="Imprimir balcão"
+                    data-testid="order-print-counter-button"
+                  />
+                </>
+              )}
               {nextAction && canUpdateStatus && (
                 <Button
                   type="button"

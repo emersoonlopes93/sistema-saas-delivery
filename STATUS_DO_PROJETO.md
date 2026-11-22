@@ -1,5 +1,23 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## MVP-14 — Impressão Térmica ESC/POS e Agente Local Windows (Implementado localmente em `feat/mvp14-thermal-printing` — 22/11/2026)
+
+Implementado na branch `feat/mvp14-thermal-printing` (sem merge na `main` e **sem promoção da migration #37 para o Supabase DEV**). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.
+
+- **Contratos, Permissões e Motor ESC/POS (`@saas/contracts`, `@saas/permissions`):**
+  - Permissões `printing:view`, `printing:print`, `printing:manage` isolando cozinha/caixa/atendimento (podem visualizar/imprimir/reimprimir), gestão (`owner`/`admin`/`manager`/`super_admin`) e bloqueio total para `driver`.
+  - Motor ESC/POS (`packages/contracts/src/escpos.ts`) gerando comandos binários (`ESC @`, alinhamento, negrito, tamanho duplo, beep `ESC B`, corte parcial `GS V 66 0`) e templates 58mm (32 colunas) e 80mm (48 colunas) para `kitchen_ticket`, `order_summary`, `counter_receipt` e `cash_closure` — todos **estritamente não fiscais** (`DOCUMENTO NAO FISCAL - SEM VALOR FISCAL`) e com marca d'água explícita `*** REIMPRESSAO / 2a VIA (#N) ***` nas reimpressões.
+- **Migration #37 (`supabase/migrations/20261122000000_mvp14_thermal_printing.sql`):**
+  - Tabelas `store_printers`, `print_agents`, `print_jobs`, `print_job_events` com chaves compostas multi-loja `(tenant_id, store_id)`, RLS habilitada e acesso direto `anon`/`authenticated` revogado.
+  - RPCs `SECURITY DEFINER` com `enqueue_print_job` (idempotência por `(tenant_id, store_id, idempotency_key)`), `claim_print_jobs` (`FOR UPDATE OF pj SKIP LOCKED`, recuperação automática de leases expirados após reinício/queda), `complete_print_job` (fencing token obrigatório e separação explícita entre `device_handoff` e `hardware_confirmed`), `fail_print_job` (backoff exponencial controlado) e `cancel_print_job`.
+- **Backend (`PrintingModule`, `PrintAgentGuard`) & Integrações:**
+  - Endpoints administrativos `/api/printing/*` e endpoints dedicados ao agente `/api/print-agent/*` autenticados por token `phpa_...` armazenado somente como hash SHA-256 no banco (escopo resolvido exclusivamente pelo banco, imune a headers falsificados).
+  - Hooks automáticos idempotentes e não-bloqueantes em Pedidos (criação, aceito, pronto), PDV (`auto_pos_order`), 99Food e Fechamento de Caixa (`auto_cash_close`).
+- **Agente Local (`apps/print-agent`) e Painel (`apps/merchant-web`):**
+  - Agente Node.js/Windows suportando `tcp_raw` (com sondagem opcional `DLE EOT 1` para `hardware_confirmed`), `windows_spooler` (Win32 `winspool.Drv` RAW sem interpolação de shell) e `simulator`, validando integridade SHA-256 do payload antes de imprimir.
+  - Tela `/settings/printing` para cadastro 58mm/80mm, fila & diagnóstico com diferenciação clara de entrega ao dispositivo vs confirmação física, auditoria de reimpressões e pareamento/revogação de agentes; ações manuais de impressão integradas em Pedidos, KDS, PDV e Caixa.
+- **Documentação:** `docs/MVP14_THERMAL_PRINTING.md`.
+
 ## MVP-13C — Conciliação Financeira Pix (integrado na `main@f4076a5` + Migration #36 no DEV — 21/11/2026)
 
 PR **#27** integrado na `main@f4076a58db12439979ead04c6eec56ab27b01333` e **migration #36 (`20261120220000_mvp13c_pix_financial_reconciliation.sql`, SHA-256 `10427A3FF58FD750CDD42E74C108C7C45C91036ABD70310FB2473A4A3FE9F749`) aplicada exclusivamente no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, 36/36)** após backup lógico recuperável validado por restauração em PostgreSQL 17.11. **Frontend Vercel (`pedehub.vercel.app`, `cardapio-pedehub.vercel.app`) implantado automaticamente com o painel Pix oculto (`NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=false`). API no Dokploy (`api2.kigula.dpdns.org`, `autoDeploy=false`) aguarda implantação manual coordenada; homologação Mercado Pago ainda pendente e flags Pix/split/99Food/workers desativadas (`false`).**

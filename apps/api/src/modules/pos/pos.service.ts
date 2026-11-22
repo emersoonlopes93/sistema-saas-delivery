@@ -28,6 +28,7 @@ import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { MarketingService } from '../marketing/marketing.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrdersService } from '../orders/orders.service.js';
+import { PrintingService } from '../printing/printing.service.js';
 
 function fingerprint(value: unknown): string {
   const normalize = (input: any): any =>
@@ -54,6 +55,7 @@ export class PosService {
     @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
     @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
+    @Optional() @Inject(PrintingService) private readonly printing?: PrintingService,
   ) {}
 
   private get db() {
@@ -788,6 +790,16 @@ export class PosService {
         origin: 'pos',
         fulfillmentType: result.fulfillmentType ?? 'pickup',
         operationalStatus: result.operationalStatus ?? 'accepted',
+      });
+    }
+
+    if (this.printing && result?.id && !result.replayed) {
+      await this.printing.enqueueAutoPrintForOrderSafe({
+        tenantId,
+        storeId,
+        orderId: result.id,
+        trigger: 'auto_pos_order',
+        actorUserId: actorId,
       });
     }
 

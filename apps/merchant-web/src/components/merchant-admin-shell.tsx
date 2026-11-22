@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
+import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -21,6 +21,7 @@ export function useMerchantAdmin() { const value = React.useContext(Context); if
 const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/settings/team', label: 'Equipe' },
   { href: '/settings/delivery-areas', label: 'Áreas de entrega' },
+  { href: '/settings/printing', label: 'Impressão térmica' },
   { href: '/settings/company', label: 'Empresa' },
   { href: '/settings/store', label: 'Unidade' },
   { href: '/settings/orders', label: 'Atendimento e entrega' },
@@ -269,6 +270,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         { href: '/customers', label: 'Clientes', icon: Users, show: catalogEnabled && can(Permissions.CUSTOMERS_VIEW) },
         { href: '/payments', label: 'Pagamentos', icon: CreditCard, show: catalogEnabled && can(Permissions.CASH_VIEW) },
         { href: '/cash', label: 'Caixa', icon: Wallet, show: catalogEnabled && can(Permissions.CASH_VIEW) },
+        { href: '/settings/printing', label: 'Impressão ESC/POS', icon: Printer, show: catalogEnabled && can(Permissions.PRINTING_VIEW) },
       ],
     },
     {

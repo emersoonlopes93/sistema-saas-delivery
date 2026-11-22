@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import * as crypto from 'node:crypto';
 import {
@@ -18,10 +20,14 @@ import {
   OpenCashSessionInput,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { PrintingService } from '../printing/printing.service.js';
 
 @Injectable()
 export class CashService {
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    @Optional() @Inject(PrintingService) private readonly printing?: PrintingService,
+  ) {}
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -260,6 +266,15 @@ export class CashService {
     }
     if (error) {
       throw new InternalServerErrorException('Falha ao fechar caixa: ' + error.message);
+    }
+
+    if (this.printing) {
+      await this.printing.enqueueAutoPrintForCashClosureSafe({
+        tenantId,
+        storeId,
+        sessionId,
+        actorUserId: actorId,
+      });
     }
 
     return data;

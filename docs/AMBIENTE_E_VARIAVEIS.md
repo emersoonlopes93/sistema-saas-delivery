@@ -88,3 +88,20 @@
 | `merchant-web` | `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED` / `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` | Não (`false` padrão) | Estilo de mapa público (nunca colocar API key privada) |
 | `merchant-web` | `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` | Não (`false` padrão) | Habilita o painel Pix no `/finance/reconciliation` após deploy da API + migration #36 |
 | `storefront` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API pública |
+
+---
+
+## 3. Agente Local de Impressão Térmica (`apps/print-agent` — MVP-14)
+
+Todas as variáveis abaixo rodam exclusivamente na estação local da loja (Windows/Node.js) e **nunca** devem ser colocadas em `NEXT_PUBLIC_*`.
+
+| Variável | Obrigatória | Padrão | Descrição |
+| --- | --- | --- | --- |
+| `PRINT_AGENT_API_URL` | **Sim** | `http://localhost:3001` | URL base da API PedeHub |
+| `PRINT_AGENT_TOKEN` | **Sim** | — | Token secreto `phpa_...` exibido uma única vez ao parear agente na loja |
+| `PRINT_AGENT_POLL_INTERVAL_MS` | Não | `3000` | Intervalo de consulta à fila (mínimo `1000` ms) |
+| `PRINT_AGENT_HEARTBEAT_INTERVAL_MS` | Não | `30000` | Intervalo de heartbeat e inventário local de impressoras Windows |
+| `PRINT_AGENT_LEASE_SECONDS` | Não | `60` | Duração do lease de exclusividade (`15–300` s) |
+| `PRINT_AGENT_BATCH_SIZE` | Não | `5` | Quantidade máxima de trabalhos reivindicados por ciclo (`1–20`) |
+| `PRINT_AGENT_DESTINATION` | Não | *(vazio)* | Filtro opcional de destino (`kitchen`, `counter`, `cashier`, `dispatch`) |
+| `PRINT_AGENT_STATE_DIR` | Não | `~/.pedehub-print-agent` | Diretório para diário diagnóstico (`agent-journal.jsonl`) e saída do simulador |
