@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { ConflictException, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { PRINT_DELIVERY_CONFIRMATION_LABELS } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { PERMISSIONS_KEY } from './core/guards/permissions.guard.js';
 import { MODULE_KEY } from './core/guards/entitlements.guard.js';
@@ -438,4 +439,83 @@ test('MVP-14 integração PosService.createOrder não falha se auto-print falhar
     orderId: 'ord-1',
     trigger: 'auto_pos_order',
   });
+});
+
+test('MVP-14 deletePrinter desativa logicamente impressora com histórico e remove apenas sem jobs', async () => {
+  const auditEvents: any[] = [];
+  let updatedPayload: any = null;
+  let deletedId: string | null = null;
+
+  const makeDb = (hasJobs: boolean) => ({
+    from: (table: string) =>
+      createQueryBuilder((st) => {
+        if (table === 'store_printers' && st.op === 'select') {
+          return { data: { id: 'prn-1', name: 'Cozinha', is_active: true }, error: null };
+        }
+        if (table === 'print_jobs' && st.op === 'select') {
+          return { data: hasJobs ? [{ id: 'job-1' }] : [], error: null };
+        }
+        if (table === 'store_printers' && st.op === 'update') {
+          updatedPayload = st.payload;
+          return { data: null, error: null };
+        }
+        if (table === 'store_printers' && st.op === 'delete') {
+          deletedId = st.filters.find((f: any) => f[1] === 'id')?.[2];
+          return { data: null, error: null };
+        }
+        if (table === 'print_job_events' && st.op === 'insert') {
+          auditEvents.push(st.payload);
+          return { data: null, error: null };
+        }
+        return { data: null, error: null };
+      }),
+  });
+
+  const svcWithJobs = new PrintingService({ getAdminClient: () => makeDb(true) } as any);
+  const resDeactivated = await svcWithJobs.deletePrinter('t-1', 's-1', 'prn-1', 'u-1');
+  assert.deepEqual(resDeactivated, { ok: true, mode: 'deactivated' });
+  assert.equal(updatedPayload.is_active, false);
+  assert.equal(auditEvents[0].event_type, 'printer_deactivated');
+
+  const svcNoJobs = new PrintingService({ getAdminClient: () => makeDb(false) } as any);
+  const resDeleted = await svcNoJobs.deletePrinter('t-1', 's-1', 'prn-1', 'u-1');
+  assert.deepEqual(resDeleted, { ok: true, mode: 'deleted' });
+  assert.equal(deletedId, 'prn-1');
+  assert.equal(auditEvents[1].event_type, 'printer_deleted');
+});
+
+test('MVP-14 renewJobLeaseByAgent valida fencing e label ESC/POS não afirma impressão mecânica', async () => {
+  assert.equal(
+    PRINT_DELIVERY_CONFIRMATION_LABELS.hardware_confirmed,
+    'Status da impressora confirmado (ESC/POS)',
+  );
+  assert.doesNotMatch(PRINT_DELIVERY_CONFIRMATION_LABELS.hardware_confirmed, /Impressão física confirmada/i);
+
+  const service = new PrintingService({
+    getAdminClient: () => ({
+      rpc: async (_fn: string, args: any) => {
+        if (args.p_lease_token === 'stale') {
+          return { data: null, error: { message: 'print_job_lease_mismatch' } };
+        }
+        return { data: { ok: true, jobId: args.p_job_id, leaseExpiresAt: '2026-11-22T03:05:00Z' }, error: null };
+      },
+    }),
+  } as any);
+
+  const renewed = await service.renewJobLeaseByAgent(
+    { id: 'ag-1', tenantId: 't-1', storeId: 's-1' },
+    'job-1',
+    { leaseToken: 'fresh-token-123456', leaseSeconds: 60 },
+  );
+  assert.equal(renewed.ok, true);
+
+  await assert.rejects(
+    () =>
+      service.renewJobLeaseByAgent(
+        { id: 'ag-1', tenantId: 't-1', storeId: 's-1' },
+        'job-1',
+        { leaseToken: 'stale', leaseSeconds: 60 },
+      ),
+    ConflictException,
+  );
 });

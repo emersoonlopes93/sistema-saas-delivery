@@ -28,6 +28,7 @@ export type PrintAgentConfig = {
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   leaseSeconds?: number;
+  leaseRenewalIntervalMs?: number;
   batchSize?: number;
   stateDir?: string;
   agentVersion?: string;
@@ -41,6 +42,7 @@ export class PedeHubPrintAgent {
   private readonly pollIntervalMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly leaseSeconds: number;
+  private readonly leaseRenewalIntervalMs: number;
   private readonly batchSize: number;
   private readonly stateDir: string;
   private readonly agentVersion: string;
@@ -64,7 +66,12 @@ export class PedeHubPrintAgent {
     this.pollIntervalMs = Math.max(1000, config.pollIntervalMs ?? 3000);
     this.heartbeatIntervalMs = Math.max(10000, config.heartbeatIntervalMs ?? 30000);
     this.leaseSeconds = Math.min(300, Math.max(15, config.leaseSeconds ?? 60));
-    this.batchSize = Math.min(20, Math.max(1, config.batchSize ?? 5));
+    this.leaseRenewalIntervalMs = Math.max(
+      100,
+      config.leaseRenewalIntervalMs ?? Math.floor((this.leaseSeconds * 1000) / 2),
+    );
+    // Claim unitario por padrao evita expiracao de lease em lote durante impressoes lentas.
+    this.batchSize = Math.min(20, Math.max(1, config.batchSize ?? 1));
     this.stateDir = config.stateDir ?? path.join(os.homedir(), '.pedehub-print-agent');
     this.agentVersion = config.agentVersion ?? '0.1.0';
     this.transport = deps?.transport ?? new DefaultPrinterTransport(this.stateDir);
@@ -163,7 +170,19 @@ export class PedeHubPrintAgent {
           );
         }
 
-        const delivery = await this.transport.deliver(job, bytes);
+        let renewTimer: ReturnType<typeof setInterval> | null = null;
+        let delivery;
+        try {
+          renewTimer = setInterval(() => {
+            void this.requestJson(`/api/print-agent/jobs/${job.id}/renew`, 'POST', {
+              leaseToken: job.leaseToken,
+              leaseSeconds: this.leaseSeconds,
+            }).catch(() => undefined);
+          }, this.leaseRenewalIntervalMs);
+          delivery = await this.transport.deliver(job, bytes);
+        } finally {
+          if (renewTimer) clearInterval(renewTimer);
+        }
         await this.requestJson(`/api/print-agent/jobs/${job.id}/complete`, 'POST', {
           leaseToken: job.leaseToken,
           deliveryConfirmation: delivery.deliveryConfirmation,

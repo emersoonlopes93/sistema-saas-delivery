@@ -126,15 +126,15 @@ CREATE TABLE IF NOT EXISTS public.print_jobs (
   FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, store_id, printer_id)
-    REFERENCES public.store_printers(tenant_id, store_id, id) ON DELETE CASCADE,
+    REFERENCES public.store_printers(tenant_id, store_id, id) ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, store_id, order_id)
     REFERENCES public.orders(tenant_id, store_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, store_id, cash_session_id)
     REFERENCES public.cash_sessions(tenant_id, store_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, store_id, claimed_by_agent_id)
-    REFERENCES public.print_agents(tenant_id, store_id, id) ON DELETE SET NULL,
+    REFERENCES public.print_agents(tenant_id, store_id, id) ON DELETE SET NULL (claimed_by_agent_id),
   FOREIGN KEY (tenant_id, store_id, reprint_of_job_id)
-    REFERENCES public.print_jobs(tenant_id, store_id, id) ON DELETE SET NULL,
+    REFERENCES public.print_jobs(tenant_id, store_id, id) ON DELETE SET NULL (reprint_of_job_id),
   UNIQUE (tenant_id, id),
   UNIQUE (tenant_id, store_id, id),
   UNIQUE (tenant_id, store_id, idempotency_key)
@@ -175,9 +175,9 @@ CREATE TABLE IF NOT EXISTS public.print_job_events (
   FOREIGN KEY (tenant_id, store_id, job_id)
     REFERENCES public.print_jobs(tenant_id, store_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, store_id, printer_id)
-    REFERENCES public.store_printers(tenant_id, store_id, id) ON DELETE SET NULL,
+    REFERENCES public.store_printers(tenant_id, store_id, id) ON DELETE SET NULL (printer_id),
   FOREIGN KEY (tenant_id, store_id, agent_id)
-    REFERENCES public.print_agents(tenant_id, store_id, id) ON DELETE SET NULL
+    REFERENCES public.print_agents(tenant_id, store_id, id) ON DELETE SET NULL (agent_id)
 );
 
 CREATE INDEX IF NOT EXISTS print_job_events_store_created_idx
@@ -410,7 +410,7 @@ CREATE OR REPLACE FUNCTION public.claim_print_jobs(
   p_tenant_id uuid,
   p_store_id uuid,
   p_agent_id uuid,
-  p_limit integer DEFAULT 5,
+  p_limit integer DEFAULT 1,
   p_lease_seconds integer DEFAULT 60,
   p_destination text DEFAULT NULL
 ) RETURNS jsonb
@@ -420,7 +420,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_now timestamptz := now();
-  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 5), 1), 20);
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 1), 1), 20);
   v_lease interval := make_interval(secs => LEAST(GREATEST(COALESCE(p_lease_seconds, 60), 15), 300));
   v_agent_status text;
   v_row RECORD;
@@ -775,6 +775,67 @@ BEGIN
   );
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION public.renew_print_job_lease(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_agent_id uuid,
+  p_job_id uuid,
+  p_lease_token text,
+  p_lease_seconds integer DEFAULT 60
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_job public.print_jobs%ROWTYPE;
+  v_now timestamptz := now();
+  v_lease interval := make_interval(secs => LEAST(GREATEST(COALESCE(p_lease_seconds, 60), 15), 300));
+  v_expires_at timestamptz := v_now + v_lease;
+BEGIN
+  SELECT *
+    INTO v_job
+  FROM public.print_jobs
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_job_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'print_job_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_job.status <> 'processing'
+     OR v_job.claimed_by_agent_id IS DISTINCT FROM p_agent_id
+     OR v_job.lease_token IS DISTINCT FROM p_lease_token THEN
+    RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  UPDATE public.print_jobs
+  SET lease_expires_at = v_expires_at,
+      updated_at = v_now
+  WHERE id = v_job.id;
+
+  UPDATE public.print_agents
+  SET last_seen_at = v_now,
+      updated_at = v_now
+  WHERE id = p_agent_id;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'jobId', v_job.id,
+    'leaseExpiresAt', v_expires_at
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.renew_print_job_lease(
+  uuid, uuid, uuid, uuid, text, integer
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.renew_print_job_lease(
+  uuid, uuid, uuid, uuid, text, integer
+) TO service_role;
 
 REVOKE ALL ON FUNCTION public.enqueue_print_job(
   uuid, uuid, uuid, uuid, uuid, text, text, text, text, boolean, uuid, integer, integer, text, integer, text, text, text, uuid, jsonb

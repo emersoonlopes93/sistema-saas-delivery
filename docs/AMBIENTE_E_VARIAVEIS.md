@@ -102,6 +102,6 @@ Todas as variáveis abaixo rodam exclusivamente na estação local da loja (Wind
 | `PRINT_AGENT_POLL_INTERVAL_MS` | Não | `3000` | Intervalo de consulta à fila (mínimo `1000` ms) |
 | `PRINT_AGENT_HEARTBEAT_INTERVAL_MS` | Não | `30000` | Intervalo de heartbeat e inventário local de impressoras Windows |
 | `PRINT_AGENT_LEASE_SECONDS` | Não | `60` | Duração do lease de exclusividade (`15–300` s) |
-| `PRINT_AGENT_BATCH_SIZE` | Não | `5` | Quantidade máxima de trabalhos reivindicados por ciclo (`1–20`) |
+| `PRINT_AGENT_BATCH_SIZE` | Não | `1` | Quantidade máxima de trabalhos reivindicados por ciclo (`1–20`; `1` recomendado para evitar expiração em fila local) |
 | `PRINT_AGENT_DESTINATION` | Não | *(vazio)* | Filtro opcional de destino (`kitchen`, `counter`, `cashier`, `dispatch`) |
 | `PRINT_AGENT_STATE_DIR` | Não | `~/.pedehub-print-agent` | Diretório para diário diagnóstico (`agent-journal.jsonl`) e saída do simulador |

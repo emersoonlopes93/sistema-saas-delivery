@@ -14,6 +14,7 @@ import {
   type AgentCompleteJobInput,
   type AgentFailJobInput,
   type AgentHeartbeatInput,
+  type AgentRenewLeaseInput,
   type CreatePrintAgentInput,
   type EnqueueCashClosurePrintInput,
   type EnqueueOrderPrintInput,
@@ -344,7 +345,7 @@ export class PrintingService {
   async deletePrinter(tenantId: string, storeId: string, printerId: string, actorUserId: string) {
     const existingRes = await this.db
       .from('store_printers')
-      .select('id, name')
+      .select('id, name, is_active')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', printerId)
@@ -355,6 +356,49 @@ export class PrintingService {
     }
     if (!existingRes.data) {
       throw new NotFoundException('Impressora não encontrada nesta unidade');
+    }
+
+    const jobsCheck = await this.db
+      .from('print_jobs')
+      .select('id')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('printer_id', printerId)
+      .limit(1);
+
+    if (jobsCheck.error) {
+      throw new InternalServerErrorException('Não foi possível verificar o histórico da impressora');
+    }
+
+    // Impressoras com trabalhos persistidos são desativadas logicamente para preservar histórico e auditoria.
+    if ((jobsCheck.data ?? []).length > 0) {
+      const { error: deactivateErr } = await this.db
+        .from('store_printers')
+        .update({
+          is_active: false,
+          is_default_for_destination: false,
+        })
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', printerId);
+
+      if (deactivateErr) {
+        throw new InternalServerErrorException('Não foi possível desativar a impressora');
+      }
+
+      await this.recordAuditEvent({
+        tenantId,
+        storeId,
+        printerId,
+        actorUserId,
+        eventType: 'printer_deactivated',
+        details: {
+          name: existingRes.data.name,
+          reason: 'preserved_print_history',
+        },
+      });
+
+      return { ok: true, mode: 'deactivated' as const };
     }
 
     const { error } = await this.db
@@ -377,7 +421,7 @@ export class PrintingService {
       details: { deletedPrinterId: printerId, name: existingRes.data.name },
     });
 
-    return { ok: true };
+    return { ok: true, mode: 'deleted' as const };
   }
 
   async listAgents(tenantId: string, storeId: string): Promise<{ items: PrintAgentSummary[] }> {
@@ -1329,6 +1373,32 @@ export class PrintingService {
     }
     if (error) {
       throw new InternalServerErrorException('Falha ao confirmar trabalho de impressão');
+    }
+    return data;
+  }
+
+  async renewJobLeaseByAgent(
+    agent: { id: string; tenantId: string; storeId: string },
+    jobId: string,
+    input: AgentRenewLeaseInput,
+  ) {
+    const { data, error } = await this.db.rpc('renew_print_job_lease', {
+      p_tenant_id: agent.tenantId,
+      p_store_id: agent.storeId,
+      p_agent_id: agent.id,
+      p_job_id: jobId,
+      p_lease_token: input.leaseToken,
+      p_lease_seconds: input.leaseSeconds,
+    });
+
+    if (error?.message?.includes('print_job_not_found')) {
+      throw new NotFoundException('Trabalho de impressão não encontrado');
+    }
+    if (error?.message?.includes('print_job_lease_mismatch')) {
+      throw new ConflictException('Lease inválido ou expirado para renovação do trabalho');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao renovar lease do trabalho de impressão');
     }
     return data;
   }

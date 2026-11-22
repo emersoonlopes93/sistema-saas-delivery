@@ -8,7 +8,7 @@ function main() {
   const pollIntervalMs = Number(process.env.PRINT_AGENT_POLL_INTERVAL_MS || '3000');
   const heartbeatIntervalMs = Number(process.env.PRINT_AGENT_HEARTBEAT_INTERVAL_MS || '30000');
   const leaseSeconds = Number(process.env.PRINT_AGENT_LEASE_SECONDS || '60');
-  const batchSize = Number(process.env.PRINT_AGENT_BATCH_SIZE || '5');
+  const batchSize = Number(process.env.PRINT_AGENT_BATCH_SIZE || '1');
   const stateDir = (process.env.PRINT_AGENT_STATE_DIR || path.join(os.homedir(), '.pedehub-print-agent')).trim();
   const destinationFilter = (process.env.PRINT_AGENT_DESTINATION || '').trim() || undefined;
   const runOnceMode = process.argv.includes('--once');

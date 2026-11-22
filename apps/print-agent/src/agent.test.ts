@@ -39,6 +39,7 @@ test('Agente entrega ESC/POS via socket TCP local e distingue hardware_confirmed
     const bidi = await sendTcpEscPos(`127.0.0.1:${addr.port}`, payload, true, 3000);
     assert.equal(bidi.deliveryConfirmation, 'hardware_confirmed');
     assert.match(bidi.hardwareStatusNote, /DLE EOT/i);
+    assert.match(bidi.hardwareStatusNote, /nao comprova saida mecanica/i);
 
     const handoff = await sendTcpEscPos(`127.0.0.1:${addr.port}`, payload, false, 3000);
     assert.equal(handoff.deliveryConfirmation, 'device_handoff');
@@ -142,7 +143,106 @@ test('Agente executa ciclo completo autenticado, valida SHA-256, usa simulador e
     const simFiles = await fs.readdir(path.join(tmpDir, 'simulated-prints'));
     assert.ok(simFiles.some((f) => f.endsWith('.bin')));
     assert.ok(simFiles.some((f) => f.endsWith('.txt')));
+    const claimCall = calls.find((c) => c.url.endsWith('/api/print-agent/jobs/claim'));
+    assert.equal(claimCall?.body.limit, 1);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Dois agentes concorrentes com impressão lenta renovam lease e não duplicam trabalhos', async () => {
+  const rawBytes = Buffer.from('\x1b@PEDIDO #88\n\x1dVB\x00', 'ascii');
+  const sha = createHash('sha256').update(rawBytes).digest('hex');
+
+  const queue = [
+    {
+      id: '33333333-3333-4333-8333-333333333331',
+      printerId: 'p-1',
+      printerName: 'Cozinha',
+      connectionType: 'simulator' as const,
+      connectionTarget: 'sim-1',
+      supportsBidirectionalAck: false,
+      destination: 'kitchen',
+      documentType: 'kitchen_ticket',
+      paperWidth: '80mm',
+      copies: 1,
+      isReprint: false,
+      reprintSequence: 0,
+      attemptCount: 1,
+      maxAttempts: 3,
+      leaseToken: 'lease-job-1',
+      leaseExpiresAt: '',
+      escposPayloadBase64: rawBytes.toString('base64'),
+      renderedText: 'PEDIDO #88-1',
+      payloadSha256: sha,
+    },
+    {
+      id: '33333333-3333-4333-8333-333333333332',
+      printerId: 'p-1',
+      printerName: 'Cozinha',
+      connectionType: 'simulator' as const,
+      connectionTarget: 'sim-1',
+      supportsBidirectionalAck: false,
+      destination: 'kitchen',
+      documentType: 'kitchen_ticket',
+      paperWidth: '80mm',
+      copies: 1,
+      isReprint: false,
+      reprintSequence: 0,
+      attemptCount: 1,
+      maxAttempts: 3,
+      leaseToken: 'lease-job-2',
+      leaseExpiresAt: '',
+      escposPayloadBase64: rawBytes.toString('base64'),
+      renderedText: 'PEDIDO #88-2',
+      payloadSha256: sha,
+    },
+  ];
+
+  const deliveredIds: string[] = [];
+  const renewedIds: string[] = [];
+  const completedIds: string[] = [];
+
+  const sharedFetcher: any = async (url: string, init: any) => {
+    const body = init?.body ? JSON.parse(init.body) : {};
+    if (url.endsWith('/jobs/claim')) {
+      assert.equal(body.limit, 1);
+      const next = queue.shift();
+      return new Response(JSON.stringify({ jobs: next ? [next] : [] }), { status: 200 });
+    }
+    if (url.endsWith('/renew')) {
+      const id = url.split('/').slice(-2, -1)[0]!;
+      renewedIds.push(id);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (url.endsWith('/complete')) {
+      const id = url.split('/').slice(-2, -1)[0]!;
+      completedIds.push(id);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const slowTransport = {
+    deliver: async (job: any) => {
+      deliveredIds.push(job.id);
+      await new Promise((r) => setTimeout(r, 320));
+      return { deliveryConfirmation: 'device_handoff' as const, hardwareStatusNote: 'Slow OK' };
+    },
+  };
+
+  const agentA = new PedeHubPrintAgent(
+    { apiBaseUrl: 'http://127.0.0.1:3001', agentToken: 'phpa_agent_a_secret_1234567890', leaseSeconds: 15, leaseRenewalIntervalMs: 120 },
+    { transport: slowTransport, fetcher: sharedFetcher },
+  );
+  const agentB = new PedeHubPrintAgent(
+    { apiBaseUrl: 'http://127.0.0.1:3001', agentToken: 'phpa_agent_b_secret_1234567890', leaseSeconds: 15, leaseRenewalIntervalMs: 120 },
+    { transport: slowTransport, fetcher: sharedFetcher },
+  );
+
+  const [resA, resB] = await Promise.all([agentA.runOnce(), agentB.runOnce()]);
+  assert.equal(resA.completed + resB.completed, 2);
+  assert.equal(new Set(deliveredIds).size, 2);
+  assert.equal(completedIds.length, 2);
+  assert.ok(renewedIds.length >= 2);
 });

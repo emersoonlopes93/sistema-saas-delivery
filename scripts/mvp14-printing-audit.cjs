@@ -153,12 +153,48 @@ const sqlScalar = (input) =>
         END;
         IF NOT v_caught THEN RAISE EXCEPTION 'Stale lease was NOT fenced'; END IF;
 
-        -- Fail schedules retry -> Agent 2 finishes with hardware_confirmed
+        -- Fail schedules retry -> Agent 2 renews lease -> finishes with hardware_confirmed
         PERFORM public.fail_print_job(v_t1, v_s1, v_a2, v_job_id, v_lease2, 'TCP_TIMEOUT', 'Impressora offline', 5);
         UPDATE public.print_jobs SET next_retry_at = now() - interval '1 second' WHERE id = v_job_id;
-        v_claim2 := public.claim_print_jobs(v_t1, v_s1, v_a2, 5, 60, NULL);
+        v_claim2 := public.claim_print_jobs(v_t1, v_s1, v_a2, 1, 60, NULL);
         v_lease2 := v_claim2->'jobs'->0->>'leaseToken';
-        PERFORM public.complete_print_job(v_t1, v_s1, v_a2, v_job_id, v_lease2, 'hardware_confirmed', 'ESC/POS DLE EOT 0x12 OK');
+
+        -- Renew active lease succeeds and stale lease renewal is rejected
+        PERFORM public.renew_print_job_lease(v_t1, v_s1, v_a2, v_job_id, v_lease2, 90);
+        v_caught := false;
+        BEGIN
+          PERFORM public.renew_print_job_lease(v_t1, v_s1, v_a1, v_job_id, v_lease1, 90);
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Stale lease renewal was NOT rejected'; END IF;
+
+        PERFORM public.complete_print_job(v_t1, v_s1, v_a2, v_job_id, v_lease2, 'hardware_confirmed', 'Status online ESC/POS DLE EOT 0x12');
+
+        -- Printer WITH jobs cannot be hard-deleted (ON DELETE RESTRICT)
+        v_caught := false;
+        BEGIN
+          DELETE FROM public.store_printers WHERE id = v_p1;
+        EXCEPTION WHEN foreign_key_violation THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Hard delete of printer with jobs was NOT blocked'; END IF;
+
+        -- Logical deactivation preserves print_jobs and print_job_events
+        UPDATE public.store_printers SET is_active = false, is_default_for_destination = false WHERE id = v_p1;
+        IF (SELECT count(*) FROM public.print_jobs WHERE printer_id = v_p1) <> 1 THEN
+          RAISE EXCEPTION 'Print jobs lost after logical deactivation';
+        END IF;
+
+        -- Printer WITHOUT jobs + audit event in print_job_events: DELETE succeeds and preserves event with printer_id = NULL
+        INSERT INTO public.store_printers(id,tenant_id,store_id,name,destination,paper_width,characters_per_line,connection_type,connection_target)
+        VALUES ('aaaa1111-0000-4000-8000-000000000099', v_t1, v_s1, 'Temporaria Sem Jobs', 'dispatch', '80mm', 48, 'simulator', 'sim-temp');
+        INSERT INTO public.print_job_events(tenant_id,store_id,printer_id,event_type,details)
+        VALUES (v_t1, v_s1, 'aaaa1111-0000-4000-8000-000000000099', 'printer_created', '{"test":true}'::jsonb);
+        DELETE FROM public.store_printers WHERE id = 'aaaa1111-0000-4000-8000-000000000099';
+        IF (SELECT count(*) FROM public.print_job_events WHERE tenant_id = v_t1 AND store_id = v_s1 AND event_type = 'printer_created' AND printer_id IS NULL) <> 1 THEN
+          RAISE EXCEPTION 'Audit event was not preserved with printer_id = NULL on DELETE';
+        END IF;
       END $$;
       SELECT status || ':' || delivery_confirmation || ':' || attempt_count::text FROM public.print_jobs LIMIT 1;
     `);

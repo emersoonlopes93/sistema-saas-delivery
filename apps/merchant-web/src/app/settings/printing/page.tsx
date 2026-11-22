@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import {
+  PRINT_DELIVERY_CONFIRMATION_LABELS,
   PRINT_DESTINATION_LABELS,
   PRINTER_CONNECTION_TYPE_LABELS,
   type PrintAgentSummary,
@@ -99,22 +100,26 @@ const JOB_STATUS_LABELS: Record<string, { label: string; variant: 'default' | 's
 function deliveryBadge(confirmation: string) {
   if (confirmation === 'hardware_confirmed') {
     return (
-      <Badge variant="success" className="gap-1 text-[11px]">
+      <Badge
+        variant="success"
+        className="gap-1 text-[11px]"
+        title="Status online confirmado via ESC/POS (DLE EOT); não comprova mecanicamente saída de papel ou corte."
+      >
         <CheckCircle2 className="h-3 w-3" />
-        Impressão física confirmada (ESC/POS ACK)
+        {PRINT_DELIVERY_CONFIRMATION_LABELS.hardware_confirmed}
       </Badge>
     );
   }
   if (confirmation === 'device_handoff') {
     return (
       <Badge variant="outline" className="text-[11px]">
-        Entregue ao dispositivo (Spooler/Socket)
+        {PRINT_DELIVERY_CONFIRMATION_LABELS.device_handoff}
       </Badge>
     );
   }
   return (
     <Badge variant="secondary" className="text-[11px]">
-      Aguardando agente
+      {PRINT_DELIVERY_CONFIRMATION_LABELS.none}
     </Badge>
   );
 }
@@ -542,15 +547,20 @@ export default function ThermalPrintingPage() {
                             size="sm"
                             variant="ghost"
                             onClick={() => {
-                              if (!window.confirm(`Remover a impressora "${p.name}"?`)) return;
+                              if (!window.confirm(`Remover ou desativar a impressora "${p.name}"? Se já houver histórico de trabalhos, ela será apenas desativada para preservar a auditoria.`)) return;
                               void runPrinterAction(
-                                () =>
-                                  apiClient(`/printing/printers/${p.id}`, {
-                                    method: 'DELETE',
-                                    tenantId,
-                                    storeId,
-                                  }),
-                                'Impressora removida.',
+                                async () => {
+                                  const res = await apiClient<{ mode?: string }>(
+                                    `/printing/printers/${p.id}`,
+                                    {
+                                      method: 'DELETE',
+                                      tenantId,
+                                      storeId,
+                                    },
+                                  );
+                                  return res;
+                                },
+                                'Impressora removida ou desativada com preservação de histórico.',
                               );
                             }}
                           >

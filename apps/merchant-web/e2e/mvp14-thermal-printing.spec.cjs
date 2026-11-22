@@ -331,7 +331,8 @@ test('MVP-14 E2E: cadastro 58mm/80mm, fila com 2a via e distinção hardware ACK
 
   // Aba Fila & Diagnóstico
   await page.getByTestId('printing-tab-queue').click();
-  await expect(root).toContainText('Impressão física confirmada (ESC/POS ACK)');
+  await expect(root).toContainText('Status da impressora confirmado (ESC/POS)');
+  await expect(root).not.toContainText('Impressão física confirmada');
   await expect(root).toContainText('Entregue ao dispositivo (Spooler/Socket)');
   await expect(root).toContainText('2ª via (#2)');
   await expect(root).toContainText('PRINTER_OFFLINE');

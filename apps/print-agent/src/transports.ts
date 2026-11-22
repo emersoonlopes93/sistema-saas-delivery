@@ -128,7 +128,7 @@ export async function sendTcpEscPos(
         }
         finish(undefined, {
           deliveryConfirmation: 'hardware_confirmed',
-          hardwareStatusNote: `Status ESC/POS DLE EOT confirmado (byte=0x${ackReceived.toString(16)})`,
+          hardwareStatusNote: `Status online da impressora confirmado via ESC/POS (DLE EOT byte=0x${ackReceived.toString(16)}); nao comprova saida mecanica de papel.`,
         });
       }
     });

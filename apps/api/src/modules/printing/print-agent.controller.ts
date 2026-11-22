@@ -14,6 +14,7 @@ import {
   agentCompleteJobSchema,
   agentFailJobSchema,
   agentHeartbeatSchema,
+  agentRenewLeaseSchema,
 } from '@saas/contracts';
 import { PrintAgentGuard } from './print-agent.guard.js';
 import { PrintingService } from './printing.service.js';
@@ -63,6 +64,21 @@ export class PrintAgentController {
       );
     }
     return this.printing.completeJobByAgent(req.printAgent, jobId, parsed.data);
+  }
+
+  @Post('jobs/:jobId/renew')
+  renewLease(
+    @Req() req: any,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = agentRenewLeaseSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Payload de renovação de lease inválido: ' + parsed.error.issues[0]?.message,
+      );
+    }
+    return this.printing.renewJobLeaseByAgent(req.printAgent, jobId, parsed.data);
   }
 
   @Post('jobs/:jobId/fail')

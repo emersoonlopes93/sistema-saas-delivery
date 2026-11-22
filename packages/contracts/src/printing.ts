@@ -63,6 +63,13 @@ export const PRINT_TRIGGER_SOURCES = [
 export const printTriggerSourceEnum = z.enum(PRINT_TRIGGER_SOURCES);
 export type PrintTriggerSource = z.infer<typeof printTriggerSourceEnum>;
 
+/**
+ * Nível de confirmação reportado pelo agente local:
+ * - `none`: trabalho ainda não concluído pelo agente.
+ * - `device_handoff`: bytes entregues ao socket TCP/spooler/simulador sem retorno de status do dispositivo.
+ * - `hardware_confirmed`: status online da impressora confirmado via resposta ESC/POS (`DLE EOT 1`);
+ *   nao comprova mecanicamente saída de papel nem corte físico.
+ */
 export const PRINT_DELIVERY_CONFIRMATIONS = [
   'none',
   'device_handoff',
@@ -70,6 +77,12 @@ export const PRINT_DELIVERY_CONFIRMATIONS = [
 ] as const;
 export const printDeliveryConfirmationEnum = z.enum(PRINT_DELIVERY_CONFIRMATIONS);
 export type PrintDeliveryConfirmation = z.infer<typeof printDeliveryConfirmationEnum>;
+
+export const PRINT_DELIVERY_CONFIRMATION_LABELS: Record<PrintDeliveryConfirmation, string> = {
+  none: 'Aguardando agente',
+  device_handoff: 'Entregue ao dispositivo (Spooler/Socket)',
+  hardware_confirmed: 'Status da impressora confirmado (ESC/POS)',
+};
 
 export const PAPER_WIDTH_DEFAULT_COLUMNS: Record<PrinterPaperWidth, number> = {
   '58mm': 32,
@@ -180,7 +193,7 @@ export const reprintJobSchema = z.object({
 export type ReprintJobInput = z.infer<typeof reprintJobSchema>;
 
 export const agentClaimJobsSchema = z.object({
-  limit: z.number().int().min(1).max(20).default(5),
+  limit: z.number().int().min(1).max(20).default(1),
   leaseSeconds: z.number().int().min(15).max(300).default(60),
   destination: printDestinationEnum.optional(),
   hostname: z.string().trim().max(120).optional(),
@@ -188,6 +201,12 @@ export const agentClaimJobsSchema = z.object({
   agentVersion: z.string().trim().max(40).optional(),
 });
 export type AgentClaimJobsInput = z.infer<typeof agentClaimJobsSchema>;
+
+export const agentRenewLeaseSchema = z.object({
+  leaseToken: z.string().trim().min(8).max(128),
+  leaseSeconds: z.number().int().min(15).max(300).default(60),
+});
+export type AgentRenewLeaseInput = z.infer<typeof agentRenewLeaseSchema>;
 
 export const agentCompleteJobSchema = z.object({
   leaseToken: z.string().trim().min(8).max(128),
