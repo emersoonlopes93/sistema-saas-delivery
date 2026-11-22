@@ -3,6 +3,8 @@ import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-option
 const localOrigins = new Set([
   'http://localhost:3000',
   'http://127.0.0.1:3000',
+  'http://localhost:3003',
+  'http://127.0.0.1:3003',
 ]);
 
 function configuredOrigins(value: string | undefined): Set<string> {
@@ -56,6 +58,6 @@ export function createCorsOptions(env: NodeJS.ProcessEnv = process.env): CorsOpt
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id', 'x-store-id', 'Idempotency-Key'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id', 'x-store-id', 'Idempotency-Key', 'x-correlation-id'],
   };
 }

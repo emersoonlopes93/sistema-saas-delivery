@@ -23,6 +23,7 @@ import {
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { TeamMailerService } from './team-mailer.js';
+import { EntitlementsService } from '../entitlements/entitlements.service.js';
 
 const INVITE_TTL_DAYS = 7;
 
@@ -61,6 +62,9 @@ export class TeamService {
     @Optional()
     @Inject(TeamMailerService)
     private readonly mailer?: TeamMailerPort,
+    @Optional()
+    @Inject(EntitlementsService)
+    private readonly entitlementsService?: EntitlementsService,
   ) {}
 
   private parseOrThrow<T>(schema: z.ZodType<T>, raw: unknown, message: string): T {
@@ -217,6 +221,10 @@ export class TeamService {
 
     if (actorRole !== 'owner' && input.roleCode === 'owner') {
       throw new ForbiddenException('Apenas proprietários podem convidar outro proprietário.');
+    }
+
+    if (this.entitlementsService) {
+      await this.entitlementsService.assertWithinLimit(tenantId, 'users');
     }
 
     const admin = this.supabaseService.getAdminClient();

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { moduleKeyEnum } from './entitlements.js';
 
 /**
- * MVP-13A — Fundação de monetização SaaS (funções puras e contratos).
+ * MVP-13A + MVP-15 — Motor comercial de monetização SaaS (funções puras e contratos).
  *
  * IMPORTANTE: nenhum preço, faixa ou limite comercial real é definido aqui.
  * As definições de plano são DADOS (PlanVersion) fornecidos pelo Control Plane;
@@ -10,7 +10,12 @@ import { moduleKeyEnum } from './entitlements.js';
  * é apenas insumo de cálculo e jamais compõe a receita da plataforma.
  */
 
-export const billingModelEnum = z.enum(['free', 'revenue_tier_hybrid', 'fixed']);
+export const billingModelEnum = z.enum([
+  'free',
+  'revenue_tier_hybrid',
+  'fixed',
+  'hybrid_composed',
+]);
 export type BillingModel = z.infer<typeof billingModelEnum>;
 
 const cents = z.number().int().min(0).max(100_000_000_000);
@@ -32,22 +37,88 @@ export const addOnSchema = z.object({
 }).strict();
 export type AddOn = z.infer<typeof addOnSchema>;
 
+export const usageMetricEnum = z.enum(['orders', 'stores', 'users', 'pix_charges']);
+export type UsageMetric = z.infer<typeof usageMetricEnum>;
+
+export const usageOverageRuleSchema = z.object({
+  metric: usageMetricEnum,
+  includedQuantity: z.number().int().min(0).max(10_000_000),
+  unitOverageCents: cents,
+  description: z.string().trim().min(1).max(160).optional(),
+}).strict();
+export type UsageOverageRule = z.infer<typeof usageOverageRuleSchema>;
+
+export const orderOriginForRevenueEnum = z.enum([
+  'storefront',
+  'pos',
+  '99food',
+  'ifood',
+  'marketplace',
+]);
+export type OrderOriginForRevenue = z.infer<typeof orderOriginForRevenueEnum>;
+
+export const orderStatusForRevenueEnum = z.enum([
+  'pending',
+  'accepted',
+  'preparing',
+  'ready',
+  'dispatched',
+  'delivered',
+  'canceled',
+]);
+export type OrderStatusForRevenue = z.infer<typeof orderStatusForRevenueEnum>;
+
+export const competenceEventEnum = z.enum(['order_created', 'payment_confirmed']);
+export type CompetenceEvent = z.infer<typeof competenceEventEnum>;
+
+export const unconfirmedPaymentTimestampPolicyEnum = z.enum([
+  'exclude_for_reconciliation',
+  'include_by_order_created_at_legacy',
+]);
+export type UnconfirmedPaymentTimestampPolicy = z.infer<typeof unconfirmedPaymentTimestampPolicyEnum>;
+
+export const eligibleRevenueRuleV2Schema = z.object({
+  ruleVersion: z.number().int().min(1).default(1),
+  competenceEvent: competenceEventEnum.default('order_created'),
+  unconfirmedPaymentTimestampPolicy: unconfirmedPaymentTimestampPolicyEnum.default('exclude_for_reconciliation'),
+  includedOrigins: z.array(orderOriginForRevenueEnum).min(1).default(['storefront', 'pos']),
+  includedStatuses: z.array(orderStatusForRevenueEnum).min(1).default(['delivered']),
+  refundPolicy: z.enum(['subtract_refunds', 'exclude_canceled', 'gross_only']).default('subtract_refunds'),
+  subtractRefunds: z.boolean().default(true),
+  includeDeliveryFee: z.boolean().default(true),
+  subtractDiscounts: z.boolean().default(true),
+  includeServiceFee: z.boolean().default(false),
+  deductPaymentFees: z.boolean().default(false),
+  calculationMode: z.enum(['gross', 'net_eligible']).default('net_eligible'),
+  timezone: z.string().trim().min(1).max(80).default('America/Sao_Paulo'),
+}).strict();
+export type EligibleRevenueRuleV2 = z.infer<typeof eligibleRevenueRuleV2Schema>;
+
+export const DEFAULT_ELIGIBLE_REVENUE_RULE: EligibleRevenueRuleV2 = eligibleRevenueRuleV2Schema.parse({});
+
 export const planVersionSchema = z.object({
   planCode: z.string().min(1).max(60),
   version: z.number().int().min(1),
   model: billingModelEnum,
   currency: z.literal('BRL').default('BRL'),
+  billingCycle: z.enum(['monthly', 'yearly']).default('monthly'),
+  baseFeeCents: cents.default(0),
   tiers: z.array(revenueTierSchema).max(50).default([]),
   addOns: z.array(addOnSchema).max(50).default([]),
+  usageRules: z.array(usageOverageRuleSchema).max(20).default([]),
+  moduleKeys: z.array(moduleKeyEnum).default(['core_saas']),
   /** Limites configuráveis por recurso; `null` = ilimitado. */
   limits: z.record(z.string().min(1).max(60), z.number().int().min(0).nullable()).default({}),
+  eligibleRevenueRule: eligibleRevenueRuleV2Schema.optional(),
   trialDays: z.number().int().min(0).max(365).nullable().default(null),
   graceDays: z.number().int().min(0).max(90).nullable().default(null),
+  isPublic: z.boolean().default(true),
   effectiveFrom: z.string().datetime({ offset: true }),
 }).strict().superRefine((plan, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tiers'], message });
   if (plan.model === 'free') {
     if (plan.tiers.length > 0) fail('Plano gratuito não possui faixas');
+    if (plan.baseFeeCents > 0) fail('Plano gratuito não possui mensalidade base');
     return;
   }
   if (plan.model === 'fixed') {
@@ -57,7 +128,21 @@ export const planVersionSchema = z.object({
     }
     return;
   }
-  if (plan.tiers.length === 0) { fail('Plano por faixas exige ao menos uma faixa'); return; }
+  if (plan.model === 'revenue_tier_hybrid' && plan.tiers.length === 0) {
+    fail('Plano por faixas exige ao menos uma faixa');
+    return;
+  }
+  if (
+    plan.model === 'hybrid_composed'
+    && plan.tiers.length === 0
+    && plan.baseFeeCents === 0
+    && plan.usageRules.length === 0
+  ) {
+    fail('Plano híbrido composto exige mensalidade base, faixas ou regras de uso');
+    return;
+  }
+  if (plan.tiers.length === 0) return;
+
   const sorted = [...plan.tiers].sort((a, b) => a.fromCents - b.fromCents);
   if (sorted[0]!.fromCents !== 0) fail('A primeira faixa deve iniciar em 0');
   sorted.forEach((tier, index) => {
@@ -126,6 +211,217 @@ export function computeEligibleRevenue(rows: readonly RevenueOrderRow[], rule: E
   return { eligibleCents: eligible, excludedCents: excluded, byStore, rowCount: rows.length };
 }
 
+export type DetailedRevenueOrderRow = {
+  orderId: string;
+  storeId: string;
+  origin: 'storefront' | 'pos' | '99food' | 'ifood' | 'marketplace';
+  status: OrderStatusForRevenue;
+  subtotalCents: number;
+  deliveryFeeCents: number;
+  discountCents: number;
+  serviceFeeCents?: number;
+  paymentFeeCents?: number;
+  totalCents: number;
+  refundedCents: number;
+  createdAt?: string;
+  paymentConfirmedAt?: string | null;
+  hasAuthoritativePaymentTimestamp?: boolean;
+};
+
+export type DetailedEligibleRevenueResult = {
+  eligibleCents: number;
+  excludedCents: number;
+  grossOrdersCents: number;
+  deliveryFeeCents: number;
+  discountsCents: number;
+  refundsCents: number;
+  feesCents: number;
+  includedOrderCount: number;
+  excludedOrderCount: number;
+  deduplicatedCount: number;
+  byStore: Record<string, number>;
+  byOrigin: Record<string, number>;
+  exclusionsSummary: Record<string, { count: number; amountCents: number }>;
+  memo: {
+    formulaVersion: string;
+    ruleVersion: number;
+    competenceEvent: CompetenceEvent;
+    unconfirmedPaymentTimestampPolicy: UnconfirmedPaymentTimestampPolicy;
+    timezone: string;
+    calculationMode: 'gross' | 'net_eligible';
+    includedOrigins: string[];
+    includedStatuses: string[];
+    marketplaceNotice: string;
+  };
+};
+
+function assertSafeCents(name: string, value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${name} deve ser inteiro em centavos (>= 0)`);
+  }
+}
+
+function originMatchesRule(
+  origin: DetailedRevenueOrderRow['origin'],
+  includedOrigins: readonly OrderOriginForRevenue[],
+): boolean {
+  if (includedOrigins.includes(origin)) return true;
+  if ((origin === '99food' || origin === 'ifood') && includedOrigins.includes('marketplace')) {
+    return true;
+  }
+  return false;
+}
+
+export function computeDetailedEligibleRevenue(
+  rows: readonly DetailedRevenueOrderRow[],
+  rawRule: Partial<EligibleRevenueRuleV2> = {},
+): DetailedEligibleRevenueResult {
+  const rule = eligibleRevenueRuleV2Schema.parse(rawRule);
+  const seenOrderIds = new Set<string>();
+  const byStore: Record<string, number> = {};
+  const byOrigin: Record<string, number> = {};
+  const exclusionsSummary: Record<string, { count: number; amountCents: number }> = {};
+
+  const recordExclusion = (reason: string, amountCents: number) => {
+    const prev = exclusionsSummary[reason] ?? { count: 0, amountCents: 0 };
+    exclusionsSummary[reason] = {
+      count: prev.count + 1,
+      amountCents: prev.amountCents + Math.max(0, amountCents),
+    };
+  };
+
+  let eligibleCents = 0;
+  let excludedCents = 0;
+  let grossOrdersCents = 0;
+  let deliveryFeeCents = 0;
+  let discountsCents = 0;
+  let refundsCents = 0;
+  let feesCents = 0;
+  let includedOrderCount = 0;
+  let excludedOrderCount = 0;
+  let deduplicatedCount = 0;
+
+  for (const row of rows) {
+    assertSafeCents('subtotalCents', row.subtotalCents);
+    assertSafeCents('deliveryFeeCents', row.deliveryFeeCents);
+    assertSafeCents('discountCents', row.discountCents);
+    assertSafeCents('totalCents', row.totalCents);
+    assertSafeCents('refundedCents', row.refundedCents);
+    const serviceFee = row.serviceFeeCents ?? 0;
+    const paymentFee = row.paymentFeeCents ?? 0;
+    assertSafeCents('serviceFeeCents', serviceFee);
+    assertSafeCents('paymentFeeCents', paymentFee);
+
+    if (seenOrderIds.has(row.orderId)) {
+      deduplicatedCount += 1;
+      excludedOrderCount += 1;
+      excludedCents += row.totalCents;
+      recordExclusion('duplicate_order', row.totalCents);
+      continue;
+    }
+    seenOrderIds.add(row.orderId);
+
+    const grossReference = row.subtotalCents + row.deliveryFeeCents + serviceFee;
+
+    if (!originMatchesRule(row.origin, rule.includedOrigins)) {
+      excludedOrderCount += 1;
+      excludedCents += row.totalCents;
+      recordExclusion('origin_excluded', row.totalCents);
+      continue;
+    }
+
+    if (!rule.includedStatuses.includes(row.status)) {
+      excludedOrderCount += 1;
+      excludedCents += row.totalCents;
+      recordExclusion(row.status === 'canceled' ? 'canceled_status' : 'status_excluded', row.totalCents);
+      continue;
+    }
+
+    if (rule.refundPolicy === 'exclude_canceled' && (row.status === 'canceled' || row.refundedCents >= row.totalCents)) {
+      excludedOrderCount += 1;
+      excludedCents += row.totalCents;
+      recordExclusion('full_refund_excluded', row.totalCents);
+      continue;
+    }
+
+    if (
+      rule.competenceEvent === 'payment_confirmed'
+      && row.hasAuthoritativePaymentTimestamp === false
+      && rule.unconfirmedPaymentTimestampPolicy === 'exclude_for_reconciliation'
+    ) {
+      excludedOrderCount += 1;
+      excludedCents += row.totalCents;
+      recordExclusion('missing_payment_confirmation_timestamp', row.totalCents);
+      continue;
+    }
+
+    let orderEligible: number;
+    if (rule.calculationMode === 'gross') {
+      orderEligible = row.subtotalCents
+        + (rule.includeDeliveryFee ? row.deliveryFeeCents : 0)
+        + (rule.includeServiceFee ? serviceFee : 0);
+    } else {
+      orderEligible = row.subtotalCents
+        + (rule.includeDeliveryFee ? row.deliveryFeeCents : 0)
+        + (rule.includeServiceFee ? serviceFee : 0)
+        - (rule.subtractDiscounts ? row.discountCents : 0)
+        - (rule.deductPaymentFees ? paymentFee : 0);
+    }
+
+    orderEligible = Math.max(0, orderEligible);
+    const refundDeduction =
+      rule.refundPolicy !== 'gross_only' && rule.subtractRefunds
+        ? Math.min(orderEligible, row.refundedCents)
+        : 0;
+    const finalOrderEligible = Math.max(0, orderEligible - refundDeduction);
+
+    includedOrderCount += 1;
+    grossOrdersCents += row.subtotalCents;
+    deliveryFeeCents += row.deliveryFeeCents;
+    discountsCents += row.discountCents;
+    refundsCents += refundDeduction;
+    feesCents += (rule.deductPaymentFees ? paymentFee : 0);
+    eligibleCents += finalOrderEligible;
+
+    const orderExcluded = Math.max(0, grossReference - finalOrderEligible);
+    excludedCents += orderExcluded;
+    if (refundDeduction > 0) {
+      recordExclusion('refund_deduction', refundDeduction);
+    }
+
+    byStore[row.storeId] = (byStore[row.storeId] ?? 0) + finalOrderEligible;
+    byOrigin[row.origin] = (byOrigin[row.origin] ?? 0) + finalOrderEligible;
+  }
+
+  return {
+    eligibleCents,
+    excludedCents,
+    grossOrdersCents,
+    deliveryFeeCents,
+    discountsCents,
+    refundsCents,
+    feesCents,
+    includedOrderCount,
+    excludedOrderCount,
+    deduplicatedCount,
+    byStore,
+    byOrigin,
+    exclusionsSummary,
+    memo: {
+      formulaVersion: INVOICE_FORMULA_VERSION,
+      ruleVersion: rule.ruleVersion,
+      competenceEvent: rule.competenceEvent,
+      unconfirmedPaymentTimestampPolicy: rule.unconfirmedPaymentTimestampPolicy,
+      timezone: rule.timezone,
+      calculationMode: rule.calculationMode,
+      includedOrigins: [...rule.includedOrigins],
+      includedStatuses: [...rule.includedStatuses],
+      marketplaceNotice:
+        'Vendas de marketplace consideradas conforme regra comercial configurada; não representam repasse bancário confirmado.',
+    },
+  };
+}
+
 /** Competência mensal `YYYY-MM` no fuso informado (padrão: fuso comercial brasileiro). */
 export function toCompetence(instant: Date | string, timeZone = 'America/Sao_Paulo'): string {
   const date = typeof instant === 'string' ? new Date(instant) : instant;
@@ -136,6 +432,51 @@ export function toCompetence(instant: Date | string, timeZone = 'America/Sao_Pau
   return `${year}-${month}`;
 }
 
+function tzOffsetMs(utcInstant: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(utcInstant);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const hour = get('hour') === 24 ? 0 : get('hour');
+  const tzAsUtc = Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second'));
+  return tzAsUtc - utcInstant.getTime();
+}
+
+function monthStartUtc(year: number, month: number, timeZone: string): Date {
+  const utcGuess = Date.UTC(year, month - 1, 1, 0, 0, 0);
+  const firstOffset = tzOffsetMs(new Date(utcGuess), timeZone);
+  const firstPass = new Date(utcGuess - firstOffset);
+  const secondOffset = tzOffsetMs(firstPass, timeZone);
+  return new Date(utcGuess - secondOffset);
+}
+
+/** Converte `YYYY-MM` no fuso comercial para `[startUtc, endExclusiveUtc)` exato. */
+export function getCompetenceBoundsUtc(
+  competence: string,
+  timeZone = 'America/Sao_Paulo',
+): { startUtc: Date; endExclusiveUtc: Date } {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(competence)) {
+    throw new RangeError('Competência deve ser YYYY-MM');
+  }
+  const [yStr, mStr] = competence.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  return {
+    startUtc: monthStartUtc(year, month, timeZone),
+    endExclusiveUtc: monthStartUtc(nextYear, nextMonth, timeZone),
+  };
+}
+
 /* -------------------------------------------------------------------------- */
 /* Fatura mensal da plataforma + memória de cálculo                            */
 /* -------------------------------------------------------------------------- */
@@ -143,7 +484,23 @@ export function toCompetence(instant: Date | string, timeZone = 'America/Sao_Pau
 export const platformRevenueKindEnum = z.enum(['subscription_fee', 'addon_fee', 'pix_commission']);
 export type PlatformRevenueKind = z.infer<typeof platformRevenueKindEnum>;
 
-export type PlatformRevenueLine = { kind: PlatformRevenueKind; code: string; amountCents: number };
+export type InvoiceLineCategory =
+  | 'base_fee'
+  | 'tier_fee'
+  | 'usage_overage'
+  | 'addon_fee'
+  | 'pix_commission'
+  | 'adjustment';
+
+export type PlatformRevenueLine = {
+  kind: PlatformRevenueKind;
+  code: string;
+  amountCents: number;
+  lineCategory?: InvoiceLineCategory;
+  description?: string;
+  quantity?: number;
+  unitAmountCents?: number;
+};
 
 export const INVOICE_FORMULA_VERSION = '1';
 
@@ -159,8 +516,10 @@ export type MonthlyInvoice = {
     planVersion: number;
     model: BillingModel;
     eligibleRevenueCents: number;
+    baseFeeCents?: number;
     selectedTier: RevenueTier | null;
     addOnCodes: string[];
+    usageMetrics?: Partial<Record<UsageMetric, number>>;
   };
 };
 
@@ -170,21 +529,94 @@ export function calculateMonthlyInvoice(input: {
   plan: PlanVersion;
   eligibleRevenueCents: number;
   activeAddOnCodes?: readonly string[];
+  usageMetrics?: Partial<Record<UsageMetric, number>>;
+  pixCommissionCents?: number;
 }): MonthlyInvoice {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.competence)) throw new RangeError('Competência deve ser YYYY-MM');
   const lines: PlatformRevenueLine[] = [];
   let selectedTier: RevenueTier | null = null;
+  const baseFeeCents = input.plan.baseFeeCents ?? 0;
 
   if (input.plan.model !== 'free') {
-    selectedTier = selectRevenueTier(input.plan.tiers, input.eligibleRevenueCents);
-    lines.push({ kind: 'subscription_fee', code: input.plan.planCode, amountCents: selectedTier.monthlyFeeCents });
+    if (input.plan.model === 'hybrid_composed' && baseFeeCents > 0) {
+      lines.push({
+        kind: 'subscription_fee',
+        code: `${input.plan.planCode}:base`,
+        amountCents: baseFeeCents,
+        lineCategory: 'base_fee',
+        description: `Mensalidade base (${input.plan.planCode} v${input.plan.version})`,
+        quantity: 1,
+        unitAmountCents: baseFeeCents,
+      });
+    }
+
+    if (input.plan.tiers.length > 0) {
+      selectedTier = selectRevenueTier(input.plan.tiers, input.eligibleRevenueCents);
+      lines.push({
+        kind: 'subscription_fee',
+        code: input.plan.planCode,
+        amountCents: selectedTier.monthlyFeeCents,
+        lineCategory: input.plan.model === 'fixed' ? 'base_fee' : 'tier_fee',
+        description:
+          input.plan.model === 'fixed'
+            ? `Mensalidade fixa (${input.plan.planCode} v${input.plan.version})`
+            : `Faixa de faturamento (${input.plan.planCode} v${input.plan.version})`,
+        quantity: 1,
+        unitAmountCents: selectedTier.monthlyFeeCents,
+      });
+    }
+
+    if (input.plan.usageRules && input.plan.usageRules.length > 0) {
+      for (const usageRule of input.plan.usageRules) {
+        const observed = input.usageMetrics?.[usageRule.metric] ?? 0;
+        if (!Number.isSafeInteger(observed) || observed < 0) {
+          throw new RangeError(`Métrica de uso inválida para ${usageRule.metric}`);
+        }
+        const overageUnits = Math.max(0, observed - usageRule.includedQuantity);
+        if (overageUnits > 0 && usageRule.unitOverageCents > 0) {
+          const amountCents = overageUnits * usageRule.unitOverageCents;
+          lines.push({
+            kind: 'subscription_fee',
+            code: `overage:${usageRule.metric}`,
+            amountCents,
+            lineCategory: 'usage_overage',
+            description: usageRule.description || `Excedente de ${usageRule.metric} (${overageUnits} un.)`,
+            quantity: overageUnits,
+            unitAmountCents: usageRule.unitOverageCents,
+          });
+        }
+      }
+    }
   }
+
   const addOnCodes = [...new Set(input.activeAddOnCodes ?? [])];
   for (const code of addOnCodes) {
     const addOn = input.plan.addOns.find((a) => a.code === code);
     if (!addOn) throw new RangeError(`Add-on desconhecido no plano: ${code}`);
-    lines.push({ kind: 'addon_fee', code, amountCents: addOn.monthlyFeeCents });
+    lines.push({
+      kind: 'addon_fee',
+      code,
+      amountCents: addOn.monthlyFeeCents,
+      lineCategory: 'addon_fee',
+      description: addOn.name,
+      quantity: 1,
+      unitAmountCents: addOn.monthlyFeeCents,
+    });
   }
+
+  if (input.pixCommissionCents !== undefined && input.pixCommissionCents > 0) {
+    assertSafeCents('pixCommissionCents', input.pixCommissionCents);
+    lines.push({
+      kind: 'pix_commission',
+      code: 'pix_commission',
+      amountCents: input.pixCommissionCents,
+      lineCategory: 'pix_commission',
+      description: 'Tarifas Pix elegíveis da competência',
+      quantity: 1,
+      unitAmountCents: input.pixCommissionCents,
+    });
+  }
+
   return {
     tenantId: input.tenantId,
     competence: input.competence,
@@ -196,8 +628,10 @@ export function calculateMonthlyInvoice(input: {
       planVersion: input.plan.version,
       model: input.plan.model,
       eligibleRevenueCents: input.eligibleRevenueCents,
+      ...(baseFeeCents > 0 ? { baseFeeCents } : {}),
       selectedTier,
       addOnCodes,
+      ...(input.usageMetrics ? { usageMetrics: input.usageMetrics } : {}),
     },
   };
 }
@@ -213,7 +647,7 @@ export function summarizePlatformRevenue(lines: readonly PlatformRevenueLine[]):
 /* Ciclo de vida da assinatura                                                 */
 /* -------------------------------------------------------------------------- */
 
-/** O banco atual (`subscriptions.status`) só aceita trialing/active/past_due/canceled. */
+/** Status canônicos do ciclo de vida da assinatura SaaS. */
 export const subscriptionLifecycleStatusEnum = z.enum(['trialing', 'active', 'past_due', 'grace', 'suspended', 'canceled']);
 export type SubscriptionLifecycleStatus = z.infer<typeof subscriptionLifecycleStatusEnum>;
 

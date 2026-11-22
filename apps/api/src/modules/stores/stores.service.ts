@@ -2,13 +2,16 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
+  Inject,
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { BRAZILIAN_UFS, type CreateStoreInput, type StoreAddressPatch, type UpdateStoreInput } from '@saas/contracts';
 import { buildAuditDiff, versionMatches, type AuditResult } from '../settings-audit.js';
+import { EntitlementsService } from '../entitlements/entitlements.service.js';
 
 export const STORE_CONFLICT_MESSAGE =
   'A loja foi alterada por outro operador. Atualize e tente novamente.';
@@ -17,7 +20,12 @@ export const STORE_CONFLICT_MESSAGE =
 export class StoresService {
   private readonly logger = new Logger(StoresService.name);
 
-  constructor(private readonly supabaseService: SupabaseService) {}
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    @Optional()
+    @Inject(EntitlementsService)
+    private readonly entitlementsService?: EntitlementsService,
+  ) {}
 
   async listByTenant(tenantId: string, accessToken: string) {
     const admin = this.supabaseService.getClientForUser(accessToken);
@@ -53,6 +61,9 @@ export class StoresService {
   }
 
   async create(tenantId: string, userId: string, input: CreateStoreInput) {
+    if (this.entitlementsService) {
+      await this.entitlementsService.assertWithinLimit(tenantId, 'stores');
+    }
     const admin = this.supabaseService.getAdminClient();
 
     // Verifica slug único dentro do tenant

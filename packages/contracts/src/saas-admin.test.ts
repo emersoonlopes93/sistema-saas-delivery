@@ -6,12 +6,17 @@ import {
   PlatformPermissions,
   canApproveSupportAccess,
   canManageCommissionRules,
+  createCommissionRuleVersionSchema,
   createSupportTicketInputSchema,
+  decideSupportAccessSchema,
   hasPlatformPermission,
+  hasVerifiedMfaAal2,
   isPlatformPermission,
   isPlatformRole,
   isSupportGrantActive,
   platformRoleEnum,
+  requestSupportAccessSchema,
+  requiresPrivilegedMfa,
   supportAccessGrantSchema,
   type SupportAccessGrant,
 } from './saas-admin.js';
@@ -80,4 +85,45 @@ test('MVP-13A support tickets: tenant context never comes from the request body'
   assert.equal(ok.priority, 'normal');
   assert.equal(createSupportTicketInputSchema.safeParse({ ...ok, tenantId: '11111111-1111-4111-8111-111111111111' }).success, false);
   assert.equal(createSupportTicketInputSchema.safeParse({ ...ok, storeId: 'x' }).success, false);
+});
+
+
+test('MVP-15 MFA and governance validations', () => {
+  assert.equal(requiresPrivilegedMfa([P.PLANS_MANAGE]), true);
+  assert.equal(requiresPrivilegedMfa([P.PLATFORM_USERS_MANAGE]), true);
+  assert.equal(requiresPrivilegedMfa([P.SUPPORT_ACCESS_APPROVE]), true);
+  assert.equal(requiresPrivilegedMfa([P.TENANTS_VIEW]), false);
+  assert.equal(hasVerifiedMfaAal2('aal2'), true);
+  assert.equal(hasVerifiedMfaAal2('aal1'), false);
+  assert.equal(hasVerifiedMfaAal2(null), false);
+
+  assert.equal(
+    requestSupportAccessSchema.safeParse({
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      reason: 'Verificar erro de pedido em produção',
+      durationMinutes: 60,
+    }).success,
+    true,
+  );
+  assert.equal(
+    requestSupportAccessSchema.safeParse({
+      tenantId: '11111111-1111-4111-8111-111111111111',
+      reason: 'Curto',
+      durationMinutes: 300,
+    }).success,
+    false,
+  );
+  assert.equal(decideSupportAccessSchema.safeParse({ decision: 'reject' }).success, false);
+  assert.equal(
+    createCommissionRuleVersionSchema.safeParse({
+      ruleCode: 'pix_default_fixed',
+      scope: 'global',
+      ruleType: 'fixed',
+      fixedCents: 20,
+      bps: 0,
+      effectiveFrom: '2026-11-22T00:00:00Z',
+      reason: 'Ajuste versionado',
+    }).success,
+    true,
+  );
 });

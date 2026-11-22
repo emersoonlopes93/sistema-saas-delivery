@@ -1,8 +1,25 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-10.5 — Financial API Automática da 99Food (Implementado localmente em `feat/mvp10-5-99food-financial-api` — 22/11/2026)
+## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
 
-Implementado na branch `feat/mvp10-5-99food-financial-api` a partir da `main@00d57bb` (sem merge na `main`, **sem promoção das migrations #37/#38 para o Supabase DEV** e com flags `NINE9FOOD_FINANCIAL_API_ENABLED=false` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false` por padrão).
+Implementado na branch `feat/mvp15-saas-control-plane` (PR #33, base sincronizada com `main@7c8e734`, ainda sem merge na `main` e **sem promoção para o Supabase DEV**). Em convivência com o **MVP-10.5 (`20261122120000_mvp10_5_99food_financial_api.sql`, PR #32)**, não há colisão de timestamps: `20261122180000_mvp15_saas_control_plane.sql` corresponde à **migration #39** na ordem cronológica combinada (totalizando 39 migrations após integração de ambos os PRs), preservando o nome de arquivo já publicado. Todas as flags de cobrança externa automática e split Pix permanecem desativadas por padrão (`false`).
+
+- **Contratos & Motor Comercial (`@saas/contracts`):**
+  - Expansão retrocompatível de `monetization.ts`, `entitlements.ts` e `saas-admin.ts`: modelos `free`, `fixed`, `revenue_tier_hybrid` e `hybrid_composed` (mensalidade base + faixas + excedentes por uso + add-ons), motor detalhado de faturamento elegível com deduplicação por `orderId`, escolha explícita de evento de competência (`competenceEvent`: `'order_created'` ou `'payment_confirmed'`, com política versionada `unconfirmedPaymentTimestampPolicy` excluindo legados sem timestamp autoritativo para reconciliação por padrão), componentes configuráveis (frete, descontos, taxas, reembolsos, fuso comercial), limites quantitativos, exigência de `manualEvidenceRef` em baixa manual (`mark_paid`) e política de MFA (`aal2`) obrigatória em operações privilegiadas independentemente de ambiente ou flags locais.
+- **Migration #39 combinada (`supabase/migrations/20261122180000_mvp15_saas_control_plane.sql`, #38 isolada nesta branch antes da integração com o MVP-10.5):**
+  - 14 tabelas com RLS estrita e `REVOKE ALL FROM PUBLIC, anon, authenticated`: `platform_users`, `platform_user_invitations`, `platform_settings`, `plan_versions` (com backfill v1 dos planos existentes), `subscription_addons`, `subscription_events`, `saas_revenue_statements`, `saas_invoices`, `saas_invoice_lines`, `support_tickets`, `support_ticket_messages`, `support_ticket_attachments` (+ bucket privado `support-attachments`), `support_access_grants` (segregação `CHECK` contra autoaprovação) e `platform_audit_logs`.
+  - Evolução aditiva de `subscriptions` (ciclo `trialing`, `active`, `grace`, `past_due`, `suspended`, `canceled` + trigger preservando `complete_onboarding`) e RPCs atômicas `SECURITY DEFINER` (`generate_saas_invoice_atomic` com advisory lock e revisões imutáveis, `approve_support_access_grant_atomic`).
+- **Backend (`PlatformAdminModule`, `SupportModule`, `EntitlementsModule`):**
+  - `PlatformAuthGuard` e `PlatformPermissionsGuard` com isolamento estrito do Control Plane (rejeita `super_admin` de tenant, revoga sessões por `session_revoked_after`, exige `aal2` em ações privilegiadas e oculta dados financeiros do papel `support`).
+  - Endpoints `/api/platform/*`, `/api/support/*` (acessível mesmo com assinatura restrita/inadimplente, com validação de anexos por magic bytes) e `/api/billing/subscription-overview`.
+- **Aplicação Super Admin (`apps/platform-admin`) e Painel (`apps/merchant-web`):**
+  - Nova app Next.js `apps/platform-admin` (Dashboard, Tenants e Lojas, Planos e Versões, Billing e Memória de Cálculo, Financeiro SaaS + Regras Pix, Central de Suporte + Grants Temporários, Equipe Interna, Auditoria, Configurações e MFA TOTP).
+  - Novas áreas no `apps/merchant-web`: **Ajuda e Suporte** (`/support`, `/support/[ticketId]`) e **Plano e Assinatura** (`/settings/billing`).
+- **Documentação:** `docs/MVP15_SAAS_CONTROL_PLANE.md`.
+
+## MVP-10.5 — Financial API Automática da 99Food (Integrado na `main@7c8e734` — 22/11/2026)
+
+Integrado na `main@7c8e734e065414b36f1a7e13b0d6a254fb2d2ca3` pela PR #32 (**sem promoção das migrations #37/#38 para o Supabase DEV** e com flags `NINE9FOOD_FINANCIAL_API_ENABLED=false` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false` por padrão).
 
 - **Migration #38 (`supabase/migrations/20261122120000_mvp10_5_99food_financial_api.sql`):**
   - Colunas aditivas de autorização financeira isolada em `integration_connections` (sem misturar com o token OAuth operacional da loja).

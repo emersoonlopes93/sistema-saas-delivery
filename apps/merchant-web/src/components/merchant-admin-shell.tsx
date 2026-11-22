@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
+import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LifeBuoy, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -19,6 +19,8 @@ const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
 const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
+  { href: '/support', label: 'Ajuda e Suporte' },
+  { href: '/settings/billing', label: 'Plano e assinatura' },
   { href: '/settings/team', label: 'Equipe' },
   { href: '/settings/delivery-areas', label: 'Áreas de entrega' },
   { href: '/settings/printing', label: 'Impressão térmica' },
@@ -88,6 +90,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     marketing: false,
     integrations: true,
     settings: true,
+    support: true,
     advanced: false,
   });
   const dialogRef = React.useRef<HTMLDialogElement>(null);
@@ -311,10 +314,29 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       topBorder: true,
       items: [
         {
+          href: '/settings/billing',
+          label: 'Plano e assinatura',
+          icon: CreditCard,
+          show: can(Permissions.TENANT_VIEW),
+        },
+        {
           href: '/settings',
           label: 'Configurações',
           icon: Settings2,
           show: catalogEnabled && (can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_UPDATE) || can(Permissions.TENANT_UPDATE) || can(Permissions.TENANT_VIEW) || can(Permissions.STORE_VIEW) || can(Permissions.TENANT_MEMBERS_MANAGE)),
+        },
+      ],
+    },
+    {
+      id: 'support',
+      title: 'Ajuda e Suporte',
+      topBorder: true,
+      items: [
+        {
+          href: '/support',
+          label: 'Ajuda e Suporte',
+          icon: LifeBuoy,
+          show: can(Permissions.STORE_VIEW),
         },
       ],
     },

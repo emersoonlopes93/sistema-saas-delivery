@@ -109,6 +109,9 @@ function runEnvDocsCheck(rootDir) {
     'apps/merchant-web/.env.example',
     'apps/storefront/.env.example',
   ];
+  if (fs.existsSync(path.join(rootDir, 'apps', 'platform-admin'))) {
+    envExampleFiles.push('apps/platform-admin/.env.example');
+  }
 
   const envKeysByFile = new Map();
   const missingInDocs = [];
@@ -137,6 +140,12 @@ function runEnvDocsCheck(rootDir) {
     { appDir: path.join(rootDir, 'apps', 'merchant-web', 'src'), template: 'apps/merchant-web/.env.example' },
     { appDir: path.join(rootDir, 'apps', 'storefront', 'src'), template: 'apps/storefront/.env.example' },
   ];
+  if (fs.existsSync(path.join(rootDir, 'apps', 'platform-admin'))) {
+    appChecks.push({
+      appDir: path.join(rootDir, 'apps', 'platform-admin', 'src'),
+      template: 'apps/platform-admin/.env.example',
+    });
+  }
 
   const missingInTemplates = [];
   const dynamicAccesses = [];

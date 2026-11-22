@@ -125,3 +125,15 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 | `NINE9FOOD_FINANCIAL_RECON_LOOKBACK_DAYS` | Não | `31` | Janela em dias para reconciliação periódica (`1–31`) |
 | `NINE9FOOD_FINANCIAL_RECON_CADENCE_MS` | Não | `21600000` | Janela de coalescing para `scheduled` (6 h padrão) |
 | `NINE9FOOD_FINANCIAL_SYNC_LEASE_SECONDS` | Não | `120` | Duração do lease durável na fila `marketplace_financial_sync_runs` (`30–600` s) |
+
+---
+
+## 5. Control Plane Super Admin SaaS (`apps/platform-admin` e `apps/api` — MVP-15)
+
+| Escopo | Variável | Obrigatória | Padrão | Observações |
+| --- | --- | --- | --- | --- |
+| `apps/api` | `PLATFORM_ADMIN_URL` | Não | `http://localhost:3003` | Base usada na geração de links de convite de funcionários da plataforma (`/invite?token=...`) |
+| `apps/api` | `PLATFORM_MFA_REQUIRED` | Não | `true` | Quando `'false'` em desenvolvimento/teste estritamente local (`NODE_ENV in ('development','test')` e `APP_ENV` diferente de `production`/`staging`), relaxa apenas a exigência individual em rotas **não privilegiadas**. Operações administrativas privilegiadas exigem MFA `aal2` **sempre**, sendo impossível dispensá-lo em produção |
+| `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_URL` | **Sim** | — | URL pública Supabase Auth |
+| `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` legado) | **Sim** | — | Chave pública (nunca colocar segredos `SECRET`/`SERVICE_ROLE`) |
+| `apps/platform-admin` | `NEXT_PUBLIC_API_URL` | **Sim** | `http://localhost:3001/api` | Base HTTP da API NestJS |
