@@ -1,8 +1,8 @@
-# MVP-13C — Conciliação Financeira Pix (Integrado na `main` + Migration #36 no DEV)
+# MVP-13C — Conciliação Financeira Pix (Interface tecnicamente homologada; provedor pendente)
 
-**Branch:** `main@f4076a58db12439979ead04c6eec56ab27b01333` (PR **#27** integrado)
-**Estado:** Código integrado na `main`; **migration #36 aplicada exclusivamente no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, `36/36`)**; frontend Vercel implantado com painel oculto; **API do Dokploy aguarda implantação manual**.
-**Ativação:** Todos os recursos Pix online, split, 99Food e workers remotos permanecem **desativados por padrão**; painel web protegido por `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=false` e homologação sandbox do Mercado Pago pendente.
+**Código:** PR **#27** integrado em `main@f4076a58db12439979ead04c6eec56ab27b01333`; referência de implantação `main@785ac3a549c1f435a105e27c75d34d4564413138` (PR #29 integrado).
+**Estado:** Migration #36 aplicada **exclusivamente no Supabase Cloud DEV** (`zuysaglsyixtxszmrlex`, 36/36); API publicada no Dokploy (`sS_5kLoAvKC0RbMMzaFPg`, `done`) e painel administrativo na Vercel (`dpl_2RwptF3GZTZZBq1Ue7rDw2dhJdVc`, `READY`), ambos no commit `785ac3a5`.
+**Ativação:** `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=true` **apenas em Production** do painel Vercel; valor padrão do código e `.env.example` permanece `false`. Pix online, split, 99Food, polling/recovery workers e liquidações reais **não foram ativados**. Homologação externa do Mercado Pago permanece pendente.
 
 ---
 
@@ -47,3 +47,15 @@
 1. **Formato real de `fee_details`, `money_release_status` e `transaction_details.net_received_amount` no Pix:** validar com pagamento Pix real em sandbox quando `mercadopago_fee`, `money_release_status='released'` e `net_received_amount` ficam disponíveis.
 2. **Comportamento de `application_fee` em Pix (`nativeSplit`):** permanece `'unknown'` até teste real com Seller + Payer de sandbox, inclusive para estornos proporcionais.
 3. **Release Report oficial (`POST /v1/account/release_report`, `/task/{task-id}`, download `.csv`):** confirmar colunas exatas, `RECORD_TYPE` e chave de `SOURCE_ID` / `EXTERNAL_REFERENCE` antes de ativar polling assíncrono em produção.
+
+---
+
+## 4. Encerramento técnico da interface — 21–22/11/2026
+
+- **API:** deployment manual Dokploy `sS_5kLoAvKC0RbMMzaFPg` com commit `785ac3a5` e status `done`; `GET /api/health` retornou `200 {"status":"ok"}` em teste externo. Os endpoints Pix responderam `401` sem autenticação; o healthcheck não expõe SHA.
+- **Vercel:** novo build de `@saas/merchant-web` com `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=true` exclusivamente em Production, deployment `dpl_2RwptF3GZTZZBq1Ue7rDw2dhJdVc`, status `READY`, alias `pedehub.vercel.app`; storefront não alterado.
+- **Testes:** API MVP-13C `6/6`, Playwright com flag ligada `2/2`, com flag desligada `1/1`; build do painel `47/47` páginas; E2E isolado cobre troca de loja, permissões e estado vazio.
+- **Banco:** 36/36 migrations no Supabase Cloud DEV; três novas tabelas da #36 com RLS ativo e cinco RPCs não expostas diretamente a `anon`/`authenticated`; nenhuma cobrança, conta de provedor, relatório ou conciliação Pix online registrada no checkpoint.
+- **Aceite visual:** usuário confirmou por captura autenticada a seção, filtros, indicadores zerados, estado vazio e botão de importação CSV em quarentena. **Não foi capturado independentemente HTTP 200 do endpoint autenticado**; isso não equivale a homologação ponta a ponta do Mercado Pago.
+- **Limites:** o upload CSV manual exige `FINANCE_MANAGE`, fica em quarentena (`unverified_manual_import`) e não prova liquidação. `nativeSplit` segue `'unknown'`; flags de Pix online, split, 99Food e workers continuam desligadas. Migration não aplicada ao Supabase self-hosted. PR #20 iFood permanece Draft, fora de escopo.
+- **Próximo gate:** executar a preparação e homologação controlada descrita em [`MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md`](MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md), com autorização separada para cada ação externa.
