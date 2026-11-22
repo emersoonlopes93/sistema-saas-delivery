@@ -1,6 +1,6 @@
 # ROADMAP OFICIAL DE DESENVOLVIMENTO — PEDEHUB
 
-> **Referência de estado real:** `main@f4076a58db12439979ead04c6eec56ab27b01333` (21/11/2026, PRs #27 e #28 integrados)
+> **Referência de estado real:** `main@785ac3a549c1f435a105e27c75d34d4564413138` (22/11/2026; PRs #27, #28 e #29 integrados; API e painel no mesmo commit)
 > **Banco Supabase DEV (`zuysaglsyixtxszmrlex`):** **36/36 migrations sincronizadas** (iFood #34 fora em PR #20 Draft; MVP-13C #36 aplicada exclusivamente no DEV).
 > **Histórico de planejamento:** preservado integralmente em [`docs/ROADMAP_HISTORICO.md`](ROADMAP_HISTORICO.md). Evidências detalhadas por entrega em [`STATUS_DO_PROJETO.md`](../STATUS_DO_PROJETO.md).
 
@@ -25,10 +25,10 @@
 | --- | --- | --- | --- | --- |
 | Monorepo (`pnpm` + `turbo` + TypeScript) | Sim | Sim | Sim | Workspaces `apps/*` e `packages/*` |
 | `@saas/contracts`, `@saas/permissions`, `@saas/tenant`, `@saas/ui`, `@saas/utils` | Sim | Sim | Sim | Pacotes compartilhados ativos |
-| `@saas/database` (35 migrations na `main`) | Sim | Sim | Sim (`35/35`) | RLS estrita e RPCs `SECURITY DEFINER` |
-| `apps/api` (NestJS modular + guards RBAC/Tenant/Store/Entitlements) | Sim | Sim | Sim (`api2.kigula.dpdns.org`) | Verificado para `0b94be2`; MVP-13B na `main@71c31d5` |
-| `apps/merchant-web` (Painel Next.js) | Sim | Sim | Sim (`pedehub.vercel.app`) | Verificado para `0b94be2` |
-| `apps/storefront` (Cardápio público + checkout + rastreio) | Sim | Sim | Sim (`cardapio-pedehub.vercel.app`) | Verificado para `0b94be2` |
+| `@saas/database` (36 migrations na `main`) | Sim | Sim | Sim (`36/36` no Cloud DEV) | RLS estrita e RPCs `SECURITY DEFINER`; self-hosted fora deste escopo |
+| `apps/api` (NestJS modular + guards RBAC/Tenant/Store/Entitlements) | Sim | Sim | Sim (`api2.kigula.dpdns.org`) | Dokploy `sS_5kLoAvKC0RbMMzaFPg`, `done`, commit `785ac3a5` |
+| `apps/merchant-web` (Painel Next.js) | Sim | Sim | Sim (`pedehub.vercel.app`) | Vercel `dpl_2RwptF3GZTZZBq1Ue7rDw2dhJdVc`, `READY`, commit `785ac3a5`; painel Pix visível em Production |
+| `apps/storefront` (Cardápio público + checkout + rastreio) | Sim | Sim | Sim (`cardapio-pedehub.vercel.app`) | Deployment `dpl_DDqbXiNmHUyBME6ZnJ4Uu8a6fJqM`, `READY`, sem alteração na ativação do painel Pix |
 
 ---
 
@@ -52,14 +52,15 @@
 | **Horários, Estabilização e Status Operacional (MVP-12 / 12.1, PRs #23 e #24)** | Sim | Sim (`0b94be2`) | Sim (`#34` dev) | Sim (DEV) | Sim | Gate de isolamento, pausas overnight e visibilidade no storefront |
 | **MVP-13A — Arquitetura Pix, Split e SaaS Admin (PR #25)** | Sim | Sim (`3862d39`) | N/A (contratos) | N/A | **Não** | ADRs e contratos puros; sem ativação comercial |
 | **MVP-13B — Adapter Mercado Pago Pix, OAuth e Webhooks (PR #26)** | Sim | Sim (`71c31d5`) | Sim (`#35`) | **Não** (sandbox MP pendente) | **Não** (`false`) | `nativeSplit: 'unknown'`; flags operacionais todas `false` |
+| **MVP-13C — Conciliação financeira Pix (PR #27)** | Sim | Sim (`f4076a5`) | Sim (`#36`, API Dokploy e painel Vercel) | **Interface técnica validada**; provedor **não homologado** | **Painel apenas** (`NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=true` em Production) | Sem cobranças reais; importação manual em quarentena; Pix, split e workers desligados |
 
 ---
 
-## 3. Próximos Marcos Planejados (Não Integrados na `main`)
+## 3. Próximos Marcos e Gates Pendentes
 
 | Marco | Objetivo | Estado Atual | Pré-requisitos |
 | --- | --- | --- | --- |
-| **MVP-13C** | Conciliação financeira Pix (taxas de gateway, líquido liquidado, estornos e relatórios de liberações) | **Integrado na `main` (`f4076a5`, PR #27)**; **migration #36 aplicada no DEV (`36/36`)**; **frontend Vercel implantado com painel oculto**; API Dokploy aguardando deploy manual; **não homologado / não ativado** | Deploy manual da API no Dokploy, habilitação posterior de `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` e homologação sandbox MP |
+| **Gate Mercado Pago (pré-MVP-13D)** | Homologar OAuth, Pix, webhooks, reembolsos, `application_fee`/split e Release Report com credenciais de teste | **Planejado; nenhuma ativação financeira autorizada** | Ambiente isolado, contas de teste e evidência verificável; `docs/MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md` |
 | **MVP-13D** | Planos versionados, assinaturas e cobrança de comissões/recebíveis | **Planejado** | Conclusão do MVP-13C, homologação sandbox MP e decisões comerciais |
 | **MVP-14** | Impressão térmica ESC/POS | **Planejado** | Arquitetura de spooler/agente local, hardware alvo e testes reais |
 | **MVP-15** | Super Admin SaaS (Control Plane completo e faturamento recorrente) | **Planejado** (contratos iniciais no MVP-13A) | App/guard próprios, planos, recorrência, inadimplência e auditoria |
