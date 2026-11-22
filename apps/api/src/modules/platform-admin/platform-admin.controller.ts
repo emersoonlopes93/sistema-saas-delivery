@@ -63,6 +63,7 @@ export class PlatformAdminController {
 
   @Get('me')
   @RequirePlatformPermissions(PlatformPermissions.TENANTS_VIEW)
+  @RequirePrivilegedMfa(false)
   getMe(@Req() req: any) {
     return this.staffService.getMe(this.actor(req));
   }
@@ -77,7 +78,6 @@ export class PlatformAdminController {
 
   @Get('staff')
   @RequirePlatformPermissions(PlatformPermissions.PLATFORM_USERS_MANAGE)
-  @RequirePrivilegedMfa(false)
   listStaff() {
     return this.staffService.listStaff();
   }

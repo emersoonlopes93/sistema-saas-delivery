@@ -43,6 +43,12 @@ export default function PlatformBillingPage() {
   // Detail modal
   const [detail, setDetail] = React.useState<any>(null);
 
+  // Manual paid confirmation modal
+  const [manualPayInvoice, setManualPayInvoice] = React.useState<any>(null);
+  const [manualEvidenceRef, setManualEvidenceRef] = React.useState('');
+  const [manualPayReason, setManualPayReason] = React.useState('');
+  const [manualPayBusy, setManualPayBusy] = React.useState(false);
+
   const load = React.useCallback(async () => {
     setLoading(true);
     setError('');
@@ -106,14 +112,15 @@ export default function PlatformBillingPage() {
     }
   }
 
-  async function reviewInvoice(invoiceId: string, action: string) {
+  async function reviewInvoice(invoiceId: string, action: string, extra?: { reason?: string; manualEvidenceRef?: string }) {
     setError('');
     try {
       await platformApiClient(`/platform/billing/invoices/${invoiceId}/review`, {
         method: 'POST',
         body: JSON.stringify({
           action,
-          reason: `Revisão administrativa (${action}) no Control Plane`,
+          reason: extra?.reason?.trim() || `Revisão administrativa (${action}) no Control Plane`,
+          ...(extra?.manualEvidenceRef ? { manualEvidenceRef: extra.manualEvidenceRef.trim() } : {}),
         }),
       });
       setDetail(null);
@@ -121,6 +128,23 @@ export default function PlatformBillingPage() {
       await load();
     } catch (err: any) {
       setError(err?.message || 'Erro ao atualizar fatura.');
+    }
+  }
+
+  async function handleManualPaidSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!manualPayInvoice) return;
+    setManualPayBusy(true);
+    try {
+      await reviewInvoice(manualPayInvoice.id, 'mark_paid', {
+        reason: manualPayReason,
+        manualEvidenceRef,
+      });
+      setManualPayInvoice(null);
+      setManualEvidenceRef('');
+      setManualPayReason('');
+    } finally {
+      setManualPayBusy(false);
     }
   }
 
@@ -265,7 +289,14 @@ export default function PlatformBillingPage() {
             {canManage && detail.status !== 'voided' && detail.status !== 'superseded' && (
               <div className="flex flex-wrap gap-2">
                 {detail.status !== 'paid' && (
-                  <Button size="sm" onClick={() => void reviewInvoice(detail.id, 'mark_paid')}>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setManualPayInvoice(detail);
+                      setManualEvidenceRef('');
+                      setManualPayReason('');
+                    }}
+                  >
                     Marcar como Paga (Manual)
                   </Button>
                 )}
@@ -336,6 +367,49 @@ export default function PlatformBillingPage() {
               value={genReason}
               onChange={(e) => setGenReason(e.target.value)}
               placeholder="Apuração mensal de competência..."
+            />
+          </div>
+        </div>
+      </ModalForm>
+
+      <ModalForm
+        open={Boolean(manualPayInvoice)}
+        onOpenChange={(open) => {
+          if (!open) setManualPayInvoice(null);
+        }}
+        title={`Registrar Baixa Manual · ${manualPayInvoice?.invoice_number ?? ''}`}
+        description="Atenção: este registro caracteriza confirmação administrativa manual e NÃO comprova liquidação bancária automática."
+        submitLabel="Confirmar Baixa Manual"
+        isLoading={manualPayBusy}
+        onSubmit={handleManualPaidSubmit}
+      >
+        <div className="space-y-3">
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
+            Registro auditado como <strong>manual_platform_review</strong> com{' '}
+            <code>bankSettlementVerified = false</code>. Não equivale a confirmação bancária/Pix automática.
+          </div>
+          <div>
+            <Label htmlFor="manual-evidence-ref" required>
+              Referência do Comprovante / Protocolo Manual
+            </Label>
+            <Input
+              id="manual-evidence-ref"
+              required
+              minLength={3}
+              value={manualEvidenceRef}
+              onChange={(e) => setManualEvidenceRef(e.target.value)}
+              placeholder="Ex.: COMPROVANTE-TED-20261122-01"
+            />
+          </div>
+          <div>
+            <Label htmlFor="manual-pay-reason" required>Justificativa Administrativa</Label>
+            <Input
+              id="manual-pay-reason"
+              required
+              minLength={5}
+              value={manualPayReason}
+              onChange={(e) => setManualPayReason(e.target.value)}
+              placeholder="Conciliação manual conferida com documento externo..."
             />
           </div>
         </div>

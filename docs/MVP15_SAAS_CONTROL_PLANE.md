@@ -1,7 +1,7 @@
 # MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte
 
-> **Branch:** `feat/mvp15-saas-control-plane` (base `main@00d57bb494943fe0b07b5934b0b221891677d063`)
-> **Estado atual:** Implementado localmente, validado em builds, testes unitários/RBAC/isolamento, PostgreSQL 17.11 descartável (38 migrations) e E2E Playwright desktop/mobile. **Não mergeado na `main`, migration #38 não promovida para o DEV/produção, e cobrança externa / split Pix permanecem desativados por padrão.**
+> **Branch:** `feat/mvp15-saas-control-plane` (PR #33, base `main@00d57bb494943fe0b07b5934b0b221891677d063`)
+> **Estado atual:** Implementado localmente, validado em builds, testes unitários/RBAC/MFA/billing em volume (>2.500 pedidos)/isolamento, PostgreSQL 17.11 descartável e E2E Playwright desktop/mobile. **Não mergeado na `main`, migration `20261122180000_mvp15_saas_control_plane.sql` (#38 isolada nesta branch; #39 após convivência com MVP-10.5 `20261122120000`, totalizando 39 migrations sem renomear arquivos já publicados) não promovida para o DEV/produção, e cobrança externa / split Pix permanecem desativados por padrão.**
 
 ---
 
@@ -20,8 +20,8 @@ Autenticação em `PlatformAuthGuard` e autorização em `PlatformPermissionsGua
 
 - **Identidade explícita (`platform_users`):** acesso ao Control Plane exige registro ativo em `public.platform_users`. O papel legado de tenant `super_admin` (`roles` / `tenant_memberships`) **jamais** concede acesso ao Control Plane, e usuários da plataforma sem `tenant_memberships` **jamais** passam no `TenantGuard`.
 - **Negação por padrão:** toda rota de `PlatformAdminController` exige `@RequirePlatformPermissions(...)` com prefixo `platform:`.
-- **Revogação imediata:** alterações de papel/status registram `session_revoked_after`; tokens com `iat < session_revoked_after` são rejeitados com `401`.
-- **MFA obrigatório (`aal2`):** operações privilegiadas (`PLANS_MANAGE`, `SUBSCRIPTIONS_MANAGE`, `BILLING_MANAGE`, `COMMISSIONS_MANAGE`, `PLATFORM_USERS_MANAGE`, `SUPPORT_ACCESS_APPROVE`, `FEATURE_FLAGS_MANAGE`, `TENANTS_MANAGE`, `PAYMENT_PROVIDERS_MANAGE`) exigem sessão `aal2` verificada no Supabase Auth (`PLATFORM_MFA_REQUIRED=true` por padrão).
+- **Revogação imediata:** alterações de papel, status ou política `mfa_enforced` do funcionário em `PlatformStaffService.updateStaff` registram `session_revoked_after` (mesmo quando `revokeSessions: false` for passado na alteração de papel/status/MFA); tokens sem `iat` confiável ou com `iat < session_revoked_after` são rejeitados com `401`.
+- **MFA obrigatório (`aal2`):** operações privilegiadas (`PLANS_MANAGE`, `SUBSCRIPTIONS_MANAGE`, `BILLING_MANAGE`, `COMMISSIONS_MANAGE`, `PLATFORM_USERS_MANAGE`, `SUPPORT_ACCESS_APPROVE`, `FEATURE_FLAGS_MANAGE`, `TENANTS_MANAGE`, `PAYMENT_PROVIDERS_MANAGE`) exigem sessão `aal2` verificada **sempre**, independentemente da preferência individual `mfa_enforced` (`false` jamais dispensa AAL2 em operação privilegiada). A preferência por usuário (`mfa_enforced = true`) permite exigir AAL2 adicionalmente em ações não privilegiadas (mantendo apenas `GET /platform/me` acessível para cadastro/verificação do TOTP). Falhas ou inconsistências ao consultar `getAuthenticatorAssuranceLevel()` resultam em `aal = 'unknown'` e bloqueio (`403 MFA_REQUIRED`).
 
 ### Matriz de Permissões (`platform:*`)
 
@@ -53,8 +53,13 @@ Autenticação em `PlatformAuthGuard` e autorização em `PlatformPermissionsGua
 
 Implementada em `computeDetailedEligibleRevenue` e `getCompetenceBoundsUtc` (`@saas/contracts`):
 
-- **Competência mensal (`YYYY-MM`):** delimitada no fuso comercial configurável (padrão `America/Sao_Paulo`), convertendo o início e fim do mês para `[startUtc, endExclusiveUtc)` exatos.
-- **Deduplicação:** pedidos com mesmo `orderId` são deduplicados antes da totalização (`deduplicatedCount`), evitando dupla contagem.
+- **Competência mensal (`YYYY-MM`) e evento contratual (`competenceEvent`):** delimitada no fuso comercial configurável (padrão `America/Sao_Paulo`), convertendo o início e fim do mês para `[startUtc, endExclusiveUtc)` exatos. A versão da regra (`eligible_revenue_rule.competenceEvent`) define explicitamente o evento considerado:
+  - `'order_created'` (padrão): atribui pedidos à competência pelo `orders.created_at` no fuso configurado.
+  - `'payment_confirmed'`: atribui pedidos pagos à competência pelo timestamp autoritativo de confirmação financeira (`payment_events.action = 'confirm'` ou `payment_charges.confirmed_at`, usando `orders.created_at` apenas para pedidos já persistidos como `'paid'`/`'refunded'` sem evento separado), evitando deslocamento ou dupla contagem caso um reembolso ocorra no mês seguinte.
+- **Leitura exaustiva e controle de completude:** `PlatformBillingService` e `SupportService` utilizam paginação determinística completa (`ORDER BY created_at, id` + `.range(...)`) com validação estrita contra `count: 'exact'`, abortando qualquer apuração se houver divergência de contagem — nenhuma fatura é emitida com conjunto truncado pelos limites padrão do PostgREST.
+- **Reembolsos reais sem dupla contagem:** `refundedCents` é obtido exclusivamente dos registros financeiros persistidos (`payment_charges.refunded_cents`, `payment_events` com `action = 'refund'`, e fallback somente quando `payment_records.status = 'refunded'` / `orders.payment_status = 'refunded'`), com `Math.max(chargeRefund, eventRefund)` por pedido para impedir dupla contagem quando `refund_online_pix_charge` espelha o evento, suportando reembolsos parciais e posteriores à venda sem inventar estornos para pedidos cancelados que nunca foram pagos.
+- **Deduplicação e revisões:** pedidos com mesmo `orderId` são deduplicados antes da totalização (`deduplicatedCount`), e recálculos após estornos posteriores em faturas não pagas geram nova revisão `R+1` preservando histórico. Faturas já pagas permanecem imutáveis e eventuais créditos são lançados como `adjustmentCents` auditados na competência subsequente.
+- **Baixa manual (`mark_paid`) segura:** exige `manualEvidenceRef` explícito no payload e grava `paymentConfirmationSource` como `manual_platform_review` com `bankSettlementVerified: false` em `calculation_memo` e `notes` — jamais simulando liquidação bancária automática.
 - **Regras configuráveis e versionadas (`eligible_revenue_rule`):**
   - Origens incluídas (`storefront`, `pos`, `99food`, `ifood`, `marketplace`).
   - Estados considerados (`delivered`, etc.).
@@ -75,22 +80,26 @@ Implementada em `computeDetailedEligibleRevenue` e `getCompetenceBoundsUtc` (`@s
 
 ## 6. Ajuda e Suporte e Acesso Temporário Seguro
 
-- **Painel do Tenant (`apps/merchant-web/src/app/support`):** acessível inclusive quando a assinatura estiver restrita (`past_due`, `grace`, `suspended`), permitindo abrir chamados, enviar mensagens, anexar arquivos privados (`PNG/JPG/WEBP/PDF/TXT` até 5 MB validados por magic bytes no bucket privado `support-attachments` com URL assinada de 300s) e reabrir chamados. `tenantId` e `storeId` vêm exclusivamente do contexto autenticado.
-- **Super Admin (`apps/platform-admin/src/app/support`):** fila com prioridade e SLA, atribuição, respostas públicas separadas de `internal_note`, e fluxo de **Acesso Temporário (`support_access_grants`)** somente-leitura (`read_only`), com justificativa mínima, expiração de até 240 minutos, bloqueio de autoaprovação no banco (`CHECK` + `approve_support_access_grant_atomic`) e auditoria de cada uso.
+- **Painel do Tenant (`apps/merchant-web/src/app/support`):** acessível inclusive quando a assinatura estiver restrita (`past_due`, `grace`, `suspended`), permitindo abrir chamados, enviar mensagens, anexar arquivos privados (`PNG/JPG/WEBP/PDF/TXT` até 5 MB validados por magic bytes no bucket privado `support-attachments` com URL assinada de 300s) e reabrir chamados. `tenantId` e `storeId` vêm exclusivamente do contexto autenticado, com validação explícita de `store_memberships` quando `x-store-id` é enviado por usuários sem escopo global (`owner`/`admin`) e isolamento absoluto de notas internas e seus anexos.
+- **Super Admin (`apps/platform-admin/src/app/support`):** fila com prioridade e SLA, atribuição, respostas públicas separadas de `internal_note`, e fluxo de **Acesso Temporário (`support_access_grants`)** somente-leitura (`read_only`), com justificativa mínima, expiração de até 240 minutos, escopo restrito por loja (`store_id` filtrando tanto `stores` quanto `orders`), bloqueio de autoaprovação no banco (`CHECK` + `approve_support_access_grant_atomic`) e auditoria de cada uso.
 
 ---
 
-## 7. Homologação, Rollback e Pendências
+## 7. Homologação, Convivência com MVP-10.5 e Rollback
+
+### Numeração das Migrations (Convivência MVP-10.5 × MVP-15)
+- `20261122120000_mvp10_5_99food_financial_api.sql` — MVP-10.5 (PR #32, **#38** após integração na `main`).
+- `20261122180000_mvp15_saas_control_plane.sql` — MVP-15 (PR #33, **#39** após integração conjunta com MVP-10.5; total **39 migrations**). Não há colisão de timestamps nem necessidade de renomear arquivos já publicados.
 
 ### Procedimento de Homologação Controlada
-1. Revisar e aprovar o PR contra `main` após rebase e verificação de ausência de colisão de timestamps em `supabase/migrations/`.
-2. Realizar backup lógico do Supabase DEV e validar restauração em PostgreSQL descartável antes de aplicar a migration #38 (`20261122180000_mvp15_saas_control_plane.sql`).
+1. Revisar e aprovar o PR #33 após integração coordenada com a `main` e o PR #32 (verificando ausência de colisão de timestamps em `supabase/migrations/`).
+2. Realizar backup lógico do Supabase DEV e validar restauração em PostgreSQL descartável antes de aplicar a migration `20261122180000_mvp15_saas_control_plane.sql` (#39 na sequência combinada).
 3. Cadastrar manualmente via SQL/script protegido o primeiro usuário `platform_owner` em `public.platform_users` e configurar TOTP MFA (`aal2`) no login do `apps/platform-admin`.
 4. Homologar em DEV: onboarding de tenant, criação de planos híbridos, apuração de competência, abertura/atendimento de chamado e fluxo dual de `support_access_grants`.
 
 ### Estratégia de Rollback
 - **Aplicação:** reverter o deployment do `apps/platform-admin` e da `apps/api` / `apps/merchant-web` para o commit anterior na `main`. As novas rotas `/api/platform/*`, `/api/support/*` e `/api/billing/*` deixam de ser expostas sem impactar pedidos, PDV, caixa ou financeiro dos restaurantes.
-- **Banco de dados:** a migration #38 é aditiva; `complete_onboarding` e fluxos do Business Plane continuam operando. Caso necessário reverter o schema em DEV antes do uso comercial, restaurar o snapshot pré-migration (nunca executar `DROP` destrutivo em produção com dados).
+- **Banco de dados:** a migration `20261122180000_mvp15_saas_control_plane.sql` é aditiva; `complete_onboarding` e fluxos do Business Plane continuam operando. Caso necessário reverter o schema em DEV antes do uso comercial, restaurar o snapshot pré-migration (nunca executar `DROP` destrutivo em produção com dados).
 
 ### Flags e Integrações Externas Pendentes
 - `external_billing_enabled` (`false`): cobrança recorrente automática via gateway/Pix SaaS.

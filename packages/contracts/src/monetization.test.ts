@@ -4,6 +4,7 @@ import {
   calculateMonthlyInvoice,
   computeDetailedEligibleRevenue,
   computeEligibleRevenue,
+  eligibleRevenueRuleV2Schema,
   getCompetenceBoundsUtc,
   planVersionSchema,
   resolvePlanChange,
@@ -16,6 +17,7 @@ import {
   type PlanVersion,
   type RevenueOrderRow,
 } from './monetization.js';
+import { reviewSaasInvoiceSchema } from './saas-admin.js';
 
 // FIXTURES SINTÉTICAS: valores NÃO representam preços, faixas ou limites comerciais reais.
 const effectiveFrom = '2026-01-01T00:00:00-03:00';
@@ -233,4 +235,32 @@ test('MVP-15 detailed eligible revenue: deduplicates orders, handles fees/discou
   const bounds = getCompetenceBoundsUtc('2026-11', 'America/Sao_Paulo');
   assert.equal(bounds.startUtc.toISOString(), '2026-11-01T03:00:00.000Z');
   assert.equal(bounds.endExclusiveUtc.toISOString(), '2026-12-01T03:00:00.000Z');
+
+  // Timezone divergence & competenceEvent contractual recording
+  const manausBounds = getCompetenceBoundsUtc('2026-11', 'America/Manaus');
+  assert.equal(manausBounds.startUtc.toISOString(), '2026-11-01T04:00:00.000Z');
+  assert.equal(toCompetence('2026-11-01T03:30:00.000Z', 'America/Sao_Paulo'), '2026-11');
+  assert.equal(toCompetence('2026-11-01T03:30:00.000Z', 'America/Manaus'), '2026-10');
+
+  const paymentRule = eligibleRevenueRuleV2Schema.parse({ competenceEvent: 'payment_confirmed' });
+  assert.equal(paymentRule.competenceEvent, 'payment_confirmed');
+  const paymentMemo = computeDetailedEligibleRevenue(rows.slice(0, 1), paymentRule);
+  assert.equal(paymentMemo.memo.competenceEvent, 'payment_confirmed');
+
+  // Manual mark_paid requires explicit manualEvidenceRef
+  assert.equal(
+    reviewSaasInvoiceSchema.safeParse({
+      action: 'mark_paid',
+      reason: 'Confirmado manualmente pelo admin',
+    }).success,
+    false,
+  );
+  assert.equal(
+    reviewSaasInvoiceSchema.safeParse({
+      action: 'mark_paid',
+      reason: 'Confirmado manualmente pelo admin',
+      manualEvidenceRef: 'COMPROVANTE-MANUAL-99',
+    }).success,
+    true,
+  );
 });

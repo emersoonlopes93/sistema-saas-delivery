@@ -76,11 +76,15 @@ export class PlatformAuthGuard implements CanActivate {
 
     const claims = decodeVerifiedJwtClaims(token);
 
-    if (platformUser.session_revoked_after && typeof claims.iat === 'number') {
+    if (platformUser.session_revoked_after) {
       const revokedMs = Date.parse(String(platformUser.session_revoked_after));
-      if (Number.isFinite(revokedMs) && claims.iat * 1000 < revokedMs) {
+      if (
+        Number.isNaN(revokedMs)
+        || typeof claims.iat !== 'number'
+        || claims.iat * 1000 < revokedMs
+      ) {
         throw new UnauthorizedException(
-          'Sessão administrativa revogada. Autentique-se novamente.',
+          'Sessão administrativa revogada ou sem carimbo de emissão confiável. Autentique-se novamente.',
         );
       }
     }
@@ -88,14 +92,19 @@ export class PlatformAuthGuard implements CanActivate {
     let aal: 'aal1' | 'aal2' | 'unknown' =
       claims.aal === 'aal2' ? 'aal2' : claims.aal === 'aal1' ? 'aal1' : 'unknown';
 
-    if (aal === 'unknown') {
+    const userClient = this.supabaseService.getClientForUser(token);
+    const mfaApi = (userClient as any)?.auth?.mfa;
+    if (mfaApi && typeof mfaApi.getAuthenticatorAssuranceLevel === 'function') {
       try {
-        const userClient = this.supabaseService.getClientForUser(token);
-        const mfaApi = (userClient as any)?.auth?.mfa;
-        if (mfaApi && typeof mfaApi.getAuthenticatorAssuranceLevel === 'function') {
-          const { data: aalData } = await mfaApi.getAuthenticatorAssuranceLevel();
-          if (aalData?.currentLevel === 'aal2') aal = 'aal2';
-          else if (aalData?.currentLevel === 'aal1') aal = 'aal1';
+        const { data: aalData, error: aalErr } = await mfaApi.getAuthenticatorAssuranceLevel();
+        if (aalErr) {
+          aal = 'unknown';
+        } else if (aalData?.currentLevel === 'aal2') {
+          aal = aal === 'aal1' ? 'unknown' : 'aal2';
+        } else if (aalData?.currentLevel === 'aal1') {
+          aal = 'aal1';
+        } else {
+          aal = 'unknown';
         }
       } catch {
         aal = 'unknown';

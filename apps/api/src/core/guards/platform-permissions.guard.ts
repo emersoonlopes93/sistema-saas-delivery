@@ -62,15 +62,18 @@ export class PlatformPermissionsGuard implements CanActivate {
     }
 
     const mfaRequiredByEnv = process.env.PLATFORM_MFA_REQUIRED !== 'false';
-    const needsMfa =
-      explicitMfa !== undefined
-        ? explicitMfa
-        : requiresPrivilegedMfa(requiredPermissions);
+    const isPrivilegedOperation =
+      requiresPrivilegedMfa(requiredPermissions) || explicitMfa === true;
+    const isPersonalMfaRequired =
+      !isPrivilegedOperation && Boolean(platformUser.mfaEnforced) && explicitMfa !== false;
+    const needsMfa = isPrivilegedOperation || isPersonalMfaRequired;
 
-    if (mfaRequiredByEnv && platformUser.mfaEnforced && needsMfa && !hasVerifiedMfaAal2(platformUser.aal)) {
+    if (mfaRequiredByEnv && needsMfa && !hasVerifiedMfaAal2(platformUser.aal)) {
       throw new ForbiddenException({
         code: 'MFA_REQUIRED',
-        message: 'Operação administrativa privilegiada exige autenticação MFA (AAL2) verificada.',
+        message: isPrivilegedOperation
+          ? 'Operação administrativa privilegiada exige autenticação MFA (AAL2) verificada.'
+          : 'Seu perfil exige autenticação MFA (AAL2) verificada para esta operação.',
       });
     }
 

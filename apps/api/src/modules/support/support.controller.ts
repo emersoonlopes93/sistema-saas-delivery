@@ -42,7 +42,7 @@ export class SupportController {
   @RequirePermissions(Permissions.STORE_VIEW)
   createTicket(@CurrentTenant() tenant: any, @CurrentUser() user: any, @Req() req: any, @Body() body: unknown) {
     const headerStoreId = typeof req.headers?.['x-store-id'] === 'string' ? req.headers['x-store-id'] : undefined;
-    return this.supportService.createTenantTicket(tenant.id, headerStoreId, user.id, body);
+    return this.supportService.createTenantTicket(tenant.id, headerStoreId, user.id, body, tenant.role);
   }
 
   @Get('tickets/:ticketId')

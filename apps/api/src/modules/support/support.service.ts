@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -19,11 +20,11 @@ import {
   resolveSubscriptionAccess,
   toCompetence,
   uploadSupportAttachmentSchema,
-  type DetailedRevenueOrderRow,
   type SubscriptionLifecycleStatus,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { PlatformAuditService } from '../platform-admin/platform-audit.service.js';
+import { loadCompetenceOrdersAndRefunds } from '../platform-admin/platform-billing.helpers.js';
 import { validateAndDecodeSupportAttachment } from './support-attachment.validator.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -82,6 +83,7 @@ export class SupportService {
     headerStoreId: string | undefined,
     userId: string,
     rawBody: unknown,
+    tenantRole?: string,
   ) {
     const parsed = createSupportTicketInputSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -94,18 +96,37 @@ export class SupportService {
 
     let resolvedStoreId: string | null = null;
     if (headerStoreId && headerStoreId.trim().length > 0) {
-      if (!UUID_RE.test(headerStoreId.trim())) {
+      const storeId = headerStoreId.trim();
+      if (!UUID_RE.test(storeId)) {
         throw new BadRequestException('Identificador de loja inválido no cabeçalho x-store-id.');
       }
       const { data: store, error: storeErr } = await this.db
         .from('stores')
-        .select('id')
-        .eq('id', headerStoreId.trim())
+        .select('id, status')
+        .eq('id', storeId)
         .eq('tenant_id', tenantId)
         .maybeSingle();
       if (storeErr || !store) {
         throw new BadRequestException('A loja selecionada não pertence à empresa autenticada.');
       }
+      if (store.status && store.status !== 'active') {
+        throw new ForbiddenException('A loja selecionada não está ativa.');
+      }
+
+      const hasTenantWideStoreAccess = Boolean(tenantRole && ['owner', 'admin'].includes(tenantRole));
+      if (!hasTenantWideStoreAccess) {
+        const { data: storeMembership, error: membershipErr } = await this.db
+          .from('store_memberships')
+          .select('id, status')
+          .eq('store_id', storeId)
+          .eq('user_id', userId)
+          .eq('status', 'active')
+          .maybeSingle();
+        if (membershipErr || !storeMembership) {
+          throw new ForbiddenException('Usuário sem permissão de acesso à loja informada no cabeçalho x-store-id.');
+        }
+      }
+
       resolvedStoreId = store.id;
     }
 
@@ -185,7 +206,7 @@ export class SupportService {
       throw new NotFoundException('Chamado de suporte não encontrado.');
     }
 
-    // Nunca retornar notas internas ao cliente
+    // Nunca retornar notas internas ou anexos vinculados a notas internas ao cliente
     const [{ data: messages }, { data: attachments }] = await Promise.all([
       this.db
         .from('support_ticket_messages')
@@ -202,10 +223,18 @@ export class SupportService {
         .order('created_at', { ascending: true }),
     ]);
 
+    const publicMessageIds = new Set((messages ?? []).map((m: any) => m.id));
+    const visibleAttachments = (attachments ?? []).filter((att: any) => {
+      if (att.message_id) {
+        return publicMessageIds.has(att.message_id);
+      }
+      return att.uploaded_by_type === 'tenant_user';
+    });
+
     return {
       ticket,
       messages: messages ?? [],
-      attachments: attachments ?? [],
+      attachments: visibleAttachments,
     };
   }
 
@@ -379,13 +408,28 @@ export class SupportService {
   async getTenantAttachmentDownloadUrl(tenantId: string, ticketId: string, attachmentId: string) {
     const { data: attachment, error } = await this.db
       .from('support_ticket_attachments')
-      .select('id, storage_path, file_name, content_type, size_bytes')
+      .select('id, message_id, uploaded_by_type, storage_path, file_name, content_type, size_bytes')
       .eq('id', attachmentId)
       .eq('ticket_id', ticketId)
       .eq('tenant_id', tenantId)
       .maybeSingle();
 
     if (error || !attachment) {
+      throw new NotFoundException('Anexo não encontrado.');
+    }
+
+    if (attachment.message_id) {
+      const { data: linkedMessage } = await this.db
+        .from('support_ticket_messages')
+        .select('id, visibility')
+        .eq('id', attachment.message_id)
+        .eq('ticket_id', ticketId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      if (!linkedMessage || linkedMessage.visibility !== 'public') {
+        throw new NotFoundException('Anexo não encontrado.');
+      }
+    } else if (attachment.uploaded_by_type !== 'tenant_user') {
       throw new NotFoundException('Anexo não encontrado.');
     }
 
@@ -486,29 +530,12 @@ export class SupportService {
     const competence = toCompetence(new Date(), rule.timezone);
     const bounds = getCompetenceBoundsUtc(competence, rule.timezone);
 
-    const { data: orderRows } = await this.db
-      .from('orders')
-      .select(
-        'id, store_id, source, operational_status, subtotal_cents, delivery_fee_cents, discount_cents, service_fee_cents, payment_processing_fee_cents, total_cents, created_at',
-      )
-      .eq('tenant_id', tenantId)
-      .gte('created_at', bounds.startUtc.toISOString())
-      .lt('created_at', bounds.endExclusiveUtc.toISOString());
-
-    const revenueRows: DetailedRevenueOrderRow[] = (orderRows ?? []).map((o: any) => ({
-      orderId: o.id,
-      storeId: o.store_id,
-      origin: o.source === '99food' || o.source === 'ifood' ? o.source : o.source === 'pos' ? 'pos' : 'storefront',
-      status: o.operational_status,
-      subtotalCents: Number(o.subtotal_cents ?? 0),
-      deliveryFeeCents: Number(o.delivery_fee_cents ?? 0),
-      discountCents: Number(o.discount_cents ?? 0),
-      serviceFeeCents: Number(o.service_fee_cents ?? 0),
-      paymentFeeCents: Number(o.payment_processing_fee_cents ?? 0),
-      totalCents: Number(o.total_cents ?? 0),
-      refundedCents: o.operational_status === 'canceled' ? Number(o.total_cents ?? 0) : 0,
-      createdAt: o.created_at,
-    }));
+    const { rows: revenueRows } = await loadCompetenceOrdersAndRefunds(
+      this.db,
+      tenantId,
+      bounds,
+      rule,
+    );
 
     const revenuePreview = computeDetailedEligibleRevenue(revenueRows, rule);
 

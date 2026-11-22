@@ -601,14 +601,22 @@ export class PlatformSupportService {
       ordersReq = ordersReq.eq('store_id', grant.store_id);
     }
 
-    const [{ data: stores }, { data: recentOrders }] = await Promise.all([
-      this.db
-        .from('stores')
-        .select('id, name, slug, status')
-        .eq('tenant_id', tenantId)
-        .order('created_at', { ascending: true }),
-      ordersReq,
-    ]);
+    let storesReq = this.db
+      .from('stores')
+      .select('id, name, slug, status')
+      .eq('tenant_id', tenantId)
+      .order('created_at', { ascending: true });
+
+    if (grant.store_id) {
+      storesReq = storesReq.eq('id', grant.store_id);
+    }
+
+    const [{ data: stores, error: storesErr }, { data: recentOrders, error: ordersErr }] =
+      await Promise.all([storesReq, ordersReq]);
+
+    if (storesErr || ordersErr) {
+      throw new InternalServerErrorException('Falha ao consultar dados escopados do tenant.');
+    }
 
     await this.audit.record({
       actorPlatformUserId: actor.platformUserId,

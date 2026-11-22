@@ -257,10 +257,14 @@ export class PlatformStaffService {
       }
     }
 
+    const nextMfaEnforced =
+      parsed.data.mfaEnforced !== undefined ? parsed.data.mfaEnforced : Boolean(target.mfa_enforced);
+
     const shouldRevokeSessions =
       parsed.data.revokeSessions
       || nextStatus !== 'active'
-      || nextRole !== target.role;
+      || nextRole !== target.role
+      || nextMfaEnforced !== Boolean(target.mfa_enforced);
 
     const patch: Record<string, unknown> = {
       role: nextRole,

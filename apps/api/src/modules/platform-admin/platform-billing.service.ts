@@ -21,6 +21,10 @@ import {
 import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.guard.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { PlatformAuditService } from './platform-audit.service.js';
+import {
+  fetchAllPaginated,
+  loadCompetenceOrdersAndRefunds,
+} from './platform-billing.helpers.js';
 
 @Injectable()
 export class PlatformBillingService {
@@ -158,16 +162,9 @@ export class PlatformBillingService {
     );
     const bounds = getCompetenceBoundsUtc(input.competence, rule.timezone);
 
-    const [{ data: orders, error: ordErr }, { data: addons }, { count: storeCount }, { count: userCount }, { data: pixEntries }] =
+    const [ordersResult, { data: addons }, { count: storeCount }, { count: userCount }, pixEntriesRes] =
       await Promise.all([
-        this.db
-          .from('orders')
-          .select(
-            'id, store_id, source, operational_status, subtotal_cents, delivery_fee_cents, discount_cents, service_fee_cents, payment_processing_fee_cents, total_cents, created_at',
-          )
-          .eq('tenant_id', input.tenantId)
-          .gte('created_at', bounds.startUtc.toISOString())
-          .lt('created_at', bounds.endExclusiveUtc.toISOString()),
+        loadCompetenceOrdersAndRefunds(this.db, input.tenantId, bounds, rule),
         this.db
           .from('subscription_addons')
           .select('addon_code')
@@ -183,38 +180,27 @@ export class PlatformBillingService {
           .select('id', { count: 'exact', head: true })
           .eq('tenant_id', input.tenantId)
           .eq('status', 'active'),
-        this.db
-          .from('platform_commission_entries')
-          .select('entry_type, amount_cents, created_at')
-          .eq('tenant_id', input.tenantId)
-          .gte('created_at', bounds.startUtc.toISOString())
-          .lt('created_at', bounds.endExclusiveUtc.toISOString()),
+        fetchAllPaginated<any>(
+          (from, to) =>
+            this.db
+              .from('platform_commission_entries')
+              .select('entry_type, amount_cents, created_at', { count: 'exact' })
+              .eq('tenant_id', input.tenantId)
+              .gte('created_at', bounds.startUtc.toISOString())
+              .lt('created_at', bounds.endExclusiveUtc.toISOString())
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to),
+          { label: 'platform_commission_entries' },
+        ),
       ]);
 
-    if (ordErr) {
-      throw new InternalServerErrorException('Falha ao apurar pedidos elegíveis do tenant.');
-    }
-
-    const revenueRows: DetailedRevenueOrderRow[] = (orders ?? []).map((o: any) => ({
-      orderId: o.id,
-      storeId: o.store_id,
-      origin: o.source === '99food' || o.source === 'ifood' ? o.source : o.source === 'pos' ? 'pos' : 'storefront',
-      status: o.operational_status,
-      subtotalCents: Number(o.subtotal_cents ?? 0),
-      deliveryFeeCents: Number(o.delivery_fee_cents ?? 0),
-      discountCents: Number(o.discount_cents ?? 0),
-      serviceFeeCents: Number(o.service_fee_cents ?? 0),
-      paymentFeeCents: Number(o.payment_processing_fee_cents ?? 0),
-      totalCents: Number(o.total_cents ?? 0),
-      refundedCents: o.operational_status === 'canceled' ? Number(o.total_cents ?? 0) : 0,
-      createdAt: o.created_at,
-    }));
-
+    const revenueRows: DetailedRevenueOrderRow[] = ordersResult.rows;
     const revenue = computeDetailedEligibleRevenue(revenueRows, rule);
 
     let pixAccruedCents = 0;
     let pixReversedCents = 0;
-    for (const entry of pixEntries ?? []) {
+    for (const entry of pixEntriesRes.rows) {
       if (entry.entry_type === 'accrued') pixAccruedCents += Number(entry.amount_cents ?? 0);
       if (entry.entry_type === 'reversed') pixReversedCents += Number(entry.amount_cents ?? 0);
     }
@@ -302,7 +288,10 @@ export class PlatformBillingService {
       p_by_store: revenue.byStore,
       p_by_origin: revenue.byOrigin,
       p_exclusions_summary: revenue.exclusionsSummary,
-      p_statement_memo: revenue.memo,
+      p_statement_memo: {
+        ...revenue.memo,
+        completeness: ordersResult.auditMeta,
+      },
       p_invoice_memo: calculated.memo,
       p_lines: rpcLines,
       p_subtotal_cents: calculated.subtotalCents,
@@ -349,7 +338,11 @@ export class PlatformBillingService {
   ) {
     const parsed = reviewSaasInvoiceSchema.safeParse(rawBody);
     if (!parsed.success) {
-      throw new BadRequestException('Ação de revisão de fatura inválida.');
+      throw new BadRequestException({
+        message: 'Ação de revisão de fatura inválida.',
+        errors: parsed.error.flatten().fieldErrors,
+        formErrors: parsed.error.flatten().formErrors,
+      });
     }
 
     const { data: invoice, error } = await this.db
@@ -376,6 +369,32 @@ export class PlatformBillingService {
     }
 
     const now = new Date().toISOString();
+    const isManualPaid = parsed.data.action === 'mark_paid';
+    const existingMemo =
+      invoice.calculation_memo && typeof invoice.calculation_memo === 'object'
+        ? (invoice.calculation_memo as Record<string, unknown>)
+        : {};
+
+    const updatedMemo = isManualPaid
+      ? {
+          ...existingMemo,
+          manualPaymentConfirmation: {
+            confirmationType: 'manual_platform_review',
+            bankSettlementVerified: false,
+            confirmedAt: now,
+            confirmedByPlatformUserId: actor.platformUserId,
+            evidenceRef: parsed.data.manualEvidenceRef,
+            reason: parsed.data.reason,
+            notice:
+              'Baixa registrada manualmente pelo Control Plane; NÃO representa liquidação bancária automática nem split confirmado.',
+          },
+        }
+      : undefined;
+
+    const recordedNotes = isManualPaid
+      ? `[CONFIRMAÇÃO MANUAL — SEM LIQUIDAÇÃO BANCÁRIA VERIFICADA | Ref: ${parsed.data.manualEvidenceRef}] ${parsed.data.reason}`
+      : parsed.data.reason;
+
     const { data: updated, error: updErr } = await this.db
       .from('saas_invoices')
       .update({
@@ -383,7 +402,8 @@ export class PlatformBillingService {
         ...(nextStatus === 'issued' && !invoice.issued_at ? { issued_at: now } : {}),
         ...(nextStatus === 'paid' ? { paid_at: now } : {}),
         ...(nextStatus === 'voided' ? { voided_at: now } : {}),
-        notes: parsed.data.reason,
+        ...(updatedMemo ? { calculation_memo: updatedMemo } : {}),
+        notes: recordedNotes,
       })
       .eq('id', invoiceId)
       .select('*')
@@ -404,7 +424,16 @@ export class PlatformBillingService {
       correlationId,
       reason: parsed.data.reason,
       beforeState: { status: invoice.status },
-      afterState: { status: updated.status },
+      afterState: {
+        status: updated.status,
+        ...(isManualPaid
+          ? {
+              confirmationType: 'manual_platform_review',
+              bankSettlementVerified: false,
+              manualEvidenceRef: parsed.data.manualEvidenceRef,
+            }
+          : {}),
+      },
     });
 
     return updated;
@@ -416,30 +445,49 @@ export class PlatformBillingService {
       : toCompetence(new Date(), 'America/Sao_Paulo');
 
     const [
-      { data: invoices },
+      invoicesRes,
       { data: commissionRules },
-      { data: commissionEntries },
+      commissionEntriesRes,
       { data: settings },
     ] = await Promise.all([
-      this.db
-        .from('saas_invoices')
-        .select('id, competence, status, total_cents, subtotal_cents, is_current, saas_invoice_lines(revenue_kind, amount_cents)')
-        .eq('is_current', true)
-        .neq('status', 'voided'),
+      fetchAllPaginated<any>(
+        (from, to) =>
+          this.db
+            .from('saas_invoices')
+            .select(
+              'id, competence, status, total_cents, subtotal_cents, is_current, created_at, saas_invoice_lines(revenue_kind, amount_cents)',
+              { count: 'exact' },
+            )
+            .eq('is_current', true)
+            .neq('status', 'voided')
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to),
+        { label: 'saas_invoices (finance overview)' },
+      ),
       this.db
         .from('platform_commission_rules')
         .select('*, platform_commission_rule_versions(*)')
         .order('created_at', { ascending: true }),
-      this.db
-        .from('platform_commission_entries')
-        .select('entry_type, amount_cents, provider_code')
-        .limit(1000),
+      fetchAllPaginated<any>(
+        (from, to) =>
+          this.db
+            .from('platform_commission_entries')
+            .select('entry_type, amount_cents, provider_code, created_at', { count: 'exact' })
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to),
+        { label: 'platform_commission_entries (finance overview)' },
+      ),
       this.db
         .from('platform_settings')
         .select('external_billing_enabled, auto_charge_enabled, pix_split_enabled')
         .eq('id', 'default')
         .maybeSingle(),
     ]);
+
+    const invoices = invoicesRes.rows;
+    const commissionEntries = commissionEntriesRes.rows;
 
     const revenueByKind = {
       subscription_fee: 0,

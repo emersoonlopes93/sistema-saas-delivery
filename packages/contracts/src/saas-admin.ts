@@ -350,7 +350,16 @@ export const generateSaasBillingSchema = z.object({
 export const reviewSaasInvoiceSchema = z.object({
   action: z.enum(['issue', 'mark_pending_payment', 'mark_paid', 'mark_overdue', 'void']),
   reason: z.string().trim().min(5).max(500),
-}).strict();
+  manualEvidenceRef: z.string().trim().min(3).max(160).optional(),
+}).strict().superRefine((val, ctx) => {
+  if (val.action === 'mark_paid' && (!val.manualEvidenceRef || val.manualEvidenceRef.trim().length < 3)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['manualEvidenceRef'],
+      message: 'Baixa manual (mark_paid) exige referência explícita de comprovante ou protocolo manual.',
+    });
+  }
+});
 
 export const createCommissionRuleVersionSchema = z.object({
   ruleCode: z.string().trim().min(2).max(80).regex(/^[a-z0-9][a-z0-9_-]*$/),

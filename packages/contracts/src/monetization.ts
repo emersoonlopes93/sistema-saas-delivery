@@ -68,8 +68,12 @@ export const orderStatusForRevenueEnum = z.enum([
 ]);
 export type OrderStatusForRevenue = z.infer<typeof orderStatusForRevenueEnum>;
 
+export const competenceEventEnum = z.enum(['order_created', 'payment_confirmed']);
+export type CompetenceEvent = z.infer<typeof competenceEventEnum>;
+
 export const eligibleRevenueRuleV2Schema = z.object({
   ruleVersion: z.number().int().min(1).default(1),
+  competenceEvent: competenceEventEnum.default('order_created'),
   includedOrigins: z.array(orderOriginForRevenueEnum).min(1).default(['storefront', 'pos']),
   includedStatuses: z.array(orderStatusForRevenueEnum).min(1).default(['delivered']),
   refundPolicy: z.enum(['subtract_refunds', 'exclude_canceled', 'gross_only']).default('subtract_refunds'),
@@ -232,6 +236,7 @@ export type DetailedEligibleRevenueResult = {
   memo: {
     formulaVersion: string;
     ruleVersion: number;
+    competenceEvent: CompetenceEvent;
     timezone: string;
     calculationMode: 'gross' | 'net_eligible';
     includedOrigins: string[];
@@ -384,6 +389,7 @@ export function computeDetailedEligibleRevenue(
     memo: {
       formulaVersion: INVOICE_FORMULA_VERSION,
       ruleVersion: rule.ruleVersion,
+      competenceEvent: rule.competenceEvent,
       timezone: rule.timezone,
       calculationMode: rule.calculationMode,
       includedOrigins: [...rule.includedOrigins],
