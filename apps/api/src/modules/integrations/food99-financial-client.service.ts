@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   Food99FinancialAuthError,
   Food99FinancialTokenCredentials,
@@ -166,7 +166,9 @@ export function splitFood99FinancialBackfill(
     throw new Food99FinancialApiError('FINANCIAL_INVALID_DATE_RANGE', 'Intervalo de datas inválido.', false);
   }
 
-  const maxStart = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - MAX_BACKFILL_MONTHS, end.getUTCDate()));
+  const maxStart = new Date(
+    Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - MAX_BACKFILL_MONTHS, end.getUTCDate()),
+  );
   if (start < maxStart) {
     throw new Food99FinancialApiError(
       'FINANCIAL_BACKFILL_LIMIT_EXCEEDED',
@@ -197,6 +199,7 @@ export interface FetchPagedResult {
   items: Record<string, unknown>[];
   hasMore: boolean;
   nextPageNo: number;
+  totalPages: number;
 }
 
 @Injectable()
@@ -245,31 +248,34 @@ export class Food99FinancialClientService {
   }): Promise<FetchPagedResult> {
     validateFood99FinancialRange(params.startDate, params.endDate);
     const pageSize = Math.min(Math.max(params.pageSize, 1), 200);
-    const startCompact = params.startDate.replace(/-/g, '');
-    const endCompact = params.endDate.replace(/-/g, '');
+    const body = {
+      acceptor_code: params.acceptorCode,
+      start_date: params.startDate.replace(/-/g, ''),
+      end_date: params.endDate.replace(/-/g, ''),
+      page_no: params.pageNo,
+      page_size: pageSize,
+    };
 
     let token = await this.tokenService.getAccessToken(params.credentials, {
       timeoutMs: params.timeoutMs,
     });
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const url = new URL(`${params.credentials.baseUrl.replace(/\/$/, '')}${params.endpointPath}`);
-      url.searchParams.set('acceptor_code', params.acceptorCode);
-      url.searchParams.set('start_date', startCompact);
-      url.searchParams.set('end_date', endCompact);
-      url.searchParams.set('page_no', String(params.pageNo));
-      url.searchParams.set('page_size', String(pageSize));
+    const url = `${params.credentials.baseUrl.replace(/\/$/, '')}${params.endpointPath}`;
 
+    for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), params.timeoutMs);
 
       try {
-        const response = await fetch(url.toString(), {
-          method: 'GET',
+        const response = await fetch(url, {
+          method: 'POST',
           headers: {
             Accept: 'application/json',
+            'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
+            'x-correlation-id': randomUUID(),
           },
+          body: JSON.stringify(body),
           signal: controller.signal,
         });
 
@@ -283,91 +289,71 @@ export class Food99FinancialClientService {
         }
 
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-        const rawText = await response.text();
-
-        if (!response.ok) {
-          const retryable = response.status === 429 || response.status >= 500;
-          const code =
-            response.status === 401
-              ? 'FINANCIAL_API_UNAUTHORIZED'
-              : response.status === 403
-                ? 'FINANCIAL_API_FORBIDDEN'
-                : response.status === 429
-                  ? 'FINANCIAL_API_RATE_LIMITED'
-                  : `FINANCIAL_API_HTTP_${response.status}`;
-          throw new Food99FinancialApiError(
-            code,
-            sanitizeFood99ErrorMessage(
-              `Erro HTTP ${response.status} ao consultar ${params.endpointPath}.`,
-            ),
-            retryable,
-            response.status,
-          );
-        }
-
         if (
-          contentType &&
-          !contentType.includes('application/json') &&
-          !contentType.includes('text/json') &&
-          !contentType.includes('text/plain')
+          contentType.includes('text/html') ||
+          contentType.includes('application/xml') ||
+          contentType.includes('text/xml') ||
+          (contentType &&
+            !contentType.includes('application/json') &&
+            !contentType.includes('text/json') &&
+            !contentType.includes('text/plain'))
         ) {
           throw new Food99FinancialApiError(
             'FINANCIAL_API_UNEXPECTED_CONTENT_TYPE',
             `Content-Type inesperado da Financial API da 99Food: ${contentType}`,
             false,
+            502,
           );
         }
 
-        let parsed: Record<string, unknown>;
+        const rawText = await response.text();
+        let payload: Record<string, unknown> | null = null;
         try {
-          const result = parseFood99FinancialJson(rawText);
-          if (!result || typeof result !== 'object' || Array.isArray(result)) {
-            throw new Error('Root JSON is not object');
-          }
-          parsed = result as Record<string, unknown>;
+          const parsed = parseFood99FinancialJson(rawText);
+          payload = this.asRecord(parsed);
         } catch {
-          throw new Food99FinancialApiError(
-            'FINANCIAL_API_INVALID_JSON',
-            'Resposta da Financial API da 99Food não é JSON válido.',
-            false,
-          );
-        }
-
-        const errno = parsed.errno !== undefined ? Number(parsed.errno) : 0;
-        if (errno !== 0) {
-          if (this.isExplicitEmptyPage(errno, parsed)) {
-            return { items: [], hasMore: false, nextPageNo: params.pageNo };
+          if (response.ok) {
+            throw new Food99FinancialApiError(
+              'INVALID_RESPONSE',
+              'Resposta da Financial API da 99Food não é JSON válido.',
+              false,
+              502,
+            );
           }
+        }
+
+        if (!response.ok || !this.isProviderSuccess(payload)) {
+          throw this.toFinancialError(response.status, payload, params.endpointPath);
+        }
+
+        const dataObj = this.asRecord(payload!.data);
+        if (!dataObj) {
           throw new Food99FinancialApiError(
-            `FINANCIAL_API_ERRNO_${errno}`,
-            sanitizeFood99ErrorMessage(
-              `99Food retornou errno ${errno}: ${String(parsed.errmsg ?? parsed.message ?? 'erro de negócio')}`,
-            ),
-            errno === 429 || errno >= 5000,
+            'INVALID_RESPONSE',
+            'Envelope data da Financial API da 99Food está ausente ou inválido.',
+            false,
+            502,
           );
         }
 
-        const dataObj =
-          parsed.data && typeof parsed.data === 'object'
-            ? (parsed.data as Record<string, unknown>)
-            : parsed;
-        const list = Array.isArray(dataObj.list)
-          ? (dataObj.list as Record<string, unknown>[])
-          : Array.isArray(dataObj.records)
-            ? (dataObj.records as Record<string, unknown>[])
-            : Array.isArray(dataObj.items)
-              ? (dataObj.items as Record<string, unknown>[])
-              : [];
+        if (dataObj.page_no !== undefined && Number(dataObj.page_no) !== params.pageNo) {
+          throw new Food99FinancialApiError(
+            'INVALID_RESPONSE',
+            `Metadado page_no (${String(dataObj.page_no)}) diverge da página solicitada (${params.pageNo}).`,
+            false,
+            502,
+          );
+        }
 
-        const total = Number(dataObj.total ?? dataObj.totalCount ?? NaN);
-        const hasMore =
-          list.length >= pageSize &&
-          (!Number.isFinite(total) || params.pageNo * pageSize < total);
+        const rows = this.readRows(dataObj, params.pageNo);
+        const totalPages = this.readTotalPages(dataObj, params.pageNo, rows.length === 0);
+        const hasMore = rows.length > 0 && params.pageNo < totalPages;
 
         return {
-          items: list,
+          items: rows,
           hasMore,
-          nextPageNo: params.pageNo + 1,
+          nextPageNo: hasMore ? params.pageNo + 1 : params.pageNo,
+          totalPages,
         };
       } catch (error) {
         if (error instanceof Food99FinancialApiError || error instanceof Food99FinancialAuthError) {
@@ -398,9 +384,114 @@ export class Food99FinancialClientService {
     );
   }
 
-  private isExplicitEmptyPage(errno: number, parsed: Record<string, unknown>): boolean {
-    const msg = String(parsed.errmsg ?? parsed.message ?? '').toLowerCase();
-    return errno === 0 || (errno === 10004 && msg.includes('empty'));
+  private isProviderSuccess(payload: Record<string, unknown> | null): boolean {
+    if (!payload) return false;
+    return (
+      typeof payload.errno === 'number' &&
+      payload.errno === 0 &&
+      payload.data !== undefined &&
+      payload.data !== null
+    );
+  }
+
+  private readRows(dataObj: Record<string, unknown>, currentPage: number): Record<string, unknown>[] {
+    const candidate = dataObj.data ?? dataObj.list ?? dataObj.records ?? dataObj.items;
+    if (!Array.isArray(candidate)) {
+      if (this.isExplicitEmptyPage(dataObj, currentPage)) {
+        return [];
+      }
+      throw new Food99FinancialApiError(
+        'INVALID_RESPONSE',
+        'Resposta da Financial API da 99Food não contém lista paginada válida em data.data.',
+        false,
+        502,
+      );
+    }
+
+    return candidate.map((row) => {
+      const rec = this.asRecord(row);
+      if (!rec) {
+        throw new Food99FinancialApiError(
+          'INVALID_RESPONSE',
+          'Registro inválido na lista paginada da Financial API da 99Food.',
+          false,
+          502,
+        );
+      }
+      return rec;
+    });
+  }
+
+  private isExplicitEmptyPage(dataObj: Record<string, unknown>, currentPage: number): boolean {
+    return (
+      dataObj.total_num === 0 &&
+      (dataObj.total_page === 0 || dataObj.total_page === 1) &&
+      dataObj.page_no === currentPage &&
+      typeof dataObj.page_size === 'number' &&
+      Number.isInteger(dataObj.page_size) &&
+      dataObj.page_size > 0
+    );
+  }
+
+  private readTotalPages(
+    dataObj: Record<string, unknown>,
+    currentPage: number,
+    emptyPage: boolean,
+  ): number {
+    const candidate = dataObj.total_page ?? dataObj.totalPage;
+    const value = typeof candidate === 'string' && candidate.trim() !== '' ? Number(candidate) : candidate;
+    const validEmptyDataset = emptyPage && currentPage === 1 && value === 0;
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 0 ||
+      (value < currentPage && !validEmptyDataset)
+    ) {
+      throw new Food99FinancialApiError(
+        'INVALID_RESPONSE',
+        'Metadados de paginação inválidos ou contraditórios na Financial API da 99Food.',
+        false,
+        502,
+      );
+    }
+    return value;
+  }
+
+  private toFinancialError(
+    httpStatus: number,
+    payload: Record<string, unknown> | null,
+    endpointPath: string,
+  ): Food99FinancialApiError {
+    const retryable = httpStatus === 429 || httpStatus >= 500;
+    const errno = typeof payload?.errno === 'number' ? payload.errno : null;
+    if (httpStatus === 401) {
+      return new Food99FinancialApiError('FINANCIAL_API_UNAUTHORIZED', 'Não autorizado pela Financial API da 99Food.', false, 401);
+    }
+    if (httpStatus === 403) {
+      return new Food99FinancialApiError('FINANCIAL_API_FORBIDDEN', 'Acesso negado pela Financial API da 99Food.', false, 403);
+    }
+    if (httpStatus === 429) {
+      return new Food99FinancialApiError('FINANCIAL_API_RATE_LIMITED', 'Limite de requisições excedido na Financial API da 99Food.', true, 429);
+    }
+    if (errno !== null && errno !== 0) {
+      return new Food99FinancialApiError(
+        `FINANCIAL_API_ERRNO_${errno}`,
+        sanitizeFood99ErrorMessage(`99Food rejeitou ${endpointPath} (errno ${errno}).`),
+        retryable || errno >= 5000,
+        httpStatus,
+      );
+    }
+    return new Food99FinancialApiError(
+      httpStatus >= 400 ? `FINANCIAL_API_HTTP_${httpStatus}` : 'INVALID_RESPONSE',
+      sanitizeFood99ErrorMessage(`Falha ao consultar ${endpointPath} na 99Food (HTTP ${httpStatus}).`),
+      retryable,
+      httpStatus,
+    );
+  }
+
+  private asRecord(value: unknown): Record<string, unknown> | null {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
   }
 }
-

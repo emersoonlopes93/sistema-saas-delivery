@@ -514,6 +514,9 @@ BEGIN
   IF v_row.status <> 'processing' OR v_row.lease_token IS DISTINCT FROM p_lease_token THEN
     RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
   END IF;
+  IF v_row.lease_expires_at IS NULL OR v_row.lease_expires_at < v_now THEN
+    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
+  END IF;
 
   UPDATE public.marketplace_financial_sync_runs
   SET current_window_index = p_window_index,
@@ -550,6 +553,9 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002'; END IF;
   IF v_row.status <> 'processing' OR v_row.lease_token IS DISTINCT FROM p_lease_token THEN
     RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_row.lease_expires_at IS NULL OR v_row.lease_expires_at < v_now THEN
+    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
   END IF;
 
   UPDATE public.marketplace_financial_sync_runs
@@ -648,13 +654,16 @@ CREATE OR REPLACE FUNCTION public.upsert_99food_financial_bill_entry(
   p_store_id uuid,
   p_connection_id uuid,
   p_external_store_id text,
-  p_entry jsonb
+  p_entry jsonb,
+  p_run_id uuid,
+  p_lease_token text
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_existing public.marketplace_financial_bill_entries%ROWTYPE;
   v_order_id uuid;
   v_ext_order_id text := p_entry->>'externalOrderId';
@@ -664,6 +673,20 @@ DECLARE
   v_new_id uuid;
   v_now timestamptz := now();
 BEGIN
+  SELECT * INTO v_run
+  FROM public.marketplace_financial_sync_runs
+  WHERE id = p_run_id
+    AND tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND connection_id = p_connection_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_run.status <> 'processing' OR v_run.lease_token IS DISTINCT FROM p_lease_token THEN
+    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_run.lease_expires_at IS NULL OR v_run.lease_expires_at < v_now THEN
+    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
+  END IF;
   -- Associação exclusivamente por (tenant_id, store_id, external_provider='99food', external_order_id)
   SELECT id
     INTO v_order_id
@@ -779,13 +802,16 @@ CREATE OR REPLACE FUNCTION public.upsert_99food_financial_settlement(
   p_store_id uuid,
   p_connection_id uuid,
   p_external_store_id text,
-  p_settlement jsonb
+  p_settlement jsonb,
+  p_run_id uuid,
+  p_lease_token text
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_existing public.marketplace_financial_settlements%ROWTYPE;
   v_week_id text := p_settlement->>'weekPaymentId';
   v_shop_id text := p_settlement->>'shopId';
@@ -798,6 +824,20 @@ DECLARE
   v_drift boolean;
   v_now timestamptz := now();
 BEGIN
+  SELECT * INTO v_run
+  FROM public.marketplace_financial_sync_runs
+  WHERE id = p_run_id
+    AND tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND connection_id = p_connection_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_run.status <> 'processing' OR v_run.lease_token IS DISTINCT FROM p_lease_token THEN
+    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_run.lease_expires_at IS NULL OR v_run.lease_expires_at < v_now THEN
+    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
+  END IF;
   SELECT *
     INTO v_existing
   FROM public.marketplace_financial_settlements
@@ -890,19 +930,37 @@ $$;
 CREATE OR REPLACE FUNCTION public.refresh_99food_settlement_compositions(
   p_tenant_id uuid,
   p_store_id uuid,
-  p_connection_id uuid
+  p_connection_id uuid,
+  p_run_id uuid,
+  p_lease_token text
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_s RECORD;
   v_count integer;
   v_sum bigint;
   v_diff bigint;
   v_disc_count integer := 0;
+  v_now timestamptz := now();
 BEGIN
+  SELECT * INTO v_run
+  FROM public.marketplace_financial_sync_runs
+  WHERE id = p_run_id
+    AND tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND connection_id = p_connection_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_run.status <> 'processing' OR v_run.lease_token IS DISTINCT FROM p_lease_token THEN
+    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_run.lease_expires_at IS NULL OR v_run.lease_expires_at < v_now THEN
+    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
+  END IF;
   FOR v_s IN
     SELECT id, withdraw_amount_cents
     FROM public.marketplace_financial_settlements
@@ -945,15 +1003,36 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.associate_99food_financial_bill_orders(
   p_tenant_id uuid,
-  p_store_id uuid
+  p_store_id uuid,
+  p_connection_id uuid DEFAULT NULL,
+  p_run_id uuid DEFAULT NULL,
+  p_lease_token text DEFAULT NULL
 ) RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_updated integer := 0;
+  v_now timestamptz := now();
 BEGIN
+  IF p_run_id IS NOT NULL THEN
+    SELECT * INTO v_run
+    FROM public.marketplace_financial_sync_runs
+    WHERE id = p_run_id
+      AND tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND (p_connection_id IS NULL OR connection_id = p_connection_id)
+    FOR UPDATE;
+
+    IF NOT FOUND OR v_run.status <> 'processing' OR v_run.lease_token IS DISTINCT FROM p_lease_token THEN
+      RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_run.lease_expires_at IS NULL OR v_run.lease_expires_at < v_now THEN
+      RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
   UPDATE public.marketplace_financial_bill_entries b
   SET order_id = o.id,
       updated_at = now()
@@ -1016,17 +1095,17 @@ GRANT EXECUTE ON FUNCTION public.complete_99food_financial_sync_run(uuid, text, 
 REVOKE ALL ON FUNCTION public.fail_99food_financial_sync_run(uuid, text, text, text, boolean, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.fail_99food_financial_sync_run(uuid, text, text, text, boolean, integer) TO service_role;
 
-REVOKE ALL ON FUNCTION public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb) TO service_role;
+REVOKE ALL ON FUNCTION public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb, uuid, text) TO service_role;
 
-REVOKE ALL ON FUNCTION public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb) TO service_role;
+REVOKE ALL ON FUNCTION public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb, uuid, text) TO service_role;
 
-REVOKE ALL ON FUNCTION public.refresh_99food_settlement_compositions(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.refresh_99food_settlement_compositions(uuid, uuid, uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.refresh_99food_settlement_compositions(uuid, uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.refresh_99food_settlement_compositions(uuid, uuid, uuid, uuid, text) TO service_role;
 
-REVOKE ALL ON FUNCTION public.associate_99food_financial_bill_orders(uuid, uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.associate_99food_financial_bill_orders(uuid, uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.associate_99food_financial_bill_orders(uuid, uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.associate_99food_financial_bill_orders(uuid, uuid, uuid, uuid, text) TO service_role;
 
 COMMIT;
 

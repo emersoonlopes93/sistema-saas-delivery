@@ -81,10 +81,10 @@ const sqlScalar = (input) =>
           'public.checkpoint_99food_financial_sync_run(uuid, text, integer, text, integer, integer, jsonb)',
           'public.complete_99food_financial_sync_run(uuid, text, integer, integer, integer, integer, integer, integer)',
           'public.fail_99food_financial_sync_run(uuid, text, text, text, boolean, integer)',
-          'public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb)',
-          'public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb)',
-          'public.refresh_99food_settlement_compositions(uuid, uuid, uuid)',
-          'public.associate_99food_financial_bill_orders(uuid, uuid)',
+          'public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb, uuid, text)',
+          'public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb, uuid, text)',
+          'public.refresh_99food_settlement_compositions(uuid, uuid, uuid, uuid, text)',
+          'public.associate_99food_financial_bill_orders(uuid, uuid, uuid, uuid, text)',
           'public.link_99food_bill_entry_on_order()'
         ] LOOP
           IF has_function_privilege('anon', fn, 'EXECUTE')
@@ -178,12 +178,69 @@ const sqlScalar = (input) =>
         -- Checkpoint advances cursor
         PERFORM public.checkpoint_99food_financial_sync_run(v_run_id, v_lease1, 0, 'bill_detail', 2, 60, '{"window":"w0"}'::jsonb);
 
-        -- Expire lease -> Worker 2 reclaims and fences Worker 1
+        -- Expire lease -> stale lease1 cannot checkpoint or write anymore; Worker 2 reclaims
         UPDATE public.marketplace_financial_sync_runs SET lease_expires_at = now() - interval '5 seconds' WHERE id = v_run_id;
+        v_caught := false;
+        BEGIN
+          PERFORM public.checkpoint_99food_financial_sync_run(v_run_id, v_lease1, 0, 'bill_detail', 3, 60, NULL);
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Expired lease1 should be rejected by checkpoint'; END IF;
+
         v_claim2 := public.claim_99food_financial_sync_run('w2', 60, v_run_id);
         IF NOT (v_claim2->>'claimed')::boolean THEN RAISE EXCEPTION 'Worker 2 reclaim failed'; END IF;
         IF (v_claim2->'run'->>'currentPageNo')::integer <> 2 THEN RAISE EXCEPTION 'Checkpoint not preserved'; END IF;
         v_lease2 := v_claim2->'run'->>'leaseToken';
+
+        -- Stale lease1 fenced on bill upsert, settlement upsert, composition refresh, order association and completion
+        v_caught := false;
+        BEGIN
+          PERFORM public.upsert_99food_financial_bill_entry(
+            v_t1, v_s1, v_c1, '5001001',
+            jsonb_build_object(
+              'externalOrderId', '99001122334455667788', 'orderType', 1, 'businessTs', '1763700000123',
+              'dayPaymentId', '770011223344556677', 'orderAmountCents', 5000, 'settlementAmountCents', 9999,
+              'commissionAmountCents', 0, 'payloadSha256', repeat('f', 64), 'rawPayloadSanitized', '{}'::jsonb
+            ),
+            v_run_id, v_lease1
+          );
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Stale lease1 should be fenced on bill upsert'; END IF;
+
+        v_caught := false;
+        BEGIN
+          PERFORM public.upsert_99food_financial_settlement(
+            v_t1, v_s1, v_c1, '5001001',
+            jsonb_build_object(
+              'weekPaymentId', '880011223344556677', 'shopId', '5001001', 'withdrawAmountCents', 100,
+              'withdrawDate', '2026-11-26', 'settleStartDate', '2026-11-18', 'settleEndDate', '2026-11-24',
+              'currency', 'BRL', 'liabilityParty', '99Food', 'payloadSha256', repeat('f', 64), 'rawPayloadSanitized', '{}'::jsonb
+            ),
+            v_run_id, v_lease1
+          );
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Stale lease1 should be fenced on settlement upsert'; END IF;
+
+        v_caught := false;
+        BEGIN
+          PERFORM public.refresh_99food_settlement_compositions(v_t1, v_s1, v_c1, v_run_id, v_lease1);
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Stale lease1 should be fenced on composition refresh'; END IF;
+
+        v_caught := false;
+        BEGIN
+          PERFORM public.associate_99food_financial_bill_orders(v_t1, v_s1, v_c1, v_run_id, v_lease1);
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Stale lease1 should be fenced on order association'; END IF;
 
         v_caught := false;
         BEGIN
@@ -193,19 +250,7 @@ const sqlScalar = (input) =>
         END;
         IF NOT v_caught THEN RAISE EXCEPTION 'Stale lease token should be fenced'; END IF;
 
-        -- Complete run with valid lease2
-        PERFORM public.complete_99food_financial_sync_run(v_run_id, v_lease2, 2, 2, 1, 1, 1, 0);
-
-        -- Dead-letter test on c2 after max_attempts
-        v_enq1 := public.enqueue_99food_financial_sync(v_t1, v_s2, v_c2, 'scheduled', 'sched:dlq', '2026-11-01', '2026-11-05', NULL);
-        UPDATE public.marketplace_financial_sync_runs SET max_attempts = 1 WHERE id = (v_enq1->>'runId')::uuid;
-        v_claim1 := public.claim_99food_financial_sync_run('w1', 60, (v_enq1->>'runId')::uuid);
-        PERFORM public.fail_99food_financial_sync_run((v_enq1->>'runId')::uuid, v_claim1->'run'->>'leaseToken', 'HTTP_503', 'Service Unavailable', true, 10);
-        IF (SELECT status FROM public.marketplace_financial_sync_runs WHERE id = (v_enq1->>'runId')::uuid) <> 'dead_letter' THEN
-          RAISE EXCEPTION 'Run did not transition to dead_letter';
-        END IF;
-
-        -- Lossless Bill entry + idempotency + revision 2 + negative signed adjustment
+        -- Lossless Bill entry + idempotency + revision 2 + negative signed adjustment under active lease2
         v_bill1 := public.upsert_99food_financial_bill_entry(
           v_t1, v_s1, v_c1, '5001001',
           jsonb_build_object(
@@ -223,7 +268,8 @@ const sqlScalar = (input) =>
             'shopActivitySubsidyCents', 100,
             'payloadSha256', repeat('a', 64),
             'rawPayloadSanitized', jsonb_build_object('orderId', '99001122334455667788')
-          )
+          ),
+          v_run_id, v_lease2
         );
         v_bill_idem := public.upsert_99food_financial_bill_entry(
           v_t1, v_s1, v_c1, '5001001',
@@ -237,7 +283,8 @@ const sqlScalar = (input) =>
             'commissionAmountCents', -800,
             'payloadSha256', repeat('a', 64),
             'rawPayloadSanitized', jsonb_build_object('orderId', '99001122334455667788')
-          )
+          ),
+          v_run_id, v_lease2
         );
         IF NOT (v_bill1->>'created')::boolean OR (v_bill_idem->>'created')::boolean OR (v_bill_idem->>'revised')::boolean THEN
           RAISE EXCEPTION 'Idempotent bill upsert failed';
@@ -255,13 +302,14 @@ const sqlScalar = (input) =>
             'commissionAmountCents', -1000,
             'payloadSha256', repeat('b', 64),
             'rawPayloadSanitized', jsonb_build_object('orderId', '99001122334455667788', 'rev', 2)
-          )
+          ),
+          v_run_id, v_lease2
         );
         IF NOT (v_bill_rev2->>'revised')::boolean THEN RAISE EXCEPTION 'Revision 2 not recorded'; END IF;
         SELECT count(*) INTO v_rev_count FROM public.marketplace_financial_bill_revisions WHERE bill_entry_id = (v_bill1->>'id')::uuid;
         IF v_rev_count <> 2 THEN RAISE EXCEPTION 'Expected 2 revisions, got %', v_rev_count; END IF;
 
-        -- Settlement + composition discrepancy + bank_confirmed=false enforcement
+        -- Settlement + composition discrepancy + bank_confirmed=false enforcement under active lease2
         v_set1 := public.upsert_99food_financial_settlement(
           v_t1, v_s1, v_c1, '5001001',
           jsonb_build_object(
@@ -276,15 +324,28 @@ const sqlScalar = (input) =>
             'dayPaymentIds', jsonb_build_array('770011223344556677'),
             'payloadSha256', repeat('c', 64),
             'rawPayloadSanitized', jsonb_build_object('weekPaymentId', '880011223344556677')
-          )
+          ),
+          v_run_id, v_lease2
         );
-        v_comp := public.refresh_99food_settlement_compositions(v_t1, v_s1, v_c1);
+        v_comp := public.refresh_99food_settlement_compositions(v_t1, v_s1, v_c1, v_run_id, v_lease2);
         SELECT composition_difference_cents, bank_confirmed
           INTO v_disc_diff, v_bank_conf
         FROM public.marketplace_financial_settlements
         WHERE id = (v_set1->>'id')::uuid;
         IF v_disc_diff <> -500 OR v_bank_conf IS DISTINCT FROM false THEN
           RAISE EXCEPTION 'Settlement composition/bank_confirmed invalid: diff=%, bank=%', v_disc_diff, v_bank_conf;
+        END IF;
+
+        -- Complete run with valid lease2
+        PERFORM public.complete_99food_financial_sync_run(v_run_id, v_lease2, 2, 2, 1, 1, 1, 0);
+
+        -- Dead-letter test on c2 after max_attempts
+        v_enq1 := public.enqueue_99food_financial_sync(v_t1, v_s2, v_c2, 'scheduled', 'sched:dlq', '2026-11-01', '2026-11-05', NULL);
+        UPDATE public.marketplace_financial_sync_runs SET max_attempts = 1 WHERE id = (v_enq1->>'runId')::uuid;
+        v_claim1 := public.claim_99food_financial_sync_run('w1', 60, (v_enq1->>'runId')::uuid);
+        PERFORM public.fail_99food_financial_sync_run((v_enq1->>'runId')::uuid, v_claim1->'run'->>'leaseToken', 'HTTP_503', 'Service Unavailable', true, 10);
+        IF (SELECT status FROM public.marketplace_financial_sync_runs WHERE id = (v_enq1->>'runId')::uuid) <> 'dead_letter' THEN
+          RAISE EXCEPTION 'Run did not transition to dead_letter';
         END IF;
 
         -- Attempt to set bank_confirmed=true must fail CHECK constraint

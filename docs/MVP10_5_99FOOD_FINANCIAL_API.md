@@ -35,8 +35,8 @@ Protegidos por `AuthGuard`, `TenantGuard`, `StoreGuard`, `EntitlementsGuard` (`@
 - `GET /api/finance/marketplaces/99food/reconciliation` (`FINANCE_VIEW`)
 - `GET /api/finance/marketplaces/99food/settlements/:id` (`FINANCE_VIEW`)
 - `GET /api/finance/marketplaces/99food/sync-runs` (`FINANCE_VIEW`)
-- `PUT /api/finance/marketplaces/99food/connections/:connectionId/financial-authorization` (`FINANCE_MANAGE`)
-- `POST /api/finance/marketplaces/99food/sync` (`FINANCE_MANAGE`)
+- `PUT /api/finance/marketplaces/99food/connections/:connectionId/financial-preference` (`FINANCE_MANAGE`) — registra apenas o desejo de habilitação do tenant (`financialApiEnabled`), sem conceder autorização externa (`financial_api_authorized`).
+- `POST /api/finance/marketplaces/99food/sync` (`FINANCE_MANAGE`) — exige `authorizationState === 'ready'` (autorização operacional + credenciais da aplicação + autorização financeira externa comprovada da loja).
 
 ## 5. Checklist de Ativação Controlada (Quando Autorizado)
 

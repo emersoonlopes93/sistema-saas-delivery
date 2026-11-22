@@ -11,8 +11,8 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
-  nine9foodFinancialAuthorizationRequestSchema,
   nine9foodFinancialListQuerySchema,
+  nine9foodFinancialPreferenceRequestSchema,
   nine9foodFinancialSyncRequestSchema,
 } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
@@ -83,20 +83,20 @@ export class Food99FinancialController {
     );
   }
 
-  @Put('connections/:connectionId/financial-authorization')
+  @Put('connections/:connectionId/financial-preference')
   @RequirePermissions(Permissions.FINANCE_MANAGE)
-  async updateFinancialAuthorization(
+  async updateFinancialPreference(
     @CurrentTenant() tenant: { id: string },
     @CurrentStore() store: { id: string },
     @CurrentUser() user: { id: string },
     @Param('connectionId', new ParseUUIDPipe()) connectionId: string,
     @Body() body: unknown,
   ) {
-    const parsed = nine9foodFinancialAuthorizationRequestSchema.safeParse(body);
+    const parsed = nine9foodFinancialPreferenceRequestSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.issues[0]?.message ?? 'Payload inválido.');
     }
-    return this.service.updateFinancialAuthorization(
+    return this.service.updateFinancialPreference(
       tenant.id,
       store.id,
       connectionId,

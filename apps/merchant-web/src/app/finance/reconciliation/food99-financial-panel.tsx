@@ -62,11 +62,14 @@ export function Food99FinancialPanel() {
   const [detailLoading, setDetailLoading] = React.useState(false);
 
   React.useEffect(() => {
+    setActionMessage(null);
+  }, [tenantId, storeId]);
+
+  React.useEffect(() => {
     setStatusData(null);
     setReconData(null);
     setSyncRuns([]);
     setSelectedSettlement(null);
-    setActionMessage(null);
     if (!tenantId || !storeId) return;
 
     let active = true;
@@ -151,34 +154,33 @@ export function Food99FinancialPanel() {
     }
   }
 
-  async function handleToggleAuthorization(authorize: boolean) {
+  async function handleTogglePreference(enable: boolean) {
     if (!canManage || !tenantId || !storeId || !statusData?.connection?.connectionId) return;
     setSubmitting(true);
     setActionMessage(null);
     setError(null);
     try {
       await apiClient(
-        `/finance/marketplaces/99food/connections/${statusData.connection.connectionId}/financial-authorization`,
+        `/finance/marketplaces/99food/connections/${statusData.connection.connectionId}/financial-preference`,
         {
           method: 'PUT',
           tenantId,
           storeId,
           body: JSON.stringify({
-            financialApiEnabled: authorize,
-            financialApiAuthorized: authorize,
+            financialApiEnabled: enable,
             financialContractVersion: 'v3',
           }),
         },
       );
       setActionMessage(
-        authorize
-          ? 'Autorização financeira 99Food ativada para esta loja.'
-          : 'Autorização financeira 99Food revogada para esta loja.',
+        enable
+          ? 'Solicitação de habilitação financeira registrada. A sincronização permanece bloqueada até comprovação externa da 99Food.'
+          : 'Solicitação de habilitação financeira desativada para esta loja.',
       );
       setReloadSeq((s) => s + 1);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Erro ao atualizar autorização financeira 99Food.',
+        err instanceof Error ? err.message : 'Erro ao atualizar preferência financeira 99Food.',
       );
     } finally {
       setSubmitting(false);
@@ -205,6 +207,7 @@ export function Food99FinancialPanel() {
   const conn = statusData?.connection ?? null;
   const canSync =
     canManage &&
+    statusData?.authorizationState === 'ready' &&
     Boolean(statusData?.featureEnabled) &&
     Boolean(conn?.financialApiEnabled && conn?.financialApiAuthorized && conn?.externalStoreId);
 
@@ -216,6 +219,14 @@ export function Food99FinancialPanel() {
             <CardTitle>99Food — Financial API Automática</CardTitle>
             <Badge variant={statusData?.featureEnabled ? 'default' : 'secondary'}>
               {statusData?.featureEnabled ? 'API Habilitada' : 'API Desligada por Flag'}
+            </Badge>
+            <Badge
+              variant={statusData?.authorizationState === 'ready' ? 'default' : 'secondary'}
+              data-testid="food99-auth-state-badge"
+            >
+              {statusData?.authorizationState === 'ready'
+                ? 'Autorização Externa Comprovada'
+                : 'authorization_required'}
             </Badge>
             <Badge variant="outline">Processado ≠ Confirmado em Banco</Badge>
           </div>
@@ -230,15 +241,15 @@ export function Food99FinancialPanel() {
           {conn && canManage && (
             <Button
               type="button"
-              variant={conn.financialApiAuthorized ? 'outline' : 'secondary'}
+              variant={conn.financialApiEnabled ? 'outline' : 'secondary'}
               size="sm"
               disabled={submitting}
-              onClick={() => handleToggleAuthorization(!conn.financialApiAuthorized)}
-              data-testid="food99-toggle-auth-btn"
+              onClick={() => handleTogglePreference(!conn.financialApiEnabled)}
+              data-testid="food99-toggle-pref-btn"
             >
-              {conn.financialApiAuthorized
-                ? 'Revogar Autorização Financeira'
-                : 'Autorizar API Financeira'}
+              {conn.financialApiEnabled
+                ? 'Desativar Solicitação'
+                : 'Solicitar Habilitação Financeira'}
             </Button>
           )}
           <Button

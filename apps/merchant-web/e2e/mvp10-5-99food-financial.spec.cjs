@@ -247,6 +247,10 @@ async function setupMockSession(page, { role = 'owner' } = {}) {
         body: JSON.stringify({
           featureEnabled: true,
           autoSyncEnabled: false,
+          authorizationState: storeId === STORE_A1 ? 'ready' : 'authorization_required',
+          applicationAuthorized: true,
+          operationalStoreAuthorized: storeId === STORE_A1,
+          storeFinancialAuthorized: storeId === STORE_A1,
           bankConfirmationPolicy: 'requires_bank_evidence_never_api_confirmed',
           connection:
             storeId === STORE_A1

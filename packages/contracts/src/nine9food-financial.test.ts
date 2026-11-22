@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  nine9foodFinancialAuthorizationRequestSchema,
   nine9foodFinancialListQuerySchema,
+  nine9foodFinancialPreferenceRequestSchema,
   nine9foodFinancialSyncRequestSchema,
 } from './nine9food-financial.js';
 
@@ -20,13 +20,15 @@ test('nine9foodFinancialSyncRequestSchema validates date ordering', () => {
   assert.equal(inverted.success, false);
 });
 
-test('nine9foodFinancialAuthorizationRequestSchema validates explicit flags', () => {
-  const ok = nine9foodFinancialAuthorizationRequestSchema.safeParse({
+test('nine9foodFinancialPreferenceRequestSchema only accepts tenant preference, never financialApiAuthorized', () => {
+  const ok = nine9foodFinancialPreferenceRequestSchema.safeParse({
     financialApiEnabled: true,
-    financialApiAuthorized: true,
     financialContractVersion: 'v3',
   });
   assert.equal(ok.success, true);
+  if (ok.success) {
+    assert.equal('financialApiAuthorized' in ok.data, false);
+  }
 });
 
 test('nine9foodFinancialListQuerySchema validates orderType and booleans', () => {
@@ -47,4 +49,3 @@ test('nine9foodFinancialListQuerySchema validates orderType and booleans', () =>
   });
   assert.equal(invalidType.success, false);
 });
-

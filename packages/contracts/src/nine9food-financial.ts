@@ -61,14 +61,13 @@ export const nine9foodFinancialSyncRequestSchema = z
 
 export type Nine9FoodFinancialSyncRequest = z.infer<typeof nine9foodFinancialSyncRequestSchema>;
 
-export const nine9foodFinancialAuthorizationRequestSchema = z.object({
+export const nine9foodFinancialPreferenceRequestSchema = z.object({
   financialApiEnabled: z.boolean(),
-  financialApiAuthorized: z.boolean(),
   financialContractVersion: z.string().trim().min(1).max(64).optional().nullable(),
 });
 
-export type Nine9FoodFinancialAuthorizationRequest = z.infer<
-  typeof nine9foodFinancialAuthorizationRequestSchema
+export type Nine9FoodFinancialPreferenceRequest = z.infer<
+  typeof nine9foodFinancialPreferenceRequestSchema
 >;
 
 export const nine9foodFinancialListQuerySchema = z.object({
@@ -116,6 +115,10 @@ export interface Nine9FoodFinancialConnectionStatusDto {
 export interface Nine9FoodFinancialStatusResponse {
   featureEnabled: boolean;
   autoSyncEnabled: boolean;
+  authorizationState: 'disabled' | 'authorization_required' | 'ready';
+  applicationAuthorized: boolean;
+  operationalStoreAuthorized: boolean;
+  storeFinancialAuthorized: boolean;
   bankConfirmationPolicy: 'requires_bank_evidence_never_api_confirmed';
   connection: Nine9FoodFinancialConnectionStatusDto | null;
   activeRun: Nine9FoodFinancialSyncRunDto | null;

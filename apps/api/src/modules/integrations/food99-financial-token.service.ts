@@ -25,6 +25,7 @@ export class Food99FinancialAuthError extends Error {
 
 /**
  * Autenticação de aplicativo da Financial API da 99Food (`POST /v3/auth/authtoken/signIn`).
+ * Contrato comprovado: retorna `{ accessToken, expiresIn }` (em segundos).
  * Mantém cache em memória com single-flight refresh, totalmente isolado do token OAuth da loja.
  */
 @Injectable()
@@ -57,7 +58,7 @@ export class Food99FinancialTokenService {
       return this.refreshing;
     }
 
-    const promise = this.fetchToken(credentials, cacheKey, options?.timeoutMs ?? 15_000);
+    const promise = this.fetchToken(credentials, cacheKey, options?.timeoutMs ?? 10_000);
     this.refreshing = promise;
     try {
       return await promise;
@@ -81,8 +82,8 @@ export class Food99FinancialTokenService {
       const response = await fetch(url, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
           Accept: 'application/json',
+          'Content-Type': 'application/json',
         },
         body: JSON.stringify({
           retailer: credentials.appId,
@@ -107,7 +108,11 @@ export class Food99FinancialTokenService {
 
       let parsed: Record<string, unknown>;
       try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
+        const raw = JSON.parse(text);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('not object');
+        }
+        parsed = raw as Record<string, unknown>;
       } catch {
         throw new Food99FinancialAuthError(
           'FINANCIAL_TOKEN_INVALID_JSON',
@@ -116,36 +121,50 @@ export class Food99FinancialTokenService {
         );
       }
 
-      const errno = parsed.errno;
-      if (errno !== undefined && Number(errno) !== 0) {
+      if (parsed.errno !== undefined && Number(parsed.errno) !== 0) {
         throw new Food99FinancialAuthError(
-          `FINANCIAL_TOKEN_ERRNO_${String(errno)}`,
-          `99Food rejeitou autenticação financeira (errno ${String(errno)}).`,
+          `FINANCIAL_TOKEN_ERRNO_${String(parsed.errno)}`,
+          `99Food rejeitou autenticação financeira (errno ${String(parsed.errno)}).`,
           false,
         );
       }
 
-      const data =
-        parsed.data && typeof parsed.data === 'object'
+      const envelope =
+        parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
           ? (parsed.data as Record<string, unknown>)
           : parsed;
+
       const accessToken =
-        typeof data.access_token === 'string'
-          ? data.access_token.trim()
-          : typeof data.token === 'string'
-            ? data.token.trim()
+        typeof envelope.accessToken === 'string'
+          ? envelope.accessToken.trim()
+          : typeof envelope.access_token === 'string'
+            ? envelope.access_token.trim()
             : '';
 
       if (!accessToken) {
         throw new Food99FinancialAuthError(
           'FINANCIAL_TOKEN_MISSING',
-          'Token financeiro ausente na resposta da 99Food.',
+          'Token financeiro (accessToken) ausente na resposta da 99Food.',
           false,
         );
       }
 
-      const rawExpiresIn = Number(data.expires_in ?? data.expiresIn ?? 3600);
-      const ttlSeconds = Number.isFinite(rawExpiresIn) && rawExpiresIn > 0 ? rawExpiresIn : 3600;
+      const rawExpiresIn = envelope.expiresIn ?? envelope.expires_in;
+      const ttlSeconds =
+        typeof rawExpiresIn === 'number' && Number.isFinite(rawExpiresIn)
+          ? rawExpiresIn
+          : typeof rawExpiresIn === 'string' && /^\d+$/.test(rawExpiresIn.trim())
+            ? Number(rawExpiresIn.trim())
+            : NaN;
+
+      if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0) {
+        throw new Food99FinancialAuthError(
+          'FINANCIAL_TOKEN_INVALID_EXPIRY',
+          'Expiração (expiresIn) ausente ou inválida na resposta de autenticação financeira da 99Food.',
+          false,
+        );
+      }
+
       this.cached = {
         accessToken,
         expiresAtMs: Date.now() + ttlSeconds * 1000,
@@ -174,4 +193,3 @@ export class Food99FinancialTokenService {
     }
   }
 }
-
