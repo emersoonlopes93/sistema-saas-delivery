@@ -1,6 +1,6 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
-> **Última auditoria:** 20/11/2026 (`main@71c31d5`)
+> **Última atualização documental:** 22/11/2026 (`main@785ac3a5` + ativação controlada do painel MVP-13C na Vercel)
 > **Regra permanente de desenvolvimento:** toda funcionalidade nova ou modificada deve manter os arquivos `.env.example` do serviço correspondente e `docs/AMBIENTE_E_VARIAVEIS.md` sincronizados com o código (novas variáveis, renomeações ou remoções). Use `node scripts/check-env-docs.cjs` para validar consistência automaticamente.
 > **Regra de segurança:** nunca colocar segredos em variáveis `NEXT_PUBLIC_*`, nunca commitar arquivos `.env` reais e nunca habilitar flags de integração/pagamento sem homologação prévia.
 
@@ -86,7 +86,7 @@
 | `merchant-web` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API (ex.: `http://localhost:3001/api`) |
 | `merchant-web` | `NEXT_PUBLIC_STOREFRONT_URL` | Recomendada | URL pública da vitrine |
 | `merchant-web` | `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED` / `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` | Não (`false` padrão) | Estilo de mapa público (nunca colocar API key privada) |
-| `merchant-web` | `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` | Não (`false` padrão) | Habilita o painel Pix no `/finance/reconciliation` após deploy da API + migration #36 |
+| `merchant-web` | `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` | Não (`false` padrão no código/`.env.example`) | **Vercel `sistema-saas-delivery` Production: `true` desde o deployment `dpl_2RwptF3GZTZZBq1Ue7rDw2dhJdVc` (commit `785ac3a5`)**; habilita somente a interface de conciliação, não Pix/split/workers. Exige novo build Next.js para alterações |
 | `storefront` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API pública |
 
 ---
