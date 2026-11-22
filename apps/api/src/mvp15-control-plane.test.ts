@@ -9,6 +9,7 @@ import {
 import { Permissions, ROLE_PERMISSIONS } from '@saas/permissions';
 import { PlatformAuthGuard } from './core/guards/platform-auth.guard.js';
 import {
+  isNonPrivilegedMfaBypassAllowedLocalOnly,
   PlatformPermissionsGuard,
   RequirePlatformPermissions,
   RequirePrivilegedMfa,
@@ -18,6 +19,10 @@ import { TenantGuard } from './core/guards/tenant.guard.js';
 import { validateAndDecodeSupportAttachment } from './modules/support/support-attachment.validator.js';
 import { SupportService } from './modules/support/support.service.js';
 import { PlatformAuditService, sanitizeAuditState } from './modules/platform-admin/platform-audit.service.js';
+import {
+  fetchAllPaginated,
+  loadCompetenceOrdersAndRefunds,
+} from './modules/platform-admin/platform-billing.helpers.js';
 import { PlatformBillingService } from './modules/platform-admin/platform-billing.service.js';
 import { PlatformStaffService } from './modules/platform-admin/platform-staff.service.js';
 import { PlatformSupportService } from './modules/platform-admin/platform-support.service.js';
@@ -29,10 +34,10 @@ function makeJwt(payload: Record<string, unknown>): string {
   return `${h}.${p}.sig`;
 }
 
-function makeExecContext(request: Record<string, any>, handler: any = () => {}) {
+function makeExecContext(request: Record<string, any>, handler: any = () => { }) {
   return {
     getHandler: () => handler,
-    getClass: () => class Dummy {},
+    getClass: () => class Dummy { },
     switchToHttp: () => ({ getRequest: () => request }),
   } as any;
 }
@@ -120,9 +125,9 @@ test('MVP-15 Security: revoked platform session (session_revoked_after > jwt.iat
 
 test('MVP-15 MFA & RBAC: privileged operations require AAL2 and deny-by-default on missing metadata', () => {
   class FakeController {
-    privileged() {}
-    readOnly() {}
-    unannotated() {}
+    privileged() { }
+    readOnly() { }
+    unannotated() { }
   }
   RequirePlatformPermissions(PlatformPermissions.PLANS_MANAGE)(
     FakeController.prototype,
@@ -211,8 +216,8 @@ test('MVP-15 MFA & RBAC: privileged operations require AAL2 and deny-by-default 
 
   // Nem @RequirePrivilegedMfa(false) pode dispensar AAL2 quando a permissão for privilegiada!
   class BypassAttemptController {
-    manageUsers() {}
-    meBootstrap() {}
+    manageUsers() { }
+    meBootstrap() { }
   }
   RequirePlatformPermissions(PlatformPermissions.PLATFORM_USERS_MANAGE)(
     BypassAttemptController.prototype,
@@ -958,7 +963,7 @@ test('MVP-15 Billing exhaustiveness: paginates >2,500 multi-store orders & >1,00
   assert.equal(rpcParams.p_by_store[storeIds[2]!], 835 * 1334);
   assert.equal(rpcParams.p_subtotal_cents, 10000 + 15000 + 25000);
   assert.equal(rpcParams.p_statement_memo.completeness.totalFetchedOrders, 2505);
-  assert.equal(rpcParams.p_statement_memo.completeness.pagesFetched, 6);
+  assert.equal(rpcParams.p_statement_memo.completeness.pagesFetched, 45); // 6 páginas de pedidos + 13 chunks x 3 tabelas de pagamento/reembolso
 
   // Finance overview must also sum ALL 1,050 invoices and ALL 1,250 commission entries (>1,000 rows)
   const overview = await billingSvc.getPlatformFinanceOverview('2026-11');
@@ -1287,4 +1292,316 @@ test('MVP-15 Support & Manual mark_paid hardening: grant store scoping, x-store-
   assert.equal(paidManual.calculation_memo.manualPaymentConfirmation.confirmationType, 'manual_platform_review');
   assert.equal(paidManual.calculation_memo.manualPaymentConfirmation.bankSettlementVerified, false);
   assert.equal(paidManual.calculation_memo.manualPaymentConfirmation.evidenceRef, 'PROTOCOLO-EXT-20261122');
+});
+
+test('MVP-15 MFA hard enforcement: privileged operations ALWAYS require AAL2 even when PLATFORM_MFA_REQUIRED=false', () => {
+  class SecureController {
+    privileged() {}
+    nonPrivileged() {}
+  }
+  RequirePlatformPermissions(PlatformPermissions.BILLING_MANAGE)(
+    SecureController.prototype,
+    'privileged',
+    Object.getOwnPropertyDescriptor(SecureController.prototype, 'privileged')!,
+  );
+  RequirePlatformPermissions(PlatformPermissions.TENANTS_VIEW)(
+    SecureController.prototype,
+    'nonPrivileged',
+    Object.getOwnPropertyDescriptor(SecureController.prototype, 'nonPrivileged')!,
+  );
+
+  const reflector: any = {
+    getAllAndOverride: (key: string, targets: any[]) => {
+      for (const t of targets) {
+        if (t && Reflect.hasMetadata(key, t)) return Reflect.getMetadata(key, t);
+      }
+      return undefined;
+    },
+  };
+  const guard = new PlatformPermissionsGuard(reflector);
+
+  const prevMfa = process.env.PLATFORM_MFA_REQUIRED;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevAppEnv = process.env.APP_ENV;
+  try {
+    // Even with PLATFORM_MFA_REQUIRED=false in development/test, privileged op MUST fail without AAL2
+    process.env.PLATFORM_MFA_REQUIRED = 'false';
+    process.env.NODE_ENV = 'development';
+    delete process.env.APP_ENV;
+    assert.equal(isNonPrivilegedMfaBypassAllowedLocalOnly(process.env), true);
+
+    assert.throws(
+      () =>
+        guard.canActivate(
+          makeExecContext(
+            { platformUser: { role: 'finance', mfaEnforced: false, aal: 'aal1' } },
+            SecureController.prototype.privileged,
+          ),
+        ),
+      (err: any) => err.status === 403 && err.getResponse()?.code === 'MFA_REQUIRED',
+    );
+
+    // Non-privileged mfaEnforced route can only be relaxed in local dev/test
+    assert.equal(
+      guard.canActivate(
+        makeExecContext(
+          { platformUser: { role: 'support', mfaEnforced: true, aal: 'aal1' } },
+          SecureController.prototype.nonPrivileged,
+        ),
+      ),
+      true,
+    );
+
+    // In production (NODE_ENV=production or APP_ENV=production), PLATFORM_MFA_REQUIRED=false is IMPOSSIBLE everywhere!
+    process.env.NODE_ENV = 'production';
+    assert.equal(isNonPrivilegedMfaBypassAllowedLocalOnly(process.env), false);
+    assert.throws(
+      () =>
+        guard.canActivate(
+          makeExecContext(
+            { platformUser: { role: 'support', mfaEnforced: true, aal: 'aal1' } },
+            SecureController.prototype.nonPrivileged,
+          ),
+        ),
+      (err: any) => err.status === 403 && err.getResponse()?.code === 'MFA_REQUIRED',
+    );
+    assert.throws(
+      () =>
+        guard.canActivate(
+          makeExecContext(
+            { platformUser: { role: 'platform_owner', mfaEnforced: false, aal: 'aal1' } },
+            SecureController.prototype.privileged,
+          ),
+        ),
+      (err: any) => err.status === 403 && err.getResponse()?.code === 'MFA_REQUIRED',
+    );
+
+    // Even if NODE_ENV=test, APP_ENV=production or APP_ENV=staging blocks bypass
+    process.env.NODE_ENV = 'test';
+    process.env.APP_ENV = 'production';
+    assert.equal(isNonPrivilegedMfaBypassAllowedLocalOnly(process.env), false);
+    assert.equal(
+      isNonPrivilegedMfaBypassAllowedLocalOnly({
+        PLATFORM_MFA_REQUIRED: 'false',
+        NODE_ENV: 'test',
+        APP_ENV: 'staging',
+      }),
+      false,
+    );
+  } finally {
+    if (prevMfa === undefined) delete process.env.PLATFORM_MFA_REQUIRED;
+    else process.env.PLATFORM_MFA_REQUIRED = prevMfa;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevAppEnv === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = prevAppEnv;
+  }
+});
+
+test('MVP-15 fetchAllPaginated completeness guard: rejects missing count, page-limit truncation and count divergence', async () => {
+  // 1) Missing exact count -> fails closed instead of terminating silently!
+  await assert.rejects(
+    () =>
+      fetchAllPaginated(async () => ({ data: [{ id: '1' }], count: null, error: null }), {
+        pageSize: 500,
+        label: 'orders_no_count',
+      }),
+    (err: any) => err.status === 500 && /Contagem exata indisponível/i.test(err.message),
+  );
+
+  await assert.rejects(
+    () =>
+      fetchAllPaginated(async () => ({ data: [], count: undefined, error: null }), {
+        pageSize: 500,
+        label: 'orders_undefined_count',
+      }),
+    (err: any) => err.status === 500,
+  );
+
+  // 2) Truncation below pageSize (e.g. server max-rows cap=200 when pageSize=500 and count=600)
+  await assert.rejects(
+    () =>
+      fetchAllPaginated(
+        async (from) => ({
+          data: from === 0 ? Array.from({ length: 200 }, (_, i) => ({ id: i })) : [],
+          count: 600,
+          error: null,
+        }),
+        { pageSize: 500, label: 'orders_truncated_cap' },
+      ),
+    (err: any) => err.status === 500 && /truncada/i.test(err.message),
+  );
+
+  // 3) Divergence between expected count across pages (600 on page 1, 603 on page 2)
+  await assert.rejects(
+    () =>
+      fetchAllPaginated(
+        async (from) => ({
+          data: Array.from({ length: 500 }, (_, i) => ({ id: from + i })),
+          count: from === 0 ? 600 : 603,
+          error: null,
+        }),
+        { pageSize: 500, label: 'orders_count_drift' },
+      ),
+    (err: any) => err.status === 500 && /inconsistente/i.test(err.message),
+  );
+
+  // 4) Returned rows exceed expectedCount -> fails closed
+  await assert.rejects(
+    () =>
+      fetchAllPaginated(
+        async () => ({
+          data: [{ id: 1 }, { id: 2 }, { id: 3 }],
+          count: 2,
+          error: null,
+        }),
+        { pageSize: 500, label: 'orders_overflow' },
+      ),
+    (err: any) => err.status === 500 && /Divergência/i.test(err.message),
+  );
+});
+
+test('MVP-15 payment_confirmed competence: never treats created_at as authoritative confirmation and handles monthly boundaries + legacy reconciliation policy', async () => {
+  const tenantId = '11111111-1111-4111-8111-111111111111';
+  const storeId = '11111111-aaaa-4111-8111-000000000001';
+  const { eligibleRevenueRuleV2Schema, getCompetenceBoundsUtc, computeDetailedEligibleRevenue } =
+    await import('@saas/contracts');
+
+  const orders = [
+    // o-legacy-oct: created Oct 31 23:30 -03:00 (`2026-11-01T02:30Z`), marked paid in DB, NO confirm event/charge -> MUST NOT pretend created_at is payment_confirmed!
+    {
+      id: 'o-legacy-oct',
+      tenant_id: tenantId,
+      store_id: storeId,
+      source: 'storefront',
+      operational_status: 'delivered',
+      payment_status: 'paid',
+      subtotal_cents: 7000,
+      delivery_fee_cents: 0,
+      discount_cents: 0,
+      total_cents: 7000,
+      created_at: '2026-11-01T02:30:00.000Z',
+    },
+    // o-oct-created-nov-confirmed: created Oct 31 23:45 -03:00 (`2026-11-01T02:45Z`), confirmed Nov 01 00:05 -03:00 (`2026-11-01T03:05Z`) -> belongs ONLY to Nov!
+    {
+      id: 'o-oct-created-nov-confirmed',
+      tenant_id: tenantId,
+      store_id: storeId,
+      source: 'storefront',
+      operational_status: 'delivered',
+      payment_status: 'paid',
+      subtotal_cents: 4500,
+      delivery_fee_cents: 0,
+      discount_cents: 0,
+      total_cents: 4500,
+      created_at: '2026-11-01T02:45:00.000Z',
+    },
+    // o-nov-confirmed-dec-refunded: created Nov 30 23:50 -03:00 (`2026-12-01T02:50Z`), confirmed Nov 30 23:55 -03:00 (`2026-12-01T02:55Z`), refunded Dec 02 -> belongs ONLY to Nov!
+    {
+      id: 'o-nov-confirmed-dec-refunded',
+      tenant_id: tenantId,
+      store_id: storeId,
+      source: 'storefront',
+      operational_status: 'delivered',
+      payment_status: 'refunded',
+      subtotal_cents: 6000,
+      delivery_fee_cents: 0,
+      discount_cents: 0,
+      total_cents: 6000,
+      created_at: '2026-12-01T02:50:00.000Z',
+    },
+  ];
+
+  const paymentEvents = [
+    {
+      id: 'pe-c1',
+      tenant_id: tenantId,
+      order_id: 'o-oct-created-nov-confirmed',
+      action: 'confirm',
+      amount_cents: 4500,
+      created_at: '2026-11-01T03:05:00.000Z',
+    },
+    {
+      id: 'pe-c2',
+      tenant_id: tenantId,
+      order_id: 'o-nov-confirmed-dec-refunded',
+      action: 'confirm',
+      amount_cents: 6000,
+      created_at: '2026-12-01T02:55:00.000Z',
+    },
+    {
+      id: 'pe-r2',
+      tenant_id: tenantId,
+      order_id: 'o-nov-confirmed-dec-refunded',
+      action: 'refund',
+      amount_cents: 1500,
+      created_at: '2026-12-02T14:00:00.000Z',
+    },
+  ];
+
+  const db = makeInMemoryDb({
+    orders,
+    payment_events: paymentEvents,
+    payment_charges: [],
+    payment_records: [],
+  });
+
+  // 1) Default policy ('exclude_for_reconciliation'): October excludes legacy paid order without confirm timestamp and exposes reconciliation alert
+  const strictRule = eligibleRevenueRuleV2Schema.parse({
+    ruleVersion: 3,
+    competenceEvent: 'payment_confirmed',
+    timezone: 'America/Sao_Paulo',
+  });
+  const octRes = await loadCompetenceOrdersAndRefunds(
+    db,
+    tenantId,
+    getCompetenceBoundsUtc('2026-10', 'America/Sao_Paulo'),
+    strictRule,
+  );
+  const octRev = computeDetailedEligibleRevenue(octRes.rows, strictRule);
+  assert.equal(octRev.eligibleCents, 0);
+  assert.equal(octRev.excludedOrderCount, 1);
+  assert.equal(octRev.exclusionsSummary.missing_payment_confirmation_timestamp?.count, 1);
+  assert.equal(octRev.exclusionsSummary.missing_payment_confirmation_timestamp?.amountCents, 7000);
+  assert.equal(octRes.auditMeta.reconciliation.missingPaymentTimestampCount, 1);
+  assert.equal(octRes.auditMeta.reconciliation.actionRequired, 'reconcile_payment_confirmation_timestamps');
+
+  // 2) November includes BOTH boundary-confirmed orders (4500 + (6000 - 1500) = 9000) and zero in December!
+  const novRes = await loadCompetenceOrdersAndRefunds(
+    db,
+    tenantId,
+    getCompetenceBoundsUtc('2026-11', 'America/Sao_Paulo'),
+    strictRule,
+  );
+  const novRev = computeDetailedEligibleRevenue(novRes.rows, strictRule);
+  assert.equal(novRev.eligibleCents, 9000);
+  assert.equal(novRev.refundsCents, 1500);
+  assert.equal(novRes.auditMeta.reconciliation.missingPaymentTimestampCount, 0);
+
+  const decRes = await loadCompetenceOrdersAndRefunds(
+    db,
+    tenantId,
+    getCompetenceBoundsUtc('2026-12', 'America/Sao_Paulo'),
+    strictRule,
+  );
+  const decRev = computeDetailedEligibleRevenue(decRes.rows, strictRule);
+  assert.equal(decRev.eligibleCents, 0);
+
+  // 3) Explicit legacy opt-in versioned policy ('include_by_order_created_at_legacy') includes legacy order only when explicitly configured and audited
+  const legacyRule = eligibleRevenueRuleV2Schema.parse({
+    ruleVersion: 4,
+    competenceEvent: 'payment_confirmed',
+    unconfirmedPaymentTimestampPolicy: 'include_by_order_created_at_legacy',
+    timezone: 'America/Sao_Paulo',
+  });
+  const octLegacyRes = await loadCompetenceOrdersAndRefunds(
+    db,
+    tenantId,
+    getCompetenceBoundsUtc('2026-10', 'America/Sao_Paulo'),
+    legacyRule,
+  );
+  const octLegacyRev = computeDetailedEligibleRevenue(octLegacyRes.rows, legacyRule);
+  assert.equal(octLegacyRev.eligibleCents, 7000);
+  assert.equal(octLegacyRes.auditMeta.reconciliation.includedLegacyByCreatedAtCount, 1);
+  assert.equal(octLegacyRev.memo.unconfirmedPaymentTimestampPolicy, 'include_by_order_created_at_legacy');
 });

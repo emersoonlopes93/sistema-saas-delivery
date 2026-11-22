@@ -31,7 +31,7 @@ export class PlatformBillingService {
   constructor(
     private readonly supabaseService: SupabaseService,
     private readonly audit: PlatformAuditService,
-  ) {}
+  ) { }
 
   private get db() {
     return this.supabaseService.getAdminClient();
@@ -377,18 +377,18 @@ export class PlatformBillingService {
 
     const updatedMemo = isManualPaid
       ? {
-          ...existingMemo,
-          manualPaymentConfirmation: {
-            confirmationType: 'manual_platform_review',
-            bankSettlementVerified: false,
-            confirmedAt: now,
-            confirmedByPlatformUserId: actor.platformUserId,
-            evidenceRef: parsed.data.manualEvidenceRef,
-            reason: parsed.data.reason,
-            notice:
-              'Baixa registrada manualmente pelo Control Plane; NÃO representa liquidação bancária automática nem split confirmado.',
-          },
-        }
+        ...existingMemo,
+        manualPaymentConfirmation: {
+          confirmationType: 'manual_platform_review',
+          bankSettlementVerified: false,
+          confirmedAt: now,
+          confirmedByPlatformUserId: actor.platformUserId,
+          evidenceRef: parsed.data.manualEvidenceRef,
+          reason: parsed.data.reason,
+          notice:
+            'Baixa registrada manualmente pelo Control Plane; NÃO representa liquidação bancária automática nem split confirmado.',
+        },
+      }
       : undefined;
 
     const recordedNotes = isManualPaid
@@ -428,10 +428,10 @@ export class PlatformBillingService {
         status: updated.status,
         ...(isManualPaid
           ? {
-              confirmationType: 'manual_platform_review',
-              bankSettlementVerified: false,
-              manualEvidenceRef: parsed.data.manualEvidenceRef,
-            }
+            confirmationType: 'manual_platform_review',
+            bankSettlementVerified: false,
+            manualEvidenceRef: parsed.data.manualEvidenceRef,
+          }
           : {}),
       },
     });

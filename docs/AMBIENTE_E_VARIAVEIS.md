@@ -114,7 +114,7 @@ Todas as variáveis abaixo rodam exclusivamente na estação local da loja (Wind
 | Escopo | Variável | Obrigatória | Padrão | Observações |
 | --- | --- | --- | --- | --- |
 | `apps/api` | `PLATFORM_ADMIN_URL` | Não | `http://localhost:3003` | Base usada na geração de links de convite de funcionários da plataforma (`/invite?token=...`) |
-| `apps/api` | `PLATFORM_MFA_REQUIRED` | Não | `true` | Exige sessão Supabase Auth MFA `aal2` em operações administrativas privilegiadas do Control Plane |
+| `apps/api` | `PLATFORM_MFA_REQUIRED` | Não | `true` | Quando `'false'` em desenvolvimento/teste estritamente local (`NODE_ENV in ('development','test')` e `APP_ENV` diferente de `production`/`staging`), relaxa apenas a exigência individual em rotas **não privilegiadas**. Operações administrativas privilegiadas exigem MFA `aal2` **sempre**, sendo impossível dispensá-lo em produção |
 | `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_URL` | **Sim** | — | URL pública Supabase Auth |
 | `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` legado) | **Sim** | — | Chave pública (nunca colocar segredos `SECRET`/`SERVICE_ROLE`) |
 | `apps/platform-admin` | `NEXT_PUBLIC_API_URL` | **Sim** | `http://localhost:3001/api` | Base HTTP da API NestJS |

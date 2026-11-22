@@ -37,7 +37,7 @@ function decodeVerifiedJwtClaims(token: string): { aal?: string; iat?: number } 
 
 @Injectable()
 export class PlatformAuthGuard implements CanActivate {
-  constructor(private readonly supabaseService: SupabaseService) {}
+  constructor(private readonly supabaseService: SupabaseService) { }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();

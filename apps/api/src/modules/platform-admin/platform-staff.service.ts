@@ -26,7 +26,7 @@ export class PlatformStaffService {
   constructor(
     private readonly supabaseService: SupabaseService,
     private readonly audit: PlatformAuditService,
-  ) {}
+  ) { }
 
   private get db() {
     return this.supabaseService.getAdminClient();

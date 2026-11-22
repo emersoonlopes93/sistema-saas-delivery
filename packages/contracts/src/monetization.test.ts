@@ -244,8 +244,25 @@ test('MVP-15 detailed eligible revenue: deduplicates orders, handles fees/discou
 
   const paymentRule = eligibleRevenueRuleV2Schema.parse({ competenceEvent: 'payment_confirmed' });
   assert.equal(paymentRule.competenceEvent, 'payment_confirmed');
+  assert.equal(paymentRule.unconfirmedPaymentTimestampPolicy, 'exclude_for_reconciliation');
   const paymentMemo = computeDetailedEligibleRevenue(rows.slice(0, 1), paymentRule);
   assert.equal(paymentMemo.memo.competenceEvent, 'payment_confirmed');
+  assert.equal(paymentMemo.memo.unconfirmedPaymentTimestampPolicy, 'exclude_for_reconciliation');
+
+  // Legacy order without authoritative payment confirmation timestamp is excluded for reconciliation by default
+  const unconfirmedLegacyCheck = computeDetailedEligibleRevenue(
+    [
+      {
+        ...rows[0]!,
+        orderId: 'o-legacy-unconfirmed',
+        hasAuthoritativePaymentTimestamp: false,
+      },
+    ],
+    paymentRule,
+  );
+  assert.equal(unconfirmedLegacyCheck.eligibleCents, 0);
+  assert.equal(unconfirmedLegacyCheck.excludedOrderCount, 1);
+  assert.equal(unconfirmedLegacyCheck.exclusionsSummary.missing_payment_confirmation_timestamp?.count, 1);
 
   // Manual mark_paid requires explicit manualEvidenceRef
   assert.equal(

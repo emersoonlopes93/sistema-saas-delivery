@@ -12,13 +12,14 @@ export const ORDER_BILLING_SELECT =
 
 export interface PaginatedResult<T> {
   rows: T[];
-  expectedCount: number | null;
+  expectedCount: number;
   pagesFetched: number;
 }
 
 /**
- * Executa paginação determinística completa via `.range(from, to)` com conferência
- * contra `count: 'exact'` para impedir apuração truncada em consultas > 1.000 linhas.
+ * Executa paginação determinística completa via `.range(from, to)` exigindo
+ * `count: 'exact'` íntegro e consistente em todas as páginas — falha fechada
+ * caso a contagem não esteja disponível, ocorra truncamento ou haja divergência.
  */
 export async function fetchAllPaginated<T>(
   fetchPage: (
@@ -40,19 +41,38 @@ export async function fetchAllPaginated<T>(
       throw new InternalServerErrorException(`Falha ao paginar ${label} durante apuração financeira.`);
     }
 
-    if (typeof count === 'number' && expectedCount === null) {
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+      throw new InternalServerErrorException(
+        `Contagem exata indisponível ou inválida ao ler ${label} (completeness guard).`,
+      );
+    }
+
+    if (expectedCount === null) {
       expectedCount = count;
+    } else if (count !== expectedCount) {
+      throw new InternalServerErrorException(
+        `Contagem exata inconsistente durante paginação em ${label}: inicial=${expectedCount}, página=${pagesFetched + 1}, atual=${count}.`,
+      );
     }
 
     const chunk = data ?? [];
     rows.push(...chunk);
     pagesFetched += 1;
 
-    if (chunk.length === 0 || chunk.length < pageSize) {
+    if (rows.length > expectedCount) {
+      throw new InternalServerErrorException(
+        `Divergência de contagem em ${label}: obtido=${rows.length} > esperado=${expectedCount}.`,
+      );
+    }
+
+    if (rows.length === expectedCount) {
       break;
     }
-    if (expectedCount !== null && rows.length >= expectedCount) {
-      break;
+
+    if (chunk.length === 0 || chunk.length < pageSize) {
+      throw new InternalServerErrorException(
+        `Apuração truncada ou incompleta em ${label}: esperado=${expectedCount}, obtido=${rows.length} (página ${pagesFetched} retornou ${chunk.length}/${pageSize}).`,
+      );
     }
 
     offset += chunk.length;
@@ -61,12 +81,6 @@ export async function fetchAllPaginated<T>(
         `Limite máximo de páginas excedido ao ler ${label} (completeness guard).`,
       );
     }
-  }
-
-  if (expectedCount !== null && rows.length !== expectedCount) {
-    throw new InternalServerErrorException(
-      `Apuração incompleta em ${label}: esperado=${expectedCount}, obtido=${rows.length}.`,
-    );
   }
 
   return { rows, expectedCount, pagesFetched };
@@ -91,10 +105,17 @@ export interface CompetenceOrdersResult {
   rows: DetailedRevenueOrderRow[];
   auditMeta: {
     competenceEvent: EligibleRevenueRuleV2['competenceEvent'];
+    unconfirmedPaymentTimestampPolicy: EligibleRevenueRuleV2['unconfirmedPaymentTimestampPolicy'];
     totalFetchedOrders: number;
     pagesFetched: number;
     refundedOrdersCount: number;
     totalPersistedRefundsCents: number;
+    reconciliation: {
+      missingPaymentTimestampCount: number;
+      missingPaymentTimestampCents: number;
+      includedLegacyByCreatedAtCount: number;
+      actionRequired: 'none' | 'reconcile_payment_confirmation_timestamps';
+    };
   };
 }
 
@@ -207,7 +228,7 @@ export async function loadCompetenceOrdersAndRefunds(
           (from, to) =>
             db
               .from('payment_events')
-              .select('order_id, created_at')
+              .select('order_id, created_at', { count: 'exact' })
               .eq('tenant_id', tenantId)
               .eq('action', 'confirm')
               .in('order_id', idChunk)
@@ -220,7 +241,7 @@ export async function loadCompetenceOrdersAndRefunds(
           (from, to) =>
             db
               .from('payment_charges')
-              .select('order_id, confirmed_at')
+              .select('order_id, confirmed_at', { count: 'exact' })
               .eq('tenant_id', tenantId)
               .not('confirmed_at', 'is', null)
               .in('order_id', idChunk)
@@ -230,6 +251,7 @@ export async function loadCompetenceOrdersAndRefunds(
           { pageSize, label: 'payment_charges (authoritative confirm)' },
         ),
       ]);
+      pagesFetched += evChunk.pagesFetched + chChunk.pagesFetched;
 
       for (const ev of evChunk.rows) {
         const ts = Date.parse(ev.created_at);
@@ -247,17 +269,36 @@ export async function loadCompetenceOrdersAndRefunds(
       }
     }
 
+    const legacyIncludedFlag =
+      rule.unconfirmedPaymentTimestampPolicy === 'include_by_order_created_at_legacy';
+
     orders = [...orderMap.values()]
-      .filter((o) => {
-        let confirmedMs = confirmTimestampByOrder.get(o.id);
-        if (confirmedMs === undefined) {
-          if (o.payment_status === 'paid' || o.payment_status === 'refunded') {
-            confirmedMs = Date.parse(o.created_at);
-          } else {
-            return false;
+      .flatMap((o) => {
+        const confirmedMs = confirmTimestampByOrder.get(o.id);
+        if (confirmedMs !== undefined) {
+          if (Number.isFinite(confirmedMs) && confirmedMs >= startMs && confirmedMs < endMs) {
+            return [{
+              ...o,
+              __hasAuthoritativePaymentTimestamp: true,
+              __paymentConfirmedAt: new Date(confirmedMs).toISOString(),
+            }];
+          }
+          return [];
+        }
+
+        // Nunca tratar orders.created_at como confirmação autoritativa; aplicar política explícita para legados
+        if (o.payment_status === 'paid' || o.payment_status === 'refunded') {
+          const createdMs = Date.parse(o.created_at);
+          if (Number.isFinite(createdMs) && createdMs >= startMs && createdMs < endMs) {
+            return [{
+              ...o,
+              __hasAuthoritativePaymentTimestamp: false,
+              __paymentConfirmedAt: null,
+              __legacyIncludedByPolicy: legacyIncludedFlag,
+            }];
           }
         }
-        return Number.isFinite(confirmedMs) && confirmedMs >= startMs && confirmedMs < endMs;
+        return [];
       })
       .sort((a, b) => {
         const cmp = String(a.created_at).localeCompare(String(b.created_at));
@@ -292,7 +333,7 @@ export async function loadCompetenceOrdersAndRefunds(
         (from, to) =>
           db
             .from('payment_events')
-            .select('order_id, amount_cents')
+            .select('order_id, amount_cents', { count: 'exact' })
             .eq('tenant_id', tenantId)
             .eq('action', 'refund')
             .in('order_id', idChunk)
@@ -305,7 +346,7 @@ export async function loadCompetenceOrdersAndRefunds(
         (from, to) =>
           db
             .from('payment_charges')
-            .select('order_id, status, refunded_cents')
+            .select('order_id, status, refunded_cents', { count: 'exact' })
             .eq('tenant_id', tenantId)
             .in('order_id', idChunk)
             .order('created_at', { ascending: true })
@@ -317,7 +358,7 @@ export async function loadCompetenceOrdersAndRefunds(
         (from, to) =>
           db
             .from('payment_records')
-            .select('order_id, status, amount_cents')
+            .select('order_id, status, amount_cents', { count: 'exact' })
             .eq('tenant_id', tenantId)
             .in('order_id', idChunk)
             .order('created_at', { ascending: true })
@@ -326,6 +367,7 @@ export async function loadCompetenceOrdersAndRefunds(
         { pageSize, label: 'payment_records' },
       ),
     ]);
+    pagesFetched += refundEventsRes.pagesFetched + chargesRes.pagesFetched + payRecordsRes.pagesFetched;
 
     for (const ev of refundEventsRes.rows) {
       const prev = eventRefundsByOrder.get(ev.order_id) ?? 0;
@@ -345,6 +387,9 @@ export async function loadCompetenceOrdersAndRefunds(
 
   let refundedOrdersCount = 0;
   let totalPersistedRefundsCents = 0;
+  let missingPaymentTimestampCount = 0;
+  let missingPaymentTimestampCents = 0;
+  let includedLegacyByCreatedAtCount = 0;
 
   const rows: DetailedRevenueOrderRow[] = orders.map((o: any) => {
     const totalCents = Math.max(0, Number(o.total_cents ?? 0));
@@ -364,6 +409,14 @@ export async function loadCompetenceOrdersAndRefunds(
       totalPersistedRefundsCents += refundedCents;
     }
 
+    if (rule.competenceEvent === 'payment_confirmed' && o.__hasAuthoritativePaymentTimestamp === false) {
+      missingPaymentTimestampCount += 1;
+      missingPaymentTimestampCents += totalCents;
+      if (o.__legacyIncludedByPolicy) {
+        includedLegacyByCreatedAtCount += 1;
+      }
+    }
+
     return {
       orderId: o.id,
       storeId: o.store_id,
@@ -377,6 +430,12 @@ export async function loadCompetenceOrdersAndRefunds(
       totalCents,
       refundedCents,
       createdAt: o.created_at,
+      ...(rule.competenceEvent === 'payment_confirmed'
+        ? {
+            paymentConfirmedAt: o.__paymentConfirmedAt ?? null,
+            hasAuthoritativePaymentTimestamp: Boolean(o.__hasAuthoritativePaymentTimestamp),
+          }
+        : {}),
     };
   });
 
@@ -384,10 +443,20 @@ export async function loadCompetenceOrdersAndRefunds(
     rows,
     auditMeta: {
       competenceEvent: rule.competenceEvent,
+      unconfirmedPaymentTimestampPolicy: rule.unconfirmedPaymentTimestampPolicy,
       totalFetchedOrders: orders.length,
       pagesFetched,
       refundedOrdersCount,
       totalPersistedRefundsCents,
+      reconciliation: {
+        missingPaymentTimestampCount,
+        missingPaymentTimestampCents,
+        includedLegacyByCreatedAtCount,
+        actionRequired:
+          missingPaymentTimestampCount > 0
+            ? 'reconcile_payment_confirmation_timestamps'
+            : 'none',
+      },
     },
   };
 }

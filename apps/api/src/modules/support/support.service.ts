@@ -34,7 +34,7 @@ export class SupportService {
   constructor(
     private readonly supabaseService: SupabaseService,
     private readonly platformAuditService: PlatformAuditService,
-  ) {}
+  ) { }
 
   private get db() {
     return this.supabaseService.getAdminClient();
@@ -496,10 +496,10 @@ export class SupportService {
       await Promise.all([
         sub
           ? this.db
-              .from('subscription_addons')
-              .select('id, addon_code, addon_name, module_key, monthly_fee_cents, status, activated_at')
-              .eq('subscription_id', (sub as any).id)
-              .eq('status', 'active')
+            .from('subscription_addons')
+            .select('id, addon_code, addon_name, module_key, monthly_fee_cents, status, activated_at')
+            .eq('subscription_id', (sub as any).id)
+            .eq('status', 'active')
           : Promise.resolve({ data: [] as any[] }),
         this.db
           .from('saas_invoices')
@@ -575,34 +575,34 @@ export class SupportService {
     const status = (row?.status || 'canceled') as SubscriptionLifecycleStatus;
     const accessLevel = row
       ? resolveSubscriptionAccess({
-          status,
-          now: new Date(),
-          trialEndsAt: row.trial_ends_at ? new Date(row.trial_ends_at) : null,
-          graceEndsAt: row.grace_ends_at ? new Date(row.grace_ends_at) : null,
-        })
+        status,
+        now: new Date(),
+        trialEndsAt: row.trial_ends_at ? new Date(row.trial_ends_at) : null,
+        graceEndsAt: row.grace_ends_at ? new Date(row.grace_ends_at) : null,
+      })
       : 'blocked';
 
     return {
       subscription: row
         ? {
-            id: row.id,
-            status,
-            accessLevel,
-            currentPeriodStart: row.current_period_start,
-            currentPeriodEnd: row.current_period_end,
-            trialEndsAt: row.trial_ends_at,
-            graceEndsAt: row.grace_ends_at,
-            suspendedAt: row.suspended_at,
-            plan: row.plans,
-            planVersion: pv ?? null,
-            activeAddOns: addons ?? [],
-            limits: { ...(pv?.limits ?? {}), ...(row.custom_limits ?? {}) },
-            usage: {
-              stores: storeCount ?? 0,
-              users: userCount ?? 0,
-              ordersCurrentMonth: revenuePreview.includedOrderCount,
-            },
-          }
+          id: row.id,
+          status,
+          accessLevel,
+          currentPeriodStart: row.current_period_start,
+          currentPeriodEnd: row.current_period_end,
+          trialEndsAt: row.trial_ends_at,
+          graceEndsAt: row.grace_ends_at,
+          suspendedAt: row.suspended_at,
+          plan: row.plans,
+          planVersion: pv ?? null,
+          activeAddOns: addons ?? [],
+          limits: { ...(pv?.limits ?? {}), ...(row.custom_limits ?? {}) },
+          usage: {
+            stores: storeCount ?? 0,
+            users: userCount ?? 0,
+            ordersCurrentMonth: revenuePreview.includedOrderCount,
+          },
+        }
         : null,
       currentCompetence: {
         competence,

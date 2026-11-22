@@ -71,9 +71,16 @@ export type OrderStatusForRevenue = z.infer<typeof orderStatusForRevenueEnum>;
 export const competenceEventEnum = z.enum(['order_created', 'payment_confirmed']);
 export type CompetenceEvent = z.infer<typeof competenceEventEnum>;
 
+export const unconfirmedPaymentTimestampPolicyEnum = z.enum([
+  'exclude_for_reconciliation',
+  'include_by_order_created_at_legacy',
+]);
+export type UnconfirmedPaymentTimestampPolicy = z.infer<typeof unconfirmedPaymentTimestampPolicyEnum>;
+
 export const eligibleRevenueRuleV2Schema = z.object({
   ruleVersion: z.number().int().min(1).default(1),
   competenceEvent: competenceEventEnum.default('order_created'),
+  unconfirmedPaymentTimestampPolicy: unconfirmedPaymentTimestampPolicyEnum.default('exclude_for_reconciliation'),
   includedOrigins: z.array(orderOriginForRevenueEnum).min(1).default(['storefront', 'pos']),
   includedStatuses: z.array(orderStatusForRevenueEnum).min(1).default(['delivered']),
   refundPolicy: z.enum(['subtract_refunds', 'exclude_canceled', 'gross_only']).default('subtract_refunds'),
@@ -217,6 +224,8 @@ export type DetailedRevenueOrderRow = {
   totalCents: number;
   refundedCents: number;
   createdAt?: string;
+  paymentConfirmedAt?: string | null;
+  hasAuthoritativePaymentTimestamp?: boolean;
 };
 
 export type DetailedEligibleRevenueResult = {
@@ -237,6 +246,7 @@ export type DetailedEligibleRevenueResult = {
     formulaVersion: string;
     ruleVersion: number;
     competenceEvent: CompetenceEvent;
+    unconfirmedPaymentTimestampPolicy: UnconfirmedPaymentTimestampPolicy;
     timezone: string;
     calculationMode: 'gross' | 'net_eligible';
     includedOrigins: string[];
@@ -334,6 +344,17 @@ export function computeDetailedEligibleRevenue(
       continue;
     }
 
+    if (
+      rule.competenceEvent === 'payment_confirmed'
+      && row.hasAuthoritativePaymentTimestamp === false
+      && rule.unconfirmedPaymentTimestampPolicy === 'exclude_for_reconciliation'
+    ) {
+      excludedOrderCount += 1;
+      excludedCents += row.totalCents;
+      recordExclusion('missing_payment_confirmation_timestamp', row.totalCents);
+      continue;
+    }
+
     let orderEligible: number;
     if (rule.calculationMode === 'gross') {
       orderEligible = row.subtotalCents
@@ -390,6 +411,7 @@ export function computeDetailedEligibleRevenue(
       formulaVersion: INVOICE_FORMULA_VERSION,
       ruleVersion: rule.ruleVersion,
       competenceEvent: rule.competenceEvent,
+      unconfirmedPaymentTimestampPolicy: rule.unconfirmedPaymentTimestampPolicy,
       timezone: rule.timezone,
       calculationMode: rule.calculationMode,
       includedOrigins: [...rule.includedOrigins],

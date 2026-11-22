@@ -23,9 +23,26 @@ export const RequirePlatformPermissions = (...permissions: PlatformPermission[])
 export const RequirePrivilegedMfa = (required = true) =>
   SetMetadata(PLATFORM_MFA_KEY, required);
 
+/**
+ * Permite relaxar MFA apenas em ações NÃO privilegiadas e estritamente em desenvolvimento/teste local.
+ * Em produção/staging (ou para operações privilegiadas em qualquer ambiente) é sempre impossível dispensar AAL2.
+ */
+export function isNonPrivilegedMfaBypassAllowedLocalOnly(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (env.PLATFORM_MFA_REQUIRED !== 'false') return false;
+  if (env.NODE_ENV === 'production' || env.APP_ENV === 'production' || env.APP_ENV === 'staging') {
+    return false;
+  }
+  const isLocalNodeEnv = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
+  const isAllowedAppEnv =
+    !env.APP_ENV || env.APP_ENV === 'development' || env.APP_ENV === 'local' || env.APP_ENV === 'test';
+  return isLocalNodeEnv && isAllowedAppEnv;
+}
+
 @Injectable()
 export class PlatformPermissionsGuard implements CanActivate {
-  constructor(private readonly reflector: Reflector) {}
+  constructor(private readonly reflector: Reflector) { }
 
   canActivate(context: ExecutionContext): boolean {
     const requiredPermissions =
@@ -61,14 +78,17 @@ export class PlatformPermissionsGuard implements CanActivate {
       );
     }
 
-    const mfaRequiredByEnv = process.env.PLATFORM_MFA_REQUIRED !== 'false';
     const isPrivilegedOperation =
       requiresPrivilegedMfa(requiredPermissions) || explicitMfa === true;
+    const allowLocalNonPrivilegedBypass = isNonPrivilegedMfaBypassAllowedLocalOnly(process.env);
     const isPersonalMfaRequired =
-      !isPrivilegedOperation && Boolean(platformUser.mfaEnforced) && explicitMfa !== false;
+      !isPrivilegedOperation
+      && !allowLocalNonPrivilegedBypass
+      && Boolean(platformUser.mfaEnforced)
+      && explicitMfa !== false;
     const needsMfa = isPrivilegedOperation || isPersonalMfaRequired;
 
-    if (mfaRequiredByEnv && needsMfa && !hasVerifiedMfaAal2(platformUser.aal)) {
+    if (needsMfa && !hasVerifiedMfaAal2(platformUser.aal)) {
       throw new ForbiddenException({
         code: 'MFA_REQUIRED',
         message: isPrivilegedOperation

@@ -19,7 +19,7 @@ import { SupportService } from './support.service.js';
 @Controller('support')
 @UseGuards(AuthGuard, TenantGuard, PermissionsGuard)
 export class SupportController {
-  constructor(private readonly supportService: SupportService) {}
+  constructor(private readonly supportService: SupportService) { }
 
   @Get('tickets')
   @RequirePermissions(Permissions.STORE_VIEW)
@@ -98,7 +98,7 @@ export class SupportController {
 @Controller('billing')
 @UseGuards(AuthGuard, TenantGuard, PermissionsGuard)
 export class TenantBillingController {
-  constructor(private readonly supportService: SupportService) {}
+  constructor(private readonly supportService: SupportService) { }
 
   @Get('subscription-overview')
   @RequirePermissions(Permissions.TENANT_VIEW)

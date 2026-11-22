@@ -34,7 +34,7 @@ import { PlatformTenantsService } from './platform-tenants.service.js';
 @Controller('platform/invites')
 @UseGuards(AuthGuard)
 export class PlatformInviteAcceptController {
-  constructor(private readonly staffService: PlatformStaffService) {}
+  constructor(private readonly staffService: PlatformStaffService) { }
 
   @Post('accept')
   acceptInvite(@Req() req: any, @Body() body: unknown) {
@@ -53,7 +53,7 @@ export class PlatformAdminController {
     private readonly billingService: PlatformBillingService,
     private readonly supportService: PlatformSupportService,
     private readonly settingsService: PlatformSettingsService,
-  ) {}
+  ) { }
 
   private actor(req: any): PlatformAuthenticatedUser {
     return req.platformUser as PlatformAuthenticatedUser;
