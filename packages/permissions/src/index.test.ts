@@ -139,3 +139,21 @@ test('RBAC - Integrations hub permissions isolation', () => {
     assert.equal(hasPermission(role, Permissions.INTEGRATIONS_SYNC), false);
   }
 });
+
+test('RBAC - Thermal printing permissions isolation', () => {
+  for (const role of ['super_admin', 'owner', 'admin', 'manager'] as const) {
+    assert.equal(hasPermission(role, Permissions.PRINTING_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.PRINTING_PRINT), true);
+    assert.equal(hasPermission(role, Permissions.PRINTING_MANAGE), true);
+  }
+
+  for (const role of ['cashier', 'attendant', 'kitchen'] as const) {
+    assert.equal(hasPermission(role, Permissions.PRINTING_VIEW), true);
+    assert.equal(hasPermission(role, Permissions.PRINTING_PRINT), true);
+    assert.equal(hasPermission(role, Permissions.PRINTING_MANAGE), false);
+  }
+
+  assert.equal(hasPermission('driver', Permissions.PRINTING_VIEW), false);
+  assert.equal(hasPermission('driver', Permissions.PRINTING_PRINT), false);
+  assert.equal(hasPermission('driver', Permissions.PRINTING_MANAGE), false);
+});

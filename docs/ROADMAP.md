@@ -53,6 +53,7 @@
 | **MVP-13A — Arquitetura Pix, Split e SaaS Admin (PR #25)** | Sim | Sim (`3862d39`) | N/A (contratos) | N/A | **Não** | ADRs e contratos puros; sem ativação comercial |
 | **MVP-13B — Adapter Mercado Pago Pix, OAuth e Webhooks (PR #26)** | Sim | Sim (`71c31d5`) | Sim (`#35`) | **Não** (sandbox MP pendente) | **Não** (`false`) | `nativeSplit: 'unknown'`; flags operacionais todas `false` |
 | **MVP-13C — Conciliação financeira Pix (PR #27)** | Sim | Sim (`f4076a5`) | Sim (`#36`, API Dokploy e painel Vercel) | **Interface técnica validada**; provedor **não homologado** | **Painel apenas** (`NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=true` em Production) | Sem cobranças reais; importação manual em quarentena; Pix, split e workers desligados |
+| **MVP-14 — Impressão Térmica ESC/POS e Agente Local** | Sim (`feat/mvp14-thermal-printing`) | Em PR (#31) | **Não** (`#37` local) | Parcial (simulador + TCP loopback + E2E) | **Não** | Falta promoção da migration `#37`, deploy e homologação com impressora física em campo |
 
 ---
 
@@ -62,6 +63,6 @@
 | --- | --- | --- | --- |
 | **Gate Mercado Pago (pré-MVP-13D)** | Homologar OAuth, Pix, webhooks, reembolsos, `application_fee`/split e Release Report com credenciais de teste | **Planejado; nenhuma ativação financeira autorizada** | Ambiente isolado, contas de teste e evidência verificável; `docs/MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md` |
 | **MVP-13D** | Planos versionados, assinaturas e cobrança de comissões/recebíveis | **Planejado** | Conclusão do MVP-13C, homologação sandbox MP e decisões comerciais |
-| **MVP-14** | Impressão térmica ESC/POS | **Planejado** | Arquitetura de spooler/agente local, hardware alvo e testes reais |
+| **MVP-14** | Impressão térmica ESC/POS (58mm/80mm, fila persistente, agente Windows e UI) | **Implementado localmente (`feat/mvp14-thermal-printing`, migration `#37` local)**; validado via simulador/TCP loopback/PostgreSQL 17.11/Playwright | Revisão do PR, aplicação controlada da migration `#37` e teste com impressora física na loja |
 | **MVP-15** | Super Admin SaaS (Control Plane completo e faturamento recorrente) | **Planejado** (contratos iniciais no MVP-13A) | App/guard próprios, planos, recorrência, inadimplência e auditoria |
 | **MVP-16** | Homologação comercial e preparação de lançamento | **Planejado** | QA ponta a ponta, piloto, observabilidade, segurança/LGPD e restore testado |

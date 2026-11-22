@@ -26,3 +26,5 @@ export * from './pix-split.js';
 export * from './payment-provider.js';
 export * from './monetization.js';
 export * from './saas-admin.js';
+export * from './printing.js';
+export * from './escpos.js';

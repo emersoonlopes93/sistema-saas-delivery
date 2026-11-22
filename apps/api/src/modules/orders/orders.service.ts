@@ -41,6 +41,7 @@ import { IntegrationsService } from '../integrations/integrations.service.js';
 import { hashCustomerPhone } from '../marketing/coupon-engine.js';
 import { MarketingService } from '../marketing/marketing.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { PrintingService } from '../printing/printing.service.js';
 import {
   createDefaultGeocodingProvider,
   GEOCODING_PROVIDER,
@@ -196,6 +197,7 @@ export class OrdersService {
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
     @Optional() @Inject(IntegrationsService) private readonly integrations?: IntegrationsService,
     @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
+    @Optional() @Inject(PrintingService) private readonly printing?: PrintingService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -508,6 +510,14 @@ export class OrdersService {
         fulfillmentType: input.fulfillmentType,
         operationalStatus: String((data as any).operationalStatus ?? 'pending'),
         deliveryOwnership: input.fulfillmentType === 'delivery' ? 'merchant' : null,
+      });
+    }
+    if (this.printing && data && !(data as any).replayed && (data as any).id) {
+      await this.printing.enqueueAutoPrintForOrderSafe({
+        tenantId: tenant.id,
+        storeId: store.id,
+        orderId: String((data as any).id),
+        trigger: 'auto_order_created',
       });
     }
     return data;
@@ -984,6 +994,15 @@ export class OrdersService {
       } catch {
         // Notificação nunca bloqueia ou reverte transição operacional do pedido
       }
+    }
+    if (this.printing && (input.nextStatus === 'accepted' || input.nextStatus === 'ready')) {
+      await this.printing.enqueueAutoPrintForOrderSafe({
+        tenantId,
+        storeId,
+        orderId: id,
+        trigger: input.nextStatus === 'accepted' ? 'auto_order_accepted' : 'auto_order_ready',
+        actorUserId: actorId,
+      });
     }
     return data;
   }

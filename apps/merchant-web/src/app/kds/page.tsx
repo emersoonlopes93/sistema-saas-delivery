@@ -35,6 +35,7 @@ import type {
 } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
+import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import { apiClient } from '@/lib/api-client';
 
 const KDS_POLL_MS = 4000;
@@ -627,6 +628,21 @@ export default function KdsPage() {
                             {order.notes && (
                               <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm font-semibold text-amber-900 dark:text-amber-200">
                                 Obs. pedido: {order.notes}
+                              </div>
+                            )}
+
+                            {can(Permissions.PRINTING_PRINT) && tenantId && storeId && (
+                              <div className="pt-1">
+                                <PrintActionButton
+                                  mode="order"
+                                  targetId={order.id}
+                                  tenantId={tenantId}
+                                  storeId={storeId}
+                                  destination="kitchen"
+                                  documentType="kitchen_ticket"
+                                  label="Imprimir comanda"
+                                  data-testid={`kds-print-${order.orderNumber}`}
+                                />
                               </div>
                             )}
 

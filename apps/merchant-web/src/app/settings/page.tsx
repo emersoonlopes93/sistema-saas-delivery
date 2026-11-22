@@ -7,6 +7,7 @@ import {
   Building2,
   Clock,
   Palette,
+  Printer,
   Settings2,
   Store,
   Truck,
@@ -57,6 +58,28 @@ export default function SettingsHubPage() {
 
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
         {can(Permissions.STORE_SETTINGS_MANAGE) && !!storeId && <Link href="/settings/delivery-areas" className="rounded-2xl focus-visible:ring-2 focus-visible:ring-primary"><Card className="h-full"><CardContent className="space-y-3 p-6"><h2 className="text-lg font-semibold">Áreas de entrega</h2><Badge variant="outline">Rascunhos geográficos</Badge><p className="text-sm text-muted-foreground">Prepare polígonos, raios e exclusões. As zonas atuais continuam ativas.</p></CardContent></Card></Link>}
+        {can(Permissions.PRINTING_VIEW) && !!storeId && (
+          <Link href="/settings/printing" className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
+            <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+              <CardContent className="flex h-full flex-col justify-between p-6">
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="grid h-12 w-12 place-items-center rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400">
+                      <Printer className="h-6 w-6" />
+                    </span>
+                    <Badge variant="outline">ESC/POS</Badge>
+                  </div>
+                  <h2 className="mt-4 text-lg font-semibold">Impressoras e fila ESC/POS</h2>
+                  <p className="mt-1.5 text-sm text-muted-foreground">Impressoras 58mm/80mm, destinos, fila persistente e agente local Windows.</p>
+                </div>
+                <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground">
+                  <span>Hardware local</span>
+                  <span className="flex items-center gap-1 text-sky-600 group-hover:underline">Gerenciar<ArrowRight className="h-3.5 w-3.5" /></span>
+                </div>
+              </CardContent>
+            </Card>
+          </Link>
+        )}
         {/* Card: Empresa (Tenant) */}
         <Link
           href="/settings/company"

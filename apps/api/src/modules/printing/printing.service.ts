@@ -1,0 +1,1433 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  DESTINATION_DEFAULT_DOCUMENT_TYPE,
+  PAPER_WIDTH_DEFAULT_COLUMNS,
+  renderEscPosDocument,
+  type AgentClaimJobsInput,
+  type AgentCompleteJobInput,
+  type AgentFailJobInput,
+  type AgentHeartbeatInput,
+  type AgentRenewLeaseInput,
+  type CreatePrintAgentInput,
+  type EnqueueCashClosurePrintInput,
+  type EnqueueOrderPrintInput,
+  type PrintAgentSummary,
+  type PrintDestination,
+  type PrintDocumentType,
+  type PrintableCashClosurePayload,
+  type PrintableOrderPayload,
+  type PrinterPaperWidth,
+  type PrintJobSummary,
+  type PrintJobsQuery,
+  type PrintTriggerSource,
+  type ReprintJobInput,
+  type StorePrinterSummary,
+  type UpsertStorePrinterInput,
+} from '@saas/contracts';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { hashPrintAgentToken } from './print-agent.guard.js';
+
+function mapPrinterRow(row: any): StorePrinterSummary {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    storeId: String(row.store_id),
+    name: String(row.name),
+    destination: row.destination,
+    paperWidth: row.paper_width,
+    charactersPerLine: Number(row.characters_per_line),
+    connectionType: row.connection_type,
+    connectionTarget: String(row.connection_target),
+    supportsBidirectionalAck: Boolean(row.supports_bidirectional_ack),
+    cutPaper: Boolean(row.cut_paper),
+    beepOnPrint: Boolean(row.beep_on_print),
+    copies: Number(row.copies ?? 1),
+    autoPrintOnOrderCreated: Boolean(row.auto_print_on_order_created),
+    autoPrintOnOrderAccepted: Boolean(row.auto_print_on_order_accepted),
+    autoPrintOnOrderReady: Boolean(row.auto_print_on_order_ready),
+    autoPrintOnPosOrder: Boolean(row.auto_print_on_pos_order),
+    autoPrintOnCashClose: Boolean(row.auto_print_on_cash_close),
+    isDefaultForDestination: Boolean(row.is_default_for_destination),
+    isActive: Boolean(row.is_active),
+    templateHeader: row.template_header ?? null,
+    templateFooter: row.template_footer ?? null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapAgentRow(row: any): PrintAgentSummary {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    storeId: String(row.store_id),
+    name: String(row.name),
+    tokenPrefix: String(row.token_prefix),
+    status: row.status === 'revoked' ? 'revoked' : 'active',
+    hostname: row.hostname ?? null,
+    platform: row.platform ?? null,
+    agentVersion: row.agent_version ?? null,
+    lastSeenAt: row.last_seen_at ?? null,
+    lastHeartbeatMetadata:
+      row.last_heartbeat_metadata && typeof row.last_heartbeat_metadata === 'object'
+        ? row.last_heartbeat_metadata
+        : null,
+    revokedAt: row.revoked_at ?? null,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapJobRow(row: any, printerNameMap?: Map<string, string>): PrintJobSummary {
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    storeId: String(row.store_id),
+    printerId: String(row.printer_id),
+    printerName: row.store_printers?.name ?? printerNameMap?.get(String(row.printer_id)) ?? null,
+    orderId: row.order_id ?? null,
+    cashSessionId: row.cash_session_id ?? null,
+    destination: row.destination,
+    documentType: row.document_type,
+    paperWidth: row.paper_width,
+    triggerSource: row.trigger_source,
+    isReprint: Boolean(row.is_reprint),
+    reprintSequence: Number(row.reprint_sequence ?? 0),
+    reprintOfJobId: row.reprint_of_job_id ?? null,
+    copies: Number(row.copies ?? 1),
+    status: row.status,
+    deliveryConfirmation: row.delivery_confirmation,
+    attemptCount: Number(row.attempt_count ?? 0),
+    maxAttempts: Number(row.max_attempts ?? 3),
+    nextRetryAt: row.next_retry_at ?? null,
+    hardwareStatusNote: row.hardware_status_note ?? null,
+    lastErrorCode: row.last_error_code ?? null,
+    lastErrorMessage: row.last_error_message ?? null,
+    renderedText: String(row.rendered_text ?? ''),
+    payloadSha256: String(row.payload_sha256 ?? ''),
+    completedAt: row.completed_at ?? null,
+    canceledAt: row.canceled_at ?? null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function formatAddressCompact(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const addr = raw as Record<string, unknown>;
+  const street = typeof addr.street === 'string' ? addr.street.trim() : '';
+  const number = typeof addr.number === 'string' ? addr.number.trim() : '';
+  const neighborhood = typeof addr.neighborhood === 'string' ? addr.neighborhood.trim() : '';
+  const complement = typeof addr.complement === 'string' ? addr.complement.trim() : '';
+  const first = [street, number].filter(Boolean).join(', ');
+  const parts = [first, neighborhood, complement].filter(Boolean);
+  return parts.length > 0 ? parts.join(' - ') : null;
+}
+
+@Injectable()
+export class PrintingService {
+  constructor(private readonly supabase: SupabaseService) {}
+
+  private get db() {
+    return this.supabase.getAdminClient();
+  }
+
+  private async recordAuditEvent(params: {
+    tenantId: string;
+    storeId: string;
+    jobId?: string | null;
+    printerId?: string | null;
+    agentId?: string | null;
+    actorUserId?: string | null;
+    eventType: string;
+    statusBefore?: string | null;
+    statusAfter?: string | null;
+    deliveryConfirmation?: string | null;
+    details?: Record<string, unknown> | null;
+  }) {
+    await this.db.from('print_job_events').insert({
+      tenant_id: params.tenantId,
+      store_id: params.storeId,
+      job_id: params.jobId ?? null,
+      printer_id: params.printerId ?? null,
+      agent_id: params.agentId ?? null,
+      actor_user_id: params.actorUserId ?? null,
+      event_type: params.eventType,
+      status_before: params.statusBefore ?? null,
+      status_after: params.statusAfter ?? null,
+      delivery_confirmation: params.deliveryConfirmation ?? null,
+      details: params.details ?? null,
+    });
+  }
+
+  async listPrinters(tenantId: string, storeId: string): Promise<{ items: StorePrinterSummary[] }> {
+    const { data, error } = await this.db
+      .from('store_printers')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .order('destination', { ascending: true })
+      .order('name', { ascending: true });
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível listar as impressoras da unidade');
+    }
+
+    return { items: (data ?? []).map(mapPrinterRow) };
+  }
+
+  async createPrinter(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: UpsertStorePrinterInput,
+  ): Promise<StorePrinterSummary> {
+    if (input.isDefaultForDestination) {
+      await this.db
+        .from('store_printers')
+        .update({ is_default_for_destination: false })
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('destination', input.destination)
+        .eq('is_default_for_destination', true);
+    }
+
+    const columns =
+      input.charactersPerLine ?? PAPER_WIDTH_DEFAULT_COLUMNS[input.paperWidth];
+
+    const { data, error } = await this.db
+      .from('store_printers')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        name: input.name,
+        destination: input.destination,
+        paper_width: input.paperWidth,
+        characters_per_line: columns,
+        connection_type: input.connectionType,
+        connection_target: input.connectionTarget,
+        supports_bidirectional_ack: input.supportsBidirectionalAck,
+        cut_paper: input.cutPaper,
+        beep_on_print: input.beepOnPrint,
+        copies: input.copies,
+        auto_print_on_order_created: input.autoPrintOnOrderCreated,
+        auto_print_on_order_accepted: input.autoPrintOnOrderAccepted,
+        auto_print_on_order_ready: input.autoPrintOnOrderReady,
+        auto_print_on_pos_order: input.autoPrintOnPosOrder,
+        auto_print_on_cash_close: input.autoPrintOnCashClose,
+        is_default_for_destination: input.isDefaultForDestination,
+        is_active: input.isActive,
+        template_header: input.templateHeader ?? null,
+        template_footer: input.templateFooter ?? null,
+      })
+      .select('*')
+      .single();
+
+    if (error?.code === '23505') {
+      throw new ConflictException('Já existe uma impressora com este nome nesta unidade');
+    }
+    if (error || !data) {
+      throw new InternalServerErrorException('Não foi possível cadastrar a impressora');
+    }
+
+    await this.recordAuditEvent({
+      tenantId,
+      storeId,
+      printerId: String(data.id),
+      actorUserId,
+      eventType: 'printer_created',
+      details: {
+        name: input.name,
+        destination: input.destination,
+        paperWidth: input.paperWidth,
+        connectionType: input.connectionType,
+      },
+    });
+
+    return mapPrinterRow(data);
+  }
+
+  async updatePrinter(
+    tenantId: string,
+    storeId: string,
+    printerId: string,
+    actorUserId: string,
+    input: UpsertStorePrinterInput,
+  ): Promise<StorePrinterSummary> {
+    const existingRes = await this.db
+      .from('store_printers')
+      .select('id, destination')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', printerId)
+      .maybeSingle();
+
+    if (existingRes.error) {
+      throw new InternalServerErrorException('Não foi possível consultar a impressora');
+    }
+    if (!existingRes.data) {
+      throw new NotFoundException('Impressora não encontrada nesta unidade');
+    }
+
+    if (input.isDefaultForDestination) {
+      await this.db
+        .from('store_printers')
+        .update({ is_default_for_destination: false })
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('destination', input.destination)
+        .neq('id', printerId)
+        .eq('is_default_for_destination', true);
+    }
+
+    const columns =
+      input.charactersPerLine ?? PAPER_WIDTH_DEFAULT_COLUMNS[input.paperWidth];
+
+    const { data, error } = await this.db
+      .from('store_printers')
+      .update({
+        name: input.name,
+        destination: input.destination,
+        paper_width: input.paperWidth,
+        characters_per_line: columns,
+        connection_type: input.connectionType,
+        connection_target: input.connectionTarget,
+        supports_bidirectional_ack: input.supportsBidirectionalAck,
+        cut_paper: input.cutPaper,
+        beep_on_print: input.beepOnPrint,
+        copies: input.copies,
+        auto_print_on_order_created: input.autoPrintOnOrderCreated,
+        auto_print_on_order_accepted: input.autoPrintOnOrderAccepted,
+        auto_print_on_order_ready: input.autoPrintOnOrderReady,
+        auto_print_on_pos_order: input.autoPrintOnPosOrder,
+        auto_print_on_cash_close: input.autoPrintOnCashClose,
+        is_default_for_destination: input.isDefaultForDestination,
+        is_active: input.isActive,
+        template_header: input.templateHeader ?? null,
+        template_footer: input.templateFooter ?? null,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', printerId)
+      .select('*')
+      .single();
+
+    if (error?.code === '23505') {
+      throw new ConflictException('Já existe outra impressora com este nome nesta unidade');
+    }
+    if (error || !data) {
+      throw new InternalServerErrorException('Não foi possível atualizar a impressora');
+    }
+
+    await this.recordAuditEvent({
+      tenantId,
+      storeId,
+      printerId,
+      actorUserId,
+      eventType: 'printer_updated',
+      details: {
+        name: input.name,
+        destination: input.destination,
+        paperWidth: input.paperWidth,
+        isActive: input.isActive,
+      },
+    });
+
+    return mapPrinterRow(data);
+  }
+
+  async deletePrinter(tenantId: string, storeId: string, printerId: string, actorUserId: string) {
+    const existingRes = await this.db
+      .from('store_printers')
+      .select('id, name, is_active')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', printerId)
+      .maybeSingle();
+
+    if (existingRes.error) {
+      throw new InternalServerErrorException('Não foi possível consultar a impressora');
+    }
+    if (!existingRes.data) {
+      throw new NotFoundException('Impressora não encontrada nesta unidade');
+    }
+
+    const jobsCheck = await this.db
+      .from('print_jobs')
+      .select('id')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('printer_id', printerId)
+      .limit(1);
+
+    if (jobsCheck.error) {
+      throw new InternalServerErrorException('Não foi possível verificar o histórico da impressora');
+    }
+
+    // Impressoras com trabalhos persistidos são desativadas logicamente para preservar histórico e auditoria.
+    if ((jobsCheck.data ?? []).length > 0) {
+      const { error: deactivateErr } = await this.db
+        .from('store_printers')
+        .update({
+          is_active: false,
+          is_default_for_destination: false,
+        })
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', printerId);
+
+      if (deactivateErr) {
+        throw new InternalServerErrorException('Não foi possível desativar a impressora');
+      }
+
+      await this.recordAuditEvent({
+        tenantId,
+        storeId,
+        printerId,
+        actorUserId,
+        eventType: 'printer_deactivated',
+        details: {
+          name: existingRes.data.name,
+          reason: 'preserved_print_history',
+        },
+      });
+
+      return { ok: true, mode: 'deactivated' as const };
+    }
+
+    const { error } = await this.db
+      .from('store_printers')
+      .delete()
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', printerId);
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível remover a impressora');
+    }
+
+    await this.recordAuditEvent({
+      tenantId,
+      storeId,
+      printerId: null,
+      actorUserId,
+      eventType: 'printer_deleted',
+      details: { deletedPrinterId: printerId, name: existingRes.data.name },
+    });
+
+    return { ok: true, mode: 'deleted' as const };
+  }
+
+  async listAgents(tenantId: string, storeId: string): Promise<{ items: PrintAgentSummary[] }> {
+    const { data, error } = await this.db
+      .from('print_agents')
+      .select('id,tenant_id,store_id,name,token_prefix,status,hostname,platform,agent_version,last_seen_at,last_heartbeat_metadata,revoked_at,created_at')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível listar os agentes de impressão');
+    }
+
+    return { items: (data ?? []).map(mapAgentRow) };
+  }
+
+  async createAgent(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: CreatePrintAgentInput,
+  ): Promise<{ agent: PrintAgentSummary; tokenOnce: string }> {
+    const rawSecret = `phpa_${randomBytes(24).toString('hex')}`;
+    const tokenHash = hashPrintAgentToken(rawSecret);
+    const tokenPrefix = rawSecret.slice(0, 12);
+
+    const { data, error } = await this.db
+      .from('print_agents')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        name: input.name,
+        token_hash: tokenHash,
+        token_prefix: tokenPrefix,
+        status: 'active',
+        hostname: input.hostname ?? null,
+        platform: input.platform ?? null,
+        created_by_user_id: actorUserId,
+      })
+      .select('id,tenant_id,store_id,name,token_prefix,status,hostname,platform,agent_version,last_seen_at,last_heartbeat_metadata,revoked_at,created_at')
+      .single();
+
+    if (error || !data) {
+      throw new InternalServerErrorException('Não foi possível criar o agente de impressão');
+    }
+
+    await this.recordAuditEvent({
+      tenantId,
+      storeId,
+      agentId: String(data.id),
+      actorUserId,
+      eventType: 'agent_created',
+      details: { name: input.name, tokenPrefix },
+    });
+
+    return { agent: mapAgentRow(data), tokenOnce: rawSecret };
+  }
+
+  async revokeAgent(
+    tenantId: string,
+    storeId: string,
+    agentId: string,
+    actorUserId: string,
+  ): Promise<PrintAgentSummary> {
+    const now = new Date().toISOString();
+    const { data, error } = await this.db
+      .from('print_agents')
+      .update({ status: 'revoked', revoked_at: now })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', agentId)
+      .select('id,tenant_id,store_id,name,token_prefix,status,hostname,platform,agent_version,last_seen_at,last_heartbeat_metadata,revoked_at,created_at')
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível revogar o agente');
+    }
+    if (!data) {
+      throw new NotFoundException('Agente de impressão não encontrado nesta unidade');
+    }
+
+    await this.recordAuditEvent({
+      tenantId,
+      storeId,
+      agentId,
+      actorUserId,
+      eventType: 'agent_revoked',
+      details: { name: data.name },
+    });
+
+    return mapAgentRow(data);
+  }
+
+  private async resolvePrinterForEnqueue(
+    tenantId: string,
+    storeId: string,
+    printerId?: string,
+    destination?: PrintDestination,
+  ): Promise<StorePrinterSummary> {
+    if (printerId) {
+      const { data, error } = await this.db
+        .from('store_printers')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', printerId)
+        .maybeSingle();
+      if (error) throw new InternalServerErrorException('Erro ao consultar impressora');
+      if (!data) throw new NotFoundException('Impressora não encontrada nesta unidade');
+      if (!data.is_active) throw new BadRequestException('A impressora selecionada está inativa');
+      return mapPrinterRow(data);
+    }
+
+    const targetDest = destination ?? 'counter';
+    const { data, error } = await this.db
+      .from('store_printers')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('destination', targetDest)
+      .eq('is_active', true)
+      .order('is_default_for_destination', { ascending: false })
+      .order('created_at', { ascending: true })
+      .limit(1);
+
+    if (error) throw new InternalServerErrorException('Erro ao localizar impressora padrão');
+    const first = data?.[0];
+    if (!first) {
+      throw new BadRequestException(
+        `Nenhuma impressora ativa configurada para o destino "${targetDest}" nesta unidade`,
+      );
+    }
+    return mapPrinterRow(first);
+  }
+
+  private async loadOrderPrintablePayload(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+  ): Promise<PrintableOrderPayload> {
+    const [orderRes, storeRes] = await Promise.all([
+      this.db
+        .from('orders')
+        .select('id,order_number,source,external_display_id,fulfillment_type,customer_name,customer_phone,delivery_address,delivery_zone_name,notes,payment_method,payment_status,collection_responsibility,subtotal_cents,delivery_fee_cents,discount_cents,total_cents,change_for_cents,created_at,order_items(product_name,variant_name,quantity,unit_price_cents,total_price_cents,notes,order_item_modifiers(group_name,option_name,quantity,unit_price_cents))')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', orderId)
+        .maybeSingle(),
+      this.db
+        .from('stores')
+        .select('name')
+        .eq('tenant_id', tenantId)
+        .eq('id', storeId)
+        .maybeSingle(),
+    ]);
+
+    if (orderRes.error || storeRes.error) {
+      throw new InternalServerErrorException('Não foi possível carregar dados do pedido para impressão');
+    }
+    if (!orderRes.data) {
+      throw new NotFoundException('Pedido não encontrado nesta unidade');
+    }
+
+    const row = orderRes.data as any;
+    const rawItems = Array.isArray(row.order_items) ? row.order_items : [];
+
+    return {
+      storeName: String(storeRes.data?.name || 'PedeHub'),
+      orderNumber: Number(row.order_number),
+      externalDisplayId: row.external_display_id ?? null,
+      source: String(row.source || 'storefront'),
+      fulfillmentType: row.fulfillment_type === 'delivery' ? 'delivery' : 'pickup',
+      customerName: String(row.customer_name || 'Cliente Balcao'),
+      customerPhone: row.customer_phone ?? null,
+      deliveryAddressLine: formatAddressCompact(row.delivery_address),
+      deliveryZoneName: row.delivery_zone_name ?? null,
+      notes: row.notes ?? null,
+      paymentMethod: String(row.payment_method || 'cash'),
+      paymentStatus: String(row.payment_status || 'pending'),
+      collectionResponsibility: row.collection_responsibility ?? null,
+      subtotalCents: Number(row.subtotal_cents ?? 0),
+      deliveryFeeCents: Number(row.delivery_fee_cents ?? 0),
+      discountCents: Number(row.discount_cents ?? 0),
+      totalCents: Number(row.total_cents ?? 0),
+      changeForCents: row.change_for_cents != null ? Number(row.change_for_cents) : null,
+      createdAtIso: String(row.created_at),
+      items: rawItems.map((item: any) => ({
+        productName: String(item.product_name),
+        variantName: item.variant_name ?? null,
+        quantity: Number(item.quantity ?? 1),
+        unitPriceCents: Number(item.unit_price_cents ?? 0),
+        totalPriceCents: Number(item.total_price_cents ?? 0),
+        notes: item.notes ?? null,
+        modifiers: (Array.isArray(item.order_item_modifiers) ? item.order_item_modifiers : []).map(
+          (mod: any) => ({
+            groupName: String(mod.group_name ?? ''),
+            optionName: String(mod.option_name ?? ''),
+            quantity: Number(mod.quantity ?? 1),
+            unitPriceCents: Number(mod.unit_price_cents ?? 0),
+          }),
+        ),
+      })),
+    };
+  }
+
+  private async loadCashClosurePayload(
+    tenantId: string,
+    storeId: string,
+    sessionId: string,
+  ): Promise<PrintableCashClosurePayload> {
+    const [sessionRes, storeRes, metricsRes] = await Promise.all([
+      this.db
+        .from('cash_sessions')
+        .select('id,opened_at,closed_at,opening_balance_cents,closing_balance_cents,expected_balance_cents,difference_cents,difference_reason,notes')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', sessionId)
+        .maybeSingle(),
+      this.db
+        .from('stores')
+        .select('name')
+        .eq('tenant_id', tenantId)
+        .eq('id', storeId)
+        .maybeSingle(),
+      this.db.rpc('get_cash_session_metrics', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_session_id: sessionId,
+      }),
+    ]);
+
+    if (sessionRes.error || storeRes.error) {
+      throw new InternalServerErrorException('Não foi possível carregar dados da sessão de caixa');
+    }
+    if (!sessionRes.data) {
+      throw new NotFoundException('Sessão de caixa não encontrada nesta unidade');
+    }
+
+    const s = sessionRes.data as any;
+    const metrics = (metricsRes.data ?? {}) as any;
+
+    return {
+      storeName: String(storeRes.data?.name || 'PedeHub'),
+      sessionId: String(s.id),
+      openedAtIso: String(s.opened_at),
+      closedAtIso: s.closed_at ?? null,
+      openingBalanceCents: Number(s.opening_balance_cents ?? 0),
+      closingBalanceCents: s.closing_balance_cents != null ? Number(s.closing_balance_cents) : null,
+      expectedBalanceCents: s.expected_balance_cents != null ? Number(s.expected_balance_cents) : null,
+      differenceCents: s.difference_cents != null ? Number(s.difference_cents) : null,
+      differenceReason: s.difference_reason ?? null,
+      cashSalesCents: Number(metrics.cash_sales_cents ?? metrics.cashSalesCents ?? 0),
+      depositsCents: Number(metrics.suprimento_cents ?? metrics.depositsCents ?? 0),
+      withdrawalsCents: Number(metrics.sangria_cents ?? metrics.withdrawalsCents ?? 0),
+      notes: s.notes ?? null,
+    };
+  }
+
+  private async enqueueRenderedJob(params: {
+    tenantId: string;
+    storeId: string;
+    printer: StorePrinterSummary;
+    orderId: string | null;
+    cashSessionId: string | null;
+    documentType: PrintDocumentType;
+    triggerSource: PrintTriggerSource;
+    isReprint?: boolean;
+    reprintOfJobId?: string | null;
+    reprintSequence?: number;
+    copies?: number;
+    idempotencyKey: string;
+    actorUserId?: string | null;
+    orderPayload?: PrintableOrderPayload;
+    cashClosurePayload?: PrintableCashClosurePayload;
+    eventDetails?: Record<string, unknown>;
+  }) {
+    const rendered = renderEscPosDocument({
+      documentType: params.documentType,
+      destination: params.printer.destination,
+      paperWidth: params.printer.paperWidth as PrinterPaperWidth,
+      charactersPerLine: params.printer.charactersPerLine,
+      cutPaper: params.printer.cutPaper,
+      beepOnPrint: params.printer.beepOnPrint,
+      copies: params.copies ?? params.printer.copies,
+      isReprint: params.isReprint,
+      reprintSequence: params.reprintSequence,
+      templateHeader: params.printer.templateHeader,
+      templateFooter: params.printer.templateFooter,
+      order: params.orderPayload,
+      cashClosure: params.cashClosurePayload,
+    });
+
+    const payloadSha256 = createHash('sha256').update(rendered.escposBytes).digest('hex');
+
+    const { data, error } = await this.db.rpc('enqueue_print_job', {
+      p_tenant_id: params.tenantId,
+      p_store_id: params.storeId,
+      p_printer_id: params.printer.id,
+      p_order_id: params.orderId,
+      p_cash_session_id: params.cashSessionId,
+      p_destination: params.printer.destination,
+      p_document_type: params.documentType,
+      p_paper_width: params.printer.paperWidth,
+      p_trigger_source: params.triggerSource,
+      p_is_reprint: Boolean(params.isReprint),
+      p_reprint_of_job_id: params.reprintOfJobId ?? null,
+      p_reprint_sequence: params.reprintSequence ?? 0,
+      p_copies: rendered.copies,
+      p_idempotency_key: params.idempotencyKey,
+      p_max_attempts: 3,
+      p_rendered_text: rendered.renderedText,
+      p_escpos_payload_base64: rendered.escposBase64,
+      p_payload_sha256: payloadSha256,
+      p_actor_user_id: params.actorUserId ?? null,
+      p_event_details: params.eventDetails ?? null,
+    });
+
+    if (error?.message?.includes('printer_inactive')) {
+      throw new BadRequestException('Impressora inativa');
+    }
+    if (error?.message?.includes('printer_not_found')) {
+      throw new NotFoundException('Impressora não encontrada');
+    }
+    if (error || !data) {
+      throw new InternalServerErrorException('Não foi possível enfileirar o trabalho de impressão');
+    }
+
+    return data as {
+      replayed: boolean;
+      jobId: string;
+      status: string;
+      isReprint: boolean;
+      reprintSequence: number;
+    };
+  }
+
+  async enqueueTestPrint(
+    tenantId: string,
+    storeId: string,
+    printerId: string,
+    actorUserId: string,
+  ) {
+    const printer = await this.resolvePrinterForEnqueue(tenantId, storeId, printerId);
+    const { data: storeRow } = await this.db
+      .from('stores')
+      .select('name')
+      .eq('tenant_id', tenantId)
+      .eq('id', storeId)
+      .maybeSingle();
+
+    const syntheticOrder: PrintableOrderPayload = {
+      storeName: String(storeRow?.name || 'PedeHub'),
+      orderNumber: 9999,
+      source: 'pos',
+      fulfillmentType: 'pickup',
+      customerName: 'TESTE DE IMPRESSORA ESC/POS',
+      notes: `Destino: ${printer.destination} | Largura: ${printer.paperWidth} (${printer.charactersPerLine} cols)`,
+      paymentMethod: 'pix',
+      paymentStatus: 'paid',
+      subtotalCents: 1000,
+      deliveryFeeCents: 0,
+      discountCents: 0,
+      totalCents: 1000,
+      createdAtIso: new Date().toISOString(),
+      items: [
+        {
+          productName: 'Item Diagnostico Termico',
+          variantName: printer.paperWidth,
+          quantity: 1,
+          unitPriceCents: 1000,
+          totalPriceCents: 1000,
+          notes: `Conexao: ${printer.connectionType}`,
+          modifiers: [{ groupName: 'Teste', optionName: 'Corte e alinhamento OK', quantity: 1 }],
+        },
+      ],
+    };
+
+    const documentType = DESTINATION_DEFAULT_DOCUMENT_TYPE[printer.destination];
+    return this.enqueueRenderedJob({
+      tenantId,
+      storeId,
+      printer,
+      orderId: null,
+      cashSessionId: null,
+      documentType,
+      triggerSource: 'manual',
+      copies: 1,
+      idempotencyKey: `diag:${printer.id}:${randomBytes(8).toString('hex')}`,
+      actorUserId,
+      orderPayload: syntheticOrder,
+      eventDetails: { diagnosticTest: true },
+    });
+  }
+
+  async enqueueOrderPrint(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    actorUserId: string,
+    input: EnqueueOrderPrintInput,
+  ) {
+    const printer = await this.resolvePrinterForEnqueue(
+      tenantId,
+      storeId,
+      input.printerId,
+      input.destination,
+    );
+    const documentType = input.documentType ?? DESTINATION_DEFAULT_DOCUMENT_TYPE[printer.destination];
+    if (documentType === 'cash_closure') {
+      throw new BadRequestException('Tipo de documento cash_closure não se aplica a pedidos');
+    }
+    const orderPayload = await this.loadOrderPrintablePayload(tenantId, storeId, orderId);
+
+    const idempotencyKey =
+      input.idempotencyKey ?? `manual:order:${orderId}:${printer.id}:${documentType}:${randomBytes(6).toString('hex')}`;
+
+    return this.enqueueRenderedJob({
+      tenantId,
+      storeId,
+      printer,
+      orderId,
+      cashSessionId: null,
+      documentType,
+      triggerSource: 'manual',
+      copies: input.copies ?? printer.copies,
+      idempotencyKey,
+      actorUserId,
+      orderPayload,
+    });
+  }
+
+  async enqueueCashClosurePrint(
+    tenantId: string,
+    storeId: string,
+    sessionId: string,
+    actorUserId: string,
+    input: EnqueueCashClosurePrintInput,
+  ) {
+    const printer = await this.resolvePrinterForEnqueue(
+      tenantId,
+      storeId,
+      input.printerId,
+      'cashier',
+    );
+    const cashClosurePayload = await this.loadCashClosurePayload(tenantId, storeId, sessionId);
+    const idempotencyKey =
+      input.idempotencyKey ?? `manual:cash:${sessionId}:${printer.id}:${randomBytes(6).toString('hex')}`;
+
+    return this.enqueueRenderedJob({
+      tenantId,
+      storeId,
+      printer,
+      orderId: null,
+      cashSessionId: sessionId,
+      documentType: 'cash_closure',
+      triggerSource: 'manual',
+      copies: input.copies ?? printer.copies,
+      idempotencyKey,
+      actorUserId,
+      cashClosurePayload,
+    });
+  }
+
+  async reprintJob(
+    tenantId: string,
+    storeId: string,
+    jobId: string,
+    actorUserId: string,
+    input: ReprintJobInput,
+  ) {
+    const { data: original, error } = await this.db
+      .from('print_jobs')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', jobId)
+      .maybeSingle();
+
+    if (error) throw new InternalServerErrorException('Erro ao consultar trabalho original');
+    if (!original) throw new NotFoundException('Trabalho de impressão não encontrado');
+
+    const printer = await this.resolvePrinterForEnqueue(
+      tenantId,
+      storeId,
+      input.printerId ?? String(original.printer_id),
+    );
+
+    const { count } = await this.db
+      .from('print_jobs')
+      .select('id', { count: 'exact', head: true })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('is_reprint', true)
+      .or(`id.eq.${original.id},reprint_of_job_id.eq.${original.reprint_of_job_id ?? original.id}`);
+
+    const nextSeq = Number(count ?? 0) + 1;
+    const documentType = original.document_type as PrintDocumentType;
+    const idempotencyKey =
+      input.idempotencyKey ?? `reprint:${original.id}:${printer.id}:${randomBytes(6).toString('hex')}`;
+
+    if (documentType === 'cash_closure') {
+      if (!original.cash_session_id) {
+        throw new BadRequestException('Trabalho original não possui referência de sessão de caixa');
+      }
+      const cashClosurePayload = await this.loadCashClosurePayload(
+        tenantId,
+        storeId,
+        String(original.cash_session_id),
+      );
+      return this.enqueueRenderedJob({
+        tenantId,
+        storeId,
+        printer,
+        orderId: null,
+        cashSessionId: String(original.cash_session_id),
+        documentType,
+        triggerSource: 'reprint',
+        isReprint: true,
+        reprintOfJobId: String(original.reprint_of_job_id ?? original.id),
+        reprintSequence: nextSeq,
+        copies: 1,
+        idempotencyKey,
+        actorUserId,
+        cashClosurePayload,
+        eventDetails: { originalJobId: original.id, reason: input.reason ?? null },
+      });
+    }
+
+    if (!original.order_id) {
+      throw new BadRequestException('Trabalhos sintéticos de diagnóstico devem ser reenviados pelo botão de teste');
+    }
+
+    const orderPayload = await this.loadOrderPrintablePayload(
+      tenantId,
+      storeId,
+      String(original.order_id),
+    );
+
+    return this.enqueueRenderedJob({
+      tenantId,
+      storeId,
+      printer,
+      orderId: String(original.order_id),
+      cashSessionId: null,
+      documentType,
+      triggerSource: 'reprint',
+      isReprint: true,
+      reprintOfJobId: String(original.reprint_of_job_id ?? original.id),
+      reprintSequence: nextSeq,
+      copies: 1,
+      idempotencyKey,
+      actorUserId,
+      orderPayload,
+      eventDetails: { originalJobId: original.id, reason: input.reason ?? null },
+    });
+  }
+
+  async retryFailedJob(tenantId: string, storeId: string, jobId: string, actorUserId: string) {
+    const { data: job, error } = await this.db
+      .from('print_jobs')
+      .select('id, printer_id, status, attempt_count, max_attempts')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', jobId)
+      .maybeSingle();
+
+    if (error) throw new InternalServerErrorException('Erro ao consultar trabalho');
+    if (!job) throw new NotFoundException('Trabalho de impressão não encontrado');
+    if (job.status !== 'failed') {
+      throw new ConflictException('Somente trabalhos com falha podem ser reenviados para a fila');
+    }
+
+    const nextMax = Math.min(10, Math.max(Number(job.max_attempts ?? 3), Number(job.attempt_count ?? 0) + 2));
+    const now = new Date().toISOString();
+
+    const { data: updated, error: updateErr } = await this.db
+      .from('print_jobs')
+      .update({
+        status: 'pending',
+        next_retry_at: now,
+        lease_token: null,
+        lease_expires_at: null,
+        max_attempts: nextMax,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', jobId)
+      .eq('status', 'failed')
+      .select('*')
+      .single();
+
+    if (updateErr || !updated) {
+      throw new InternalServerErrorException('Não foi possível reenviar o trabalho para a fila');
+    }
+
+    await this.recordAuditEvent({
+      tenantId,
+      storeId,
+      jobId,
+      printerId: String(job.printer_id),
+      actorUserId,
+      eventType: 'manual_retry',
+      statusBefore: 'failed',
+      statusAfter: 'pending',
+      details: { nextMaxAttempts: nextMax },
+    });
+
+    return mapJobRow(updated);
+  }
+
+  async cancelJob(tenantId: string, storeId: string, jobId: string, actorUserId: string, reason?: string) {
+    const { data, error } = await this.db.rpc('cancel_print_job', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_job_id: jobId,
+      p_actor_user_id: actorUserId,
+      p_reason: reason ?? null,
+    });
+
+    if (error?.message?.includes('print_job_not_found')) {
+      throw new NotFoundException('Trabalho de impressão não encontrado');
+    }
+    if (error?.message?.includes('print_job_not_cancelable')) {
+      throw new ConflictException('Trabalho já concluído ou cancelado não pode ser cancelado');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível cancelar o trabalho de impressão');
+    }
+    return data;
+  }
+
+  async listJobs(tenantId: string, storeId: string, query: PrintJobsQuery) {
+    let jobsQ = this.db
+      .from('print_jobs')
+      .select(
+        'id,tenant_id,store_id,printer_id,order_id,cash_session_id,destination,document_type,paper_width,trigger_source,is_reprint,reprint_sequence,reprint_of_job_id,copies,status,delivery_confirmation,attempt_count,max_attempts,next_retry_at,hardware_status_note,last_error_code,last_error_message,rendered_text,payload_sha256,completed_at,canceled_at,created_at,updated_at,store_printers(name)',
+        { count: 'exact' },
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId);
+
+    if (query.status !== 'all') jobsQ = jobsQ.eq('status', query.status);
+    if (query.destination !== 'all') jobsQ = jobsQ.eq('destination', query.destination);
+
+    const [jobsRes, countsRes] = await Promise.all([
+      jobsQ.order('created_at', { ascending: false }).range(query.offset, query.offset + query.limit - 1),
+      this.db
+        .from('print_jobs')
+        .select('status')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .order('created_at', { ascending: false })
+        .limit(500),
+    ]);
+
+    if (jobsRes.error || countsRes.error) {
+      throw new InternalServerErrorException('Não foi possível consultar a fila de impressão');
+    }
+
+    const summary = {
+      pending: 0,
+      processing: 0,
+      completed: 0,
+      failed: 0,
+      canceled: 0,
+    };
+    for (const r of countsRes.data ?? []) {
+      const st = String(r.status) as keyof typeof summary;
+      if (st in summary) summary[st] += 1;
+    }
+
+    return {
+      summary,
+      items: (jobsRes.data ?? []).map((row) => mapJobRow(row)),
+      total: jobsRes.count ?? 0,
+    };
+  }
+
+  async getJobDetail(tenantId: string, storeId: string, jobId: string) {
+    const [jobRes, eventsRes] = await Promise.all([
+      this.db
+        .from('print_jobs')
+        .select(
+          'id,tenant_id,store_id,printer_id,order_id,cash_session_id,destination,document_type,paper_width,trigger_source,is_reprint,reprint_sequence,reprint_of_job_id,copies,status,delivery_confirmation,attempt_count,max_attempts,next_retry_at,hardware_status_note,last_error_code,last_error_message,rendered_text,payload_sha256,completed_at,canceled_at,created_at,updated_at,store_printers(name)',
+        )
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', jobId)
+        .maybeSingle(),
+      this.db
+        .from('print_job_events')
+        .select('id,event_type,status_before,status_after,delivery_confirmation,details,created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('job_id', jobId)
+        .order('created_at', { ascending: true })
+        .limit(100),
+    ]);
+
+    if (jobRes.error || eventsRes.error) {
+      throw new InternalServerErrorException('Não foi possível consultar o detalhe do trabalho');
+    }
+    if (!jobRes.data) {
+      throw new NotFoundException('Trabalho de impressão não encontrado');
+    }
+
+    return {
+      job: mapJobRow(jobRes.data),
+      events: eventsRes.data ?? [],
+    };
+  }
+
+  async listAuditEvents(tenantId: string, storeId: string, limit = 50) {
+    const { data, error } = await this.db
+      .from('print_job_events')
+      .select('id,job_id,printer_id,agent_id,actor_user_id,event_type,status_before,status_after,delivery_confirmation,details,created_at')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .order('created_at', { ascending: false })
+      .limit(Math.min(100, Math.max(1, limit)));
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar eventos de impressão');
+    }
+    return { items: data ?? [] };
+  }
+
+  // --- Hooks automáticos não-bloqueantes para Pedidos, PDV, KDS e Caixa ---
+
+  async enqueueAutoPrintForOrderSafe(params: {
+    tenantId: string;
+    storeId: string;
+    orderId: string;
+    trigger:
+      | 'auto_order_created'
+      | 'auto_order_accepted'
+      | 'auto_order_ready'
+      | 'auto_pos_order';
+    actorUserId?: string | null;
+  }): Promise<void> {
+    try {
+      const triggerColumnMap: Record<typeof params.trigger, string> = {
+        auto_order_created: 'auto_print_on_order_created',
+        auto_order_accepted: 'auto_print_on_order_accepted',
+        auto_order_ready: 'auto_print_on_order_ready',
+        auto_pos_order: 'auto_print_on_pos_order',
+      };
+      const column = triggerColumnMap[params.trigger];
+
+      const { data: printers, error } = await this.db
+        .from('store_printers')
+        .select('*')
+        .eq('tenant_id', params.tenantId)
+        .eq('store_id', params.storeId)
+        .eq('is_active', true)
+        .eq(column, true);
+
+      if (error || !printers || printers.length === 0) {
+        return;
+      }
+
+      const orderPayload = await this.loadOrderPrintablePayload(
+        params.tenantId,
+        params.storeId,
+        params.orderId,
+      );
+
+      for (const row of printers) {
+        const printer = mapPrinterRow(row);
+        const documentType = DESTINATION_DEFAULT_DOCUMENT_TYPE[printer.destination];
+        const idempotencyKey = `auto:${params.trigger}:order:${params.orderId}:printer:${printer.id}`;
+        await this.enqueueRenderedJob({
+          tenantId: params.tenantId,
+          storeId: params.storeId,
+          printer,
+          orderId: params.orderId,
+          cashSessionId: null,
+          documentType,
+          triggerSource: params.trigger,
+          copies: printer.copies,
+          idempotencyKey,
+          actorUserId: params.actorUserId ?? null,
+          orderPayload,
+        });
+      }
+    } catch (err) {
+      console.error(
+        `[PrintingService] Falha não-bloqueante em enqueueAutoPrintForOrderSafe (${params.orderId}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  async enqueueAutoPrintForCashClosureSafe(params: {
+    tenantId: string;
+    storeId: string;
+    sessionId: string;
+    actorUserId?: string | null;
+  }): Promise<void> {
+    try {
+      const { data: printers, error } = await this.db
+        .from('store_printers')
+        .select('*')
+        .eq('tenant_id', params.tenantId)
+        .eq('store_id', params.storeId)
+        .eq('is_active', true)
+        .eq('auto_print_on_cash_close', true);
+
+      if (error || !printers || printers.length === 0) {
+        return;
+      }
+
+      const cashClosurePayload = await this.loadCashClosurePayload(
+        params.tenantId,
+        params.storeId,
+        params.sessionId,
+      );
+
+      for (const row of printers) {
+        const printer = mapPrinterRow(row);
+        const idempotencyKey = `auto:auto_cash_close:cash:${params.sessionId}:printer:${printer.id}`;
+        await this.enqueueRenderedJob({
+          tenantId: params.tenantId,
+          storeId: params.storeId,
+          printer,
+          orderId: null,
+          cashSessionId: params.sessionId,
+          documentType: 'cash_closure',
+          triggerSource: 'auto_cash_close',
+          copies: printer.copies,
+          idempotencyKey,
+          actorUserId: params.actorUserId ?? null,
+          cashClosurePayload,
+        });
+      }
+    } catch (err) {
+      console.error(
+        `[PrintingService] Falha não-bloqueante em enqueueAutoPrintForCashClosureSafe (${params.sessionId}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  // --- Operações autenticadas do agente local ---
+
+  async getAgentStatus(agent: { id: string; tenantId: string; storeId: string; name: string }) {
+    const { data: printers } = await this.db
+      .from('store_printers')
+      .select('id,name,destination,paper_width,characters_per_line,connection_type,connection_target,supports_bidirectional_ack,cut_paper,beep_on_print,is_active')
+      .eq('tenant_id', agent.tenantId)
+      .eq('store_id', agent.storeId)
+      .eq('is_active', true)
+      .order('name', { ascending: true });
+
+    return {
+      agent: {
+        id: agent.id,
+        name: agent.name,
+        tenantId: agent.tenantId,
+        storeId: agent.storeId,
+      },
+      printers: printers ?? [],
+    };
+  }
+
+  async heartbeatAgent(
+    agent: { id: string; tenantId: string; storeId: string },
+    input: AgentHeartbeatInput,
+  ) {
+    const now = new Date().toISOString();
+    const { error } = await this.db
+      .from('print_agents')
+      .update({
+        hostname: input.hostname ?? undefined,
+        platform: input.platform ?? undefined,
+        agent_version: input.agentVersion ?? undefined,
+        last_seen_at: now,
+        last_heartbeat_metadata: {
+          printersDetected: input.printersDetected ?? [],
+          uptimeSeconds: input.uptimeSeconds ?? null,
+        },
+      })
+      .eq('tenant_id', agent.tenantId)
+      .eq('store_id', agent.storeId)
+      .eq('id', agent.id)
+      .eq('status', 'active');
+
+    if (error) {
+      throw new InternalServerErrorException('Falha ao registrar heartbeat do agente');
+    }
+
+    return { ok: true, serverTime: now };
+  }
+
+  async claimJobsForAgent(
+    agent: { id: string; tenantId: string; storeId: string },
+    input: AgentClaimJobsInput,
+  ) {
+    if (input.hostname || input.platform || input.agentVersion) {
+      await this.db
+        .from('print_agents')
+        .update({
+          hostname: input.hostname ?? undefined,
+          platform: input.platform ?? undefined,
+          agent_version: input.agentVersion ?? undefined,
+        })
+        .eq('id', agent.id)
+        .eq('tenant_id', agent.tenantId)
+        .eq('store_id', agent.storeId);
+    }
+
+    const { data, error } = await this.db.rpc('claim_print_jobs', {
+      p_tenant_id: agent.tenantId,
+      p_store_id: agent.storeId,
+      p_agent_id: agent.id,
+      p_limit: input.limit,
+      p_lease_seconds: input.leaseSeconds,
+      p_destination: input.destination ?? null,
+    });
+
+    if (error) {
+      throw new InternalServerErrorException('Falha ao reivindicar fila de impressão');
+    }
+
+    return data ?? { jobs: [] };
+  }
+
+  async completeJobByAgent(
+    agent: { id: string; tenantId: string; storeId: string },
+    jobId: string,
+    input: AgentCompleteJobInput,
+  ) {
+    const { data, error } = await this.db.rpc('complete_print_job', {
+      p_tenant_id: agent.tenantId,
+      p_store_id: agent.storeId,
+      p_agent_id: agent.id,
+      p_job_id: jobId,
+      p_lease_token: input.leaseToken,
+      p_delivery_confirmation: input.deliveryConfirmation,
+      p_hardware_status_note: input.hardwareStatusNote ?? null,
+    });
+
+    if (error?.message?.includes('print_job_not_found')) {
+      throw new NotFoundException('Trabalho de impressão não encontrado');
+    }
+    if (error?.message?.includes('print_job_lease_mismatch')) {
+      throw new ConflictException('Lease inválido ou expirado para conclusão do trabalho');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao confirmar trabalho de impressão');
+    }
+    return data;
+  }
+
+  async renewJobLeaseByAgent(
+    agent: { id: string; tenantId: string; storeId: string },
+    jobId: string,
+    input: AgentRenewLeaseInput,
+  ) {
+    const { data, error } = await this.db.rpc('renew_print_job_lease', {
+      p_tenant_id: agent.tenantId,
+      p_store_id: agent.storeId,
+      p_agent_id: agent.id,
+      p_job_id: jobId,
+      p_lease_token: input.leaseToken,
+      p_lease_seconds: input.leaseSeconds,
+    });
+
+    if (error?.message?.includes('print_job_not_found')) {
+      throw new NotFoundException('Trabalho de impressão não encontrado');
+    }
+    if (error?.message?.includes('print_job_lease_mismatch')) {
+      throw new ConflictException('Lease inválido ou expirado para renovação do trabalho');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao renovar lease do trabalho de impressão');
+    }
+    return data;
+  }
+
+  async failJobByAgent(
+    agent: { id: string; tenantId: string; storeId: string },
+    jobId: string,
+    input: AgentFailJobInput,
+  ) {
+    const { data, error } = await this.db.rpc('fail_print_job', {
+      p_tenant_id: agent.tenantId,
+      p_store_id: agent.storeId,
+      p_agent_id: agent.id,
+      p_job_id: jobId,
+      p_lease_token: input.leaseToken,
+      p_error_code: input.errorCode,
+      p_error_message: input.errorMessage,
+      p_retry_delay_seconds: input.retryDelaySeconds,
+    });
+
+    if (error?.message?.includes('print_job_not_found')) {
+      throw new NotFoundException('Trabalho de impressão não encontrado');
+    }
+    if (error?.message?.includes('print_job_lease_mismatch')) {
+      throw new ConflictException('Lease inválido ou expirado para registro de falha');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Falha ao registrar erro do trabalho de impressão');
+    }
+    return data;
+  }
+}

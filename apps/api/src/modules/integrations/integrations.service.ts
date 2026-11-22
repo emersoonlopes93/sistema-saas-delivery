@@ -34,6 +34,7 @@ import {
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { PrintingService } from '../printing/printing.service.js';
 import { IntegrationCatalogResolver } from './integration-catalog-resolver.js';
 import {
   decryptIntegrationSecret,
@@ -95,6 +96,7 @@ export class IntegrationsService {
     private readonly supabase: SupabaseService,
     private readonly nine9Food: Nine9FoodAdapter,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly printing?: PrintingService,
   ) { }
 
   private get db() {
@@ -4253,6 +4255,21 @@ export class IntegrationsService {
         hasUnmappedItems,
         occurredAt: params.orderPayload.occurredAt ?? undefined,
       });
+
+      await this.printing?.enqueueAutoPrintForOrderSafe({
+        tenantId,
+        storeId,
+        orderId,
+        trigger: 'auto_order_created',
+      });
+      if (autoAccept) {
+        await this.printing?.enqueueAutoPrintForOrderSafe({
+          tenantId,
+          storeId,
+          orderId,
+          trigger: 'auto_order_accepted',
+        });
+      }
     }
 
     // Se autoAccept foi aplicado e pedido acabou de nascer aceito, enfileira confirmação na 99Food

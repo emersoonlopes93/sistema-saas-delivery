@@ -4,11 +4,12 @@ import { EntitlementsModule } from '../entitlements/entitlements.module.js';
 import { IntegrationsModule } from '../integrations/integrations.module.js';
 import { MarketingModule } from '../marketing/marketing.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
+import { PrintingModule } from '../printing/printing.module.js';
 import { createDefaultGeocodingProvider, GEOCODING_PROVIDER } from './geocoding.provider.js';
 import { OrdersController, PublicOrderTrackingController, PublicOrdersController } from './orders.controller.js';
 import { OrdersService } from './orders.service.js';
 @Module({
-  imports: [CatalogModule, EntitlementsModule, MarketingModule, IntegrationsModule, NotificationsModule],
+  imports: [CatalogModule, EntitlementsModule, MarketingModule, IntegrationsModule, NotificationsModule, PrintingModule],
   controllers: [OrdersController, PublicOrdersController, PublicOrderTrackingController],
   providers: [
     OrdersService,

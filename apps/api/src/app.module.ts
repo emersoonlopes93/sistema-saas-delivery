@@ -21,6 +21,7 @@ import { MarketingModule } from './modules/marketing/marketing.module.js';
 import { IntegrationsModule } from './modules/integrations/integrations.module.js';
 import { OperatingHoursModule } from './modules/operating-hours/operating-hours.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
+import { PrintingModule } from './modules/printing/printing.module.js';
 
 @Controller('health')
 class HealthController {
@@ -58,6 +59,7 @@ class HealthController {
     IntegrationsModule,
     OperatingHoursModule,
     NotificationsModule,
+    PrintingModule,
   ],
 })
 export class AppModule {}

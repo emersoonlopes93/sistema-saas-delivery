@@ -68,6 +68,11 @@ export const Permissions = {
   INTEGRATIONS_MANAGE: 'integrations:manage',
   INTEGRATIONS_SYNC: 'integrations:sync',
 
+  // Impressão Térmica (MVP-14)
+  PRINTING_VIEW: 'printing:view',
+  PRINTING_PRINT: 'printing:print',
+  PRINTING_MANAGE: 'printing:manage',
+
   // Auditoria
   AUDIT_VIEW: 'audit:view',
 } as const;
@@ -121,6 +126,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.INTEGRATIONS_VIEW,
     Permissions.INTEGRATIONS_MANAGE,
     Permissions.INTEGRATIONS_SYNC,
+    Permissions.PRINTING_VIEW,
+    Permissions.PRINTING_PRINT,
+    Permissions.PRINTING_MANAGE,
     Permissions.AUDIT_VIEW,
   ],
   admin: [
@@ -161,6 +169,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.INTEGRATIONS_VIEW,
     Permissions.INTEGRATIONS_MANAGE,
     Permissions.INTEGRATIONS_SYNC,
+    Permissions.PRINTING_VIEW,
+    Permissions.PRINTING_PRINT,
+    Permissions.PRINTING_MANAGE,
     Permissions.AUDIT_VIEW,
   ],
   manager: [
@@ -196,6 +207,9 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.INTEGRATIONS_VIEW,
     Permissions.INTEGRATIONS_MANAGE,
     Permissions.INTEGRATIONS_SYNC,
+    Permissions.PRINTING_VIEW,
+    Permissions.PRINTING_PRINT,
+    Permissions.PRINTING_MANAGE,
   ],
   cashier: [
     Permissions.STORE_VIEW,
@@ -207,6 +221,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.POS_CREATE_ORDER,
     Permissions.CASH_VIEW,
     Permissions.CASH_MANAGE,
+    Permissions.PRINTING_VIEW,
+    Permissions.PRINTING_PRINT,
   ],
   attendant: [
     Permissions.STORE_VIEW,
@@ -214,12 +230,16 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
+    Permissions.PRINTING_VIEW,
+    Permissions.PRINTING_PRINT,
   ],
   kitchen: [
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_UPDATE_STATUS,
     Permissions.KDS_VIEW,
     Permissions.KDS_UPDATE_STATUS,
+    Permissions.PRINTING_VIEW,
+    Permissions.PRINTING_PRINT,
   ],
   driver: [
     Permissions.ORDERS_VIEW,

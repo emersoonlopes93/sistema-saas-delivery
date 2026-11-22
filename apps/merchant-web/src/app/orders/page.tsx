@@ -1195,6 +1195,9 @@ export default function OrdersPage() {
         canDispatchDeliveries={canDispatchDeliveries}
         canResolveUnmapped={canResolveUnmapped}
         canViewFinance={canViewFinance}
+        canPrint={can(Permissions.PRINTING_PRINT)}
+        tenantId={tenantId}
+        storeId={storeId}
         financeEnabled={financeEnabled}
         onClose={closeDetail}
         onTransition={(target, next) => void transitionOrder(target, next)}
