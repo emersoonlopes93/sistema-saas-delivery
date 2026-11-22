@@ -1,8 +1,20 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-## MVP-14 — Impressão Térmica ESC/POS e Agente Local Windows (Implementado localmente em `feat/mvp14-thermal-printing` — 22/11/2026)
+## MVP-10.5 — Financial API Automática da 99Food (Implementado localmente em `feat/mvp10-5-99food-financial-api` — 22/11/2026)
 
-Implementado na branch `feat/mvp14-thermal-printing` (sem merge na `main` e **sem promoção da migration #37 para o Supabase DEV**). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.
+Implementado na branch `feat/mvp10-5-99food-financial-api` a partir da `main@00d57bb` (sem merge na `main`, **sem promoção das migrations #37/#38 para o Supabase DEV** e com flags `NINE9FOOD_FINANCIAL_API_ENABLED=false` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false` por padrão).
+
+- **Migration #38 (`supabase/migrations/20261122120000_mvp10_5_99food_financial_api.sql`):**
+  - Colunas aditivas de autorização financeira isolada em `integration_connections` (sem misturar com o token OAuth operacional da loja).
+  - Tabelas `marketplace_financial_bill_entries` (IDs lossless + centavos `bigint` assinados), `marketplace_financial_bill_revisions` (histórico imutável), `marketplace_financial_settlements` (`bank_confirmed boolean NOT NULL DEFAULT false CHECK (bank_confirmed = false)`), `marketplace_financial_settlement_day_payments` e fila durável `marketplace_financial_sync_runs` (coalescing, single-active-processing, lease, fencing, checkpoints por janela/página e `dead_letter`).
+  - RLS estrita + privilégios revogados para `PUBLIC`/`anon`/`authenticated` + 9 RPCs `SECURITY DEFINER` restritas a `service_role` + trigger de associação tardia de pedidos por `(tenant_id, store_id, external_provider='99food', external_order_id)`.
+- **Backend (`apps/api/src/modules/integrations/`):** `Food99FinancialTokenService` (single-flight `/v3/auth/authtoken/signIn`), `Food99FinancialClientService` (parser JSON lossless, janelas de 31 dias / limite 3 meses, paginação 200, retry 401, proteção HTML/XML e páginas vazias), `Food99FinancialReconciliationService`, `Food99FinancialController` (`/api/finance/marketplaces/99food/*`) e hooks no `IntegrationsService` (`runBackgroundTick` + `order_activity` não-bloqueante).
+- **Frontend (`apps/merchant-web`):** painel `Food99FinancialPanel` montado em `/finance/reconciliation`, destacando explicitamente `Processado ≠ Confirmado em Banco` (`bankConfirmed: false` / `R$ 0,00` sem evidência bancária), composição do repasse por `dayPaymentIds`, filtros e RBAC (`FINANCE_VIEW` / `FINANCE_MANAGE`).
+- **Documentação:** `docs/MVP10_5_99FOOD_FINANCIAL_API.md`.
+
+## MVP-14 — Impressão Térmica ESC/POS e Agente Local Windows (Integrado na `main@00d57bb` — 22/11/2026)
+
+PR **#31** integrado na `main@00d57bb494943fe0b07b5934b0b221891677d063`; **migration #37 ainda pendente de promoção no Supabase Cloud DEV** (`zuysaglsyixtxszmrlex` permanece em 36/36). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.
 
 - **Contratos, Permissões e Motor ESC/POS (`@saas/contracts`, `@saas/permissions`):**
   - Permissões `printing:view`, `printing:print`, `printing:manage` isolando cozinha/caixa/atendimento (podem visualizar/imprimir/reimprimir), gestão (`owner`/`admin`/`manager`/`super_admin`) e bloqueio total para `driver`.

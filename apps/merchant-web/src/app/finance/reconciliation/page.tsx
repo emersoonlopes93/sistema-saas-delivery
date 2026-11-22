@@ -24,6 +24,7 @@ import { apiClient } from '@/lib/api-client';
 import { StatementDetail } from './statement-detail';
 import { StatementCounters } from './statement-counters';
 import { PixReconciliationPanel } from './pix-reconciliation-panel';
+import { Food99FinancialPanel } from './food99-financial-panel';
 import {
   FinanceAccessGuard,
   FinanceNavTabs,
@@ -665,6 +666,7 @@ function ReconciliationContent() {
       )}
 
       <PixReconciliationPanel />
+      <Food99FinancialPanel />
     </div>
   );
 }

@@ -53,7 +53,8 @@
 | **MVP-13A — Arquitetura Pix, Split e SaaS Admin (PR #25)** | Sim | Sim (`3862d39`) | N/A (contratos) | N/A | **Não** | ADRs e contratos puros; sem ativação comercial |
 | **MVP-13B — Adapter Mercado Pago Pix, OAuth e Webhooks (PR #26)** | Sim | Sim (`71c31d5`) | Sim (`#35`) | **Não** (sandbox MP pendente) | **Não** (`false`) | `nativeSplit: 'unknown'`; flags operacionais todas `false` |
 | **MVP-13C — Conciliação financeira Pix (PR #27)** | Sim | Sim (`f4076a5`) | Sim (`#36`, API Dokploy e painel Vercel) | **Interface técnica validada**; provedor **não homologado** | **Painel apenas** (`NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED=true` em Production) | Sem cobranças reais; importação manual em quarentena; Pix, split e workers desligados |
-| **MVP-14 — Impressão Térmica ESC/POS e Agente Local** | Sim (`feat/mvp14-thermal-printing`) | Em PR (#31) | **Não** (`#37` local) | Parcial (simulador + TCP loopback + E2E) | **Não** | Falta promoção da migration `#37`, deploy e homologação com impressora física em campo |
+| **MVP-14 — Impressão Térmica ESC/POS e Agente Local** | Sim (`00d57bb`) | Sim (PR #31) | **Não** (`#37` pendente no DEV) | Parcial (simulador + TCP loopback + E2E) | **Não** | Falta promoção da migration `#37`, deploy e homologação com impressora física em campo |
+| **MVP-10.5 — Financial API Automática da 99Food** | Sim (`feat/mvp10-5-99food-financial-api`) | Em PR | **Não** (`#38` local) | Parcial (PostgreSQL 17.11 + API mock + E2E) | **Não** (`false`) | Flags `NINE9FOOD_FINANCIAL_API_ENABLED=false` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false`; aguarda homologação 99Food |
 
 ---
 
