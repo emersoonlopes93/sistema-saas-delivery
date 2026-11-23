@@ -14,7 +14,6 @@ export async function GET() {
         { message: 'Sessão assistida expirada, revogada ou indisponível.' },
         { status: response.status === 401 ? 401 : 503, headers: noStoreHeaders() },
       );
-      if (response.status === 401) result.cookies.set(ASSISTANCE_COOKIE, '', { path: '/', maxAge: 0 });
       return result;
     }
     const context = await response.json();
