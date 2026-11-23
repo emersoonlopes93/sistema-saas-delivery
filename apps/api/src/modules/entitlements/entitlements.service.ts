@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
 import {
   ALL_MODULE_KEYS,
   resolveSubscriptionAccess,
@@ -23,7 +23,7 @@ export class EntitlementsService {
   async getEntitlements(tenantId: string): Promise<EntitlementStatus> {
     const admin = this.supabaseService.getAdminClient();
 
-    const { data: sub } = await admin
+    const { data: sub, error: subscriptionError } = await admin
       .from('subscriptions')
       .select(`
         id,
@@ -34,14 +34,14 @@ export class EntitlementsService {
         grace_ends_at,
         current_period_end,
         custom_limits,
-        plans!inner(
+        plans:plans!subscriptions_plan_id_fkey!inner(
           code,
           name,
           plan_entitlements(
             modules(key)
           )
         ),
-        plan_versions(
+        plan_versions:plan_versions!subscriptions_plan_version_id_fkey(
           id,
           version,
           module_keys,
@@ -53,6 +53,10 @@ export class EntitlementsService {
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    if (subscriptionError) {
+      throw new InternalServerErrorException('Não foi possível consultar os recursos da assinatura.');
+    }
 
     if (!sub) {
       return {
