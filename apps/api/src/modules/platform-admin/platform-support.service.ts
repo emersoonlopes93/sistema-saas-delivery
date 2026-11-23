@@ -16,6 +16,7 @@ import {
   type SupportAccessGrant,
 } from '@saas/contracts';
 import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.guard.js';
+import { z } from 'zod';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { PlatformAuditService } from './platform-audit.service.js';
 
