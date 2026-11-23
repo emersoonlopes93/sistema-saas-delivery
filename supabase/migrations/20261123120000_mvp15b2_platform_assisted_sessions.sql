@@ -140,15 +140,15 @@ BEGIN
   END IF;
 
   SELECT * INTO v_actor
-  FROM public.platform_users
-  WHERE id = v_session.actor_platform_user_id
-    AND status = 'active' AND role = 'platform_owner'
-    AND (session_revoked_after IS NULL OR session_revoked_after <= v_session.created_at);
+  FROM public.platform_users pu
+  WHERE pu.id = v_session.actor_platform_user_id
+    AND pu.status = 'active' AND pu.role = 'platform_owner'
+    AND (pu.session_revoked_after IS NULL OR pu.session_revoked_after <= v_session.created_at);
   IF NOT FOUND OR NOT EXISTS(
-    SELECT 1 FROM public.tenants WHERE id = v_session.tenant_id AND status = 'active'
+    SELECT 1 FROM public.tenants t WHERE t.id = v_session.tenant_id AND t.status = 'active'
   ) OR (v_session.store_id IS NOT NULL AND NOT EXISTS(
-    SELECT 1 FROM public.stores
-    WHERE tenant_id = v_session.tenant_id AND id = v_session.store_id AND status = 'active'
+    SELECT 1 FROM public.stores st
+    WHERE st.tenant_id = v_session.tenant_id AND st.id = v_session.store_id AND st.status = 'active'
   )) THEN
     RAISE EXCEPTION 'assistance_session_not_authorized' USING ERRCODE = '42501';
   END IF;
@@ -209,17 +209,17 @@ BEGIN
   END IF;
 
   SELECT * INTO v_actor
-  FROM public.platform_users
-  WHERE id = v_session.actor_platform_user_id
-    AND status = 'active' AND role = 'platform_owner'
-    AND (session_revoked_after IS NULL OR session_revoked_after <= v_session.created_at);
-  SELECT * INTO v_tenant FROM public.tenants
-  WHERE id = v_session.tenant_id AND status = 'active';
+  FROM public.platform_users pu
+  WHERE pu.id = v_session.actor_platform_user_id
+    AND pu.status = 'active' AND pu.role = 'platform_owner'
+    AND (pu.session_revoked_after IS NULL OR pu.session_revoked_after <= v_session.created_at);
+  SELECT * INTO v_tenant FROM public.tenants t
+  WHERE t.id = v_session.tenant_id AND t.status = 'active';
 
   IF v_actor.id IS NULL OR v_tenant.id IS NULL OR (
     v_session.store_id IS NOT NULL AND NOT EXISTS (
-      SELECT 1 FROM public.stores
-      WHERE tenant_id = v_session.tenant_id AND id = v_session.store_id AND status = 'active'
+      SELECT 1 FROM public.stores st
+      WHERE st.tenant_id = v_session.tenant_id AND st.id = v_session.store_id AND st.status = 'active'
     )
   ) THEN
     RAISE EXCEPTION 'assistance_session_not_authorized' USING ERRCODE = '42501';
