@@ -719,6 +719,51 @@ const ownerActor = {
   isMfaVerified: true,
 };
 
+test('MVP-15 MFA: platform API checks the validated bearer JWT explicitly and preserves verified AAL2', async () => {
+  // A stateless Supabase server client has no stored session; omitting the JWT
+  // from getAuthenticatorAssuranceLevel() would return an auth-session-missing error.
+  const token = makeJwt({ aal: 'aal2', iat: Math.floor(Date.now() / 1000) });
+  const checkedTokens: string[] = [];
+  const mockSupabase: any = {
+    validateUserToken: async () => ({ id: 'u-1', email: 'owner@pedehub.com' }),
+    getClientForUser: () => ({
+      auth: {
+        mfa: {
+          getAuthenticatorAssuranceLevel: async (jwt?: string) => {
+            if (!jwt) return { data: null, error: { message: 'Auth session missing!' } };
+            checkedTokens.push(jwt);
+            return { data: { currentLevel: 'aal2' }, error: null };
+          },
+        },
+      },
+    }),
+    getAdminClient: () => ({
+      from: () => ({
+        select() { return this; },
+        eq() { return this; },
+        maybeSingle: async () => ({
+          data: {
+            id: 'pu-1',
+            user_id: 'u-1',
+            email: 'owner@pedehub.com',
+            full_name: 'Owner',
+            role: 'platform_owner',
+            status: 'active',
+            mfa_enforced: true,
+            session_revoked_after: null,
+          },
+          error: null,
+        }),
+      }),
+    }),
+  };
+  const request: any = { headers: { authorization: `Bearer ${token}` } };
+  await new PlatformAuthGuard(mockSupabase).canActivate(makeExecContext(request));
+  assert.deepEqual(checkedTokens, [token]);
+  assert.equal(request.platformUser.aal, 'aal2');
+  assert.equal(request.platformUser.isMfaVerified, true);
+});
+
 test('MVP-15 Auth & Staff negative scenarios: unreliable AAL, missing iat after revocation, and MFA/role change revocation', async () => {
   // 1) AAL error from getAuthenticatorAssuranceLevel() downgrades session to 'unknown' -> blocked at privileged guard
   const tokenWithClaim = makeJwt({ aal: 'aal2', iat: Math.floor(Date.now() / 1000) });
