@@ -63,10 +63,10 @@ test('MVP-15B.2: assisted order data is PII-redacted, but order status remains v
   const { controller, request } = setup();
   const result: any = await controller.read(request, '/orders?limit=20&offset=0');
   assert.equal(result.items[0].order_number, 14);
-  assert.equal(result.items[0].customer_name, null);
+  assert.equal(result.items[0].customer_name, 'Cliente protegido');
   assert.equal(result.items[0].customer_phone, null);
   assert.equal(result.items[0].delivery_address, null);
-  assert.equal(result.items[0].extra.email, null);
+  assert.equal(result.items[0].extra, undefined);
 });
 
 test('MVP-15B.2: rejects unlisted API endpoints, raw URLs, duplicate parameters and mutation aliases', async () => {
