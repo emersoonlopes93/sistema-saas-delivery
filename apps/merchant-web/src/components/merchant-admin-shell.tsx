@@ -169,8 +169,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     if (assisted) {
       return permission === Permissions.CATALOG_VIEW ||
         permission === Permissions.ORDERS_VIEW ||
-        permission === Permissions.STORE_VIEW ||
-        permission === Permissions.STORE_SETTINGS_MANAGE;
+        permission === Permissions.STORE_VIEW;
     }
     return !!role && hasPermission(role, permission);
   }, [role, assisted]);
