@@ -134,6 +134,6 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 | --- | --- | --- | --- | --- |
 | `apps/api` | `PLATFORM_ADMIN_URL` | Não | `http://localhost:3003` | Base usada na geração de links de convite de funcionários da plataforma (`/invite?token=...`) |
 | `apps/api` | `PLATFORM_MFA_REQUIRED` | Não | `true` | Quando `'false'` em desenvolvimento/teste estritamente local (`NODE_ENV in ('development','test')` e `APP_ENV` diferente de `production`/`staging`), relaxa apenas a exigência individual em rotas **não privilegiadas**. Operações administrativas privilegiadas exigem MFA `aal2` **sempre**, sendo impossível dispensá-lo em produção |
-| `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_URL` | **Sim** | — | URL pública Supabase Auth |
+| `apps/api` | `ASSISTANCE_GATEWAY_SECRET` | Sim somente para o gateway de sessão assistida (MVP-15B.2) | *(vazio por padrão; gateway bloqueado)* | Segredo de pelo menos 32 caracteres, exclusivamente no backend e no futuro servidor de proxy `merchant-web`; nunca `NEXT_PUBLIC_*`, código ou logs. Não ativar antes de validar handoff em DEV. |\n| `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_URL` | **Sim** | — | URL pública Supabase Auth |
 | `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` legado) | **Sim** | — | Chave pública (nunca colocar segredos `SECRET`/`SERVICE_ROLE`) |
 | `apps/platform-admin` | `NEXT_PUBLIC_API_URL` | **Sim** | `http://localhost:3001/api` | Base HTTP da API NestJS |

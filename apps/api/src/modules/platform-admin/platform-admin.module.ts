@@ -6,6 +6,11 @@ import {
   PlatformInviteAcceptController,
 } from './platform-admin.controller.js';
 import { PlatformAuditService } from './platform-audit.service.js';
+import {
+  PlatformAssistanceGatewayController,
+  PlatformAssistanceOwnerController,
+} from './platform-assistance.controller.js';
+import { PlatformAssistanceService } from './platform-assistance.service.js';
 import { PlatformBillingService } from './platform-billing.service.js';
 import { PlatformPlansService } from './platform-plans.service.js';
 import { PlatformSettingsService } from './platform-settings.service.js';
@@ -15,11 +20,17 @@ import { PlatformSupportService } from './platform-support.service.js';
 import { PlatformTenantsService } from './platform-tenants.service.js';
 
 @Module({
-  controllers: [PlatformAdminController, PlatformInviteAcceptController],
+  controllers: [
+    PlatformAdminController,
+    PlatformInviteAcceptController,
+    PlatformAssistanceOwnerController,
+    PlatformAssistanceGatewayController,
+  ],
   providers: [
     PlatformAuthGuard,
     PlatformPermissionsGuard,
     PlatformAuditService,
+    PlatformAssistanceService,
     PlatformStaffService,
     PlatformTenantsService,
     PlatformPlansService,
