@@ -55,12 +55,20 @@ export default function PlatformBillingPage() {
     try {
       const qs = new URLSearchParams({ status: statusFilter });
       if (competenceFilter.trim()) qs.set('competence', competenceFilter.trim());
-      const [invRes, tenRes] = await Promise.all([
+      // Invoice visibility must not depend on an auxiliary tenant selector request.
+      const [invoicesResult, tenantsResult] = await Promise.allSettled([
         platformApiClient<{ items: any[] }>(`/platform/billing/invoices?${qs.toString()}`),
         platformApiClient<{ items: any[] }>('/platform/tenants?limit=100'),
       ]);
-      setInvoices(invRes.items ?? []);
-      setTenants(tenRes.items ?? []);
+      if (invoicesResult.status === 'rejected') throw invoicesResult.reason;
+      setInvoices(invoicesResult.value.items ?? []);
+      if (tenantsResult.status === 'fulfilled') {
+        setTenants(tenantsResult.value.items ?? []);
+      } else {
+        setTenants([]);
+        setGenTenantId('');
+        setError('Faturas carregadas, mas não foi possível carregar os tenants para seleção. Tente atualizar a página.');
+      }
     } catch (err: any) {
       setError(err?.message || 'Erro ao carregar faturas SaaS.');
     } finally {

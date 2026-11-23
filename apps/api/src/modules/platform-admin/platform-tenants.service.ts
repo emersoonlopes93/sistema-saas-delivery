@@ -53,8 +53,8 @@ export class PlatformTenantsService {
           current_period_end,
           trial_ends_at,
           grace_ends_at,
-          plans(id, code, name),
-          plan_versions(id, version, model)
+          plans:plans!subscriptions_plan_id_fkey(id, code, name),
+          plan_versions:plan_versions!subscriptions_plan_version_id_fkey(id, version, model)
         )
       `,
         { count: 'exact' },
@@ -176,8 +176,8 @@ export class PlatformTenantsService {
           cancel_reason,
           scheduled_change_effective_at,
           custom_limits,
-          plans(id, code, name, billing_cycle),
-          plan_versions(id, plan_code, version, model, base_fee_cents, tiers, addons, usage_rules, module_keys, limits)
+          plans:plans!subscriptions_plan_id_fkey(id, code, name, billing_cycle),
+          plan_versions:plan_versions!subscriptions_plan_version_id_fkey(id, plan_code, version, model, base_fee_cents, tiers, addons, usage_rules, module_keys, limits)
         `)
         .eq('tenant_id', tenantId)
         .neq('status', 'canceled')
