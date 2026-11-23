@@ -16,6 +16,7 @@ import {
   type SupportAccessGrant,
 } from '@saas/contracts';
 import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.guard.js';
+import { z } from 'zod';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { PlatformAuditService } from './platform-audit.service.js';
 
@@ -628,6 +629,128 @@ export class PlatformSupportService {
       tenantId,
       stores,
       recentOrders,
+    };
+  }
+
+
+  /**
+   * Per-view, tenant-scoped diagnostics for the platform owner.
+   * This deliberately does not issue a tenant session, membership, or write grant.
+   * Each page of data is separately audited; audit failures block the response.
+   */
+  async inspectOwnerWorkspace(
+    actor: PlatformAuthenticatedUser,
+    tenantId: string,
+    rawBody: unknown,
+    correlationId?: string,
+  ) {
+    if (actor.role !== 'platform_owner' || actor.aal !== 'aal2') {
+      throw new ForbiddenException('Inspeção aprofundada exige platform_owner com MFA AAL2.');
+    }
+
+    const payload = z.object({
+      reason: z.string().trim().min(10).max(500),
+      view: z.enum(['products', 'categories', 'modifiers', 'coupons', 'orders']),
+      storeId: z.string().uuid().optional(),
+      offset: z.number().int().min(0).max(10_000).default(0),
+      limit: z.number().int().min(1).max(50).default(20),
+      search: z.string().trim().max(100).default(''),
+    }).strict().safeParse(rawBody);
+
+    if (!payload.success) {
+      throw new BadRequestException('Parâmetros de inspeção inválidos.');
+    }
+    const input = payload.data;
+    const { data: tenant, error: tenantErr } = await this.db
+      .from('tenants')
+      .select('id')
+      .eq('id', tenantId)
+      .maybeSingle();
+    if (tenantErr) throw new InternalServerErrorException('Falha ao validar tenant.');
+    if (!tenant) throw new NotFoundException('Tenant não encontrado.');
+
+    if (input.storeId) {
+      const { data: store, error: storeErr } = await this.db
+        .from('stores')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('id', input.storeId)
+        .maybeSingle();
+      if (storeErr) throw new InternalServerErrorException('Falha ao validar loja.');
+      if (!store) throw new BadRequestException('Loja não pertence ao tenant inspecionado.');
+    }
+
+    // Explicit allowlist: never return customer name/phone/address, payment secrets,
+    // internal notes, authentication data, or arbitrary tenant-owned columns.
+    const views = {
+      products: { table: 'catalog_products', columns: 'id,name,category_id,status,position,updated_at' },
+      categories: { table: 'catalog_categories', columns: 'id,name,slug,active,position,updated_at' },
+      modifiers: { table: 'catalog_modifier_groups', columns: 'id,name,active,min_quantity,max_quantity,free_quantity,updated_at' },
+      coupons: { table: 'coupons', columns: 'id,store_id,code,name,discount_type,discount_value,active,updated_at' },
+      orders: { table: 'orders', columns: 'id,store_id,order_number,source,operational_status,payment_status,created_at' },
+    } as const;
+    const definition = views[input.view];
+    let request: any = this.db
+      .from(definition.table)
+      .select(definition.columns)
+      .eq('tenant_id', tenantId);
+
+    // Products and categories are tenant-wide; only coupons and orders are store-scoped.
+    if (input.storeId && input.view === 'orders') {
+      request = request.eq('store_id', input.storeId);
+    }
+    if (input.storeId && input.view === 'coupons') {
+      request = request.or('store_id.eq.' + input.storeId + ',store_id.is.null');
+    }
+    if (input.view !== 'orders' && input.search) {
+      const cleanSearch = input.search.replace(/[\\%_]/g, '');
+      if (cleanSearch) {
+        request = request.ilike('name', '%' + cleanSearch + '%');
+      }
+    }
+
+    const sortColumn = input.view === 'orders' ? 'created_at' : 'updated_at';
+    const { data: rows, error: rowsErr } = await request
+      .order(sortColumn, { ascending: false })
+      .range(input.offset, input.offset + input.limit);
+    if (rowsErr) {
+      throw new InternalServerErrorException('Falha ao consultar área de inspeção.');
+    }
+
+    const items = (rows ?? []).slice(0, input.limit);
+    const audit = await this.audit.record({
+      actorPlatformUserId: actor.platformUserId,
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: 'PLATFORM_OWNER_WORKSPACE_READ_INSPECTED',
+      entityType: 'tenants',
+      entityId: tenantId,
+      tenantId,
+      storeId: input.storeId ?? null,
+      correlationId,
+      reason: input.reason,
+      afterState: {
+        scope: 'read_only',
+        view: input.view,
+        offset: input.offset,
+        limit: input.limit,
+        itemsReturned: items.length,
+      },
+    });
+    if (!audit.recorded) {
+      throw new InternalServerErrorException('Falha ao registrar auditoria da inspeção.');
+    }
+
+    return {
+      mode: 'owner_direct' as const,
+      scope: 'read_only' as const,
+      view: input.view,
+      tenantId,
+      storeId: input.storeId ?? null,
+      items,
+      limit: input.limit,
+      offset: input.offset,
+      hasMore: (rows ?? []).length > input.limit,
     };
   }
 

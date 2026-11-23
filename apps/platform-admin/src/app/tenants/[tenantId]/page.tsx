@@ -20,6 +20,7 @@ import { PlatformPermissions } from '@saas/contracts';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
+import { OwnerInspectionWorkspace } from './owner-inspection-workspace';
 
 export default function PlatformTenantDetailPage() {
   const params = useParams<{ tenantId: string }>();
@@ -51,6 +52,7 @@ export default function PlatformTenantDetailPage() {
   // Direct audited read-only inspection for the platform owner (not a support grant).
   const [ownerInspectOpen, setOwnerInspectOpen] = React.useState(false);
   const [ownerInspectReason, setOwnerInspectReason] = React.useState('');
+  const [ownerInspectionReason, setOwnerInspectionReason] = React.useState('');
   const [ownerInspectBusy, setOwnerInspectBusy] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -147,6 +149,7 @@ export default function PlatformTenantDetailPage() {
         },
       );
       setInspection(response);
+      setOwnerInspectionReason(ownerInspectReason.trim());
       setOwnerInspectOpen(false);
       setOwnerInspectReason('');
       setNotice('Inspeção somente-leitura registrada na auditoria.');
@@ -165,6 +168,7 @@ export default function PlatformTenantDetailPage() {
         `/platform/support/tenants/${tenantId}/inspect?grantId=${grantId}`,
       );
       setInspection(res);
+      setOwnerInspectionReason('');
     } catch (err: any) {
       setError(err?.message || 'Não foi possível inspecionar o tenant com esta concessão.');
     }
@@ -380,6 +384,14 @@ export default function PlatformTenantDetailPage() {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {inspection?.mode === 'owner_direct' && ownerInspectionReason && tenantId && (
+        <OwnerInspectionWorkspace
+          tenantId={tenantId}
+          reason={ownerInspectionReason}
+          stores={inspection.stores ?? []}
+        />
       )}
 
       <ModalForm
