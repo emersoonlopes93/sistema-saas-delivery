@@ -20,6 +20,41 @@ export async function apiClient<T>(
     defaultHeaders['Content-Type'] = 'application/json';
   }
 
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+
+  // Assisted access is independent of the merchant's Supabase Auth session.
+  // Never forward a browser-supplied tenant id, store id or privileged token.
+  if (typeof window !== 'undefined') {
+    const assisted = await fetch('/api/assistance/context', {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store',
+    });
+    if (assisted.status === 200) {
+      if ((rest.method || 'GET').toUpperCase() !== 'GET') {
+        const denied = new Error('Modo assistido: alterações são proibidas.') as Error & { status?: number };
+        denied.status = 403;
+        throw denied;
+      }
+      const response = await fetch(
+        `/api/assistance/read?endpoint=${encodeURIComponent(cleanEndpoint)}`,
+        { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: rest.signal },
+      );
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = data?.message || 'Consulta assistida não autorizada.';
+        const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & { status?: number; data?: unknown };
+        error.status = response.status;
+        error.data = data;
+        throw error;
+      }
+      return data as T;
+    }
+    if (assisted.status !== 204) {
+      const error = new Error('Sessão assistida expirada ou indisponível. Saia do acesso e inicie novamente.') as Error & { status?: number };
+      error.status = assisted.status;
+      throw error;
+    }
+  }
+
   const sessionToken = token || (typeof window !== 'undefined' ? await getAccessToken() : null);
   const storedTenantId =
     tenantId || (typeof window !== 'undefined' ? localStorage.getItem('saas_tenant_id') : null);
@@ -36,7 +71,6 @@ export async function apiClient<T>(
     defaultHeaders['x-store-id'] = storedStoreId;
   }
 
-  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   const response = await fetch(`${API_URL}${cleanEndpoint}`, {
     headers: {
       ...defaultHeaders,
