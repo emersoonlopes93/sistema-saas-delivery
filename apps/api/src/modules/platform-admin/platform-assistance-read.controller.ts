@@ -69,19 +69,49 @@ function page(url: URL) {
   return parsed.data;
 }
 
-/** Order PII must never be returned to the platform operator by default. */
-function redactOrderPII(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactOrderPII);
-  if (!value || typeof value !== 'object') return value;
-  const result: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (/(?:^|_)(?:address|customer|buyer|recipient|phone|email|document|cpf|cnpj|ip|latitude|longitude|geolocation|coordinates|notes|observations|postcode|zip|street|neighborhood|complement|contact|tax_id|user_metadata)(?:$|_)/i.test(key)) {
-      result[key] = null;
-    } else {
-      result[key] = redactOrderPII(entry);
-    }
+/**
+ * Explicit projections prevent leaking unexpected JSON columns added by later
+ * orders migrations. Keep display data, not customer identity/contact/address.
+ */
+const ORDER_PUBLIC_FIELDS = [
+  'id','order_number','source','external_provider','external_order_id','external_display_id',
+  'external_payment_type','external_payment_status','collection_responsibility',
+  'financial_reconciliation_status','fulfillment_type','delivery_ownership',
+  'delivery_ownership_source','delivery_zone_name','delivery_fee_cents',
+  'subtotal_cents','discount_cents','total_cents','payment_method','payment_status',
+  'operational_status','created_at','updated_at','has_unmapped_items',
+  'assigned_at','assignment_version',
+] as const;
+function pickFields(input: Record<string, any>, fields: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of fields) if (Object.prototype.hasOwnProperty.call(input, key)) out[key] = input[key];
+  return out;
+}
+function safeOrder(row: Record<string, any>) {
+  const result = pickFields(row, ORDER_PUBLIC_FIELDS);
+  result.customer_name = 'Cliente protegido';
+  result.customer_phone = null;
+  result.delivery_address = null;
+  result.notes = null;
+  result.assigned_driver = null;
+  if (Array.isArray(row.order_items)) {
+    result.order_items = row.order_items.map((item: any) => {
+      const safe = pickFields(item, ['id','product_id','variant_id','is_unmapped','quantity','product_name','variant_name','total_cents']);
+      safe.notes = null;
+      safe.order_item_modifiers = Array.isArray(item.order_item_modifiers)
+        ? item.order_item_modifiers.map((m: any) => pickFields(m, ['id','quantity','modifier_name','name']))
+        : [];
+      return safe;
+    });
+  }
+  if (Array.isArray(row.order_status_history)) {
+    result.order_status_history = row.order_status_history.map((h: any) =>
+      pickFields(h, ['id','previous_status','new_status','created_at']));
   }
   return result;
+}
+function safeOrderList(value: any) {
+  return { items: Array.isArray(value?.items) ? value.items.map(safeOrder) : [], total: Number(value?.total || 0) };
 }
 
 @Controller('platform/assistance/gateway')
@@ -208,12 +238,12 @@ export class PlatformAssistanceReadController {
         limit:q.limit,offset:q.offset,status:q.status,fulfillment:q.fulfillment,
         activeOnly:q.active === 'true',search:q.search,canViewFinance:false,
       });
-      return redactOrderPII(result);
+      return safeOrderList(result);
     }
     m = orderId.exec(path);
     if (m && !url.search) {
       const result = await this.orders.adminDetail(t, s, m[1], { canViewFinance:false,canViewAudit:false });
-      return redactOrderPII(result);
+      return safeOrder(result);
     }
     throw new ForbiddenException('Consulta não permitida no modo somente leitura.');
   }
