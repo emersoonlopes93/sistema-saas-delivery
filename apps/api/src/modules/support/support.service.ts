@@ -464,8 +464,8 @@ export class SupportService {
         canceled_at,
         scheduled_change_effective_at,
         custom_limits,
-        plans!inner(id, code, name, description, billing_cycle),
-        plan_versions(
+        plans:plans!subscriptions_plan_id_fkey!inner(id, code, name, description, billing_cycle),
+        plan_versions:plan_versions!subscriptions_plan_version_id_fkey(
           id,
           plan_code,
           version,
