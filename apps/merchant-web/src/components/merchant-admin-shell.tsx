@@ -14,7 +14,12 @@ import { NotificationCenter } from './notifications/notification-center';
 type Store = { id: string; name: string; slug: string; status: string };
 type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string }[] };
 type OperatingStatusLoadState = 'idle' | 'loading' | 'ready' | 'error';
-type AdminContext = { tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; inventoryEnabled: boolean; financeEnabled: boolean; crmLoyaltyEnabled: boolean; integrationsEnabled: boolean; loading: boolean; error: string; operatingState: StoreOperatingState | null; operatingStatusState: OperatingStatusLoadState; refreshOperatingStatus: () => Promise<void>; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
+type AssistedContext = {
+  identity: 'assisted_platform_actor'; sessionId: string; tenantId: string;
+  tenantName: string; tenantSlug: string; storeId: string; actorPlatformUserId: string;
+  scope: 'read_only'; expiresAt: string;
+};
+type AdminContext = { assisted: AssistedContext | null; tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; inventoryEnabled: boolean; financeEnabled: boolean; crmLoyaltyEnabled: boolean; integrationsEnabled: boolean; loading: boolean; error: string; operatingState: StoreOperatingState | null; operatingStatusState: OperatingStatusLoadState; refreshOperatingStatus: () => Promise<void>; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
 const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
@@ -68,6 +73,7 @@ function getBreadcrumbLabel(pathname: string): string {
 export function MerchantAdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname(); const router = useRouter();
   const [memberships, setMemberships] = React.useState<Membership[]>([]);
+  const [assisted, setAssisted] = React.useState<AssistedContext | null>(null);
   const [tenantId, setTenantId] = React.useState(''); const [tenantName, setTenantName] = React.useState('');
   const [tenantSlug, setTenantSlug] = React.useState('');
   const [storeId, setStoreId] = React.useState(''); const [stores, setStores] = React.useState<Store[]>([]);
@@ -97,6 +103,32 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const reload = React.useCallback(async () => {
     setLoading(true); setError('');
     try {
+      const session = await fetch('/api/assistance/context', { cache: 'no-store' });
+      if (session.status === 200) {
+        const access = await session.json() as AssistedContext;
+        if (access.identity !== 'assisted_platform_actor' || access.scope !== 'read_only' ||
+            !access.tenantId || !access.storeId) throw new Error('Sessão assistida inválida.');
+        const [entitlements, store] = await Promise.all([
+          apiClient<{ activeModules: string[] }>('/entitlements'),
+          apiClient<Store>('/assisted/store'),
+        ]);
+        if (store.id !== access.storeId) throw new Error('Loja do acesso assistido divergente.');
+        setAssisted(access);
+        setMemberships([]);
+        setTenantId(access.tenantId); setTenantName(access.tenantName); setTenantSlug(access.tenantSlug);
+        setStoreId(store.id); setStores([store]); setRole(null);
+        setUserId(access.actorPlatformUserId);
+        const keys = entitlements.activeModules;
+        setCatalogEnabled(keys.includes('catalog'));
+        // The assisted gateway currently exposes ONLY core catalog/orders reads.
+        setPosEnabled(false); setKdsEnabled(false); setInventoryEnabled(false);
+        setFinanceEnabled(false); setCrmLoyaltyEnabled(false); setIntegrationsEnabled(false);
+        return;
+      }
+      if (session.status !== 204) {
+        throw new Error('A sessão assistida expirou ou está indisponível. Use “Sair do acesso”.');
+      }
+      setAssisted(null);
       const list = await apiClient<Membership[]>('/onboarding/user-tenants');
       const wanted = localStorage.getItem('saas_tenant_id');
       const membership = list.find(item => item.tenantId === wanted && item.tenantStatus === 'active') ?? list.find(item => item.tenantStatus === 'active');
@@ -133,7 +165,15 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   React.useEffect(() => { setDrawer(false); setMenuOpen(false); }, [pathname]);
   React.useEffect(() => { const dialog = dialogRef.current; if (!dialog) return; if (drawer && !dialog.open) dialog.showModal(); if (!drawer && dialog.open) dialog.close(); }, [drawer]);
   React.useEffect(() => { if (!menuOpen) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); }; document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close); }, [menuOpen]);
-  const can = React.useCallback((permission: PermissionCode) => !!role && hasPermission(role, permission), [role]);
+  const can = React.useCallback((permission: PermissionCode) => {
+    if (assisted) {
+      return permission === Permissions.CATALOG_VIEW ||
+        permission === Permissions.ORDERS_VIEW ||
+        permission === Permissions.STORE_VIEW ||
+        permission === Permissions.STORE_SETTINGS_MANAGE;
+    }
+    return !!role && hasPermission(role, permission);
+  }, [role, assisted]);
   const [operatingState, setOperatingState] = React.useState<StoreOperatingState | null>(null);
   const [operatingStatusState, setOperatingStatusState] = React.useState<OperatingStatusLoadState>('idle');
   const operatingSeqRef = React.useRef(0);
@@ -227,6 +267,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     };
   }, [tenantId, storeId, can, refreshOperatingStatus]);
   const changeStore = React.useCallback((id: string) => {
+    if (assisted) return;
     const store = stores.find(item => item.id === id); if (!store) return;
     if (id !== storeId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
     operatingAbortRef.current?.abort();
@@ -235,7 +276,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     setOperatingStatusState('loading');
     localStorage.setItem('saas_store_id', store.id); localStorage.setItem('saas_store_name', store.name); setStoreId(store.id);
     window.dispatchEvent(new Event('saas:store-change'));
-  }, [stores,storeId]);
+  }, [stores,storeId,assisted]);
   async function changeTenant(id: string) {
     const membership = memberships.find(item => item.tenantId === id && item.tenantStatus === 'active'); if (!membership) return;
     if (id !== tenantId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
@@ -246,7 +287,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
     await reload(); router.push('/dashboard');
   }
-  async function logout() { await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
+  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
   const navGroups = [
     {
       id: 'overview',
@@ -452,16 +493,27 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     ) : inner;
   })();
 
-  return <Context.Provider value={{ tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
+  return <Context.Provider value={{ assisted, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
       <dialog ref={dialogRef} onClose={() => setDrawer(false)} onCancel={() => setDrawer(false)} onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }} className="m-0 h-full max-h-none w-72 max-w-[85vw] border-0 bg-transparent p-0 shadow-2xl backdrop:bg-black/50 md:hidden"><div className="relative h-full">{sidebar(false)}<button aria-label="Fechar navegação" onClick={() => setDrawer(false)} className="absolute right-4 top-7 rounded-md p-1 text-muted-foreground"><X className="h-5 w-5" /></button></div></dialog>
       <div className={`min-w-0 overflow-x-clip md:pl-20 ${collapsed ? '' : 'lg:pl-64'} transition-[padding]`}>
+        {assisted && (
+          <div role="status" className="sticky top-0 z-50 flex flex-wrap items-center justify-between gap-3 border-b border-red-700 bg-red-700 px-4 py-2 text-sm font-semibold text-white sm:px-7">
+            <span>MODO DE ACESSO: Visualizando como o cliente — {assisted.tenantName} · Somente leitura</span>
+            <form id="assisted-exit-form" method="POST" action="/api/assistance/exit">
+              <button type="submit" className="rounded-md border border-white/70 px-3 py-1.5 text-white hover:bg-white/15">
+                Sair do acesso
+              </button>
+            </form>
+          </div>
+        )}
         <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1.5 border-b border-border bg-background px-2.5 sm:gap-3 sm:px-7">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3"><button type="button" className="rounded-lg p-2 hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="font-medium text-foreground">{breadcrumb}</span></div></div>
           <div className="flex min-w-0 items-center gap-1 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="min-w-0 max-w-[72px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-40 sm:px-2 sm:py-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
-            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="min-w-0 max-w-[88px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-44 sm:px-2 sm:py-2 sm:text-sm" disabled={!stores.length}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select>{operatingBadgeNode}<NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} /><ThemeToggle />
-            <div className="relative shrink-0"><button type="button" aria-label="Menu do usuário" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-card text-primary"><Building2 className="h-4 w-4" /></button>{menuOpen && <div className="absolute right-0 top-11 w-48 rounded-xl border border-border bg-popover p-1 shadow-lg"><button type="button" title="Sair do sistema" onClick={() => void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da conta</button></div>}</div>
+            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="min-w-0 max-w-[88px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-44 sm:px-2 sm:py-2 sm:text-sm" disabled={!stores.length || !!assisted}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select>{operatingBadgeNode}{!assisted && <NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} />}<ThemeToggle />
+            <div className="relative shrink-0"><button type="button" aria-label="Menu do usuário" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-card text-primary"><Building2 className="h-4 w-4" /></button>{menuOpen && <div className="absolute right-0 top-11 w-48 rounded-xl border border-border bg-popover p-1 shadow-lg">{!assisted && <button type="button" title="Sair do sistema" onClick={() => void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da conta</button>}
+            {assisted && <button type="submit" form="assisted-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair do acesso</button>}</div>}</div>
           </div>
         </header>
         <main className="mx-auto w-full max-w-[1440px] px-4 py-7 sm:px-7 lg:px-10 lg:py-9">{children}</main>
