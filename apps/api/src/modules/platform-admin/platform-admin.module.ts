@@ -1,4 +1,9 @@
 import { Module } from '@nestjs/common';
+import { CatalogModule } from '../catalog/catalog.module.js';
+import { EntitlementsModule } from '../entitlements/entitlements.module.js';
+import { OrdersModule } from '../orders/orders.module.js';
+import { OperatingHoursModule } from '../operating-hours/operating-hours.module.js';
+import { PlatformAssistanceReadController } from './platform-assistance-read.controller.js';
 import { PlatformAuthGuard } from '../../core/guards/platform-auth.guard.js';
 import { PlatformPermissionsGuard } from '../../core/guards/platform-permissions.guard.js';
 import {
@@ -20,11 +25,13 @@ import { PlatformSupportService } from './platform-support.service.js';
 import { PlatformTenantsService } from './platform-tenants.service.js';
 
 @Module({
+  imports: [CatalogModule, OrdersModule, EntitlementsModule, OperatingHoursModule],
   controllers: [
     PlatformAdminController,
     PlatformInviteAcceptController,
     PlatformAssistanceOwnerController,
     PlatformAssistanceGatewayController,
+    PlatformAssistanceReadController,
   ],
   providers: [
     PlatformAuthGuard,
