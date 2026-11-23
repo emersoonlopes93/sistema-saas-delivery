@@ -1,6 +1,6 @@
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
-import { ASSISTANCE_COOKIE, assistanceGatewayRequest, noStoreHeaders, platformOrigin } from '@/lib/assistance-server';
+import { ASSISTANCE_COOKIE, ASSISTANCE_COOKIE_OPTIONS, assistanceGatewayRequest, noStoreHeaders, platformOrigin } from '@/lib/assistance-server';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,7 +26,7 @@ export async function POST(request: NextRequest) {
     }
     const destination = new URL(tenantId ? `/tenants/${tenantId}` : '/tenants', origin);
     const response = NextResponse.redirect(destination, { status: 303, headers: noStoreHeaders() });
-    response.cookies.set(ASSISTANCE_COOKIE, '', { path: '/', maxAge: 0 });
+    response.cookies.set(ASSISTANCE_COOKIE, '', { ...ASSISTANCE_COOKIE_OPTIONS, maxAge: 0 });
     return response;
   } catch {
     return NextResponse.json({ message: 'Não foi possível encerrar a sessão. Tente novamente.' }, { status: 503, headers: noStoreHeaders() });
