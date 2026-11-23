@@ -60,13 +60,13 @@ export class EntitlementsGuard implements CanActivate {
         trial_ends_at,
         grace_ends_at,
         plan_version_id,
-        plans!inner(
+        plans:plans!subscriptions_plan_id_fkey!inner(
           code,
           plan_entitlements!inner(
             modules!inner(key)
           )
         ),
-        plan_versions(
+        plan_versions:plan_versions!subscriptions_plan_version_id_fkey(
           module_keys
         )
       `)
