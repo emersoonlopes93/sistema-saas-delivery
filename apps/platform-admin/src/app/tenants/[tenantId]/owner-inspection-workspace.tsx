@@ -118,7 +118,7 @@ export function OwnerInspectionWorkspace({
             <Button
               key={item.value}
               size="sm"
-              variant={item.value === view ? 'default' : 'outline'}
+              variant={item.value === view ? 'primary' : 'outline'}
               onClick={() => switchView(item.value)}
               aria-pressed={item.value === view}
             >
