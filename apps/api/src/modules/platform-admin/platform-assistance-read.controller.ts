@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { z } from 'zod';
 import { CatalogService } from '../catalog/catalog.service.js';
+import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { OperatingHoursService } from '../operating-hours/operating-hours.service.js';
 import { OrdersService } from '../orders/orders.service.js';
@@ -61,7 +62,9 @@ function page(url: URL) {
     offset: z.coerce.number().int().min(0).max(100000).default(0),
     search: z.string().trim().max(100).default(''),
   }).strict();
-  const parsed = schema.safeParse(Object.fromEntries(url.searchParams));
+  const permitted = ['limit', 'offset', 'search'];
+  const filtered = Object.fromEntries([...url.searchParams].filter(([key]) => permitted.includes(key)));
+  const parsed = schema.safeParse(filtered);
   if (!parsed.success) throw new BadRequestException('Paginação inválida.');
   return parsed.data;
 }
@@ -89,6 +92,7 @@ export class PlatformAssistanceReadController {
     private readonly orders: OrdersService,
     private readonly entitlements: EntitlementsService,
     private readonly operating: OperatingHoursService,
+    private readonly supabase: SupabaseService,
   ) {}
 
   @Get('read')
@@ -109,6 +113,12 @@ export class PlatformAssistanceReadController {
     const t = context.tenantId;
     const s = context.storeId;
 
+    if (path === '/assisted/store' && !url.search) {
+      const { data, error } = await this.supabase.getAdminClient().from('stores')
+        .select('id,name,slug,status').eq('tenant_id', t).eq('id', s).eq('status', 'active').single();
+      if (error || !data) throw new ForbiddenException('Loja indisponível para a assistência.');
+      return data;
+    }
     if (path === '/entitlements' && !url.search) {
       const data = await this.entitlements.getEntitlements(t);
       return { activeModules: data.activeModules, accessLevel: data.accessLevel };
@@ -117,6 +127,9 @@ export class PlatformAssistanceReadController {
       return this.operating.getStatus(t, s);
     }
     if (path === '/catalog/categories') {
+      if ([...url.searchParams.keys()].some(k => !['limit','offset','search','active'].includes(k))) {
+        throw new BadRequestException('Filtro de categorias inválido.');
+      }
       const p = page(url);
       const active = url.searchParams.get('active');
       if (active !== null && !['true','false'].includes(active)) throw new BadRequestException('Filtro inválido.');
@@ -128,6 +141,9 @@ export class PlatformAssistanceReadController {
       return this.catalog.searchProducts(t, s, parsed.data);
     }
     if (path === '/catalog/modifier-groups') {
+      if ([...url.searchParams.keys()].some(k => !['limit','offset','search'].includes(k))) {
+        throw new BadRequestException('Filtro de grupos inválido.');
+      }
       const p = page(url);
       return this.catalog.list('catalog_modifier_groups', t, {}, p.limit, p.offset, p.search);
     }
@@ -136,6 +152,9 @@ export class PlatformAssistanceReadController {
     m = productId.exec(path);
     if (m) {
       if (m[2] === 'variants') {
+        if ([...url.searchParams.keys()].some(k => !['limit','offset'].includes(k))) {
+          throw new BadRequestException('Filtro de variantes inválido.');
+        }
         const p = page(url);
         return this.catalog.variantsForStore(t, s, m[1], p.limit, p.offset);
       }
@@ -148,6 +167,9 @@ export class PlatformAssistanceReadController {
     m = groupId.exec(path);
     if (m) {
       if (m[2] === 'options') {
+        if ([...url.searchParams.keys()].some(k => !['limit','offset'].includes(k))) {
+          throw new BadRequestException('Filtro de opções inválido.');
+        }
         const p = page(url);
         return this.catalog.list('catalog_modifier_options', t, { group_id: m[1] }, p.limit, p.offset);
       }
