@@ -85,7 +85,7 @@ BEGIN
   )
   VALUES(
     p_tenant_id, p_store_id, p_actor_platform_user_id, btrim(p_reason), p_handoff_hash,
-    clock_timestamp() + interval '60 seconds', clock_timestamp() + interval '15 minutes'
+    now() + interval '60 seconds', now() + interval '15 minutes'
   )
   RETURNING * INTO v_session;
 
