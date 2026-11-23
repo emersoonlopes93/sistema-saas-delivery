@@ -791,6 +791,127 @@ const ownerActor = {
   isMfaVerified: true,
 };
 
+test('MVP-15 owner direct inspection: AAL2, tenant scoping, reason and durable audit', async () => {
+  const selected: Array<{ table: string; columns: string }> = [];
+  const predicates: Array<{ table: string; field: string; value: string }> = [];
+  const audits: any[] = [];
+  const tenantId = '11111111-1111-4111-8111-111111111111';
+  const db: any = {
+    from(table: string) {
+      if (table === 'support_access_grants') throw new Error('Owner must not create/read support grants');
+      const chain: any = {
+        select(columns: string) { selected.push({ table, columns }); return chain; },
+        eq(field: string, value: string) { predicates.push({ table, field, value }); return chain; },
+        order() { return chain; },
+        limit() { return chain; },
+        maybeSingle: async () => ({
+          data: table === 'tenants' ? { id: tenantId } : null, error: null,
+        }),
+        then(resolve: any, reject?: any) {
+          const data = table === 'stores'
+            ? [{ id: 's-1', name: 'Loja', status: 'active' }]
+            : table === 'orders'
+              ? [{ id: 'o-1', order_number: 21, operational_status: 'ready' }]
+              : [];
+          return Promise.resolve({ data, error: null }).then(resolve, reject);
+        },
+      };
+      return chain;
+    },
+  };
+  const audit: any = { record: async (record: any) => {
+    audits.push(record);
+    return { recorded: true, correlationId: 'inspection-test' };
+  } };
+  const svc = new PlatformSupportService({ getAdminClient: () => db } as any, audit);
+  const result = await svc.inspectTenantAsOwner(
+    ownerActor, tenantId, { reason: 'Analisar falha de pedido no tenant' }, 'test-owner-inspection',
+  );
+  assert.equal(result.mode, 'owner_direct');
+  assert.equal(result.scope, 'read_only');
+  assert.equal(result.tenantId, tenantId);
+  assert.equal(result.stores.length, 1);
+  assert.equal(result.recentOrders.length, 1);
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].action, 'PLATFORM_OWNER_TENANT_READ_INSPECTED');
+  assert.equal(audits[0].reason, 'Analisar falha de pedido no tenant');
+  assert.equal(audits[0].correlationId, 'test-owner-inspection');
+  for (const table of ['tenants', 'stores', 'orders']) {
+    assert.ok(predicates.some(p => p.table === table && p.field === (table === 'tenants' ? 'id' : 'tenant_id') && p.value === tenantId));
+  }
+  assert.ok(selected.some(x => x.table === 'orders' && !x.columns.includes('customer_phone')));
+
+  const beforeRejected = selected.length;
+  await assert.rejects(
+    () => svc.inspectTenantAsOwner(
+      { ...ownerActor, role: 'support' as const }, tenantId, { reason: 'Tentativa de leitura direta' },
+    ),
+    (err: any) => err.status === 403,
+  );
+  await assert.rejects(
+    () => svc.inspectTenantAsOwner(
+      { ...ownerActor, aal: 'aal1' as const }, tenantId, { reason: 'Tentativa sem segundo fator' },
+    ),
+    (err: any) => err.status === 403,
+  );
+  await assert.rejects(
+    () => svc.inspectTenantAsOwner(ownerActor, tenantId, { reason: 'curto' }),
+    (err: any) => err.status === 400,
+  );
+  assert.equal(selected.length, beforeRejected, 'Unauthorized inspection must not query tenant data');
+
+  const auditFailureSvc = new PlatformSupportService(
+    { getAdminClient: () => db } as any,
+    { record: async () => ({ recorded: false, correlationId: 'failed' }) } as any,
+  );
+  await assert.rejects(
+    () => auditFailureSvc.inspectTenantAsOwner(
+      ownerActor, tenantId, { reason: 'Testar falha obrigatoria de auditoria' },
+    ),
+    (err: any) => err.status === 500,
+  );
+});
+
+test('MVP-15 billing tenant lookup: bounded search without embeds or bulk preload', async () => {
+  const seen: Array<{ action: string; value: any }> = [];
+  const db: any = {
+    from(table: string) {
+      assert.equal(table, 'tenants');
+      const chain: any = {
+        select(columns: string) { seen.push({ action: 'select', value: columns }); return chain; },
+        order() { return chain; },
+        limit(n: number) { seen.push({ action: 'limit', value: n }); return chain; },
+        or(filter: string) { seen.push({ action: 'or', value: filter }); return chain; },
+        eq(field: string, value: string) { seen.push({ action: 'eq', value: { field, value } }); return chain; },
+        then(resolve: any, reject?: any) {
+          return Promise.resolve({
+            data: [{ id: 't-1', name: 'Kigula', slug: 'kigula', document: null, status: 'active' }],
+            error: null,
+          }).then(resolve, reject);
+        },
+      };
+      return chain;
+    },
+  };
+  const svc = new PlatformTenantsService({ getAdminClient: () => db } as any);
+  assert.deepEqual(await svc.findBillingTenantOptions('a'), { items: [] });
+  assert.equal(seen.length, 0, 'One character must not query the database');
+
+  const result = await svc.findBillingTenantOptions('Kigula', 99999);
+  assert.equal(result.items.length, 1);
+  assert.deepEqual(seen.find(x => x.action === 'select')?.value, 'id, name, slug, document, status');
+  assert.equal(seen.find(x => x.action === 'limit')?.value, 20);
+  assert.ok(String(seen.find(x => x.action === 'or')?.value).includes('name.ilike.%Kigula%'));
+  assert.ok(!String(seen.find(x => x.action === 'select')?.value).includes('subscriptions('));
+
+  seen.length = 0;
+  const uuid = '11111111-1111-4111-8111-111111111111';
+  await svc.findBillingTenantOptions(uuid, 5);
+  assert.deepEqual(seen.find(x => x.action === 'eq')?.value, { field: 'id', value: uuid });
+  assert.equal(seen.find(x => x.action === 'limit')?.value, 5);
+  assert.equal(seen.filter(x => x.action === 'or').length, 0);
+});
+
 test('MVP-15 MFA: platform API checks the validated bearer JWT explicitly and preserves verified AAL2', async () => {
   // A stateless Supabase server client has no stored session; omitting the JWT
   // from getAuthenticatorAssuranceLevel() would return an auth-session-missing error.
