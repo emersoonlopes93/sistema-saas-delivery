@@ -79,7 +79,7 @@ test('MVP-15B.2: rejects unlisted API endpoints, raw URLs, duplicate parameters 
     '/catalog/categories?unexpected=true',
     '/catalog/products?period=today',
   ]) {
-    await assert.rejects(controller.read(request, path), undefined, path);
+    await assert.rejects(controller.read(request, path), /./, path);
   }
 });
 
