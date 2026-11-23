@@ -1,11 +1,29 @@
 import { createServerClient, type SetAllCookies } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
-const protectedPaths = ['/dashboard', '/onboarding', '/catalog', '/orders', '/deliveries', '/settings'];
+const protectedPaths = [
+  '/dashboard', '/onboarding', '/catalog', '/orders', '/pos', '/kds',
+  '/deliveries', '/customers', '/payments', '/cash', '/inventory',
+  '/finance', '/marketing', '/integrations', '/settings', '/support',
+];
+const matches = (pathname: string, prefix: string) =>
+  pathname === prefix || pathname.startsWith(prefix + '/');
 const guestOnlyPaths = ['/login', '/signup'];
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({ request });
+  const { pathname } = request.nextUrl;
+  const assistedCookie = process.env.NODE_ENV === 'production'
+    ? '__Host-pedehub_assisted' : 'pedehub_assisted_dev';
+  // Presence only enables rendering the shell. NOT authorization.
+  // Every assisted data request validates the token on the backend via RPC.
+  if (request.cookies.has(assistedCookie) &&
+      protectedPaths.some(prefix => matches(pathname, prefix))) {
+    return NextResponse.next({
+      request,
+      headers: { 'Cache-Control': 'private, no-store' },
+    });
+  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
@@ -26,9 +44,7 @@ export async function middleware(request: NextRequest) {
   // Verify signed claims instead of trusting the cookie-backed session object.
   const { data: claimsData } = await supabase.auth.getClaims();
   const user = claimsData?.claims?.sub ? { id: claimsData.claims.sub } : null;
-  const { pathname } = request.nextUrl;
-
-  if (!user && protectedPaths.some((path) => pathname.startsWith(path))) {
+  if (!user && protectedPaths.some((path) => matches(pathname, path))) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = '/login';
     redirectUrl.searchParams.set('next', pathname);

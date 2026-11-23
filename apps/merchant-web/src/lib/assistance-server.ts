@@ -1,0 +1,68 @@
+import 'server-only';
+
+export const ASSISTANCE_COOKIE = process.env.NODE_ENV === 'production'
+  ? '__Host-pedehub_assisted'
+  : 'pedehub_assisted_dev';
+
+export const ASSISTANCE_COOKIE_OPTIONS = {
+  httpOnly: true as const,
+  secure: process.env.NODE_ENV === 'production',
+  sameSite: 'lax' as const,
+  path: '/' as const,
+};
+
+/** This URL and the secret must only be read from server-side code. */
+export function gatewayConfig(): { url: string; secret: string } {
+  const secret = process.env.ASSISTANCE_GATEWAY_SECRET;
+  const rawUrl = process.env.ASSISTANCE_API_URL || process.env.NEXT_PUBLIC_API_URL;
+  if (!secret || secret.length < 32 || !rawUrl) {
+    throw new Error('Gateway assistido não configurado.');
+  }
+  const url = new URL(rawUrl);
+  if (url.protocol !== 'https:' &&
+      !(process.env.NODE_ENV !== 'production' && url.hostname === 'localhost')) {
+    throw new Error('Origem insegura da API de assistência.');
+  }
+  return { url: url.href.replace(/\/$/, ''), secret };
+}
+
+export function platformOrigin(): string {
+  const raw = process.env.ASSISTANCE_PLATFORM_ORIGIN;
+  if (!raw) throw new Error('Origem do Super Admin não configurada.');
+  const url = new URL(raw);
+  if (url.pathname !== '/' || url.search || url.hash ||
+      (url.protocol !== 'https:' &&
+        !(process.env.NODE_ENV !== 'production' && url.hostname === 'localhost'))) {
+    throw new Error('Origem do Super Admin inválida.');
+  }
+  return url.origin;
+}
+
+export function noStoreHeaders(): HeadersInit {
+  return { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
+}
+
+export async function assistanceGatewayRequest(
+  route: 'exchange' | 'context' | 'read' | 'exit',
+  tokenOrHandoff: string,
+  endpoint?: string,
+): Promise<Response> {
+  const { url, secret } = gatewayConfig();
+  const isExchange = route === 'exchange';
+  return fetch(
+    `${url}/platform/assistance/gateway/${route}${route === 'read' ? `?endpoint=${encodeURIComponent(endpoint || '')}` : ''}`,
+    {
+      method: route === 'read' ? 'GET' : 'POST',
+      headers: {
+        'x-assistance-gateway-secret': secret,
+        ...(isExchange
+          ? { 'Content-Type': 'application/json' }
+          : { Authorization: `Bearer ${tokenOrHandoff}` }),
+      },
+      body: isExchange ? JSON.stringify({ handoffCode: tokenOrHandoff }) : undefined,
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10000),
+    },
+  );
+}

@@ -52,6 +52,7 @@ export default function PlatformTenantDetailPage() {
   // Direct audited read-only inspection for the platform owner (not a support grant).
   const [ownerInspectOpen, setOwnerInspectOpen] = React.useState(false);
   const [ownerInspectReason, setOwnerInspectReason] = React.useState('');
+  const [assistedStoreId, setAssistedStoreId] = React.useState('');
   const [ownerInspectionReason, setOwnerInspectionReason] = React.useState('');
   const [ownerInspectBusy, setOwnerInspectBusy] = React.useState(false);
 
@@ -134,28 +135,52 @@ export default function PlatformTenantDetailPage() {
     }
   }
 
-  async function inspectAsOwner(e: React.FormEvent) {
+  async function startAssistance(e: React.FormEvent) {
     e.preventDefault();
-    if (!tenantId || !isPlatformOwner) return;
+    if (!tenantId || !isPlatformOwner || !detail) return;
     setOwnerInspectBusy(true);
     setError('');
     setNotice('');
     try {
-      const response = await platformApiClient<any>(
-        `/platform/support/tenants/${tenantId}/owner-inspect`,
-        {
+      if (!profile?.isMfaVerified || profile.aal !== 'aal2') {
+        throw new Error('Verifique o MFA AAL2 antes de acessar o estabelecimento.');
+      }
+      const selectedStore = (detail.stores ?? []).find((s: any) => s.id === assistedStoreId && s.status === 'active');
+      if (!selectedStore) throw new Error('Selecione uma loja ativa para o acesso assistido.');
+
+      const target = process.env.NEXT_PUBLIC_MERCHANT_WEB_URL;
+      if (!target) throw new Error('Destino do painel do cliente não configurado.');
+      const merchantUrl = new URL(target);
+      if (merchantUrl.username || merchantUrl.password || merchantUrl.search || merchantUrl.hash ||
+          merchantUrl.pathname !== '/' ||
+          (merchantUrl.protocol !== 'https:' &&
+            !(process.env.NODE_ENV === 'development' && merchantUrl.hostname === 'localhost'))) {
+        throw new Error('Endereço do painel do cliente inválido.');
+      }
+
+      const session = await platformApiClient<{ handoffCode: string; sessionId: string }>(
+        '/platform/assistance/sessions', {
           method: 'POST',
-          body: JSON.stringify({ reason: ownerInspectReason.trim() }),
+          body: JSON.stringify({ tenantId, storeId: selectedStore.id, reason: ownerInspectReason.trim() }),
         },
       );
-      setInspection(response);
-      setOwnerInspectionReason(ownerInspectReason.trim());
-      setOwnerInspectOpen(false);
-      setOwnerInspectReason('');
-      setNotice('Inspeção somente-leitura registrada na auditoria.');
+      if (!session.handoffCode || !/^[A-Za-z0-9_-]{43}$/.test(session.handoffCode)) {
+        throw new Error('Handoff não confirmado pela API.');
+      }
+      // Cross-domain navigation POST: no token, JWT or code in URL, history or localStorage.
+      const form = document.createElement('form');
+      form.action = new URL('/api/assistance/handoff', merchantUrl.origin).href;
+      form.method = 'POST';
+      form.enctype = 'application/x-www-form-urlencoded';
+      const code = document.createElement('input');
+      code.type = 'hidden';
+      code.name = 'handoffCode';
+      code.value = session.handoffCode;
+      form.appendChild(code);
+      document.body.appendChild(form);
+      form.submit();
     } catch (err: any) {
-      setError(err?.message || 'Não foi possível realizar a inspeção administrativa.');
-    } finally {
+      setError(err?.message || 'Não foi possível abrir o painel do cliente.');
       setOwnerInspectBusy(false);
     }
   }
@@ -199,7 +224,7 @@ export default function PlatformTenantDetailPage() {
             {isPlatformOwner ? (
               <Button variant="outline" onClick={() => setOwnerInspectOpen(true)}>
                 <Eye className="mr-2 h-4 w-4" />
-                Inspecionar (Somente Leitura)
+                Acessar painel do cliente
               </Button>
             ) : can(PlatformPermissions.SUPPORT_ACCESS_REQUEST) ? (
               <Button variant="outline" onClick={() => setGrantModalOpen(true)}>
@@ -460,14 +485,25 @@ export default function PlatformTenantDetailPage() {
       <ModalForm
         open={ownerInspectOpen}
         onOpenChange={setOwnerInspectOpen}
-        title="Inspecionar Estabelecimento (Somente Leitura)"
-        description="Exclusivo do proprietário da plataforma com MFA AAL2. Não abre o painel do lojista nem permite alterações. Cada inspeção fica registrada na auditoria."
-        submitLabel="Registrar e Inspecionar"
+        title="Acessar painel real do estabelecimento"
+        description="Exclusivo do proprietário com MFA AAL2. Abre o painel verdadeiro do lojista em uma sessão de até 15 minutos, somente leitura e auditada."
+        submitLabel="Iniciar visualização"
         isLoading={ownerInspectBusy}
-        onSubmit={inspectAsOwner}
+        onSubmit={startAssistance}
       >
-        <div>
-          <Label htmlFor="owner-inspection-reason" required>Motivo da inspeção</Label>
+        <div className="space-y-3">
+          <div>
+            <Label htmlFor="assisted-store" required>Loja para visualização</Label>
+            <select id="assisted-store" required value={assistedStoreId}
+              onChange={(event) => setAssistedStoreId(event.target.value)}
+              className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <option value="">Selecione a loja...</option>
+              {(stores ?? []).filter((store: any) => store.status === 'active').map((store: any) => (
+                <option key={store.id} value={store.id}>{store.name}</option>
+              ))}
+            </select>
+          </div>
+          <Label htmlFor="owner-inspection-reason" required>Justificativa do acesso</Label>
           <Input
             id="owner-inspection-reason"
             value={ownerInspectReason}
@@ -478,7 +514,7 @@ export default function PlatformTenantDetailPage() {
             placeholder="Ex.: Investigar falha operacional reportada pelo tenant..."
           />
           <p className="mt-2 text-xs text-muted-foreground">
-            A inspeção consulta apenas dados limitados de lojas e pedidos recentes, sem criar concessões temporárias nem alterar dados do tenant.
+            O modo assistido mostra as telas reais de dashboard, catálogo e pedidos com dados pessoais protegidos. Nenhuma ação de alteração será autorizada.
           </p>
         </div>
       </ModalForm>

@@ -137,3 +137,15 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 | `apps/api` | `ASSISTANCE_GATEWAY_SECRET` | Sim somente para o gateway de sessão assistida (MVP-15B.2) | *(vazio por padrão; gateway bloqueado)* | Segredo de pelo menos 32 caracteres, exclusivamente no backend e no futuro servidor de proxy `merchant-web`; nunca `NEXT_PUBLIC_*`, código ou logs. Não ativar antes de validar handoff em DEV. |\n| `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_URL` | **Sim** | — | URL pública Supabase Auth |
 | `apps/platform-admin` | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` legado) | **Sim** | — | Chave pública (nunca colocar segredos `SECRET`/`SERVICE_ROLE`) |
 | `apps/platform-admin` | `NEXT_PUBLIC_API_URL` | **Sim** | `http://localhost:3001/api` | Base HTTP da API NestJS |
+
+## MVP-15B.2 — Handoff do Super Admin para o painel real do lojista
+
+| Variável | Serviço | Visibilidade | Observações |
+| --- | --- | --- | --- |
+| `ASSISTANCE_GATEWAY_SECRET` | `apps/api`, `apps/merchant-web` | **Privada, somente servidor** | Mesmo segredo aleatório de 32+ caracteres, gerado/armazenado fora do Git; nunca usar `NEXT_PUBLIC_*`. Rotas de assistência ficam indisponíveis sem segredo. |
+| `ASSISTANCE_PLATFORM_ORIGIN` | `apps/merchant-web` | Privada, servidor | Origem **exata** do Super Admin, HTTPS em produção; usada para validar o POST cross-origin de handoff e o endereço fixo de saída. Sem barra adicional/path. |
+| `ASSISTANCE_API_URL` | `apps/merchant-web` | Privada, servidor | Base HTTPS da API terminando em `/api`; alternativa: `NEXT_PUBLIC_API_URL`. |
+| `NEXT_PUBLIC_MERCHANT_WEB_URL` | `apps/platform-admin` | Pública (somente URL) | Origem HTTPS exata do painel verdadeiro do lojista; usada para navegação via POST. Sem código/token/segredo na URL. |
+
+**Implantação:** configure os segredos antes de habilitar o fluxo. O backend atualizado deve ser publicado com o frontend em rollout coordenado; nenhum frontend pode gerar autenticação de lojista fictícia. O sistema usa sessão da plataforma de até 15 minutos, handoff único em até 60s, cookie HttpOnly/Secure/SameSite Lax e leitura auditada. Ações de escrita são proibidas; dados pessoais de pedidos ficam mascarados. Não habilitar integração sem aprovação de CI, testes conectados e E2E.
+
