@@ -112,6 +112,19 @@ export class PlatformAssistanceReadController {
     const path = url.pathname;
     const t = context.tenantId;
     const s = context.storeId;
+    // Assistance does not override the restaurant's SaaS entitlements.
+    const access = await this.entitlements.getEntitlements(t);
+    if (access.accessLevel !== 'full' && access.accessLevel !== 'grace') {
+      throw new ForbiddenException('Assinatura sem acesso ao módulo.');
+    }
+    const modules = new Set<string>(access.activeModules);
+    if ((path.startsWith('/catalog') || path.startsWith('/orders')) &&
+        !modules.has('catalog')) {
+      throw new ForbiddenException('Catálogo não habilitado para o estabelecimento.');
+    }
+    if (path.startsWith('/orders') && !modules.has('orders')) {
+      throw new ForbiddenException('Pedidos não habilitados para o estabelecimento.');
+    }
 
     if (path === '/assisted/store' && !url.search) {
       const { data, error } = await this.supabase.getAdminClient().from('stores')
