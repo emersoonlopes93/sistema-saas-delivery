@@ -145,7 +145,7 @@ export class PlatformBillingService {
 
     const { data: sub, error: subErr } = await this.db
       .from('subscriptions')
-      .select('*, plan_versions(*), plans(*)')
+      .select('*, plan_versions:plan_versions!subscriptions_plan_version_id_fkey(*), plans:plans!subscriptions_plan_id_fkey(*)')
       .eq('tenant_id', input.tenantId)
       .neq('status', 'canceled')
       .order('created_at', { ascending: false })

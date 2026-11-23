@@ -47,7 +47,7 @@ export class PlatformSubscriptionsService {
 
     const { data: sub, error } = await this.db
       .from('subscriptions')
-      .select('*, plan_versions(*)')
+      .select('*, plan_versions:plan_versions!subscriptions_plan_version_id_fkey(*)')
       .eq('tenant_id', tenantId)
       .order('created_at', { ascending: false })
       .limit(1)

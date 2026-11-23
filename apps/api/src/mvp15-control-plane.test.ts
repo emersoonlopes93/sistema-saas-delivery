@@ -27,6 +27,7 @@ import { PlatformBillingService } from './modules/platform-admin/platform-billin
 import { PlatformStaffService } from './modules/platform-admin/platform-staff.service.js';
 import { PlatformSupportService } from './modules/platform-admin/platform-support.service.js';
 import { PlatformTenantsService } from './modules/platform-admin/platform-tenants.service.js';
+import { PlatformSubscriptionsService } from './modules/platform-admin/platform-subscriptions.service.js';
 
 function makeJwt(payload: Record<string, unknown>): string {
   const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -283,6 +284,77 @@ test('MVP-15 MFA & RBAC: privileged operations require AAL2 and deny-by-default 
     ),
     true,
   );
+});
+
+test('MVP-15 PostgREST: distinguish current and scheduled plan FKs in all subscription embeds', async () => {
+  const selections: Array<{ table: string; columns: string }> = [];
+  const tenantId = '11111111-1111-4111-8111-111111111111';
+  const db: any = {
+    from(table: string) {
+      const chain: any = {
+        select(columns: string) {
+          selections.push({ table, columns });
+          return chain;
+        },
+        eq() { return chain; },
+        neq() { return chain; },
+        in() { return chain; },
+        order() { return chain; },
+        limit() { return chain; },
+        range() { return chain; },
+        maybeSingle: async () => ({
+          data: table === 'tenants'
+            ? { id: tenantId, name: 'Tenant teste', slug: 'tenant-teste', status: 'active' }
+            : null,
+          error: null,
+        }),
+        then(resolve: any, reject?: any) {
+          return Promise.resolve({ data: [], error: null, count: 0 }).then(resolve, reject);
+        },
+      };
+      return chain;
+    },
+  };
+  const admin: any = { getAdminClient: () => db };
+  const owner: any = {
+    platformUserId: 'pu-owner', userId: 'u-owner', role: 'platform_owner',
+    email: 'owner@pedehub.com', fullName: 'Owner', mfaEnforced: true,
+    aal: 'aal2', isMfaVerified: true,
+  };
+  const tenants = new PlatformTenantsService(admin);
+  await tenants.listTenants(owner, { limit: 20 });
+  await tenants.getTenantDetail(owner, tenantId);
+
+  const audit = new PlatformAuditService(admin);
+  await assert.rejects(
+    () => new PlatformBillingService(admin, audit).generateOrRecalculateInvoice(owner, {
+      tenantId, competence: '2026-11',
+    }),
+    (err: any) => err.status === 404,
+  );
+  await assert.rejects(
+    () => new PlatformSubscriptionsService(admin, audit).manageSubscription(owner, tenantId, {
+      action: 'cancel', reason: 'Validacao relacional',
+    }),
+    (err: any) => err.status === 404,
+  );
+
+  const listSelection = selections.find((item) =>
+    item.table === 'tenants' && item.columns.includes('subscriptions('))?.columns;
+  assert.ok(listSelection, 'The tenant listing must embed subscriptions');
+  assert.ok(listSelection.includes('plans:plans!subscriptions_plan_id_fkey('));
+  assert.ok(listSelection.includes('plan_versions:plan_versions!subscriptions_plan_version_id_fkey('));
+
+  const subscriptionSelections = selections
+    .filter((item) => item.table === 'subscriptions')
+    .map((item) => item.columns);
+  assert.equal(subscriptionSelections.length, 3);
+  for (const select of subscriptionSelections) {
+    assert.ok(select.includes('plan_versions:plan_versions!subscriptions_plan_version_id_fkey('));
+    if (select.includes('plans:')) {
+      assert.ok(select.includes('plans:plans!subscriptions_plan_id_fkey('));
+    }
+  }
 });
 
 test('MVP-15 Separation: support role cannot see private commercial/financial tenant data', async () => {
