@@ -1,0 +1,185 @@
+import {
+  BadRequestException,
+  Controller,
+  ForbiddenException,
+  Get,
+  Header,
+  Query,
+  Req,
+} from '@nestjs/common';
+import { z } from 'zod';
+import { CatalogService } from '../catalog/catalog.service.js';
+import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { OperatingHoursService } from '../operating-hours/operating-hours.service.js';
+import { OrdersService } from '../orders/orders.service.js';
+import { PlatformAssistanceService } from './platform-assistance.service.js';
+
+/**
+ * A narrow, audited gateway onto the ACTUAL merchant service methods.
+ * No JWT impersonation, no tenant memberships, no dynamic upstream URL.
+ * All access is an explicit read-only operation and is revalidated at each call.
+ */
+const uuid = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+const productId = new RegExp('^/catalog/products/(' + uuid + ')(?:/(image|variants|readiness|modifier-groups))?$');
+const categoryId = new RegExp('^/catalog/categories/(' + uuid + ')$');
+const groupId = new RegExp('^/catalog/modifier-groups/(' + uuid + ')(?:/(options))?$');
+const orderId = new RegExp('^/orders/(' + uuid + ')$');
+
+const productQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+  search: z.string().trim().max(100).default(''),
+  status: z.enum(['draft', 'active', 'inactive', 'archived']).optional(),
+  categoryId: z.string().uuid().optional(),
+  availability: z.enum(['available', 'unavailable']).optional(),
+}).strict();
+
+function toSafeUrl(value: unknown): URL {
+  if (typeof value !== 'string' || !value.startsWith('/') ||
+      value.startsWith('//') || value.length > 1000 || /[\\#\r\n]/.test(value) ||
+      /%2f|%5c|%00/i.test(value)) {
+    throw new BadRequestException('Rota assistida inválida.');
+  }
+  const url = new URL(value, 'https://assisted.invalid');
+  if (url.origin !== 'https://assisted.invalid' || url.pathname !== decodeURI(url.pathname)) {
+    throw new BadRequestException('Rota assistida inválida.');
+  }
+  const permitted = new Set([
+    'limit','offset','search','status','categoryId','availability',
+    'active','period','fulfillment',
+  ]);
+  for (const key of url.searchParams.keys()) {
+    if (!permitted.has(key) || url.searchParams.getAll(key).length !== 1) {
+      throw new BadRequestException('Filtro de assistência não autorizado.');
+    }
+  }
+  return url;
+}
+function page(url: URL) {
+  const schema = z.object({
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    offset: z.coerce.number().int().min(0).max(100000).default(0),
+    search: z.string().trim().max(100).default(''),
+  }).strict();
+  const parsed = schema.safeParse(Object.fromEntries(url.searchParams));
+  if (!parsed.success) throw new BadRequestException('Paginação inválida.');
+  return parsed.data;
+}
+
+/** Order PII must never be returned to the platform operator by default. */
+function redactOrderPII(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactOrderPII);
+  if (!value || typeof value !== 'object') return value;
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (/(?:^|_)(?:address|customer|buyer|recipient|phone|email|document|cpf|cnpj|ip|latitude|longitude|geolocation|coordinates|notes|observations|postcode|zip|street|neighborhood|complement|contact|tax_id|user_metadata)(?:$|_)/i.test(key)) {
+      result[key] = null;
+    } else {
+      result[key] = redactOrderPII(entry);
+    }
+  }
+  return result;
+}
+
+@Controller('platform/assistance/gateway')
+export class PlatformAssistanceReadController {
+  constructor(
+    private readonly assistance: PlatformAssistanceService,
+    private readonly catalog: CatalogService,
+    private readonly orders: OrdersService,
+    private readonly entitlements: EntitlementsService,
+    private readonly operating: OperatingHoursService,
+  ) {}
+
+  @Get('read')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  async read(@Req() req: any, @Query('endpoint') rawEndpoint: unknown) {
+    this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
+    const bearer = req.headers?.authorization;
+    if (typeof bearer !== 'string' || !bearer.startsWith('Bearer ')) {
+      throw new ForbiddenException('Credencial de assistência ausente.');
+    }
+    const context = await this.assistance.contextFromGateway(bearer.slice(7));
+    if (context.scope !== 'read_only' || !context.storeId) {
+      throw new ForbiddenException('Escopo de loja ausente ou inválido.');
+    }
+    const url = toSafeUrl(rawEndpoint);
+    const path = url.pathname;
+    const t = context.tenantId;
+    const s = context.storeId;
+
+    if (path === '/entitlements' && !url.search) {
+      const data = await this.entitlements.getEntitlements(t);
+      return { activeModules: data.activeModules, accessLevel: data.accessLevel };
+    }
+    if (path === '/operating-hours/status' && !url.search) {
+      return this.operating.getStatus(t, s);
+    }
+    if (path === '/catalog/categories') {
+      const p = page(url);
+      const active = url.searchParams.get('active');
+      if (active !== null && !['true','false'].includes(active)) throw new BadRequestException('Filtro inválido.');
+      return this.catalog.list('catalog_categories', t, active === null ? {} : { active: active === 'true' }, p.limit, p.offset, p.search);
+    }
+    if (path === '/catalog/products') {
+      const parsed = productQuery.safeParse(Object.fromEntries(url.searchParams));
+      if (!parsed.success) throw new BadRequestException('Filtro de produtos inválido.');
+      return this.catalog.searchProducts(t, s, parsed.data);
+    }
+    if (path === '/catalog/modifier-groups') {
+      const p = page(url);
+      return this.catalog.list('catalog_modifier_groups', t, {}, p.limit, p.offset, p.search);
+    }
+    let m = categoryId.exec(path);
+    if (m && !url.search) return this.catalog.get('catalog_categories', t, m[1]);
+    m = productId.exec(path);
+    if (m) {
+      if (m[2] === 'variants') {
+        const p = page(url);
+        return this.catalog.variantsForStore(t, s, m[1], p.limit, p.offset);
+      }
+      if (url.search) throw new BadRequestException('Filtros não autorizados.');
+      if (m[2] === 'image') return this.catalog.image(t, m[1]);
+      if (m[2] === 'readiness') return this.catalog.evaluateReadiness(t, s, m[1]);
+      if (m[2] === 'modifier-groups') return this.catalog.productGroups(t, m[1]);
+      return this.catalog.get('catalog_products', t, m[1]);
+    }
+    m = groupId.exec(path);
+    if (m) {
+      if (m[2] === 'options') {
+        const p = page(url);
+        return this.catalog.list('catalog_modifier_options', t, { group_id: m[1] }, p.limit, p.offset);
+      }
+      if (!url.search) return this.catalog.get('catalog_modifier_groups', t, m[1]);
+    }
+    if (path === '/orders/dashboard') {
+      const period = url.searchParams.get('period') ?? '7d';
+      if (!['today','7d','30d'].includes(period) || url.searchParams.size > 1) throw new BadRequestException('Período inválido.');
+      return this.orders.dashboardMetrics(t, s, period as 'today' | '7d' | '30d');
+    }
+    if (path === '/orders') {
+      const params = z.object({
+        limit: z.coerce.number().int().min(1).max(100).default(20),
+        offset: z.coerce.number().int().min(0).default(0),
+        status: z.enum(['pending','accepted','preparing','ready','dispatched','delivered','canceled']).optional(),
+        fulfillment: z.enum(['delivery','pickup']).optional(),
+        active: z.enum(['true','false']).optional(),
+        search: z.string().trim().max(40).regex(/^[0-9]*$/).optional(),
+      }).strict().safeParse(Object.fromEntries(url.searchParams));
+      if (!params.success) throw new BadRequestException('Filtro de pedidos inválido.');
+      const q = params.data;
+      const result = await this.orders.listAdmin(t, s, {
+        limit:q.limit,offset:q.offset,status:q.status,fulfillment:q.fulfillment,
+        activeOnly:q.active === 'true',search:q.search,canViewFinance:false,
+      });
+      return redactOrderPII(result);
+    }
+    m = orderId.exec(path);
+    if (m && !url.search) {
+      const result = await this.orders.adminDetail(t, s, m[1], { canViewFinance:false,canViewAudit:false });
+      return redactOrderPII(result);
+    }
+    throw new ForbiddenException('Consulta não permitida no modo somente leitura.');
+  }
+}
