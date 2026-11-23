@@ -418,6 +418,22 @@ export class PlatformAdminController {
     );
   }
 
+  @Post('support/tenants/:tenantId/owner-workspace')
+  @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_APPROVE)
+  @RequirePrivilegedMfa()
+  inspectOwnerWorkspace(
+    @Req() req: any,
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Body() body: unknown,
+  ) {
+    return this.supportService.inspectOwnerWorkspace(
+      this.actor(req),
+      tenantId,
+      body,
+      req.correlationId,
+    );
+  }
+
   @Get('support/tenants/:tenantId/inspect')
   @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_REQUEST)
   inspectTenantWithGrant(
