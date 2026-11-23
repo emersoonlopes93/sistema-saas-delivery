@@ -96,7 +96,9 @@ export class PlatformAuthGuard implements CanActivate {
     const mfaApi = (userClient as any)?.auth?.mfa;
     if (mfaApi && typeof mfaApi.getAuthenticatorAssuranceLevel === 'function') {
       try {
-        const { data: aalData, error: aalErr } = await mfaApi.getAuthenticatorAssuranceLevel();
+        // The per-request Supabase client has no stored session. Supply the validated
+        // bearer JWT explicitly so GoTrue can check its current MFA assurance.
+        const { data: aalData, error: aalErr } = await mfaApi.getAuthenticatorAssuranceLevel(token);
         if (aalErr) {
           aal = 'unknown';
         } else if (aalData?.currentLevel === 'aal2') {
