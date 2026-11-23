@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import 'reflect-metadata';
 import { EntitlementsService } from './modules/entitlements/entitlements.service.js';
+import { EntitlementsGuard } from './core/guards/entitlements.guard.js';
 import { SupportService } from './modules/support/support.service.js';
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
@@ -106,6 +107,34 @@ test('MVP-15 tenant Billing: subscription overview selects current, not schedule
     () => service.getTenantSubscriptionOverview(TENANT_ID),
     (error: any) => error.status === 500 && /assinatura/.test(error.message),
   );
+  const subscriptionSelect = selects.find((item) => item.table === 'subscriptions');
+  assert.ok(subscriptionSelect);
+  assertCurrentPlanRelationships(subscriptionSelect.columns);
+});
+
+test('MVP-15 API guard: authorized Enterprise modules stay accessible through the active-plan FK', async () => {
+  const { db, selects } = mockAdminClient({
+    data: {
+      id: 'subscription-active',
+      status: 'active',
+      trial_ends_at: null,
+      grace_ends_at: null,
+      plans: { code: 'enterprise', plan_entitlements: [] },
+      plan_versions: { module_keys: ['core_saas', 'catalog', 'orders'] },
+    },
+    error: null,
+  });
+  const guard = new EntitlementsGuard(
+    { getAllAndOverride: () => 'catalog' } as any,
+    { getAdminClient: () => db } as any,
+  );
+  const context: any = {
+    getHandler: () => () => undefined,
+    getClass: () => class TenantController {},
+    switchToHttp: () => ({ getRequest: () => ({ tenant: { id: TENANT_ID } }) }),
+  };
+
+  assert.equal(await guard.canActivate(context), true);
   const subscriptionSelect = selects.find((item) => item.table === 'subscriptions');
   assert.ok(subscriptionSelect);
   assertCurrentPlanRelationships(subscriptionSelect.columns);
