@@ -66,6 +66,7 @@ function formatCents(cents: number): string {
 
 export default function DashboardPage() {
   const {
+    assisted,
     tenantName,
     tenantSlug,
     tenantId,
@@ -96,7 +97,7 @@ export default function DashboardPage() {
   const requestSeqRef = React.useRef(0);
 
   const canViewOrders =
-    catalogEnabled && can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE);
+    catalogEnabled && can(Permissions.ORDERS_VIEW) && (Boolean(assisted) || can(Permissions.STORE_SETTINGS_MANAGE));
   const selected = stores.find((store) => store.id === storeId);
   const storefrontOrigin =
     process.env.NEXT_PUBLIC_STOREFRONT_URL ||
