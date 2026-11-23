@@ -172,7 +172,6 @@ export default function PlatformTenantDetailPage() {
       form.action = new URL('/api/assistance/handoff', merchantUrl.origin).href;
       form.method = 'POST';
       form.enctype = 'application/x-www-form-urlencoded';
-      form.referrerPolicy = 'no-referrer';
       const code = document.createElement('input');
       code.type = 'hidden';
       code.name = 'handoffCode';
