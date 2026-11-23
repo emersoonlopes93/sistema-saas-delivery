@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -129,6 +130,38 @@ export class PlatformTenantsService {
       limit,
       offset,
     };
+  }
+
+  /**
+   * Paginated-by-query tenant autocomplete for high-volume billing.
+   * No embedded subscriptions/stores, exact counts or unbounded fetches.
+   */
+  async findBillingTenantOptions(search?: string, requestedLimit?: number) {
+    const raw = typeof search === 'string' ? search.trim() : '';
+    if (raw.length < 2) return { items: [] };
+    if (raw.length > 100) {
+      throw new BadRequestException('Busca de tenants deve ter no máximo 100 caracteres.');
+    }
+    // Whitelist prevents injecting PostgREST .or() filter grammar.
+    const term = raw.replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, ' ').trim();
+    if (term.length < 2) return { items: [] };
+    const limit = Math.min(Math.max(Number(requestedLimit) || 20, 1), 20);
+    let req = this.db
+      .from('tenants')
+      .select('id, name, slug, document, status')
+      .order('name', { ascending: true })
+      .limit(limit);
+
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
+      req = req.eq('id', raw);
+    } else {
+      req = req.or('name.ilike.%' + term + '%,slug.ilike.%' + term + '%,document.ilike.%' + term + '%');
+    }
+    const { data, error } = await req;
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível pesquisar tenants para faturamento.');
+    }
+    return { items: data ?? [] };
   }
 
   async getTenantDetail(actor: PlatformAuthenticatedUser, tenantId: string) {

@@ -554,6 +554,83 @@ export class PlatformSupportService {
     return updated;
   }
 
+  /**
+   * Explicit owner inspection: no grant, tenant impersonation, session elevation,
+   * or writes to tenant-owned data. Every read requires AAL2 and durable audit.
+   */
+  async inspectTenantAsOwner(
+    actor: PlatformAuthenticatedUser,
+    tenantId: string,
+    rawBody: unknown,
+    correlationId?: string,
+  ) {
+    if (actor.role !== 'platform_owner' || actor.aal !== 'aal2') {
+      throw new ForbiddenException('Inspeção direta exige platform_owner com MFA AAL2.');
+    }
+
+    const payload = rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+      ? rawBody as Record<string, unknown>
+      : {};
+    const reason = typeof payload.reason === 'string' ? payload.reason.trim() : '';
+    if (reason.length < 10 || reason.length > 500) {
+      throw new BadRequestException('Inspeção direta exige justificativa de 10 a 500 caracteres.');
+    }
+
+    const { data: tenant, error: tenantError } = await this.db
+      .from('tenants')
+      .select('id')
+      .eq('id', tenantId)
+      .maybeSingle();
+    if (tenantError) throw new InternalServerErrorException('Falha ao validar tenant.');
+    if (!tenant) throw new NotFoundException('Tenant não encontrado.');
+
+    const [storesResult, ordersResult] = await Promise.all([
+      this.db.from('stores')
+        .select('id, name, slug, status')
+        .eq('tenant_id', tenantId)
+        .order('created_at', { ascending: true })
+        .limit(100),
+      this.db.from('orders')
+        .select('id, store_id, order_number, source, operational_status, payment_status, created_at')
+        .eq('tenant_id', tenantId)
+        .order('created_at', { ascending: false })
+        .limit(20),
+    ]);
+    if (storesResult.error || ordersResult.error) {
+      throw new InternalServerErrorException('Falha ao consultar dados escopados do tenant.');
+    }
+    const stores = storesResult.data ?? [];
+    const recentOrders = ordersResult.data ?? [];
+
+    const audit = await this.audit.record({
+      actorPlatformUserId: actor.platformUserId,
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: 'PLATFORM_OWNER_TENANT_READ_INSPECTED',
+      entityType: 'tenants',
+      entityId: tenantId,
+      tenantId,
+      correlationId,
+      reason,
+      afterState: {
+        scope: 'read_only',
+        mode: 'owner_direct',
+        storesReturned: stores.length,
+        ordersReturned: recentOrders.length,
+      },
+    });
+    if (!audit.recorded) {
+      throw new InternalServerErrorException('Falha ao registrar auditoria da inspeção.');
+    }
+    return {
+      mode: 'owner_direct' as const,
+      scope: 'read_only' as const,
+      tenantId,
+      stores,
+      recentOrders,
+    };
+  }
+
   async inspectTenantWithGrant(
     actor: PlatformAuthenticatedUser,
     tenantId: string,

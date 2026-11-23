@@ -24,7 +24,8 @@ import { platformApiClient } from '@/lib/api-client';
 export default function PlatformTenantDetailPage() {
   const params = useParams<{ tenantId: string }>();
   const tenantId = params?.tenantId;
-  const { can } = usePlatformAdmin();
+  const { can, profile } = usePlatformAdmin();
+  const isPlatformOwner = profile?.role === 'platform_owner';
 
   const [detail, setDetail] = React.useState<any>(null);
   const [plans, setPlans] = React.useState<any[]>([]);
@@ -46,6 +47,11 @@ export default function PlatformTenantDetailPage() {
   const [grantReason, setGrantReason] = React.useState('');
   const [grantDuration, setGrantDuration] = React.useState(60);
   const [grantBusy, setGrantBusy] = React.useState(false);
+
+  // Direct audited read-only inspection for the platform owner (not a support grant).
+  const [ownerInspectOpen, setOwnerInspectOpen] = React.useState(false);
+  const [ownerInspectReason, setOwnerInspectReason] = React.useState('');
+  const [ownerInspectBusy, setOwnerInspectBusy] = React.useState(false);
 
   const load = React.useCallback(async () => {
     if (!tenantId) return;
@@ -126,6 +132,31 @@ export default function PlatformTenantDetailPage() {
     }
   }
 
+  async function inspectAsOwner(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tenantId || !isPlatformOwner) return;
+    setOwnerInspectBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const response = await platformApiClient<any>(
+        `/platform/support/tenants/${tenantId}/owner-inspect`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: ownerInspectReason.trim() }),
+        },
+      );
+      setInspection(response);
+      setOwnerInspectOpen(false);
+      setOwnerInspectReason('');
+      setNotice('Inspeção somente-leitura registrada na auditoria.');
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível realizar a inspeção administrativa.');
+    } finally {
+      setOwnerInspectBusy(false);
+    }
+  }
+
   async function inspectWithGrant(grantId: string) {
     if (!tenantId) return;
     setError('');
@@ -161,12 +192,17 @@ export default function PlatformTenantDetailPage() {
         description={`CNPJ: ${tenant.document || 'Não informado'} · Lojas: ${metrics.storesCount} · Usuários ativos: ${metrics.activeUsersCount} · Chamados abertos: ${metrics.openSupportTicketsCount}`}
         action={
           <div className="flex flex-wrap gap-2">
-            {can(PlatformPermissions.SUPPORT_ACCESS_REQUEST) && (
+            {isPlatformOwner ? (
+              <Button variant="outline" onClick={() => setOwnerInspectOpen(true)}>
+                <Eye className="mr-2 h-4 w-4" />
+                Inspecionar (Somente Leitura)
+              </Button>
+            ) : can(PlatformPermissions.SUPPORT_ACCESS_REQUEST) ? (
               <Button variant="outline" onClick={() => setGrantModalOpen(true)}>
                 <Eye className="mr-2 h-4 w-4" />
                 Solicitar Acesso Read-Only
               </Button>
-            )}
+            ) : null}
             {can(PlatformPermissions.SUBSCRIPTIONS_MANAGE) && (
               <Button onClick={() => setSubModalOpen(true)}>
                 Gerenciar Assinatura
@@ -314,12 +350,26 @@ export default function PlatformTenantDetailPage() {
             <div className="flex items-center gap-2 text-amber-600">
               <ShieldAlert className="h-4 w-4" />
               <h2 className="text-base font-semibold">
-                Inspeção Temporária Somente-Leitura (Grant {inspection.grant.id.slice(0, 8)})
+                {inspection.mode === 'owner_direct'
+                  ? 'Inspeção Administrativa Auditada (Somente Leitura)'
+                  : `Inspeção Temporária Somente-Leitura (Grant ${inspection.grant?.id?.slice(0, 8) ?? '—'})`}
               </h2>
             </div>
             <p className="text-xs text-muted-foreground">
-              Expira em {new Date(inspection.grant.expiresAt).toLocaleString('pt-BR')} · Pedidos recentes: {inspection.recentOrders.length}
+              {inspection.mode === 'owner_direct'
+                ? 'Acesso direto do proprietário com MFA AAL2 e auditoria obrigatória.'
+                : `Expira em ${new Date(inspection.grant.expiresAt).toLocaleString('pt-BR')}`}
+              {' · '}Lojas na inspeção: {(inspection.stores ?? []).length}
+              {' · '}Pedidos recentes: {(inspection.recentOrders ?? []).length}
             </p>
+            <div className="divide-y divide-border">
+              {(inspection.stores ?? []).map((store: any) => (
+                <div key={store.id} className="flex items-center justify-between py-2 text-xs">
+                  <span>Loja: {store.name} ({store.slug})</span>
+                  <Badge variant="outline">{store.status}</Badge>
+                </div>
+              ))}
+            </div>
             <div className="divide-y divide-border">
               {inspection.recentOrders.map((o: any) => (
                 <div key={o.id} className="flex items-center justify-between py-2 text-xs">
@@ -392,6 +442,32 @@ export default function PlatformTenantDetailPage() {
               placeholder="Descreva o motivo operacional ou comercial..."
             />
           </div>
+        </div>
+      </ModalForm>
+
+      <ModalForm
+        open={ownerInspectOpen}
+        onOpenChange={setOwnerInspectOpen}
+        title="Inspecionar Estabelecimento (Somente Leitura)"
+        description="Exclusivo do proprietário da plataforma com MFA AAL2. Não abre o painel do lojista nem permite alterações. Cada inspeção fica registrada na auditoria."
+        submitLabel="Registrar e Inspecionar"
+        isLoading={ownerInspectBusy}
+        onSubmit={inspectAsOwner}
+      >
+        <div>
+          <Label htmlFor="owner-inspection-reason" required>Motivo da inspeção</Label>
+          <Input
+            id="owner-inspection-reason"
+            value={ownerInspectReason}
+            onChange={(e) => setOwnerInspectReason(e.target.value)}
+            minLength={10}
+            maxLength={500}
+            required
+            placeholder="Ex.: Investigar falha operacional reportada pelo tenant..."
+          />
+          <p className="mt-2 text-xs text-muted-foreground">
+            A inspeção consulta apenas dados limitados de lojas e pedidos recentes, sem criar concessões temporárias nem alterar dados do tenant.
+          </p>
         </div>
       </ModalForm>
 

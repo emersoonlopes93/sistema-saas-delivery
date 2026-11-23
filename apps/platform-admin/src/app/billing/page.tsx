@@ -20,12 +20,19 @@ import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
 
+interface BillingTenantOption {
+  id: string;
+  name: string;
+  slug: string;
+  document: string | null;
+  status: string;
+}
+
 export default function PlatformBillingPage() {
   const { can } = usePlatformAdmin();
   const canManage = can(PlatformPermissions.BILLING_MANAGE);
 
   const [invoices, setInvoices] = React.useState<any[]>([]);
-  const [tenants, setTenants] = React.useState<any[]>([]);
   const [competenceFilter, setCompetenceFilter] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('all');
   const [loading, setLoading] = React.useState(true);
@@ -35,6 +42,11 @@ export default function PlatformBillingPage() {
   // Generate / Recalculate modal
   const [genOpen, setGenOpen] = React.useState(false);
   const [genTenantId, setGenTenantId] = React.useState('');
+  const [genTenant, setGenTenant] = React.useState<BillingTenantOption | null>(null);
+  const [genTenantSearch, setGenTenantSearch] = React.useState('');
+  const [genTenantOptions, setGenTenantOptions] = React.useState<BillingTenantOption[]>([]);
+  const [genTenantSearching, setGenTenantSearching] = React.useState(false);
+  const [genTenantError, setGenTenantError] = React.useState('');
   const [genCompetence, setGenCompetence] = React.useState(() => new Date().toISOString().slice(0, 7));
   const [genRecalculate, setGenRecalculate] = React.useState(false);
   const [genReason, setGenReason] = React.useState('');
@@ -55,20 +67,10 @@ export default function PlatformBillingPage() {
     try {
       const qs = new URLSearchParams({ status: statusFilter });
       if (competenceFilter.trim()) qs.set('competence', competenceFilter.trim());
-      // Invoice visibility must not depend on an auxiliary tenant selector request.
-      const [invoicesResult, tenantsResult] = await Promise.allSettled([
-        platformApiClient<{ items: any[] }>(`/platform/billing/invoices?${qs.toString()}`),
-        platformApiClient<{ items: any[] }>('/platform/tenants?limit=100'),
-      ]);
-      if (invoicesResult.status === 'rejected') throw invoicesResult.reason;
-      setInvoices(invoicesResult.value.items ?? []);
-      if (tenantsResult.status === 'fulfilled') {
-        setTenants(tenantsResult.value.items ?? []);
-      } else {
-        setTenants([]);
-        setGenTenantId('');
-        setError('Faturas carregadas, mas não foi possível carregar os tenants para seleção. Tente atualizar a página.');
-      }
+      const response = await platformApiClient<{ items: any[] }>(
+        `/platform/billing/invoices?${qs.toString()}`,
+      );
+      setInvoices(response.items ?? []);
     } catch (err: any) {
       setError(err?.message || 'Erro ao carregar faturas SaaS.');
     } finally {
@@ -80,9 +82,44 @@ export default function PlatformBillingPage() {
     void load();
   }, [load]);
 
+  // Search on demand; never preload an arbitrary first page of tenant options.
+  // Each effect cleanup invalidates slow/out-of-order requests.
+  React.useEffect(() => {
+    if (!genOpen || genTenant || genTenantSearch.trim().length < 2) {
+      setGenTenantOptions([]);
+      setGenTenantSearching(false);
+      setGenTenantError('');
+      return;
+    }
+    let active = true;
+    setGenTenantOptions([]);
+    setGenTenantSearching(true);
+    setGenTenantError('');
+    const search = genTenantSearch.trim();
+    const timer = window.setTimeout(() => {
+      const qs = new URLSearchParams({ search, limit: '20' });
+      void platformApiClient<{ items: BillingTenantOption[] }>(
+        `/platform/tenant-options?${qs.toString()}`,
+      ).then((result) => {
+        if (active) setGenTenantOptions(result.items ?? []);
+      }).catch((err: any) => {
+        if (active) setGenTenantError(err?.message || 'Falha ao pesquisar tenants.');
+      }).finally(() => {
+        if (active) setGenTenantSearching(false);
+      });
+    }, 300);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [genOpen, genTenant, genTenantSearch]);
+
   async function handleGenerate(e: React.FormEvent) {
     e.preventDefault();
-    if (!genTenantId) return;
+    if (!genTenant || genTenant.id !== genTenantId) {
+      setGenTenantError('Pesquise e selecione um estabelecimento antes de apurar.');
+      return;
+    }
     setGenBusy(true);
     setError('');
     setNotice('');
@@ -97,6 +134,10 @@ export default function PlatformBillingPage() {
         }),
       });
       setGenOpen(false);
+      setGenTenant(null);
+      setGenTenantId('');
+      setGenTenantSearch('');
+      setGenTenantOptions([]);
       setGenReason('');
       setNotice(
         res.idempotentReplay
@@ -324,7 +365,16 @@ export default function PlatformBillingPage() {
 
       <ModalForm
         open={genOpen}
-        onOpenChange={setGenOpen}
+        onOpenChange={(open) => {
+          setGenOpen(open);
+          if (!open) {
+            setGenTenant(null);
+            setGenTenantId('');
+            setGenTenantSearch('');
+            setGenTenantOptions([]);
+            setGenTenantError('');
+          }
+        }}
         title="Apurar Faturamento Elegível e Gerar Fatura"
         description="Execução idempotente por (tenant, competência). Recálculos geram nova revisão sem sobrescrever histórico."
         submitLabel="Executar Apuração"
@@ -332,22 +382,76 @@ export default function PlatformBillingPage() {
         onSubmit={handleGenerate}
       >
         <div className="space-y-3">
-          <div>
-            <Label htmlFor="gen-tenant" required>Tenant</Label>
-            <select
-              id="gen-tenant"
-              required
-              value={genTenantId}
-              onChange={(e) => setGenTenantId(e.target.value)}
-              className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-            >
-              <option value="">Selecione um tenant...</option>
-              {tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.slug})
-                </option>
-              ))}
-            </select>
+          <div className="space-y-2">
+            <Label htmlFor="gen-tenant" required>Estabelecimento</Label>
+            {genTenant ? (
+              <div className="rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
+                <p className="font-semibold">{genTenant.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {genTenant.slug} {genTenant.document ? ` · Documento: ${genTenant.document}` : ''}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => {
+                    setGenTenant(null);
+                    setGenTenantId('');
+                    setGenTenantSearch('');
+                  }}
+                >
+                  Alterar estabelecimento
+                </Button>
+              </div>
+            ) : (
+              <>
+                <Input
+                  id="gen-tenant"
+                  value={genTenantSearch}
+                  autoComplete="off"
+                  onChange={(e) => setGenTenantSearch(e.target.value)}
+                  placeholder="Buscar por nome, slug, documento ou UUID..."
+                  aria-controls="gen-tenant-results"
+                  aria-expanded={genTenantOptions.length > 0}
+                  role="combobox"
+                />
+                <p className="text-xs text-muted-foreground">
+                  Digite ao menos 2 caracteres. A busca consulta o servidor e mostra até 20 resultados.
+                </p>
+                <div id="gen-tenant-results" role="listbox" aria-label="Tenants encontrados" className="max-h-52 space-y-1 overflow-y-auto rounded-md border border-border p-1">
+                  {genTenantSearching && <p className="p-2 text-xs text-muted-foreground">Pesquisando estabelecimentos...</p>}
+                  {!genTenantSearching && genTenantOptions.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      className="w-full rounded-md px-3 py-2 text-left text-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-primary"
+                      onClick={() => {
+                        setGenTenant(item);
+                        setGenTenantId(item.id);
+                        setGenTenantOptions([]);
+                        setGenTenantError('');
+                      }}
+                    >
+                      <span className="block font-medium">{item.name}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {item.slug}{item.document ? ` · ${item.document}` : ''} · {item.status}
+                      </span>
+                    </button>
+                  ))}
+                  {!genTenantSearching && genTenantSearch.trim().length >= 2 && !genTenantError && genTenantOptions.length === 0 && (
+                    <p className="p-2 text-xs text-muted-foreground">Nenhum resultado. Refine a busca.</p>
+                  )}
+                  {genTenantSearch.trim().length < 2 && (
+                    <p className="p-2 text-xs text-muted-foreground">Digite para pesquisar.</p>
+                  )}
+                </div>
+                {genTenantError && <p role="alert" className="text-xs text-destructive">{genTenantError}</p>}
+              </>
+            )}
+            <input type="hidden" name="billingTenantId" value={genTenantId} required />
           </div>
           <div>
             <Label htmlFor="gen-comp" required>Competência (YYYY-MM)</Label>
@@ -359,6 +463,11 @@ export default function PlatformBillingPage() {
               onChange={(e) => setGenCompetence(e.target.value)}
             />
           </div>
+          {genTenant && (
+            <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs">
+              Confirme antes de executar: {genTenant.name} ({genTenant.slug}) · competência {genCompetence}.
+            </p>
+          )}
           <label className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"

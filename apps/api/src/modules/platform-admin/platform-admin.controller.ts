@@ -111,6 +111,13 @@ export class PlatformAdminController {
 
   /* ---- Tenants & Lojas ---- */
 
+  @Get('tenant-options')
+  @RequirePlatformPermissions(PlatformPermissions.BILLING_MANAGE)
+  @RequirePrivilegedMfa()
+  lookupBillingTenants(@Query('search') search?: string, @Query('limit') limit?: string) {
+    return this.tenantsService.findBillingTenantOptions(search, limit ? Number(limit) : undefined);
+  }
+
   @Get('tenants')
   @RequirePlatformPermissions(PlatformPermissions.TENANTS_VIEW)
   listTenants(
@@ -391,6 +398,22 @@ export class PlatformAdminController {
       this.actor(req),
       grantId,
       body?.reason ?? 'Revogado pelo administrador',
+      req.correlationId,
+    );
+  }
+
+  @Post('support/tenants/:tenantId/owner-inspect')
+  @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_APPROVE)
+  @RequirePrivilegedMfa()
+  inspectTenantAsOwner(
+    @Req() req: any,
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Body() body: unknown,
+  ) {
+    return this.supportService.inspectTenantAsOwner(
+      this.actor(req),
+      tenantId,
+      body,
       req.correlationId,
     );
   }
