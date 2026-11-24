@@ -63,9 +63,12 @@ Só considerar concluído se: pedido e aceite granulados, escrita real de catál
 
 ---
 
-### Consolidação da Entrega (PR #46 — `feat/mvp15b3-assisted-catalog-complete`)
+### Consolidação da Entrega e Estado de Promoção (PR #46 → `main@b54ac246ec17ad9d28dd3737a0e516d4b2c94480`)
 
-- **Migrations consolidadas (ainda não aplicadas ao Supabase Cloud DEV `zuysaglsyixtxszmrlex`, preservado em 40/40):**
+- **PR #46 integrada à `main` (`b54ac246ec17ad9d28dd3737a0e516d4b2c94480`, CI pós-merge `45424941656` `success`)**, preservando integralmente as PRs #43, #44 e #45 (encerradas em seguida).
+- **Migrations aplicadas no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, sincronizado em `42/42` após backup `mvp15b3-pre-20261124-final-121146` validado por restauração isolada):**
   - `#41`: `supabase/migrations/20261124090428_mvp15b3b_consented_catalog_requests.sql` — SHA-256 LF `CEB9B35513D9FCBA9D62656D65F4DB06CDA68BF4DEFE42F6F1AF9DC9C6F3D34D`.
   - `#42`: `supabase/migrations/20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql` — SHA-256 LF `3DF5BE84940D1C2D88CA4C4665152604F36A34702541326710980003A9FB2884`.
+- **Frontends publicados na Vercel Production (`b54ac246`):** `pedehub-admin.vercel.app` (`dpl_Agv8Eh48sNWHkzLNeykFWpH5EnbV`), `pedehub.vercel.app` (`dpl_86xngHiQ769cptoV7r4m7Ws9wVfy`) e `cardapio-pedehub.vercel.app` (`dpl_BcwBbm2kS4Cz8u5nMsu2VLQi8YoC`).
+- **Bloqueio de publicação da API / homologação real em HTTPS:** a API publicada no Dokploy (`api2.kigula.dpdns.org`) opera com `autoDeploy=false` e sem credencial Dokploy nesta sessão, permanecendo no release anterior (`GET /api/platform/assistance/catalog-consent/requests` retornou `404`). Redeploy manual no Dokploy, configuração de `ASSISTED_CATALOG_EDIT_ENABLED=true` + `ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS=<TENANT_TESTE_UUID>` e homologação real em HTTPS permanecem pendentes desse gate.
 - **Endurecimentos finais aplicados na PR #46:** captura de `clock_timestamp()` após espera por locks + revalidação antes do commit em `execute_assisted_catalog_edit_atomic` (sessão, consentimento e entitlement); lease/fencing atômico no worker de limpeza (`claim_catalog_image_cleanup_atomic` e `complete_catalog_image_cleanup_atomic` preservando `claimed_at` como tombstone permanente + trigger `catalog_image_path_claim_guard`) bloqueando exclusão concorrente por lease expirado ou reuso de caminhos; obrigatoriedade de `expectedUpdatedAt` em `catalog.image.upload` e `catalog.image.remove`; tratamento não-destrutivo de resultados ambíguos + recuperação via banco (`recoverCommittedImageUpload`) antes de qualquer limpeza compensatória; suporte opcional a restrição por tenant (`ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS`). Feature flag padrão: `ASSISTED_CATALOG_EDIT_ENABLED=false`.
