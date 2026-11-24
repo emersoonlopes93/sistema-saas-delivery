@@ -349,7 +349,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         let failed = false;
         try {
           const result = await this.db.storage.from('catalog-images').remove([row.object_path]);
-          failed = !!result.error;
+          failed = !result || !!result.error || (result.data !== undefined && !Array.isArray(result.data));
         } catch {
           failed = true;
         }
@@ -452,7 +452,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const { stagedPath: path } = await this.stageCatalogImage(tenantId, productId, file);
     let swapped: { id: string; updated_at?: string } | undefined;
     try { swapped = await this.swapImage(tenantId, productId, product.image_path, path); }
-    catch (failure) { await this.cleanupPath(tenantId, path); throw failure; }
+    catch (failure) {
+      if (
+        failure instanceof BadRequestException ||
+        failure instanceof ConflictException ||
+        failure instanceof ForbiddenException ||
+        failure instanceof NotFoundException
+      ) {
+        await this.cleanupPath(tenantId, path);
+      }
+      throw failure;
+    }
     const completed = await this.db.from('catalog_image_cleanup').update({ state: 'completed', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('object_path', path).eq('state', 'pending');
     if (completed.error) this.fail(completed.error);
     const cleanup = product.image_path ? await this.cleanupPath(tenantId, product.image_path) : null;

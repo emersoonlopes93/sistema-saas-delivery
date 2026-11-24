@@ -1156,15 +1156,20 @@ BEGIN
     END IF;
 
     -- Lock staged cleanup entry FOR UPDATE so concurrent cleanup worker cannot delete
-    -- an image that is being bound, and reject if cleanup worker already claimed it.
+    -- an image that is being bound, and permanently reject any object whose deletion was
+    -- ever initiated (even if an earlier cleanup lease expired or failed and retried).
     SELECT * INTO v_cleanup
     FROM public.catalog_image_cleanup ic
     WHERE ic.tenant_id = v_sess.tenant_id AND ic.object_path = v_staged_path
     FOR UPDATE;
-    IF NOT FOUND OR v_cleanup.state <> 'pending' THEN
+    IF NOT FOUND THEN
       RAISE EXCEPTION 'staged_image_not_registered' USING ERRCODE = '22023';
     END IF;
-    IF v_cleanup.claim_token IS NOT NULL AND v_cleanup.claim_expires_at > clock_timestamp() THEN
+    IF v_cleanup.state <> 'pending'
+       OR v_cleanup.claim_token IS NOT NULL
+       OR v_cleanup.claimed_at IS NOT NULL
+       OR v_cleanup.attempts > 0
+    THEN
       RAISE EXCEPTION 'staged_image_claimed_or_unavailable' USING ERRCODE = 'P0409';
     END IF;
 
@@ -1178,7 +1183,6 @@ BEGIN
     UPDATE public.catalog_image_cleanup ic
     SET state = 'completed',
         claim_token = NULL,
-        claimed_at = NULL,
         claim_expires_at = NULL,
         updated_at = clock_timestamp()
     WHERE ic.id = v_cleanup.id;
@@ -1486,7 +1490,7 @@ BEGIN
       last_error = v_err,
       next_attempt_at = v_now + pg_catalog.make_interval(mins => v_backoff_minutes),
       claim_token = NULL,
-      claimed_at = NULL,
+      claimed_at = COALESCE(v_row.claimed_at, v_now),
       claim_expires_at = NULL,
       updated_at = v_now
   WHERE ic.id = v_row.id;
@@ -1495,7 +1499,44 @@ BEGIN
 END;
 $$;
 
+-- 7. Database guard blocking reuse/binding of any image path whose deletion was initiated
+--    (including expired cleanup leases or retried cleanup rows), across all update paths.
+CREATE FUNCTION public.guard_catalog_image_path_not_claimed()
+RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_ic public.catalog_image_cleanup%ROWTYPE;
+BEGIN
+  IF NEW.image_path IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.image_path IS DISTINCT FROM OLD.image_path)
+  THEN
+    SELECT * INTO v_ic
+    FROM public.catalog_image_cleanup ic
+    WHERE ic.object_path = NEW.image_path
+    FOR UPDATE;
+    IF FOUND AND (
+      v_ic.claim_token IS NOT NULL
+      OR v_ic.claimed_at IS NOT NULL
+      OR v_ic.attempts > 0
+      OR v_ic.state <> 'pending'
+    ) THEN
+      RAISE EXCEPTION 'staged_image_claimed_or_unavailable' USING ERRCODE = 'P0409';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS catalog_image_path_claim_guard ON public.catalog_products;
+CREATE TRIGGER catalog_image_path_claim_guard
+  BEFORE INSERT OR UPDATE OF image_path ON public.catalog_products
+  FOR EACH ROW
+  EXECUTE FUNCTION public.guard_catalog_image_path_not_claimed();
+
 REVOKE ALL ON FUNCTION public._assert_assisted_catalog_entitlement_locked(uuid)
+  FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.guard_catalog_image_path_not_claimed()
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.open_assisted_catalog_edit_session_atomic(uuid,uuid,text,text)
   FROM PUBLIC, anon, authenticated;

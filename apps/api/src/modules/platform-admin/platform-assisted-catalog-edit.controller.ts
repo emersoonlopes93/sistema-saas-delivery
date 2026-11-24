@@ -1,6 +1,6 @@
 import {
-  BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header,
-  Param, ParseUUIDPipe, Post, Query, Req, UploadedFile, UseInterceptors,
+  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header,
+  NotFoundException, Param, ParseUUIDPipe, Post, Query, Req, UnauthorizedException, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { createHash } from 'node:crypto';
@@ -355,10 +355,16 @@ export class PlatformAssistedCatalogEditController {
         correlationId: req.correlationId,
       });
     } catch (err) {
+      const isDeterministicRollback =
+        err instanceof BadRequestException ||
+        err instanceof UnauthorizedException ||
+        err instanceof ForbiddenException ||
+        err instanceof NotFoundException ||
+        err instanceof ConflictException;
       const recovery = await this.consent
         .recoverCommittedImageUpload(ctx.requestId, ctx.tenantId, productId, idempotencyKey, stagedPath, requestHash)
-        .catch(() => ({ committed: false, previousImagePath: null, updated_at: undefined }));
-      if (recovery.committed) {
+        .catch(() => ({ status: 'ambiguous' as const, previousImagePath: null, updated_at: undefined }));
+      if (recovery.status === 'committed') {
         const cleanup = recovery.previousImagePath
           ? await this.catalog.runCleanupForPath(ctx.tenantId, recovery.previousImagePath)
           : { cleanupPending: false };
@@ -368,7 +374,9 @@ export class PlatformAssistedCatalogEditController {
           updated_at: recovery.updated_at,
         };
       }
-      await this.catalog.runCleanupForPath(ctx.tenantId, stagedPath);
+      if (isDeterministicRollback && recovery.status === 'uncommitted') {
+        await this.catalog.runCleanupForPath(ctx.tenantId, stagedPath);
+      }
       throw err;
     }
 

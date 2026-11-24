@@ -170,9 +170,27 @@ export class PlatformAssistedCatalogConsentService {
     }
   }
 
+  private assertTenantAllowedForEdit(tenantId: string): void {
+    const raw = process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS?.trim();
+    if (!raw) return;
+    const allowlist = new Set(raw.split(',').map((s) => s.trim()).filter(Boolean));
+    if (allowlist.size > 0 && !allowlist.has(tenantId)) {
+      throw new ForbiddenException('Edição assistida restrita aos estabelecimentos autorizados neste ambiente.');
+    }
+  }
+
   async openSession(actor: PlatformAuthenticatedUser, requestId: string, correlationId?: string) {
     this.assertEditEnabled();
     this.platformOwner(actor);
+    if (process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS?.trim()) {
+      const { data: reqRow, error: reqErr } = await this.db
+        .from('support_assistance_edit_requests')
+        .select('tenant_id')
+        .eq('id', requestId)
+        .maybeSingle();
+      if (reqErr) this.failure(reqErr);
+      if (reqRow?.tenant_id) this.assertTenantAllowedForEdit(String(reqRow.tenant_id));
+    }
     const handoffCode = generateOpaqueSecret();
     const { data, error } = await this.db.rpc('open_assisted_catalog_edit_session_atomic', {
       p_request_id: requestId,
@@ -269,6 +287,7 @@ export class PlatformAssistedCatalogConsentService {
     if (!row || typeof row.session_id !== 'string') {
       throw new UnauthorizedException('Handoff de edição expirado ou já consumido.');
     }
+    this.assertTenantAllowedForEdit(String(row.tenant_id));
     return {
       sessionToken,
       sessionId: row.session_id,
@@ -311,6 +330,7 @@ export class PlatformAssistedCatalogConsentService {
     if (!row || typeof row.session_id !== 'string') {
       throw new UnauthorizedException('Sessão de edição assistida indisponível.');
     }
+    this.assertTenantAllowedForEdit(String(row.tenant_id));
     return {
       sessionId: row.session_id as string,
       requestId: row.request_id as string,
@@ -366,7 +386,8 @@ export class PlatformAssistedCatalogConsentService {
 
   /**
    * Re-checks PostgreSQL when the RPC response is lost or times out after commit so
-   * compensatory cleanup never deletes a newly bound staged image from Storage.
+   * compensatory cleanup never deletes a newly bound staged image from Storage or an
+   * object whose commit status is still ambiguous.
    */
   async recoverCommittedImageUpload(
     requestId: string,
@@ -375,18 +396,25 @@ export class PlatformAssistedCatalogConsentService {
     idempotencyKey: string,
     stagedPath: string,
     requestHash: string,
-  ): Promise<{ committed: boolean; previousImagePath: string | null; updated_at: unknown }> {
+  ): Promise<{
+    status: 'committed' | 'uncommitted' | 'ambiguous';
+    previousImagePath: string | null;
+    updated_at: unknown;
+  }> {
     const { data: idem, error: idemErr } = await this.db
       .from('support_assistance_edit_idempotency')
       .select('action_code,request_hash,resource_id,response_body')
       .eq('request_id', requestId)
       .eq('idempotency_key', idempotencyKey)
       .maybeSingle();
-    if (!idemErr && idem && idem.action_code === 'catalog.image.upload' && idem.request_hash === requestHash) {
+    if (idemErr) {
+      return { status: 'ambiguous', previousImagePath: null, updated_at: undefined };
+    }
+    if (idem && idem.action_code === 'catalog.image.upload' && idem.request_hash === requestHash) {
       const body = (idem.response_body ?? {}) as Record<string, any>;
       if (idem.resource_id === productId && body.imagePath === stagedPath) {
         return {
-          committed: true,
+          status: 'committed',
           previousImagePath: typeof body.previousImagePath === 'string' ? body.previousImagePath : null,
           updated_at: body.updated_at,
         };
@@ -398,14 +426,17 @@ export class PlatformAssistedCatalogConsentService {
       .eq('tenant_id', tenantId)
       .eq('id', productId)
       .maybeSingle();
-    if (!prodErr && prod && prod.image_path === stagedPath) {
+    if (prodErr) {
+      return { status: 'ambiguous', previousImagePath: null, updated_at: undefined };
+    }
+    if (prod && prod.image_path === stagedPath) {
       return {
-        committed: true,
+        status: 'committed',
         previousImagePath: null,
         updated_at: prod.updated_at,
       };
     }
-    return { committed: false, previousImagePath: null, updated_at: undefined };
+    return { status: 'uncommitted', previousImagePath: null, updated_at: undefined };
   }
 
   async executeAtomicEdit(input: {

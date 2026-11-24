@@ -389,3 +389,75 @@ test('MVP-15B.3-C: CatalogService.cleanupImage uses claim/fencing RPCs when avai
   assert.equal(rpcLog.length, 3);
   assert.equal(rpcLog[1].params.p_claim_token, rpcLog[2].params.p_claim_token);
 });
+
+test('MVP-15B.3-C: ambiguous image upload RPC result never triggers premature deletion & tenant allowlist restricts access', async () => {
+  process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'true';
+  process.env.ASSISTANCE_GATEWAY_SECRET = SECRET;
+  process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS = TENANT_ID;
+
+  const cleaned: string[] = [];
+  const ambigSupabase: any = {
+    getAdminClient: () => ({
+      rpc: async (fn: string) => {
+        if (fn === 'authorize_assisted_catalog_edit_atomic') {
+          return {
+            data: [{
+              session_id: '11111111-1111-4111-8111-111111111111',
+              request_id: '22222222-2222-4222-8222-222222222222',
+              tenant_id: TENANT_ID, tenant_name: 'T', tenant_slug: 't',
+              store_id: STORE_ID, actor_platform_user_id: '33333333-3333-4333-8333-333333333333',
+              approved_by_tenant_user_id: '44444444-4444-4444-8444-444444444444',
+              granted_actions: ['catalog.image.upload'],
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+            }],
+            error: null,
+          };
+        }
+        if (fn === 'execute_assisted_catalog_edit_atomic') {
+          throw new Error('504 Gateway Timeout: upstream still running');
+        }
+        return { data: null, error: null };
+      },
+      from: () => ({
+        select() { return this; },
+        eq() { return this; },
+        maybeSingle: async () => ({ data: null, error: { code: '08006', message: 'connection failure' } }),
+      }),
+    }),
+  };
+  const stagedPath = `${TENANT_ID}/${PROD_ID}/ambig-1.png`;
+  const ambigCtrl = new PlatformAssistedCatalogEditController(
+    new PlatformAssistanceService(ambigSupabase),
+    new PlatformAssistedCatalogConsentService(ambigSupabase),
+    {
+      get: async () => ({ id: PROD_ID, status: 'draft', image_path: null }),
+      stageCatalogImage: async () => ({ stagedPath }),
+      runCleanupForPath: async (_t: string, p: string) => { cleaned.push(p); return { cleanupPending: false }; },
+    } as any,
+    { getEntitlements: async () => ({ accessLevel: 'full', activeModules: ['catalog'] }) } as any,
+    { getStatus: async () => ({ status: 'open' }) } as any,
+    ambigSupabase,
+  );
+  const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+  await assert.rejects(
+    () => ambigCtrl.uploadImage(
+      { headers: { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}`, 'x-idempotency-key': IDEM_KEY, 'x-expected-updated-at': '2026-11-24T10:00:00.000Z' } },
+      PROD_ID,
+      { buffer: pngHeader, originalname: 'foto.png', mimetype: 'image/png' },
+    ),
+    Error,
+  );
+  // Ambiguous result MUST NOT delete staged file immediately (delayed outbox handles it safely later)
+  assert.deepEqual(cleaned, []);
+
+  // Tenant allowlist denies non-allowlisted tenants even when ASSISTED_CATALOG_EDIT_ENABLED=true
+  process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  try {
+    await assert.rejects(
+      () => ambigCtrl.context({ headers: { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}` } }),
+      ForbiddenException,
+    );
+  } finally {
+    delete process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS;
+  }
+});
