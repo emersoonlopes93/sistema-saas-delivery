@@ -1,9 +1,10 @@
 # MVP-10.5 — 99Food Financial API v3 (Hardening Integral e Governança)
 
 > **Estado real em 24/11/2026:**
-> - **Código consolidado na branch `feat/mvp10-5-99food-financial-complete`** (hardening completo sobre a fundação #38 já presente na `main`).
-> - **Banco Cloud DEV (`zuysaglsyixtxszmrlex`):** permanece em **42/42 migrations** (com `#38` aplicada e **0 conexões autorizadas / 0 execuções**). A **Migration #43 (`supabase/migrations/20261124160000_mvp10_5_99food_financial_hardening.sql`, SHA-256 LF `2C38D9A228D2F947596614985D9A8EAB72126B30613B72435D57AA431649CB9B`)** foi validada do zero (43 migrations + concorrência real multi-conexão + E2E real completo) em **PostgreSQL 17.11 descartável** (`node scripts/mvp10-5-financial-audit.cjs` → `MVP10_5_FINANCIAL_AUDIT_PASS` e `node scripts/mvp10-5-real-api-e2e.cjs` → `MVP10_5_REAL_API_E2E_PASS`) e aguarda gate independente de autorização no Supabase DEV.
-> - **Homologação externa real:** **PENDENTE (Gate G0–G6)**. Nenhuma chamada real à Financial API v3 da 99Food foi executada e todas as flags financeiras permanecem desabilitadas (`false`) por padrão.
+> - **Implementação concluída e integrada:** PR #47 integrada na `main` (`0059b3b35151d156b9dcd91d8c436e8f87b5480f`), CI pré-merge (`45509960978`) e CI pós-merge (`45511986258`) verdes.
+> - **Banco Cloud DEV (`zuysaglsyixtxszmrlex`):** **43/43 migrations sincronizadas** (`node scripts/migration-gate.cjs --target=dev`), após backup lógico (`Sistema-SaaS-PRO-20261124-2031`) e restauração isolada aprovada (`mismatches: []`). **Migration #43 (`20261124160000_mvp10_5_99food_financial_hardening.sql`, SHA-256 LF `2C38D9A228D2F947596614985D9A8EAB72126B30613B72435D57AA431649CB9B`)** aplicada com `0` conexões autorizadas e `0` execuções financeiras.
+> - **Publicação passiva:** frontends Vercel (`platform-admin`, `pedehub-platform-admin`, `sistema-saas-delivery-storefront`) publicados em `success`; **deploy passivo da API no Dokploy pendente** (a ser executado pelo conector do ChatGPT preservando `INTEGRATIONS_WORKER_ENABLED`/polling/webhooks operacionais).
+> - **Homologação externa real e sincronização automática:** **PENDENTES / BLOQUEADAS** (`NINE9FOOD_FINANCIAL_API_ENABLED=false`, `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false`, `NINE9FOOD_FINANCIAL_WORKER_ENABLED=false`). Conexão piloto identificada em leitura: **Kigula Delivery** (`tenantId=bcef8278-6f97-4771-9aca-eca443e956c7`, `storeId=0fb3ab67-2203-46b8-96d6-4b066506bfcc`, `connectionId=bd21c6e1-42c5-4cfb-a2ad-67b76b691e0d`, `externalStoreId=5764608533723874210`).
 
 ---
 
