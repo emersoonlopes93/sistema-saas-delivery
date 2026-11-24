@@ -7,13 +7,13 @@ import {
   decideAssistedCatalogEditSchema,
   assistedCatalogEditGrantSchema,
   assistedCatalogEditSessionSchema,
-  assessAssistedCatalogEditApproval,
+  assessAssistedCatalogEditDecision,
   assessAssistedCatalogEditAccess,
   type AssistedCatalogEditAction,
 } from './assisted-catalog-edit.js';
 
 const assessApprovalUntrusted = (value: unknown) =>
-  assessAssistedCatalogEditApproval(value as Parameters<typeof assessAssistedCatalogEditApproval>[0]);
+  assessAssistedCatalogEditDecision(value as Parameters<typeof assessAssistedCatalogEditDecision>[0]);
 const assessAccessUntrusted = (value: unknown) =>
   assessAssistedCatalogEditAccess(value as Parameters<typeof assessAssistedCatalogEditAccess>[0]);
 
