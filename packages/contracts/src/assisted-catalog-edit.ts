@@ -229,7 +229,8 @@ export function assessAssistedCatalogEditAccess(input: {
       op.resourceTenantId !== op.tenantId || op.resourceStoreId !== null) {
     return DENY('scope_mismatch');
   }
-  if (grant.approverTenantRole !== 'owner' && grant.approverTenantRole !== 'admin') {
+  if (grant.approvedByTenantUserId === platformActorId ||
+      (grant.approverTenantRole !== 'owner' && grant.approverTenantRole !== 'admin')) {
     return DENY('invalid_consent');
   }
   if (grant.approvedActions.some(a => !grant.requestedActions.includes(a)) ||
