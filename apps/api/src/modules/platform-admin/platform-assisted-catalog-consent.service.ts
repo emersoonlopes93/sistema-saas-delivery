@@ -78,7 +78,7 @@ export class PlatformAssistedCatalogConsentService {
     });
     if (error) this.failure(error);
     const row = this.row(result);
-    return { id: row.request_id, status: row.status, createdAt: row.created_at };
+    return { id: row.request_id, status: row.request_state, createdAt: row.request_created_at };
   }
 
   async listForPlatform(actor: PlatformAuthenticatedUser, rawStatus?: string) {
@@ -136,7 +136,7 @@ export class PlatformAssistedCatalogConsentService {
     });
     if (error) this.failure(error);
     const row = this.row(data);
-    return { id: row.request_id, status: row.status, decidedAt: row.decision_at, expiresAt: row.expires_at };
+    return { id: row.request_id, status: row.request_state, decidedAt: row.decision_timestamp, expiresAt: row.grant_expires_at };
   }
 
   async revoke(
