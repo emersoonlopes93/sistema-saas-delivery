@@ -256,6 +256,19 @@ export interface Parsed99FoodInboundEvent {
   rawPayload: Record<string, unknown>;
 }
 
+export function readNine9FoodPlatformCredentials(): Nine9FoodPlatformCredentials {
+  const appId =
+    process.env.NINE9FOOD_APP_ID?.trim() ||
+    process.env.MARKETPLACE_99FOOD_APP_ID?.trim() ||
+    process.env.NINE9FOOD_CLIENT_ID?.trim() ||
+    null;
+  const appSecret =
+    process.env.NINE9FOOD_CLIENT_SECRET?.trim() ||
+    process.env.MARKETPLACE_99FOOD_CLIENT_SECRET?.trim() ||
+    null;
+  return { appId, appSecret };
+}
+
 /**
  * Adaptador oficial Hub -> 99Food Open Platform (`https://openapi.99food.com`).
  *
@@ -268,16 +281,7 @@ export class Nine9FoodAdapter {
   private readonly defaultBaseUrl = 'https://openapi.99food.com';
 
   getPlatformCredentials(): Nine9FoodPlatformCredentials {
-    const appId =
-      process.env.NINE9FOOD_APP_ID?.trim() ||
-      process.env.MARKETPLACE_99FOOD_APP_ID?.trim() ||
-      process.env.NINE9FOOD_CLIENT_ID?.trim() ||
-      null;
-    const appSecret =
-      process.env.NINE9FOOD_CLIENT_SECRET?.trim() ||
-      process.env.MARKETPLACE_99FOOD_CLIENT_SECRET?.trim() ||
-      null;
-    return { appId, appSecret };
+    return readNine9FoodPlatformCredentials();
   }
 
   hasPlatformCredentials(): boolean {

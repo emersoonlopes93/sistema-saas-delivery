@@ -91,12 +91,18 @@ export interface Nine9FoodFinancialSettlementRevisionDto {
 export const nine9FoodApiVsXlsxComparisonQuerySchema = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  connectionId: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).max(50_000).optional(),
 });
 export type Nine9FoodApiVsXlsxComparisonQuery = z.infer<typeof nine9FoodApiVsXlsxComparisonQuerySchema>;
 
-export type Nine9FoodComparisonStatus = 'matched' | 'monetary_divergence' | 'api_only' | 'xlsx_only';
+export type Nine9FoodComparisonStatus =
+  | 'matched'
+  | 'monetary_divergence'
+  | 'api_only'
+  | 'xlsx_only'
+  | 'ambiguous_correlation';
 
 export interface Nine9FoodApiVsXlsxComparisonItemDto {
   externalOrderId: string;
@@ -109,13 +115,21 @@ export interface Nine9FoodApiVsXlsxComparisonItemDto {
   hasApiRevision: boolean;
   maxApiRevision: number;
   maxDocRevision: number;
-  apiGrossCents: number;
+  apiGrossCents: number | null;
+  apiFeesCents?: number | null;
   apiCommissionCents: number;
+  apiRefundCents?: number | null;
+  apiAdjustmentCents?: number | null;
   apiNetCents: number;
-  xlsxGrossCents: number;
-  xlsxFeesCents: number;
+  xlsxGrossCents: number | null;
+  xlsxFeesCents: number | null;
+  xlsxRefundCents?: number | null;
+  xlsxAdjustmentCents?: number | null;
   xlsxNetCents: number;
   netDeltaCents: number;
+  feesDeltaCents?: number | null;
+  missingComponents?: string[];
+  ambiguityReason?: string | null;
   eventAt: string | null;
 }
 
@@ -127,12 +141,14 @@ export interface Nine9FoodApiVsXlsxComparisonResponse {
     monetaryDivergenceCount: number;
     apiOnlyCount: number;
     xlsxOnlyCount: number;
+    ambiguousCorrelationCount?: number;
     unlinkedOrderCount: number;
     revisedApiOrdersCount: number;
     totalApiNetCents: number;
     totalXlsxNetCents: number;
     totalDeltaCents: number;
     xlsxStatementsCount: number;
+    overlappingXlsxStatements?: boolean;
     incompleteXlsxPeriod: boolean;
   };
   items: Nine9FoodApiVsXlsxComparisonItemDto[];
@@ -170,6 +186,9 @@ export interface PlatformNine9FoodFinancialConnectionDto {
   operationalEnabled: boolean;
   externalStoreId: string | null;
   financialProviderShopId: string | null;
+  authorizedEnvironment?: 'sandbox' | 'production' | null;
+  authorizedExternalStoreId?: string | null;
+  authorizedAppId?: string | null;
   financialApiEnabled: boolean;
   financialApiAuthorized: boolean;
   financialContractVersion: string | null;
@@ -188,11 +207,14 @@ export interface PlatformNine9FoodFinancialAuthorizationAuditDto {
   connectionId: string;
   tenantId: string;
   storeId: string;
-  action: 'authorized' | 'revoked' | 'contract_updated';
+  action: 'authorized' | 'revoked' | 'contract_updated' | 'auto_invalidated_identity_change';
   contractVersion: string;
+  authorizedEnvironment?: 'sandbox' | 'production' | null;
+  authorizedExternalStoreId?: string | null;
+  authorizedAppId?: string | null;
   externalEvidenceRef: string;
   reason: string;
-  actorPlatformUserId: string;
+  actorPlatformUserId: string | null;
   correlationId: string | null;
   previousState: Record<string, unknown> | null;
   newState: Record<string, unknown>;

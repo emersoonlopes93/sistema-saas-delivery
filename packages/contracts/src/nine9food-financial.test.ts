@@ -20,15 +20,27 @@ test('nine9foodFinancialSyncRequestSchema validates date ordering', () => {
   assert.equal(inverted.success, false);
 });
 
-test('nine9foodFinancialPreferenceRequestSchema only accepts tenant preference, never financialApiAuthorized', () => {
+test('nine9foodFinancialPreferenceRequestSchema only accepts tenant preference, never financialApiAuthorized or financialContractVersion', () => {
   const ok = nine9foodFinancialPreferenceRequestSchema.safeParse({
     financialApiEnabled: true,
-    financialContractVersion: 'v3',
   });
   assert.equal(ok.success, true);
   if (ok.success) {
     assert.equal('financialApiAuthorized' in ok.data, false);
+    assert.equal('financialContractVersion' in ok.data, false);
   }
+
+  const withVersion = nine9foodFinancialPreferenceRequestSchema.safeParse({
+    financialApiEnabled: true,
+    financialContractVersion: 'v3',
+  });
+  assert.equal(withVersion.success, false);
+
+  const withAuthorized = nine9foodFinancialPreferenceRequestSchema.safeParse({
+    financialApiEnabled: true,
+    financialApiAuthorized: true,
+  });
+  assert.equal(withAuthorized.success, false);
 });
 
 test('nine9foodFinancialListQuerySchema validates orderType and booleans', () => {

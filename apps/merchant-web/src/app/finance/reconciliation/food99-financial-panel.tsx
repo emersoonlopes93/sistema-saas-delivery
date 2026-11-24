@@ -55,7 +55,12 @@ const COMPARISON_STATUS_LABELS: Record<string, { label: string; variant: 'defaul
   monetary_divergence: { label: 'Divergência de valor', variant: 'destructive' },
   api_only: { label: 'Somente na API', variant: 'outline' },
   xlsx_only: { label: 'Somente na Planilha XLSX', variant: 'outline' },
+  ambiguous_correlation: { label: 'Correlação ambígua', variant: 'destructive' },
 };
+
+function formatOptionalCentsBRL(cents: number | null | undefined): string {
+  return cents === null || cents === undefined ? 'Ausente' : formatCentsBRL(cents);
+}
 
 export function Food99FinancialPanel() {
   const { tenantId, storeId, can } = useMerchantAdmin();
@@ -211,7 +216,7 @@ export function Food99FinancialPanel() {
     setActionMessage(null);
     setError(null);
     try {
-      const res = await apiClient<{ coalesced: boolean; runId: string; status: string }>(
+      const res = await apiClient<{ coalesced: boolean; runId: string; status: string; executedInline?: boolean }>(
         '/finance/marketplaces/99food/sync',
         {
           method: 'POST',
@@ -225,9 +230,11 @@ export function Food99FinancialPanel() {
         },
       );
       setActionMessage(
-        res.coalesced
-          ? `Execução coalescida na fila durável (ID ${res.runId.slice(0, 8)}).`
-          : `Sincronização financeira 99Food enfileirada (ID ${res.runId.slice(0, 8)}).`,
+        res.executedInline && res.status === 'completed'
+          ? `Sincronização financeira 99Food executada com sucesso (ID ${res.runId.slice(0, 8)}).`
+          : res.coalesced
+            ? `Execução coalescida na fila durável (ID ${res.runId.slice(0, 8)}).`
+            : `Sincronização financeira 99Food enfileirada (ID ${res.runId.slice(0, 8)}).`,
       );
       setReloadSeq((s) => s + 1);
     } catch (err) {
@@ -622,14 +629,14 @@ export function Food99FinancialPanel() {
             </div>
           </div>
           <div className="rounded-lg border bg-amber-50/40 p-3">
-            <div className="text-xs text-muted-foreground">Confirmado em Banco</div>
+            <div className="text-xs text-muted-foreground">Recebimento Declarado (Manual)</div>
             <div className="mt-1 text-lg font-semibold" data-testid="food99-kpi-bank">
               {formatCentsBRL(reconData?.summary.confirmedBankCents ?? 0)}
             </div>
             <div className="text-xs text-amber-800">
               {(reconData?.summary.confirmedSettlementCount ?? 0) > 0
-                ? `${reconData?.summary.confirmedSettlementCount} confirmado(s) manualmente`
-                : 'Requer evidência bancária (extrato/OFX)'}
+                ? `${reconData?.summary.confirmedSettlementCount} declarado(s) pelo lojista · sem efeito automático no Caixa/DRE`
+                : 'Declaração manual do lojista (sem comprovação bancária automática)'}
             </div>
           </div>
         </div>
@@ -991,7 +998,15 @@ export function Food99FinancialPanel() {
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5 text-xs">
+            {comparisonData?.summary.overlappingXlsxStatements && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                Atenção: foram detectados múltiplos relatórios XLSX sobrepostos no período. Pedidos
+                com componentes conflitantes permanecem marcados como “Correlação ambígua” e não são
+                deduplicados automaticamente.
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-6 text-xs">
               <div className="rounded border p-3">
                 <div className="text-muted-foreground">Conciliados</div>
                 <div className="mt-1 text-base font-semibold">
@@ -1002,6 +1017,12 @@ export function Food99FinancialPanel() {
                 <div className="text-muted-foreground">Divergências Monetárias</div>
                 <div className="mt-1 text-base font-semibold text-red-600">
                   {comparisonData?.summary.monetaryDivergenceCount ?? 0}
+                </div>
+              </div>
+              <div className="rounded border p-3">
+                <div className="text-muted-foreground">Correlação Ambígua</div>
+                <div className="mt-1 text-base font-semibold text-amber-700">
+                  {comparisonData?.summary.ambiguousCorrelationCount ?? 0}
                 </div>
               </div>
               <div className="rounded border p-3">
@@ -1035,10 +1056,12 @@ export function Food99FinancialPanel() {
                     <tr>
                       <th className="p-2">Pedido Externo</th>
                       <th className="p-2">Status Comparativo</th>
+                      <th className="p-2 text-right">Bruto API / XLSX</th>
+                      <th className="p-2 text-right">Taxas API / XLSX</th>
                       <th className="p-2 text-right">Líquido API</th>
                       <th className="p-2 text-right">Líquido XLSX</th>
                       <th className="p-2 text-right">Diferença</th>
-                      <th className="p-2">Revisão API</th>
+                      <th className="p-2">Observação</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -1053,17 +1076,33 @@ export function Food99FinancialPanel() {
                           <td className="p-2">
                             <Badge variant={badgeCfg.variant}>{badgeCfg.label}</Badge>
                           </td>
+                          <td className="p-2 text-right">
+                            {formatOptionalCentsBRL(item.apiGrossCents)} /{' '}
+                            {formatOptionalCentsBRL(item.xlsxGrossCents)}
+                          </td>
+                          <td className="p-2 text-right">
+                            {formatOptionalCentsBRL(item.apiFeesCents ?? Math.abs(item.apiCommissionCents))} /{' '}
+                            {formatOptionalCentsBRL(item.xlsxFeesCents)}
+                          </td>
                           <td className="p-2 text-right">{formatCentsBRL(item.apiNetCents)}</td>
                           <td className="p-2 text-right">{formatCentsBRL(item.xlsxNetCents)}</td>
                           <td
                             className={`p-2 text-right font-medium ${
-                              item.netDeltaCents !== 0 ? 'text-red-600' : 'text-muted-foreground'
+                              item.netDeltaCents !== 0 || (item.feesDeltaCents ?? 0) !== 0
+                                ? 'text-red-600'
+                                : 'text-muted-foreground'
                             }`}
                           >
                             {formatCentsBRL(item.netDeltaCents)}
                           </td>
-                          <td className="p-2">
-                            {item.hasApiRevision ? `Revisado (v${item.maxApiRevision})` : 'Original'}
+                          <td className="p-2 text-muted-foreground">
+                            {item.ambiguityReason
+                              ? `Ambiguidade: ${item.ambiguityReason}`
+                              : item.missingComponents && item.missingComponents.length > 0
+                                ? `Ausente: ${item.missingComponents.join(', ')}`
+                                : item.hasApiRevision
+                                  ? `Revisado (v${item.maxApiRevision})`
+                                  : 'Original'}
                           </td>
                         </tr>
                       );
@@ -1123,8 +1162,8 @@ export function Food99FinancialPanel() {
       <ModalForm
         open={Boolean(confirmModalSettlement)}
         onOpenChange={(open) => !open && setConfirmModalSettlement(null)}
-        title="Confirmar Repasse 99Food em Banco"
-        description="Registra a evidência bancária manual (extrato/OFX/TED/Pix). Não altera o saldo histórico do provedor sem revisão e exige conta de destino explícita."
+        title="Registrar Recebimento Declarado do Repasse 99Food"
+        description="Registra apenas a evidência declarada pelo lojista (extrato/OFX/TED/Pix) vinculada a uma conta de destino. Não constitui validação bancária automática e não gera lançamentos automáticos no Caixa, DRE ou Ledger."
         submitLabel="Confirmar Recebimento"
         isLoading={submitting}
         onSubmit={handleConfirmBankReceipt}

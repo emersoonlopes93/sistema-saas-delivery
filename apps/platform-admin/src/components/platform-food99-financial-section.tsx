@@ -221,7 +221,13 @@ export function PlatformFood99FinancialSection({
                   <div>
                     {conn.financialApiAuthorized ? (
                       <span>
-                        Contrato {conn.financialContractVersion ?? 'v3'} · Evidência:{' '}
+                        Contrato {conn.financialContractVersion ?? 'v3'} · Vínculo:{' '}
+                        <strong>
+                          {conn.authorizedEnvironment ?? conn.environment} / loja{' '}
+                          {conn.authorizedExternalStoreId ?? conn.externalStoreId ?? '—'}
+                          {conn.authorizedAppId ? ` / app ${conn.authorizedAppId}` : ''}
+                        </strong>{' '}
+                        · Evidência:{' '}
                         <strong>{conn.financialApiAuthorizationEvidenceRef ?? '—'}</strong> · Em{' '}
                         {conn.financialApiAuthorizedAt
                           ? new Date(conn.financialApiAuthorizedAt).toLocaleString('pt-BR')
@@ -301,7 +307,14 @@ export function PlatformFood99FinancialSection({
                             className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-1.5 last:border-0"
                           >
                             <span>
-                              <Badge variant={item.action === 'revoked' ? 'destructive' : 'secondary'}>
+                              <Badge
+                                variant={
+                                  item.action === 'revoked' ||
+                                  item.action === 'auto_invalidated_identity_change'
+                                    ? 'destructive'
+                                    : 'secondary'
+                                }
+                              >
                                 {item.action}
                               </Badge>{' '}
                               · Contrato {item.contractVersion} · Evidência: {item.externalEvidenceRef} ·{' '}

@@ -4,7 +4,30 @@ import {
   Food99FinancialAuthError,
   Food99FinancialTokenCredentials,
   Food99FinancialTokenService,
+  validateTrustedFinancialUrl,
 } from './food99-financial-token.service.js';
+
+export function resolveTrustedFinancialBaseUrl(
+  environment: 'sandbox' | 'production',
+  productionFallback = 'https://openapi.99food.com',
+): string {
+  if (environment === 'sandbox') {
+    const sandboxUrl =
+      process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL?.trim() ||
+      process.env.NINE9FOOD_SANDBOX_BASE_URL?.trim();
+    if (!sandboxUrl) {
+      throw new Food99FinancialApiError(
+        'FINANCIAL_SANDBOX_URL_REQUIRED',
+        'Ambiente sandbox da Financial API 99Food exige NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL ou NINE9FOOD_SANDBOX_BASE_URL configurado (nunca usa URL de produção).',
+        false,
+      );
+    }
+    return validateTrustedFinancialUrl(sandboxUrl, 'sandbox');
+  }
+
+  const prodUrl = process.env.NINE9FOOD_FINANCIAL_API_BASE_URL?.trim() || productionFallback;
+  return validateTrustedFinancialUrl(prodUrl, 'production');
+}
 
 const FINANCIAL_IDENTIFIER_FIELDS = new Set([
   'orderId',
@@ -185,7 +208,7 @@ export function parseFood99FinancialCents(raw: unknown): number | null {
         false,
       );
     }
-    return raw;
+    return raw === 0 ? 0 : raw;
   }
   const text = String(raw).trim();
   if (!text) return null;
@@ -278,7 +301,7 @@ export interface FetchPagedResult {
 
 @Injectable()
 export class Food99FinancialClientService {
-  constructor(private readonly tokenService: Food99FinancialTokenService) {}
+  constructor(private readonly tokenService: Food99FinancialTokenService) { }
 
   async fetchBillDetailPage(params: {
     credentials: Food99FinancialTokenCredentials;
@@ -330,11 +353,21 @@ export class Food99FinancialClientService {
       page_size: pageSize,
     };
 
-    let token = await this.tokenService.getAccessToken(params.credentials, {
+    const trustedBaseUrl = validateTrustedFinancialUrl(
+      params.credentials.baseUrl,
+      params.credentials.environment ?? 'production',
+    );
+    const trustedCreds: Food99FinancialTokenCredentials = {
+      ...params.credentials,
+      baseUrl: trustedBaseUrl,
+      environment: params.credentials.environment ?? 'production',
+    };
+
+    let token = await this.tokenService.getAccessToken(trustedCreds, {
       timeoutMs: params.timeoutMs,
     });
 
-    const url = `${params.credentials.baseUrl.replace(/\/$/, '')}${params.endpointPath}`;
+    const url = `${trustedBaseUrl}${params.endpointPath}`;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
@@ -343,6 +376,7 @@ export class Food99FinancialClientService {
       try {
         const response = await fetch(url, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
@@ -355,7 +389,7 @@ export class Food99FinancialClientService {
 
         if (response.status === 401 && attempt === 0) {
           this.tokenService.clearCache();
-          token = await this.tokenService.getAccessToken(params.credentials, {
+          token = await this.tokenService.getAccessToken(trustedCreds, {
             forceRefresh: true,
             timeoutMs: params.timeoutMs,
           });

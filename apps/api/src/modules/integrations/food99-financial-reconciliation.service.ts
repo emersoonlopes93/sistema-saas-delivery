@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -30,6 +31,7 @@ import {
   Nine9FoodFinancialSyncRunDto,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { resolveStoreTimezone } from '../../core/utils/timezone.js';
 import {
   getNine9FoodFinancialRuntimeConfig,
   planFinancialSync,
@@ -39,6 +41,7 @@ import {
   Food99FinancialClientService,
   computePayloadSha256,
   parseFood99FinancialCents,
+  resolveTrustedFinancialBaseUrl,
   sanitizeFood99ErrorMessage,
   sanitizeFood99FinancialPayload,
   splitFood99FinancialBackfill,
@@ -283,6 +286,14 @@ function mapRpcError(error: { message?: string; code?: string }): never {
       'Autorização financeira 99Food revogada durante a execução.',
     );
   }
+  if (
+    msg.includes('financial_entitlement_denied') ||
+    msg.includes('financial_tenant_or_store_inactive')
+  ) {
+    throw new ForbiddenException(
+      'Assinatura/entitlement financeiro ou vínculo ativo da loja indisponível.',
+    );
+  }
   if (msg.includes('integration_connection_not_found')) {
     throw new NotFoundException('Conexão 99Food não encontrada para esta loja.');
   }
@@ -321,16 +332,23 @@ export class Food99FinancialReconciliationService {
   }
 
   private getFinancialBaseUrl(environment: 'sandbox' | 'production'): string {
-    const override = process.env.NINE9FOOD_FINANCIAL_API_BASE_URL?.trim();
-    if (override) return override.replace(/\/$/, '');
-    return this.nine9Food.getBaseUrl(environment);
+    try {
+      const productionFallback =
+        environment === 'production' ? this.nine9Food.getBaseUrl('production') : 'https://openapi.99food.com';
+      return resolveTrustedFinancialBaseUrl(environment, productionFallback);
+    } catch (err) {
+      if (err instanceof Food99FinancialAuthError) {
+        throw new Food99FinancialApiError(err.code, err.message, err.retryable);
+      }
+      throw err;
+    }
   }
 
   private async resolveConnection(tenantId: string, storeId: string, connectionId?: string) {
     let query = this.db
       .from('integration_connections')
       .select(
-        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,financial_provider_shop_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
+        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,client_id,financial_provider_shop_id,financial_authorized_environment,financial_authorized_external_store_id,financial_authorized_app_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -350,13 +368,21 @@ export class Food99FinancialReconciliationService {
   private async getStoreTimezone(tenantId: string, storeId: string): Promise<string> {
     const { data } = await this.db
       .from('stores')
-      .select('timezone')
+      .select('settings')
       .eq('tenant_id', tenantId)
       .eq('id', storeId)
       .maybeSingle();
-    return typeof data?.timezone === 'string' && data.timezone.trim()
-      ? data.timezone.trim()
-      : 'America/Sao_Paulo';
+    const rawSettings =
+      data?.settings && typeof data.settings === 'object'
+        ? (data.settings as Record<string, unknown>)
+        : null;
+    const rawTz =
+      typeof rawSettings?.timezone === 'string' && rawSettings.timezone.trim()
+        ? rawSettings.timezone.trim()
+        : typeof (data as any)?.timezone === 'string' && String((data as any).timezone).trim()
+          ? String((data as any).timezone).trim()
+          : undefined;
+    return resolveStoreTimezone(rawTz).timezone;
   }
 
   async getStatus(
@@ -470,7 +496,6 @@ export class Food99FinancialReconciliationService {
       .from('integration_connections')
       .update({
         financial_api_enabled: input.financialApiEnabled,
-        financial_contract_version: input.financialContractVersion ?? conn.financial_contract_version ?? null,
       })
       .eq('id', conn.id)
       .eq('tenant_id', tenantId)
@@ -548,7 +573,24 @@ export class Food99FinancialReconciliationService {
     });
 
     if (error) mapRpcError(error);
-    return data as { coalesced: boolean; runId: string; status: string };
+    const enqueued = data as { coalesced: boolean; runId: string; status: string };
+
+    // Se o worker em background estiver desabilitado, executa imediatamente sob o mesmo
+    // mecanismo de lease/fencing para que a solicitação manual não fique presa em 'pending'.
+    if (!runtime.workerEnabled && enqueued?.runId && enqueued.status === 'pending') {
+      const inlineRes = await this.processNextSyncRun('manual-inline', enqueued.runId);
+      return {
+        coalesced: Boolean(enqueued.coalesced),
+        runId: enqueued.runId,
+        status: inlineRes.claimed && inlineRes.status ? inlineRes.status : enqueued.status,
+        executedInline: true,
+      };
+    }
+
+    return {
+      ...enqueued,
+      executedInline: false,
+    };
   }
 
   async enqueueOrderActivityAutoSync(
@@ -704,6 +746,30 @@ export class Food99FinancialReconciliationService {
     return this.executeClaimedRun(run, runtime);
   }
 
+  private async assertRunAuthorizedForHttp(
+    run: ClaimedFinancialSyncRun,
+    environment: 'sandbox' | 'production',
+    appId: string,
+    contractVersion: string | null,
+  ): Promise<void> {
+    const { data, error } = await this.db.rpc('assert_99food_financial_run_active', {
+      p_run_id: run.id,
+      p_lease_token: run.leaseToken,
+      p_expected_environment: environment,
+      p_expected_external_store_id: run.externalStoreId,
+      p_expected_app_id: appId,
+      p_expected_contract_version: contractVersion,
+    });
+    if (error) {
+      mapRpcError(error);
+    }
+    if (!data?.active) {
+      throw new Food99LeaseLostError(
+        'Execução financeira bloqueada antes de chamar o provedor (revogada ou expirada).',
+      );
+    }
+  }
+
   private async executeClaimedRun(
     run: ClaimedFinancialSyncRun,
     runtime: ReturnType<typeof getNine9FoodFinancialRuntimeConfig>,
@@ -734,11 +800,23 @@ export class Food99FinancialReconciliationService {
         );
       }
 
-      const environment = conn.environment === 'sandbox' ? 'sandbox' : 'production';
+      if (conn.financial_authorized_app_id && String(conn.financial_authorized_app_id) !== appId) {
+        throw new Food99FinancialAuthError(
+          'FINANCIAL_APP_IDENTITY_MISMATCH',
+          'Identificador do aplicativo 99Food diverge da autorização registrada no Control Plane.',
+          false,
+        );
+      }
+
+      const environment: 'production' | 'sandbox' = conn.environment === 'sandbox' ? 'sandbox' : 'production';
+      const expectedContractVersion = conn.financial_contract_version
+        ? String(conn.financial_contract_version)
+        : null;
       const credentials = {
         appId,
         appSecret,
         baseUrl: this.getFinancialBaseUrl(environment),
+        environment,
       };
 
       const windows = splitFood99FinancialBackfill(run.startDate, run.endDate);
@@ -762,12 +840,14 @@ export class Food99FinancialReconciliationService {
         if (endpoint === 'bill_detail') {
           let hasMore = true;
           while (hasMore) {
+            await this.assertRunAuthorizedForHttp(run, environment, appId, expectedContractVersion);
+            const fetchedPageNo = pageNo;
             const page = await this.client.fetchBillDetailPage({
               credentials,
               acceptorCode: run.externalStoreId,
               startDate: win.startDate,
               endDate: win.endDate,
-              pageNo,
+              pageNo: fetchedPageNo,
               pageSize: runtime.pageSize,
               timeoutMs: runtime.httpTimeoutMs,
             });
@@ -803,6 +883,8 @@ export class Food99FinancialReconciliationService {
               runtime.leaseSeconds,
               {
                 window: `${win.startDate}:${win.endDate}`,
+                pageKey: `bill_detail:${windowIdx}:${fetchedPageNo}`,
+                pageReceivedCount: page.items.length,
                 deltaBillReceived: billReceived - savedBillReceived,
                 deltaBillUpserted: billUpserted - savedBillUpserted,
               },
@@ -817,12 +899,14 @@ export class Food99FinancialReconciliationService {
         if (endpoint === 'settlements') {
           let hasMore = true;
           while (hasMore) {
+            await this.assertRunAuthorizedForHttp(run, environment, appId, expectedContractVersion);
+            const fetchedPageNo = pageNo;
             const page = await this.client.fetchSettlementPage({
               credentials,
               acceptorCode: run.externalStoreId,
               startDate: win.startDate,
               endDate: win.endDate,
-              pageNo,
+              pageNo: fetchedPageNo,
               pageSize: runtime.pageSize,
               timeoutMs: runtime.httpTimeoutMs,
             });
@@ -866,6 +950,8 @@ export class Food99FinancialReconciliationService {
               runtime.leaseSeconds,
               {
                 window: `${win.startDate}:${win.endDate}`,
+                pageKey: `settlements:${windowIdx}:${fetchedPageNo}`,
+                pageReceivedCount: page.items.length,
                 deltaSettlementsReceived: settlementsReceived - savedSetReceived,
                 deltaSettlementsUpserted: settlementsUpserted - savedSetUpserted,
                 deltaDiscrepancies: discrepancies - savedDisc,
@@ -962,6 +1048,7 @@ export class Food99FinancialReconciliationService {
           p_error_message: message,
           p_retryable: retryable,
           p_retry_delay_seconds: retryDelaySeconds,
+          p_retry_target_status: runtime.workerEnabled ? 'pending' : 'failed',
         },
       );
 
@@ -1791,6 +1878,7 @@ export class Food99FinancialReconciliationService {
     const { data, error } = await this.db.rpc('get_99food_api_vs_xlsx_comparison', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
+      p_connection_id: query.connectionId ?? null,
       p_start_ts: startTs,
       p_end_ts: endTs,
       p_start_date: query.startDate ?? null,

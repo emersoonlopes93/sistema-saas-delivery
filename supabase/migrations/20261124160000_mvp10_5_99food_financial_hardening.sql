@@ -1,17 +1,26 @@
 -- Migration #43: MVP-10.5 Hardening Integral — 99Food Financial API v3
 -- Aditiva sobre #38 (20261122120000_mvp10_5_99food_financial_api.sql):
---   1. Autorização/revogação administrativa privilegiada + auditoria imutável (marketplace_financial_authorizations)
---   2. Contas bancárias de destino + confirmação bancária manual idempotente (marketplace_financial_settlement_confirmations)
---   3. Histórico de revisões de repasses (marketplace_financial_settlement_revisions) e snapshots completos em revisões de bills
---   4. Correção da upsert_99food_financial_bill_entry para atualizar todos os 22 campos financeiros em revisões
---   5. Persistência incremental de contadores no checkpoint e cancelamento imediato na revogação
---   6. Agregação server-side completa e comparativo unificado API Financeira x Planilha XLSX (MVP-10.4)
+--   1. Autorização/revogação administrativa privilegiada vinculada a loja, ambiente, app_id e versão do contrato
+--      + invalidação automática em troca de identidade/ambiente + auditoria imutável (marketplace_financial_authorizations)
+--   2. Ordem estrita de locks (integration_connections -> marketplace_financial_sync_runs -> registros)
+--      + revalidação com clock_timestamp() após espera de locks, entitlements, tenant/loja ativos e fencing
+--   3. Contadores duráveis por revisão/página idempotente (zero perda ou duplicação em retry/timeout pós-commit)
+--   4. Contas bancárias de destino (somente metadados, sem saldo paralelo) + confirmação declarada pelo lojista
+--      (idempotente, sem lançamento automático em caixa/DRE/ledger) + divergência pós-confirmação
+--   5. Agregação server-side e comparativo API × Planilha XLSX (MVP-10.4) semanticamente equivalente e sem ambiguidades
 
 BEGIN;
 
--- 1. Evolução aditiva em integration_connections (trilha de autorização/revogação e shop_id do provedor)
+-- ============================================================================
+-- 1. Evolução aditiva em integration_connections (vinculação + trilha Control Plane)
+-- ============================================================================
 ALTER TABLE public.integration_connections
   ADD COLUMN IF NOT EXISTS financial_provider_shop_id text NULL,
+  ADD COLUMN IF NOT EXISTS financial_authorized_environment text NULL
+    CHECK (financial_authorized_environment IS NULL OR financial_authorized_environment IN ('sandbox', 'production')),
+  ADD COLUMN IF NOT EXISTS financial_authorized_external_store_id text NULL,
+  ADD COLUMN IF NOT EXISTS financial_authorized_app_id text NULL
+    CHECK (financial_authorized_app_id IS NULL OR char_length(btrim(financial_authorized_app_id)) <= 120),
   ADD COLUMN IF NOT EXISTS financial_api_authorized_at timestamptz NULL,
   ADD COLUMN IF NOT EXISTS financial_api_authorized_by_platform_user_id uuid NULL
     REFERENCES public.platform_users(id) ON DELETE SET NULL,
@@ -29,7 +38,9 @@ ALTER TABLE public.integration_connections
       OR char_length(btrim(financial_api_revocation_reason)) <= 500
     );
 
--- 2. Permitir status 'canceled' na fila marketplace_financial_sync_runs + rastreio de run
+-- ============================================================================
+-- 2. Evolução da fila marketplace_financial_sync_runs + snapshots e FKs compostas
+-- ============================================================================
 DO $$
 DECLARE
   v_con text;
@@ -42,7 +53,7 @@ BEGIN
     WHERE n.nspname = 'public'
       AND r.relname = 'marketplace_financial_sync_runs'
       AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%dead_letter%'
+      AND (pg_get_constraintdef(c.oid) LIKE '%dead_letter%' OR c.conname = 'mkt_fin_sync_runs_status_check')
   LOOP
     EXECUTE format('ALTER TABLE public.marketplace_financial_sync_runs DROP CONSTRAINT %I', v_con);
   END LOOP;
@@ -51,6 +62,12 @@ END $$;
 ALTER TABLE public.marketplace_financial_sync_runs
   ADD CONSTRAINT mkt_fin_sync_runs_status_check
   CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'dead_letter', 'canceled'));
+
+ALTER TABLE public.marketplace_financial_sync_runs
+  ADD COLUMN IF NOT EXISTS persisted_page_keys jsonb NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS authorized_contract_version text NULL,
+  ADD COLUMN IF NOT EXISTS authorized_environment text NULL,
+  ADD COLUMN IF NOT EXISTS authorized_app_id text NULL;
 
 DO $$
 BEGIN
@@ -91,7 +108,9 @@ ALTER TABLE public.marketplace_financial_bill_revisions
   ADD COLUMN IF NOT EXISTS previous_snapshot jsonb NULL,
   ADD COLUMN IF NOT EXISTS next_snapshot jsonb NULL;
 
--- 3. Função genérica de imutabilidade append-only para auditorias desta fase
+-- ============================================================================
+-- 3. Função genérica de imutabilidade append-only para auditorias
+-- ============================================================================
 CREATE OR REPLACE FUNCTION public.prevent_mkt_fin_immutable_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -105,23 +124,32 @@ $$;
 
 REVOKE ALL ON FUNCTION public.prevent_mkt_fin_immutable_mutation() FROM PUBLIC, anon, authenticated, service_role;
 
--- 4. Auditoria imutável de autorizações e revogações financeiras (Control Plane -> Conexão)
+-- ============================================================================
+-- 4. Auditoria imutável de autorizações e revogações financeiras (Control Plane)
+-- ============================================================================
 CREATE TABLE IF NOT EXISTS public.marketplace_financial_authorizations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
   connection_id uuid NOT NULL,
   provider text NOT NULL DEFAULT '99food' CHECK (provider IN ('99food')),
-  action text NOT NULL CHECK (action IN ('authorized', 'revoked', 'contract_updated')),
+  action text NOT NULL CHECK (action IN ('authorized', 'revoked', 'contract_updated', 'auto_invalidated_identity_change')),
   contract_version text NOT NULL CHECK (char_length(btrim(contract_version)) > 0 AND char_length(btrim(contract_version)) <= 40),
+  authorized_environment text NULL CHECK (authorized_environment IS NULL OR authorized_environment IN ('sandbox', 'production')),
+  authorized_external_store_id text NULL,
+  authorized_app_id text NULL,
   external_evidence_ref text NOT NULL CHECK (char_length(btrim(external_evidence_ref)) >= 3 AND char_length(btrim(external_evidence_ref)) <= 200),
   reason text NOT NULL CHECK (char_length(btrim(reason)) >= 5 AND char_length(btrim(reason)) <= 500),
-  actor_platform_user_id uuid NOT NULL REFERENCES public.platform_users(id) ON DELETE RESTRICT,
-  actor_auth_user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
+  actor_platform_user_id uuid NULL REFERENCES public.platform_users(id) ON DELETE RESTRICT,
+  actor_auth_user_id uuid NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
   correlation_id text NULL,
   previous_state jsonb NULL,
   new_state jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (
+    action = 'auto_invalidated_identity_change'
+    OR (actor_platform_user_id IS NOT NULL AND actor_auth_user_id IS NOT NULL)
+  ),
   FOREIGN KEY (tenant_id, store_id, connection_id)
     REFERENCES public.integration_connections(tenant_id, store_id, id) ON DELETE RESTRICT
 );
@@ -142,7 +170,9 @@ CREATE TRIGGER trigger_mkt_fin_authorizations_immutable_truncate
   BEFORE TRUNCATE ON public.marketplace_financial_authorizations
   FOR EACH STATEMENT EXECUTE FUNCTION public.prevent_mkt_fin_immutable_mutation();
 
+-- ============================================================================
 -- 5. Histórico de revisões de settlements (repasses da 99Food)
+-- ============================================================================
 CREATE TABLE IF NOT EXISTS public.marketplace_financial_settlement_revisions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
@@ -170,7 +200,10 @@ CREATE TABLE IF NOT EXISTS public.marketplace_financial_settlement_revisions (
 CREATE INDEX IF NOT EXISTS mkt_fin_settlement_revisions_idx
   ON public.marketplace_financial_settlement_revisions (tenant_id, store_id, settlement_id, revision DESC);
 
--- 6. Contas bancárias de destino configuráveis por loja/tenant e confirmação bancária manual
+-- ============================================================================
+-- 6. Contas bancárias de destino (metadados apenas, sem saldo paralelo) e
+--    confirmação declarada pelo lojista (sem efeito automático em Caixa/DRE/Ledger)
+-- ============================================================================
 CREATE TABLE IF NOT EXISTS public.finance_bank_accounts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
@@ -187,6 +220,9 @@ CREATE TABLE IF NOT EXISTS public.finance_bank_accounts (
   FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
   UNIQUE (tenant_id, store_id, id)
 );
+
+COMMENT ON TABLE public.finance_bank_accounts IS
+  'Metadados de contas bancárias de destino da loja para referência de conciliação. Não mantém saldo corrente paralelo e não gera lançamentos contábeis/DRE automáticos.';
 
 CREATE UNIQUE INDEX IF NOT EXISTS finance_bank_accounts_store_name_uidx
   ON public.finance_bank_accounts (tenant_id, store_id, lower(btrim(name)));
@@ -225,6 +261,9 @@ CREATE TABLE IF NOT EXISTS public.marketplace_financial_settlement_confirmations
   UNIQUE (tenant_id, store_id, idempotency_key)
 );
 
+COMMENT ON TABLE public.marketplace_financial_settlement_confirmations IS
+  'Confirmação de recebimento declarada pelo lojista com referência de extrato. Não constitui validação bancária automática nem movimenta caixa/DRE/ledger.';
+
 CREATE INDEX IF NOT EXISTS mkt_fin_settlement_confirmations_store_idx
   ON public.marketplace_financial_settlement_confirmations (tenant_id, store_id, confirmed_date DESC);
 
@@ -257,7 +296,9 @@ CREATE TRIGGER trigger_mkt_fin_conf_audits_immutable_truncate
   BEFORE TRUNCATE ON public.marketplace_financial_settlement_confirmation_audits
   FOR EACH STATEMENT EXECUTE FUNCTION public.prevent_mkt_fin_immutable_mutation();
 
+-- ============================================================================
 -- 7. RLS e Grants estritos nas novas tabelas
+-- ============================================================================
 ALTER TABLE public.marketplace_financial_authorizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.marketplace_financial_settlement_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.finance_bank_accounts ENABLE ROW LEVEL SECURITY;
@@ -283,7 +324,6 @@ GRANT SELECT, INSERT, UPDATE ON TABLE
   public.marketplace_financial_settlement_confirmations
 TO service_role;
 
--- Políticas explícitas somente leitura para usuários autenticados do próprio tenant (compatível com padrão do repositório)
 DROP POLICY IF EXISTS mkt_fin_settlement_revisions_tenant_select ON public.marketplace_financial_settlement_revisions;
 CREATE POLICY mkt_fin_settlement_revisions_tenant_select
   ON public.marketplace_financial_settlement_revisions
@@ -303,8 +343,339 @@ CREATE POLICY mkt_fin_settlement_confirmations_tenant_select
   USING (private.is_tenant_member(tenant_id));
 
 -- ============================================================================
--- 8. RPCs Administrativas (Control Plane): Autorização e Revogação Imediata
+-- 8. Helpers Internos de Validação Runtime, Entitlements e Lock Ordering
 -- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.assert_99food_financial_entitlements(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_now timestamptz
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_tenant_status text;
+  v_store_status text;
+  v_sub public.subscriptions%ROWTYPE;
+  v_access text;
+  v_modules text[];
+  v_has_finance boolean;
+  v_has_integrations boolean;
+BEGIN
+  SELECT status INTO v_tenant_status FROM public.tenants WHERE id = p_tenant_id;
+  IF NOT FOUND OR v_tenant_status <> 'active' THEN
+    RAISE EXCEPTION 'financial_tenant_or_store_inactive' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT status INTO v_store_status
+  FROM public.stores
+  WHERE tenant_id = p_tenant_id AND id = p_store_id;
+  IF NOT FOUND OR v_store_status <> 'active' THEN
+    RAISE EXCEPTION 'financial_tenant_or_store_inactive' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_sub
+  FROM public.subscriptions
+  WHERE tenant_id = p_tenant_id
+    AND status <> 'canceled'
+  ORDER BY created_at DESC
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'financial_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
+
+  v_access := CASE v_sub.status
+    WHEN 'active' THEN 'full'
+    WHEN 'trialing' THEN
+      CASE WHEN v_sub.trial_ends_at IS NOT NULL AND p_now > v_sub.trial_ends_at THEN 'restricted' ELSE 'full' END
+    WHEN 'past_due' THEN
+      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND p_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
+    WHEN 'grace' THEN
+      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND p_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
+    ELSE 'blocked'
+  END;
+
+  IF v_access NOT IN ('full', 'grace') THEN
+    RAISE EXCEPTION 'financial_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
+
+  IF v_sub.plan_version_id IS NOT NULL THEN
+    SELECT pv.module_keys INTO v_modules
+    FROM public.plan_versions pv
+    WHERE pv.id = v_sub.plan_version_id;
+  END IF;
+
+  IF v_modules IS NULL OR pg_catalog.cardinality(v_modules) = 0 THEN
+    SELECT pg_catalog.array_agg(m.key) INTO v_modules
+    FROM public.plan_entitlements pe
+    JOIN public.modules m ON m.id = pe.module_id
+    WHERE pe.plan_id = v_sub.plan_id AND m.is_active = true;
+  END IF;
+
+  v_has_finance := ('finance' = ANY(COALESCE(v_modules, ARRAY[]::text[])))
+    OR EXISTS (
+      SELECT 1 FROM public.subscription_addons sa
+      WHERE sa.subscription_id = v_sub.id AND sa.status = 'active' AND sa.module_key = 'finance'
+    );
+
+  v_has_integrations := ('integrations' = ANY(COALESCE(v_modules, ARRAY[]::text[])))
+    OR EXISTS (
+      SELECT 1 FROM public.subscription_addons sa
+      WHERE sa.subscription_id = v_sub.id AND sa.status = 'active' AND sa.module_key = 'integrations'
+    );
+
+  IF NOT v_has_finance OR NOT v_has_integrations THEN
+    RAISE EXCEPTION 'financial_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.assert_99food_financial_entitlements(uuid, uuid, timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.assert_99food_financial_runtime_ready(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_conn public.integration_connections,
+  p_now timestamptz
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF p_conn.id IS NULL OR p_conn.tenant_id <> p_tenant_id OR p_conn.store_id <> p_store_id OR p_conn.provider <> '99food' THEN
+    RAISE EXCEPTION 'integration_connection_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF p_conn.status <> 'connected' OR p_conn.enabled IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'authorization_not_ready' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NULLIF(btrim(p_conn.external_store_id), '') IS NULL THEN
+    RAISE EXCEPTION 'app_shop_id_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_conn.financial_api_enabled IS DISTINCT FROM true OR p_conn.financial_api_authorized IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NULLIF(btrim(p_conn.financial_contract_version), '') IS NULL
+     OR NULLIF(btrim(p_conn.financial_authorized_app_id), '') IS NULL
+     OR p_conn.financial_authorized_environment IS DISTINCT FROM p_conn.environment
+     OR p_conn.financial_authorized_external_store_id IS DISTINCT FROM p_conn.external_store_id THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM public.assert_99food_financial_entitlements(p_tenant_id, p_store_id, p_now);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.assert_99food_financial_runtime_ready(uuid, uuid, public.integration_connections, timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+-- Ordem estrita de lock em TODAS as operações com run ativo:
+-- 1) integration_connections (FOR SHARE ou FOR UPDATE)
+-- 2) marketplace_financial_sync_runs (FOR SHARE ou FOR UPDATE)
+-- 3) clock_timestamp() capturado APÓS locks + validação completa
+CREATE OR REPLACE FUNCTION public._lock_99food_run_context(
+  p_run_id uuid,
+  p_lease_token text,
+  p_lock_conn_for_update boolean,
+  p_lock_run_for_update boolean,
+  OUT o_conn public.integration_connections,
+  OUT o_run public.marketplace_financial_sync_runs,
+  OUT o_now timestamptz
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_conn_id uuid;
+BEGIN
+  IF p_run_id IS NULL OR NULLIF(btrim(p_lease_token), '') IS NULL THEN
+    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT connection_id INTO v_conn_id
+  FROM public.marketplace_financial_sync_runs
+  WHERE id = p_run_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF p_lock_conn_for_update THEN
+    SELECT * INTO o_conn
+    FROM public.integration_connections
+    WHERE id = v_conn_id
+    FOR UPDATE;
+  ELSE
+    SELECT * INTO o_conn
+    FROM public.integration_connections
+    WHERE id = v_conn_id
+    FOR SHARE;
+  END IF;
+
+  IF p_lock_run_for_update THEN
+    SELECT * INTO o_run
+    FROM public.marketplace_financial_sync_runs
+    WHERE id = p_run_id
+    FOR UPDATE;
+  ELSE
+    SELECT * INTO o_run
+    FROM public.marketplace_financial_sync_runs
+    WHERE id = p_run_id
+    FOR SHARE;
+  END IF;
+
+  o_now := clock_timestamp();
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF o_run.status = 'canceled' THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF o_run.status <> 'processing' OR o_run.lease_token IS DISTINCT FROM p_lease_token THEN
+    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF o_run.lease_expires_at IS NULL OR o_run.lease_expires_at < o_now THEN
+    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM public.assert_99food_financial_runtime_ready(o_run.tenant_id, o_run.store_id, o_conn, o_now);
+
+  IF (o_run.authorized_contract_version IS NOT NULL AND o_conn.financial_contract_version IS DISTINCT FROM o_run.authorized_contract_version)
+     OR (o_run.authorized_environment IS NOT NULL AND o_conn.environment IS DISTINCT FROM o_run.authorized_environment)
+     OR (o_run.authorized_app_id IS NOT NULL AND o_conn.financial_authorized_app_id IS DISTINCT FROM o_run.authorized_app_id) THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public._lock_99food_run_context(uuid, text, boolean, boolean)
+  FROM PUBLIC, anon, authenticated, service_role;
+
+-- ============================================================================
+-- 9. Triggers em integration_connections: invalidação automática em drift
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.invalidate_99food_financial_auth_on_identity_change()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_now timestamptz := clock_timestamp();
+BEGIN
+  IF OLD.provider = '99food' AND OLD.financial_api_authorized = true AND NEW.financial_api_authorized = true THEN
+    IF NEW.environment IS DISTINCT FROM OLD.environment
+       OR NEW.external_store_id IS DISTINCT FROM OLD.external_store_id
+       OR (OLD.client_id IS NOT NULL AND NEW.client_id IS DISTINCT FROM OLD.client_id)
+       OR NEW.enabled IS DISTINCT FROM true
+       OR NEW.status <> 'connected' THEN
+      NEW.financial_api_authorized := false;
+      NEW.financial_api_revoked_at := v_now;
+      NEW.financial_api_revocation_reason := 'auto_invalidated_identity_or_environment_change';
+      NEW.updated_at := v_now;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.invalidate_99food_financial_auth_on_identity_change()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trigger_invalidate_99food_fin_auth_identity ON public.integration_connections;
+CREATE TRIGGER trigger_invalidate_99food_fin_auth_identity
+  BEFORE UPDATE ON public.integration_connections
+  FOR EACH ROW EXECUTE FUNCTION public.invalidate_99food_financial_auth_on_identity_change();
+
+CREATE OR REPLACE FUNCTION public.cancel_99food_financial_runs_on_deauth()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_now timestamptz := clock_timestamp();
+  v_canceled integer := 0;
+BEGIN
+  IF OLD.provider = '99food'
+     AND OLD.financial_api_authorized = true
+     AND NEW.financial_api_authorized = false
+     AND COALESCE(NULLIF(current_setting('pedehub.skip_fin_deauth_trigger', true), ''), '0') <> '1' THEN
+    WITH canceled AS (
+      UPDATE public.marketplace_financial_sync_runs
+      SET status = 'canceled',
+          lease_token = NULL,
+          lease_expires_at = NULL,
+          next_retry_at = NULL,
+          last_error_code = 'AUTHORIZATION_INVALIDATED',
+          last_error_message = COALESCE(NEW.financial_api_revocation_reason, 'Autorização invalidada por alteração de identidade/ambiente.'),
+          completed_at = v_now,
+          updated_at = v_now
+      WHERE connection_id = NEW.id
+        AND status IN ('pending', 'failed', 'processing')
+      RETURNING id
+    )
+    SELECT count(*)::integer INTO v_canceled FROM canceled;
+
+    INSERT INTO public.marketplace_financial_authorizations (
+      tenant_id, store_id, connection_id, provider, action, contract_version,
+      authorized_environment, authorized_external_store_id, authorized_app_id,
+      external_evidence_ref, reason, actor_platform_user_id, actor_auth_user_id,
+      correlation_id, previous_state, new_state, created_at
+    ) VALUES (
+      NEW.tenant_id, NEW.store_id, NEW.id, '99food', 'auto_invalidated_identity_change',
+      COALESCE(NULLIF(btrim(OLD.financial_contract_version), ''), 'v3'),
+      OLD.environment, OLD.external_store_id, OLD.financial_authorized_app_id,
+      COALESCE(OLD.financial_api_authorization_evidence_ref, 'identity_change_trigger'),
+      COALESCE(NEW.financial_api_revocation_reason, 'Alteração de ambiente/identidade externa da conexão'),
+      NULL, NULL, NULL,
+      jsonb_build_object(
+        'environment', OLD.environment,
+        'externalStoreId', OLD.external_store_id,
+        'enabled', OLD.enabled,
+        'status', OLD.status,
+        'financialApiAuthorized', true
+      ),
+      jsonb_build_object(
+        'environment', NEW.environment,
+        'externalStoreId', NEW.external_store_id,
+        'enabled', NEW.enabled,
+        'status', NEW.status,
+        'financialApiAuthorized', false,
+        'canceledRunsCount', v_canceled
+      ),
+      v_now
+    );
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.cancel_99food_financial_runs_on_deauth()
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trigger_cancel_99food_fin_runs_on_deauth ON public.integration_connections;
+CREATE TRIGGER trigger_cancel_99food_fin_runs_on_deauth
+  AFTER UPDATE ON public.integration_connections
+  FOR EACH ROW EXECUTE FUNCTION public.cancel_99food_financial_runs_on_deauth();
+
+-- ============================================================================
+-- 10. RPCs Administrativas (Control Plane): Autorização e Revogação Imediata
+-- ============================================================================
+DROP FUNCTION IF EXISTS public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text);
 
 CREATE OR REPLACE FUNCTION public.admin_authorize_99food_financial_connection(
   p_connection_id uuid,
@@ -314,7 +685,8 @@ CREATE OR REPLACE FUNCTION public.admin_authorize_99food_financial_connection(
   p_actor_platform_user_id uuid,
   p_actor_auth_user_id uuid,
   p_correlation_id text DEFAULT NULL,
-  p_provider_shop_id text DEFAULT NULL
+  p_provider_shop_id text DEFAULT NULL,
+  p_app_id text DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -323,11 +695,12 @@ AS $$
 DECLARE
   v_platform_user public.platform_users%ROWTYPE;
   v_conn public.integration_connections%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
   v_contract text := NULLIF(btrim(p_contract_version), '');
   v_evidence text := NULLIF(btrim(p_external_evidence_ref), '');
   v_reason text := NULLIF(btrim(p_reason), '');
   v_shop_id text := NULLIF(btrim(p_provider_shop_id), '');
+  v_app_id text;
   v_before jsonb;
   v_after jsonb;
 BEGIN
@@ -345,16 +718,20 @@ BEGIN
   FROM public.platform_users
   WHERE id = p_actor_platform_user_id
     AND user_id = p_actor_auth_user_id
-    AND status = 'active';
+    AND status = 'active'
+  FOR SHARE;
 
   IF NOT FOUND OR v_platform_user.role NOT IN ('platform_owner', 'saas_admin', 'finance') THEN
     RAISE EXCEPTION 'platform_financial_authorization_forbidden' USING ERRCODE = '42501';
   END IF;
 
+  -- Lock em integration_connections ANTES de qualquer operação em sync_runs
   SELECT * INTO v_conn
   FROM public.integration_connections
   WHERE id = p_connection_id
   FOR UPDATE;
+
+  v_now := clock_timestamp();
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'integration_connection_not_found' USING ERRCODE = 'P0002';
@@ -370,11 +747,21 @@ BEGIN
     RAISE EXCEPTION 'app_shop_id_required' USING ERRCODE = 'P0001';
   END IF;
 
+  v_app_id := COALESCE(NULLIF(btrim(p_app_id), ''), NULLIF(btrim(v_conn.client_id), ''));
+  IF v_app_id IS NULL THEN
+    RAISE EXCEPTION 'financial_app_identity_required' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM public.assert_99food_financial_entitlements(v_conn.tenant_id, v_conn.store_id, v_now);
+
   v_before := jsonb_build_object(
     'financialApiAuthorized', v_conn.financial_api_authorized,
     'financialApiEnabled', v_conn.financial_api_enabled,
     'financialContractVersion', v_conn.financial_contract_version,
     'financialProviderShopId', v_conn.financial_provider_shop_id,
+    'authorizedEnvironment', v_conn.financial_authorized_environment,
+    'authorizedExternalStoreId', v_conn.financial_authorized_external_store_id,
+    'authorizedAppId', v_conn.financial_authorized_app_id,
     'authorizedAt', v_conn.financial_api_authorized_at,
     'revokedAt', v_conn.financial_api_revoked_at
   );
@@ -383,6 +770,9 @@ BEGIN
   SET financial_api_authorized = true,
       financial_contract_version = v_contract,
       financial_provider_shop_id = COALESCE(v_shop_id, financial_provider_shop_id),
+      financial_authorized_environment = v_conn.environment,
+      financial_authorized_external_store_id = v_conn.external_store_id,
+      financial_authorized_app_id = v_app_id,
       financial_api_authorized_at = v_now,
       financial_api_authorized_by_platform_user_id = v_platform_user.id,
       financial_api_authorization_evidence_ref = v_evidence,
@@ -397,16 +787,21 @@ BEGIN
     'financialApiEnabled', v_conn.financial_api_enabled,
     'financialContractVersion', v_contract,
     'financialProviderShopId', COALESCE(v_shop_id, v_conn.financial_provider_shop_id),
+    'authorizedEnvironment', v_conn.environment,
+    'authorizedExternalStoreId', v_conn.external_store_id,
+    'authorizedAppId', v_app_id,
     'authorizedAt', v_now,
     'externalEvidenceRef', v_evidence
   );
 
   INSERT INTO public.marketplace_financial_authorizations (
     tenant_id, store_id, connection_id, provider, action, contract_version,
+    authorized_environment, authorized_external_store_id, authorized_app_id,
     external_evidence_ref, reason, actor_platform_user_id, actor_auth_user_id,
     correlation_id, previous_state, new_state, created_at
   ) VALUES (
     v_conn.tenant_id, v_conn.store_id, v_conn.id, '99food', 'authorized', v_contract,
+    v_conn.environment, v_conn.external_store_id, v_app_id,
     v_evidence, v_reason, v_platform_user.id, p_actor_auth_user_id,
     NULLIF(btrim(p_correlation_id), ''), v_before, v_after, v_now
   );
@@ -429,6 +824,9 @@ BEGIN
     'financialApiAuthorized', true,
     'financialApiEnabled', v_conn.financial_api_enabled,
     'contractVersion', v_contract,
+    'authorizedEnvironment', v_conn.environment,
+    'authorizedExternalStoreId', v_conn.external_store_id,
+    'authorizedAppId', v_app_id,
     'authorizedAt', v_now
   );
 END;
@@ -448,7 +846,7 @@ AS $$
 DECLARE
   v_platform_user public.platform_users%ROWTYPE;
   v_conn public.integration_connections%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
   v_reason text := NULLIF(btrim(p_reason), '');
   v_canceled_runs integer := 0;
   v_before jsonb;
@@ -462,16 +860,20 @@ BEGIN
   FROM public.platform_users
   WHERE id = p_actor_platform_user_id
     AND user_id = p_actor_auth_user_id
-    AND status = 'active';
+    AND status = 'active'
+  FOR SHARE;
 
   IF NOT FOUND OR v_platform_user.role NOT IN ('platform_owner', 'saas_admin', 'finance') THEN
     RAISE EXCEPTION 'platform_financial_revocation_forbidden' USING ERRCODE = '42501';
   END IF;
 
+  -- Ordem global de locks: 1) integration_connections -> 2) marketplace_financial_sync_runs
   SELECT * INTO v_conn
   FROM public.integration_connections
   WHERE id = p_connection_id
   FOR UPDATE;
+
+  v_now := clock_timestamp();
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'integration_connection_not_found' USING ERRCODE = 'P0002';
@@ -481,10 +883,14 @@ BEGIN
     'financialApiAuthorized', v_conn.financial_api_authorized,
     'financialApiEnabled', v_conn.financial_api_enabled,
     'financialContractVersion', v_conn.financial_contract_version,
+    'authorizedEnvironment', v_conn.financial_authorized_environment,
+    'authorizedExternalStoreId', v_conn.financial_authorized_external_store_id,
+    'authorizedAppId', v_conn.financial_authorized_app_id,
     'authorizedAt', v_conn.financial_api_authorized_at
   );
 
-  -- Revogação imediata da autorização financeira sem alterar status operacional de pedidos
+  PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
+
   UPDATE public.integration_connections
   SET financial_api_authorized = false,
       financial_api_revoked_at = v_now,
@@ -493,7 +899,6 @@ BEGIN
       updated_at = v_now
   WHERE id = v_conn.id;
 
-  -- Cancela imediatamente quaisquer execuções pendentes, em retry ou em andamento
   WITH canceled AS (
     UPDATE public.marketplace_financial_sync_runs
     SET status = 'canceled',
@@ -519,11 +924,13 @@ BEGIN
 
   INSERT INTO public.marketplace_financial_authorizations (
     tenant_id, store_id, connection_id, provider, action, contract_version,
+    authorized_environment, authorized_external_store_id, authorized_app_id,
     external_evidence_ref, reason, actor_platform_user_id, actor_auth_user_id,
     correlation_id, previous_state, new_state, created_at
   ) VALUES (
     v_conn.tenant_id, v_conn.store_id, v_conn.id, '99food', 'revoked',
     COALESCE(NULLIF(btrim(v_conn.financial_contract_version), ''), 'v3'),
+    v_conn.financial_authorized_environment, v_conn.financial_authorized_external_store_id, v_conn.financial_authorized_app_id,
     COALESCE(v_conn.financial_api_authorization_evidence_ref, 'revocation_action'),
     v_reason, v_platform_user.id, p_actor_auth_user_id,
     NULLIF(btrim(p_correlation_id), ''), v_before, v_after, v_now
@@ -552,8 +959,110 @@ END;
 $$;
 
 -- ============================================================================
--- 9. Hardening das RPCs do Worker e Upsert Financeiro (#38 corrigido em #43)
+-- 11. Hardening completo de TODAS as RPCs do Worker e Upsert Financeiro
+--     (Ordem global de lock: integration_connections -> sync_runs -> filhos)
 -- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.enqueue_99food_financial_sync(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_connection_id uuid,
+  p_trigger_source text,
+  p_coalescing_key text,
+  p_start_date date,
+  p_end_date date,
+  p_actor_user_id uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_conn public.integration_connections%ROWTYPE;
+  v_existing public.marketplace_financial_sync_runs%ROWTYPE;
+  v_inserted public.marketplace_financial_sync_runs%ROWTYPE;
+  v_now timestamptz;
+BEGIN
+  IF p_start_date IS NULL OR p_end_date IS NULL OR p_start_date > p_end_date THEN
+    RAISE EXCEPTION 'invalid_sync_date_range' USING ERRCODE = '22023';
+  END IF;
+
+  -- Lock em integration_connections PRIMEIRO (FOR UPDATE evita race entre enqueue e revoke)
+  SELECT * INTO v_conn
+  FROM public.integration_connections
+  WHERE id = p_connection_id
+    AND tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND provider = '99food'
+  FOR UPDATE;
+
+  v_now := clock_timestamp();
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'integration_connection_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_conn.status <> 'connected' OR v_conn.enabled IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'authorization_not_ready' USING ERRCODE = 'P0001';
+  END IF;
+  IF NULLIF(btrim(v_conn.external_store_id), '') IS NULL THEN
+    RAISE EXCEPTION 'app_shop_id_required' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_conn.financial_api_enabled IS DISTINCT FROM true OR v_conn.financial_api_authorized IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'financial_authorization_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM public.assert_99food_financial_runtime_ready(p_tenant_id, p_store_id, v_conn, v_now);
+
+  SELECT * INTO v_existing
+  FROM public.marketplace_financial_sync_runs
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND connection_id = p_connection_id
+    AND coalescing_key = p_coalescing_key
+    AND status IN ('pending', 'processing')
+  LIMIT 1
+  FOR SHARE;
+
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'coalesced', true,
+      'runId', v_existing.id,
+      'status', v_existing.status
+    );
+  END IF;
+
+  IF p_trigger_source = 'manual' AND EXISTS (
+    SELECT 1
+    FROM public.marketplace_financial_sync_runs
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND connection_id = p_connection_id
+      AND status = 'processing'
+  ) THEN
+    RAISE EXCEPTION 'financial_sync_in_progress' USING ERRCODE = 'P0001';
+  END IF;
+
+  INSERT INTO public.marketplace_financial_sync_runs (
+    tenant_id, store_id, connection_id, provider, external_store_id,
+    trigger_source, coalescing_key, start_date, end_date,
+    authorized_contract_version, authorized_environment, authorized_app_id,
+    status, requested_by_user_id, created_at, updated_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_connection_id, '99food', v_conn.external_store_id,
+    p_trigger_source, p_coalescing_key, p_start_date, p_end_date,
+    v_conn.financial_contract_version, v_conn.environment, v_conn.financial_authorized_app_id,
+    'pending', p_actor_user_id, v_now, v_now
+  )
+  RETURNING * INTO v_inserted;
+
+  RETURN jsonb_build_object(
+    'coalesced', false,
+    'runId', v_inserted.id,
+    'status', v_inserted.status
+  );
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.claim_99food_financial_sync_run(
   p_worker_id text,
@@ -567,80 +1076,191 @@ AS $$
 DECLARE
   v_now timestamptz := clock_timestamp();
   v_lease_secs integer := GREATEST(30, LEAST(COALESCE(p_lease_seconds, 120), 600));
+  v_cand record;
+  v_conn public.integration_connections%ROWTYPE;
   v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_new_token text;
+  v_dlq record;
 BEGIN
-  SELECT r.* INTO v_run
-  FROM public.marketplace_financial_sync_runs r
-  JOIN public.integration_connections c
-    ON c.id = r.connection_id
-   AND c.tenant_id = r.tenant_id
-   AND c.store_id = r.store_id
-  WHERE c.provider = '99food'
-    AND c.status = 'connected'
-    AND c.enabled = true
-    AND c.financial_api_enabled = true
-    AND c.financial_api_authorized = true
-    AND NULLIF(btrim(c.external_store_id), '') IS NOT NULL
-    AND (p_run_id IS NULL OR r.id = p_run_id)
-    AND (
-      r.status = 'pending'
-      OR (r.status = 'failed' AND r.attempt_count < r.max_attempts AND COALESCE(r.next_retry_at, v_now) <= v_now)
-      OR (r.status = 'processing' AND r.lease_expires_at IS NOT NULL AND r.lease_expires_at < v_now AND r.attempt_count < r.max_attempts)
-    )
-    AND NOT EXISTS (
-      SELECT 1 FROM public.marketplace_financial_sync_runs other
-      WHERE other.connection_id = r.connection_id
-        AND other.id <> r.id
-        AND other.status = 'processing'
-        AND other.lease_expires_at IS NOT NULL
-        AND other.lease_expires_at >= v_now
-    )
-  ORDER BY
-    CASE r.trigger_source WHEN 'manual' THEN 0 WHEN 'order_activity' THEN 1 ELSE 2 END ASC,
-    r.created_at ASC
-  FOR UPDATE OF r SKIP LOCKED
-  LIMIT 1;
+  -- 1. Move leases expirados que esgotaram max_attempts para dead_letter em ordem segura de locks
+  FOR v_dlq IN
+    SELECT id, connection_id
+    FROM public.marketplace_financial_sync_runs
+    WHERE status = 'processing'
+      AND lease_expires_at IS NOT NULL
+      AND lease_expires_at < v_now
+      AND attempt_count >= max_attempts
+    ORDER BY connection_id, created_at ASC
+  LOOP
+    SELECT * INTO v_conn FROM public.integration_connections WHERE id = v_dlq.connection_id FOR SHARE SKIP LOCKED;
+    IF NOT FOUND THEN CONTINUE; END IF;
+    SELECT * INTO v_run FROM public.marketplace_financial_sync_runs WHERE id = v_dlq.id FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN CONTINUE; END IF;
+    v_now := clock_timestamp();
+    IF v_run.status = 'processing' AND v_run.lease_expires_at IS NOT NULL AND v_run.lease_expires_at < v_now AND v_run.attempt_count >= v_run.max_attempts THEN
+      UPDATE public.marketplace_financial_sync_runs
+      SET status = 'dead_letter',
+          lease_token = NULL,
+          lease_expires_at = NULL,
+          last_error_code = COALESCE(last_error_code, 'LEASE_EXPIRED_MAX_ATTEMPTS'),
+          last_error_message = COALESCE(last_error_message, 'Execução interrompida após atingir o limite máximo de tentativas.'),
+          updated_at = v_now
+      WHERE id = v_run.id;
+    END IF;
+  END LOOP;
 
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('claimed', false);
+  -- 2. Reivindica próximo job respeitando ordem estrita: connection -> sync_run
+  FOR v_cand IN
+    SELECT r.id, r.connection_id
+    FROM public.marketplace_financial_sync_runs r
+    JOIN public.integration_connections c
+      ON c.id = r.connection_id
+     AND c.tenant_id = r.tenant_id
+     AND c.store_id = r.store_id
+    WHERE c.provider = '99food'
+      AND c.status = 'connected'
+      AND c.enabled = true
+      AND c.financial_api_enabled = true
+      AND c.financial_api_authorized = true
+      AND NULLIF(btrim(c.external_store_id), '') IS NOT NULL
+      AND (p_run_id IS NULL OR r.id = p_run_id)
+      AND (
+        (r.status IN ('pending', 'failed') AND (r.next_retry_at IS NULL OR r.next_retry_at <= v_now) AND r.attempt_count < r.max_attempts)
+        OR (r.status = 'processing' AND r.lease_expires_at IS NOT NULL AND r.lease_expires_at < v_now AND r.attempt_count < r.max_attempts)
+      )
+    ORDER BY
+      CASE r.trigger_source WHEN 'manual' THEN 0 WHEN 'order_activity' THEN 1 ELSE 2 END ASC,
+      r.created_at ASC
+    LIMIT 20
+  LOOP
+    -- Lock em integration_connections ANTES de lock em marketplace_financial_sync_runs
+    IF p_run_id IS NOT NULL THEN
+      SELECT * INTO v_conn FROM public.integration_connections WHERE id = v_cand.connection_id FOR SHARE;
+    ELSE
+      SELECT * INTO v_conn FROM public.integration_connections WHERE id = v_cand.connection_id FOR SHARE SKIP LOCKED;
+    END IF;
+    IF NOT FOUND THEN CONTINUE; END IF;
+
+    SELECT * INTO v_run
+    FROM public.marketplace_financial_sync_runs
+    WHERE id = v_cand.id
+    FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN CONTINUE; END IF;
+
+    v_now := clock_timestamp();
+
+    BEGIN
+      PERFORM public.assert_99food_financial_runtime_ready(v_run.tenant_id, v_run.store_id, v_conn, v_now);
+    EXCEPTION WHEN OTHERS THEN
+      CONTINUE;
+    END;
+
+    IF NOT (
+      (v_run.status IN ('pending', 'failed') AND (v_run.next_retry_at IS NULL OR v_run.next_retry_at <= v_now) AND v_run.attempt_count < v_run.max_attempts)
+      OR (v_run.status = 'processing' AND v_run.lease_expires_at IS NOT NULL AND v_run.lease_expires_at < v_now AND v_run.attempt_count < v_run.max_attempts)
+    ) THEN
+      CONTINUE;
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM public.marketplace_financial_sync_runs other
+      WHERE other.connection_id = v_run.connection_id
+        AND other.id <> v_run.id
+        AND other.status = 'processing'
+        AND (other.lease_expires_at IS NULL OR other.lease_expires_at >= v_now)
+    ) THEN
+      CONTINUE;
+    END IF;
+
+    v_new_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+
+    UPDATE public.marketplace_financial_sync_runs
+    SET status = 'processing',
+        attempt_count = attempt_count + 1,
+        worker_id = left(COALESCE(NULLIF(btrim(p_worker_id), ''), 'worker'), 80),
+        lease_token = v_new_token,
+        lease_expires_at = v_now + make_interval(secs => v_lease_secs),
+        next_retry_at = NULL,
+        authorized_contract_version = v_conn.financial_contract_version,
+        authorized_environment = v_conn.environment,
+        authorized_app_id = v_conn.financial_authorized_app_id,
+        started_at = COALESCE(started_at, v_now),
+        updated_at = v_now
+    WHERE id = v_run.id
+    RETURNING * INTO v_run;
+
+    RETURN jsonb_build_object(
+      'claimed', true,
+      'run', jsonb_build_object(
+        'id', v_run.id,
+        'tenantId', v_run.tenant_id,
+        'storeId', v_run.store_id,
+        'connectionId', v_run.connection_id,
+        'externalStoreId', v_run.external_store_id,
+        'triggerSource', v_run.trigger_source,
+        'startDate', v_run.start_date,
+        'endDate', v_run.end_date,
+        'attemptCount', v_run.attempt_count,
+        'maxAttempts', v_run.max_attempts,
+        'leaseToken', v_run.lease_token,
+        'currentWindowIndex', v_run.current_window_index,
+        'currentEndpoint', v_run.current_endpoint,
+        'currentPageNo', v_run.current_page_no,
+        'authorizedContractVersion', v_run.authorized_contract_version,
+        'authorizedEnvironment', v_run.authorized_environment,
+        'authorizedAppId', v_run.authorized_app_id,
+        'billEntriesReceived', v_run.bill_entries_received,
+        'billEntriesUpserted', v_run.bill_entries_upserted,
+        'settlementsReceived', v_run.settlements_received,
+        'settlementsUpserted', v_run.settlements_upserted
+      )
+    );
+  END LOOP;
+
+  RETURN jsonb_build_object('claimed', false);
+END;
+$$;
+
+-- Verificação pré-requisição HTTP externa: impede chamadas ao provider após revogação, expiração ou drift
+CREATE OR REPLACE FUNCTION public.assert_99food_financial_run_active(
+  p_run_id uuid,
+  p_lease_token text,
+  p_expected_environment text DEFAULT NULL,
+  p_expected_external_store_id text DEFAULT NULL,
+  p_expected_app_id text DEFAULT NULL,
+  p_expected_contract_version text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_ctx record;
+  v_conn public.integration_connections%ROWTYPE;
+  v_run public.marketplace_financial_sync_runs%ROWTYPE;
+BEGIN
+  SELECT * INTO v_ctx FROM public._lock_99food_run_context(p_run_id, p_lease_token, false, false);
+  v_conn := v_ctx.o_conn;
+  v_run := v_ctx.o_run;
+
+  IF p_expected_environment IS NOT NULL AND v_conn.environment IS DISTINCT FROM p_expected_environment THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+  IF p_expected_external_store_id IS NOT NULL AND v_conn.external_store_id IS DISTINCT FROM p_expected_external_store_id THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+  IF p_expected_app_id IS NOT NULL AND v_conn.financial_authorized_app_id IS DISTINCT FROM p_expected_app_id THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+  IF p_expected_contract_version IS NOT NULL AND v_conn.financial_contract_version IS DISTINCT FROM p_expected_contract_version THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
   END IF;
 
-  v_new_token := gen_random_uuid()::text;
-
-  UPDATE public.marketplace_financial_sync_runs
-  SET status = 'processing',
-      attempt_count = attempt_count + 1,
-      worker_id = left(COALESCE(NULLIF(btrim(p_worker_id), ''), 'worker'), 80),
-      lease_token = v_new_token,
-      lease_expires_at = v_now + make_interval(secs => v_lease_secs),
-      started_at = COALESCE(started_at, v_now),
-      updated_at = v_now
-  WHERE id = v_run.id
-  RETURNING * INTO v_run;
-
   RETURN jsonb_build_object(
-    'claimed', true,
-    'run', jsonb_build_object(
-      'id', v_run.id,
-      'tenantId', v_run.tenant_id,
-      'storeId', v_run.store_id,
-      'connectionId', v_run.connection_id,
-      'externalStoreId', v_run.external_store_id,
-      'triggerSource', v_run.trigger_source,
-      'startDate', v_run.start_date,
-      'endDate', v_run.end_date,
-      'attemptCount', v_run.attempt_count,
-      'maxAttempts', v_run.max_attempts,
-      'leaseToken', v_run.lease_token,
-      'currentWindowIndex', v_run.current_window_index,
-      'currentEndpoint', v_run.current_endpoint,
-      'currentPageNo', v_run.current_page_no,
-      'billEntriesReceived', v_run.bill_entries_received,
-      'billEntriesUpserted', v_run.bill_entries_upserted,
-      'settlementsReceived', v_run.settlements_received,
-      'settlementsUpserted', v_run.settlements_upserted
-    )
+    'active', true,
+    'runId', v_run.id,
+    'leaseExpiresAt', v_run.lease_expires_at,
+    'checkedAt', v_ctx.o_now
   );
 END;
 $$;
@@ -659,52 +1279,82 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_ctx record;
   v_row public.marketplace_financial_sync_runs%ROWTYPE;
-  v_conn public.integration_connections%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
   v_lease_secs integer := GREATEST(30, LEAST(COALESCE(p_lease_seconds, 120), 600));
-  v_delta_bill_recv integer := GREATEST(0, COALESCE((p_checkpoint_state->>'deltaBillReceived')::integer, 0));
-  v_delta_bill_ups integer := GREATEST(0, COALESCE((p_checkpoint_state->>'deltaBillUpserted')::integer, 0));
-  v_delta_set_recv integer := GREATEST(0, COALESCE((p_checkpoint_state->>'deltaSettlementsReceived')::integer, 0));
-  v_delta_set_ups integer := GREATEST(0, COALESCE((p_checkpoint_state->>'deltaSettlementsUpserted')::integer, 0));
+  v_page_key text := COALESCE(
+    NULLIF(btrim(p_checkpoint_state->>'pageKey'), ''),
+    format('%s:%s:%s', COALESCE(p_endpoint, 'unknown'), GREATEST(0, COALESCE(p_window_index, 0)), GREATEST(1, COALESCE(p_page_no, 1)))
+  );
+  v_page_received integer;
+  v_pages jsonb;
+  v_bill_recv integer;
+  v_set_recv integer;
+  v_bill_ups integer;
+  v_set_ups integer;
   v_delta_late integer := GREATEST(0, COALESCE((p_checkpoint_state->>'deltaLateOrders')::integer, 0));
   v_delta_disc integer := GREATEST(0, COALESCE((p_checkpoint_state->>'deltaDiscrepancies')::integer, 0));
 BEGIN
-  SELECT * INTO v_row FROM public.marketplace_financial_sync_runs WHERE id = p_run_id FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
-  END IF;
-  IF v_row.status = 'canceled' THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
-  END IF;
-  IF v_row.status <> 'processing' OR v_row.lease_token IS DISTINCT FROM p_lease_token THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
-  END IF;
-  IF v_row.lease_expires_at IS NULL OR v_row.lease_expires_at < v_now THEN
-    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
+  SELECT * INTO v_ctx FROM public._lock_99food_run_context(p_run_id, p_lease_token, false, true);
+  v_row := v_ctx.o_run;
+  v_pages := COALESCE(v_row.persisted_page_keys, '{}'::jsonb);
+
+  IF v_page_key LIKE 'settlements:%' THEN
+    v_page_received := GREATEST(0, COALESCE((p_checkpoint_state->>'pageReceivedCount')::integer, (p_checkpoint_state->>'deltaSettlementsReceived')::integer, 0));
+  ELSE
+    v_page_received := GREATEST(0, COALESCE((p_checkpoint_state->>'pageReceivedCount')::integer, (p_checkpoint_state->>'deltaBillReceived')::integer, 0));
   END IF;
 
-  SELECT * INTO v_conn FROM public.integration_connections WHERE id = v_row.connection_id;
-  IF NOT FOUND OR v_conn.financial_api_authorized IS DISTINCT FROM true OR v_conn.enabled IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  -- Registro idempotente por chave de página: repetição do mesmo checkpoint não soma duplicado
+  IF v_page_received > 0 OR NOT (v_pages ? v_page_key) THEN
+    v_pages := jsonb_set(
+      v_pages,
+      ARRAY[v_page_key],
+      to_jsonb(GREATEST(v_page_received, COALESCE((v_pages->>v_page_key)::integer, 0))),
+      true
+    );
   END IF;
+
+  SELECT
+    COALESCE(sum((kv.value)::integer) FILTER (WHERE kv.key LIKE 'bill_detail:%'), 0)::integer,
+    COALESCE(sum((kv.value)::integer) FILTER (WHERE kv.key LIKE 'settlements:%'), 0)::integer
+  INTO v_bill_recv, v_set_recv
+  FROM jsonb_each_text(v_pages) kv;
+
+  -- Contadores duráveis de upsert derivados diretamente das revisões vinculadas ao run
+  SELECT count(DISTINCT br.bill_entry_id)::integer
+  INTO v_bill_ups
+  FROM public.marketplace_financial_bill_revisions br
+  WHERE br.sync_run_id = p_run_id;
+
+  SELECT count(DISTINCT sr.settlement_id)::integer
+  INTO v_set_ups
+  FROM public.marketplace_financial_settlement_revisions sr
+  WHERE sr.sync_run_id = p_run_id;
 
   UPDATE public.marketplace_financial_sync_runs
   SET current_window_index = GREATEST(0, p_window_index),
       current_endpoint = p_endpoint,
       current_page_no = GREATEST(1, p_page_no),
       checkpoint_state = COALESCE(p_checkpoint_state, checkpoint_state),
-      bill_entries_received = bill_entries_received + v_delta_bill_recv,
-      bill_entries_upserted = bill_entries_upserted + v_delta_bill_ups,
-      settlements_received = settlements_received + v_delta_set_recv,
-      settlements_upserted = settlements_upserted + v_delta_set_ups,
-      late_orders_associated = late_orders_associated + v_delta_late,
-      discrepancies_detected = discrepancies_detected + v_delta_disc,
-      lease_expires_at = v_now + make_interval(secs => v_lease_secs),
-      updated_at = v_now
+      persisted_page_keys = v_pages,
+      bill_entries_received = GREATEST(v_row.bill_entries_received, v_bill_recv),
+      bill_entries_upserted = v_bill_ups,
+      settlements_received = GREATEST(v_row.settlements_received, v_set_recv),
+      settlements_upserted = v_set_ups,
+      late_orders_associated = GREATEST(v_row.late_orders_associated, v_delta_late),
+      discrepancies_detected = GREATEST(v_row.discrepancies_detected, v_delta_disc),
+      lease_expires_at = v_ctx.o_now + make_interval(secs => v_lease_secs),
+      updated_at = v_ctx.o_now
   WHERE id = p_run_id;
 
-  RETURN jsonb_build_object('ok', true);
+  RETURN jsonb_build_object(
+    'ok', true,
+    'billEntriesReceived', GREATEST(v_row.bill_entries_received, v_bill_recv),
+    'billEntriesUpserted', v_bill_ups,
+    'settlementsReceived', GREATEST(v_row.settlements_received, v_set_recv),
+    'settlementsUpserted', v_set_ups
+  );
 END;
 $$;
 
@@ -723,60 +1373,180 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_ctx record;
   v_row public.marketplace_financial_sync_runs%ROWTYPE;
-  v_conn public.integration_connections%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_bill_ups integer;
+  v_set_ups integer;
+  v_bill_recv integer;
+  v_set_recv integer;
+  v_disc_count integer;
+  v_late_orders integer;
 BEGIN
-  SELECT * INTO v_row FROM public.marketplace_financial_sync_runs WHERE id = p_run_id FOR UPDATE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
-  END IF;
-  IF v_row.status = 'canceled' THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
-  END IF;
-  IF v_row.status <> 'processing' OR v_row.lease_token IS DISTINCT FROM p_lease_token THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
-  END IF;
-  IF v_row.lease_expires_at IS NULL OR v_row.lease_expires_at < v_now THEN
-    RAISE EXCEPTION 'sync_run_lease_expired' USING ERRCODE = 'P0001';
-  END IF;
+  -- Lock global: 1) integration_connections FOR UPDATE -> 2) sync_runs FOR UPDATE
+  SELECT * INTO v_ctx FROM public._lock_99food_run_context(p_run_id, p_lease_token, true, true);
+  v_row := v_ctx.o_run;
 
-  SELECT * INTO v_conn FROM public.integration_connections WHERE id = v_row.connection_id;
-  IF NOT FOUND OR v_conn.financial_api_authorized IS DISTINCT FROM true OR v_conn.enabled IS DISTINCT FROM true THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
-  END IF;
+  SELECT count(DISTINCT br.bill_entry_id)::integer
+  INTO v_bill_ups
+  FROM public.marketplace_financial_bill_revisions br
+  WHERE br.sync_run_id = p_run_id;
+
+  SELECT count(DISTINCT sr.settlement_id)::integer
+  INTO v_set_ups
+  FROM public.marketplace_financial_settlement_revisions sr
+  WHERE sr.sync_run_id = p_run_id;
+
+  SELECT
+    COALESCE(sum((kv.value)::integer) FILTER (WHERE kv.key LIKE 'bill_detail:%'), 0)::integer,
+    COALESCE(sum((kv.value)::integer) FILTER (WHERE kv.key LIKE 'settlements:%'), 0)::integer
+  INTO v_bill_recv, v_set_recv
+  FROM jsonb_each_text(COALESCE(v_row.persisted_page_keys, '{}'::jsonb)) kv;
+
+  SELECT count(*)::integer
+  INTO v_disc_count
+  FROM public.marketplace_financial_settlements s
+  WHERE s.tenant_id = v_row.tenant_id
+    AND s.store_id = v_row.store_id
+    AND s.connection_id = v_row.connection_id
+    AND (s.has_composition_discrepancy = true OR s.provider_status = 'reconciliation_discrepancy');
+
+  v_bill_recv := GREATEST(v_row.bill_entries_received, v_bill_recv, COALESCE(p_bill_received, 0));
+  v_set_recv := GREATEST(v_row.settlements_received, v_set_recv, COALESCE(p_settlements_received, 0));
+  v_late_orders := GREATEST(v_row.late_orders_associated, COALESCE(p_late_orders, 0));
 
   UPDATE public.marketplace_financial_sync_runs
   SET status = 'completed',
       lease_token = NULL,
       lease_expires_at = NULL,
       current_endpoint = 'done',
-      bill_entries_received = bill_entries_received + COALESCE(p_bill_received, 0),
-      bill_entries_upserted = bill_entries_upserted + COALESCE(p_bill_upserted, 0),
-      settlements_received = settlements_received + COALESCE(p_settlements_received, 0),
-      settlements_upserted = settlements_upserted + COALESCE(p_settlements_upserted, 0),
-      discrepancies_detected = discrepancies_detected + COALESCE(p_discrepancies, 0),
-      late_orders_associated = late_orders_associated + COALESCE(p_late_orders, 0),
+      bill_entries_received = v_bill_recv,
+      bill_entries_upserted = v_bill_ups,
+      settlements_received = v_set_recv,
+      settlements_upserted = v_set_ups,
+      discrepancies_detected = GREATEST(v_disc_count, COALESCE(p_discrepancies, 0)),
+      late_orders_associated = v_late_orders,
       last_error_code = NULL,
       last_error_message = NULL,
-      completed_at = v_now,
-      updated_at = v_now
+      completed_at = v_ctx.o_now,
+      updated_at = v_ctx.o_now
   WHERE id = p_run_id
   RETURNING * INTO v_row;
 
   UPDATE public.integration_connections
-  SET financial_last_sync_at = v_now,
-      financial_last_success_at = v_now,
+  SET financial_last_sync_at = v_ctx.o_now,
+      financial_last_success_at = v_ctx.o_now,
       financial_last_error = NULL,
       financial_last_error_at = NULL,
-      updated_at = v_now
+      updated_at = v_ctx.o_now
   WHERE id = v_row.connection_id;
 
-  RETURN jsonb_build_object('ok', true, 'runId', v_row.id, 'status', 'completed');
+  RETURN jsonb_build_object(
+    'ok', true,
+    'runId', v_row.id,
+    'status', 'completed',
+    'billEntriesReceived', v_row.bill_entries_received,
+    'billEntriesUpserted', v_row.bill_entries_upserted,
+    'settlementsReceived', v_row.settlements_received,
+    'settlementsUpserted', v_row.settlements_upserted
+  );
 END;
 $$;
 
--- Corrige atualização completa (todos os 22 campos financeiros + snapshots estruturados)
+DROP FUNCTION IF EXISTS public.fail_99food_financial_sync_run(uuid, text, text, text, boolean, integer);
+
+CREATE OR REPLACE FUNCTION public.fail_99food_financial_sync_run(
+  p_run_id uuid,
+  p_lease_token text,
+  p_error_code text,
+  p_error_message text,
+  p_retryable boolean DEFAULT true,
+  p_retry_delay_seconds integer DEFAULT 30,
+  p_retry_target_status text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_conn_id uuid;
+  v_conn public.integration_connections%ROWTYPE;
+  v_row public.marketplace_financial_sync_runs%ROWTYPE;
+  v_now timestamptz;
+  v_will_retry boolean;
+  v_next_status text;
+  v_next_retry timestamptz := NULL;
+BEGIN
+  IF p_run_id IS NULL OR NULLIF(btrim(p_lease_token), '') IS NULL THEN
+    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT connection_id INTO v_conn_id
+  FROM public.marketplace_financial_sync_runs
+  WHERE id = p_run_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  -- Ordem global de locks: 1) integration_connections FOR UPDATE -> 2) sync_runs FOR UPDATE
+  SELECT * INTO v_conn
+  FROM public.integration_connections
+  WHERE id = v_conn_id
+  FOR UPDATE;
+
+  SELECT * INTO v_row
+  FROM public.marketplace_financial_sync_runs
+  WHERE id = p_run_id
+  FOR UPDATE;
+
+  v_now := clock_timestamp();
+
+  IF v_row.status = 'canceled' OR v_conn.financial_api_authorized IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_row.status <> 'processing' OR v_row.lease_token IS DISTINCT FROM p_lease_token THEN
+    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_will_retry := COALESCE(p_retryable, true) AND (v_row.attempt_count < v_row.max_attempts);
+  IF v_will_retry THEN
+    v_next_status := CASE
+      WHEN p_retry_target_status IN ('pending', 'failed') THEN p_retry_target_status
+      ELSE 'failed'
+    END;
+    v_next_retry := v_now + make_interval(secs => LEAST(GREATEST(COALESCE(p_retry_delay_seconds, 30), 5), 3600));
+  ELSE
+    v_next_status := 'dead_letter';
+  END IF;
+
+  UPDATE public.marketplace_financial_sync_runs
+  SET status = v_next_status,
+      next_retry_at = v_next_retry,
+      lease_token = NULL,
+      lease_expires_at = NULL,
+      last_error_code = left(btrim(COALESCE(p_error_code, 'SYNC_ERROR')), 60),
+      last_error_message = left(btrim(COALESCE(p_error_message, 'Falha na sincronização financeira')), 300),
+      updated_at = v_now
+  WHERE id = v_row.id;
+
+  UPDATE public.integration_connections
+  SET financial_last_sync_at = v_now,
+      financial_last_error = left(btrim(COALESCE(p_error_message, 'Falha na sincronização financeira')), 300),
+      financial_last_error_at = v_now,
+      updated_at = v_now
+  WHERE id = v_row.connection_id;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'runId', v_row.id,
+    'status', v_next_status,
+    'retrying', v_will_retry,
+    'nextRetryAt', v_next_retry
+  );
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.upsert_99food_financial_bill_entry(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -791,6 +1561,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_ctx record;
   v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_conn public.integration_connections%ROWTYPE;
   v_existing public.marketplace_financial_bill_entries%ROWTYPE;
@@ -801,31 +1572,17 @@ DECLARE
   v_payload_sha text := p_entry->>'payloadSha256';
   v_currency text := upper(btrim(COALESCE(NULLIF(btrim(p_entry->>'currency'), ''), 'BRL')));
   v_new_id uuid;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
   v_prev_snap jsonb;
   v_next_snap jsonb;
 BEGIN
-  IF p_run_id IS NULL OR p_lease_token IS NULL THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
-  END IF;
+  SELECT * INTO v_ctx FROM public._lock_99food_run_context(p_run_id, p_lease_token, false, false);
+  v_run := v_ctx.o_run;
+  v_conn := v_ctx.o_conn;
+  v_now := v_ctx.o_now;
 
-  SELECT * INTO v_run FROM public.marketplace_financial_sync_runs WHERE id = p_run_id FOR SHARE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
-  END IF;
-  IF v_run.status = 'canceled' THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
-  END IF;
-  IF v_run.status <> 'processing' OR v_run.lease_token IS DISTINCT FROM p_lease_token OR v_run.lease_expires_at < v_now THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
-  END IF;
   IF v_run.tenant_id <> p_tenant_id OR v_run.store_id <> p_store_id OR v_run.connection_id <> p_connection_id THEN
     RAISE EXCEPTION 'sync_run_scope_mismatch' USING ERRCODE = '42501';
-  END IF;
-
-  SELECT * INTO v_conn FROM public.integration_connections WHERE id = p_connection_id FOR SHARE;
-  IF NOT FOUND OR v_conn.financial_api_authorized IS DISTINCT FROM true OR v_conn.enabled IS DISTINCT FROM true OR v_conn.status <> 'connected' THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
   END IF;
   IF p_external_store_id IS DISTINCT FROM v_conn.external_store_id THEN
     RAISE EXCEPTION 'financial_shop_identity_mismatch' USING ERRCODE = '22023';
@@ -837,6 +1594,7 @@ BEGIN
     RAISE EXCEPTION 'invalid_bill_entry_payload' USING ERRCODE = '22023';
   END IF;
 
+  -- Apenas consulta orders (MVCC, sem adquirir lock na linha de orders)
   SELECT o.id INTO v_order_id
   FROM public.orders o
   WHERE o.tenant_id = p_tenant_id
@@ -976,8 +1734,6 @@ BEGIN
 
   IF v_existing.payload_sha256 IS DISTINCT FROM v_payload_sha
      OR v_prev_snap IS DISTINCT FROM v_next_snap THEN
-
-    -- Atualiza integralmente TODOS os 22 campos + metadados
     UPDATE public.marketplace_financial_bill_entries
     SET order_id = COALESCE(order_id, v_order_id),
         external_store_id = p_external_store_id,
@@ -1039,7 +1795,6 @@ BEGIN
 END;
 $$;
 
--- Histórico de revisões em settlements + detecção de divergência pós-confirmação bancária
 CREATE OR REPLACE FUNCTION public.upsert_99food_financial_settlement(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -1054,6 +1809,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_ctx record;
   v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_conn public.integration_connections%ROWTYPE;
   v_existing public.marketplace_financial_settlements%ROWTYPE;
@@ -1070,31 +1826,17 @@ DECLARE
   v_settlement_id uuid;
   v_drift boolean;
   v_payload_changed boolean;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
   v_prev_snap jsonb;
   v_next_snap jsonb;
 BEGIN
-  IF p_run_id IS NULL OR p_lease_token IS NULL THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
-  END IF;
+  SELECT * INTO v_ctx FROM public._lock_99food_run_context(p_run_id, p_lease_token, false, false);
+  v_run := v_ctx.o_run;
+  v_conn := v_ctx.o_conn;
+  v_now := v_ctx.o_now;
 
-  SELECT * INTO v_run FROM public.marketplace_financial_sync_runs WHERE id = p_run_id FOR SHARE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
-  END IF;
-  IF v_run.status = 'canceled' THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
-  END IF;
-  IF v_run.status <> 'processing' OR v_run.lease_token IS DISTINCT FROM p_lease_token OR v_run.lease_expires_at < v_now THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
-  END IF;
   IF v_run.tenant_id <> p_tenant_id OR v_run.store_id <> p_store_id OR v_run.connection_id <> p_connection_id THEN
     RAISE EXCEPTION 'sync_run_scope_mismatch' USING ERRCODE = '42501';
-  END IF;
-
-  SELECT * INTO v_conn FROM public.integration_connections WHERE id = p_connection_id FOR SHARE;
-  IF NOT FOUND OR v_conn.financial_api_authorized IS DISTINCT FROM true OR v_conn.enabled IS DISTINCT FROM true OR v_conn.status <> 'connected' THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
   END IF;
   IF p_external_store_id IS DISTINCT FROM v_conn.external_store_id THEN
     RAISE EXCEPTION 'financial_shop_identity_mismatch' USING ERRCODE = '22023';
@@ -1247,7 +1989,6 @@ BEGIN
         updated_at = v_now
     WHERE id = v_existing.id;
 
-    -- Se já houve confirmação bancária manual, sinaliza divergência pós-confirmação SEM apagar nem sobrescrever o recibo confirmado
     IF v_confirmation.id IS NOT NULL THEN
       UPDATE public.marketplace_financial_settlement_confirmations
       SET status = 'post_confirm_divergence',
@@ -1317,6 +2058,7 @@ BEGIN
 END;
 $$;
 
+-- Corrige refresh_99food_settlement_compositions: valida escopo completo (tenant/store/connection) + locks + clock_timestamp()
 CREATE OR REPLACE FUNCTION public.refresh_99food_settlement_compositions(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -1329,27 +2071,19 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_ctx record;
   v_run public.marketplace_financial_sync_runs%ROWTYPE;
   v_set record;
   v_count integer;
   v_sum bigint;
   v_diff bigint;
   v_disc_count integer := 0;
-  v_now timestamptz := clock_timestamp();
 BEGIN
-  IF p_run_id IS NULL OR p_lease_token IS NULL THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
-  END IF;
+  SELECT * INTO v_ctx FROM public._lock_99food_run_context(p_run_id, p_lease_token, false, false);
+  v_run := v_ctx.o_run;
 
-  SELECT * INTO v_run FROM public.marketplace_financial_sync_runs WHERE id = p_run_id FOR SHARE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'sync_run_not_found' USING ERRCODE = 'P0002';
-  END IF;
-  IF v_run.status = 'canceled' THEN
-    RAISE EXCEPTION 'financial_authorization_revoked' USING ERRCODE = 'P0001';
-  END IF;
-  IF v_run.status <> 'processing' OR v_run.lease_token IS DISTINCT FROM p_lease_token OR v_run.lease_expires_at < v_now THEN
-    RAISE EXCEPTION 'sync_run_lease_mismatch' USING ERRCODE = 'P0001';
+  IF v_run.tenant_id <> p_tenant_id OR v_run.store_id <> p_store_id OR v_run.connection_id <> p_connection_id THEN
+    RAISE EXCEPTION 'sync_run_scope_mismatch' USING ERRCODE = '42501';
   END IF;
 
   FOR v_set IN
@@ -1380,7 +2114,7 @@ BEGIN
         linked_settlement_amount_cents = v_sum,
         composition_difference_cents = v_diff,
         has_composition_discrepancy = (v_diff <> 0),
-        updated_at = v_now
+        updated_at = v_ctx.o_now
     WHERE id = v_set.id;
   END LOOP;
 
@@ -1388,8 +2122,59 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.associate_99food_financial_bill_orders(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_connection_id uuid DEFAULT NULL,
+  p_run_id uuid DEFAULT NULL,
+  p_lease_token text DEFAULT NULL
+) RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_ctx record;
+  v_run public.marketplace_financial_sync_runs%ROWTYPE;
+  v_updated integer := 0;
+  v_now timestamptz := clock_timestamp();
+BEGIN
+  IF p_run_id IS NOT NULL THEN
+    SELECT * INTO v_ctx FROM public._lock_99food_run_context(p_run_id, p_lease_token, false, false);
+    v_run := v_ctx.o_run;
+    v_now := v_ctx.o_now;
+
+    IF v_run.tenant_id <> p_tenant_id
+       OR v_run.store_id <> p_store_id
+       OR (p_connection_id IS NOT NULL AND v_run.connection_id <> p_connection_id) THEN
+      RAISE EXCEPTION 'sync_run_scope_mismatch' USING ERRCODE = '42501';
+    END IF;
+  ELSE
+    PERFORM public.assert_99food_financial_entitlements(p_tenant_id, p_store_id, v_now);
+  END IF;
+
+  -- Apenas leitura MVCC em orders: nunca adquire lock sobre pedidos operacionais
+  UPDATE public.marketplace_financial_bill_entries b
+  SET order_id = o.id,
+      updated_at = v_now
+  FROM public.orders o
+  WHERE b.tenant_id = p_tenant_id
+    AND b.store_id = p_store_id
+    AND (p_connection_id IS NULL OR b.connection_id = p_connection_id)
+    AND b.provider = '99food'
+    AND b.order_id IS NULL
+    AND o.tenant_id = b.tenant_id
+    AND o.store_id = b.store_id
+    AND o.external_provider = '99food'
+    AND o.external_order_id = b.external_order_id;
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  RETURN v_updated;
+END;
+$$;
+
 -- ============================================================================
--- 10. RPC: Confirmação Bancária Manual Canônica de Settlement 99Food
+-- 12. RPC: Confirmação Declarada pelo Lojista de Settlement 99Food
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION public.confirm_99food_settlement_bank_receipt(
@@ -1414,7 +2199,7 @@ DECLARE
   v_settlement public.marketplace_financial_settlements%ROWTYPE;
   v_account public.finance_bank_accounts%ROWTYPE;
   v_conf_id uuid;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
   v_ref text := NULLIF(btrim(p_bank_reference), '');
   v_notes text := NULLIF(btrim(p_notes), '');
   v_status text;
@@ -1433,28 +2218,7 @@ BEGIN
     RAISE EXCEPTION 'confirmed_amount_and_date_required' USING ERRCODE = '22023';
   END IF;
 
-  -- 1. Idempotência pré-lock
-  SELECT * INTO v_existing
-  FROM public.marketplace_financial_settlement_confirmations
-  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
-
-  IF FOUND THEN
-    IF v_existing.request_hash <> p_request_hash THEN
-      RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
-    END IF;
-    RETURN jsonb_build_object(
-      'replayed', true,
-      'confirmationId', v_existing.id,
-      'settlementId', v_existing.settlement_id,
-      'bankAccountId', v_existing.bank_account_id,
-      'confirmedAmountCents', v_existing.confirmed_amount_cents,
-      'confirmedDate', v_existing.confirmed_date,
-      'status', v_existing.status,
-      'confirmedAt', v_existing.confirmed_at
-    );
-  END IF;
-
-  -- 2. Lock no repasse e validação de conta bancária explícita do mesmo tenant/loja
+  -- Lock no settlement primeiro
   SELECT * INTO v_settlement
   FROM public.marketplace_financial_settlements
   WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id
@@ -1464,19 +2228,10 @@ BEGIN
     RAISE EXCEPTION 'settlement_not_found' USING ERRCODE = 'P0002';
   END IF;
 
-  SELECT * INTO v_account
-  FROM public.finance_bank_accounts
-  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_bank_account_id AND active = true;
+  v_now := clock_timestamp();
+  PERFORM public.assert_99food_financial_entitlements(p_tenant_id, p_store_id, v_now);
 
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'bank_account_not_found_or_inactive' USING ERRCODE = 'P0001';
-  END IF;
-
-  IF v_settlement.currency <> 'BRL' THEN
-    RAISE EXCEPTION 'invalid_settlement_currency' USING ERRCODE = '22023';
-  END IF;
-
-  -- 3. Revalidação pós-lock da idempotência ou confirmação prévia duplicada
+  -- Revalidação pós-lock da idempotência
   SELECT * INTO v_existing
   FROM public.marketplace_financial_settlement_confirmations
   WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
@@ -1495,6 +2250,19 @@ BEGIN
       'status', v_existing.status,
       'confirmedAt', v_existing.confirmed_at
     );
+  END IF;
+
+  SELECT * INTO v_account
+  FROM public.finance_bank_accounts
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_bank_account_id AND active = true
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'bank_account_not_found_or_inactive' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_settlement.currency <> 'BRL' THEN
+    RAISE EXCEPTION 'invalid_settlement_currency' USING ERRCODE = '22023';
   END IF;
 
   IF EXISTS (
@@ -1541,6 +2309,7 @@ BEGIN
     p_tenant_id, p_store_id, p_settlement_id, v_conf_id,
     'confirmed', p_actor_user_id,
     jsonb_build_object(
+      'declarationType', 'merchant_declared_manual_evidence',
       'bankAccountId', p_bank_account_id,
       'bankAccountName', v_account.name,
       'confirmedAmountCents', p_confirmed_amount_cents,
@@ -1566,7 +2335,7 @@ END;
 $$;
 
 -- ============================================================================
--- 11. Agregação Server-Side Completa (sem truncamento por página 50 ou limite 100)
+-- 13. Agregação Server-Side Completa
 -- ============================================================================
 
 CREATE OR REPLACE FUNCTION public.get_99food_financial_reconciliation_summary(
@@ -1678,13 +2447,20 @@ END;
 $$;
 
 -- ============================================================================
--- 12. Comparativo Consolidado API Financeira (MVP-10.5) x Planilha XLSX (MVP-10.4)
---     Sem deduplicação automática silenciosa de ambiguidades.
+-- 14. Comparativo Consolidado API Financeira (MVP-10.5) x Planilha XLSX (MVP-10.4)
+--     - Separa vendas, reembolsos, ajustes, taxas e repasses/despesas sem soma cega
+--     - Compara componentes equivalentes e normaliza sinais (abs de taxas/custos)
+--     - Distingue NULL (informação ausente) de 0 (zero explícito)
+--     - Marca 'ambiguous_correlation' em identidades não confiáveis, orderType=5,
+--       revisão XLSX pendente ou sobreposição de múltiplos relatórios
 -- ============================================================================
+
+DROP FUNCTION IF EXISTS public.get_99food_api_vs_xlsx_comparison(uuid, uuid, timestamptz, timestamptz, date, date, integer, integer);
 
 CREATE OR REPLACE FUNCTION public.get_99food_api_vs_xlsx_comparison(
   p_tenant_id uuid,
   p_store_id uuid,
+  p_connection_id uuid DEFAULT NULL,
   p_start_ts timestamptz DEFAULT NULL,
   p_end_ts timestamptz DEFAULT NULL,
   p_start_date date DEFAULT NULL,
@@ -1703,188 +2479,481 @@ DECLARE
   v_items jsonb;
   v_incomplete_xlsx boolean := false;
   v_xlsx_statements_count integer := 0;
+  v_overlapping_statements boolean := false;
+  v_cov_start date;
+  v_cov_end date;
 BEGIN
-  SELECT count(*)::integer INTO v_xlsx_statements_count
+  SELECT
+    count(*)::integer,
+    min(st.period_start),
+    max(st.period_end)
+  INTO v_xlsx_statements_count, v_cov_start, v_cov_end
   FROM public.marketplace_settlement_statements st
   WHERE st.tenant_id = p_tenant_id
     AND st.store_id = p_store_id
     AND st.provider = '99food'
     AND st.source = 'official_statement_import'
-    AND st.status <> 'superseded'
+    AND st.trust_level IN ('user_uploaded_validated_layout', 'official_api', 'bank_receipt_verified')
+    AND st.status IN ('imported', 'partially_reconciled', 'reconciled')
     AND (p_start_date IS NULL OR st.period_end IS NULL OR st.period_end >= p_start_date)
     AND (p_end_date IS NULL OR st.period_start IS NULL OR st.period_start <= p_end_date);
 
   IF v_xlsx_statements_count = 0 THEN
     v_incomplete_xlsx := true;
-  ELSE
-    SELECT EXISTS (
-      SELECT 1 FROM public.marketplace_settlement_statements st
-      WHERE st.tenant_id = p_tenant_id
-        AND st.store_id = p_store_id
-        AND st.provider = '99food'
-        AND st.source = 'official_statement_import'
-        AND st.status <> 'superseded'
-        AND (
-          (p_start_date IS NOT NULL AND st.period_start IS NOT NULL AND st.period_start > p_start_date)
-          OR (p_end_date IS NOT NULL AND st.period_end IS NOT NULL AND st.period_end < p_end_date)
-        )
-    ) INTO v_incomplete_xlsx;
+  ELSIF p_start_date IS NOT NULL AND p_end_date IS NOT NULL THEN
+    IF v_cov_start IS NULL OR v_cov_end IS NULL OR v_cov_start > p_start_date OR v_cov_end < p_end_date THEN
+      v_incomplete_xlsx := true;
+    END IF;
   END IF;
 
-  WITH api_orders AS (
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.marketplace_settlement_statements s1
+    JOIN public.marketplace_settlement_statements s2
+      ON s1.tenant_id = s2.tenant_id
+     AND s1.store_id = s2.store_id
+     AND s1.provider = s2.provider
+     AND s1.id < s2.id
+    WHERE s1.tenant_id = p_tenant_id
+      AND s1.store_id = p_store_id
+      AND s1.provider = '99food'
+      AND s1.source = 'official_statement_import'
+      AND s2.source = 'official_statement_import'
+      AND s1.status IN ('imported', 'partially_reconciled', 'reconciled')
+      AND s2.status IN ('imported', 'partially_reconciled', 'reconciled')
+      AND s1.period_start IS NOT NULL AND s1.period_end IS NOT NULL
+      AND s2.period_start IS NOT NULL AND s2.period_end IS NOT NULL
+      AND s1.period_start <= s2.period_end
+      AND s2.period_start <= s1.period_end
+  ) INTO v_overlapping_statements;
+
+  WITH api_raw AS (
     SELECT
-      b.external_order_id,
-      max(b.order_id::text)::uuid AS order_id,
-      count(*)::integer AS api_event_count,
-      max(b.revision)::integer AS max_api_revision,
-      bool_or(b.revision > 1) AS has_api_revision,
-      min(b.business_at) AS business_at,
-      COALESCE(sum(b.order_amount_cents), 0)::bigint AS api_gross_cents,
-      COALESCE(sum(b.commission_amount_cents), 0)::bigint AS api_commission_cents,
-      COALESCE(sum(b.settlement_amount_cents), 0)::bigint AS api_net_cents
+      CASE
+        WHEN b.external_order_id IS NULL OR btrim(b.external_order_id) = ''
+          THEN '__API_MISSING_ID__:' || b.id::text
+        ELSE btrim(b.external_order_id)
+      END AS match_key,
+      (b.external_order_id IS NULL OR btrim(b.external_order_id) = '') AS missing_identity,
+      b.*
     FROM public.marketplace_financial_bill_entries b
     WHERE b.tenant_id = p_tenant_id
       AND b.store_id = p_store_id
+      AND (p_connection_id IS NULL OR b.connection_id = p_connection_id)
       AND (p_start_ts IS NULL OR b.business_at >= p_start_ts)
       AND (p_end_ts IS NULL OR b.business_at <= p_end_ts)
-    GROUP BY b.external_order_id
   ),
-  xlsx_orders AS (
+  api_orders AS (
     SELECT
-      e.external_order_id,
-      max(e.order_id::text)::uuid AS order_id,
-      count(*)::integer AS xlsx_entry_count,
-      max(e.document_revision)::integer AS max_doc_revision,
-      min(e.competence_at) AS competence_at,
-      COALESCE(sum(e.amount_cents) FILTER (WHERE e.component_type = 'gross_sale'), 0)::bigint AS xlsx_gross_cents,
-      COALESCE(sum(e.amount_cents) FILTER (WHERE e.component_type IN ('commission', 'service_fee', 'logistics_cost', 'payment_processing_fee')), 0)::bigint AS xlsx_fees_cents,
-      COALESCE(sum(e.amount_cents) FILTER (WHERE e.component_type IN ('confirmed_payout', 'demonstrated_payout')), 0)::bigint AS xlsx_net_cents
+      r.match_key,
+      bool_or(r.missing_identity) AS api_missing_identity,
+      bool_or(r.order_type = 5) AS api_has_non_order_type5,
+      max(r.order_id::text)::uuid AS order_id,
+      count(*)::integer AS api_event_count,
+      max(r.revision)::integer AS max_api_revision,
+      bool_or(r.revision > 1) AS has_api_revision,
+      min(r.business_at) AS business_at,
+      -- Separação semântica: nunca somar vendas (1), reembolsos (2,3,4), ajustes (8,9) e despesas fora de pedido (5)
+      sum(r.order_amount_cents) FILTER (WHERE r.order_type = 1)::bigint AS api_gross_cents,
+      sum(abs(r.commission_amount_cents)) FILTER (WHERE r.order_type = 1)::bigint AS api_fees_cents,
+      sum(r.commission_amount_cents) FILTER (WHERE r.order_type = 1)::bigint AS api_commission_signed_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type = 1)::bigint AS api_sale_net_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type IN (2, 3, 4))::bigint AS api_refund_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type IN (8, 9))::bigint AS api_adjustment_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type IN (1, 2, 3, 4, 8, 9))::bigint AS api_net_cents
+    FROM api_raw r
+    GROUP BY r.match_key
+  ),
+  xlsx_eligible AS (
+    SELECT
+      CASE
+        WHEN e.external_order_id IS NULL OR btrim(e.external_order_id) = ''
+          THEN '__XLSX_MISSING_ID__:' || e.id::text
+        ELSE btrim(e.external_order_id)
+      END AS match_key,
+      (e.external_order_id IS NULL OR btrim(e.external_order_id) = '') AS missing_identity,
+      e.statement_id,
+      e.order_id,
+      e.component_type,
+      e.amount_cents,
+      e.document_revision,
+      e.competence_at
     FROM public.marketplace_effective_settlement_entries e
+    JOIN public.marketplace_settlement_statements st
+      ON st.id = e.statement_id
+     AND st.tenant_id = e.tenant_id
+     AND st.store_id = e.store_id
     WHERE e.tenant_id = p_tenant_id
       AND e.store_id = p_store_id
       AND e.provider = '99food'
-      AND (p_start_ts IS NULL OR e.competence_at IS NULL OR e.competence_at >= p_start_ts)
-      AND (p_end_ts IS NULL OR e.competence_at IS NULL OR e.competence_at <= p_end_ts)
-    GROUP BY e.external_order_id
+      AND e.source = 'official_statement_import'
+      AND e.entry_trust_level IN ('user_uploaded_validated_layout', 'official_api', 'bank_receipt_verified')
+      AND st.provider = '99food'
+      AND st.source = 'official_statement_import'
+      AND st.trust_level IN ('user_uploaded_validated_layout', 'official_api', 'bank_receipt_verified')
+      AND st.status IN ('imported', 'partially_reconciled', 'reconciled')
+      AND (p_start_date IS NULL OR st.period_end IS NULL OR st.period_end >= p_start_date)
+      AND (p_end_date IS NULL OR st.period_start IS NULL OR st.period_start <= p_end_date)
+      AND (
+        (e.competence_at IS NOT NULL
+          AND (p_start_ts IS NULL OR e.competence_at >= p_start_ts)
+          AND (p_end_ts IS NULL OR e.competence_at <= p_end_ts))
+        OR (e.competence_at IS NULL AND p_start_date IS NOT NULL AND p_end_date IS NOT NULL
+            AND st.period_start IS NOT NULL AND st.period_end IS NOT NULL
+            AND st.period_end >= p_start_date AND st.period_start <= p_end_date)
+        OR (e.competence_at IS NULL AND p_start_ts IS NULL AND p_end_ts IS NULL)
+      )
   ),
-  combined AS (
+  xlsx_ambiguous_raw AS (
+    SELECT btrim(raw_e.external_order_id) AS match_key
+    FROM public.marketplace_settlement_entries raw_e
+    JOIN public.marketplace_settlement_statements st
+      ON st.id = raw_e.statement_id
+     AND st.tenant_id = raw_e.tenant_id
+     AND st.store_id = raw_e.store_id
+    WHERE raw_e.tenant_id = p_tenant_id
+      AND raw_e.store_id = p_store_id
+      AND raw_e.provider = '99food'
+      AND raw_e.is_effective = true
+      AND raw_e.review_status <> 'verified'
+      AND st.status IN ('imported', 'partially_reconciled', 'reconciled')
+      AND raw_e.external_order_id IS NOT NULL
+      AND btrim(raw_e.external_order_id) <> ''
+    GROUP BY btrim(raw_e.external_order_id)
+  ),
+  xlsx_component_conflicts AS (
+    SELECT xe.match_key
+    FROM xlsx_eligible xe
+    GROUP BY xe.match_key, xe.component_type
+    HAVING count(DISTINCT xe.statement_id) > 1
+  ),
+  xlsx_orders AS (
     SELECT
-      COALESCE(a.external_order_id, x.external_order_id) AS external_order_id,
+      xe.match_key,
+      bool_or(xe.missing_identity) AS xlsx_missing_identity,
+      (xe.match_key IN (SELECT match_key FROM xlsx_ambiguous_raw)
+        OR xe.match_key IN (SELECT match_key FROM xlsx_component_conflicts)) AS xlsx_ambiguous,
+      count(DISTINCT xe.statement_id)::integer AS xlsx_statement_count,
+      max(xe.order_id::text)::uuid AS order_id,
+      count(*)::integer AS xlsx_entry_count,
+      max(xe.document_revision)::integer AS max_doc_revision,
+      min(xe.competence_at) AS competence_at,
+      -- Preserva NULL quando o componente está ausente (não converte ausência em 0)
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'gross_sale')::bigint AS xlsx_gross_cents,
+      sum(abs(xe.amount_cents)) FILTER (WHERE xe.component_type IN ('commission', 'service_fee', 'logistics_cost', 'payment_processing_fee'))::bigint AS xlsx_fees_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'confirmed_payout')::bigint AS xlsx_confirmed_payout_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'demonstrated_payout')::bigint AS xlsx_demonstrated_payout_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'refund')::bigint AS xlsx_refund_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'adjustment')::bigint AS xlsx_adjustment_cents
+    FROM xlsx_eligible xe
+    GROUP BY xe.match_key
+  ),
+  normalized_pairs AS (
+    SELECT
+      COALESCE(a.match_key, x.match_key) AS external_order_id,
       COALESCE(a.order_id, x.order_id) AS order_id,
-      a.external_order_id IS NOT NULL AS in_api,
-      x.external_order_id IS NOT NULL AS in_xlsx,
+      a.match_key IS NOT NULL AS in_api,
+      x.match_key IS NOT NULL AS in_xlsx,
       COALESCE(a.api_event_count, 0) AS api_event_count,
       COALESCE(x.xlsx_entry_count, 0) AS xlsx_entry_count,
       COALESCE(a.has_api_revision, false) AS has_api_revision,
       COALESCE(a.max_api_revision, 0) AS max_api_revision,
       COALESCE(x.max_doc_revision, 0) AS max_doc_revision,
-      COALESCE(a.api_gross_cents, 0) AS api_gross_cents,
-      COALESCE(a.api_commission_cents, 0) AS api_commission_cents,
-      COALESCE(a.api_net_cents, 0) AS api_net_cents,
-      COALESCE(x.xlsx_gross_cents, 0) AS xlsx_gross_cents,
-      COALESCE(x.xlsx_fees_cents, 0) AS xlsx_fees_cents,
-      COALESCE(x.xlsx_net_cents, 0) AS xlsx_net_cents,
-      (COALESCE(a.api_net_cents, 0) - COALESCE(x.xlsx_net_cents, 0)) AS net_delta_cents,
-      COALESCE(a.business_at, x.competence_at) AS event_at,
+      a.api_gross_cents,
+      a.api_fees_cents,
+      a.api_commission_signed_cents,
+      a.api_refund_cents,
+      a.api_adjustment_cents,
+      a.api_net_cents,
+      x.xlsx_gross_cents,
+      x.xlsx_fees_cents,
+      x.xlsx_refund_cents,
+      x.xlsx_adjustment_cents,
+      -- Payout XLSX usa confirmado se disponível, caso contrário demonstrado (nunca soma os dois)
+      COALESCE(x.xlsx_confirmed_payout_cents, x.xlsx_demonstrated_payout_cents) AS xlsx_payout_cents,
       CASE
-        WHEN a.external_order_id IS NOT NULL AND x.external_order_id IS NULL THEN 'api_only'
-        WHEN a.external_order_id IS NULL AND x.external_order_id IS NOT NULL THEN 'xlsx_only'
-        WHEN COALESCE(a.api_net_cents, 0) <> COALESCE(x.xlsx_net_cents, 0)
-          OR COALESCE(a.api_gross_cents, 0) <> COALESCE(x.xlsx_gross_cents, 0) THEN 'monetary_divergence'
-        ELSE 'matched'
-      END AS comparison_status
+        WHEN x.match_key IS NULL THEN NULL::bigint
+        ELSE COALESCE(x.xlsx_confirmed_payout_cents, x.xlsx_demonstrated_payout_cents, 0)
+             + COALESCE(x.xlsx_refund_cents, 0)
+             + COALESCE(x.xlsx_adjustment_cents, 0)
+      END AS xlsx_net_cents,
+      COALESCE(a.business_at, x.competence_at) AS event_at,
+      COALESCE(a.api_missing_identity, false) AS api_missing_identity,
+      COALESCE(x.xlsx_missing_identity, false) AS xlsx_missing_identity,
+      COALESCE(a.api_has_non_order_type5, false) AS api_has_non_order_type5,
+      COALESCE(x.xlsx_ambiguous, false) AS xlsx_ambiguous,
+      COALESCE(x.xlsx_statement_count, 0) AS xlsx_statement_count
     FROM api_orders a
-    FULL OUTER JOIN xlsx_orders x ON x.external_order_id = a.external_order_id
+    FULL OUTER JOIN xlsx_orders x ON x.match_key = a.match_key
+  ),
+  classified AS (
+    SELECT
+      p.*,
+      array_remove(ARRAY[
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS NULL THEN 'xlsx_gross_sale' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_fees_cents IS NOT NULL AND p.xlsx_fees_cents IS NULL THEN 'xlsx_fees' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_fees_cents IS NULL AND p.xlsx_fees_cents IS NOT NULL THEN 'api_fees' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_refund_cents IS NOT NULL AND p.xlsx_refund_cents IS NULL THEN 'xlsx_refund' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_refund_cents IS NULL AND p.xlsx_refund_cents IS NOT NULL THEN 'api_refund' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_adjustment_cents IS NOT NULL AND p.xlsx_adjustment_cents IS NULL THEN 'xlsx_adjustment' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_adjustment_cents IS NULL AND p.xlsx_adjustment_cents IS NOT NULL THEN 'api_adjustment' END
+      ], NULL)::text[] AS missing_components,
+      CASE
+        WHEN p.api_missing_identity OR p.xlsx_missing_identity THEN 'missing_external_identity'
+        WHEN p.api_has_non_order_type5 THEN 'non_order_type5_event'
+        WHEN p.xlsx_ambiguous THEN 'multiple_or_unverified_xlsx_statements'
+        ELSE NULL
+      END AS ambiguity_reason,
+      CASE
+        WHEN p.api_missing_identity OR p.xlsx_missing_identity OR p.api_has_non_order_type5 OR p.xlsx_ambiguous
+          THEN 'ambiguous_correlation'
+        WHEN p.in_api AND NOT p.in_xlsx THEN 'api_only'
+        WHEN NOT p.in_api AND p.in_xlsx THEN 'xlsx_only'
+        WHEN (p.api_net_cents IS DISTINCT FROM p.xlsx_net_cents)
+          OR (p.api_fees_cents IS DISTINCT FROM p.xlsx_fees_cents)
+          OR (p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS NOT NULL AND p.api_gross_cents IS DISTINCT FROM p.xlsx_gross_cents)
+          OR (p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS NULL)
+          OR (p.api_refund_cents IS DISTINCT FROM p.xlsx_refund_cents)
+          OR (p.api_adjustment_cents IS DISTINCT FROM p.xlsx_adjustment_cents)
+          THEN 'monetary_divergence'
+        ELSE 'matched'
+      END AS comparison_status,
+      (COALESCE(p.api_net_cents, 0) - COALESCE(p.xlsx_net_cents, 0))::bigint AS net_delta_cents,
+      CASE
+        WHEN p.api_fees_cents IS NOT NULL AND p.xlsx_fees_cents IS NOT NULL
+          THEN (p.api_fees_cents - p.xlsx_fees_cents)::bigint
+        ELSE NULL::bigint
+      END AS fees_delta_cents
+    FROM normalized_pairs p
   )
   SELECT jsonb_build_object(
-    'totalCount', (SELECT count(*)::integer FROM combined),
-    'matchedCount', (SELECT count(*)::integer FROM combined WHERE comparison_status = 'matched'),
-    'monetaryDivergenceCount', (SELECT count(*)::integer FROM combined WHERE comparison_status = 'monetary_divergence'),
-    'apiOnlyCount', (SELECT count(*)::integer FROM combined WHERE comparison_status = 'api_only'),
-    'xlsxOnlyCount', (SELECT count(*)::integer FROM combined WHERE comparison_status = 'xlsx_only'),
-    'unlinkedOrderCount', (SELECT count(*)::integer FROM combined WHERE order_id IS NULL),
-    'revisedApiOrdersCount', (SELECT count(*)::integer FROM combined WHERE has_api_revision),
-    'totalApiNetCents', (SELECT COALESCE(sum(api_net_cents), 0)::bigint FROM combined),
-    'totalXlsxNetCents', (SELECT COALESCE(sum(xlsx_net_cents), 0)::bigint FROM combined),
-    'totalDeltaCents', (SELECT COALESCE(sum(net_delta_cents), 0)::bigint FROM combined),
+    'totalCount', (SELECT count(*)::integer FROM classified),
+    'matchedCount', (SELECT count(*)::integer FROM classified WHERE comparison_status = 'matched'),
+    'monetaryDivergenceCount', (SELECT count(*)::integer FROM classified WHERE comparison_status = 'monetary_divergence'),
+    'apiOnlyCount', (SELECT count(*)::integer FROM classified WHERE comparison_status = 'api_only'),
+    'xlsxOnlyCount', (SELECT count(*)::integer FROM classified WHERE comparison_status = 'xlsx_only'),
+    'ambiguousCorrelationCount', (SELECT count(*)::integer FROM classified WHERE comparison_status = 'ambiguous_correlation'),
+    'unlinkedOrderCount', (SELECT count(*)::integer FROM classified WHERE order_id IS NULL),
+    'revisedApiOrdersCount', (SELECT count(*)::integer FROM classified WHERE has_api_revision),
+    'totalApiNetCents', (SELECT COALESCE(sum(api_net_cents), 0)::bigint FROM classified WHERE comparison_status <> 'ambiguous_correlation'),
+    'totalXlsxNetCents', (SELECT COALESCE(sum(xlsx_net_cents), 0)::bigint FROM classified WHERE comparison_status <> 'ambiguous_correlation'),
+    'totalDeltaCents', (SELECT COALESCE(sum(net_delta_cents), 0)::bigint FROM classified WHERE comparison_status <> 'ambiguous_correlation'),
     'xlsxStatementsCount', v_xlsx_statements_count,
+    'overlappingXlsxStatements', v_overlapping_statements,
     'incompleteXlsxPeriod', v_incomplete_xlsx
   ) INTO v_summary;
 
-  WITH api_orders AS (
+  WITH api_raw AS (
     SELECT
-      b.external_order_id,
-      max(b.order_id::text)::uuid AS order_id,
-      count(*)::integer AS api_event_count,
-      max(b.revision)::integer AS max_api_revision,
-      bool_or(b.revision > 1) AS has_api_revision,
-      min(b.business_at) AS business_at,
-      COALESCE(sum(b.order_amount_cents), 0)::bigint AS api_gross_cents,
-      COALESCE(sum(b.commission_amount_cents), 0)::bigint AS api_commission_cents,
-      COALESCE(sum(b.settlement_amount_cents), 0)::bigint AS api_net_cents
+      CASE
+        WHEN b.external_order_id IS NULL OR btrim(b.external_order_id) = ''
+          THEN '__API_MISSING_ID__:' || b.id::text
+        ELSE btrim(b.external_order_id)
+      END AS match_key,
+      (b.external_order_id IS NULL OR btrim(b.external_order_id) = '') AS missing_identity,
+      b.*
     FROM public.marketplace_financial_bill_entries b
     WHERE b.tenant_id = p_tenant_id
       AND b.store_id = p_store_id
+      AND (p_connection_id IS NULL OR b.connection_id = p_connection_id)
       AND (p_start_ts IS NULL OR b.business_at >= p_start_ts)
       AND (p_end_ts IS NULL OR b.business_at <= p_end_ts)
-    GROUP BY b.external_order_id
   ),
-  xlsx_orders AS (
+  api_orders AS (
     SELECT
-      e.external_order_id,
-      max(e.order_id::text)::uuid AS order_id,
-      count(*)::integer AS xlsx_entry_count,
-      max(e.document_revision)::integer AS max_doc_revision,
-      min(e.competence_at) AS competence_at,
-      COALESCE(sum(e.amount_cents) FILTER (WHERE e.component_type = 'gross_sale'), 0)::bigint AS xlsx_gross_cents,
-      COALESCE(sum(e.amount_cents) FILTER (WHERE e.component_type IN ('commission', 'service_fee', 'logistics_cost', 'payment_processing_fee')), 0)::bigint AS xlsx_fees_cents,
-      COALESCE(sum(e.amount_cents) FILTER (WHERE e.component_type IN ('confirmed_payout', 'demonstrated_payout')), 0)::bigint AS xlsx_net_cents
+      r.match_key,
+      bool_or(r.missing_identity) AS api_missing_identity,
+      bool_or(r.order_type = 5) AS api_has_non_order_type5,
+      max(r.order_id::text)::uuid AS order_id,
+      count(*)::integer AS api_event_count,
+      max(r.revision)::integer AS max_api_revision,
+      bool_or(r.revision > 1) AS has_api_revision,
+      min(r.business_at) AS business_at,
+      sum(r.order_amount_cents) FILTER (WHERE r.order_type = 1)::bigint AS api_gross_cents,
+      sum(abs(r.commission_amount_cents)) FILTER (WHERE r.order_type = 1)::bigint AS api_fees_cents,
+      sum(r.commission_amount_cents) FILTER (WHERE r.order_type = 1)::bigint AS api_commission_signed_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type = 1)::bigint AS api_sale_net_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type IN (2, 3, 4))::bigint AS api_refund_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type IN (8, 9))::bigint AS api_adjustment_cents,
+      sum(r.settlement_amount_cents) FILTER (WHERE r.order_type IN (1, 2, 3, 4, 8, 9))::bigint AS api_net_cents
+    FROM api_raw r
+    GROUP BY r.match_key
+  ),
+  xlsx_eligible AS (
+    SELECT
+      CASE
+        WHEN e.external_order_id IS NULL OR btrim(e.external_order_id) = ''
+          THEN '__XLSX_MISSING_ID__:' || e.id::text
+        ELSE btrim(e.external_order_id)
+      END AS match_key,
+      (e.external_order_id IS NULL OR btrim(e.external_order_id) = '') AS missing_identity,
+      e.statement_id,
+      e.order_id,
+      e.component_type,
+      e.amount_cents,
+      e.document_revision,
+      e.competence_at
     FROM public.marketplace_effective_settlement_entries e
+    JOIN public.marketplace_settlement_statements st
+      ON st.id = e.statement_id
+     AND st.tenant_id = e.tenant_id
+     AND st.store_id = e.store_id
     WHERE e.tenant_id = p_tenant_id
       AND e.store_id = p_store_id
       AND e.provider = '99food'
-      AND (p_start_ts IS NULL OR e.competence_at IS NULL OR e.competence_at >= p_start_ts)
-      AND (p_end_ts IS NULL OR e.competence_at IS NULL OR e.competence_at <= p_end_ts)
-    GROUP BY e.external_order_id
+      AND e.source = 'official_statement_import'
+      AND e.entry_trust_level IN ('user_uploaded_validated_layout', 'official_api', 'bank_receipt_verified')
+      AND st.provider = '99food'
+      AND st.source = 'official_statement_import'
+      AND st.trust_level IN ('user_uploaded_validated_layout', 'official_api', 'bank_receipt_verified')
+      AND st.status IN ('imported', 'partially_reconciled', 'reconciled')
+      AND (p_start_date IS NULL OR st.period_end IS NULL OR st.period_end >= p_start_date)
+      AND (p_end_date IS NULL OR st.period_start IS NULL OR st.period_start <= p_end_date)
+      AND (
+        (e.competence_at IS NOT NULL
+          AND (p_start_ts IS NULL OR e.competence_at >= p_start_ts)
+          AND (p_end_ts IS NULL OR e.competence_at <= p_end_ts))
+        OR (e.competence_at IS NULL AND p_start_date IS NOT NULL AND p_end_date IS NOT NULL
+            AND st.period_start IS NOT NULL AND st.period_end IS NOT NULL
+            AND st.period_end >= p_start_date AND st.period_start <= p_end_date)
+        OR (e.competence_at IS NULL AND p_start_ts IS NULL AND p_end_ts IS NULL)
+      )
   ),
-  combined AS (
+  xlsx_ambiguous_raw AS (
+    SELECT btrim(raw_e.external_order_id) AS match_key
+    FROM public.marketplace_settlement_entries raw_e
+    JOIN public.marketplace_settlement_statements st
+      ON st.id = raw_e.statement_id
+     AND st.tenant_id = raw_e.tenant_id
+     AND st.store_id = raw_e.store_id
+    WHERE raw_e.tenant_id = p_tenant_id
+      AND raw_e.store_id = p_store_id
+      AND raw_e.provider = '99food'
+      AND raw_e.is_effective = true
+      AND raw_e.review_status <> 'verified'
+      AND st.status IN ('imported', 'partially_reconciled', 'reconciled')
+      AND raw_e.external_order_id IS NOT NULL
+      AND btrim(raw_e.external_order_id) <> ''
+    GROUP BY btrim(raw_e.external_order_id)
+  ),
+  xlsx_component_conflicts AS (
+    SELECT xe.match_key
+    FROM xlsx_eligible xe
+    GROUP BY xe.match_key, xe.component_type
+    HAVING count(DISTINCT xe.statement_id) > 1
+  ),
+  xlsx_orders AS (
     SELECT
-      COALESCE(a.external_order_id, x.external_order_id) AS external_order_id,
+      xe.match_key,
+      bool_or(xe.missing_identity) AS xlsx_missing_identity,
+      (xe.match_key IN (SELECT match_key FROM xlsx_ambiguous_raw)
+        OR xe.match_key IN (SELECT match_key FROM xlsx_component_conflicts)) AS xlsx_ambiguous,
+      count(DISTINCT xe.statement_id)::integer AS xlsx_statement_count,
+      max(xe.order_id::text)::uuid AS order_id,
+      count(*)::integer AS xlsx_entry_count,
+      max(xe.document_revision)::integer AS max_doc_revision,
+      min(xe.competence_at) AS competence_at,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'gross_sale')::bigint AS xlsx_gross_cents,
+      sum(abs(xe.amount_cents)) FILTER (WHERE xe.component_type IN ('commission', 'service_fee', 'logistics_cost', 'payment_processing_fee'))::bigint AS xlsx_fees_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'confirmed_payout')::bigint AS xlsx_confirmed_payout_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'demonstrated_payout')::bigint AS xlsx_demonstrated_payout_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'refund')::bigint AS xlsx_refund_cents,
+      sum(xe.amount_cents) FILTER (WHERE xe.component_type = 'adjustment')::bigint AS xlsx_adjustment_cents
+    FROM xlsx_eligible xe
+    GROUP BY xe.match_key
+  ),
+  normalized_pairs AS (
+    SELECT
+      COALESCE(a.match_key, x.match_key) AS external_order_id,
       COALESCE(a.order_id, x.order_id) AS order_id,
-      a.external_order_id IS NOT NULL AS in_api,
-      x.external_order_id IS NOT NULL AS in_xlsx,
+      a.match_key IS NOT NULL AS in_api,
+      x.match_key IS NOT NULL AS in_xlsx,
       COALESCE(a.api_event_count, 0) AS api_event_count,
       COALESCE(x.xlsx_entry_count, 0) AS xlsx_entry_count,
       COALESCE(a.has_api_revision, false) AS has_api_revision,
       COALESCE(a.max_api_revision, 0) AS max_api_revision,
       COALESCE(x.max_doc_revision, 0) AS max_doc_revision,
-      COALESCE(a.api_gross_cents, 0) AS api_gross_cents,
-      COALESCE(a.api_commission_cents, 0) AS api_commission_cents,
-      COALESCE(a.api_net_cents, 0) AS api_net_cents,
-      COALESCE(x.xlsx_gross_cents, 0) AS xlsx_gross_cents,
-      COALESCE(x.xlsx_fees_cents, 0) AS xlsx_fees_cents,
-      COALESCE(x.xlsx_net_cents, 0) AS xlsx_net_cents,
-      (COALESCE(a.api_net_cents, 0) - COALESCE(x.xlsx_net_cents, 0)) AS net_delta_cents,
-      COALESCE(a.business_at, x.competence_at) AS event_at,
+      a.api_gross_cents,
+      a.api_fees_cents,
+      a.api_commission_signed_cents,
+      a.api_refund_cents,
+      a.api_adjustment_cents,
+      a.api_net_cents,
+      x.xlsx_gross_cents,
+      x.xlsx_fees_cents,
+      x.xlsx_refund_cents,
+      x.xlsx_adjustment_cents,
+      COALESCE(x.xlsx_confirmed_payout_cents, x.xlsx_demonstrated_payout_cents) AS xlsx_payout_cents,
       CASE
-        WHEN a.external_order_id IS NOT NULL AND x.external_order_id IS NULL THEN 'api_only'
-        WHEN a.external_order_id IS NULL AND x.external_order_id IS NOT NULL THEN 'xlsx_only'
-        WHEN COALESCE(a.api_net_cents, 0) <> COALESCE(x.xlsx_net_cents, 0)
-          OR COALESCE(a.api_gross_cents, 0) <> COALESCE(x.xlsx_gross_cents, 0) THEN 'monetary_divergence'
-        ELSE 'matched'
-      END AS comparison_status
+        WHEN x.match_key IS NULL THEN NULL::bigint
+        ELSE COALESCE(x.xlsx_confirmed_payout_cents, x.xlsx_demonstrated_payout_cents, 0)
+             + COALESCE(x.xlsx_refund_cents, 0)
+             + COALESCE(x.xlsx_adjustment_cents, 0)
+      END AS xlsx_net_cents,
+      COALESCE(a.business_at, x.competence_at) AS event_at,
+      COALESCE(a.api_missing_identity, false) AS api_missing_identity,
+      COALESCE(x.xlsx_missing_identity, false) AS xlsx_missing_identity,
+      COALESCE(a.api_has_non_order_type5, false) AS api_has_non_order_type5,
+      COALESCE(x.xlsx_ambiguous, false) AS xlsx_ambiguous,
+      COALESCE(x.xlsx_statement_count, 0) AS xlsx_statement_count
     FROM api_orders a
-    FULL OUTER JOIN xlsx_orders x ON x.external_order_id = a.external_order_id
+    FULL OUTER JOIN xlsx_orders x ON x.match_key = a.match_key
+  ),
+  classified AS (
+    SELECT
+      p.*,
+      array_remove(ARRAY[
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS NULL THEN 'xlsx_gross_sale' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_fees_cents IS NOT NULL AND p.xlsx_fees_cents IS NULL THEN 'xlsx_fees' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_fees_cents IS NULL AND p.xlsx_fees_cents IS NOT NULL THEN 'api_fees' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_refund_cents IS NOT NULL AND p.xlsx_refund_cents IS NULL THEN 'xlsx_refund' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_refund_cents IS NULL AND p.xlsx_refund_cents IS NOT NULL THEN 'api_refund' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_adjustment_cents IS NOT NULL AND p.xlsx_adjustment_cents IS NULL THEN 'xlsx_adjustment' END,
+        CASE WHEN p.in_api AND p.in_xlsx AND p.api_adjustment_cents IS NULL AND p.xlsx_adjustment_cents IS NOT NULL THEN 'api_adjustment' END
+      ], NULL)::text[] AS missing_components,
+      CASE
+        WHEN p.api_missing_identity OR p.xlsx_missing_identity THEN 'missing_external_identity'
+        WHEN p.api_has_non_order_type5 THEN 'non_order_type5_event'
+        WHEN p.xlsx_ambiguous THEN 'multiple_or_unverified_xlsx_statements'
+        ELSE NULL
+      END AS ambiguity_reason,
+      CASE
+        WHEN p.api_missing_identity OR p.xlsx_missing_identity OR p.api_has_non_order_type5 OR p.xlsx_ambiguous
+          THEN 'ambiguous_correlation'
+        WHEN p.in_api AND NOT p.in_xlsx THEN 'api_only'
+        WHEN NOT p.in_api AND p.in_xlsx THEN 'xlsx_only'
+        WHEN (p.api_net_cents IS DISTINCT FROM p.xlsx_net_cents)
+          OR (p.api_fees_cents IS DISTINCT FROM p.xlsx_fees_cents)
+          OR (p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS NOT NULL AND p.api_gross_cents IS DISTINCT FROM p.xlsx_gross_cents)
+          OR (p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS NULL)
+          OR (p.api_refund_cents IS DISTINCT FROM p.xlsx_refund_cents)
+          OR (p.api_adjustment_cents IS DISTINCT FROM p.xlsx_adjustment_cents)
+          THEN 'monetary_divergence'
+        ELSE 'matched'
+      END AS comparison_status,
+      (COALESCE(p.api_net_cents, 0) - COALESCE(p.xlsx_net_cents, 0))::bigint AS net_delta_cents,
+      CASE
+        WHEN p.api_fees_cents IS NOT NULL AND p.xlsx_fees_cents IS NOT NULL
+          THEN (p.api_fees_cents - p.xlsx_fees_cents)::bigint
+        ELSE NULL::bigint
+      END AS fees_delta_cents
+    FROM normalized_pairs p
     ORDER BY
       CASE
-        WHEN a.external_order_id IS NOT NULL AND x.external_order_id IS NOT NULL
-         AND (COALESCE(a.api_net_cents, 0) <> COALESCE(x.xlsx_net_cents, 0) OR COALESCE(a.api_gross_cents, 0) <> COALESCE(x.xlsx_gross_cents, 0)) THEN 0
-        WHEN a.external_order_id IS NOT NULL AND x.external_order_id IS NULL THEN 1
-        WHEN a.external_order_id IS NULL AND x.external_order_id IS NOT NULL THEN 2
-        ELSE 3
+        WHEN p.api_missing_identity OR p.xlsx_missing_identity OR p.api_has_non_order_type5 OR p.xlsx_ambiguous THEN 0
+        WHEN p.in_api AND p.in_xlsx AND (
+          (p.api_net_cents IS DISTINCT FROM p.xlsx_net_cents)
+          OR (p.api_fees_cents IS DISTINCT FROM p.xlsx_fees_cents)
+          OR (p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS DISTINCT FROM p.xlsx_gross_cents)
+          OR (p.api_refund_cents IS DISTINCT FROM p.xlsx_refund_cents)
+          OR (p.api_adjustment_cents IS DISTINCT FROM p.xlsx_adjustment_cents)
+        ) THEN 1
+        WHEN p.in_api AND NOT p.in_xlsx THEN 2
+        WHEN NOT p.in_api AND p.in_xlsx THEN 3
+        ELSE 4
       END ASC,
-      COALESCE(a.business_at, x.competence_at) DESC NULLS LAST,
-      COALESCE(a.external_order_id, x.external_order_id) ASC
+      p.event_at DESC NULLS LAST,
+      p.external_order_id ASC
     LIMIT v_limit OFFSET v_offset
   )
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1899,16 +2968,24 @@ BEGIN
     'maxApiRevision', c.max_api_revision,
     'maxDocRevision', c.max_doc_revision,
     'apiGrossCents', c.api_gross_cents,
-    'apiCommissionCents', c.api_commission_cents,
-    'apiNetCents', c.api_net_cents,
+    'apiFeesCents', c.api_fees_cents,
+    'apiCommissionCents', COALESCE(c.api_commission_signed_cents, 0),
+    'apiRefundCents', c.api_refund_cents,
+    'apiAdjustmentCents', c.api_adjustment_cents,
+    'apiNetCents', COALESCE(c.api_net_cents, 0),
     'xlsxGrossCents', c.xlsx_gross_cents,
     'xlsxFeesCents', c.xlsx_fees_cents,
-    'xlsxNetCents', c.xlsx_net_cents,
+    'xlsxRefundCents', c.xlsx_refund_cents,
+    'xlsxAdjustmentCents', c.xlsx_adjustment_cents,
+    'xlsxNetCents', COALESCE(c.xlsx_net_cents, 0),
     'netDeltaCents', c.net_delta_cents,
+    'feesDeltaCents', c.fees_delta_cents,
+    'missingComponents', to_jsonb(c.missing_components),
+    'ambiguityReason', c.ambiguity_reason,
     'eventAt', c.event_at
   )), '[]'::jsonb)
   INTO v_items
-  FROM combined c;
+  FROM classified c;
 
   RETURN jsonb_build_object(
     'summary', v_summary,
@@ -1919,24 +2996,74 @@ BEGIN
 END;
 $$;
 
+-- Trigger em orders não pode bloquear nem gerar deadlock com workers financeiros: usa SKIP LOCKED
+CREATE OR REPLACE FUNCTION public.link_99food_bill_entry_on_order()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.external_provider = '99food' AND NEW.external_order_id IS NOT NULL THEN
+    UPDATE public.marketplace_financial_bill_entries b
+    SET order_id = NEW.id,
+        updated_at = clock_timestamp()
+    WHERE b.id IN (
+      SELECT sub.id
+      FROM public.marketplace_financial_bill_entries sub
+      WHERE sub.tenant_id = NEW.tenant_id
+        AND sub.store_id = NEW.store_id
+        AND sub.provider = '99food'
+        AND sub.external_order_id = NEW.external_order_id
+        AND sub.order_id IS NULL
+      ORDER BY sub.id
+      FOR UPDATE SKIP LOCKED
+    );
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.link_99food_bill_entry_on_order() FROM PUBLIC, anon, authenticated, service_role;
+
 -- ============================================================================
--- 13. Privilégios das novas RPCs (somente service_role)
+-- 15. Privilégios das RPCs (somente service_role)
 -- ============================================================================
 
 REVOKE ALL ON FUNCTION
-  public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text),
+  public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text, text),
   public.admin_revoke_99food_financial_connection(uuid, text, uuid, uuid, text),
+  public.enqueue_99food_financial_sync(uuid, uuid, uuid, text, text, date, date, uuid),
+  public.claim_99food_financial_sync_run(text, integer, uuid),
+  public.assert_99food_financial_run_active(uuid, text, text, text, text, text),
+  public.checkpoint_99food_financial_sync_run(uuid, text, integer, text, integer, integer, jsonb),
+  public.complete_99food_financial_sync_run(uuid, text, integer, integer, integer, integer, integer, integer),
+  public.fail_99food_financial_sync_run(uuid, text, text, text, boolean, integer, text),
+  public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb, uuid, text),
+  public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb, uuid, text),
+  public.refresh_99food_settlement_compositions(uuid, uuid, uuid, uuid, text),
+  public.associate_99food_financial_bill_orders(uuid, uuid, uuid, uuid, text),
   public.confirm_99food_settlement_bank_receipt(uuid, uuid, uuid, uuid, bigint, date, text, text, uuid, uuid, text),
   public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean),
-  public.get_99food_api_vs_xlsx_comparison(uuid, uuid, timestamptz, timestamptz, date, date, integer, integer)
+  public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamptz, timestamptz, date, date, integer, integer)
 FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
-  public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text),
+  public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text, text),
   public.admin_revoke_99food_financial_connection(uuid, text, uuid, uuid, text),
+  public.enqueue_99food_financial_sync(uuid, uuid, uuid, text, text, date, date, uuid),
+  public.claim_99food_financial_sync_run(text, integer, uuid),
+  public.assert_99food_financial_run_active(uuid, text, text, text, text, text),
+  public.checkpoint_99food_financial_sync_run(uuid, text, integer, text, integer, integer, jsonb),
+  public.complete_99food_financial_sync_run(uuid, text, integer, integer, integer, integer, integer, integer),
+  public.fail_99food_financial_sync_run(uuid, text, text, text, boolean, integer, text),
+  public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb, uuid, text),
+  public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb, uuid, text),
+  public.refresh_99food_settlement_compositions(uuid, uuid, uuid, uuid, text),
+  public.associate_99food_financial_bill_orders(uuid, uuid, uuid, uuid, text),
   public.confirm_99food_settlement_bank_receipt(uuid, uuid, uuid, uuid, bigint, date, text, text, uuid, uuid, text),
   public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean),
-  public.get_99food_api_vs_xlsx_comparison(uuid, uuid, timestamptz, timestamptz, date, date, integer, integer)
+  public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamptz, timestamptz, date, date, integer, integer)
 TO service_role;
 
 COMMIT;

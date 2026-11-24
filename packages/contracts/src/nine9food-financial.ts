@@ -66,10 +66,11 @@ export const nine9foodFinancialSyncRequestSchema = z
 
 export type Nine9FoodFinancialSyncRequest = z.infer<typeof nine9foodFinancialSyncRequestSchema>;
 
-export const nine9foodFinancialPreferenceRequestSchema = z.object({
-  financialApiEnabled: z.boolean(),
-  financialContractVersion: z.string().trim().min(1).max(64).optional().nullable(),
-});
+export const nine9foodFinancialPreferenceRequestSchema = z
+  .object({
+    financialApiEnabled: z.boolean(),
+  })
+  .strict();
 
 export type Nine9FoodFinancialPreferenceRequest = z.infer<
   typeof nine9foodFinancialPreferenceRequestSchema

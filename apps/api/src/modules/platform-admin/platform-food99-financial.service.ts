@@ -14,18 +14,29 @@ import {
 } from '@saas/contracts';
 import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.guard.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { readNine9FoodPlatformCredentials } from '../integrations/nine9food.adapter.js';
 
 function mapAdminFinancialRpcError(err: { message?: string; code?: string }): never {
   const msg = String(err?.message ?? '');
   if (msg.includes('integration_connection_not_found') || err?.code === 'P0002') {
     throw new NotFoundException('Conexão 99Food não encontrada.');
   }
-  if (msg.includes('platform_financial_authorization_forbidden') || msg.includes('platform_financial_revocation_forbidden') || err?.code === '42501') {
-    throw new ForbiddenException('Papel administrativo insuficiente para autorizar/revogar API financeira.');
+  if (
+    msg.includes('platform_financial_authorization_forbidden') ||
+    msg.includes('platform_financial_revocation_forbidden') ||
+    msg.includes('financial_entitlement_denied') ||
+    msg.includes('financial_tenant_or_store_inactive') ||
+    err?.code === '42501'
+  ) {
+    throw new ForbiddenException('Papel administrativo, assinatura ou vínculo insuficiente para autorizar/revogar API financeira.');
   }
-  if (msg.includes('authorization_not_ready') || msg.includes('app_shop_id_required')) {
+  if (
+    msg.includes('authorization_not_ready') ||
+    msg.includes('app_shop_id_required') ||
+    msg.includes('financial_app_identity_required')
+  ) {
     throw new ConflictException(
-      'A loja precisa estar conectada operacionalmente à 99Food com appShopId/externalStoreId antes da autorização financeira.',
+      'A loja precisa estar conectada operacionalmente à 99Food com appShopId/externalStoreId e credenciais do aplicativo (app_id/client_id) antes da autorização financeira.',
     );
   }
   if (
@@ -67,6 +78,9 @@ export class PlatformFood99FinancialService {
         enabled,
         external_store_id,
         financial_provider_shop_id,
+        financial_authorized_environment,
+        financial_authorized_external_store_id,
+        financial_authorized_app_id,
         financial_api_enabled,
         financial_api_authorized,
         financial_contract_version,
@@ -76,9 +90,7 @@ export class PlatformFood99FinancialService {
         financial_api_revocation_reason,
         financial_last_sync_at,
         financial_last_success_at,
-        financial_last_error,
-        tenants!inner(name, slug),
-        stores!inner(name, slug)
+        financial_last_error
       `)
       .eq('provider', '99food')
       .order('updated_at', { ascending: false })
@@ -98,35 +110,67 @@ export class PlatformFood99FinancialService {
 
     const rows = data ?? [];
     const connIds = rows.map((r: any) => String(r.id));
+    const tenantIds = Array.from(new Set(rows.map((r: any) => String(r.tenant_id))));
+    const storeIds = Array.from(new Set(rows.map((r: any) => String(r.store_id))));
     const activeRunsByConn = new Map<string, number>();
+    const tenantById = new Map<string, { name: string; slug: string }>();
+    const storeById = new Map<string, { name: string; slug: string }>();
 
     if (connIds.length > 0) {
-      const { data: activeRuns } = await this.db
-        .from('marketplace_financial_sync_runs')
-        .select('connection_id')
-        .in('connection_id', connIds)
-        .in('status', ['pending', 'processing', 'failed']);
+      const [{ data: activeRuns }, { data: tenantRows }, { data: storeRows }] = await Promise.all([
+        this.db
+          .from('marketplace_financial_sync_runs')
+          .select('connection_id')
+          .in('connection_id', connIds)
+          .in('status', ['pending', 'processing', 'failed']),
+        this.db.from('tenants').select('id, name, slug').in('id', tenantIds),
+        this.db.from('stores').select('id, name, slug').in('id', storeIds),
+      ]);
 
       for (const r of activeRuns ?? []) {
         const cid = String((r as any).connection_id);
         activeRunsByConn.set(cid, (activeRunsByConn.get(cid) ?? 0) + 1);
       }
+      for (const t of tenantRows ?? []) {
+        tenantById.set(String((t as any).id), {
+          name: String((t as any).name ?? 'Tenant'),
+          slug: String((t as any).slug ?? ''),
+        });
+      }
+      for (const s of storeRows ?? []) {
+        storeById.set(String((s as any).id), {
+          name: String((s as any).name ?? 'Loja'),
+          slug: String((s as any).slug ?? ''),
+        });
+      }
     }
 
-    return rows.map((row: any) => ({
-      connectionId: String(row.id),
-      tenantId: String(row.tenant_id),
-      tenantName: String(row.tenants?.name ?? 'Tenant'),
-      tenantSlug: String(row.tenants?.slug ?? ''),
-      storeId: String(row.store_id),
-      storeName: String(row.stores?.name ?? 'Loja'),
-      storeSlug: String(row.stores?.slug ?? ''),
+    return rows.map((row: any) => {
+      const tenantMeta = tenantById.get(String(row.tenant_id));
+      const storeMeta = storeById.get(String(row.store_id));
+      return {
+        connectionId: String(row.id),
+        tenantId: String(row.tenant_id),
+        tenantName: tenantMeta?.name ?? String(row.tenants?.name ?? 'Tenant'),
+        tenantSlug: tenantMeta?.slug ?? String(row.tenants?.slug ?? ''),
+        storeId: String(row.store_id),
+        storeName: storeMeta?.name ?? String(row.stores?.name ?? 'Loja'),
+        storeSlug: storeMeta?.slug ?? String(row.stores?.slug ?? ''),
       environment: row.environment === 'sandbox' ? 'sandbox' : 'production',
       operationalStatus: String(row.status),
       operationalEnabled: Boolean(row.enabled),
       externalStoreId: row.external_store_id ? String(row.external_store_id) : null,
       financialProviderShopId: row.financial_provider_shop_id
         ? String(row.financial_provider_shop_id)
+        : null,
+      authorizedEnvironment: row.financial_authorized_environment
+        ? (row.financial_authorized_environment === 'sandbox' ? 'sandbox' : 'production')
+        : null,
+      authorizedExternalStoreId: row.financial_authorized_external_store_id
+        ? String(row.financial_authorized_external_store_id)
+        : null,
+      authorizedAppId: row.financial_authorized_app_id
+        ? String(row.financial_authorized_app_id)
         : null,
       financialApiEnabled: Boolean(row.financial_api_enabled),
       financialApiAuthorized: Boolean(row.financial_api_authorized),
@@ -145,13 +189,14 @@ export class PlatformFood99FinancialService {
       financialApiRevocationReason: row.financial_api_revocation_reason
         ? String(row.financial_api_revocation_reason)
         : null,
-      financialLastSyncAt: row.financial_last_sync_at ? String(row.financial_last_sync_at) : null,
-      financialLastSuccessAt: row.financial_last_success_at
-        ? String(row.financial_last_success_at)
-        : null,
-      financialLastError: row.financial_last_error ? String(row.financial_last_error) : null,
-      activeRunsCount: activeRunsByConn.get(String(row.id)) ?? 0,
-    }));
+        financialLastSyncAt: row.financial_last_sync_at ? String(row.financial_last_sync_at) : null,
+        financialLastSuccessAt: row.financial_last_success_at
+          ? String(row.financial_last_success_at)
+          : null,
+        financialLastError: row.financial_last_error ? String(row.financial_last_error) : null,
+        activeRunsCount: activeRunsByConn.get(String(row.id)) ?? 0,
+      };
+    });
   }
 
   async getConnectionAudit(
@@ -160,7 +205,7 @@ export class PlatformFood99FinancialService {
     const { data, error } = await this.db
       .from('marketplace_financial_authorizations')
       .select(
-        'id, connection_id, tenant_id, store_id, action, contract_version, external_evidence_ref, reason, actor_platform_user_id, correlation_id, previous_state, new_state, created_at',
+        'id, connection_id, tenant_id, store_id, action, contract_version, authorized_environment, authorized_external_store_id, authorized_app_id, external_evidence_ref, reason, actor_platform_user_id, correlation_id, previous_state, new_state, created_at',
       )
       .eq('connection_id', connectionId)
       .order('created_at', { ascending: false })
@@ -177,9 +222,16 @@ export class PlatformFood99FinancialService {
       storeId: String(row.store_id),
       action: row.action,
       contractVersion: String(row.contract_version),
+      authorizedEnvironment: row.authorized_environment
+        ? (row.authorized_environment === 'sandbox' ? 'sandbox' : 'production')
+        : null,
+      authorizedExternalStoreId: row.authorized_external_store_id
+        ? String(row.authorized_external_store_id)
+        : null,
+      authorizedAppId: row.authorized_app_id ? String(row.authorized_app_id) : null,
       externalEvidenceRef: String(row.external_evidence_ref),
       reason: String(row.reason),
-      actorPlatformUserId: String(row.actor_platform_user_id),
+      actorPlatformUserId: row.actor_platform_user_id ? String(row.actor_platform_user_id) : null,
       correlationId: row.correlation_id ? String(row.correlation_id) : null,
       previousState: (row.previous_state as Record<string, unknown> | null) ?? null,
       newState: (row.new_state as Record<string, unknown>) ?? {},
@@ -201,6 +253,7 @@ export class PlatformFood99FinancialService {
       });
     }
 
+    const platformAppId = readNine9FoodPlatformCredentials().appId;
     const { data, error } = await this.db.rpc('admin_authorize_99food_financial_connection', {
       p_connection_id: connectionId,
       p_contract_version: parsed.data.contractVersion,
@@ -210,6 +263,7 @@ export class PlatformFood99FinancialService {
       p_actor_auth_user_id: actor.userId,
       p_correlation_id: correlationId ?? null,
       p_provider_shop_id: parsed.data.providerShopId?.trim() || null,
+      p_app_id: platformAppId,
     });
 
     if (error) {

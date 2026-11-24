@@ -4,17 +4,20 @@ import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import {
   Food99FinancialAuthError,
   Food99FinancialTokenService,
+  validateTrustedFinancialUrl,
 } from './modules/integrations/food99-financial-token.service.js';
 import {
   Food99FinancialApiError,
   Food99FinancialClientService,
   parseFood99FinancialCents,
   parseFood99FinancialJson,
+  resolveTrustedFinancialBaseUrl,
   sanitizeFood99ErrorMessage,
   sanitizeFood99FinancialPayload,
   splitFood99FinancialBackfill,
   validateFood99FinancialRange,
 } from './modules/integrations/food99-financial-client.service.js';
+import { nine9foodFinancialPreferenceRequestSchema } from '@saas/contracts';
 import { getNine9FoodFinancialRuntimeConfig } from './modules/integrations/financial-sync-policy.js';
 import { Food99FinancialReconciliationService } from './modules/integrations/food99-financial-reconciliation.service.js';
 import { Food99FinancialSyncWorker } from './modules/integrations/food99-financial-sync.worker.js';
@@ -35,7 +38,7 @@ test('TokenService: supports legacy { accessToken, expiresIn }, single-flight, c
 
   try {
     const svc = new Food99FinancialTokenService();
-    const creds = { appId: 'app-1', appSecret: 'sec-1', baseUrl: 'https://sandbox.99food.test' };
+    const creds = { appId: 'app-1', appSecret: 'sec-1', baseUrl: 'https://sandbox.99food.com' };
 
     const [t1, t2] = await Promise.all([svc.getAccessToken(creds), svc.getAccessToken(creds)]);
     assert.equal(t1, 'fin_legacy_tok_1');
@@ -69,7 +72,7 @@ test('TokenService: rejects response without reliable expiresIn instead of inven
         svc.getAccessToken({
           appId: 'app-1',
           appSecret: 'sec-1',
-          baseUrl: 'https://sandbox.99food.test',
+          baseUrl: 'https://sandbox.99food.com',
         }),
       (err: unknown) =>
         err instanceof Food99FinancialAuthError && err.code === 'FINANCIAL_TOKEN_INVALID_EXPIRY',
@@ -191,7 +194,7 @@ test('ClientService: sends POST JSON body/headers, handles multi-page data.data,
   try {
     const tokenSvc = new Food99FinancialTokenService();
     const client = new Food99FinancialClientService(tokenSvc);
-    const creds = { appId: 'app-1', appSecret: 'sec-1', baseUrl: 'https://sandbox.99food.test' };
+    const creds = { appId: 'app-1', appSecret: 'sec-1', baseUrl: 'https://sandbox.99food.com' };
 
     const p1 = await client.fetchBillDetailPage({
       credentials: creds,
@@ -359,7 +362,7 @@ test('ReconciliationService: tenant preference never grants financial_api_author
                         id: 'conn-1',
                         financial_api_enabled: payload.financial_api_enabled,
                         financial_api_authorized: false,
-                        financial_contract_version: payload.financial_contract_version,
+                        financial_contract_version: 'v3',
                       },
                       error: null,
                     }),
@@ -377,7 +380,7 @@ test('ReconciliationService: tenant preference never grants financial_api_author
   const fakeAdapter: any = {
     getPlatformCredentials: () => ({ appId: 'app-1', appSecret: 'sec-1' }),
     hasPlatformCredentials: () => true,
-    getBaseUrl: () => 'https://sandbox.99food.test',
+    getBaseUrl: () => 'https://sandbox.99food.com',
   };
 
   const prevApi = process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
@@ -393,12 +396,13 @@ test('ReconciliationService: tenant preference never grants financial_api_author
       't-1',
       's-1',
       'conn-1',
-      { financialApiEnabled: true, financialContractVersion: 'v3' },
+      { financialApiEnabled: true },
       'u-1',
     );
     assert.equal(pref.financialApiEnabled, true);
     assert.equal(pref.financialApiAuthorized, false);
     assert.equal('financial_api_authorized' in (updatedFields ?? {}), false);
+    assert.equal('financial_contract_version' in (updatedFields ?? {}), false);
 
     const status = await svc.getStatus('t-1', 's-1');
     assert.equal(status.authorizationState, 'authorization_required');
@@ -421,37 +425,38 @@ test('ReconciliationService: enforces fencing on writes, rejects missing amounts
   const rpcsCalled: Array<{ fn: string; args: Record<string, unknown> }> = [];
 
   const fakeDb: any = {
-    from: () => ({
-      select: () => ({
-        eq: () => ({
-          eq: () => ({
-            eq: () => ({
-              eq: () => ({
-                limit: () => ({
-                  maybeSingle: async () => ({
-                    data: {
-                      id: 'conn-1',
-                      tenant_id: 't-1',
-                      store_id: 's-1',
-                      provider: '99food',
-                      environment: 'production',
-                      status: 'connected',
-                      enabled: true,
-                      external_store_id: '5001001',
-                      financial_api_enabled: true,
-                      financial_api_authorized: true,
-                    },
-                    error: null,
-                  }),
-                }),
-              }),
-            }),
-          }),
-        }),
-      }),
-    }),
+    from: () => {
+      const connRow = {
+        id: 'conn-1',
+        tenant_id: 't-1',
+        store_id: 's-1',
+        provider: '99food',
+        environment: 'production',
+        status: 'connected',
+        enabled: true,
+        external_store_id: '5001001',
+        financial_authorized_environment: 'production',
+        financial_authorized_external_store_id: '5001001',
+        financial_authorized_app_id: 'app-1',
+        financial_contract_version: 'v3',
+        financial_api_enabled: true,
+        financial_api_authorized: true,
+      };
+      const queryChain: any = {
+        eq: () => queryChain,
+        order: () => queryChain,
+        limit: () => queryChain,
+        maybeSingle: async () => ({ data: connRow, error: null }),
+      };
+      return {
+        select: () => queryChain,
+      };
+    },
     rpc: async (fn: string, args: Record<string, unknown>) => {
       rpcsCalled.push({ fn, args });
+      if (fn === 'assert_99food_financial_run_active') {
+        return { data: { active: true, leaseToken: 'lease-1' }, error: null };
+      }
       if (fn === 'claim_99food_financial_sync_run') {
         return {
           data: {
@@ -502,14 +507,14 @@ test('ReconciliationService: enforces fencing on writes, rejects missing amounts
   const fakeAdapter: any = {
     getPlatformCredentials: () => ({ appId: 'app-1', appSecret: 'sec-1' }),
     hasPlatformCredentials: () => true,
-    getBaseUrl: () => 'https://sandbox.99food.test',
+    getBaseUrl: () => 'https://openapi.99food.com',
   };
 
   try {
     process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'true';
     process.env.NINE9FOOD_APP_ID = 'app-1';
     process.env.NINE9FOOD_CLIENT_SECRET = 'sec-1';
-    process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = 'https://sandbox.99food.test';
+    process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = 'https://openapi.99food.com';
 
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input);
@@ -874,4 +879,290 @@ test('ReconciliationService aggregates KPIs server-side across pages and exposes
   );
   assert.equal((conf as any).confirmationId, 'conf-1');
   assert.ok(rpcCalls.includes('get_99food_financial_reconciliation_summary'));
+});
+
+test('parseFood99FinancialCents: rejects decimals, strings with fractional dots, and safe-int overflow while accepting signed integers', () => {
+  assert.equal(parseFood99FinancialCents(0), 0);
+  assert.equal(parseFood99FinancialCents(-0), 0);
+  assert.equal(parseFood99FinancialCents('0'), 0);
+  assert.equal(parseFood99FinancialCents('-0'), 0);
+  assert.equal(parseFood99FinancialCents(-1825), -1825);
+  assert.equal(parseFood99FinancialCents('12345'), 12345);
+  assert.equal(parseFood99FinancialCents(null), null);
+  assert.equal(parseFood99FinancialCents(''), null);
+
+  assert.throws(
+    () => parseFood99FinancialCents(10.5),
+    (err: unknown) => err instanceof Food99FinancialApiError && err.code === 'FINANCIAL_INVALID_MONEY_VALUE',
+  );
+  assert.throws(
+    () => parseFood99FinancialCents('10.50'),
+    (err: unknown) => err instanceof Food99FinancialApiError && err.code === 'FINANCIAL_INVALID_MONEY_VALUE',
+  );
+  assert.throws(
+    () => parseFood99FinancialCents('10.00'),
+    (err: unknown) => err instanceof Food99FinancialApiError && err.code === 'FINANCIAL_INVALID_MONEY_VALUE',
+  );
+  assert.throws(
+    () => parseFood99FinancialCents('999999999999999999'),
+    (err: unknown) => err instanceof Food99FinancialApiError && err.code === 'FINANCIAL_MONEY_OVERFLOW',
+  );
+  assert.throws(
+    () => parseFood99FinancialCents(Number.MAX_SAFE_INTEGER + 10),
+    (err: unknown) => err instanceof Food99FinancialApiError && err.code === 'FINANCIAL_INVALID_MONEY_VALUE',
+  );
+});
+
+test('SSRF & Sandbox Host Governance: separates sandbox vs production base URLs, blocks untrusted hosts/userinfo/HTTP before fetch, and uses redirect: error', async () => {
+  const prevProd = process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
+  const prevSandbox = process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL;
+  const prevLegacySandbox = process.env.NINE9FOOD_SANDBOX_BASE_URL;
+  const prevAllowed = process.env.NINE9FOOD_FINANCIAL_ALLOWED_HOSTS;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const originalFetch = globalThis.fetch;
+  let fetchCalled = 0;
+
+  try {
+    process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = 'https://openapi.99food.com';
+    delete process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL;
+    delete process.env.NINE9FOOD_SANDBOX_BASE_URL;
+    delete process.env.NINE9FOOD_FINANCIAL_ALLOWED_HOSTS;
+
+    // Sandbox NEVER falls back to production API base URL
+    assert.throws(
+      () => resolveTrustedFinancialBaseUrl('sandbox'),
+      (err: unknown) => err instanceof Food99FinancialApiError && err.code === 'FINANCIAL_SANDBOX_URL_REQUIRED',
+    );
+
+    process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL = 'https://sandbox.99food.com';
+    assert.equal(resolveTrustedFinancialBaseUrl('sandbox'), 'https://sandbox.99food.com');
+    assert.equal(resolveTrustedFinancialBaseUrl('production'), 'https://openapi.99food.com');
+
+    // Reject HTTP in production even in test mode
+    assert.throws(
+      () => validateTrustedFinancialUrl('http://127.0.0.1:4100', 'production'),
+      (err: unknown) => err instanceof Food99FinancialAuthError && err.code === 'FINANCIAL_INSECURE_PROTOCOL',
+    );
+    assert.throws(
+      () => validateTrustedFinancialUrl('https://user:pass@openapi.99food.com', 'production'),
+      (err: unknown) => err instanceof Food99FinancialAuthError && err.code === 'FINANCIAL_UNTRUSTED_BASE_URL',
+    );
+    assert.throws(
+      () => validateTrustedFinancialUrl('https://evil.example.com', 'production'),
+      (err: unknown) => err instanceof Food99FinancialAuthError && err.code === 'FINANCIAL_UNTRUSTED_HOST',
+    );
+
+    // Loopback HTTP allowed strictly in sandbox during test/harness
+    process.env.NODE_ENV = 'test';
+    assert.equal(validateTrustedFinancialUrl('http://127.0.0.1:4100/base', 'sandbox'), 'http://127.0.0.1:4100/base');
+
+    let observedRedirect: string | undefined;
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      fetchCalled += 1;
+      observedRedirect = init?.redirect;
+      return new Response(JSON.stringify({ accessToken: 'tok-safe', expiresIn: 3600 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const tokenSvc = new Food99FinancialTokenService();
+    await assert.rejects(
+      () => tokenSvc.getAccessToken({ appId: 'a', appSecret: 'b', baseUrl: 'https://evil.example.com', environment: 'production' }),
+      (err: unknown) => err instanceof Food99FinancialAuthError && err.code === 'FINANCIAL_UNTRUSTED_HOST',
+    );
+    assert.equal(fetchCalled, 0, 'Untrusted URL must fail before calling fetch');
+
+    const tok = await tokenSvc.getAccessToken({
+      appId: 'a',
+      appSecret: 'b',
+      baseUrl: 'http://127.0.0.1:4100',
+      environment: 'sandbox',
+    });
+    assert.equal(tok, 'tok-safe');
+    assert.equal(observedRedirect, 'error');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevProd === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
+    else process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = prevProd;
+    if (prevSandbox === undefined) delete process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL;
+    else process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL = prevSandbox;
+    if (prevLegacySandbox === undefined) delete process.env.NINE9FOOD_SANDBOX_BASE_URL;
+    else process.env.NINE9FOOD_SANDBOX_BASE_URL = prevLegacySandbox;
+    if (prevAllowed === undefined) delete process.env.NINE9FOOD_FINANCIAL_ALLOWED_HOSTS;
+    else process.env.NINE9FOOD_FINANCIAL_ALLOWED_HOSTS = prevAllowed;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
+});
+
+test('Contracts: preference schema rejects non-governed financialContractVersion field', () => {
+  const ok = nine9foodFinancialPreferenceRequestSchema.safeParse({ financialApiEnabled: true });
+  assert.equal(ok.success, true);
+
+  const rejected = nine9foodFinancialPreferenceRequestSchema.safeParse({
+    financialApiEnabled: true,
+    financialContractVersion: 'v99',
+  });
+  assert.equal(rejected.success, false);
+});
+
+test('ReconciliationService: manual sync executes inline when worker is disabled and halts before fetch on pre-HTTP revocation', async () => {
+  const prevApi = process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+  const prevWorker = process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED;
+  const prevApp = process.env.NINE9FOOD_APP_ID;
+  const prevSec = process.env.NINE9FOOD_CLIENT_SECRET;
+  const prevBase = process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
+  const originalFetch = globalThis.fetch;
+
+  let revokePreHttp = false;
+  let providerFetchCalls = 0;
+
+  const fakeDb: any = {
+    from: () => {
+      const connRow = {
+        id: 'conn-1',
+        tenant_id: 't-1',
+        store_id: 's-1',
+        provider: '99food',
+        environment: 'production',
+        status: 'connected',
+        enabled: true,
+        external_store_id: '5001001',
+        financial_authorized_environment: 'production',
+        financial_authorized_external_store_id: '5001001',
+        financial_authorized_app_id: 'app-1',
+        financial_contract_version: 'v3',
+        financial_api_enabled: true,
+        financial_api_authorized: true,
+      };
+      const queryChain: any = {
+        eq: () => queryChain,
+        order: () => queryChain,
+        limit: () => queryChain,
+        maybeSingle: async () => ({ data: connRow, error: null }),
+      };
+      return {
+        select: () => queryChain,
+      };
+    },
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      if (fn === 'enqueue_99food_financial_sync') {
+        return {
+          data: {
+            runId: 'run-inline-1',
+            status: 'pending',
+            coalesced: false,
+            connectionId: 'conn-1',
+            startDate: args.p_start_date,
+            endDate: args.p_end_date,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'claim_99food_financial_sync_run') {
+        return {
+          data: {
+            claimed: true,
+            run: {
+              id: 'run-inline-1',
+              tenantId: 't-1',
+              storeId: 's-1',
+              connectionId: 'conn-1',
+              externalStoreId: '5001001',
+              triggerSource: 'manual',
+              startDate: '2026-11-01',
+              endDate: '2026-11-01',
+              attemptCount: 1,
+              maxAttempts: 3,
+              leaseToken: 'lease-inline-1',
+              currentWindowIndex: 0,
+              currentEndpoint: 'bill_detail',
+              currentPageNo: 1,
+            },
+          },
+          error: null,
+        };
+      }
+      if (fn === 'assert_99food_financial_run_active') {
+        if (revokePreHttp) {
+          return { data: null, error: { message: 'financial_authorization_revoked' } };
+        }
+        return { data: { active: true, leaseToken: 'lease-inline-1' }, error: null };
+      }
+      if (fn === 'complete_99food_financial_sync_run') {
+        return { data: { ok: true, runId: 'run-inline-1', status: 'completed' }, error: null };
+      }
+      if (fn === 'fail_99food_financial_sync_run') {
+        return { data: { ok: true, status: args.p_retry_target_status ?? 'failed' }, error: null };
+      }
+      return { data: { ok: true }, error: null };
+    },
+  };
+
+  const fakeAdapter: any = {
+    getPlatformCredentials: () => ({ appId: 'app-1', appSecret: 'sec-1' }),
+    hasPlatformCredentials: () => true,
+    getBaseUrl: () => 'https://openapi.99food.com',
+  };
+
+  try {
+    process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'true';
+    process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED = 'false';
+    process.env.NINE9FOOD_APP_ID = 'app-1';
+    process.env.NINE9FOOD_CLIENT_SECRET = 'sec-1';
+    process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = 'https://openapi.99food.com';
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      providerFetchCalls += 1;
+      const url = String(input);
+      if (url.includes('/signIn')) {
+        return new Response(JSON.stringify({ accessToken: 'tok-inline', expiresIn: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ errno: 0, data: { total_num: 0, total_page: 0, page_no: 1, page_size: 200, data: [] } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const svc = new Food99FinancialReconciliationService(
+      { getAdminClient: () => fakeDb } as any,
+      fakeAdapter,
+      new Food99FinancialClientService(new Food99FinancialTokenService()),
+    );
+
+    const inlineRes = await svc.enqueueManualSync(
+      't-1',
+      's-1',
+      {
+        startDate: '2026-11-01',
+        endDate: '2026-11-01',
+      },
+      'u-1',
+    );
+    assert.equal(inlineRes.executedInline, true);
+    assert.equal(inlineRes.status, 'completed');
+    assert.ok(providerFetchCalls > 0);
+
+    providerFetchCalls = 0;
+    revokePreHttp = true;
+    const abortedRes = await svc.processNextSyncRun('worker-prehttp', 'run-inline-1');
+    assert.equal(abortedRes.claimed, true);
+    assert.equal(providerFetchCalls, 0, 'Pre-HTTP revocation check must stop all external provider HTTP calls');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevApi === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+    else process.env.NINE9FOOD_FINANCIAL_API_ENABLED = prevApi;
+    if (prevWorker === undefined) delete process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED;
+    else process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED = prevWorker;
+    if (prevApp === undefined) delete process.env.NINE9FOOD_APP_ID;
+    else process.env.NINE9FOOD_APP_ID = prevApp;
+    if (prevSec === undefined) delete process.env.NINE9FOOD_CLIENT_SECRET;
+    else process.env.NINE9FOOD_CLIENT_SECRET = prevSec;
+    if (prevBase === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
+    else process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = prevBase;
+  }
 });

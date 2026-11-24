@@ -2,7 +2,7 @@
 
 > **Estado real em 24/11/2026:**
 > - **Código consolidado na branch `feat/mvp10-5-99food-financial-complete`** (hardening completo sobre a fundação #38 já presente na `main`).
-> - **Banco Cloud DEV (`zuysaglsyixtxszmrlex`):** permanece em **42/42 migrations** (com `#38` aplicada e **0 conexões autorizadas / 0 execuções**). A **Migration #43 (`supabase/migrations/20261124160000_mvp10_5_99food_financial_hardening.sql`, SHA-256 LF `7695CFF70704DCA4A985BE85FF8C2159AD468B770F806C8A8EDC5D58B68F0604`)** foi validada do zero (43 migrations + hardening) em **PostgreSQL 17.11 descartável** (`node scripts/mvp10-5-financial-audit.cjs` → `MVP10_5_FINANCIAL_AUDIT_PASS`) e aguarda gate independente de autorização no Supabase DEV.
+> - **Banco Cloud DEV (`zuysaglsyixtxszmrlex`):** permanece em **42/42 migrations** (com `#38` aplicada e **0 conexões autorizadas / 0 execuções**). A **Migration #43 (`supabase/migrations/20261124160000_mvp10_5_99food_financial_hardening.sql`, SHA-256 LF `2C38D9A228D2F947596614985D9A8EAB72126B30613B72435D57AA431649CB9B`)** foi validada do zero (43 migrations + concorrência real multi-conexão + E2E real completo) em **PostgreSQL 17.11 descartável** (`node scripts/mvp10-5-financial-audit.cjs` → `MVP10_5_FINANCIAL_AUDIT_PASS` e `node scripts/mvp10-5-real-api-e2e.cjs` → `MVP10_5_REAL_API_E2E_PASS`) e aguarda gate independente de autorização no Supabase DEV.
 > - **Homologação externa real:** **PENDENTE (Gate G0–G6)**. Nenhuma chamada real à Financial API v3 da 99Food foi executada e todas as flags financeiras permanecem desabilitadas (`false`) por padrão.
 
 ---
@@ -61,10 +61,11 @@ O PedeHub **jamais mistura** os 5 estágios no banco, na API ou na UI:
 ### 3.3 Migration #43 e Comparativo API × Planilha XLSX (MVP-10.4 × MVP-10.5)
 
 - **Migration:** `supabase/migrations/20261124160000_mvp10_5_99food_financial_hardening.sql`
-- **SHA-256 (LF):** `7695CFF70704DCA4A985BE85FF8C2159AD468B770F806C8A8EDC5D58B68F0604`
-- Corrige `upsert_99food_financial_bill_entry` para atualizar todos os **22 campos financeiros** em revisões e grava snapshots antes/depois completos em `marketplace_financial_bill_revisions` e `marketplace_financial_settlement_revisions`.
-- Sanitiza segredos e PII de consumidores antes da gravação em `raw_payload_sanitized` (`sanitizeFood99FinancialPayload`).
-- Adiciona `get_99food_financial_reconciliation_summary` (agregação server-side sobre **todo** o conjunto filtrado, corrigindo KPIs que antes somavam apenas a página atual e removendo `.limit(100)`) e `get_99food_api_vs_xlsx_comparison` (classificação em `matched`, `monetary_divergence`, `api_only`, `xlsx_only`, alerta de período parcial de XLSX e zero deduplicação silenciosa de ambiguidades).
+- **SHA-256 (LF):** `2C38D9A228D2F947596614985D9A8EAB72126B30613B72435D57AA431649CB9B`
+- Impõe ordem global de locks (`integration_connections` → `marketplace_financial_sync_runs` → tabelas filhas), revalidação pós-lock com `clock_timestamp()` (relógio, lease, fencing, autorização, preferência, identidade/ambiente/`app_id` e entitlements `finance`+`integrations`), verificação pré-requisição HTTP (`assert_99food_financial_run_active`), `FOR UPDATE SKIP LOCKED` na trigger de `orders` (`link_99food_bill_entry_on_order`) e auto-invalidação imediata em caso de mudança de identidade da conexão (`auto_invalidated_identity_change`).
+- Corrige `upsert_99food_financial_bill_entry` para atualizar todos os **22 campos financeiros** em revisões (`IS DISTINCT FROM`) e grava snapshots antes/depois completos em `marketplace_financial_bill_revisions` e `marketplace_financial_settlement_revisions`, com checkpoints idempotentes via `persisted_page_keys`.
+- Sanitiza segredos e PII de consumidores antes da gravação em `raw_payload_sanitized` (`sanitizeFood99FinancialPayload`) e bloqueia SSRF via allowlist de hosts e separação estrita `NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL` vs. `NINE9FOOD_FINANCIAL_API_BASE_URL`.
+- Adiciona `get_99food_financial_reconciliation_summary` (agregação server-side sobre **todo** o conjunto filtrado, corrigindo KPIs que antes somavam apenas a página atual e removendo `.limit(100)`) e `get_99food_api_vs_xlsx_comparison` (filtrável por `p_connection_id`, separação semântica de vendas/taxas/reembolsos/ajustes com normalização `abs()` de taxas, distinção `NULL` vs. `0`, elegibilidade estrita de `official_statement_import` e sinalização de `ambiguous_correlation` / `overlappingXlsxStatements`).
 
 ---
 
