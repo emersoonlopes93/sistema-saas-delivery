@@ -45,7 +45,7 @@ A migration `20261105061526_catalog_foundation.sql` confirma:
 - `requestAssistedCatalogEditSchema`: `tenantId`, `storeId`, `impactScope`, ticket opcional, motivo 10–500, ações únicas e explícitas, duração 5–30 min (padrão 15); rejeita `platformUserId` fornecido pelo browser e campos extras.
 - `decideAssistedCatalogEditSchema`: aprovação com ações concretas e reconhecimento explícito de impacto entre lojas, ou rejeição com justificativa; não admite ampliar o escopo/duração pedido.
 - `assistedCatalogEditGrantSchema` / `assistedCatalogEditSessionSchema`: vínculo imutável com request, operador, tenant, loja, aprovador, ações, prazo, revogação e scope `catalog_edit`, distinto do `read_only`.
-- `assessAssistedCatalogEditApproval`: modelo puro de aprovação só por `owner/admin` com membership ativo no tenant e loja alvo, sem autoaprovação.
+- `assessAssistedCatalogEditDecision`: modelo puro de aprovação só por `owner/admin` com membership ativo no tenant e loja alvo, sem autoaprovação.
 - `assessAssistedCatalogEditAccess`: somente `platform_owner` ativo com AAL2, assinatura habilitando catálogo, tenant e loja ativos, aprovador ainda válido, auditoria durável confirmada, vínculos completos request/grant/session/operador/tenant, TTL válido, ação exata, não revogado, relógio confiável.
 
 **A política é defesa em profundidade, não autorização criptográfica.** Seus parâmetros são entradas *confiáveis* obtidas por middleware, Auth e banco. A etapa B/C deve conferir identidades/consentimento novamente **dentro de RPC transacional**, pois verificações somente em TypeScript têm risco TOCTOU.
