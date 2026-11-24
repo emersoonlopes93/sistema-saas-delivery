@@ -53,6 +53,101 @@ export async function apiClient<T>(
       error.status = assisted.status;
       throw error;
     }
+
+    const editCtx = await fetch('/api/assistance/edit-context', {
+      method: 'GET', credentials: 'same-origin', cache: 'no-store',
+    });
+    if (editCtx.status === 200) {
+      const method = (rest.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        const response = await fetch(
+          `/api/assistance/edit-read?endpoint=${encodeURIComponent(cleanEndpoint)}`,
+          { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: rest.signal },
+        );
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const message = data?.message || 'Consulta assistida não autorizada.';
+          const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & { status?: number; data?: unknown };
+          error.status = response.status;
+          error.data = data;
+          throw error;
+        }
+        return data as T;
+      }
+      const getHeader = (name: string): string | undefined => {
+        if (!headers) return undefined;
+        if (headers instanceof Headers) return headers.get(name) ?? undefined;
+        if (Array.isArray(headers)) {
+          const hit = headers.find(([k]) => k.toLowerCase() === name.toLowerCase());
+          return hit?.[1];
+        }
+        const obj = headers as Record<string, string>;
+        return obj[name] ?? obj[name.toLowerCase()];
+      };
+      const idempotencyKey = getHeader('x-idempotency-key') || (
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+      );
+      const expectedUpdatedAt = getHeader('x-expected-updated-at');
+      const imgMatch = /^\/catalog\/products\/([0-9a-fA-F-]{36})\/image$/.exec(cleanEndpoint);
+      if (imgMatch && (method === 'POST' || method === 'DELETE')) {
+        const response = await fetch(`/api/assistance/edit-image?productId=${imgMatch[1]}`, {
+          method,
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: {
+            'x-idempotency-key': idempotencyKey,
+            ...(expectedUpdatedAt ? { 'x-expected-updated-at': expectedUpdatedAt } : {}),
+          },
+          body: method === 'POST' ? rest.body : undefined,
+          signal: rest.signal,
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const message = data?.message || 'Operação de imagem não autorizada.';
+          const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & { status?: number; data?: unknown };
+          error.status = response.status;
+          error.data = data;
+          throw error;
+        }
+        return data as T;
+      }
+      if (method === 'POST' || method === 'PUT') {
+        let payload: unknown = undefined;
+        if (typeof rest.body === 'string' && rest.body.length > 0) {
+          payload = JSON.parse(rest.body);
+        }
+        const response = await fetch('/api/assistance/edit-mutate', {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-idempotency-key': idempotencyKey,
+          },
+          body: JSON.stringify({ method, endpoint: cleanEndpoint, payload }),
+          signal: rest.signal,
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const message = data?.message || 'Edição assistida não autorizada.';
+          const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & { status?: number; data?: unknown };
+          error.status = response.status;
+          error.data = data;
+          throw error;
+        }
+        return data as T;
+      }
+      const denied = new Error('Modo de edição assistida: operação fora do escopo autorizado.') as Error & { status?: number };
+      denied.status = 403;
+      throw denied;
+    }
+    if (editCtx.status !== 204) {
+      const error = new Error('Sessão de edição assistida expirada ou indisponível. Saia da edição e inicie novamente.') as Error & { status?: number };
+      error.status = editCtx.status;
+      throw error;
+    }
   }
 
   const sessionToken = token || (typeof window !== 'undefined' ? await getAccessToken() : null);

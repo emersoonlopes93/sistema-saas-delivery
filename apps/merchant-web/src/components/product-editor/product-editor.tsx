@@ -22,6 +22,7 @@ export interface ProductEditorProps {
   storeName: string;
   productId?: string; // undefined if new
   userId?: string;
+  isAssistedEdit?: boolean;
 }
 
 export function ProductEditor({
@@ -30,6 +31,7 @@ export function ProductEditor({
   storeName,
   productId: initialProductId,
   userId,
+  isAssistedEdit = false,
 }: ProductEditorProps) {
   const router = useRouter();
   const [currentProductId, setCurrentProductId] = React.useState<string | undefined>(
@@ -80,6 +82,13 @@ export function ProductEditor({
       : ''
   );
   const lastUpdatedAtRef = React.useRef<string | null>(null);
+  const [productUpdatedAt, setProductUpdatedAt] = React.useState<string | null>(null);
+  const syncUpdatedAt = React.useCallback((ts?: string | null) => {
+    if (ts) {
+      lastUpdatedAtRef.current = ts;
+      setProductUpdatedAt(ts);
+    }
+  }, []);
 
   const [serverReadiness, setServerReadiness] = React.useState<ReadinessCheckItem[] | null>(null);
   const [serverIsPublishable, setServerIsPublishable] = React.useState<boolean>(false);
@@ -115,7 +124,7 @@ export function ProductEditor({
         setInternalCode(prod.internal_code || '');
         setCategoryId(prod.category_id);
         setStatus(prod.status);
-        if (prod.updated_at) lastUpdatedAtRef.current = prod.updated_at;
+        syncUpdatedAt(prod.updated_at);
 
         // Image
         try {
@@ -134,6 +143,7 @@ export function ProductEditor({
             price_cents: number;
             active: boolean;
             position: number;
+            updated_at?: string;
             availability?: { available: boolean; price_override_cents: number | null } | null;
           }[];
         }>(`/catalog/products/${currentProductId}/variants?limit=100`);
@@ -145,6 +155,7 @@ export function ProductEditor({
           priceCents: v.price_cents,
           active: v.active,
           position: v.position,
+          updatedAt: v.updated_at,
         }));
         setVariants(mappedVariants);
 
@@ -268,7 +279,7 @@ export function ProductEditor({
       });
 
       setCurrentProductId(created.id);
-      if (created.updated_at) lastUpdatedAtRef.current = created.updated_at;
+      syncUpdatedAt(created.updated_at);
 
       // If user had local variants, persist them now
       if (variants.length > 0) {
@@ -358,7 +369,7 @@ export function ProductEditor({
             expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
           }),
         });
-        if (updated.updated_at) lastUpdatedAtRef.current = updated.updated_at;
+        syncUpdatedAt(updated.updated_at);
       }
 
       markServerSynced();
@@ -400,7 +411,7 @@ export function ProductEditor({
           expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
         }),
       });
-      if (saved.updated_at) lastUpdatedAtRef.current = saved.updated_at;
+      syncUpdatedAt(saved.updated_at);
 
       // 2. Call backend atomic publish endpoint with expectedUpdatedAt
       await apiClient<{ status: string; message: string; updated_at?: string }>(
@@ -657,16 +668,18 @@ export function ProductEditor({
             <span className="hidden sm:inline">Salvar rascunho</span>
           </Button>
 
-          <Button
-            type="button"
-            size="sm"
-            onClick={handlePublish}
-            disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
-            className="gap-1.5"
-          >
-            <Globe className="h-4 w-4" />
-            <span>Publicar</span>
-          </Button>
+          {!isAssistedEdit && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={handlePublish}
+              disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
+              className="gap-1.5"
+            >
+              <Globe className="h-4 w-4" />
+              <span>Publicar</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -786,13 +799,14 @@ export function ProductEditor({
                   scheduleDraftBackup({ categoryId: cat.id });
                 }}
                 imageUrl={imageUrl}
+                expectedUpdatedAt={productUpdatedAt ?? lastUpdatedAtRef.current ?? undefined}
                 onImageUploaded={(url, newUpdatedAt) => {
                   setImageUrl(url);
-                  if (newUpdatedAt) lastUpdatedAtRef.current = newUpdatedAt;
+                  syncUpdatedAt(newUpdatedAt);
                 }}
                 onImageRemoved={newUpdatedAt => {
                   setImageUrl(null);
-                  if (newUpdatedAt) lastUpdatedAtRef.current = newUpdatedAt;
+                  syncUpdatedAt(newUpdatedAt);
                 }}
               />
             )}
@@ -801,6 +815,7 @@ export function ProductEditor({
               <SectionVariants
                 productId={currentProductId}
                 variants={variants}
+                isAssistedEdit={isAssistedEdit}
                 onVariantsChange={newVariants => {
                   setVariants(newVariants);
                 }}
@@ -880,7 +895,7 @@ export function ProductEditor({
                     <span>Próxima etapa</span>
                     <ChevronRight className="h-4 w-4" />
                   </Button>
-                ) : (
+                ) : !isAssistedEdit ? (
                   <Button
                     type="button"
                     size="sm"
@@ -891,7 +906,7 @@ export function ProductEditor({
                     <Globe className="h-4 w-4" />
                     <span>Publicar produto</span>
                   </Button>
-                )}
+                ) : null}
               </div>
             </div>
           </div>

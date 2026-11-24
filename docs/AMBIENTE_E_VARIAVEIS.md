@@ -73,6 +73,8 @@
 ### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)
 
 - `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH` (`false` obrigatório em produção)
+- `ASSISTED_CATALOG_EDIT_ENABLED` (`false` padrão; habilita abertura de sessão e mutações consentidas de catálogo no MVP-15B.3-C somente após rollout coordenado)
+- `ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS` (opcional; lista CSV de UUIDs de tenants autorizados para ativação restrita por estabelecimento quando `ASSISTED_CATALOG_EDIT_ENABLED=true`)
 - `GEO_HARNESS_DETERMINISTIC_GEOCODER`, `GEO_HARNESS_GEOCODER_OFFLINE`, `MVP13B_TEST_HOOKS`, `MVP13B_TEST_HOOK_DIR`, `MVP13B_TEST_HOOK_NONCE`, `MVP13B_TEST_HOOK_POINT`
 
 ---
