@@ -1,5 +1,26 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+## ESTADO ATUAL VERIFICADO — 24/11/2026
+
+**GitHub `main@18ac7a4b3b6b9b27b31b7e60863321cd5c4e345a`:** PR #42 (MVP-15B.2) integrada, CI pós-merge `45279104911` aprovada. API NestJS em Dokploy `done`; `pedehub-admin.vercel.app` e `pedehub.vercel.app` em Vercel `READY` no mesmo SHA. Homologação real em HTTPS do modo assistido foi **declarada aprovada pelo usuário**. Trata-se de assistência somente-leitura, sem login do lojista, sem membership falso e sem alterações no tenant.
+
+**Banco verificado (somente leitura):** Supabase Cloud DEV `zuysaglsyixtxszmrlex`, `ACTIVE_HEALTHY`, **40/40 migrations**, incluindo **#37 impressão ESC/POS**, **#38 99Food Financial API**, **#39 Super Admin** e **#40 sessões assistidas**. Isso não certifica a existência das mesmas migrations em Supabase self-hosted ou outra instância de produção; não misturar os ambientes.
+
+**MVP-15 / 15B:** Control Plane/planos/billing internos/RBAC/MFA/suporte integrados. **15B.1** inspeção profunda do catálogo e pedidos; **15B.2** painel real, banner, escopo de leitura e revogação, publicado e homologado. **Próximo: 15B.3**, consentimento do owner/admin do tenant para **edição assistida apenas de catálogo**, ainda **não implementada**, conforme [plano](docs/MVP15B3_EDICAO_ASSISTIDA_COM_CONSENTIMENTO_PLANO.md).
+
+**Mercado Pago Pix/split — não ativado:** Adapter, OAuth, cobrança sandbox, webhooks, estorno, comissão versionada e conciliação codificados na `main`; código da cobrança restringe conta a `sandbox` com `verified_live_mode=false`, e `nativeSplit` exige evidência `verified`. No Cloud DEV: **0 contas MP, 0 cobranças Pix online, 0 comissões**. Flag de interface de conciliação Pix em Vercel Production **não** habilita pagamentos/split; falta Gate H0–H6 real.
+
+**99Food Financial API v3 — implementada tecnicamente, não homologada externamente:** Cloud DEV contém **2 conexões 99Food operacionais** ativas em `production`, mas ambas com `financial_api_enabled=false` e `financial_api_authorized=false`; **0 execuções financeiras e 0 lançamentos/repasses de API**. O controller permite atualizar preferência, **não** conceder autorização financeira externa; fluxo administrativo/evidencial de autorização ainda precisa ser desenvolvido/validado. Flags operacionais runtime do Dokploy não foram inspecionadas pelo conector. Não presumir depósitos bancários confirmados a partir de repasses 99Food.
+
+**Outros gates:** MVP-14 impressão física em campo; PR #20 iFood Draft não integrada; SMTP real; rollout controlado de workers; integração financeira com provedores e cobrança SaaS externa; MVP-16 piloto/segurança/LGPD/observabilidade. Ver [Roadmap atualizado](docs/ROADMAP.md) e [gates financeiros](docs/FINANCIAL_ENABLEMENT_GATE_20261124.md).
+
+### Registro das seções históricas abaixo
+
+As seções seguintes foram escritas durante PRs anteriores, em seus respectivos dias; afirmações como “PR #33 ainda não mergeada”, “migration #38 pendente” ou “36/36 migrations” retratam **aquele momento**, não o estado verificado em 24/11. A referência atual é esta seção e `docs/ROADMAP.md`. Preservamos os relatórios passados para rastreabilidade, sem reescrever evidências históricas.
+
+---
+
+
 ## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
 
 Implementado na branch `feat/mvp15-saas-control-plane` (PR #33, base sincronizada com `main@7c8e734`, ainda sem merge na `main` e **sem promoção para o Supabase DEV**). Em convivência com o **MVP-10.5 (`20261122120000_mvp10_5_99food_financial_api.sql`, PR #32)**, não há colisão de timestamps: `20261122180000_mvp15_saas_control_plane.sql` corresponde à **migration #39** na ordem cronológica combinada (totalizando 39 migrations após integração de ambos os PRs), preservando o nome de arquivo já publicado. Todas as flags de cobrança externa automática e split Pix permanecem desativadas por padrão (`false`).
