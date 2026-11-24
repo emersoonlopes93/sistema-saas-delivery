@@ -23,7 +23,7 @@ const REQUEST={
 };
 
 function setup(response: unknown = [{
-  request_id:REQ,status:'pending',created_at:'2026-11-24T08:00:00Z',
+  request_id:REQ,request_state:'pending',request_created_at:'2026-11-24T08:00:00Z',
 }]) {
   const calls: Array<{ name:string; args:any }> = [];
   const mock:any = {
@@ -77,7 +77,7 @@ test('15B.3-B: denying AAL1, non-owner and missing idempotency key is fail-close
 });
 
 test('15B.3-B: tenant owner/admin identity and tenant always originate from guard context',async()=>{
-  const {tenant,calls}=setup([{request_id:REQ,status:'approved',decision_at:'2026-11-24T08:01:00Z',expires_at:'2026-11-24T08:11:00Z'}]);
+  const {tenant,calls}=setup([{request_id:REQ,request_state:'approved',decision_timestamp:'2026-11-24T08:01:00Z',grant_expires_at:'2026-11-24T08:11:00Z'}]);
   const request:any={
     user:{id:OWNER},tenant:{id:T,role:'owner'},
     headers:{'x-tenant-id':OTHER,'x-store-id':OTHER},correlationId:'approve-1',
