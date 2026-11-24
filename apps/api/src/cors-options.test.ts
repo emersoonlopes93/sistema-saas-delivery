@@ -78,14 +78,14 @@ test('HTTP runtime enforces CORS preflight, credentials, custom headers and clea
       headers: {
         Origin: 'https://merchant.dev.example',
         'Access-Control-Request-Method': 'POST',
-        'Access-Control-Request-Headers': 'Content-Type, Authorization, x-tenant-id, x-store-id, Idempotency-Key',
+        'Access-Control-Request-Headers': 'Content-Type, Authorization, x-tenant-id, x-store-id, Idempotency-Key, x-idempotency-key',
       },
     });
     assert.equal(preflightAllowed.status, 204);
     assert.equal(preflightAllowed.headers.get('access-control-allow-origin'), 'https://merchant.dev.example');
     assert.equal(preflightAllowed.headers.get('access-control-allow-credentials'), 'true');
     const allowedHeaders = (preflightAllowed.headers.get('access-control-allow-headers') || '').toLowerCase();
-    for (const expectedHeader of ['content-type', 'authorization', 'x-tenant-id', 'x-store-id', 'idempotency-key']) {
+    for (const expectedHeader of ['content-type', 'authorization', 'x-tenant-id', 'x-store-id', 'idempotency-key', 'x-idempotency-key']) {
       assert.ok(allowedHeaders.includes(expectedHeader), `Missing header ${expectedHeader} in preflight`);
     }
 

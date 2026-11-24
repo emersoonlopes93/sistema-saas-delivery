@@ -58,6 +58,6 @@ export function createCorsOptions(env: NodeJS.ProcessEnv = process.env): CorsOpt
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id', 'x-store-id', 'Idempotency-Key', 'x-correlation-id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-tenant-id', 'x-store-id', 'Idempotency-Key', 'x-idempotency-key', 'x-correlation-id'],
   };
 }
