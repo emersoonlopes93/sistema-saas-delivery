@@ -29,7 +29,7 @@ function setup(response: unknown = [{
   const mock:any = {
     rpc: async (name:string,args:any) => {
       calls.push({name,args});
-      return { data:response,error:null };
+      return { data: name === 'revoke_assisted_catalog_edit_atomic' ? true : response, error: null };
     },
     from: (table:string) => {
       calls.push({name:'from',args:table});
@@ -116,8 +116,12 @@ test('15B.3-B: explicit rejection and revocation go through separate atomic RPCs
   const reject=calls.find(c=>c.name==='decide_assisted_catalog_edit_atomic')!;
   assert.equal(reject.args.p_approved_actions,null);
   assert.equal(reject.args.p_acknowledged,null);
-  await svc.revoke(T,OWNER,'owner',REQ,{reason:'Encerrar o consentimento'});
-  assert.equal(calls.some(c=>c.name==='revoke_assisted_catalog_edit_atomic'),true);
+  const revoked = await svc.revoke(T,OWNER,'owner',REQ,{reason:'Encerrar o consentimento'});
+  assert.deepEqual(revoked, { revoked: true });
+  const revoke = calls.find(c=>c.name==='revoke_assisted_catalog_edit_atomic')!;
+  assert.equal(revoke.args.p_request_id, REQ);
+  assert.equal(revoke.args.p_tenant_id, T);
+  assert.equal(revoke.args.p_actor_user_id, OWNER);
 });
 
 test('15B.3-B: backend refuses to substitute RPC or DB errors with success',async()=>{
@@ -132,3 +136,13 @@ test('15B.3-B: backend refuses to substitute RPC or DB errors with success',asyn
   }),/não autorizada/);
 });
 
+test('15B.3-B: revocation rejects false, null and malformed RPC confirmations', async () => {
+  for (const data of [false, null, [], [{ revoked: true }], 'true']) {
+    const mock: any = { rpc: async () => ({ data, error: null }) };
+    const svc = new PlatformAssistedCatalogConsentService({ getAdminClient: () => mock } as any);
+    await assert.rejects(
+      svc.revoke(T, OWNER, 'owner', REQ, { reason: 'Encerrar o consentimento' }),
+      /Revogação não confirmada/,
+    );
+  }
+});
