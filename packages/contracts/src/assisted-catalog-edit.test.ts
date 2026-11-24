@@ -12,6 +12,11 @@ import {
   type AssistedCatalogEditAction,
 } from './assisted-catalog-edit.js';
 
+const assessApprovalUntrusted = (value: unknown) =>
+  assessAssistedCatalogEditApproval(value as Parameters<typeof assessAssistedCatalogEditApproval>[0]);
+const assessAccessUntrusted = (value: unknown) =>
+  assessAssistedCatalogEditAccess(value as Parameters<typeof assessAssistedCatalogEditAccess>[0]);
+
 const T = '11111111-1111-4111-8111-111111111111';
 const S = '22222222-2222-4222-8222-222222222222';
 const OTHER_T = '33333333-3333-4333-8333-333333333333';
@@ -110,23 +115,23 @@ test('15B.3-A: request schema is strict, bounded, nonduplicated and has explicit
 test('15B.3-A: approving tenant must acknowledge shared catalogue impact, never widen requested scopes', () => {
   assert.equal(decideAssistedCatalogEditSchema.safeParse(approve()).success, true);
   assert.equal(decideAssistedCatalogEditSchema.safeParse({ ...approve(), tenantSharedCatalogImpactAcknowledged: undefined }).success, false);
-  assert.deepEqual(assessAssistedCatalogEditApproval(approvalContext()), { allowed: true });
-  assert.deepEqual(assessAssistedCatalogEditApproval({
+  assert.deepEqual(assessApprovalUntrusted(approvalContext()), { allowed: true });
+  assert.deepEqual(assessApprovalUntrusted({
     ...approvalContext(), decision: { ...approve(), approvedActions: ['catalog.variant.update'] },
   }), { allowed: false, reason: 'action_not_granted' });
-  assert.deepEqual(assessAssistedCatalogEditApproval({
+  assert.deepEqual(assessApprovalUntrusted({
     ...approvalContext(), decision: { ...approve(), durationMinutes: 20 },
   }), { allowed: false, reason: 'action_not_granted' });
 });
 
 test('15B.3-A: tenant owner/admin may approve only their own active authorized store', () => {
   const ok = approvalContext();
-  assert.deepEqual(assessAssistedCatalogEditApproval({ ...ok, approverRole: 'admin' }), { allowed: true });
+  assert.deepEqual(assessApprovalUntrusted({ ...ok, approverRole: 'admin' }), { allowed: true });
   for (const change of [
     { approverTenantId: OTHER_T },
     { approverStoreIds: [OTHER_S] },
   ]) {
-    assert.deepEqual(assessAssistedCatalogEditApproval({ ...ok, ...change }), { allowed: false, reason: 'scope_mismatch' });
+    assert.deepEqual(assessApprovalUntrusted({ ...ok, ...change }), { allowed: false, reason: 'scope_mismatch' });
   }
   for (const change of [
     { approverRole: 'manager' },
@@ -136,7 +141,7 @@ test('15B.3-A: tenant owner/admin may approve only their own active authorized s
     { storeActive: false },
     { approverUserId: PLATFORM },
   ]) {
-    assert.deepEqual(assessAssistedCatalogEditApproval({ ...ok, ...change }), { allowed: false, reason: 'invalid_consent' });
+    assert.deepEqual(assessApprovalUntrusted({ ...ok, ...change }), { allowed: false, reason: 'invalid_consent' });
   }
 });
 
@@ -148,7 +153,7 @@ test('15B.3-A: rejection requires a reason and never contains privileges', () =>
 });
 
 test('15B.3-A: only an active platform_owner AAL2 with live consent and entitlements can write', () => {
-  assert.deepEqual(assessAssistedCatalogEditAccess(access()), { allowed: true });
+  assert.deepEqual(assessAccessUntrusted(access()), { allowed: true });
   const ok = access();
   for (const change of [
     { platformRole: 'support' as const },
@@ -157,14 +162,14 @@ test('15B.3-A: only an active platform_owner AAL2 with live consent and entitlem
     { platformAal: null },
     { platformActorActive: false },
   ]) {
-    assert.deepEqual(assessAssistedCatalogEditAccess({ ...ok, ...change }), { allowed: false, reason: 'platform_actor_not_authorized' });
+    assert.deepEqual(assessAccessUntrusted({ ...ok, ...change }), { allowed: false, reason: 'platform_actor_not_authorized' });
   }
   for (const change of [
     { tenantActive: false },
     { storeActive: false },
     { catalogEntitled: false },
   ]) {
-    assert.deepEqual(assessAssistedCatalogEditAccess({ ...ok, ...change }), { allowed: false, reason: 'entitlement_or_establishment_inactive' });
+    assert.deepEqual(assessAccessUntrusted({ ...ok, ...change }), { allowed: false, reason: 'entitlement_or_establishment_inactive' });
   }
 });
 
@@ -179,29 +184,29 @@ test('15B.3-A: changing any tenant/store, resource or platform actor is denied',
     { platformActorId: OWNER },
   ];
   for (const change of mismatches) {
-    assert.deepEqual(assessAssistedCatalogEditAccess({ ...ok, ...change }), { allowed: false, reason: 'scope_mismatch' });
+    assert.deepEqual(assessAccessUntrusted({ ...ok, ...change }), { allowed: false, reason: 'scope_mismatch' });
   }
 });
 
 test('15B.3-A: resourceStoreId must be null because categories and products are tenant-shared, never store-local', () => {
   const ok = access();
-  assert.deepEqual(assessAssistedCatalogEditAccess({
+  assert.deepEqual(assessAccessUntrusted({
     ...ok, operation: { ...ok.operation, resourceStoreId: S },
   }), { allowed: false, reason: 'invalid_context' });
-  assert.deepEqual(assessAssistedCatalogEditAccess({
+  assert.deepEqual(assessAccessUntrusted({
     ...ok, operation: { ...ok.operation, impactScope: 'store_only' },
   }), { allowed: false, reason: 'invalid_context' });
 });
 
 test('15B.3-A: read-only session and unapproved actions never escalate', () => {
   const ok = access();
-  assert.deepEqual(assessAssistedCatalogEditAccess({
+  assert.deepEqual(assessAccessUntrusted({
     ...ok, session: { ...ok.session, scope: 'read_only' },
   }), { allowed: false, reason: 'invalid_context' });
-  assert.deepEqual(assessAssistedCatalogEditAccess({
+  assert.deepEqual(assessAccessUntrusted({
     ...ok, operation: { ...ok.operation, action: 'catalog.product.update' },
   }), { allowed: false, reason: 'action_not_granted' });
-  assert.deepEqual(assessAssistedCatalogEditAccess({
+  assert.deepEqual(assessAccessUntrusted({
     ...ok, operation: { ...ok.operation, action: 'payments.refund' },
   }), { allowed: false, reason: 'invalid_context' });
 });
@@ -218,7 +223,7 @@ test('15B.3-A: grant, request, session and actions must remain linked and immuta
     { grant: { ...ok.grant, requestStatus: 'revoked' } },
     { grant: { ...ok.grant, tenantSharedCatalogImpactAcknowledged: false } },
   ]) {
-    assert.equal(assessAssistedCatalogEditAccess({ ...ok, ...change }).allowed, false);
+    assert.equal(assessAccessUntrusted({ ...ok, ...change }).allowed, false);
   }
 });
 
@@ -232,7 +237,7 @@ test('15B.3-A: revoke/expire is fail-closed even across tabs and at exact TTL bo
     { now: new Date('2026-11-24T08:59:59Z') },
   ];
   for (const change of changes) {
-    assert.equal(assessAssistedCatalogEditAccess({ ...ok, ...change }).allowed, false);
+    assert.equal(assessAccessUntrusted({ ...ok, ...change }).allowed, false);
   }
 });
 
@@ -244,6 +249,6 @@ test('15B.3-A: time validation rejects invalid dates, future approval and overlo
     { session: { ...ok.session, expiresAt: '2026-11-24T09:15:00Z' } },
     { session: { ...ok.session, createdAt: '2026-11-24T08:00:00Z' } },
   ]) {
-    assert.equal(assessAssistedCatalogEditAccess({ ...ok, ...change }).allowed, false);
+    assert.equal(assessAccessUntrusted({ ...ok, ...change }).allowed, false);
   }
 });
