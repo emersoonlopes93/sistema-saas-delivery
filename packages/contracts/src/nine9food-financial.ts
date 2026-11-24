@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import type {
+  Nine9FoodFinancialSettlementConfirmationDto,
+  Nine9FoodFinancialSettlementRevisionDto,
+} from './nine9food-financial-hardening.js';
 
 export const NINE9FOOD_FINANCIAL_ORDER_TYPES = [1, 2, 3, 4, 5, 8, 9] as const;
 export type Nine9FoodFinancialOrderType = (typeof NINE9FOOD_FINANCIAL_ORDER_TYPES)[number];
@@ -31,6 +35,7 @@ export const NINE9FOOD_FINANCIAL_SYNC_STATUSES = [
   'completed',
   'failed',
   'dead_letter',
+  'canceled',
 ] as const;
 export const nine9FoodFinancialSyncStatusSchema = z.enum(NINE9FOOD_FINANCIAL_SYNC_STATUSES);
 export type Nine9FoodFinancialSyncStatus = z.infer<typeof nine9FoodFinancialSyncStatusSchema>;
@@ -61,10 +66,11 @@ export const nine9foodFinancialSyncRequestSchema = z
 
 export type Nine9FoodFinancialSyncRequest = z.infer<typeof nine9foodFinancialSyncRequestSchema>;
 
-export const nine9foodFinancialPreferenceRequestSchema = z.object({
-  financialApiEnabled: z.boolean(),
-  financialContractVersion: z.string().trim().min(1).max(64).optional().nullable(),
-});
+export const nine9foodFinancialPreferenceRequestSchema = z
+  .object({
+    financialApiEnabled: z.boolean(),
+  })
+  .strict();
 
 export type Nine9FoodFinancialPreferenceRequest = z.infer<
   typeof nine9foodFinancialPreferenceRequestSchema
@@ -93,7 +99,10 @@ export const nine9foodFinancialListQuerySchema = z.object({
     .transform((v) => v === 'true')
     .optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
-  offset: z.coerce.number().int().min(0).max(10000).optional(),
+  offset: z.coerce.number().int().min(0).max(50000).optional(),
+  settlementLimit: z.coerce.number().int().min(1).max(200).optional(),
+  settlementOffset: z.coerce.number().int().min(0).max(50000).optional(),
+  connectionId: z.string().uuid().optional(),
 });
 
 export type Nine9FoodFinancialListQuery = z.infer<typeof nine9foodFinancialListQuerySchema>;
@@ -101,11 +110,16 @@ export type Nine9FoodFinancialListQuery = z.infer<typeof nine9foodFinancialListQ
 export interface Nine9FoodFinancialConnectionStatusDto {
   connectionId: string;
   externalStoreId: string | null;
+  financialProviderShopId?: string | null;
   operationalStatus: string;
   operationalEnabled: boolean;
   financialApiEnabled: boolean;
   financialApiAuthorized: boolean;
   financialContractVersion: string | null;
+  financialApiAuthorizedAt?: string | null;
+  financialApiAuthorizationEvidenceRef?: string | null;
+  financialApiRevokedAt?: string | null;
+  financialApiRevocationReason?: string | null;
   financialLastSyncAt: string | null;
   financialLastSuccessAt: string | null;
   financialLastError: string | null;
@@ -115,12 +129,14 @@ export interface Nine9FoodFinancialConnectionStatusDto {
 export interface Nine9FoodFinancialStatusResponse {
   featureEnabled: boolean;
   autoSyncEnabled: boolean;
+  workerEnabled?: boolean;
   authorizationState: 'disabled' | 'authorization_required' | 'ready';
   applicationAuthorized: boolean;
   operationalStoreAuthorized: boolean;
   storeFinancialAuthorized: boolean;
   bankConfirmationPolicy: 'requires_bank_evidence_never_api_confirmed';
   connection: Nine9FoodFinancialConnectionStatusDto | null;
+  connections?: Nine9FoodFinancialConnectionStatusDto[];
   activeRun: Nine9FoodFinancialSyncRunDto | null;
   latestRun: Nine9FoodFinancialSyncRunDto | null;
 }
@@ -143,8 +159,23 @@ export interface Nine9FoodFinancialBillEntryDto {
   orderAmountCents: number;
   settlementAmountCents: number;
   commissionAmountCents: number;
+  mealOriginalAmountCents?: number | null;
+  shopDeliveryAmountCents?: number | null;
+  shopPreTipsCents?: number | null;
+  freeDeliveryOutcomeCents?: number | null;
+  freeDeliverySubsidyCents?: number | null;
+  commissionSubsidyAmountCents?: number | null;
+  b2pDeliveryAmountCents?: number | null;
+  payCommissionAmountCents?: number | null;
+  minValueDifferenceAmountCents?: number | null;
   shopActivityOutcomeCents: number;
   shopActivitySubsidyCents: number;
+  mealLossDeductAmountCents?: number | null;
+  vatAmountCents?: number | null;
+  merchantAppealAmountCents?: number | null;
+  monthlyServicePriceCents?: number | null;
+  gmvCents?: number | null;
+  monthlyServiceBasePriceCents?: number | null;
   revision: number;
   source: 'official_financial_api';
   syncedAt: string;
@@ -172,7 +203,8 @@ export interface Nine9FoodFinancialSettlementDto {
   hasCompositionDiscrepancy: boolean;
   providerStatus: Nine9FoodSettlementProviderStatus;
   discrepancyDetails: Record<string, unknown> | null;
-  bankConfirmed: false;
+  bankConfirmed: boolean;
+  bankConfirmation?: Nine9FoodFinancialSettlementConfirmationDto | null;
   revision: number;
   dayPaymentIds: string[];
   syncedAt: string;
@@ -182,6 +214,14 @@ export interface Nine9FoodFinancialSettlementDetailDto {
   settlement: Nine9FoodFinancialSettlementDto;
   dayPaymentIds: string[];
   billEntries: Nine9FoodFinancialBillEntryDto[];
+  revisions?: Nine9FoodFinancialSettlementRevisionDto[];
+  confirmationAudits?: Array<{
+    id: string;
+    action: string;
+    actorUserId: string | null;
+    payloadJson: Record<string, unknown>;
+    createdAt: string;
+  }>;
   bankEvidenceRequired: true;
 }
 
@@ -215,21 +255,32 @@ export interface Nine9FoodFinancialSyncRunDto {
 export interface Nine9FoodFinancialReconciliationResponse {
   featureEnabled: boolean;
   autoSyncEnabled: boolean;
-  bankConfirmed: false;
+  storeTimezone?: string;
+  bankConfirmed: boolean;
   bankEvidenceRequired: true;
   summary: {
     billEntryCount: number;
     linkedOrderCount: number;
     unlinkedOrderCount: number;
+    nonOrderExpenseCount?: number;
+    grossSalesCents?: number;
     grossOrderAmountCents: number;
+    discountsAndSubsidiesCents?: number;
+    refundsAndAdjustmentsCents?: number;
+    apiReceivablesCents?: number;
     apiSettlementNetCents: number;
     apiCommissionCents: number;
     settlementCount: number;
     processedByProviderCents: number;
-    confirmedBankCents: 0;
+    confirmedSettlementCount?: number;
+    confirmedBankCents: number;
+    pendingConfirmationWithdrawCents?: number;
     discrepancyCount: number;
   };
   settlements: Nine9FoodFinancialSettlementDto[];
+  totalSettlements?: number;
+  settlementLimit?: number;
+  settlementOffset?: number;
   billEntries: Nine9FoodFinancialBillEntryDto[];
   totalBillEntries: number;
   limit: number;

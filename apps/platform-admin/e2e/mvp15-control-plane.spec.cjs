@@ -99,6 +99,10 @@ async function setupPlatformMocks(page) {
     const json = (body, status = 200) =>
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
+    if (path === '/assistance/context' || path === '/assistance/edit-context') {
+      return route.fulfill({ status: 204, body: '' });
+    }
+
     if (path === '/me') {
       return json({
         platformUserId: 'pu-owner',
@@ -123,6 +127,7 @@ async function setupPlatformMocks(page) {
           'platform:commissions:manage',
           'platform:revenue:view',
           'platform:payment_providers:manage',
+          'platform:integrations_financial:manage',
           'platform:feature_flags:manage',
           'platform:support_tickets:view',
           'platform:support_tickets:manage',
@@ -292,6 +297,67 @@ async function setupPlatformMocks(page) {
       });
     }
 
+    if (path === '/integrations/99food/financial/connections') {
+      const authorized = Boolean(globalThis.__f99PlatAuthorized);
+      return json([
+        {
+          connectionId: 'conn-plat-1',
+          tenantId: TENANT_ID,
+          tenantName: 'Bistrô Paulista',
+          tenantSlug: 'bistro-paulista',
+          storeId: STORE_ID,
+          storeName: 'Unidade Centro',
+          storeSlug: 'centro',
+          environment: 'production',
+          operationalStatus: 'connected',
+          operationalEnabled: true,
+          externalStoreId: '5001001',
+          financialProviderShopId: null,
+          financialApiEnabled: true,
+          financialApiAuthorized: authorized,
+          financialContractVersion: 'v3',
+          financialApiAuthorizedAt: authorized ? '2026-11-24T15:00:00Z' : null,
+          financialApiAuthorizationEvidenceRef: authorized ? 'TICKET-99F-01' : null,
+          financialApiRevokedAt: null,
+          financialApiRevocationReason: null,
+          financialLastSyncAt: null,
+          financialLastSuccessAt: null,
+          financialLastError: null,
+          activeRunsCount: authorized ? 1 : 0,
+        },
+      ]);
+    }
+
+    if (path === '/integrations/99food/financial/connections/conn-plat-1/authorize' && method === 'POST') {
+      globalThis.__f99PlatAuthorized = true;
+      return json({ connectionId: 'conn-plat-1', financialApiAuthorized: true });
+    }
+
+    if (path === '/integrations/99food/financial/connections/conn-plat-1/revoke' && method === 'POST') {
+      globalThis.__f99PlatAuthorized = false;
+      return json({ connectionId: 'conn-plat-1', financialApiAuthorized: false, canceledRunsCount: 1 });
+    }
+
+    if (path === '/integrations/99food/financial/connections/conn-plat-1/audit') {
+      return json([
+        {
+          id: 'f99-aud-1',
+          connectionId: 'conn-plat-1',
+          tenantId: TENANT_ID,
+          storeId: STORE_ID,
+          action: globalThis.__f99PlatAuthorized ? 'authorized' : 'revoked',
+          contractVersion: 'v3',
+          externalEvidenceRef: 'TICKET-99F-01',
+          reason: 'Auditoria E2E',
+          actorPlatformUserId: 'pu-owner',
+          correlationId: 'corr-1',
+          previousState: null,
+          newState: {},
+          createdAt: '2026-11-24T15:00:00Z',
+        },
+      ]);
+    }
+
     if (path === '/staff') {
       return json({
         members: [
@@ -413,6 +479,10 @@ async function setupMerchantMocks(page) {
     const json = (body, status = 200) =>
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
+    if (path === '/assistance/context' || path === '/assistance/edit-context') {
+      return route.fulfill({ status: 204, body: '' });
+    }
+
     if (path === '/onboarding/user-tenants') {
       return json([
         {
@@ -518,7 +588,7 @@ test('MVP-15 Platform Admin Desktop & Mobile: full navigation, plans, billing me
   await page.getByRole('link', { name: 'Tenants e Lojas' }).click();
   await expect(page.getByText('Bistrô Paulista')).toBeVisible();
   await page.getByRole('link', { name: 'Abrir Detalhes' }).click();
-  await expect(page.getByText('Unidade Centro')).toBeVisible();
+  await expect(page.getByText('Unidade Centro', { exact: true })).toBeVisible();
 
   // Plans
   await page.getByRole('link', { name: 'Planos e Versões' }).click();
@@ -536,9 +606,19 @@ test('MVP-15 Platform Admin Desktop & Mobile: full navigation, plans, billing me
   await page.getByRole('button', { name: 'Memória de Cálculo' }).click();
   await expect(page.getByText('Faturamento Elegível (Insumo)')).toBeVisible();
 
-  // Finance (Control Plane revenue + Pix 20c)
+  // Finance (Control Plane revenue + Pix 20c + 99Food Financial Governance)
   await page.getByRole('link', { name: 'Financeiro SaaS' }).click();
   await expect(page.getByText('pix_default_fixed')).toBeVisible();
+  await expect(page.getByText('Governança 99Food Financial API v3 (Control Plane)')).toBeVisible();
+  await page.getByRole('button', { name: 'Autorizar Financial API' }).click();
+  await page.locator('#f99-auth-evidence').fill('TICKET-99F-01');
+  await page.locator('#f99-auth-reason').fill('Homologação externa 99Food validada');
+  await page.getByRole('button', { name: 'Confirmar Autorização' }).click();
+  await expect(page.getByText('Autorizada (Control Plane)')).toBeVisible();
+  await page.getByRole('button', { name: 'Revogar Autorização' }).click();
+  await page.locator('#f99-revoke-reason').fill('Revogação de teste controlada');
+  await page.getByRole('button', { name: 'Revogar Imediatamente' }).click();
+  await expect(page.getByText('Autorização financeira 99Food revogada imediatamente')).toBeVisible();
 
   // Support Queue, Approve Grant & Ticket Detail (public + internal note)
   await page.getByRole('link', { name: 'Central de Suporte' }).click();

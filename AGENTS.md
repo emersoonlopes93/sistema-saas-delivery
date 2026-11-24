@@ -36,7 +36,7 @@ Existem **quatro gates independentes** que nunca devem ser misturados em uma mes
 1. **Merge na `main`** (exige CI verde + revisão).
 2. **Migration no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`)** (exige backup lógico testado por restauração + pré-check via `scripts/migration-gate.cjs` + autorização explícita).
 3. **Deploy (Dokploy / Vercel)** (exige validação das variáveis de ambiente e build).
-4. **Ativação comercial / financeira** (flags como `NINE9FOOD_FINANCIAL_API_ENABLED`, `INTEGRATIONS_WORKER_ENABLED`, Pix online, split `application_fee`, cobrança automática SaaS).
+4. **Ativação comercial / financeira** (flags como `NINE9FOOD_FINANCIAL_API_ENABLED`, `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED`, `NINE9FOOD_FINANCIAL_WORKER_ENABLED`, `INTEGRATIONS_WORKER_ENABLED`, Pix online, split `application_fee`, cobrança automática SaaS).
 
 ### Proibições absolutas sem autorização explícita
 - Alterar ou aplicar migrations em bancos remotos (Supabase Cloud DEV, Supabase self-hosted ou produção).
@@ -57,3 +57,4 @@ Existem **quatro gates independentes** que nunca devem ser misturados em uma mes
   - [docs/ARQUITETURA_MOBILE_PWA.md](docs/ARQUITETURA_MOBILE_PWA.md)
   - [docs/OPERATIONAL_MIGRATIONS_GATE.md](docs/OPERATIONAL_MIGRATIONS_GATE.md)
   - [docs/AMBIENTE_E_VARIAVEIS.md](docs/AMBIENTE_E_VARIAVEIS.md)
+  - [docs/MVP10_5_99FOOD_FINANCIAL_API.md](docs/MVP10_5_99FOOD_FINANCIAL_API.md)

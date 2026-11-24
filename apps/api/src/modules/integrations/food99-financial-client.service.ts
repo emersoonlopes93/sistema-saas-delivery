@@ -4,7 +4,30 @@ import {
   Food99FinancialAuthError,
   Food99FinancialTokenCredentials,
   Food99FinancialTokenService,
+  validateTrustedFinancialUrl,
 } from './food99-financial-token.service.js';
+
+export function resolveTrustedFinancialBaseUrl(
+  environment: 'sandbox' | 'production',
+  productionFallback = 'https://openapi.99food.com',
+): string {
+  if (environment === 'sandbox') {
+    const sandboxUrl =
+      process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL?.trim() ||
+      process.env.NINE9FOOD_SANDBOX_BASE_URL?.trim();
+    if (!sandboxUrl) {
+      throw new Food99FinancialApiError(
+        'FINANCIAL_SANDBOX_URL_REQUIRED',
+        'Ambiente sandbox da Financial API 99Food exige NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL ou NINE9FOOD_SANDBOX_BASE_URL configurado (nunca usa URL de produção).',
+        false,
+      );
+    }
+    return validateTrustedFinancialUrl(sandboxUrl, 'sandbox');
+  }
+
+  const prodUrl = process.env.NINE9FOOD_FINANCIAL_API_BASE_URL?.trim() || productionFallback;
+  return validateTrustedFinancialUrl(prodUrl, 'production');
+}
 
 const FINANCIAL_IDENTIFIER_FIELDS = new Set([
   'orderId',
@@ -63,10 +86,78 @@ export class Food99FinancialApiError extends Error {
     message: string,
     public readonly retryable: boolean = false,
     public readonly statusCode?: number,
+    public readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'Food99FinancialApiError';
   }
+}
+
+const REDACTED_KEYS = new Set([
+  'secret',
+  'clientsecret',
+  'client_secret',
+  'appsecret',
+  'app_secret',
+  'token',
+  'accesstoken',
+  'access_token',
+  'refreshtoken',
+  'refresh_token',
+  'authorization',
+  'cookie',
+  'password',
+  'customername',
+  'customer_name',
+  'customerphone',
+  'customer_phone',
+  'receivername',
+  'receiver_name',
+  'receiverphone',
+  'receiver_phone',
+  'buyername',
+  'buyer_name',
+  'buyerphone',
+  'buyer_phone',
+  'phone',
+  'mobile',
+  'email',
+  'cpf',
+  'rg',
+  'address',
+  'street',
+  'neighborhood',
+  'complement',
+  'cep',
+  'postalcode',
+  'postal_code',
+]);
+
+/**
+ * Sanitiza recursivamente payloads brutos recebidos da 99Food removendo segredos,
+ * tokens e PII de clientes antes da persistência em `raw_payload_sanitized`.
+ */
+export function sanitizeFood99FinancialPayload(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return null;
+  if (depth > 6) return '[TRUNCATED]';
+  if (Array.isArray(value)) {
+    return value.slice(0, 500).map((item) => sanitizeFood99FinancialPayload(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      if (REDACTED_KEYS.has(key.toLowerCase())) {
+        out[key] = '[REDACTED]';
+      } else {
+        out[key] = sanitizeFood99FinancialPayload(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  if (typeof value === 'string' && value.length > 2000) {
+    return `${value.slice(0, 2000)}…`;
+  }
+  return value;
 }
 
 export function sanitizeFood99ErrorMessage(message: string): string {
@@ -102,35 +193,41 @@ export function parseFood99FinancialJson(rawText: string): unknown {
 }
 
 /**
- * Converte valor monetário decimal/inteiro (em string ou número) para centavos inteiros assinados.
+ * Converte valor monetário da Financial API v3 da 99Food para centavos inteiros assinados.
+ * Contrato comprovado pelo repositório de referência (`Gestor-Delivery-SaaS-PRO`):
+ * a 99Food envia valores em centavos inteiros (minor units), preservando o sinal recebido.
+ * Frações decimais inesperadas são rejeitadas explicitamente para evitar erro de escala de 100x.
  */
-export function parseSignedDecimalToCents(raw: unknown): number | null {
+export function parseFood99FinancialCents(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw)) {
+      throw new Food99FinancialApiError(
+        'FINANCIAL_INVALID_MONEY_VALUE',
+        `Valor monetário deve ser inteiro seguro em centavos (recebido: ${String(raw).slice(0, 32)}).`,
+        false,
+      );
+    }
+    return raw === 0 ? 0 : raw;
+  }
   const text = String(raw).trim();
   if (!text) return null;
-  const match = text.match(/^(-)?(\d+)(?:\.(\d+))?$/);
-  if (!match) {
+  if (!/^-?\d+$/.test(text)) {
     throw new Food99FinancialApiError(
       'FINANCIAL_INVALID_MONEY_VALUE',
-      `Valor monetário inválido recebido da 99Food: ${text.slice(0, 32)}`,
+      `Valor monetário inválido recebido da 99Food (esperado centavos inteiros): ${text.slice(0, 32)}`,
       false,
     );
   }
-  const sign = match[1] ? -1n : 1n;
-  const whole = BigInt(match[2]);
-  const fracRaw = (match[3] ?? '').padEnd(3, '0');
-  const centsDigits = BigInt(fracRaw.slice(0, 2));
-  const roundDigit = Number(fracRaw[2] ?? '0');
-  let total = whole * 100n + centsDigits + (roundDigit >= 5 ? 1n : 0n);
-  total = sign * total;
-  if (total > BigInt(Number.MAX_SAFE_INTEGER) || total < BigInt(Number.MIN_SAFE_INTEGER)) {
+  const big = BigInt(text);
+  if (big > BigInt(Number.MAX_SAFE_INTEGER) || big < BigInt(Number.MIN_SAFE_INTEGER)) {
     throw new Food99FinancialApiError(
       'FINANCIAL_MONEY_OVERFLOW',
       'Valor monetário excede faixa segura de centavos.',
       false,
     );
   }
-  return Number(total);
+  return Number(big);
 }
 
 export function validateFood99FinancialRange(startDate: string, endDate: string): void {
@@ -204,7 +301,7 @@ export interface FetchPagedResult {
 
 @Injectable()
 export class Food99FinancialClientService {
-  constructor(private readonly tokenService: Food99FinancialTokenService) {}
+  constructor(private readonly tokenService: Food99FinancialTokenService) { }
 
   async fetchBillDetailPage(params: {
     credentials: Food99FinancialTokenCredentials;
@@ -256,11 +353,21 @@ export class Food99FinancialClientService {
       page_size: pageSize,
     };
 
-    let token = await this.tokenService.getAccessToken(params.credentials, {
+    const trustedBaseUrl = validateTrustedFinancialUrl(
+      params.credentials.baseUrl,
+      params.credentials.environment ?? 'production',
+    );
+    const trustedCreds: Food99FinancialTokenCredentials = {
+      ...params.credentials,
+      baseUrl: trustedBaseUrl,
+      environment: params.credentials.environment ?? 'production',
+    };
+
+    let token = await this.tokenService.getAccessToken(trustedCreds, {
       timeoutMs: params.timeoutMs,
     });
 
-    const url = `${params.credentials.baseUrl.replace(/\/$/, '')}${params.endpointPath}`;
+    const url = `${trustedBaseUrl}${params.endpointPath}`;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
@@ -269,6 +376,7 @@ export class Food99FinancialClientService {
       try {
         const response = await fetch(url, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
@@ -281,7 +389,7 @@ export class Food99FinancialClientService {
 
         if (response.status === 401 && attempt === 0) {
           this.tokenService.clearCache();
-          token = await this.tokenService.getAccessToken(params.credentials, {
+          token = await this.tokenService.getAccessToken(trustedCreds, {
             forceRefresh: true,
             timeoutMs: params.timeoutMs,
           });
@@ -323,7 +431,12 @@ export class Food99FinancialClientService {
         }
 
         if (!response.ok || !this.isProviderSuccess(payload)) {
-          throw this.toFinancialError(response.status, payload, params.endpointPath);
+          throw this.toFinancialError(
+            response.status,
+            payload,
+            params.endpointPath,
+            response.headers.get('retry-after'),
+          );
         }
 
         const dataObj = this.asRecord(payload!.data);
@@ -461,9 +574,16 @@ export class Food99FinancialClientService {
     httpStatus: number,
     payload: Record<string, unknown> | null,
     endpointPath: string,
+    retryAfterHeader?: string | null,
   ): Food99FinancialApiError {
     const retryable = httpStatus === 429 || httpStatus >= 500;
     const errno = typeof payload?.errno === 'number' ? payload.errno : null;
+    const retryAfterSeconds =
+      retryAfterHeader && /^\d+$/.test(retryAfterHeader.trim())
+        ? Math.min(Math.max(Number(retryAfterHeader.trim()), 1), 3600)
+        : null;
+    const retryAfterMs = retryAfterSeconds !== null ? retryAfterSeconds * 1000 : undefined;
+
     if (httpStatus === 401) {
       return new Food99FinancialApiError('FINANCIAL_API_UNAUTHORIZED', 'Não autorizado pela Financial API da 99Food.', false, 401);
     }
@@ -471,7 +591,7 @@ export class Food99FinancialClientService {
       return new Food99FinancialApiError('FINANCIAL_API_FORBIDDEN', 'Acesso negado pela Financial API da 99Food.', false, 403);
     }
     if (httpStatus === 429) {
-      return new Food99FinancialApiError('FINANCIAL_API_RATE_LIMITED', 'Limite de requisições excedido na Financial API da 99Food.', true, 429);
+      return new Food99FinancialApiError('FINANCIAL_API_RATE_LIMITED', 'Limite de requisições excedido na Financial API da 99Food.', true, 429, retryAfterMs);
     }
     if (errno !== null && errno !== 0) {
       return new Food99FinancialApiError(

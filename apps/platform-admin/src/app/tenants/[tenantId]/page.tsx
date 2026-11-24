@@ -18,6 +18,7 @@ import {
 import { formatCurrencyCentsBRL } from '@saas/utils';
 import { PlatformPermissions, ASSISTED_CATALOG_EDIT_ACTIONS, ASSISTED_CATALOG_ACTION_DETAILS, type AssistedCatalogEditAction } from '@saas/contracts';
 import { PageHeader } from '@/components/page-header';
+import { PlatformFood99FinancialSection } from '@/components/platform-food99-financial-section';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
 import { OwnerInspectionWorkspace } from './owner-inspection-workspace';
@@ -643,6 +644,8 @@ export default function PlatformTenantDetailPage() {
           </div>
         </div>
       </ModalForm>
+
+      <PlatformFood99FinancialSection tenantIdFilter={tenantId} />
 
       <ModalForm
         open={editConsentOpen}

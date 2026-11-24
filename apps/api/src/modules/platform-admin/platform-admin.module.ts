@@ -26,6 +26,8 @@ import { PlatformStaffService } from './platform-staff.service.js';
 import { PlatformSubscriptionsService } from './platform-subscriptions.service.js';
 import { PlatformSupportService } from './platform-support.service.js';
 import { PlatformTenantsService } from './platform-tenants.service.js';
+import { PlatformFood99FinancialController } from './platform-food99-financial.controller.js';
+import { PlatformFood99FinancialService } from './platform-food99-financial.service.js';
 
 @Module({
   imports: [CatalogModule, OrdersModule, EntitlementsModule, OperatingHoursModule],
@@ -38,6 +40,7 @@ import { PlatformTenantsService } from './platform-tenants.service.js';
     PlatformAssistedCatalogEditController,
     PlatformCatalogConsentController,
     TenantCatalogConsentController,
+    PlatformFood99FinancialController,
   ],
   providers: [
     PlatformAuthGuard,
@@ -52,6 +55,7 @@ import { PlatformTenantsService } from './platform-tenants.service.js';
     PlatformBillingService,
     PlatformSupportService,
     PlatformSettingsService,
+    PlatformFood99FinancialService,
   ],
   exports: [PlatformAuditService],
 })

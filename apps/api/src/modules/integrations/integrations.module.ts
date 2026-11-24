@@ -10,6 +10,7 @@ import { Nine9FoodAdapter } from './nine9food.adapter.js';
 import { Food99FinancialTokenService } from './food99-financial-token.service.js';
 import { Food99FinancialClientService } from './food99-financial-client.service.js';
 import { Food99FinancialReconciliationService } from './food99-financial-reconciliation.service.js';
+import { Food99FinancialSyncWorker } from './food99-financial-sync.worker.js';
 import { Food99FinancialController } from './food99-financial.controller.js';
 
 @Module({
@@ -22,8 +23,14 @@ import { Food99FinancialController } from './food99-financial.controller.js';
     Food99FinancialTokenService,
     Food99FinancialClientService,
     Food99FinancialReconciliationService,
+    Food99FinancialSyncWorker,
   ],
-  exports: [IntegrationsService, Nine9FoodAdapter, Food99FinancialReconciliationService],
+  exports: [
+    IntegrationsService,
+    Nine9FoodAdapter,
+    Food99FinancialReconciliationService,
+    Food99FinancialSyncWorker,
+  ],
 })
 export class IntegrationsModule {}
 

@@ -1,9 +1,92 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+const TRUSTED_99FOOD_HOST_SUFFIXES = [
+  '.99food.com',
+  '.didiglobal.com',
+  '.99app.com',
+  '.xiaojukeji.com',
+] as const;
+
+const TRUSTED_99FOOD_EXACT_HOSTS = new Set<string>([
+  'openapi.99food.com',
+]);
+
+export function validateTrustedFinancialUrl(
+  rawUrl: string,
+  environment: 'sandbox' | 'production',
+): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Food99FinancialAuthError(
+      'FINANCIAL_BASE_URL_MISSING',
+      `URL da Financial API 99Food não configurada para o ambiente ${environment}.`,
+      false,
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Food99FinancialAuthError(
+      'FINANCIAL_UNTRUSTED_BASE_URL',
+      'URL base da Financial API da 99Food é inválida.',
+      false,
+    );
+  }
+
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Food99FinancialAuthError(
+      'FINANCIAL_UNTRUSTED_BASE_URL',
+      'URL base da Financial API não pode conter credenciais, query ou fragmento.',
+      false,
+    );
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === '127.0.0.1' || host === 'localhost';
+  const allowTestLoopback =
+    environment === 'sandbox' &&
+    isLoopback &&
+    process.env.NODE_ENV === 'test';
+
+  if (parsed.protocol !== 'https:' && !allowTestLoopback) {
+    throw new Food99FinancialAuthError(
+      'FINANCIAL_INSECURE_PROTOCOL',
+      `Financial API da 99Food exige HTTPS para o ambiente ${environment}.`,
+      false,
+    );
+  }
+
+  const extraHosts = new Set(
+    String(process.env.NINE9FOOD_FINANCIAL_ALLOWED_HOSTS ?? '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  const hostTrusted =
+    allowTestLoopback ||
+    TRUSTED_99FOOD_EXACT_HOSTS.has(host) ||
+    TRUSTED_99FOOD_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ||
+    extraHosts.has(host);
+
+  if (!hostTrusted) {
+    throw new Food99FinancialAuthError(
+      'FINANCIAL_UNTRUSTED_HOST',
+      `Host não confiável bloqueado antes de enviar credenciais financeiras 99Food: ${host}`,
+      false,
+    );
+  }
+
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
 export interface Food99FinancialTokenCredentials {
   appId: string;
   appSecret: string;
   baseUrl: string;
+  environment?: 'sandbox' | 'production';
 }
 
 interface CachedToken {
@@ -74,13 +157,18 @@ export class Food99FinancialTokenService {
     cacheKey: string,
     timeoutMs: number,
   ): Promise<string> {
-    const url = `${credentials.baseUrl.replace(/\/$/, '')}/v3/auth/authtoken/signIn`;
+    const trustedBaseUrl = validateTrustedFinancialUrl(
+      credentials.baseUrl,
+      credentials.environment ?? 'production',
+    );
+    const url = `${trustedBaseUrl}/v3/auth/authtoken/signIn`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
