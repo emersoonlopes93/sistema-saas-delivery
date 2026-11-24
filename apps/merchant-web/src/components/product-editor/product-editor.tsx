@@ -82,6 +82,13 @@ export function ProductEditor({
       : ''
   );
   const lastUpdatedAtRef = React.useRef<string | null>(null);
+  const [productUpdatedAt, setProductUpdatedAt] = React.useState<string | null>(null);
+  const syncUpdatedAt = React.useCallback((ts?: string | null) => {
+    if (ts) {
+      lastUpdatedAtRef.current = ts;
+      setProductUpdatedAt(ts);
+    }
+  }, []);
 
   const [serverReadiness, setServerReadiness] = React.useState<ReadinessCheckItem[] | null>(null);
   const [serverIsPublishable, setServerIsPublishable] = React.useState<boolean>(false);
@@ -117,7 +124,7 @@ export function ProductEditor({
         setInternalCode(prod.internal_code || '');
         setCategoryId(prod.category_id);
         setStatus(prod.status);
-        if (prod.updated_at) lastUpdatedAtRef.current = prod.updated_at;
+        syncUpdatedAt(prod.updated_at);
 
         // Image
         try {
@@ -272,7 +279,7 @@ export function ProductEditor({
       });
 
       setCurrentProductId(created.id);
-      if (created.updated_at) lastUpdatedAtRef.current = created.updated_at;
+      syncUpdatedAt(created.updated_at);
 
       // If user had local variants, persist them now
       if (variants.length > 0) {
@@ -362,7 +369,7 @@ export function ProductEditor({
             expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
           }),
         });
-        if (updated.updated_at) lastUpdatedAtRef.current = updated.updated_at;
+        syncUpdatedAt(updated.updated_at);
       }
 
       markServerSynced();
@@ -404,7 +411,7 @@ export function ProductEditor({
           expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
         }),
       });
-      if (saved.updated_at) lastUpdatedAtRef.current = saved.updated_at;
+      syncUpdatedAt(saved.updated_at);
 
       // 2. Call backend atomic publish endpoint with expectedUpdatedAt
       await apiClient<{ status: string; message: string; updated_at?: string }>(
@@ -792,13 +799,14 @@ export function ProductEditor({
                   scheduleDraftBackup({ categoryId: cat.id });
                 }}
                 imageUrl={imageUrl}
+                expectedUpdatedAt={productUpdatedAt ?? lastUpdatedAtRef.current ?? undefined}
                 onImageUploaded={(url, newUpdatedAt) => {
                   setImageUrl(url);
-                  if (newUpdatedAt) lastUpdatedAtRef.current = newUpdatedAt;
+                  syncUpdatedAt(newUpdatedAt);
                 }}
                 onImageRemoved={newUpdatedAt => {
                   setImageUrl(null);
-                  if (newUpdatedAt) lastUpdatedAtRef.current = newUpdatedAt;
+                  syncUpdatedAt(newUpdatedAt);
                 }}
               />
             )}

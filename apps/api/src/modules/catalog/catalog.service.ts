@@ -334,6 +334,49 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return { inspected, queued, truncated: nextCursor !== null, nextCursor };
   }
   async cleanupImage(tenantId: string, id: string, ignoreSchedule = false) {
+    if (typeof (this.db as any).rpc === 'function') {
+      const claimToken = randomUUID();
+      const claimed = await (this.db as any).rpc('claim_catalog_image_cleanup_atomic', {
+        p_tenant_id: tenantId,
+        p_id: id,
+        p_claim_token: claimToken,
+        p_ignore_schedule: ignoreSchedule,
+      });
+      if (!claimed.error) {
+        const row = Array.isArray(claimed.data) ? claimed.data[0] : claimed.data;
+        if (!row) throw new NotFoundException('Limpeza não encontrada');
+        if (row.result_state !== 'claimed') return { state: row.result_state };
+        let failed = false;
+        try {
+          const result = await this.db.storage.from('catalog-images').remove([row.object_path]);
+          failed = !!result.error;
+        } catch {
+          failed = true;
+        }
+        const completed = await (this.db as any).rpc('complete_catalog_image_cleanup_atomic', {
+          p_tenant_id: tenantId,
+          p_id: id,
+          p_claim_token: claimToken,
+          p_delete_failed: failed,
+        });
+        if (completed.error) this.fail(completed.error);
+        const done = Array.isArray(completed.data) ? completed.data[0] : completed.data;
+        return { state: done?.result_state ?? (failed ? 'pending' : 'completed') };
+      }
+      const code = claimed.error?.code;
+      const msg = String(claimed.error?.message ?? '');
+      if (code === 'P0002') throw new NotFoundException('Limpeza não encontrada');
+      if (code === 'P0409') {
+        throw new ConflictException(
+          msg.includes('cleanup_already_claimed')
+            ? 'Limpeza já está em execução por outra tarefa'
+            : 'Limpeza ainda não está disponível para nova tentativa',
+        );
+      }
+      if (code === '22023') throw new BadRequestException('Caminho de imagem inválido');
+      if (code !== 'PGRST202' && code !== '42883') this.fail(claimed.error);
+    }
+
     const { data: task, error } = await this.db.from('catalog_image_cleanup').select('*').eq('tenant_id', tenantId).eq('id', id).maybeSingle();
     if (error) this.fail(error);
     if (!task) throw new NotFoundException('Limpeza não encontrada');

@@ -316,11 +316,14 @@ export class PlatformAssistedCatalogEditController {
     const expectedUpdatedAt = typeof expectedUpdatedAtRaw === 'string' && expectedUpdatedAtRaw.trim()
       ? expectedUpdatedAtRaw.trim()
       : undefined;
+    if (!expectedUpdatedAt) {
+      throw new BadRequestException('Header x-expected-updated-at obrigatório.');
+    }
 
     const requestHash = sha256Hex(canonicalJson({
       action: 'catalog.image.upload',
       productId,
-      expectedUpdatedAt: expectedUpdatedAt ?? null,
+      expectedUpdatedAt,
       fileSha256: sha256Hex(file.buffer),
       originalname: file.originalname,
       mimetype: file.mimetype,
@@ -348,10 +351,23 @@ export class PlatformAssistedCatalogEditController {
         requestHash,
         actionCode: 'catalog.image.upload',
         targetId: productId,
-        payload: { stagedPath, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
+        payload: { stagedPath, expectedUpdatedAt },
         correlationId: req.correlationId,
       });
     } catch (err) {
+      const recovery = await this.consent
+        .recoverCommittedImageUpload(ctx.requestId, ctx.tenantId, productId, idempotencyKey, stagedPath, requestHash)
+        .catch(() => ({ committed: false, previousImagePath: null, updated_at: undefined }));
+      if (recovery.committed) {
+        const cleanup = recovery.previousImagePath
+          ? await this.catalog.runCleanupForPath(ctx.tenantId, recovery.previousImagePath)
+          : { cleanupPending: false };
+        return {
+          uploaded: true,
+          cleanupPending: cleanup.cleanupPending,
+          updated_at: recovery.updated_at,
+        };
+      }
       await this.catalog.runCleanupForPath(ctx.tenantId, stagedPath);
       throw err;
     }
@@ -386,11 +402,14 @@ export class PlatformAssistedCatalogEditController {
     const expectedUpdatedAt = typeof expectedUpdatedAtRaw === 'string' && expectedUpdatedAtRaw.trim()
       ? expectedUpdatedAtRaw.trim()
       : undefined;
+    if (!expectedUpdatedAt) {
+      throw new BadRequestException('Header x-expected-updated-at obrigatório.');
+    }
 
     const requestHash = sha256Hex(canonicalJson({
       action: 'catalog.image.remove',
       productId,
-      expectedUpdatedAt: expectedUpdatedAt ?? null,
+      expectedUpdatedAt,
     }));
 
     const ctx = await this.consent.authorizeEditSession(token, 'catalog.image.remove', req.correlationId);
@@ -400,7 +419,7 @@ export class PlatformAssistedCatalogEditController {
       requestHash,
       actionCode: 'catalog.image.remove',
       targetId: productId,
-      payload: expectedUpdatedAt ? { expectedUpdatedAt } : {},
+      payload: { expectedUpdatedAt },
       correlationId: req.correlationId,
     });
 

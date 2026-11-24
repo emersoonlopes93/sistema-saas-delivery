@@ -60,3 +60,12 @@ Só considerar concluído se: pedido e aceite granulados, escrita real de catál
 **Limites de autorização atual:** este plano não autoriza criar/aplicar migration, criar permissões reais, fazer merge, deploy, alterar dados de tenant ou disponibilizar escrita delegada. Cada transição terá gate específico.
 
 **Referências:** [15B — princípios originais](MVP15B_ACESSO_ASSISTIDO_TENANT.md), [15B.2 homologação](MVP15B2_PAINEL_REAL_HOMOLOGACAO.md), [roadmap](ROADMAP.md).
+
+---
+
+### Consolidação da Entrega (PR #46 — `feat/mvp15b3-assisted-catalog-complete`)
+
+- **Migrations consolidadas (ainda não aplicadas ao Supabase Cloud DEV `zuysaglsyixtxszmrlex`, preservado em 40/40):**
+  - `#41`: `supabase/migrations/20261124090428_mvp15b3b_consented_catalog_requests.sql` — SHA-256 LF `CEB9B35513D9FCBA9D62656D65F4DB06CDA68BF4DEFE42F6F1AF9DC9C6F3D34D`.
+  - `#42`: `supabase/migrations/20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql` — SHA-256 LF `52A77E4F7C661013F345B0B03584FE85C50D242C9F4E55D4E6FB0D8065E753BB`.
+- **Endurecimentos finais aplicados na PR #46:** captura de `clock_timestamp()` após espera por locks + revalidação antes do commit em `execute_assisted_catalog_edit_atomic` (sessão, consentimento e entitlement); lease/fencing atômico no worker de limpeza (`claim_catalog_image_cleanup_atomic` e `complete_catalog_image_cleanup_atomic`) bloqueando exclusão concorrente de imagem vinculada; obrigatoriedade de `expectedUpdatedAt` em `catalog.image.upload` e `catalog.image.remove`; recuperação via banco (`recoverCommittedImageUpload`) antes de qualquer limpeza compensatória em perda de resposta pós-commit. Feature flag padrão: `ASSISTED_CATALOG_EDIT_ENABLED=false`.

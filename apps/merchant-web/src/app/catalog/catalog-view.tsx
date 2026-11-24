@@ -117,14 +117,15 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
     setSaving(true); setError('');
     try {
       if (modalStore !== storeId) throw new Error('A loja ativa mudou. Feche o formulário e abra novamente para continuar.');
-      const result = await apiClient<{ cleanupPending: boolean }>(`/catalog/products/${productId}/image`, {
+      const result = await apiClient<{ cleanupPending: boolean; updated_at?: string }>(`/catalog/products/${productId}/image`, {
         method: 'DELETE',
         headers: {
           ...(submitKeyRef.current ? { 'x-idempotency-key': submitKeyRef.current } : {}),
           ...(editUpdatedAt ? { 'x-expected-updated-at': editUpdatedAt } : {}),
         },
       });
-      setCurrentImage(''); setFile(null); setImageRevision(value => value + 1); setNotice(result.cleanupPending ? 'Imagem removida; limpeza do arquivo pendente.' : 'Imagem removida.'); setKind(null);
+      if (result.updated_at) setEditUpdatedAt(result.updated_at);
+      setCurrentImage(''); setFile(null); setImageRevision(value => value + 1); setNotice(result.cleanupPending ? 'Imagem removida; limpeza do arquivo pendente.' : 'Imagem removida.'); setKind(null); await load();
     } catch (err) { setError(err instanceof Error ? err.message : 'Falha ao remover imagem'); }
     finally { setSaving(false); }
   }

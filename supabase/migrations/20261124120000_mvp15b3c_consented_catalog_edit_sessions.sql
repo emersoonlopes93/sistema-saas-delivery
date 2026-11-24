@@ -97,17 +97,28 @@ ALTER TABLE public.support_assistance_edit_idempotency ENABLE ROW LEVEL SECURITY
 REVOKE ALL ON public.support_assistance_edit_idempotency FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.support_assistance_edit_idempotency TO service_role;
 
+ALTER TABLE public.catalog_image_cleanup
+  ADD COLUMN IF NOT EXISTS claim_token uuid NULL,
+  ADD COLUMN IF NOT EXISTS claimed_at timestamptz NULL,
+  ADD COLUMN IF NOT EXISTS claim_expires_at timestamptz NULL;
+
+CREATE INDEX IF NOT EXISTS idx_catalog_image_cleanup_active_claim
+  ON public.catalog_image_cleanup (tenant_id, object_path, claim_token, claim_expires_at);
+
 -- Internal entitlement verification matching EntitlementsService & resolveSubscriptionAccess.
+-- Returns the entitlement expiration deadline (NULL when plan is 'active') so callers can
+-- re-check wall-clock expiry after acquiring downstream catalog locks without lock-order inversion.
 CREATE FUNCTION public._assert_assisted_catalog_entitlement_locked(
-  p_tenant_id uuid,
-  p_now timestamptz
+  p_tenant_id uuid
 )
-RETURNS void
+RETURNS timestamptz
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   v_sub public.subscriptions%ROWTYPE;
+  v_now timestamptz;
   v_access text;
+  v_deadline timestamptz;
   v_modules text[];
   v_has_catalog boolean := false;
 BEGIN
@@ -122,20 +133,30 @@ BEGIN
     RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
   END IF;
 
+  -- Capture clock AFTER acquiring row lock so blocked waiters cannot use stale timestamps.
+  v_now := clock_timestamp();
+
   v_access := CASE v_sub.status
     WHEN 'active' THEN 'full'
     WHEN 'trialing' THEN
-      CASE WHEN v_sub.trial_ends_at IS NOT NULL AND p_now > v_sub.trial_ends_at THEN 'restricted' ELSE 'full' END
+      CASE WHEN v_sub.trial_ends_at IS NOT NULL AND v_now > v_sub.trial_ends_at THEN 'restricted' ELSE 'full' END
     WHEN 'past_due' THEN
-      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND p_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
+      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND v_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
     WHEN 'grace' THEN
-      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND p_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
+      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND v_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
     ELSE 'blocked'
   END;
 
   IF v_access NOT IN ('full', 'grace') THEN
     RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
   END IF;
+
+  v_deadline := CASE v_sub.status
+    WHEN 'trialing' THEN v_sub.trial_ends_at
+    WHEN 'past_due' THEN v_sub.grace_ends_at
+    WHEN 'grace' THEN v_sub.grace_ends_at
+    ELSE NULL
+  END;
 
   IF v_sub.plan_version_id IS NOT NULL THEN
     SELECT pv.module_keys INTO v_modules
@@ -159,6 +180,8 @@ BEGIN
   IF NOT v_has_catalog THEN
     RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
   END IF;
+
+  RETURN v_deadline;
 END;
 $$;
 
@@ -181,7 +204,8 @@ DECLARE
   v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
   v_sess public.support_assistance_edit_sessions%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
+  v_entitlement_deadline timestamptz;
   v_sess_exp timestamptz;
 BEGIN
   IF p_request_id IS NULL OR p_actor_platform_user_id IS NULL
@@ -195,6 +219,7 @@ BEGIN
   FROM public.support_assistance_edit_requests r
   WHERE r.id = p_request_id
   FOR UPDATE;
+  v_now := clock_timestamp();
   IF NOT FOUND OR v_req.status <> 'approved' OR v_req.expires_at IS NULL
      OR v_req.expires_at <= v_now OR v_req.revoked_at IS NOT NULL
      OR v_req.tenant_shared_catalog_impact_acknowledged IS DISTINCT FROM true
@@ -230,7 +255,16 @@ BEGIN
     RAISE EXCEPTION 'assisted_edit_target_or_approver_invalid' USING ERRCODE = '42501';
   END IF;
 
-  PERFORM public._assert_assisted_catalog_entitlement_locked(v_req.tenant_id, v_now);
+  v_entitlement_deadline := public._assert_assisted_catalog_entitlement_locked(v_req.tenant_id);
+
+  -- Revalidate timestamps after all lock waits right before session insert.
+  v_now := clock_timestamp();
+  IF v_req.expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_consent_expired' USING ERRCODE = '42501';
+  END IF;
+  IF v_entitlement_deadline IS NOT NULL AND v_now > v_entitlement_deadline THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
 
   v_sess_exp := LEAST(v_now + interval '30 minutes', v_req.expires_at);
   IF v_sess_exp <= v_now THEN
@@ -286,7 +320,8 @@ DECLARE
   v_sess public.support_assistance_edit_sessions%ROWTYPE;
   v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
+  v_entitlement_deadline timestamptz;
 BEGIN
   IF p_handoff_hash IS NULL OR p_handoff_hash !~ '^[0-9a-f]{64}$'
      OR p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
@@ -305,6 +340,7 @@ BEGIN
 
   SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
   SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR UPDATE;
+  v_now := clock_timestamp();
   IF NOT FOUND OR v_sess.status <> 'pending' OR v_sess.handoff_consumed_at IS NOT NULL
      OR v_sess.handoff_expires_at <= v_now OR v_sess.session_expires_at <= v_now
   THEN
@@ -337,7 +373,19 @@ BEGIN
     RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
   END IF;
 
-  PERFORM public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id, v_now);
+  v_entitlement_deadline := public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id);
+
+  -- Revalidate expirations after all lock waits right before activating session.
+  v_now := clock_timestamp();
+  IF v_sess.handoff_expires_at <= v_now OR v_sess.session_expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_handoff_invalid_or_consumed' USING ERRCODE = '42501';
+  END IF;
+  IF v_req.expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+  IF v_entitlement_deadline IS NOT NULL AND v_now > v_entitlement_deadline THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
 
   UPDATE public.support_assistance_edit_sessions s
   SET status = 'active', session_token_hash = p_session_token_hash,
@@ -386,7 +434,8 @@ DECLARE
   v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
   v_tenant public.tenants%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
+  v_entitlement_deadline timestamptz;
 BEGIN
   IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
      OR p_correlation_id IS NULL OR char_length(btrim(p_correlation_id)) NOT BETWEEN 1 AND 120
@@ -404,6 +453,7 @@ BEGIN
   -- Consistent lock order: requests -> sessions
   SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
   SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR SHARE;
+  v_now := clock_timestamp();
   IF NOT FOUND OR v_sess.status <> 'active' OR v_sess.revoked_at IS NOT NULL
      OR v_sess.session_expires_at <= v_now
   THEN
@@ -441,7 +491,18 @@ BEGIN
     RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
   END IF;
 
-  PERFORM public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id, v_now);
+  v_entitlement_deadline := public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id);
+
+  v_now := clock_timestamp();
+  IF v_sess.session_expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_session_invalid_or_expired' USING ERRCODE = '42501';
+  END IF;
+  IF v_req.expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+  IF v_entitlement_deadline IS NOT NULL AND v_now > v_entitlement_deadline THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
 
   RETURN QUERY SELECT v_sess.id, v_sess.request_id, v_sess.tenant_id, v_tenant.name, v_tenant.slug,
                       v_sess.store_id, v_sess.actor_platform_user_id, v_sess.approved_by_tenant_user_id,
@@ -476,7 +537,9 @@ DECLARE
   v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
   v_idem public.support_assistance_edit_idempotency%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_cleanup public.catalog_image_cleanup%ROWTYPE;
+  v_now timestamptz;
+  v_entitlement_deadline timestamptz;
   v_allowed constant text[] := ARRAY[
     'catalog.category.create','catalog.category.update','catalog.product.create',
     'catalog.product.update','catalog.variant.create','catalog.variant.update',
@@ -518,7 +581,7 @@ BEGIN
   END IF;
 
   -- Lookup IDs without lock, then enforce strict lock order:
-  -- requests -> sessions -> memberships/subscription -> advisory idempotency -> catalog tables.
+  -- requests -> sessions -> memberships/sub -> advisory idempotency -> catalog tables.
   SELECT s.id, s.request_id INTO v_sess_id, v_req_id
   FROM public.support_assistance_edit_sessions s
   WHERE s.session_token_hash = p_session_token_hash;
@@ -528,6 +591,7 @@ BEGIN
 
   SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
   SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR SHARE;
+  v_now := clock_timestamp();
   IF NOT FOUND OR v_sess.status <> 'active' OR v_sess.revoked_at IS NOT NULL
      OR v_sess.session_expires_at <= v_now
   THEN
@@ -567,7 +631,7 @@ BEGIN
     RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
   END IF;
 
-  PERFORM public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id, v_now);
+  v_entitlement_deadline := public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id);
 
   -- Serialize concurrent identical idempotency retries on the same consent request.
   PERFORM pg_catalog.pg_advisory_xact_lock(
@@ -584,6 +648,18 @@ BEGIN
     END IF;
     RETURN QUERY SELECT v_idem.audit_id, v_idem.resource_id, v_idem.response_body, true;
     RETURN;
+  END IF;
+
+  -- Revalidate after advisory wait before mutating catalog rows.
+  v_now := clock_timestamp();
+  IF v_sess.session_expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_session_invalid_or_expired' USING ERRCODE = '42501';
+  END IF;
+  IF v_req.expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+  IF v_entitlement_deadline IS NOT NULL AND v_now > v_entitlement_deadline THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
   END IF;
 
   -- Execute strictly allowlisted catalog mutation inside this same transaction.
@@ -1067,23 +1143,29 @@ BEGIN
       RAISE EXCEPTION 'archived_product_immutable' USING ERRCODE = '22023';
     END IF;
 
-    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NOT NULL THEN
-      BEGIN
-        v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
-      EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
-        RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
-      END;
-      IF v_prod.updated_at IS DISTINCT FROM v_expected_ts THEN
-        RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
-      END IF;
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NULL THEN
+      RAISE EXCEPTION 'expected_updated_at_required' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+    EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+      RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+    END;
+    IF v_prod.updated_at IS DISTINCT FROM v_expected_ts THEN
+      RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
     END IF;
 
-    -- Confirm the staged object was registered in outbox before binding it to product.
-    IF NOT EXISTS (
-      SELECT 1 FROM public.catalog_image_cleanup ic
-      WHERE ic.tenant_id = v_sess.tenant_id AND ic.object_path = v_staged_path AND ic.state = 'pending'
-    ) THEN
+    -- Lock staged cleanup entry FOR UPDATE so concurrent cleanup worker cannot delete
+    -- an image that is being bound, and reject if cleanup worker already claimed it.
+    SELECT * INTO v_cleanup
+    FROM public.catalog_image_cleanup ic
+    WHERE ic.tenant_id = v_sess.tenant_id AND ic.object_path = v_staged_path
+    FOR UPDATE;
+    IF NOT FOUND OR v_cleanup.state <> 'pending' THEN
       RAISE EXCEPTION 'staged_image_not_registered' USING ERRCODE = '22023';
+    END IF;
+    IF v_cleanup.claim_token IS NOT NULL AND v_cleanup.claim_expires_at > clock_timestamp() THEN
+      RAISE EXCEPTION 'staged_image_claimed_or_unavailable' USING ERRCODE = 'P0409';
     END IF;
 
     v_before := pg_catalog.jsonb_build_object('image_path', v_prod.image_path);
@@ -1094,8 +1176,12 @@ BEGIN
     RETURNING * INTO v_prod_after;
 
     UPDATE public.catalog_image_cleanup ic
-    SET state = 'completed', updated_at = v_now
-    WHERE ic.tenant_id = v_sess.tenant_id AND ic.object_path = v_staged_path AND ic.state = 'pending';
+    SET state = 'completed',
+        claim_token = NULL,
+        claimed_at = NULL,
+        claim_expires_at = NULL,
+        updated_at = clock_timestamp()
+    WHERE ic.id = v_cleanup.id;
 
     v_resource_id := v_prod_after.id::text;
     v_after := pg_catalog.jsonb_build_object('image_path', v_staged_path);
@@ -1120,15 +1206,16 @@ BEGIN
       RAISE EXCEPTION 'archived_product_immutable' USING ERRCODE = '22023';
     END IF;
 
-    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NOT NULL THEN
-      BEGIN
-        v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
-      EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
-        RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
-      END;
-      IF v_prod.updated_at IS DISTINCT FROM v_expected_ts THEN
-        RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
-      END IF;
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NULL THEN
+      RAISE EXCEPTION 'expected_updated_at_required' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+    EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+      RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+    END;
+    IF v_prod.updated_at IS DISTINCT FROM v_expected_ts THEN
+      RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
     END IF;
 
     v_before := pg_catalog.jsonb_build_object('image_path', v_prod.image_path);
@@ -1148,6 +1235,20 @@ BEGIN
       'previousImagePath', v_prod.image_path,
       'updated_at', v_prod_after.updated_at
     );
+  END IF;
+
+  -- Final wall-clock revalidation AFTER all catalog lock waits and right before audit/commit.
+  -- Because requests, sessions, and subscriptions are held FOR SHARE, expired operations
+  -- fail closed here and roll back every catalog change in this transaction.
+  v_now := clock_timestamp();
+  IF v_sess.session_expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_session_invalid_or_expired' USING ERRCODE = '42501';
+  END IF;
+  IF v_req.expires_at <= v_now THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+  IF v_entitlement_deadline IS NOT NULL AND v_now > v_entitlement_deadline THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
   END IF;
 
   INSERT INTO public.support_assistance_edit_audit(
@@ -1204,7 +1305,7 @@ DECLARE
   v_sess public.support_assistance_edit_sessions%ROWTYPE;
   v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
 BEGIN
   IF p_correlation_id IS NULL OR char_length(btrim(p_correlation_id)) NOT BETWEEN 1 AND 120
      OR (p_session_token_hash IS NULL AND (p_session_id IS NULL OR p_actor_platform_user_id IS NULL))
@@ -1230,6 +1331,7 @@ BEGIN
   -- Consistent lock order: requests -> sessions
   SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
   SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR UPDATE;
+  v_now := clock_timestamp();
   IF v_sess.status = 'revoked' THEN
     RETURN true;
   END IF;
@@ -1254,7 +1356,146 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public._assert_assisted_catalog_entitlement_locked(uuid,timestamptz)
+-- 6. Atomic claim & fencing lease for catalog image storage cleanup workers.
+CREATE FUNCTION public.claim_catalog_image_cleanup_atomic(
+  p_tenant_id uuid,
+  p_id uuid,
+  p_claim_token uuid,
+  p_ignore_schedule boolean DEFAULT false
+)
+RETURNS TABLE(
+  result_state text,
+  object_path text,
+  attempts integer
+)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_row public.catalog_image_cleanup%ROWTYPE;
+  v_now timestamptz;
+BEGIN
+  IF p_tenant_id IS NULL OR p_id IS NULL OR p_claim_token IS NULL THEN
+    RAISE EXCEPTION 'invalid_cleanup_claim_input' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_row
+  FROM public.catalog_image_cleanup ic
+  WHERE ic.tenant_id = p_tenant_id AND ic.id = p_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'cleanup_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  v_now := clock_timestamp();
+  IF v_row.state <> 'pending' OR v_row.attempts >= 5 THEN
+    RETURN QUERY SELECT v_row.state, v_row.object_path, v_row.attempts;
+    RETURN;
+  END IF;
+
+  IF NOT COALESCE(p_ignore_schedule, false) AND v_row.next_attempt_at > v_now THEN
+    RAISE EXCEPTION 'cleanup_not_due_yet' USING ERRCODE = 'P0409';
+  END IF;
+
+  IF v_row.claim_token IS NOT NULL AND v_row.claim_expires_at > v_now THEN
+    RAISE EXCEPTION 'cleanup_already_claimed' USING ERRCODE = 'P0409';
+  END IF;
+
+  IF NOT pg_catalog.starts_with(v_row.object_path, p_tenant_id::text || '/')
+     OR v_row.object_path !~* '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}\.(png|jpg|webp)$'
+  THEN
+    RAISE EXCEPTION 'cleanup_invalid_object_path' USING ERRCODE = '22023';
+  END IF;
+
+  -- Because assisted upload locks catalog_image_cleanup FOR UPDATE when binding,
+  -- if an upload committed before we obtained this lock, we immediately observe it here.
+  PERFORM 1 FROM public.catalog_products p
+  WHERE p.image_path = v_row.object_path
+  LIMIT 1;
+  IF FOUND THEN
+    UPDATE public.catalog_image_cleanup ic
+    SET state = 'completed',
+        claim_token = NULL,
+        claimed_at = NULL,
+        claim_expires_at = NULL,
+        updated_at = v_now
+    WHERE ic.id = v_row.id;
+    RETURN QUERY SELECT 'referenced'::text, v_row.object_path, v_row.attempts;
+    RETURN;
+  END IF;
+
+  UPDATE public.catalog_image_cleanup ic
+  SET claim_token = p_claim_token,
+      claimed_at = v_now,
+      claim_expires_at = v_now + interval '2 minutes',
+      updated_at = v_now
+  WHERE ic.id = v_row.id;
+
+  RETURN QUERY SELECT 'claimed'::text, v_row.object_path, v_row.attempts;
+END;
+$$;
+
+CREATE FUNCTION public.complete_catalog_image_cleanup_atomic(
+  p_tenant_id uuid,
+  p_id uuid,
+  p_claim_token uuid,
+  p_delete_failed boolean
+)
+RETURNS TABLE(result_state text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_row public.catalog_image_cleanup%ROWTYPE;
+  v_now timestamptz;
+  v_attempts integer;
+  v_state text;
+  v_err text;
+  v_backoff_minutes integer;
+BEGIN
+  IF p_tenant_id IS NULL OR p_id IS NULL OR p_claim_token IS NULL THEN
+    RAISE EXCEPTION 'invalid_cleanup_complete_input' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_row
+  FROM public.catalog_image_cleanup ic
+  WHERE ic.tenant_id = p_tenant_id AND ic.id = p_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'cleanup_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  v_now := clock_timestamp();
+  -- Fencing check: reject stale worker completion if row was completed or re-claimed.
+  IF v_row.state <> 'pending' OR v_row.claim_token IS DISTINCT FROM p_claim_token THEN
+    RETURN QUERY SELECT v_row.state;
+    RETURN;
+  END IF;
+
+  v_attempts := v_row.attempts + 1;
+  IF COALESCE(p_delete_failed, false) THEN
+    v_state := CASE WHEN v_attempts >= 5 THEN 'failed' ELSE 'pending' END;
+    v_err := 'Falha ao excluir objeto no Storage';
+  ELSE
+    v_state := 'completed';
+    v_err := NULL;
+  END IF;
+  v_backoff_minutes := LEAST(60, pg_catalog.power(2, v_attempts)::integer);
+
+  UPDATE public.catalog_image_cleanup ic
+  SET state = v_state,
+      attempts = v_attempts,
+      last_error = v_err,
+      next_attempt_at = v_now + pg_catalog.make_interval(mins => v_backoff_minutes),
+      claim_token = NULL,
+      claimed_at = NULL,
+      claim_expires_at = NULL,
+      updated_at = v_now
+  WHERE ic.id = v_row.id;
+
+  RETURN QUERY SELECT v_state;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public._assert_assisted_catalog_entitlement_locked(uuid)
   FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.open_assisted_catalog_edit_session_atomic(uuid,uuid,text,text)
   FROM PUBLIC, anon, authenticated;
@@ -1266,11 +1507,17 @@ REVOKE ALL ON FUNCTION public.execute_assisted_catalog_edit_atomic(text,text,tex
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.revoke_assisted_catalog_edit_session_atomic(uuid,text,uuid,text,text)
   FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.claim_catalog_image_cleanup_atomic(uuid,uuid,uuid,boolean)
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.complete_catalog_image_cleanup_atomic(uuid,uuid,uuid,boolean)
+  FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.open_assisted_catalog_edit_session_atomic(uuid,uuid,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.exchange_assisted_catalog_edit_handoff_atomic(text,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.authorize_assisted_catalog_edit_atomic(text,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.execute_assisted_catalog_edit_atomic(text,text,text,text,uuid,jsonb,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.revoke_assisted_catalog_edit_session_atomic(uuid,text,uuid,text,text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_catalog_image_cleanup_atomic(uuid,uuid,uuid,boolean) TO service_role;
+GRANT EXECUTE ON FUNCTION public.complete_catalog_image_cleanup_atomic(uuid,uuid,uuid,boolean) TO service_role;
 
 COMMIT;

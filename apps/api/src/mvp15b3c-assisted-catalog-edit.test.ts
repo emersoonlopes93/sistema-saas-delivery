@@ -9,6 +9,7 @@ import { afterEach, test } from 'node:test';
 import { PlatformAssistedCatalogConsentService } from './modules/platform-admin/platform-assisted-catalog-consent.service.js';
 import { PlatformAssistedCatalogEditController } from './modules/platform-admin/platform-assisted-catalog-edit.controller.js';
 import { PlatformAssistanceService } from './modules/platform-admin/platform-assistance.service.js';
+import { CatalogService } from './modules/catalog/catalog.service.js';
 
 const SECRET = 'e'.repeat(64);
 const TOKEN = 'A'.repeat(43);
@@ -204,7 +205,7 @@ test('MVP-15B.3-C: gateway requires idempotency, expectedUpdatedAt on update, an
   }), InternalServerErrorException);
 });
 
-test('MVP-15B.3-C: image staging cleans up staged file on atomic commit failure and never deletes old image before commit', async () => {
+test('MVP-15B.3-C: image staging requires expectedUpdatedAt, cleans up on rollback, and preserves committed image on lost RPC response', async () => {
   process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'true';
   process.env.ASSISTANCE_GATEWAY_SECRET = SECRET;
   const cleanedPaths: string[] = [];
@@ -224,15 +225,27 @@ test('MVP-15B.3-C: image staging cleans up staged file on atomic commit failure 
   const ctrl = new PlatformAssistedCatalogEditController(assistance, failSetup.service, catalog, entitlements, operating, failSetup.supabase);
 
   const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+  const baseHeaders = { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}`, 'x-idempotency-key': IDEM_KEY };
+
+  // Missing x-expected-updated-at rejected on BOTH uploadImage and removeImage before staging/mutating
+  await assert.rejects(
+    () => ctrl.uploadImage({ headers: baseHeaders }, PROD_ID, { buffer: pngHeader, originalname: 'foto.png', mimetype: 'image/png' }),
+    BadRequestException,
+  );
+  await assert.rejects(
+    () => ctrl.removeImage({ headers: baseHeaders }, PROD_ID),
+    BadRequestException,
+  );
+
+  // True SQL rollback cleans up staged file; old image NEVER passed to runCleanupForPath
   await assert.rejects(
     () => ctrl.uploadImage(
-      { headers: { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}`, 'x-idempotency-key': IDEM_KEY } },
+      { headers: { ...baseHeaders, 'x-expected-updated-at': '2026-11-24T10:00:00.000Z' } },
       PROD_ID,
       { buffer: pngHeader, originalname: 'foto.png', mimetype: 'image/png' },
     ),
     ConflictException,
   );
-  // Staged file cleaned up; old image NEVER passed to runCleanupForPath
   assert.deepEqual(cleanedPaths, [stagedPath]);
 
   // Success path cleans up OLD image only after commit
@@ -250,10 +263,129 @@ test('MVP-15B.3-C: image staging cleans up staged file on atomic commit failure 
     okSetup.service, okCatalog, entitlements, operating, okSetup.supabase,
   );
   const okRes = await okCtrl.uploadImage(
-    { headers: { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}`, 'x-idempotency-key': IDEM_KEY } },
+    { headers: { ...baseHeaders, 'x-expected-updated-at': '2026-11-24T10:00:00.000Z' } },
     PROD_ID,
     { buffer: pngHeader, originalname: 'foto.png', mimetype: 'image/png' },
   );
   assert.equal(okRes.uploaded, true);
   assert.deepEqual(okCleaned, ['old-image.png']);
+
+  // Lost RPC response after commit MUST recover committed bind and NEVER delete stagedPath
+  const lostCleaned: string[] = [];
+  let committedIdem: any = null;
+  let committedProd: any = { id: PROD_ID, image_path: 'existing-old.png', updated_at: '2026-11-24T10:00:00.000Z' };
+  const lostSupabase: any = {
+    getAdminClient: () => ({
+      rpc: async (fn: string, params: Record<string, unknown>) => {
+        if (fn === 'authorize_assisted_catalog_edit_atomic') {
+          return {
+            data: [{
+              session_id: '11111111-1111-4111-8111-111111111111',
+              request_id: '22222222-2222-4222-8222-222222222222',
+              tenant_id: TENANT_ID, tenant_name: 'Tenant', tenant_slug: 'tenant',
+              store_id: STORE_ID, actor_platform_user_id: '33333333-3333-4333-8333-333333333333',
+              approved_by_tenant_user_id: '44444444-4444-4444-8444-444444444444',
+              granted_actions: ['catalog.image.upload'],
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+            }],
+            error: null,
+          };
+        }
+        if (fn === 'execute_assisted_catalog_edit_atomic') {
+          // Simulate DB commit succeeding followed by dropped TCP/HTTP response before client receives it
+          committedIdem = {
+            action_code: 'catalog.image.upload',
+            request_hash: params.p_request_hash,
+            resource_id: PROD_ID,
+            response_body: {
+              uploaded: true,
+              imagePath: (params.p_payload as any).stagedPath,
+              previousImagePath: 'existing-old.png',
+              updated_at: '2026-11-24T12:05:00.000Z',
+            },
+          };
+          committedProd = { id: PROD_ID, image_path: (params.p_payload as any).stagedPath, updated_at: '2026-11-24T12:05:00.000Z' };
+          throw new Error('ECONNRESET: socket hang up after commit');
+        }
+        return { data: null, error: null };
+      },
+      from: (table: string) => ({
+        select() { return this; },
+        eq() { return this; },
+        maybeSingle: async () => {
+          if (table === 'support_assistance_edit_idempotency') return { data: committedIdem, error: null };
+          if (table === 'catalog_products') return { data: committedProd, error: null };
+          return { data: null, error: null };
+        },
+      }),
+    }),
+  };
+  const lostCtrl = new PlatformAssistedCatalogEditController(
+    new PlatformAssistanceService(lostSupabase),
+    new PlatformAssistedCatalogConsentService(lostSupabase),
+    {
+      ...catalog,
+      runCleanupForPath: async (_t: string, p: string) => {
+        lostCleaned.push(p);
+        return { cleanupPending: false };
+      },
+    },
+    entitlements, operating, lostSupabase,
+  );
+  const lostKey = '99999999-1234-4123-8123-123456789abc';
+  const recovered = await lostCtrl.uploadImage(
+    { headers: { ...baseHeaders, 'x-idempotency-key': lostKey, 'x-expected-updated-at': '2026-11-24T10:00:00.000Z' } },
+    PROD_ID,
+    { buffer: pngHeader, originalname: 'foto.png', mimetype: 'image/png' },
+  );
+  assert.equal(recovered.uploaded, true);
+  assert.equal(recovered.updated_at, '2026-11-24T12:05:00.000Z');
+  assert.deepEqual(lostCleaned, ['existing-old.png']);
+});
+
+test('MVP-15B.3-C: CatalogService.cleanupImage uses claim/fencing RPCs when available and avoids deleting referenced images', async () => {
+  const rpcLog: Array<{ fn: string; params: Record<string, unknown> }> = [];
+  const removedFromStorage: string[] = [];
+  let claimState = 'claimed';
+  const cleanupId = '55555555-5555-4555-8555-555555555555';
+  const objPath = `${TENANT_ID}/${PROD_ID}/66666666-6666-4666-8666-666666666666.png`;
+
+  const supabase: any = {
+    getAdminClient: () => ({
+      rpc: async (fn: string, params: Record<string, unknown>) => {
+        rpcLog.push({ fn, params });
+        if (fn === 'claim_catalog_image_cleanup_atomic') {
+          return { data: [{ result_state: claimState, object_path: objPath, attempts: 0 }], error: null };
+        }
+        if (fn === 'complete_catalog_image_cleanup_atomic') {
+          return { data: [{ result_state: params.p_delete_failed ? 'pending' : 'completed' }], error: null };
+        }
+        return { data: null, error: null };
+      },
+      storage: {
+        from: () => ({
+          remove: async (paths: string[]) => {
+            removedFromStorage.push(...paths);
+            return { error: null };
+          },
+        }),
+      },
+    }),
+  };
+
+  const svc = new CatalogService(supabase);
+  // Referenced path must NOT touch Storage or call complete RPC
+  claimState = 'referenced';
+  const refRes = await svc.cleanupImage(TENANT_ID, cleanupId, true);
+  assert.deepEqual(refRes, { state: 'referenced' });
+  assert.equal(removedFromStorage.length, 0);
+  assert.equal(rpcLog.length, 1);
+
+  // Claimed orphan must acquire lease, delete in Storage, and complete with same fencing claimToken
+  claimState = 'claimed';
+  const claimRes = await svc.cleanupImage(TENANT_ID, cleanupId, true);
+  assert.deepEqual(claimRes, { state: 'completed' });
+  assert.deepEqual(removedFromStorage, [objPath]);
+  assert.equal(rpcLog.length, 3);
+  assert.equal(rpcLog[1].params.p_claim_token, rpcLog[2].params.p_claim_token);
 });

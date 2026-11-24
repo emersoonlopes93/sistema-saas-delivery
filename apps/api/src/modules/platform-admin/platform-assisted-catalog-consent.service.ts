@@ -364,6 +364,50 @@ export class PlatformAssistedCatalogConsentService {
     return (data.response_body ?? null) as Record<string, any> | null;
   }
 
+  /**
+   * Re-checks PostgreSQL when the RPC response is lost or times out after commit so
+   * compensatory cleanup never deletes a newly bound staged image from Storage.
+   */
+  async recoverCommittedImageUpload(
+    requestId: string,
+    tenantId: string,
+    productId: string,
+    idempotencyKey: string,
+    stagedPath: string,
+    requestHash: string,
+  ): Promise<{ committed: boolean; previousImagePath: string | null; updated_at: unknown }> {
+    const { data: idem, error: idemErr } = await this.db
+      .from('support_assistance_edit_idempotency')
+      .select('action_code,request_hash,resource_id,response_body')
+      .eq('request_id', requestId)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle();
+    if (!idemErr && idem && idem.action_code === 'catalog.image.upload' && idem.request_hash === requestHash) {
+      const body = (idem.response_body ?? {}) as Record<string, any>;
+      if (idem.resource_id === productId && body.imagePath === stagedPath) {
+        return {
+          committed: true,
+          previousImagePath: typeof body.previousImagePath === 'string' ? body.previousImagePath : null,
+          updated_at: body.updated_at,
+        };
+      }
+    }
+    const { data: prod, error: prodErr } = await this.db
+      .from('catalog_products')
+      .select('id,image_path,updated_at')
+      .eq('tenant_id', tenantId)
+      .eq('id', productId)
+      .maybeSingle();
+    if (!prodErr && prod && prod.image_path === stagedPath) {
+      return {
+        committed: true,
+        previousImagePath: null,
+        updated_at: prod.updated_at,
+      };
+    }
+    return { committed: false, previousImagePath: null, updated_at: undefined };
+  }
+
   async executeAtomicEdit(input: {
     sessionToken: string;
     idempotencyKey: string;
@@ -409,6 +453,9 @@ export class PlatformAssistedCatalogConsentService {
         throw new UnauthorizedException('Sessão de edição assistida expirada, revogada ou não autorizada.');
       }
       if (error.code === 'P0409') {
+        if (msg.includes('staged_image_claimed_or_unavailable')) {
+          throw new ConflictException('A imagem preparada está em limpeza concorrente ou indisponível. Envie novamente.');
+        }
         throw new ConflictException('Conflito de concorrência: o registro foi modificado pelo estabelecimento. Recarregue antes de editar.');
       }
       if (error.code === '23505') {

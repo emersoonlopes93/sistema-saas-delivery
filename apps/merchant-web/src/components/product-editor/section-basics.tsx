@@ -25,6 +25,7 @@ export interface SectionBasicsProps {
   categories: CategoryOption[];
   onCategoryCreated: (category: { id: string; name: string }) => void;
   imageUrl: string | null;
+  expectedUpdatedAt?: string | null;
   onImageUploaded: (url: string, newUpdatedAt?: string) => void;
   onImageRemoved: (newUpdatedAt?: string) => void;
   disabled?: boolean;
@@ -43,6 +44,7 @@ export function SectionBasics({
   categories,
   onCategoryCreated,
   imageUrl,
+  expectedUpdatedAt,
   onImageUploaded,
   onImageRemoved,
   disabled,
@@ -73,6 +75,7 @@ export function SectionBasics({
       const uploadRes = await apiClient<{ cleanupPending: boolean; updated_at?: string }>(`/catalog/products/${productId}/image`, {
         method: 'POST',
         body: formData,
+        headers: expectedUpdatedAt ? { 'x-expected-updated-at': expectedUpdatedAt } : undefined,
       });
 
       // Refresh signed URL
@@ -100,6 +103,7 @@ export function SectionBasics({
     try {
       const removeRes = await apiClient<{ removed: boolean; cleanupPending: boolean; updated_at?: string }>(`/catalog/products/${productId}/image`, {
         method: 'DELETE',
+        headers: expectedUpdatedAt ? { 'x-expected-updated-at': expectedUpdatedAt } : undefined,
       });
       onImageRemoved(removeRes.updated_at);
     } catch (err) {
