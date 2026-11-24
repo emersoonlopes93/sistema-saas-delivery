@@ -29,3 +29,4 @@ export * from './saas-admin.js';
 export * from './printing.js';
 export * from './escpos.js';
 export * from './nine9food-financial.js';
+export * from './assisted-catalog-edit.js';
