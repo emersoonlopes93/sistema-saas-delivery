@@ -41,7 +41,7 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 export default function TenantSupportPage() {
-  const { tenantId, storeId } = useMerchantAdmin();
+  const { tenantId, storeId, role, assisted } = useMerchantAdmin();
   const [tickets, setTickets] = React.useState<any[]>([]);
   const [statusFilter, setStatusFilter] = React.useState('all');
   const [search, setSearch] = React.useState('');
@@ -112,10 +112,17 @@ export default function TenantSupportPage() {
         title="Ajuda e Suporte"
         description="Abra chamados técnicos ou comerciais, envie anexos e acompanhe o retorno da nossa equipe."
         action={
-          <Button onClick={() => setOpenModal(true)}>
-            <Plus className="mr-2 h-4 w-4" />
-            Abrir Chamado
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {!assisted && (role === 'owner' || role === 'admin') && (
+              <Link href="/support/assistance">
+                <Button variant="outline">Autorizações de assistência</Button>
+              </Link>
+            )}
+            <Button onClick={() => setOpenModal(true)}>
+              <Plus className="mr-2 h-4 w-4" />
+              Abrir Chamado
+            </Button>
+          </div>
         }
       />
 
