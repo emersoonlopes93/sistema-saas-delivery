@@ -13,6 +13,7 @@ export interface VariantItem {
   priceCents: number;
   active: boolean;
   position: number;
+  updatedAt?: string;
   isNew?: boolean;
 }
 
@@ -21,6 +22,7 @@ export interface SectionVariantsProps {
   variants: VariantItem[];
   onVariantsChange: (variants: VariantItem[]) => void;
   disabled?: boolean;
+  isAssistedEdit?: boolean;
 }
 
 export function SectionVariants({
@@ -28,6 +30,7 @@ export function SectionVariants({
   variants,
   onVariantsChange,
   disabled,
+  isAssistedEdit = false,
 }: SectionVariantsProps) {
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
@@ -84,8 +87,9 @@ export function SectionVariants({
         if (!current) return;
 
         // If product already exists on server and variant isn't newly created locally
+        let nextUpdatedAt = current.updatedAt;
         if (productId && !current.isNew) {
-          await apiClient(`/catalog/variants/${current.id}`, {
+          const updated = await apiClient<{ updated_at?: string }>(`/catalog/variants/${current.id}`, {
             method: 'PUT',
             body: JSON.stringify({
               name: formName.trim(),
@@ -93,8 +97,10 @@ export function SectionVariants({
               price_cents: priceCents,
               active: formActive,
               position: current.position,
+              ...(current.updatedAt ? { expectedUpdatedAt: current.updatedAt } : {}),
             }),
           });
+          if (updated?.updated_at) nextUpdatedAt = updated.updated_at;
         }
 
         const nextVariants = [...variants];
@@ -106,15 +112,17 @@ export function SectionVariants({
           sku: formSku.trim() || null,
           priceCents,
           active: formActive,
+          updatedAt: nextUpdatedAt,
         };
         onVariantsChange(nextVariants);
       } else {
         // Adding new variant
         let newId = `temp-${Date.now()}`;
         let isNew = true;
+        let newUpdatedAt: string | undefined;
 
         if (productId) {
-          const res = await apiClient<{ id: string }>(`/catalog/products/${productId}/variants`, {
+          const res = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${productId}/variants`, {
             method: 'POST',
             body: JSON.stringify({
               name: formName.trim(),
@@ -125,6 +133,7 @@ export function SectionVariants({
             }),
           });
           newId = res.id;
+          newUpdatedAt = res.updated_at;
           isNew = false;
         }
 
@@ -137,6 +146,7 @@ export function SectionVariants({
             priceCents,
             active: formActive,
             position: variants.length,
+            updatedAt: newUpdatedAt,
             isNew,
           },
         ]);
@@ -155,9 +165,10 @@ export function SectionVariants({
     if (!item) return;
     const newActive = !item.active;
 
+    let nextUpdatedAt = item.updatedAt;
     if (productId && !item.isNew) {
       try {
-        await apiClient(`/catalog/variants/${item.id}`, {
+        const updated = await apiClient<{ updated_at?: string }>(`/catalog/variants/${item.id}`, {
           method: 'PUT',
           body: JSON.stringify({
             name: item.name,
@@ -165,8 +176,10 @@ export function SectionVariants({
             price_cents: item.priceCents,
             active: newActive,
             position: item.position,
+            ...(item.updatedAt ? { expectedUpdatedAt: item.updatedAt } : {}),
           }),
         });
+        if (updated?.updated_at) nextUpdatedAt = updated.updated_at;
       } catch (err) {
         alert(err instanceof Error ? err.message : 'Falha ao atualizar variação');
         return;
@@ -180,6 +193,7 @@ export function SectionVariants({
       sku: item.sku,
       priceCents: item.priceCents,
       position: item.position,
+      updatedAt: nextUpdatedAt,
       isNew: item.isNew,
       active: newActive,
     };
@@ -257,7 +271,7 @@ export function SectionVariants({
                     <button
                       type="button"
                       onClick={() => handleToggleActive(idx)}
-                      disabled={disabled}
+                      disabled={disabled || isAssistedEdit}
                       className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-semibold transition-colors ${
                         v.active
                           ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
@@ -356,11 +370,12 @@ export function SectionVariants({
               id="variant-active"
               type="checkbox"
               checked={formActive}
+              disabled={isAssistedEdit && editingIndex !== null}
               onChange={e => setFormActive(e.target.checked)}
               className="h-4 w-4 rounded border-input text-primary focus:ring-primary"
             />
             <Label htmlFor="variant-active" className="cursor-pointer font-normal">
-              Variação ativa para venda
+              Variação ativa para venda {isAssistedEdit && editingIndex !== null ? '(restrito ao lojista)' : ''}
             </Label>
           </div>
         </div>

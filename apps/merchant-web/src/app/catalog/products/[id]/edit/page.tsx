@@ -8,7 +8,7 @@ import { ProductEditor } from '@/components/product-editor/product-editor';
 export default function EditProductPage() {
   const params = useParams();
   const productId = typeof params?.id === 'string' ? params.id : Array.isArray(params?.id) ? params.id[0] : '';
-  const { tenantId, storeId, userId, stores, loading, catalogEnabled } = useMerchantAdmin();
+  const { tenantId, storeId, userId, stores, loading, catalogEnabled, assistedEdit } = useMerchantAdmin();
   const currentStore = stores.find(s => s.id === storeId);
 
   if (loading) {
@@ -38,6 +38,7 @@ export default function EditProductPage() {
       storeName={currentStore?.name || 'Loja Selecionada'}
       productId={productId}
       userId={userId}
+      isAssistedEdit={!!assistedEdit}
     />
   );
 }

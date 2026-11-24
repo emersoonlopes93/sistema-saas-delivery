@@ -3,6 +3,7 @@ import {
   Param, ParseUUIDPipe, Post, Query, Req, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   categoryInputSchema, groupInputSchema, optionInputSchema,
@@ -17,6 +18,7 @@ import { PlatformAssistanceService } from './platform-assistance.service.js';
 import { PlatformAssistedCatalogConsentService } from './platform-assisted-catalog-consent.service.js';
 
 const uuidRe = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
+const idempotencyRe = /^[A-Za-z0-9._:-]{8,128}$/;
 const categoryIdRe = new RegExp(`^/catalog/categories/(${uuidRe})$`);
 const productIdRe = new RegExp(`^/catalog/products/(${uuidRe})$`);
 const productVariantsRe = new RegExp(`^/catalog/products/(${uuidRe})/variants$`);
@@ -39,9 +41,26 @@ function parseSchema<T>(schema: z.ZodType<T>, value: unknown): T {
   return res.data;
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+}
+
+function sha256Hex(raw: string | Buffer): string {
+  return createHash('sha256').update(raw).digest('hex');
+}
+
 /**
  * Narrow, consented catalog edit gateway for MVP-15B.3-C.
  * Strictly separated from MVP-15B.2 read-only tokens and gateway.
+ * All catalog mutations execute inside a single ACID PostgreSQL transaction
+ * (`execute_assisted_catalog_edit_atomic`) with consent/approver/entitlement
+ * revalidation, consistent lock ordering, optimistic concurrency, idempotency
+ * and before/after audit before commit.
  */
 @Controller('platform/assistance/edit-gateway')
 export class PlatformAssistedCatalogEditController {
@@ -62,6 +81,15 @@ export class PlatformAssistedCatalogEditController {
     return bearer.slice(7);
   }
 
+  private extractIdempotencyKey(req: any): string {
+    const raw = req.headers?.['x-idempotency-key'];
+    const key = typeof raw === 'string' ? raw.trim() : '';
+    if (!idempotencyRe.test(key)) {
+      throw new BadRequestException('Header x-idempotency-key obrigatório para mutações assistidas.');
+    }
+    return key;
+  }
+
   private async assertCatalogEntitlement(tenantId: string): Promise<void> {
     const access = await this.entitlements.getEntitlements(tenantId);
     if ((access.accessLevel !== 'full' && access.accessLevel !== 'grace') ||
@@ -72,63 +100,81 @@ export class PlatformAssistedCatalogEditController {
 
   private resolveAction(method: 'POST' | 'PUT', endpoint: string): {
     action: AssistedCatalogEditAction;
-    resourceType: 'catalog_categories' | 'catalog_products' | 'catalog_variants' | 'catalog_modifier_groups' | 'catalog_modifier_options';
-    id?: string;
+    isUpdate: boolean;
+    id: string | null;
   } {
     if (method === 'POST' && endpoint === '/catalog/categories') {
-      return { action: 'catalog.category.create', resourceType: 'catalog_categories' };
+      return { action: 'catalog.category.create', isUpdate: false, id: null };
     }
     let m = categoryIdRe.exec(endpoint);
     if (method === 'PUT' && m) {
-      return { action: 'catalog.category.update', resourceType: 'catalog_categories', id: m[1] };
+      return { action: 'catalog.category.update', isUpdate: true, id: m[1] };
     }
     if (method === 'POST' && endpoint === '/catalog/products') {
-      return { action: 'catalog.product.create', resourceType: 'catalog_products' };
+      return { action: 'catalog.product.create', isUpdate: false, id: null };
     }
     m = productIdRe.exec(endpoint);
     if (method === 'PUT' && m) {
-      return { action: 'catalog.product.update', resourceType: 'catalog_products', id: m[1] };
+      return { action: 'catalog.product.update', isUpdate: true, id: m[1] };
     }
     m = productVariantsRe.exec(endpoint);
     if (method === 'POST' && m) {
-      return { action: 'catalog.variant.create', resourceType: 'catalog_variants', id: m[1] };
+      return { action: 'catalog.variant.create', isUpdate: false, id: m[1] };
     }
     m = variantIdRe.exec(endpoint);
     if (method === 'PUT' && m) {
-      return { action: 'catalog.variant.update', resourceType: 'catalog_variants', id: m[1] };
+      return { action: 'catalog.variant.update', isUpdate: true, id: m[1] };
     }
     if (method === 'POST' && endpoint === '/catalog/modifier-groups') {
-      return { action: 'catalog.modifier_group.create', resourceType: 'catalog_modifier_groups' };
+      return { action: 'catalog.modifier_group.create', isUpdate: false, id: null };
     }
     m = groupIdRe.exec(endpoint);
     if (method === 'PUT' && m) {
-      return { action: 'catalog.modifier_group.update', resourceType: 'catalog_modifier_groups', id: m[1] };
+      return { action: 'catalog.modifier_group.update', isUpdate: true, id: m[1] };
     }
     m = groupOptionsRe.exec(endpoint);
     if (method === 'POST' && m) {
-      return { action: 'catalog.modifier_option.create', resourceType: 'catalog_modifier_options', id: m[1] };
+      return { action: 'catalog.modifier_option.create', isUpdate: false, id: m[1] };
     }
     m = optionIdRe.exec(endpoint);
     if (method === 'PUT' && m) {
-      return { action: 'catalog.modifier_option.update', resourceType: 'catalog_modifier_options', id: m[1] };
+      return { action: 'catalog.modifier_option.update', isUpdate: true, id: m[1] };
     }
     throw new ForbiddenException('Operação fora da allowlist de edição assistida.');
   }
 
-  private async compensateDelete(table: string, tenantId: string, id: string): Promise<void> {
-    try {
-      await this.supabase.getAdminClient().from(table).delete().eq('tenant_id', tenantId).eq('id', id);
-    } catch {}
-  }
-
-  private async compensateRestore(table: string, tenantId: string, id: string, before: Record<string, unknown>): Promise<void> {
-    const rest = { ...before };
-    delete rest.id;
-    delete rest.tenant_id;
-    delete rest.created_at;
-    try {
-      await this.supabase.getAdminClient().from(table).update(rest).eq('tenant_id', tenantId).eq('id', id);
-    } catch {}
+  private parseMutationPayload(action: AssistedCatalogEditAction, isUpdate: boolean, rawPayload: unknown): Record<string, unknown> {
+    let parsed: Record<string, unknown>;
+    switch (action) {
+      case 'catalog.category.create':
+      case 'catalog.category.update':
+        parsed = parseSchema(categoryInputSchema, rawPayload);
+        break;
+      case 'catalog.product.create':
+        parsed = parseSchema(productInputSchema, rawPayload);
+        break;
+      case 'catalog.product.update':
+        parsed = parseSchema(updateProductInputSchema, rawPayload);
+        break;
+      case 'catalog.variant.create':
+      case 'catalog.variant.update':
+        parsed = parseSchema(variantInputSchema, rawPayload);
+        break;
+      case 'catalog.modifier_group.create':
+      case 'catalog.modifier_group.update':
+        parsed = parseSchema(groupInputSchema, rawPayload);
+        break;
+      case 'catalog.modifier_option.create':
+      case 'catalog.modifier_option.update':
+        parsed = parseSchema(optionInputSchema, rawPayload);
+        break;
+      default:
+        throw new ForbiddenException('Operação fora da allowlist de edição assistida.');
+    }
+    if (isUpdate && (!parsed.expectedUpdatedAt || typeof parsed.expectedUpdatedAt !== 'string')) {
+      throw new BadRequestException('Versão esperada (expectedUpdatedAt) obrigatória em edições assistidas.');
+    }
+    return parsed;
   }
 
   @Post('exchange')
@@ -226,76 +272,29 @@ export class PlatformAssistedCatalogEditController {
   async mutate(@Req() req: any, @Body() rawBody: unknown) {
     this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
     const token = this.extractBearer(req);
+    const idempotencyKey = this.extractIdempotencyKey(req);
     const body = parseSchema(mutateBodySchema, rawBody);
     const target = this.resolveAction(body.method, body.endpoint);
-    const ctx = await this.consent.authorizeEditSession(token, target.action, req.correlationId);
-    await this.assertCatalogEntitlement(ctx.tenantId);
+    const parsedPayload = this.parseMutationPayload(target.action, target.isUpdate, body.payload);
 
-    let beforeState: Record<string, unknown> | null = null;
-    let result: Record<string, any>;
-    let isCreate = false;
+    const requestHash = sha256Hex(canonicalJson({
+      method: body.method,
+      endpoint: body.endpoint,
+      action: target.action,
+      targetId: target.id,
+      payload: parsedPayload,
+    }));
 
-    if (target.action === 'catalog.category.create') {
-      isCreate = true;
-      result = await this.catalog.create('catalog_categories', ctx.tenantId, parseSchema(categoryInputSchema, body.payload));
-    } else if (target.action === 'catalog.category.update') {
-      beforeState = await this.catalog.get('catalog_categories', ctx.tenantId, target.id!);
-      result = await this.catalog.update('catalog_categories', ctx.tenantId, target.id!, parseSchema(categoryInputSchema, body.payload));
-    } else if (target.action === 'catalog.product.create') {
-      isCreate = true;
-      const input = parseSchema(productInputSchema, body.payload);
-      result = await this.catalog.createProduct(ctx.tenantId, { ...input, status: 'draft' });
-    } else if (target.action === 'catalog.product.update') {
-      const current = await this.catalog.get('catalog_products', ctx.tenantId, target.id!);
-      beforeState = current;
-      const input = parseSchema(updateProductInputSchema, body.payload);
-      // Never allow catalog.product.update to implicitly publish/archive a product!
-      if (input.status && input.status !== current.status) {
-        throw new ForbiddenException('Alteração de status/publicação de produto exige autorização específica fora do escopo.');
-      }
-      result = await this.catalog.updateProduct(ctx.tenantId, ctx.storeId, target.id!, {
-        ...input,
-        status: current.status as any,
-      });
-    } else if (target.action === 'catalog.variant.create') {
-      isCreate = true;
-      const v = parseSchema(variantInputSchema, body.payload);
-      result = await this.catalog.createVariant(ctx.tenantId, target.id!, { ...v, active: v.active ?? true, position: v.position ?? 0 });
-    } else if (target.action === 'catalog.variant.update') {
-      beforeState = await this.catalog.get('catalog_variants', ctx.tenantId, target.id!);
-      const v = parseSchema(variantInputSchema, body.payload);
-      result = await this.catalog.updateVariant(ctx.tenantId, target.id!, { ...v, active: v.active ?? true, position: v.position ?? 0 });
-    } else if (target.action === 'catalog.modifier_group.create') {
-      isCreate = true;
-      result = await this.catalog.create('catalog_modifier_groups', ctx.tenantId, parseSchema(groupInputSchema, body.payload));
-    } else if (target.action === 'catalog.modifier_group.update') {
-      beforeState = await this.catalog.get('catalog_modifier_groups', ctx.tenantId, target.id!);
-      result = await this.catalog.update('catalog_modifier_groups', ctx.tenantId, target.id!, parseSchema(groupInputSchema, body.payload));
-    } else if (target.action === 'catalog.modifier_option.create') {
-      isCreate = true;
-      const input = parseSchema(optionInputSchema, body.payload);
-      result = await this.catalog.create('catalog_modifier_options', ctx.tenantId, { ...input, group_id: target.id! });
-    } else {
-      beforeState = await this.catalog.get('catalog_modifier_options', ctx.tenantId, target.id!);
-      result = await this.catalog.update('catalog_modifier_options', ctx.tenantId, target.id!, parseSchema(optionInputSchema, body.payload));
-    }
-
-    const resourceId = String(result.id);
-    try {
-      await this.consent.recordEditAudit(
-        ctx.sessionId, target.action, target.resourceType, resourceId,
-        beforeState, result, req.correlationId,
-      );
-    } catch (auditErr) {
-      if (isCreate) {
-        await this.compensateDelete(target.resourceType, ctx.tenantId, resourceId);
-      } else if (beforeState) {
-        await this.compensateRestore(target.resourceType, ctx.tenantId, resourceId, beforeState);
-      }
-      throw auditErr;
-    }
-
-    return result;
+    const executed = await this.consent.executeAtomicEdit({
+      sessionToken: token,
+      idempotencyKey,
+      requestHash,
+      actionCode: target.action,
+      targetId: target.id,
+      payload: parsedPayload,
+      correlationId: req.correlationId,
+    });
+    return executed.responseBody;
   }
 
   @Post('image/:productId')
@@ -308,23 +307,72 @@ export class PlatformAssistedCatalogEditController {
     @UploadedFile() file: { buffer: Buffer; originalname: string; mimetype: string } | undefined,
   ) {
     this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
-    const ctx = await this.consent.authorizeEditSession(this.extractBearer(req), 'catalog.image.upload', req.correlationId);
+    const token = this.extractBearer(req);
+    const idempotencyKey = this.extractIdempotencyKey(req);
+    if (!file || !file.buffer?.length) {
+      throw new BadRequestException('Imagem inválida ou ausente.');
+    }
+    const expectedUpdatedAtRaw = req.headers?.['x-expected-updated-at'] ?? req.body?.expectedUpdatedAt;
+    const expectedUpdatedAt = typeof expectedUpdatedAtRaw === 'string' && expectedUpdatedAtRaw.trim()
+      ? expectedUpdatedAtRaw.trim()
+      : undefined;
+
+    const requestHash = sha256Hex(canonicalJson({
+      action: 'catalog.image.upload',
+      productId,
+      expectedUpdatedAt: expectedUpdatedAt ?? null,
+      fileSha256: sha256Hex(file.buffer),
+      originalname: file.originalname,
+      mimetype: file.mimetype,
+    }));
+
+    const ctx = await this.consent.authorizeEditSession(token, 'catalog.image.upload', req.correlationId);
     await this.assertCatalogEntitlement(ctx.tenantId);
 
-    const beforeState = await this.catalog.get('catalog_products', ctx.tenantId, productId);
-    const result = await this.catalog.uploadImage(ctx.tenantId, productId, file);
-    try {
-      await this.consent.recordEditAudit(
-        ctx.sessionId, 'catalog.image.upload', 'catalog_products', productId,
-        { image_path: beforeState.image_path ?? null },
-        { image_path: (result as any).imagePath ?? null },
-        req.correlationId,
-      );
-    } catch (auditErr) {
-      await this.compensateRestore('catalog_products', ctx.tenantId, productId, { image_path: beforeState.image_path ?? null });
-      throw auditErr;
+    const replayed = await this.consent.checkImageIdempotencyPrecondition(ctx.requestId, idempotencyKey, requestHash);
+    if (replayed) {
+      return { uploaded: true, cleanupPending: false, updated_at: replayed.updated_at };
     }
-    return result;
+
+    const currentProduct = await this.catalog.get('catalog_products', ctx.tenantId, productId);
+    if (currentProduct.status === 'archived') {
+      throw new BadRequestException('Produtos arquivados não podem ser alterados.');
+    }
+
+    const { stagedPath } = await this.catalog.stageCatalogImage(ctx.tenantId, productId, file);
+    let executed: Awaited<ReturnType<PlatformAssistedCatalogConsentService['executeAtomicEdit']>>;
+    try {
+      executed = await this.consent.executeAtomicEdit({
+        sessionToken: token,
+        idempotencyKey,
+        requestHash,
+        actionCode: 'catalog.image.upload',
+        targetId: productId,
+        payload: { stagedPath, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
+        correlationId: req.correlationId,
+      });
+    } catch (err) {
+      await this.catalog.runCleanupForPath(ctx.tenantId, stagedPath);
+      throw err;
+    }
+
+    if (executed.idempotentReplay) {
+      await this.catalog.runCleanupForPath(ctx.tenantId, stagedPath);
+      return { uploaded: true, cleanupPending: false, updated_at: executed.responseBody.updated_at };
+    }
+
+    const previousPath = typeof executed.responseBody.previousImagePath === 'string'
+      ? executed.responseBody.previousImagePath
+      : null;
+    const cleanup = previousPath
+      ? await this.catalog.runCleanupForPath(ctx.tenantId, previousPath)
+      : { cleanupPending: false };
+
+    return {
+      uploaded: true,
+      cleanupPending: cleanup.cleanupPending,
+      updated_at: executed.responseBody.updated_at,
+    };
   }
 
   @Delete('image/:productId')
@@ -332,22 +380,45 @@ export class PlatformAssistedCatalogEditController {
   @Header('Referrer-Policy', 'no-referrer')
   async removeImage(@Req() req: any, @Param('productId', ParseUUIDPipe) productId: string) {
     this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
-    const ctx = await this.consent.authorizeEditSession(this.extractBearer(req), 'catalog.image.remove', req.correlationId);
-    await this.assertCatalogEntitlement(ctx.tenantId);
+    const token = this.extractBearer(req);
+    const idempotencyKey = this.extractIdempotencyKey(req);
+    const expectedUpdatedAtRaw = req.headers?.['x-expected-updated-at'];
+    const expectedUpdatedAt = typeof expectedUpdatedAtRaw === 'string' && expectedUpdatedAtRaw.trim()
+      ? expectedUpdatedAtRaw.trim()
+      : undefined;
 
-    const beforeState = await this.catalog.get('catalog_products', ctx.tenantId, productId);
-    const result = await this.catalog.removeImage(ctx.tenantId, productId);
-    try {
-      await this.consent.recordEditAudit(
-        ctx.sessionId, 'catalog.image.remove', 'catalog_products', productId,
-        { image_path: beforeState.image_path ?? null },
-        { image_path: null },
-        req.correlationId,
-      );
-    } catch (auditErr) {
-      await this.compensateRestore('catalog_products', ctx.tenantId, productId, { image_path: beforeState.image_path ?? null });
-      throw auditErr;
+    const requestHash = sha256Hex(canonicalJson({
+      action: 'catalog.image.remove',
+      productId,
+      expectedUpdatedAt: expectedUpdatedAt ?? null,
+    }));
+
+    const ctx = await this.consent.authorizeEditSession(token, 'catalog.image.remove', req.correlationId);
+    const executed = await this.consent.executeAtomicEdit({
+      sessionToken: token,
+      idempotencyKey,
+      requestHash,
+      actionCode: 'catalog.image.remove',
+      targetId: productId,
+      payload: expectedUpdatedAt ? { expectedUpdatedAt } : {},
+      correlationId: req.correlationId,
+    });
+
+    if (executed.idempotentReplay) {
+      return { removed: true, cleanupPending: false, updated_at: executed.responseBody.updated_at };
     }
-    return result;
+
+    const previousPath = typeof executed.responseBody.previousImagePath === 'string'
+      ? executed.responseBody.previousImagePath
+      : null;
+    const cleanup = previousPath
+      ? await this.catalog.runCleanupForPath(ctx.tenantId, previousPath)
+      : { cleanupPending: false };
+
+    return {
+      removed: true,
+      cleanupPending: cleanup.cleanupPending,
+      updated_at: executed.responseBody.updated_at,
+    };
   }
 }

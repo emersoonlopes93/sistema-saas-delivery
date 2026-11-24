@@ -74,12 +74,32 @@ export async function apiClient<T>(
         }
         return data as T;
       }
+      const getHeader = (name: string): string | undefined => {
+        if (!headers) return undefined;
+        if (headers instanceof Headers) return headers.get(name) ?? undefined;
+        if (Array.isArray(headers)) {
+          const hit = headers.find(([k]) => k.toLowerCase() === name.toLowerCase());
+          return hit?.[1];
+        }
+        const obj = headers as Record<string, string>;
+        return obj[name] ?? obj[name.toLowerCase()];
+      };
+      const idempotencyKey = getHeader('x-idempotency-key') || (
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+      );
+      const expectedUpdatedAt = getHeader('x-expected-updated-at');
       const imgMatch = /^\/catalog\/products\/([0-9a-fA-F-]{36})\/image$/.exec(cleanEndpoint);
       if (imgMatch && (method === 'POST' || method === 'DELETE')) {
         const response = await fetch(`/api/assistance/edit-image?productId=${imgMatch[1]}`, {
           method,
           credentials: 'same-origin',
           cache: 'no-store',
+          headers: {
+            'x-idempotency-key': idempotencyKey,
+            ...(expectedUpdatedAt ? { 'x-expected-updated-at': expectedUpdatedAt } : {}),
+          },
           body: method === 'POST' ? rest.body : undefined,
           signal: rest.signal,
         });
@@ -102,7 +122,10 @@ export async function apiClient<T>(
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-idempotency-key': idempotencyKey,
+          },
           body: JSON.stringify({ method, endpoint: cleanEndpoint, payload }),
           signal: rest.signal,
         });

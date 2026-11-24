@@ -1,7 +1,7 @@
 # MVP-15B.3 — Edição assistida de catálogo com consentimento verificável do lojista
 
-> **Estado em 24/11/2026: IMPLEMENTADO E HOMOLOGADO LOCALMENTE na branch `feat/mvp15b3-assisted-catalog-complete` (A + B + C), aguardando gates independentes de merge na `main`, migrations #41/#42 no DEV e deploy.** O recurso permanece desligado por padrão via `ASSISTED_CATALOG_EDIT_ENABLED=false`.
-> Objetivo: permitir que um operador autorizado da plataforma ajude um restaurante a **criar ou editar itens específicos do catálogo**, mantendo identidade `platform_users`, sem login do lojista, com consentimento granular e auditável.
+> **Estado em 24/11/2026: IMPLEMENTADO, REVISADO (ATOMICIDADE/CONCORRÊNCIA/IDEMPOTÊNCIA/STORAGE) E HOMOLOGADO LOCALMENTE na branch `feat/mvp15b3-assisted-catalog-complete` (A + B + C), aguardando gates independentes de PR/merge na `main`, migrations #41/#42 no DEV e deploy.** O recurso permanece desligado por padrão via `ASSISTED_CATALOG_EDIT_ENABLED=false`.
+> Mutações executam em transação PostgreSQL única (`execute_assisted_catalog_edit_atomic`) com revalidação de consentimento, aprovador, operador e entitlement, ordem consistente de locks, controle otimista `expectedUpdatedAt` (`P0409`), idempotência persistida e staging seguro em Storage antes da remoção da imagem anterior.
 
 ## 1. Princípios e escopo
 

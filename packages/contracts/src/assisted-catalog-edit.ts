@@ -29,6 +29,72 @@ export type AssistedCatalogEditAction = z.infer<typeof assistedCatalogEditAction
 export const ASSISTED_CATALOG_EDIT_ACTIONS: readonly AssistedCatalogEditAction[] =
   assistedCatalogEditActionEnum.options;
 
+export const ASSISTED_CATALOG_ACTION_DETAILS: Record<
+  AssistedCatalogEditAction,
+  { label: string; consequence: string; commercialImpact: 'organization' | 'price' | 'media' }
+> = {
+  'catalog.category.create': {
+    label: 'Criar categoria',
+    consequence: 'Cria nova categoria visível no catálogo compartilhado entre todas as unidades do tenant.',
+    commercialImpact: 'organization',
+  },
+  'catalog.category.update': {
+    label: 'Editar categoria',
+    consequence: 'Altera nome, slug, descrição ou ordem em todas as lojas (não altera ativação/disponibilidade).',
+    commercialImpact: 'organization',
+  },
+  'catalog.product.create': {
+    label: 'Criar produto (sempre rascunho)',
+    consequence: 'Cria novo produto exclusivamente como rascunho (draft); não publica nem altera preços.',
+    commercialImpact: 'organization',
+  },
+  'catalog.product.update': {
+    label: 'Editar dados do produto',
+    consequence: 'Altera nome, descrição, código interno ou categoria em todas as lojas; nunca publica nem muda status.',
+    commercialImpact: 'organization',
+  },
+  'catalog.variant.create': {
+    label: 'Criar tamanho/variação',
+    consequence: 'IMPACTO COMERCIAL: define preço-base inicial (R$) e SKU no catálogo compartilhado (disponibilidade por loja permanece desativada).',
+    commercialImpact: 'price',
+  },
+  'catalog.variant.update': {
+    label: 'Editar tamanho/variação e preço-base',
+    consequence: 'IMPACTO COMERCIAL CRÍTICO: altera preço-base (R$), nome, SKU e ordem em TODAS as lojas (não altera ativação).',
+    commercialImpact: 'price',
+  },
+  'catalog.modifier_group.create': {
+    label: 'Criar grupo de complementos',
+    consequence: 'Cria grupo e regras de seleção mínimo/máximo/grátis compartilhados pela empresa.',
+    commercialImpact: 'organization',
+  },
+  'catalog.modifier_group.update': {
+    label: 'Editar grupo de complementos',
+    consequence: 'Altera regras de seleção do grupo em todas as lojas vinculadas (não altera ativação).',
+    commercialImpact: 'organization',
+  },
+  'catalog.modifier_option.create': {
+    label: 'Criar opção de complemento',
+    consequence: 'IMPACTO COMERCIAL: cria opção com preço adicional inicial (R$) compartilhada entre todas as lojas.',
+    commercialImpact: 'price',
+  },
+  'catalog.modifier_option.update': {
+    label: 'Editar opção de complemento e preço',
+    consequence: 'IMPACTO COMERCIAL CRÍTICO: altera preço adicional (R$), nome e limite por item em TODAS as lojas (não altera ativação).',
+    commercialImpact: 'price',
+  },
+  'catalog.image.upload': {
+    label: 'Enviar/substituir foto do produto',
+    consequence: 'Atualiza a imagem do produto no cardápio de todas as lojas com staging seguro e auditoria.',
+    commercialImpact: 'media',
+  },
+  'catalog.image.remove': {
+    label: 'Remover foto do produto',
+    consequence: 'Remove a referência da imagem do produto em todas as lojas e agenda exclusão segura no Storage.',
+    commercialImpact: 'media',
+  },
+};
+
 const uniqueActions = z.array(assistedCatalogEditActionEnum).min(1).max(
   ASSISTED_CATALOG_EDIT_ACTIONS.length,
 ).refine((items) => new Set(items).size === items.length, 'Ações duplicadas não são permitidas.');

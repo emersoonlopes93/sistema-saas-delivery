@@ -1,7 +1,9 @@
 -- ============================================================================
--- MVP-15B.3-C: consented catalog edit sessions and durable before/after audit.
+-- MVP-15B.3-C: consented catalog edit sessions, atomic catalog execution,
+-- idempotency persistence and durable before/after audit in ONE transaction.
 -- Strictly separate from MVP-15B.2 read-only sessions and tokens.
 -- No tenant Auth impersonation, no tenant_memberships for platform users.
+-- Consistent lock order: requests -> sessions -> memberships/sub -> catalog.
 -- ============================================================================
 BEGIN;
 
@@ -57,6 +59,7 @@ CREATE TABLE public.support_assistance_edit_audit (
   before_state jsonb NULL,
   after_state jsonb NULL,
   correlation_id text NOT NULL CHECK (char_length(btrim(correlation_id)) BETWEEN 1 AND 120),
+  idempotency_key text NULL CHECK (idempotency_key IS NULL OR char_length(btrim(idempotency_key)) BETWEEN 8 AND 128),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT assisted_edit_audit_store_fk FOREIGN KEY (tenant_id, store_id)
     REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT
@@ -71,6 +74,93 @@ CREATE INDEX idx_assisted_edit_audit_tenant
 ALTER TABLE public.support_assistance_edit_audit ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.support_assistance_edit_audit FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.support_assistance_edit_audit TO service_role;
+
+CREATE TABLE public.support_assistance_edit_idempotency (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  request_id uuid NOT NULL REFERENCES public.support_assistance_edit_requests(id) ON DELETE RESTRICT,
+  session_id uuid NOT NULL REFERENCES public.support_assistance_edit_sessions(id) ON DELETE RESTRICT,
+  idempotency_key text NOT NULL CHECK (char_length(btrim(idempotency_key)) BETWEEN 8 AND 128),
+  action_code text NOT NULL CHECK (char_length(btrim(action_code)) BETWEEN 3 AND 80),
+  request_hash text NOT NULL CHECK (request_hash ~ '^[0-9a-f]{64}$'),
+  resource_id text NOT NULL CHECK (char_length(btrim(resource_id)) BETWEEN 1 AND 120),
+  response_status integer NOT NULL DEFAULT 200,
+  response_body jsonb NOT NULL,
+  audit_id uuid NOT NULL REFERENCES public.support_assistance_edit_audit(id) ON DELETE RESTRICT,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT assisted_edit_idempotency_unique UNIQUE (request_id, idempotency_key)
+);
+
+CREATE INDEX idx_assisted_edit_idempotency_session
+  ON public.support_assistance_edit_idempotency (session_id, created_at DESC);
+
+ALTER TABLE public.support_assistance_edit_idempotency ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.support_assistance_edit_idempotency FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.support_assistance_edit_idempotency TO service_role;
+
+-- Internal entitlement verification matching EntitlementsService & resolveSubscriptionAccess.
+CREATE FUNCTION public._assert_assisted_catalog_entitlement_locked(
+  p_tenant_id uuid,
+  p_now timestamptz
+)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  v_sub public.subscriptions%ROWTYPE;
+  v_access text;
+  v_modules text[];
+  v_has_catalog boolean := false;
+BEGIN
+  SELECT s.* INTO v_sub
+  FROM public.subscriptions s
+  WHERE s.tenant_id = p_tenant_id AND s.status <> 'canceled'
+  ORDER BY s.created_at DESC
+  LIMIT 1
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
+
+  v_access := CASE v_sub.status
+    WHEN 'active' THEN 'full'
+    WHEN 'trialing' THEN
+      CASE WHEN v_sub.trial_ends_at IS NOT NULL AND p_now > v_sub.trial_ends_at THEN 'restricted' ELSE 'full' END
+    WHEN 'past_due' THEN
+      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND p_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
+    WHEN 'grace' THEN
+      CASE WHEN v_sub.grace_ends_at IS NOT NULL AND p_now <= v_sub.grace_ends_at THEN 'grace' ELSE 'restricted' END
+    ELSE 'blocked'
+  END;
+
+  IF v_access NOT IN ('full', 'grace') THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
+
+  IF v_sub.plan_version_id IS NOT NULL THEN
+    SELECT pv.module_keys INTO v_modules
+    FROM public.plan_versions pv
+    WHERE pv.id = v_sub.plan_version_id;
+  END IF;
+
+  IF v_modules IS NULL OR pg_catalog.cardinality(v_modules) = 0 THEN
+    SELECT pg_catalog.array_agg(m.key) INTO v_modules
+    FROM public.plan_entitlements pe
+    JOIN public.modules m ON m.id = pe.module_id
+    WHERE pe.plan_id = v_sub.plan_id AND m.is_active = true;
+  END IF;
+
+  v_has_catalog := ('catalog' = ANY(COALESCE(v_modules, ARRAY[]::text[])))
+    OR EXISTS (
+      SELECT 1 FROM public.subscription_addons sa
+      WHERE sa.subscription_id = v_sub.id AND sa.status = 'active' AND sa.module_key = 'catalog'
+    );
+
+  IF NOT v_has_catalog THEN
+    RAISE EXCEPTION 'assisted_edit_entitlement_denied' USING ERRCODE = '42501';
+  END IF;
+END;
+$$;
 
 -- 1. Open edit session from an approved, unexpired consent request (no auto-renewal).
 CREATE FUNCTION public.open_assisted_catalog_edit_session_atomic(
@@ -116,7 +206,8 @@ BEGIN
 
   SELECT * INTO v_actor
   FROM public.platform_users pu
-  WHERE pu.id = p_actor_platform_user_id AND pu.status = 'active' AND pu.role = 'platform_owner';
+  WHERE pu.id = p_actor_platform_user_id AND pu.status = 'active' AND pu.role = 'platform_owner'
+  FOR SHARE;
   IF NOT FOUND OR v_actor.user_id = v_req.approved_by_tenant_user_id THEN
     RAISE EXCEPTION 'assisted_edit_actor_denied' USING ERRCODE = '42501';
   END IF;
@@ -126,15 +217,20 @@ BEGIN
        SELECT 1 FROM public.stores st
        WHERE st.tenant_id = v_req.tenant_id AND st.id = v_req.store_id AND st.status = 'active'
      )
-     OR NOT EXISTS (
-       SELECT 1 FROM public.tenant_memberships tm
-       JOIN public.roles rl ON rl.id = tm.role_id
-       WHERE tm.tenant_id = v_req.tenant_id AND tm.user_id = v_req.approved_by_tenant_user_id
-         AND tm.status = 'active' AND rl.code IN ('owner', 'admin')
-     )
   THEN
     RAISE EXCEPTION 'assisted_edit_target_or_approver_invalid' USING ERRCODE = '42501';
   END IF;
+
+  PERFORM 1 FROM public.tenant_memberships tm
+  JOIN public.roles rl ON rl.id = tm.role_id
+  WHERE tm.tenant_id = v_req.tenant_id AND tm.user_id = v_req.approved_by_tenant_user_id
+    AND tm.status = 'active' AND rl.code IN ('owner', 'admin')
+  FOR SHARE OF tm;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'assisted_edit_target_or_approver_invalid' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM public._assert_assisted_catalog_entitlement_locked(v_req.tenant_id, v_now);
 
   v_sess_exp := LEAST(v_now + interval '30 minutes', v_req.expires_at);
   IF v_sess_exp <= v_now THEN
@@ -185,6 +281,8 @@ RETURNS TABLE(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
+  v_sess_id uuid;
+  v_req_id uuid;
   v_sess public.support_assistance_edit_sessions%ROWTYPE;
   v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
@@ -197,20 +295,26 @@ BEGIN
     RAISE EXCEPTION 'invalid_edit_handoff_exchange_input' USING ERRCODE = '22023';
   END IF;
 
-  SELECT * INTO v_sess
+  -- Lookup IDs without lock, then enforce consistent lock order: requests -> sessions.
+  SELECT s.id, s.request_id INTO v_sess_id, v_req_id
   FROM public.support_assistance_edit_sessions s
-  WHERE s.handoff_hash = p_handoff_hash
-  FOR UPDATE;
+  WHERE s.handoff_hash = p_handoff_hash;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'assisted_edit_handoff_invalid_or_consumed' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
+  SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR UPDATE;
   IF NOT FOUND OR v_sess.status <> 'pending' OR v_sess.handoff_consumed_at IS NOT NULL
      OR v_sess.handoff_expires_at <= v_now OR v_sess.session_expires_at <= v_now
   THEN
     RAISE EXCEPTION 'assisted_edit_handoff_invalid_or_consumed' USING ERRCODE = '42501';
   END IF;
 
-  SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_sess.request_id FOR SHARE;
   SELECT * INTO v_actor FROM public.platform_users pu
   WHERE pu.id = v_sess.actor_platform_user_id AND pu.status = 'active' AND pu.role = 'platform_owner'
-    AND (pu.session_revoked_after IS NULL OR pu.session_revoked_after <= v_sess.created_at);
+    AND (pu.session_revoked_after IS NULL OR pu.session_revoked_after <= v_sess.created_at)
+  FOR SHARE;
 
   IF v_req.id IS NULL OR v_req.status <> 'approved' OR v_req.expires_at IS NULL
      OR v_req.expires_at <= v_now OR v_req.revoked_at IS NOT NULL
@@ -220,15 +324,20 @@ BEGIN
        SELECT 1 FROM public.stores st
        WHERE st.tenant_id = v_sess.tenant_id AND st.id = v_sess.store_id AND st.status = 'active'
      )
-     OR NOT EXISTS (
-       SELECT 1 FROM public.tenant_memberships tm
-       JOIN public.roles rl ON rl.id = tm.role_id
-       WHERE tm.tenant_id = v_sess.tenant_id AND tm.user_id = v_sess.approved_by_tenant_user_id
-         AND tm.status = 'active' AND rl.code IN ('owner', 'admin')
-     )
   THEN
     RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
   END IF;
+
+  PERFORM 1 FROM public.tenant_memberships tm
+  JOIN public.roles rl ON rl.id = tm.role_id
+  WHERE tm.tenant_id = v_sess.tenant_id AND tm.user_id = v_sess.approved_by_tenant_user_id
+    AND tm.status = 'active' AND rl.code IN ('owner', 'admin')
+  FOR SHARE OF tm;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id, v_now);
 
   UPDATE public.support_assistance_edit_sessions s
   SET status = 'active', session_token_hash = p_session_token_hash,
@@ -250,8 +359,7 @@ BEGIN
 END;
 $$;
 
--- 3. Authorize active catalog_edit session (context read when p_required_action IS NULL,
---    or specific action check before every catalog mutation).
+-- 3. Authorize active catalog_edit session (context read & read-gateway checks).
 CREATE FUNCTION public.authorize_assisted_catalog_edit_atomic(
   p_session_token_hash text,
   p_required_action text,
@@ -272,6 +380,8 @@ RETURNS TABLE(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
+  v_sess_id uuid;
+  v_req_id uuid;
   v_sess public.support_assistance_edit_sessions%ROWTYPE;
   v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
@@ -284,10 +394,16 @@ BEGIN
     RAISE EXCEPTION 'invalid_edit_authorize_input' USING ERRCODE = '22023';
   END IF;
 
-  SELECT * INTO v_sess
+  SELECT s.id, s.request_id INTO v_sess_id, v_req_id
   FROM public.support_assistance_edit_sessions s
-  WHERE s.session_token_hash = p_session_token_hash
-  FOR SHARE;
+  WHERE s.session_token_hash = p_session_token_hash;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'assisted_edit_session_invalid_or_expired' USING ERRCODE = '42501';
+  END IF;
+
+  -- Consistent lock order: requests -> sessions
+  SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
+  SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR SHARE;
   IF NOT FOUND OR v_sess.status <> 'active' OR v_sess.revoked_at IS NOT NULL
      OR v_sess.session_expires_at <= v_now
   THEN
@@ -298,10 +414,10 @@ BEGIN
     RAISE EXCEPTION 'assisted_edit_action_not_consented' USING ERRCODE = '42501';
   END IF;
 
-  SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_sess.request_id FOR SHARE;
   SELECT * INTO v_actor FROM public.platform_users pu
   WHERE pu.id = v_sess.actor_platform_user_id AND pu.status = 'active' AND pu.role = 'platform_owner'
-    AND (pu.session_revoked_after IS NULL OR pu.session_revoked_after <= v_sess.created_at);
+    AND (pu.session_revoked_after IS NULL OR pu.session_revoked_after <= v_sess.created_at)
+  FOR SHARE;
   SELECT * INTO v_tenant FROM public.tenants t WHERE t.id = v_sess.tenant_id AND t.status = 'active';
 
   IF v_req.id IS NULL OR v_req.status <> 'approved' OR v_req.expires_at IS NULL
@@ -312,15 +428,20 @@ BEGIN
        SELECT 1 FROM public.stores st
        WHERE st.tenant_id = v_sess.tenant_id AND st.id = v_sess.store_id AND st.status = 'active'
      )
-     OR NOT EXISTS (
-       SELECT 1 FROM public.tenant_memberships tm
-       JOIN public.roles rl ON rl.id = tm.role_id
-       WHERE tm.tenant_id = v_sess.tenant_id AND tm.user_id = v_sess.approved_by_tenant_user_id
-         AND tm.status = 'active' AND rl.code IN ('owner', 'admin')
-     )
   THEN
     RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
   END IF;
+
+  PERFORM 1 FROM public.tenant_memberships tm
+  JOIN public.roles rl ON rl.id = tm.role_id
+  WHERE tm.tenant_id = v_sess.tenant_id AND tm.user_id = v_sess.approved_by_tenant_user_id
+    AND tm.status = 'active' AND rl.code IN ('owner', 'admin')
+  FOR SHARE OF tm;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id, v_now);
 
   RETURN QUERY SELECT v_sess.id, v_sess.request_id, v_sess.tenant_id, v_tenant.name, v_tenant.slug,
                       v_sess.store_id, v_sess.actor_platform_user_id, v_sess.approved_by_tenant_user_id,
@@ -328,45 +449,715 @@ BEGIN
 END;
 $$;
 
--- 4. Durable before/after audit record in both edit audit and platform_audit_logs.
-CREATE FUNCTION public.record_assisted_catalog_edit_audit_atomic(
-  p_session_id uuid,
+-- 4. Single ACID transaction: lock & revalidate consent, actor, approver, tenant,
+--    store, entitlement, idempotency key, target catalog row(s), mutate catalog
+--    preserving invariants & protected fields, and record before/after audit.
+CREATE FUNCTION public.execute_assisted_catalog_edit_atomic(
+  p_session_token_hash text,
+  p_idempotency_key text,
+  p_request_hash text,
   p_action_code text,
-  p_resource_type text,
-  p_resource_id text,
-  p_before_state jsonb,
-  p_after_state jsonb,
+  p_target_id uuid,
+  p_payload jsonb,
   p_correlation_id text
 )
-RETURNS uuid
+RETURNS TABLE(
+  audit_id uuid,
+  resource_id text,
+  response_body jsonb,
+  idempotent_replay boolean
+)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
+  v_sess_id uuid;
+  v_req_id uuid;
   v_sess public.support_assistance_edit_sessions%ROWTYPE;
+  v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
+  v_idem public.support_assistance_edit_idempotency%ROWTYPE;
+  v_now timestamptz := clock_timestamp();
+  v_allowed constant text[] := ARRAY[
+    'catalog.category.create','catalog.category.update','catalog.product.create',
+    'catalog.product.update','catalog.variant.create','catalog.variant.update',
+    'catalog.modifier_group.create','catalog.modifier_group.update',
+    'catalog.modifier_option.create','catalog.modifier_option.update',
+    'catalog.image.upload','catalog.image.remove'
+  ]::text[];
+  v_payload jsonb := COALESCE(p_payload, '{}'::jsonb);
+  v_expected_ts timestamptz;
+  v_cat public.catalog_categories%ROWTYPE;
+  v_cat_after public.catalog_categories%ROWTYPE;
+  v_prod public.catalog_products%ROWTYPE;
+  v_prod_after public.catalog_products%ROWTYPE;
+  v_var public.catalog_variants%ROWTYPE;
+  v_var_after public.catalog_variants%ROWTYPE;
+  v_grp public.catalog_modifier_groups%ROWTYPE;
+  v_grp_after public.catalog_modifier_groups%ROWTYPE;
+  v_opt public.catalog_modifier_options%ROWTYPE;
+  v_opt_after public.catalog_modifier_options%ROWTYPE;
+  v_code text;
+  v_cat_id uuid;
+  v_prod_id uuid;
+  v_staged_path text;
+  v_resource_type text;
+  v_resource_id text;
+  v_before jsonb := NULL;
+  v_after jsonb := NULL;
+  v_resp jsonb := NULL;
   v_audit_id uuid;
 BEGIN
-  IF p_session_id IS NULL OR p_action_code IS NULL OR p_resource_type IS NULL
-     OR p_resource_id IS NULL OR p_correlation_id IS NULL
-     OR char_length(btrim(p_correlation_id)) NOT BETWEEN 1 AND 120
+  IF p_session_token_hash IS NULL OR p_session_token_hash !~ '^[0-9a-f]{64}$'
+     OR p_idempotency_key IS NULL OR char_length(btrim(p_idempotency_key)) NOT BETWEEN 8 AND 128
+     OR p_request_hash IS NULL OR p_request_hash !~ '^[0-9a-f]{64}$'
+     OR p_action_code IS NULL OR NOT (p_action_code = ANY(v_allowed))
+     OR p_correlation_id IS NULL OR char_length(btrim(p_correlation_id)) NOT BETWEEN 1 AND 120
+     OR pg_catalog.jsonb_typeof(v_payload) <> 'object'
   THEN
-    RAISE EXCEPTION 'invalid_edit_audit_input' USING ERRCODE = '22023';
+    RAISE EXCEPTION 'invalid_assisted_edit_execution_input' USING ERRCODE = '22023';
   END IF;
 
-  SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = p_session_id;
+  -- Lookup IDs without lock, then enforce strict lock order:
+  -- requests -> sessions -> memberships/subscription -> advisory idempotency -> catalog tables.
+  SELECT s.id, s.request_id INTO v_sess_id, v_req_id
+  FROM public.support_assistance_edit_sessions s
+  WHERE s.session_token_hash = p_session_token_hash;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'assisted_edit_session_not_found' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'assisted_edit_session_invalid_or_expired' USING ERRCODE = '42501';
   END IF;
-  SELECT * INTO v_actor FROM public.platform_users pu WHERE pu.id = v_sess.actor_platform_user_id;
+
+  SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
+  SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR SHARE;
+  IF NOT FOUND OR v_sess.status <> 'active' OR v_sess.revoked_at IS NOT NULL
+     OR v_sess.session_expires_at <= v_now
+  THEN
+    RAISE EXCEPTION 'assisted_edit_session_invalid_or_expired' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT (p_action_code = ANY(v_sess.granted_actions))
+     OR v_req.id IS NULL OR NOT (p_action_code = ANY(v_req.approved_actions))
+  THEN
+    RAISE EXCEPTION 'assisted_edit_action_not_consented' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_actor FROM public.platform_users pu
+  WHERE pu.id = v_sess.actor_platform_user_id AND pu.status = 'active' AND pu.role = 'platform_owner'
+    AND (pu.session_revoked_after IS NULL OR pu.session_revoked_after <= v_sess.created_at)
+  FOR SHARE;
+
+  IF v_req.status <> 'approved' OR v_req.expires_at IS NULL OR v_req.expires_at <= v_now
+     OR v_req.revoked_at IS NOT NULL
+     OR v_req.tenant_shared_catalog_impact_acknowledged IS DISTINCT FROM true
+     OR v_actor.id IS NULL OR v_actor.user_id = v_sess.approved_by_tenant_user_id
+     OR NOT EXISTS (SELECT 1 FROM public.tenants t WHERE t.id = v_sess.tenant_id AND t.status = 'active')
+     OR NOT EXISTS (
+       SELECT 1 FROM public.stores st
+       WHERE st.tenant_id = v_sess.tenant_id AND st.id = v_sess.store_id AND st.status = 'active'
+     )
+  THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM 1 FROM public.tenant_memberships tm
+  JOIN public.roles rl ON rl.id = tm.role_id
+  WHERE tm.tenant_id = v_sess.tenant_id AND tm.user_id = v_sess.approved_by_tenant_user_id
+    AND tm.status = 'active' AND rl.code IN ('owner', 'admin')
+  FOR SHARE OF tm;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'assisted_edit_session_not_authorized' USING ERRCODE = '42501';
+  END IF;
+
+  PERFORM public._assert_assisted_catalog_entitlement_locked(v_sess.tenant_id, v_now);
+
+  -- Serialize concurrent identical idempotency retries on the same consent request.
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtext(v_req.id::text),
+    pg_catalog.hashtext(btrim(p_idempotency_key))
+  );
+
+  SELECT * INTO v_idem
+  FROM public.support_assistance_edit_idempotency i
+  WHERE i.request_id = v_req.id AND i.idempotency_key = btrim(p_idempotency_key);
+  IF FOUND THEN
+    IF v_idem.request_hash <> p_request_hash OR v_idem.action_code <> p_action_code THEN
+      RAISE EXCEPTION 'idempotency_key_reused' USING ERRCODE = '23505';
+    END IF;
+    RETURN QUERY SELECT v_idem.audit_id, v_idem.resource_id, v_idem.response_body, true;
+    RETURN;
+  END IF;
+
+  -- Execute strictly allowlisted catalog mutation inside this same transaction.
+  IF p_action_code = 'catalog.category.create' THEN
+    v_resource_type := 'catalog_categories';
+    INSERT INTO public.catalog_categories(tenant_id, name, slug, description, position, active)
+    VALUES (
+      v_sess.tenant_id,
+      btrim(v_payload->>'name'),
+      v_payload->>'slug',
+      CASE WHEN v_payload ? 'description' THEN NULLIF(v_payload->>'description', '') ELSE NULL END,
+      COALESCE((v_payload->>'position')::integer, 0),
+      COALESCE((v_payload->>'active')::boolean, true)
+    )
+    RETURNING * INTO v_cat_after;
+    v_resource_id := v_cat_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_cat_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.category.update' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_categories';
+    SELECT * INTO v_cat FROM public.catalog_categories c
+    WHERE c.tenant_id = v_sess.tenant_id AND c.id = p_target_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_resource_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NULL THEN
+      RAISE EXCEPTION 'expected_updated_at_required' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+    EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+      RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+    END;
+    IF v_cat.updated_at IS DISTINCT FROM v_expected_ts THEN
+      RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
+    END IF;
+
+    IF v_payload ? 'active' AND v_payload->'active' IS DISTINCT FROM 'null'::jsonb
+       AND (v_payload->>'active')::boolean IS DISTINCT FROM v_cat.active THEN
+      RAISE EXCEPTION 'assisted_edit_protected_field_active' USING ERRCODE = '42501';
+    END IF;
+
+    v_before := pg_catalog.to_jsonb(v_cat);
+    UPDATE public.catalog_categories c
+    SET name = btrim(v_payload->>'name'),
+        slug = v_payload->>'slug',
+        description = CASE WHEN v_payload ? 'description' THEN v_payload->>'description' ELSE c.description END,
+        position = COALESCE((v_payload->>'position')::integer, c.position)
+    WHERE c.tenant_id = v_sess.tenant_id AND c.id = p_target_id
+    RETURNING * INTO v_cat_after;
+    v_resource_id := v_cat_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_cat_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.product.create' THEN
+    v_resource_type := 'catalog_products';
+    IF v_payload ? 'status' AND v_payload->'status' IS DISTINCT FROM 'null'::jsonb
+       AND v_payload->>'status' <> 'draft' THEN
+      RAISE EXCEPTION 'product_create_must_be_draft' USING ERRCODE = '22023';
+    END IF;
+    IF v_payload ? 'image_path' AND v_payload->'image_path' IS DISTINCT FROM 'null'::jsonb THEN
+      RAISE EXCEPTION 'assisted_edit_protected_field_image' USING ERRCODE = '42501';
+    END IF;
+    BEGIN
+      v_cat_id := (v_payload->>'category_id')::uuid;
+      v_prod_id := NULLIF(btrim(COALESCE(v_payload->>'id', '')), '')::uuid;
+    EXCEPTION WHEN invalid_text_representation THEN
+      RAISE EXCEPTION 'invalid_catalog_uuid' USING ERRCODE = '22023';
+    END;
+    IF v_cat_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_catalog_uuid' USING ERRCODE = '22023';
+    END IF;
+
+    SELECT * INTO v_cat FROM public.catalog_categories c
+    WHERE c.tenant_id = v_sess.tenant_id AND c.id = v_cat_id FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_category_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF v_prod_id IS NOT NULL THEN
+      SELECT * INTO v_prod FROM public.catalog_products p WHERE p.id = v_prod_id FOR UPDATE;
+      IF FOUND THEN
+        IF v_prod.tenant_id IS DISTINCT FROM v_sess.tenant_id THEN
+          RAISE EXCEPTION 'product_id_unavailable' USING ERRCODE = '23505';
+        END IF;
+        IF btrim(v_prod.name) = btrim(v_payload->>'name') AND v_prod.category_id = v_cat_id THEN
+          v_prod_after := v_prod;
+          v_before := pg_catalog.to_jsonb(v_prod);
+        ELSE
+          RAISE EXCEPTION 'product_id_conflict' USING ERRCODE = '23505';
+        END IF;
+      END IF;
+    END IF;
+
+    IF v_prod_after.id IS NULL THEN
+      v_code := NULLIF(btrim(COALESCE(v_payload->>'internal_code', '')), '');
+      IF v_code IS NOT NULL THEN
+        IF EXISTS (
+          SELECT 1 FROM public.catalog_products p
+          WHERE p.tenant_id = v_sess.tenant_id
+            AND pg_catalog.lower(btrim(p.internal_code)) = pg_catalog.lower(v_code)
+            AND p.id IS DISTINCT FROM v_prod_id
+        ) OR EXISTS (
+          SELECT 1 FROM public.catalog_variants v
+          WHERE v.tenant_id = v_sess.tenant_id
+            AND pg_catalog.lower(btrim(v.sku)) = pg_catalog.lower(v_code)
+            AND v.product_id IS DISTINCT FROM v_prod_id
+        ) THEN
+          RAISE EXCEPTION 'duplicate_catalog_code' USING ERRCODE = '23505';
+        END IF;
+      END IF;
+
+      INSERT INTO public.catalog_products(
+        id, tenant_id, category_id, name, description, internal_code, status, position
+      ) VALUES (
+        COALESCE(v_prod_id, gen_random_uuid()),
+        v_sess.tenant_id,
+        v_cat_id,
+        btrim(v_payload->>'name'),
+        CASE WHEN v_payload ? 'description' THEN v_payload->>'description' ELSE NULL END,
+        v_code,
+        'draft',
+        COALESCE((v_payload->>'position')::integer, 0)
+      )
+      RETURNING * INTO v_prod_after;
+    END IF;
+
+    v_resource_id := v_prod_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_prod_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.product.update' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    IF v_payload ? 'image_path' AND v_payload->'image_path' IS DISTINCT FROM 'null'::jsonb THEN
+      RAISE EXCEPTION 'assisted_edit_protected_field_image' USING ERRCODE = '42501';
+    END IF;
+    v_resource_type := 'catalog_products';
+    BEGIN
+      v_cat_id := (v_payload->>'category_id')::uuid;
+    EXCEPTION WHEN invalid_text_representation THEN
+      RAISE EXCEPTION 'invalid_catalog_uuid' USING ERRCODE = '22023';
+    END;
+
+    -- Deterministic lock order: catalog_categories (FOR SHARE) before catalog_products (FOR UPDATE)
+    SELECT * INTO v_cat FROM public.catalog_categories c
+    WHERE c.tenant_id = v_sess.tenant_id AND c.id = v_cat_id FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_category_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    SELECT * INTO v_prod FROM public.catalog_products p
+    WHERE p.tenant_id = v_sess.tenant_id AND p.id = p_target_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_resource_not_found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_prod.status = 'archived' THEN
+      RAISE EXCEPTION 'archived_product_immutable' USING ERRCODE = '22023';
+    END IF;
+
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NULL THEN
+      RAISE EXCEPTION 'expected_updated_at_required' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+    EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+      RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+    END;
+    IF v_prod.updated_at IS DISTINCT FROM v_expected_ts THEN
+      RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
+    END IF;
+
+    IF v_payload ? 'status' AND v_payload->'status' IS DISTINCT FROM 'null'::jsonb
+       AND v_payload->>'status' IS DISTINCT FROM v_prod.status THEN
+      RAISE EXCEPTION 'assisted_edit_status_change_forbidden' USING ERRCODE = '42501';
+    END IF;
+
+    IF v_prod.status = 'active' AND v_cat_id IS DISTINCT FROM v_prod.category_id AND NOT v_cat.active THEN
+      RAISE EXCEPTION 'inactive_category_for_active_product' USING ERRCODE = '22023';
+    END IF;
+
+    IF v_payload ? 'internal_code' THEN
+      v_code := NULLIF(btrim(COALESCE(v_payload->>'internal_code', '')), '');
+      IF v_code IS NOT NULL THEN
+        IF EXISTS (
+          SELECT 1 FROM public.catalog_products p
+          WHERE p.tenant_id = v_sess.tenant_id
+            AND pg_catalog.lower(btrim(p.internal_code)) = pg_catalog.lower(v_code)
+            AND p.id <> p_target_id
+        ) OR EXISTS (
+          SELECT 1 FROM public.catalog_variants v
+          WHERE v.tenant_id = v_sess.tenant_id
+            AND pg_catalog.lower(btrim(v.sku)) = pg_catalog.lower(v_code)
+            AND v.product_id <> p_target_id
+        ) THEN
+          RAISE EXCEPTION 'duplicate_catalog_code' USING ERRCODE = '23505';
+        END IF;
+      END IF;
+    ELSE
+      v_code := v_prod.internal_code;
+    END IF;
+
+    v_before := pg_catalog.to_jsonb(v_prod);
+    UPDATE public.catalog_products p
+    SET name = btrim(v_payload->>'name'),
+        category_id = v_cat_id,
+        description = CASE WHEN v_payload ? 'description' THEN v_payload->>'description' ELSE p.description END,
+        internal_code = v_code,
+        position = COALESCE((v_payload->>'position')::integer, p.position)
+    WHERE p.tenant_id = v_sess.tenant_id AND p.id = p_target_id
+    RETURNING * INTO v_prod_after;
+    v_resource_id := v_prod_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_prod_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.variant.create' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_variants';
+    SELECT * INTO v_prod FROM public.catalog_products p
+    WHERE p.tenant_id = v_sess.tenant_id AND p.id = p_target_id FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_product_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    v_code := NULLIF(btrim(COALESCE(v_payload->>'sku', '')), '');
+    IF v_code IS NOT NULL THEN
+      IF EXISTS (
+        SELECT 1 FROM public.catalog_variants v
+        WHERE v.tenant_id = v_sess.tenant_id
+          AND pg_catalog.lower(btrim(v.sku)) = pg_catalog.lower(v_code)
+      ) OR EXISTS (
+        SELECT 1 FROM public.catalog_products p
+        WHERE p.tenant_id = v_sess.tenant_id
+          AND pg_catalog.lower(btrim(p.internal_code)) = pg_catalog.lower(v_code)
+          AND p.id <> p_target_id
+      ) THEN
+        RAISE EXCEPTION 'duplicate_catalog_code' USING ERRCODE = '23505';
+      END IF;
+    END IF;
+
+    INSERT INTO public.catalog_variants(tenant_id, product_id, name, sku, price_cents, active, position)
+    VALUES (
+      v_sess.tenant_id,
+      p_target_id,
+      btrim(v_payload->>'name'),
+      v_code,
+      (v_payload->>'price_cents')::integer,
+      COALESCE((v_payload->>'active')::boolean, true),
+      COALESCE((v_payload->>'position')::integer, 0)
+    )
+    RETURNING * INTO v_var_after;
+    v_resource_id := v_var_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_var_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.variant.update' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_variants';
+    SELECT * INTO v_var FROM public.catalog_variants v
+    WHERE v.tenant_id = v_sess.tenant_id AND v.id = p_target_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_resource_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NULL THEN
+      RAISE EXCEPTION 'expected_updated_at_required' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+    EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+      RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+    END;
+    IF v_var.updated_at IS DISTINCT FROM v_expected_ts THEN
+      RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
+    END IF;
+
+    IF v_payload ? 'active' AND v_payload->'active' IS DISTINCT FROM 'null'::jsonb
+       AND (v_payload->>'active')::boolean IS DISTINCT FROM v_var.active THEN
+      RAISE EXCEPTION 'assisted_edit_protected_field_active' USING ERRCODE = '42501';
+    END IF;
+
+    IF v_payload ? 'sku' THEN
+      v_code := NULLIF(btrim(COALESCE(v_payload->>'sku', '')), '');
+      IF v_code IS NOT NULL THEN
+        IF EXISTS (
+          SELECT 1 FROM public.catalog_variants v
+          WHERE v.tenant_id = v_sess.tenant_id
+            AND pg_catalog.lower(btrim(v.sku)) = pg_catalog.lower(v_code)
+            AND v.id <> p_target_id
+        ) OR EXISTS (
+          SELECT 1 FROM public.catalog_products p
+          WHERE p.tenant_id = v_sess.tenant_id
+            AND pg_catalog.lower(btrim(p.internal_code)) = pg_catalog.lower(v_code)
+            AND p.id <> v_var.product_id
+        ) THEN
+          RAISE EXCEPTION 'duplicate_catalog_code' USING ERRCODE = '23505';
+        END IF;
+      END IF;
+    ELSE
+      v_code := v_var.sku;
+    END IF;
+
+    v_before := pg_catalog.to_jsonb(v_var);
+    UPDATE public.catalog_variants v
+    SET name = btrim(v_payload->>'name'),
+        sku = v_code,
+        price_cents = (v_payload->>'price_cents')::integer,
+        position = COALESCE((v_payload->>'position')::integer, v.position)
+    WHERE v.tenant_id = v_sess.tenant_id AND v.id = p_target_id
+    RETURNING * INTO v_var_after;
+    v_resource_id := v_var_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_var_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.modifier_group.create' THEN
+    v_resource_type := 'catalog_modifier_groups';
+    INSERT INTO public.catalog_modifier_groups(
+      tenant_id, name, description, min_quantity, max_quantity, free_quantity, max_per_option, active, position
+    ) VALUES (
+      v_sess.tenant_id,
+      btrim(v_payload->>'name'),
+      CASE WHEN v_payload ? 'description' THEN v_payload->>'description' ELSE NULL END,
+      (v_payload->>'min_quantity')::integer,
+      (v_payload->>'max_quantity')::integer,
+      (v_payload->>'free_quantity')::integer,
+      (v_payload->>'max_per_option')::integer,
+      COALESCE((v_payload->>'active')::boolean, true),
+      COALESCE((v_payload->>'position')::integer, 0)
+    )
+    RETURNING * INTO v_grp_after;
+    v_resource_id := v_grp_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_grp_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.modifier_group.update' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_modifier_groups';
+    SELECT * INTO v_grp FROM public.catalog_modifier_groups g
+    WHERE g.tenant_id = v_sess.tenant_id AND g.id = p_target_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_resource_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NULL THEN
+      RAISE EXCEPTION 'expected_updated_at_required' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+    EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+      RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+    END;
+    IF v_grp.updated_at IS DISTINCT FROM v_expected_ts THEN
+      RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
+    END IF;
+
+    IF v_payload ? 'active' AND v_payload->'active' IS DISTINCT FROM 'null'::jsonb
+       AND (v_payload->>'active')::boolean IS DISTINCT FROM v_grp.active THEN
+      RAISE EXCEPTION 'assisted_edit_protected_field_active' USING ERRCODE = '42501';
+    END IF;
+
+    v_before := pg_catalog.to_jsonb(v_grp);
+    UPDATE public.catalog_modifier_groups g
+    SET name = btrim(v_payload->>'name'),
+        description = CASE WHEN v_payload ? 'description' THEN v_payload->>'description' ELSE g.description END,
+        min_quantity = (v_payload->>'min_quantity')::integer,
+        max_quantity = (v_payload->>'max_quantity')::integer,
+        free_quantity = (v_payload->>'free_quantity')::integer,
+        max_per_option = (v_payload->>'max_per_option')::integer,
+        position = COALESCE((v_payload->>'position')::integer, g.position)
+    WHERE g.tenant_id = v_sess.tenant_id AND g.id = p_target_id
+    RETURNING * INTO v_grp_after;
+    v_resource_id := v_grp_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_grp_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.modifier_option.create' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_modifier_options';
+    SELECT * INTO v_grp FROM public.catalog_modifier_groups g
+    WHERE g.tenant_id = v_sess.tenant_id AND g.id = p_target_id FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_modifier_group_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    INSERT INTO public.catalog_modifier_options(
+      tenant_id, group_id, name, description, price_cents, max_quantity, active, position
+    ) VALUES (
+      v_sess.tenant_id,
+      p_target_id,
+      btrim(v_payload->>'name'),
+      CASE WHEN v_payload ? 'description' THEN v_payload->>'description' ELSE NULL END,
+      (v_payload->>'price_cents')::integer,
+      CASE WHEN v_payload ? 'max_quantity' AND v_payload->'max_quantity' IS DISTINCT FROM 'null'::jsonb
+        THEN (v_payload->>'max_quantity')::integer ELSE NULL END,
+      COALESCE((v_payload->>'active')::boolean, true),
+      COALESCE((v_payload->>'position')::integer, 0)
+    )
+    RETURNING * INTO v_opt_after;
+    v_resource_id := v_opt_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_opt_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.modifier_option.update' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_modifier_options';
+    SELECT * INTO v_opt FROM public.catalog_modifier_options o
+    WHERE o.tenant_id = v_sess.tenant_id AND o.id = p_target_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_resource_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NULL THEN
+      RAISE EXCEPTION 'expected_updated_at_required' USING ERRCODE = '22023';
+    END IF;
+    BEGIN
+      v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+    EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+      RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+    END;
+    IF v_opt.updated_at IS DISTINCT FROM v_expected_ts THEN
+      RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
+    END IF;
+
+    IF v_payload ? 'active' AND v_payload->'active' IS DISTINCT FROM 'null'::jsonb
+       AND (v_payload->>'active')::boolean IS DISTINCT FROM v_opt.active THEN
+      RAISE EXCEPTION 'assisted_edit_protected_field_active' USING ERRCODE = '42501';
+    END IF;
+
+    v_before := pg_catalog.to_jsonb(v_opt);
+    UPDATE public.catalog_modifier_options o
+    SET name = btrim(v_payload->>'name'),
+        description = CASE WHEN v_payload ? 'description' THEN v_payload->>'description' ELSE o.description END,
+        price_cents = (v_payload->>'price_cents')::integer,
+        max_quantity = CASE
+          WHEN v_payload ? 'max_quantity' AND v_payload->'max_quantity' IS DISTINCT FROM 'null'::jsonb
+            THEN (v_payload->>'max_quantity')::integer
+          WHEN v_payload ? 'max_quantity' THEN NULL
+          ELSE o.max_quantity
+        END,
+        position = COALESCE((v_payload->>'position')::integer, o.position)
+    WHERE o.tenant_id = v_sess.tenant_id AND o.id = p_target_id
+    RETURNING * INTO v_opt_after;
+    v_resource_id := v_opt_after.id::text;
+    v_after := pg_catalog.to_jsonb(v_opt_after);
+    v_resp := v_after;
+
+  ELSIF p_action_code = 'catalog.image.upload' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_products';
+    v_staged_path := NULLIF(btrim(COALESCE(v_payload->>'stagedPath', '')), '');
+    IF v_staged_path IS NULL
+       OR v_staged_path !~ ('^' || v_sess.tenant_id::text || '/' || p_target_id::text || '/[0-9a-f-]{36}\.(png|jpg|webp)$')
+    THEN
+      RAISE EXCEPTION 'invalid_staged_image_path' USING ERRCODE = '22023';
+    END IF;
+
+    SELECT * INTO v_prod FROM public.catalog_products p
+    WHERE p.tenant_id = v_sess.tenant_id AND p.id = p_target_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_resource_not_found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_prod.status = 'archived' THEN
+      RAISE EXCEPTION 'archived_product_immutable' USING ERRCODE = '22023';
+    END IF;
+
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NOT NULL THEN
+      BEGIN
+        v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+      EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+        RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+      END;
+      IF v_prod.updated_at IS DISTINCT FROM v_expected_ts THEN
+        RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
+      END IF;
+    END IF;
+
+    -- Confirm the staged object was registered in outbox before binding it to product.
+    IF NOT EXISTS (
+      SELECT 1 FROM public.catalog_image_cleanup ic
+      WHERE ic.tenant_id = v_sess.tenant_id AND ic.object_path = v_staged_path AND ic.state = 'pending'
+    ) THEN
+      RAISE EXCEPTION 'staged_image_not_registered' USING ERRCODE = '22023';
+    END IF;
+
+    v_before := pg_catalog.jsonb_build_object('image_path', v_prod.image_path);
+    -- Note: AFTER UPDATE trigger catalog_image_cleanup_enqueue atomically queues v_prod.image_path.
+    UPDATE public.catalog_products p
+    SET image_path = v_staged_path
+    WHERE p.tenant_id = v_sess.tenant_id AND p.id = p_target_id
+    RETURNING * INTO v_prod_after;
+
+    UPDATE public.catalog_image_cleanup ic
+    SET state = 'completed', updated_at = v_now
+    WHERE ic.tenant_id = v_sess.tenant_id AND ic.object_path = v_staged_path AND ic.state = 'pending';
+
+    v_resource_id := v_prod_after.id::text;
+    v_after := pg_catalog.jsonb_build_object('image_path', v_staged_path);
+    v_resp := pg_catalog.jsonb_build_object(
+      'uploaded', true,
+      'imagePath', v_staged_path,
+      'previousImagePath', v_prod.image_path,
+      'updated_at', v_prod_after.updated_at
+    );
+
+  ELSIF p_action_code = 'catalog.image.remove' THEN
+    IF p_target_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_target_id' USING ERRCODE = '22023';
+    END IF;
+    v_resource_type := 'catalog_products';
+    SELECT * INTO v_prod FROM public.catalog_products p
+    WHERE p.tenant_id = v_sess.tenant_id AND p.id = p_target_id FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'catalog_resource_not_found' USING ERRCODE = 'P0002';
+    END IF;
+    IF v_prod.status = 'archived' THEN
+      RAISE EXCEPTION 'archived_product_immutable' USING ERRCODE = '22023';
+    END IF;
+
+    IF NULLIF(btrim(COALESCE(v_payload->>'expectedUpdatedAt', '')), '') IS NOT NULL THEN
+      BEGIN
+        v_expected_ts := (v_payload->>'expectedUpdatedAt')::timestamptz;
+      EXCEPTION WHEN invalid_text_representation OR datetime_field_overflow THEN
+        RAISE EXCEPTION 'invalid_expected_updated_at' USING ERRCODE = '22023';
+      END;
+      IF v_prod.updated_at IS DISTINCT FROM v_expected_ts THEN
+        RAISE EXCEPTION 'optimistic_concurrency_conflict' USING ERRCODE = 'P0409';
+      END IF;
+    END IF;
+
+    v_before := pg_catalog.jsonb_build_object('image_path', v_prod.image_path);
+    IF v_prod.image_path IS NOT NULL THEN
+      UPDATE public.catalog_products p
+      SET image_path = NULL
+      WHERE p.tenant_id = v_sess.tenant_id AND p.id = p_target_id
+      RETURNING * INTO v_prod_after;
+    ELSE
+      v_prod_after := v_prod;
+    END IF;
+
+    v_resource_id := v_prod_after.id::text;
+    v_after := pg_catalog.jsonb_build_object('image_path', NULL);
+    v_resp := pg_catalog.jsonb_build_object(
+      'removed', true,
+      'previousImagePath', v_prod.image_path,
+      'updated_at', v_prod_after.updated_at
+    );
+  END IF;
 
   INSERT INTO public.support_assistance_edit_audit(
     session_id, request_id, tenant_id, store_id, actor_platform_user_id,
     approved_by_tenant_user_id, action_code, resource_type, resource_id,
-    before_state, after_state, correlation_id
+    before_state, after_state, correlation_id, idempotency_key
   ) VALUES (
     v_sess.id, v_sess.request_id, v_sess.tenant_id, v_sess.store_id, v_sess.actor_platform_user_id,
-    v_sess.approved_by_tenant_user_id, p_action_code, p_resource_type, p_resource_id,
-    p_before_state, p_after_state, p_correlation_id
+    v_sess.approved_by_tenant_user_id, p_action_code, v_resource_type, v_resource_id,
+    v_before, v_after, p_correlation_id, btrim(p_idempotency_key)
   )
   RETURNING id INTO v_audit_id;
 
@@ -375,15 +1166,24 @@ BEGIN
     entity_id, tenant_id, store_id, correlation_id, reason, before_state, after_state
   ) VALUES (
     v_actor.id, v_actor.user_id, v_actor.role, 'ASSISTED_CATALOG_EDIT_MUTATION',
-    p_resource_type, p_resource_id, v_sess.tenant_id, v_sess.store_id, p_correlation_id,
-    p_action_code, p_before_state,
+    v_resource_type, v_resource_id, v_sess.tenant_id, v_sess.store_id, p_correlation_id,
+    p_action_code, v_before,
     pg_catalog.jsonb_build_object(
       'auditId', v_audit_id, 'sessionId', v_sess.id, 'requestId', v_sess.request_id,
-      'approvedByTenantUserId', v_sess.approved_by_tenant_user_id, 'state', p_after_state
+      'approvedByTenantUserId', v_sess.approved_by_tenant_user_id,
+      'idempotencyKey', btrim(p_idempotency_key), 'state', v_after
     )
   );
 
-  RETURN v_audit_id;
+  INSERT INTO public.support_assistance_edit_idempotency(
+    request_id, session_id, idempotency_key, action_code, request_hash,
+    resource_id, response_status, response_body, audit_id
+  ) VALUES (
+    v_req.id, v_sess.id, btrim(p_idempotency_key), p_action_code, p_request_hash,
+    v_resource_id, 200, v_resp, v_audit_id
+  );
+
+  RETURN QUERY SELECT v_audit_id, v_resource_id, v_resp, false;
 END;
 $$;
 
@@ -399,7 +1199,10 @@ RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
+  v_sess_id uuid;
+  v_req_id uuid;
   v_sess public.support_assistance_edit_sessions%ROWTYPE;
+  v_req public.support_assistance_edit_requests%ROWTYPE;
   v_actor public.platform_users%ROWTYPE;
   v_now timestamptz := clock_timestamp();
 BEGIN
@@ -411,16 +1214,22 @@ BEGIN
   END IF;
 
   IF p_session_token_hash IS NOT NULL THEN
-    SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s
-    WHERE s.session_token_hash = p_session_token_hash FOR UPDATE;
+    SELECT s.id, s.request_id INTO v_sess_id, v_req_id
+    FROM public.support_assistance_edit_sessions s
+    WHERE s.session_token_hash = p_session_token_hash;
   ELSE
-    SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s
-    WHERE s.id = p_session_id AND s.actor_platform_user_id = p_actor_platform_user_id FOR UPDATE;
+    SELECT s.id, s.request_id INTO v_sess_id, v_req_id
+    FROM public.support_assistance_edit_sessions s
+    WHERE s.id = p_session_id AND s.actor_platform_user_id = p_actor_platform_user_id;
   END IF;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'assisted_edit_session_not_found' USING ERRCODE = '42501';
   END IF;
+
+  -- Consistent lock order: requests -> sessions
+  SELECT * INTO v_req FROM public.support_assistance_edit_requests r WHERE r.id = v_req_id FOR SHARE;
+  SELECT * INTO v_sess FROM public.support_assistance_edit_sessions s WHERE s.id = v_sess_id FOR UPDATE;
   IF v_sess.status = 'revoked' THEN
     RETURN true;
   END IF;
@@ -445,13 +1254,15 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public._assert_assisted_catalog_entitlement_locked(uuid,timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.open_assisted_catalog_edit_session_atomic(uuid,uuid,text,text)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.exchange_assisted_catalog_edit_handoff_atomic(text,text,text)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.authorize_assisted_catalog_edit_atomic(text,text,text)
   FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.record_assisted_catalog_edit_audit_atomic(uuid,text,text,text,jsonb,jsonb,text)
+REVOKE ALL ON FUNCTION public.execute_assisted_catalog_edit_atomic(text,text,text,text,uuid,jsonb,text)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.revoke_assisted_catalog_edit_session_atomic(uuid,text,uuid,text,text)
   FROM PUBLIC, anon, authenticated;
@@ -459,7 +1270,7 @@ REVOKE ALL ON FUNCTION public.revoke_assisted_catalog_edit_session_atomic(uuid,t
 GRANT EXECUTE ON FUNCTION public.open_assisted_catalog_edit_session_atomic(uuid,uuid,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.exchange_assisted_catalog_edit_handoff_atomic(text,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.authorize_assisted_catalog_edit_atomic(text,text,text) TO service_role;
-GRANT EXECUTE ON FUNCTION public.record_assisted_catalog_edit_audit_atomic(uuid,text,text,text,jsonb,jsonb,text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.execute_assisted_catalog_edit_atomic(text,text,text,text,uuid,jsonb,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.revoke_assisted_catalog_edit_session_atomic(uuid,text,uuid,text,text) TO service_role;
 
 COMMIT;

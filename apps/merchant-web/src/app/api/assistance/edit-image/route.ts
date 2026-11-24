@@ -11,14 +11,24 @@ export async function POST(request: NextRequest) {
   }
   const token = (await cookies()).get(ASSISTANCE_EDIT_COOKIE)?.value;
   if (!token) return NextResponse.json({ message: 'Sessão de edição ausente.' }, { status: 401, headers: noStoreHeaders() });
+  const idempotencyKey = request.headers.get('x-idempotency-key')?.trim() || '';
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+    return NextResponse.json({ message: 'Cabeçalho x-idempotency-key obrigatório.' }, { status: 400, headers: noStoreHeaders() });
+  }
   const productId = request.nextUrl.searchParams.get('productId') || '';
   if (!uuidRe.test(productId)) return NextResponse.json({ message: 'Produto inválido.' }, { status: 400, headers: noStoreHeaders() });
   try {
     const { url, secret } = gatewayConfig();
     const form = await request.formData();
+    const expectedUpdatedAt = request.headers.get('x-expected-updated-at')?.trim();
     const upstream = await fetch(`${url}/platform/assistance/edit-gateway/image/${productId}`, {
       method: 'POST',
-      headers: { 'x-assistance-gateway-secret': secret, Authorization: `Bearer ${token}` },
+      headers: {
+        'x-assistance-gateway-secret': secret,
+        'x-idempotency-key': idempotencyKey,
+        ...(expectedUpdatedAt ? { 'x-expected-updated-at': expectedUpdatedAt } : {}),
+        Authorization: `Bearer ${token}`,
+      },
       body: form,
       cache: 'no-store',
       signal: AbortSignal.timeout(15000),
@@ -36,13 +46,23 @@ export async function DELETE(request: NextRequest) {
   }
   const token = (await cookies()).get(ASSISTANCE_EDIT_COOKIE)?.value;
   if (!token) return NextResponse.json({ message: 'Sessão de edição ausente.' }, { status: 401, headers: noStoreHeaders() });
+  const idempotencyKey = request.headers.get('x-idempotency-key')?.trim() || '';
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+    return NextResponse.json({ message: 'Cabeçalho x-idempotency-key obrigatório.' }, { status: 400, headers: noStoreHeaders() });
+  }
   const productId = request.nextUrl.searchParams.get('productId') || '';
   if (!uuidRe.test(productId)) return NextResponse.json({ message: 'Produto inválido.' }, { status: 400, headers: noStoreHeaders() });
   try {
     const { url, secret } = gatewayConfig();
+    const expectedUpdatedAt = request.headers.get('x-expected-updated-at')?.trim();
     const upstream = await fetch(`${url}/platform/assistance/edit-gateway/image/${productId}`, {
       method: 'DELETE',
-      headers: { 'x-assistance-gateway-secret': secret, Authorization: `Bearer ${token}` },
+      headers: {
+        'x-assistance-gateway-secret': secret,
+        'x-idempotency-key': idempotencyKey,
+        ...(expectedUpdatedAt ? { 'x-expected-updated-at': expectedUpdatedAt } : {}),
+        Authorization: `Bearer ${token}`,
+      },
       cache: 'no-store',
       signal: AbortSignal.timeout(10000),
     });

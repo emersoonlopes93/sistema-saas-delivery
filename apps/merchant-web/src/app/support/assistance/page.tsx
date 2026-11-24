@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { Badge, Button, Card, CardContent, EmptyState, ErrorState, Input, Label, LoadingState, ModalForm } from '@saas/ui';
 import { ShieldCheck } from 'lucide-react';
-import { type AssistedCatalogEditAction } from '@saas/contracts';
+import { ASSISTED_CATALOG_ACTION_DETAILS, type AssistedCatalogEditAction } from '@saas/contracts';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
@@ -86,7 +86,7 @@ export default function AssistedCatalogConsentInbox() {
             durationMinutes: Number(duration),
           }),
         });
-        setNotice('Consentimento aprovado e auditado. Nenhuma edição foi disponibilizada nesta etapa.');
+        setNotice('Consentimento aprovado e auditado. O acesso temporário respeitará apenas as operações aprovadas até expirar ou ser revogado.');
       } else if (decision === 'reject') {
         await apiClient(`${endpoint}/decision`, {
           method: 'POST', tenantId,
@@ -120,9 +120,9 @@ export default function AssistedCatalogConsentInbox() {
       <Card><CardContent className="space-y-2 p-5">
         <p className="font-semibold">O catálogo pode ser compartilhado entre lojas</p>
         <p className="text-sm text-muted-foreground">
-          Categorias, produtos, variantes e complementos pertencem à empresa. Autorizar uma alteração
-          pode afetar outras unidades. Nesta etapa você apenas registra o consentimento; o acesso de edição
-          ainda não está liberado.
+          Categorias, produtos, variantes, preços-base e complementos pertencem à empresa inteira e
+          afetam todas as unidades. Alterações em variações ou opções permitem ajustar preços (R$);
+          publicação, ativação/desativação de itens existentes e disponibilidade por loja permanecem bloqueadas.
         </p>
       </CardContent></Card>
       {notice && <p role="status" className="text-sm text-green-700">{notice}</p>}
@@ -144,8 +144,14 @@ export default function AssistedCatalogConsentInbox() {
                   Referência de unidade: {item.store_id.slice(0, 8)} · Duração solicitada: {item.requested_duration_minutes} min
                   {' · '}Criada em {new Date(item.created_at).toLocaleString('pt-BR')}
                 </p>
-                <div className="flex flex-wrap gap-2">{item.requested_actions.map(action =>
-                  <Badge key={action} variant="secondary">{action}</Badge>)}</div>
+                <div className="flex flex-wrap gap-2">{item.requested_actions.map(action => {
+                  const detail = ASSISTED_CATALOG_ACTION_DETAILS[action];
+                  return (
+                    <Badge key={action} variant={detail?.commercialImpact === 'price' ? 'outline' : 'secondary'}>
+                      {detail ? `${detail.label} (${action})` : action}
+                    </Badge>
+                  );
+                })}</div>
                 {item.status === 'pending' && !pendingExpired && <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => open(item, 'approve')}>Analisar e aprovar</Button>
                   <Button size="sm" variant="outline" onClick={() => open(item, 'reject')}>Rejeitar</Button>
@@ -186,12 +192,26 @@ export default function AssistedCatalogConsentInbox() {
           {decision === 'approve' ? <>
             <fieldset className="space-y-2">
               <legend className="font-medium text-sm">Selecione apenas as operações que autoriza</legend>
-              {selected.requested_actions.map(action => <label key={action} className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={actions.includes(action)}
-                  onChange={e => setActions(prev => e.target.checked
-                    ? [...prev, action] : prev.filter(a => a !== action))} />
-                {action}
-              </label>)}
+              {selected.requested_actions.map(action => {
+                const detail = ASSISTED_CATALOG_ACTION_DETAILS[action];
+                return (
+                  <label key={action} className="flex items-start gap-2 rounded-md border border-border/60 p-2 text-sm">
+                    <input type="checkbox" className="mt-1" checked={actions.includes(action)}
+                      onChange={e => setActions(prev => e.target.checked
+                        ? [...prev, action] : prev.filter(a => a !== action))} />
+                    <span className="space-y-0.5">
+                      <span className="block font-medium">
+                        {detail?.label ?? action} <span className="text-xs font-normal text-muted-foreground">({action})</span>
+                      </span>
+                      {detail && (
+                        <span className={`block text-xs ${detail.commercialImpact === 'price' ? 'font-medium text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                          {detail.consequence}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                );
+              })}
             </fieldset>
             <div><Label htmlFor="consent-duration">Duração autorizada (minutos)</Label>
               <Input id="consent-duration" type="number" min={5} max={selected.requested_duration_minutes}

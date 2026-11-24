@@ -3,9 +3,10 @@
 import * as React from 'react';
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label, ModalForm } from '@saas/ui';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { RemoteSelector } from './remote-selector';
 
-type Named = { id: string; name: string };
+type Named = { id: string; name: string; updated_at?: string };
 type Variant = Named & { price_cents: number; sku: string | null; position: number; active: boolean; availability: { available: boolean; price_override_cents: number | null } | null };
 type Option = Named & { price_cents: number; description: string | null; position: number; active: boolean; max_quantity: number | null };
 type Group = Named & { description: string | null; position: number; active: boolean; min_quantity: number; max_quantity: number; free_quantity: number; max_per_option: number };
@@ -14,6 +15,9 @@ type List<T> = { items: T[]; total: number };
 const money = (value: number) => (value / 100).toFixed(2).replace('.', ',');
 
 export function CatalogManagement({ onChanged, revision, mode, productId: initialProductId = '', groupId: initialGroupId = '', canEdit = true, canManageLinks = canEdit }: { onChanged: () => Promise<void>; revision: number; mode: 'product' | 'group' | 'maintenance'; productId?: string; groupId?: string; canEdit?: boolean; canManageLinks?: boolean }) {
+  const { assistedEdit } = useMerchantAdmin();
+  const isAssistedEdit = !!assistedEdit;
+  const submitKeyRef = React.useRef('');
   const [productId, setProductId] = React.useState(initialProductId);
   const [groupId, setGroupId] = React.useState(initialGroupId);
   const [selectedGroup, setSelectedGroup] = React.useState<Group | null>(null);
@@ -59,6 +63,7 @@ export function CatalogManagement({ onChanged, revision, mode, productId: initia
   React.useEffect(() => { let current = true; refreshGroup(groupId).catch(e => { if (current) setError(e.message); }); return () => { current = false; }; }, [groupId, refreshGroup, revision]);
   function edit(type: 'variant' | 'option' | 'group', value: Editable) {
     setEditing({ type, value }); setName(value.name); setPosition(String(value.position)); setActive(value.active); setError('');
+    submitKeyRef.current = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : '';
     if ('price_cents' in value) setPrice(money(value.price_cents));
     if ('max_quantity' in value && 'price_cents' in value) setMaxOption(value.max_quantity === null ? '' : String(value.max_quantity));
     if ('min_quantity' in value) { setMin(String(value.min_quantity)); setMax(String(value.max_quantity)); setFree(String(value.free_quantity)); setPerOption(String(value.max_per_option)); }
@@ -69,7 +74,7 @@ export function CatalogManagement({ onChanged, revision, mode, productId: initia
     busyRef.current = true;
     setBusy(true); setError('');
     try {
-      const base = { name: name.trim(), position: Number(position), active };
+      const base = { name: name.trim(), position: Number(position), active, ...(editing.value.updated_at ? { expectedUpdatedAt: editing.value.updated_at } : {}) };
       let endpoint = ''; let payload: Record<string, unknown> = base;
       if (editing.type === 'group') {
         const value = editing.value as Group;
@@ -83,7 +88,12 @@ export function CatalogManagement({ onChanged, revision, mode, productId: initia
         if (editing.type === 'variant') { const value = editing.value as Variant; endpoint = `/catalog/variants/${value.id}`; payload = { ...base, price_cents: cents, sku: value.sku }; }
         else { const value = editing.value as Option; endpoint = `/catalog/modifier-options/${value.id}`; payload = { ...base, price_cents: cents, description: value.description, max_quantity: maxOption ? Number(maxOption) : null }; }
       }
-      await apiClient(endpoint, { method: 'PUT', body: JSON.stringify(payload) });
+      await apiClient(endpoint, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+        headers: submitKeyRef.current ? { 'x-idempotency-key': submitKeyRef.current } : undefined,
+      });
+      submitKeyRef.current = '';
       setEditing(null); await Promise.all([refreshProduct(productId), refreshGroup(groupId), onChanged()]);
     } catch (e) { setError(e instanceof Error ? e.message : 'Falha ao salvar'); }
     finally { busyRef.current = false; setBusy(false); }
@@ -117,7 +127,7 @@ export function CatalogManagement({ onChanged, revision, mode, productId: initia
     {error && !editing && <p role="alert" className="text-destructive">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {mode === 'product' && !initialProductId && <RemoteSelector id="manage-product" label="Produto" endpoint="products" value={productId} onChange={id => { if (id === productId) return; setVariants([]); setLinks([]); setVariantOffset(0); setProductId(id); }} revision={revision} />}
-    {productId && <><h3 className="font-semibold">Variações na loja selecionada</h3>{variants.length === 0 && <p>Nenhuma variação cadastrada.</p>}{variants.map(v => <div key={v.id} className="flex flex-wrap justify-between gap-2 border-b border-border py-2"><span>{v.name} · R$ {money(v.price_cents)} · {v.active ? 'Ativa' : 'Inativa'} · ordem {v.position} · {v.availability?.available ? `Disponível, preço efetivo R$ ${money(v.availability.price_override_cents ?? v.price_cents)}` : 'Indisponível'}</span>{canEdit && <Button variant="outline" size="sm" onClick={() => edit('variant', v)}>Editar variação</Button>}</div>)}<h3 className="font-semibold">Grupos associados</h3>{links.length === 0 && <p>Nenhum grupo associado.</p>}{links.map(link => <div key={link.group_id} className="flex justify-between gap-2"><span>{link.name || 'Grupo'}</span>{canManageLinks && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => unlink(link.group_id)}>Desassociar</Button>}</div>)}</>}
+    {productId && <><h3 className="font-semibold">Variações na loja selecionada</h3>{variants.length === 0 && <p>Nenhuma variação cadastrada.</p>}{variants.map(v => <div key={v.id} className="flex flex-wrap justify-between gap-2 border-b border-border py-2"><span>{v.name} · R$ {money(v.price_cents)} · {v.active ? 'Ativa' : 'Inativa'} · ordem {v.position} · {v.availability?.available ? `Disponível, preço efetivo R$ ${money(v.availability.price_override_cents ?? v.price_cents)}` : 'Indisponível'}</span>{canEdit && <Button variant="outline" size="sm" onClick={() => edit('variant', v)}>Editar variação</Button>}</div>)}<h3 className="font-semibold">Grupos associados</h3>{links.length === 0 && <p>Nenhum grupo associado.</p>}{links.map(link => <div key={link.group_id} className="flex justify-between gap-2"><span>{link.name || 'Grupo'}</span>{canManageLinks && !isAssistedEdit && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => unlink(link.group_id)}>Desassociar</Button>}</div>)}</>}
     {productId && <div className="flex flex-wrap gap-2 items-center"><Button type="button" variant="outline" size="sm" disabled={variantOffset === 0} onClick={() => setVariantOffset(Math.max(0, variantOffset - 20))}>Variações anteriores</Button><span>{variantTotal ? variantOffset + 1 : 0}–{Math.min(variantOffset + 20, variantTotal)} de {variantTotal}</span><Button type="button" variant="outline" size="sm" disabled={variantOffset + 20 >= variantTotal} onClick={() => setVariantOffset(variantOffset + 20)}>Próximas variações</Button></div>}
     {mode === 'group' && !initialGroupId && <RemoteSelector id="manage-group" label="Grupo de complementos" endpoint="modifier-groups" value={groupId} onChange={id => { if (id === groupId) return; setOptions([]); setSelectedGroup(null); setOptionOffset(0); setGroupId(id); }} revision={revision} />}
     {groupId && <>{canEdit && <Button variant="outline" disabled={!selectedGroup} onClick={() => { if (selectedGroup) edit('group', selectedGroup); }}>Editar grupo</Button>}{options.length === 0 && <p>Nenhum complemento cadastrado.</p>}{options.map(o => <div key={o.id} className="flex justify-between gap-2 border-b border-border py-2"><span>{o.name} · R$ {money(o.price_cents)} · {o.active ? 'Ativo' : 'Inativo'} · ordem {o.position}</span>{canEdit && <Button variant="outline" size="sm" onClick={() => edit('option', o)}>Editar complemento</Button>}</div>)}</>}
@@ -128,7 +138,7 @@ export function CatalogManagement({ onChanged, revision, mode, productId: initia
       <Label htmlFor="manage-name">Nome</Label><Input id="manage-name" value={name} onChange={e => setName(e.target.value)} required minLength={2} maxLength={120} />
       {editing?.type !== 'group' && <><Label htmlFor="manage-price">Preço em reais</Label><Input id="manage-price" value={price} onChange={e => setPrice(e.target.value)} inputMode="decimal" required /></>}
       <Label htmlFor="manage-position">Ordem</Label><Input id="manage-position" type="number" min="0" max="1000000" value={position} onChange={e => setPosition(e.target.value)} required />
-      <label className="flex gap-2"><input type="checkbox" checked={active} onChange={e => setActive(e.target.checked)} /> Ativo</label>
+      <label className="flex gap-2"><input type="checkbox" checked={active} disabled={isAssistedEdit} onChange={e => setActive(e.target.checked)} /> Ativo {isAssistedEdit ? '(alteração restrita ao lojista)' : ''}</label>
       {editing?.type === 'option' && <><Label htmlFor="manage-option-limit">Limite individual (vazio usa o limite do grupo)</Label><Input id="manage-option-limit" type="number" min="1" max="100" value={maxOption} onChange={e => setMaxOption(e.target.value)} /></>}
       {editing?.type === 'group' && <div className="grid grid-cols-2 gap-2">{([['Mínimo', min, setMin], ['Máximo', max, setMax], ['Unidades grátis', free, setFree], ['Máximo por opção', perOption, setPerOption]] as const).map(([label, value, setter]) => <div key={label}><Label htmlFor={`edit-${label}`}>{label}</Label><Input id={`edit-${label}`} type="number" min="0" max="100" value={value} onChange={e => setter(e.target.value)} required /></div>)}</div>}
     </ModalForm>

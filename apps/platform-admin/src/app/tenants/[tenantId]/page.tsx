@@ -16,7 +16,7 @@ import {
   ModalForm,
 } from '@saas/ui';
 import { formatCurrencyCentsBRL } from '@saas/utils';
-import { PlatformPermissions, ASSISTED_CATALOG_EDIT_ACTIONS, type AssistedCatalogEditAction } from '@saas/contracts';
+import { PlatformPermissions, ASSISTED_CATALOG_EDIT_ACTIONS, ASSISTED_CATALOG_ACTION_DETAILS, type AssistedCatalogEditAction } from '@saas/contracts';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
@@ -679,14 +679,24 @@ export default function PlatformTenantDetailPage() {
           </div>
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">Ações solicitadas (autorização individual)</legend>
-            {ASSISTED_CATALOG_EDIT_ACTIONS.map(action => (
-              <label key={action} className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={editConsentActions.includes(action)}
-                  onChange={e => setEditConsentActions(prev => e.target.checked
-                    ? [...prev, action] : prev.filter(item => item !== action))} />
-                {action}
-              </label>
-            ))}
+            {ASSISTED_CATALOG_EDIT_ACTIONS.map(action => {
+              const detail = ASSISTED_CATALOG_ACTION_DETAILS[action];
+              return (
+                <label key={action} className="flex items-start gap-2 rounded-md border border-border/60 p-2 text-sm">
+                  <input type="checkbox" className="mt-1" checked={editConsentActions.includes(action)}
+                    onChange={e => setEditConsentActions(prev => e.target.checked
+                      ? [...prev, action] : prev.filter(item => item !== action))} />
+                  <span className="space-y-0.5">
+                    <span className="block font-medium">
+                      {detail.label} <span className="text-xs font-normal text-muted-foreground">({action})</span>
+                    </span>
+                    <span className={`block text-xs ${detail.commercialImpact === 'price' ? 'font-medium text-amber-700' : 'text-muted-foreground'}`}>
+                      {detail.consequence}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
           </fieldset>
           <p className="text-xs text-amber-700">
             ATENÇÃO: produtos, variantes, categorias e complementos são compartilhados pelo tenant.

@@ -74,7 +74,7 @@ export async function assistanceGatewayRequest(
 export async function assistanceEditGatewayRequest(
   route: 'exchange' | 'context' | 'read' | 'mutate' | 'exit',
   tokenOrHandoff: string,
-  options?: { endpoint?: string; body?: unknown },
+  options?: { endpoint?: string; body?: unknown; idempotencyKey?: string },
 ): Promise<Response> {
   const { url, secret } = gatewayConfig();
   const isExchange = route === 'exchange';
@@ -86,6 +86,7 @@ export async function assistanceEditGatewayRequest(
     headers: {
       'x-assistance-gateway-secret': secret,
       ...(isExchange || isMutate ? { 'Content-Type': 'application/json' } : {}),
+      ...(options?.idempotencyKey ? { 'x-idempotency-key': options.idempotencyKey } : {}),
       ...(!isExchange ? { Authorization: `Bearer ${tokenOrHandoff}` } : {}),
     },
     body: isExchange

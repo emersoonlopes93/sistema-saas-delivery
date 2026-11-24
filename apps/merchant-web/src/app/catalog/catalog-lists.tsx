@@ -7,9 +7,9 @@ import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
 import { RemoteSelector } from './remote-selector';
 
-export type Category = { id: string; name: string; slug: string; active: boolean; position: number; description: string | null };
-export type Product = { id: string; name: string; category_id: string; category_name: string; min_price_cents: number | null; max_price_cents: number | null; available_in_store: boolean; status: 'draft' | 'active' | 'inactive' | 'archived'; position: number; description: string | null };
-export type Group = { id: string; name: string; description: string | null; min_quantity: number; max_quantity: number; free_quantity: number; max_per_option: number; active: boolean; position: number };
+export type Category = { id: string; name: string; slug: string; active: boolean; position: number; description: string | null; updated_at?: string };
+export type Product = { id: string; name: string; category_id: string; category_name: string; min_price_cents: number | null; max_price_cents: number | null; available_in_store: boolean; status: 'draft' | 'active' | 'inactive' | 'archived'; position: number; description: string | null; updated_at?: string };
+export type Group = { id: string; name: string; description: string | null; min_quantity: number; max_quantity: number; free_quantity: number; max_per_option: number; active: boolean; position: number; updated_at?: string };
 type Action = { label: string; run: () => void };
 const selectClass = 'h-10 rounded-lg border border-input bg-background px-3 text-sm text-foreground';
 const formatPrice = (cents: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100);

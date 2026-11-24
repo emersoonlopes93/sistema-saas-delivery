@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { ForbiddenException, InternalServerErrorException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { afterEach, test } from 'node:test';
 import { PlatformAssistedCatalogConsentService } from './modules/platform-admin/platform-assisted-catalog-consent.service.js';
 import { PlatformAssistedCatalogEditController } from './modules/platform-admin/platform-assisted-catalog-edit.controller.js';
@@ -11,6 +16,7 @@ const TENANT_ID = 'cccccccc-0000-4000-8000-000000000001';
 const STORE_ID = 'dddddddd-0000-4000-8000-000000000001';
 const CAT_ID = 'ffffffff-0000-4000-8000-000000000001';
 const PROD_ID = 'ffffffff-0000-4000-8000-000000000002';
+const IDEM_KEY = '12345678-1234-4123-8123-123456789abc';
 
 const origFlag = process.env.ASSISTED_CATALOG_EDIT_ENABLED;
 const origSecret = process.env.ASSISTANCE_GATEWAY_SECRET;
@@ -22,16 +28,25 @@ afterEach(() => {
   else process.env.ASSISTANCE_GATEWAY_SECRET = origSecret;
 });
 
-function makeService(opts?: { rpcErrorOnAudit?: boolean; grantedActions?: string[] }) {
-  const rpcCalls: string[] = [];
-  const dbOps: string[] = [];
+function makeService(opts?: {
+  executeError?: { code: string; message: string };
+  grantedActions?: string[];
+  existingIdempotency?: { action_code: string; request_hash: string; response_body: Record<string, unknown> } | null;
+}) {
+  const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
   const supabase: any = {
     getAdminClient: () => ({
       rpc: async (fn: string, params: Record<string, unknown>) => {
-        rpcCalls.push(fn);
+        rpcCalls.push({ fn, params });
         if (fn === 'authorize_assisted_catalog_edit_atomic') {
           const reqAction = params.p_required_action as string | null;
-          const granted = opts?.grantedActions ?? ['catalog.category.create', 'catalog.category.update', 'catalog.product.update', 'catalog.image.upload'];
+          const granted = opts?.grantedActions ?? [
+            'catalog.category.create',
+            'catalog.category.update',
+            'catalog.product.update',
+            'catalog.image.upload',
+            'catalog.image.remove',
+          ];
           if (reqAction && !granted.includes(reqAction)) {
             return { data: null, error: { code: '42501', message: 'assisted_edit_action_not_consented' } };
           }
@@ -51,80 +66,194 @@ function makeService(opts?: { rpcErrorOnAudit?: boolean; grantedActions?: string
             error: null,
           };
         }
-        if (fn === 'record_assisted_catalog_edit_audit_atomic') {
-          if (opts?.rpcErrorOnAudit) return { data: null, error: { code: 'P0001', message: 'audit_failed' } };
-          return { data: '99999999-9999-4999-8999-999999999999', error: null };
+        if (fn === 'execute_assisted_catalog_edit_atomic') {
+          if (opts?.executeError) {
+            return { data: null, error: opts.executeError };
+          }
+          return {
+            data: [{
+              audit_id: '99999999-9999-4999-8999-999999999999',
+              resource_id: params.p_target_id || CAT_ID,
+              response_body: {
+                id: params.p_target_id || CAT_ID,
+                uploaded: params.p_action_code === 'catalog.image.upload',
+                removed: params.p_action_code === 'catalog.image.remove',
+                previousImagePath: 'old-image.png',
+                updated_at: '2026-11-24T12:00:00.000Z',
+              },
+              idempotent_replay: false,
+            }],
+            error: null,
+          };
         }
         return { data: true, error: null };
       },
       from: (table: string) => ({
-        delete: () => ({ eq: () => ({ eq: async () => { dbOps.push(`delete:${table}`); return { error: null }; } }) }),
-        update: () => ({ eq: () => ({ eq: async () => { dbOps.push(`restore:${table}`); return { error: null }; } }) }),
+        select() { return this; },
+        eq() { return this; },
+        maybeSingle: async () => {
+          if (table === 'support_assistance_edit_idempotency') {
+            return { data: opts?.existingIdempotency ?? null, error: null };
+          }
+          return { data: null, error: null };
+        },
       }),
     }),
   };
   const service = new PlatformAssistedCatalogConsentService(supabase);
-  return { service, supabase, rpcCalls, dbOps };
+  return { service, supabase, rpcCalls };
 }
 
 test('MVP-15B.3-C: fail-closed when ASSISTED_CATALOG_EDIT_ENABLED is not true', async () => {
   process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'false';
   const { service } = makeService();
   await assert.rejects(
-    () => service.openSession({ platformUserId: 'pu-1', userId: 'u-1', email: 'a@b.c', fullName: 'PO', role: 'platform_owner', mfaEnforced: true, aal: 'aal2', isMfaVerified: true }, 'req-1'),
+    () => service.openSession({
+      platformUserId: 'pu-1', userId: 'u-1', email: 'a@b.c', fullName: 'PO',
+      role: 'platform_owner', mfaEnforced: true, aal: 'aal2', isMfaVerified: true,
+    }, 'req-1'),
     ForbiddenException,
   );
   await assert.rejects(() => service.authorizeEditSession(TOKEN, 'catalog.category.update'), ForbiddenException);
+  await assert.rejects(() => service.executeAtomicEdit({
+    sessionToken: TOKEN,
+    idempotencyKey: IDEM_KEY,
+    requestHash: 'a'.repeat(64),
+    actionCode: 'catalog.category.create',
+    targetId: null,
+    payload: { name: 'Teste', slug: 'teste' },
+  }), ForbiddenException);
 });
 
-test('MVP-15B.3-C: blocks implicit product publish, out-of-scope routes, and compensates on audit failure', async () => {
+test('MVP-15B.3-C: gateway requires idempotency, expectedUpdatedAt on update, and single atomic RPC without compensation', async () => {
   process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'true';
   process.env.ASSISTANCE_GATEWAY_SECRET = SECRET;
-  const { service, supabase, dbOps } = makeService();
+  const { service, supabase, rpcCalls } = makeService();
   const assistance = new PlatformAssistanceService(supabase);
   const catalog: any = {
     get: async (_t: string, _tid: string, id: string) => ({ id, name: 'Antes', status: 'draft', category_id: CAT_ID, image_path: 'old.png' }),
-    create: async () => ({ id: CAT_ID, name: 'Nova Categoria' }),
-    update: async (_t: string, _tid: string, id: string, val: any) => ({ id, ...val }),
-    updateProduct: async (_tid: string, _sid: string, id: string, val: any) => ({ id, ...val }),
-    uploadImage: async () => ({ imagePath: 'new.png' }),
+    stageCatalogImage: async () => ({ stagedPath: `${TENANT_ID}/${PROD_ID}/staged.png` }),
+    runCleanupForPath: async () => ({ cleanupPending: false }),
   };
   const entitlements: any = { getEntitlements: async () => ({ accessLevel: 'full', activeModules: ['catalog'] }) };
   const operating: any = { getStatus: async () => ({ status: 'open' }) };
   const ctrl = new PlatformAssistedCatalogEditController(assistance, service, catalog, entitlements, operating, supabase);
-  const headers = { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}` };
+  const headers = {
+    'x-assistance-gateway-secret': SECRET,
+    authorization: `Bearer ${TOKEN}`,
+    'x-idempotency-key': IDEM_KEY,
+  };
 
-  // 1. Implicit product publish blocked
+  // 1. Missing x-idempotency-key rejected
   await assert.rejects(
-    () => ctrl.mutate({ headers }, { method: 'PUT', endpoint: `/catalog/products/${PROD_ID}`, payload: { name: 'Prod', category_id: CAT_ID, status: 'active' } }),
-    ForbiddenException,
+    () => ctrl.mutate({ headers: { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}` } }, {
+      method: 'POST', endpoint: '/catalog/categories', payload: { name: 'Cat', slug: 'cat' },
+    }),
+    BadRequestException,
   );
 
-  // 2. Publish route / out-of-allowlist route blocked
+  // 2. Update without expectedUpdatedAt rejected
+  await assert.rejects(
+    () => ctrl.mutate({ headers }, {
+      method: 'PUT', endpoint: `/catalog/categories/${CAT_ID}`, payload: { name: 'Cat Edit', slug: 'cat-edit' },
+    }),
+    BadRequestException,
+  );
+
+  // 3. Out-of-allowlist route (publish / availability / store_variants / orders) rejected
   await assert.rejects(
     () => ctrl.mutate({ headers }, { method: 'POST', endpoint: `/catalog/products/${PROD_ID}/publish`, payload: {} }),
     ForbiddenException,
   );
-
-  // 3. Unconsented action blocked
   await assert.rejects(
-    () => ctrl.mutate({ headers }, { method: 'PUT', endpoint: `/catalog/variants/${CAT_ID}`, payload: { name: 'V', price_cents: 100, active: true, position: 0 } }),
+    () => ctrl.mutate({ headers }, { method: 'PUT', endpoint: `/catalog/products/${PROD_ID}/variants/${CAT_ID}/availability`, payload: {} }),
     ForbiddenException,
   );
 
-  // 4. Audit failure triggers compensating rollback
-  const failSetup = makeService({ rpcErrorOnAudit: true });
-  const failCtrl = new PlatformAssistedCatalogEditController(assistance, failSetup.service, catalog, entitlements, operating, failSetup.supabase);
-  await assert.rejects(
-    () => failCtrl.mutate({ headers }, { method: 'POST', endpoint: '/catalog/categories', payload: { name: 'Cat Rollback', slug: 'cat-rollback' } }),
-    InternalServerErrorException,
-  );
-  assert.ok(failSetup.dbOps.includes('delete:catalog_categories'));
+  // 4. Valid mutate invokes ONLY execute_assisted_catalog_edit_atomic (single transaction)
+  const created = await ctrl.mutate({ headers }, {
+    method: 'POST', endpoint: '/catalog/categories', payload: { name: 'Nova Cat', slug: 'nova-cat' },
+  });
+  assert.equal(created.id, CAT_ID);
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].fn, 'execute_assisted_catalog_edit_atomic');
 
+  // 5. SQL error mapping for optimistic concurrency, protected field, status change, idempotency reuse, audit failure
+  const conflictSvc = makeService({ executeError: { code: 'P0409', message: 'optimistic_concurrency_conflict' } });
+  await assert.rejects(() => conflictSvc.service.executeAtomicEdit({
+    sessionToken: TOKEN, idempotencyKey: IDEM_KEY, requestHash: 'a'.repeat(64),
+    actionCode: 'catalog.category.update', targetId: CAT_ID, payload: {},
+  }), ConflictException);
+
+  const statusSvc = makeService({ executeError: { code: '42501', message: 'assisted_edit_status_change_forbidden' } });
+  await assert.rejects(() => statusSvc.service.executeAtomicEdit({
+    sessionToken: TOKEN, idempotencyKey: IDEM_KEY, requestHash: 'a'.repeat(64),
+    actionCode: 'catalog.product.update', targetId: PROD_ID, payload: {},
+  }), ForbiddenException);
+
+  const activeSvc = makeService({ executeError: { code: '42501', message: 'assisted_edit_protected_field_active' } });
+  await assert.rejects(() => activeSvc.service.executeAtomicEdit({
+    sessionToken: TOKEN, idempotencyKey: IDEM_KEY, requestHash: 'a'.repeat(64),
+    actionCode: 'catalog.variant.update', targetId: CAT_ID, payload: {},
+  }), ForbiddenException);
+
+  const auditFailSvc = makeService({ executeError: { code: 'P0001', message: 'audit_failed' } });
+  await assert.rejects(() => auditFailSvc.service.executeAtomicEdit({
+    sessionToken: TOKEN, idempotencyKey: IDEM_KEY, requestHash: 'a'.repeat(64),
+    actionCode: 'catalog.category.create', targetId: null, payload: {},
+  }), InternalServerErrorException);
+});
+
+test('MVP-15B.3-C: image staging cleans up staged file on atomic commit failure and never deletes old image before commit', async () => {
+  process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'true';
+  process.env.ASSISTANCE_GATEWAY_SECRET = SECRET;
+  const cleanedPaths: string[] = [];
+  const failSetup = makeService({ executeError: { code: 'P0409', message: 'optimistic_concurrency_conflict' } });
+  const assistance = new PlatformAssistanceService(failSetup.supabase);
+  const stagedPath = `${TENANT_ID}/${PROD_ID}/staged-123.png`;
+  const catalog: any = {
+    get: async () => ({ id: PROD_ID, status: 'draft', image_path: 'existing-old.png' }),
+    stageCatalogImage: async () => ({ stagedPath }),
+    runCleanupForPath: async (_t: string, p: string) => {
+      cleanedPaths.push(p);
+      return { cleanupPending: false };
+    },
+  };
+  const entitlements: any = { getEntitlements: async () => ({ accessLevel: 'full', activeModules: ['catalog'] }) };
+  const operating: any = { getStatus: async () => ({ status: 'open' }) };
+  const ctrl = new PlatformAssistedCatalogEditController(assistance, failSetup.service, catalog, entitlements, operating, failSetup.supabase);
+
+  const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
   await assert.rejects(
-    () => failCtrl.mutate({ headers }, { method: 'PUT', endpoint: `/catalog/categories/${CAT_ID}`, payload: { name: 'Cat Edit', slug: 'cat-edit' } }),
-    InternalServerErrorException,
+    () => ctrl.uploadImage(
+      { headers: { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}`, 'x-idempotency-key': IDEM_KEY } },
+      PROD_ID,
+      { buffer: pngHeader, originalname: 'foto.png', mimetype: 'image/png' },
+    ),
+    ConflictException,
   );
-  assert.ok(failSetup.dbOps.includes('restore:catalog_categories'));
-  assert.equal(dbOps.length, 0);
+  // Staged file cleaned up; old image NEVER passed to runCleanupForPath
+  assert.deepEqual(cleanedPaths, [stagedPath]);
+
+  // Success path cleans up OLD image only after commit
+  const okCleaned: string[] = [];
+  const okSetup = makeService();
+  const okCatalog: any = {
+    ...catalog,
+    runCleanupForPath: async (_t: string, p: string) => {
+      okCleaned.push(p);
+      return { cleanupPending: false };
+    },
+  };
+  const okCtrl = new PlatformAssistedCatalogEditController(
+    new PlatformAssistanceService(okSetup.supabase),
+    okSetup.service, okCatalog, entitlements, operating, okSetup.supabase,
+  );
+  const okRes = await okCtrl.uploadImage(
+    { headers: { 'x-assistance-gateway-secret': SECRET, authorization: `Bearer ${TOKEN}`, 'x-idempotency-key': IDEM_KEY } },
+    PROD_ID,
+    { buffer: pngHeader, originalname: 'foto.png', mimetype: 'image/png' },
+  );
+  assert.equal(okRes.uploaded, true);
+  assert.deepEqual(okCleaned, ['old-image.png']);
 });

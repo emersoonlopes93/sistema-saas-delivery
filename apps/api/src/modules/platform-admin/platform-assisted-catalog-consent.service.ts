@@ -1,6 +1,6 @@
 import {
   BadRequestException, ConflictException, ForbiddenException, Injectable,
-  InternalServerErrorException, ServiceUnavailableException, UnauthorizedException,
+  InternalServerErrorException, NotFoundException, ServiceUnavailableException, UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -300,6 +300,9 @@ export class PlatformAssistedCatalogConsentService {
         if (msg.includes('assisted_edit_action_not_consented')) {
           throw new ForbiddenException('Operação fora do consentimento aprovado pelo lojista.');
         }
+        if (msg.includes('assisted_edit_entitlement_denied')) {
+          throw new ForbiddenException('Módulo de catálogo não habilitado na assinatura.');
+        }
         throw new UnauthorizedException('Sessão de edição assistida expirada, revogada ou não autorizada.');
       }
       this.failure(error);
@@ -341,27 +344,99 @@ export class PlatformAssistedCatalogConsentService {
     return { revoked: true };
   }
 
-  async recordEditAudit(
-    sessionId: string,
-    actionCode: AssistedCatalogEditAction,
-    resourceType: string,
-    resourceId: string,
-    beforeState: Record<string, unknown> | null,
-    afterState: Record<string, unknown> | null,
-    correlationId?: string,
-  ): Promise<string> {
-    const { data, error } = await this.db.rpc('record_assisted_catalog_edit_audit_atomic', {
-      p_session_id: sessionId,
-      p_action_code: actionCode,
-      p_resource_type: resourceType,
-      p_resource_id: resourceId,
-      p_before_state: beforeState,
-      p_after_state: afterState,
-      p_correlation_id: this.correlation(correlationId),
-    });
-    if (error || typeof data !== 'string') {
-      throw new InternalServerErrorException('Falha na auditoria transacional da edição assistida.');
+  async checkImageIdempotencyPrecondition(
+    requestId: string,
+    idempotencyKey: string,
+    requestHash: string,
+  ): Promise<Record<string, any> | null> {
+    this.assertEditEnabled();
+    const { data, error } = await this.db
+      .from('support_assistance_edit_idempotency')
+      .select('action_code,request_hash,response_body')
+      .eq('request_id', requestId)
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle();
+    if (error) this.failure(error);
+    if (!data) return null;
+    if (data.action_code !== 'catalog.image.upload' || data.request_hash !== requestHash) {
+      throw new ConflictException('Chave idempotente já utilizada com dados diferentes.');
     }
-    return data;
+    return (data.response_body ?? null) as Record<string, any> | null;
+  }
+
+  async executeAtomicEdit(input: {
+    sessionToken: string;
+    idempotencyKey: string;
+    requestHash: string;
+    actionCode: AssistedCatalogEditAction;
+    targetId: string | null;
+    payload: Record<string, unknown>;
+    correlationId?: string;
+  }): Promise<{
+    auditId: string;
+    resourceId: string;
+    responseBody: Record<string, any>;
+    idempotentReplay: boolean;
+  }> {
+    this.assertEditEnabled();
+    if (typeof input.sessionToken !== 'string' || !EDIT_SECRET_FORMAT.test(input.sessionToken)) {
+      throw new UnauthorizedException('Credencial de edição assistida inválida.');
+    }
+    const { data, error } = await this.db.rpc('execute_assisted_catalog_edit_atomic', {
+      p_session_token_hash: sha256Hex(input.sessionToken),
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: input.requestHash,
+      p_action_code: input.actionCode,
+      p_target_id: input.targetId,
+      p_payload: input.payload,
+      p_correlation_id: this.correlation(input.correlationId),
+    });
+    if (error) {
+      const msg = String(error.message || '');
+      if (error.code === '42501') {
+        if (msg.includes('assisted_edit_action_not_consented')) {
+          throw new ForbiddenException('Operação fora do consentimento aprovado pelo lojista.');
+        }
+        if (msg.includes('assisted_edit_status_change_forbidden')) {
+          throw new ForbiddenException('Alteração de status/publicação de produto exige autorização específica fora do escopo.');
+        }
+        if (msg.includes('assisted_edit_protected_field_')) {
+          throw new ForbiddenException('Alteração de campo protegido (disponibilidade/ativação ou imagem direta) não permitida neste escopo.');
+        }
+        if (msg.includes('assisted_edit_entitlement_denied')) {
+          throw new ForbiddenException('Módulo de catálogo não habilitado na assinatura.');
+        }
+        throw new UnauthorizedException('Sessão de edição assistida expirada, revogada ou não autorizada.');
+      }
+      if (error.code === 'P0409') {
+        throw new ConflictException('Conflito de concorrência: o registro foi modificado pelo estabelecimento. Recarregue antes de editar.');
+      }
+      if (error.code === '23505') {
+        if (msg.includes('idempotency_key_reused')) {
+          throw new ConflictException('Chave idempotente já utilizada com dados diferentes.');
+        }
+        if (msg.includes('duplicate_catalog_code')) {
+          throw new ConflictException('Código interno ou SKU já está em uso no catálogo deste tenant.');
+        }
+        throw new ConflictException('Já existe um registro de catálogo com este identificador.');
+      }
+      if (error.code === 'P0002') {
+        throw new NotFoundException('Registro de catálogo não encontrado para este tenant.');
+      }
+      if (error.code === '22023' || error.code === '23503' || error.code === '23514') {
+        throw new BadRequestException('Dados de catálogo inválidos, versão ausente ou restrição violada.');
+      }
+      this.failure(error);
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row.audit_id !== 'string' || typeof row.resource_id !== 'string') {
+      throw new InternalServerErrorException('Execução transacional da edição assistida não confirmada.');
+    }
+    return {
+      auditId: row.audit_id as string,
+      resourceId: row.resource_id as string,
+      responseBody: (row.response_body ?? {}) as Record<string, any>,
+      idempotentReplay: Boolean(row.idempotent_replay),
+    };
   }
 }

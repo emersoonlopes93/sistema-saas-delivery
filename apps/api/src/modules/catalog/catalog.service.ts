@@ -141,7 +141,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return data;
   }
   async create(table: Table, tenantId: string, value: Record<string, unknown>) {
-    const { data, error } = await this.db.from(table).insert({ ...value, tenant_id: tenantId }).select().single();
+    const { expectedUpdatedAt: _ignored, ...insertValue } = value;
+    const { data, error } = await this.db.from(table).insert({ ...insertValue, tenant_id: tenantId }).select().single();
     if (error || !data) this.fail(error);
     return data;
   }
@@ -177,9 +178,19 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return this.create('catalog_products', tenantId, createPayload as Record<string, unknown>);
   }
   async update(table: Table, tenantId: string, id: string, value: Record<string, unknown>) {
-    const { data, error } = await this.db.from(table).update(value).eq('tenant_id', tenantId).eq('id', id).select().maybeSingle();
+    const { expectedUpdatedAt, ...updateValue } = value as Record<string, unknown> & { expectedUpdatedAt?: string };
+    let query = this.db.from(table).update(updateValue).eq('tenant_id', tenantId).eq('id', id);
+    if (expectedUpdatedAt) {
+      query = query.eq('updated_at', expectedUpdatedAt);
+    }
+    const { data, error } = await query.select().maybeSingle();
     if (error) this.fail(error);
-    if (!data) throw new NotFoundException('Registro não encontrado');
+    if (!data) {
+      if (expectedUpdatedAt) {
+        throw new ConflictException('Conflito de concorrência: o registro foi modificado durante a atualização.');
+      }
+      throw new NotFoundException('Registro não encontrado');
+    }
     return data;
   }
   async updateProduct(tenantId: string, storeId: string, id: string, value: { name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number; expectedUpdatedAt?: string }) {
@@ -344,6 +355,50 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (update.error) this.fail(update.error);
     return { state };
   }
+  async runCleanupForPath(tenantId: string, path: string): Promise<{ cleanupPending: boolean }> {
+    try {
+      const result = await this.cleanupPath(tenantId, path);
+      return { cleanupPending: result.state !== 'completed' };
+    } catch {
+      return { cleanupPending: true };
+    }
+  }
+  async stageCatalogImage(
+    tenantId: string,
+    productId: string,
+    file?: { buffer: Buffer; originalname: string; mimetype: string },
+  ): Promise<{ stagedPath: string }> {
+    if (!file || !file.buffer?.length || file.buffer.length > 5 * 1024 * 1024) {
+      throw new BadRequestException('Imagem inválida ou maior que 5 MB');
+    }
+    const ext = file.originalname.toLowerCase().split('.').pop();
+    const png = ext === 'png' && file.mimetype === 'image/png' && file.buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+    const jpeg = (ext === 'jpg' || ext === 'jpeg') && file.mimetype === 'image/jpeg' && file.buffer.subarray(0, 3).equals(Buffer.from([255,216,255]));
+    const webp = ext === 'webp' && file.mimetype === 'image/webp' && file.buffer.subarray(0, 4).toString('ascii') === 'RIFF' && file.buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!png && !jpeg && !webp) throw new BadRequestException('Use uma imagem PNG, JPEG ou WebP válida');
+    const fileName = `${randomUUID()}.${png ? 'png' : jpeg ? 'jpg' : 'webp'}`;
+    const objectPath = `${tenantId}/${productId}/${fileName}`;
+    const bucket = this.db.storage.from('catalog-images');
+    const scheduledAt = new Date(Date.now() + 60 * 60_000).toISOString();
+    const queued = await this.db.from('catalog_image_cleanup').upsert(
+      { tenant_id: tenantId, object_path: objectPath, state: 'pending', attempts: 0, next_attempt_at: scheduledAt, last_error: null },
+      { onConflict: 'object_path' },
+    );
+    if (queued.error) this.fail(queued.error);
+    const { error } = await bucket.upload(objectPath, file.buffer, { contentType: file.mimetype, upsert: false });
+    if (error) {
+      await this.runCleanupForPath(tenantId, objectPath);
+      throw new InternalServerErrorException('Não foi possível enviar a imagem');
+    }
+    if (typeof bucket.list === 'function') {
+      const listed = await bucket.list(`${tenantId}/${productId}`, { limit: 100, search: fileName });
+      if (listed.error || !(listed.data ?? []).some((item: any) => item.name === fileName)) {
+        await this.runCleanupForPath(tenantId, objectPath);
+        throw new InternalServerErrorException('Imagem enviada não confirmada no armazenamento.');
+      }
+    }
+    return { stagedPath: objectPath };
+  }
   private async cleanupPath(tenantId: string, path: string) {
     const { data, error } = await this.db.from('catalog_image_cleanup').select('id').eq('tenant_id', tenantId).eq('object_path', path).maybeSingle();
     if (error || !data) throw new InternalServerErrorException('A imagem foi alterada; limpeza pendente');
@@ -351,23 +406,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
   async uploadImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
     const product = await this.get('catalog_products', tenantId, productId);
-    if (!file || !file.buffer?.length || file.buffer.length > 5 * 1024 * 1024) throw new BadRequestException('Imagem inválida ou maior que 5 MB');
-    const ext = file.originalname.toLowerCase().split('.').pop();
-    const png = ext === 'png' && file.mimetype === 'image/png' && file.buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
-    const jpeg = (ext === 'jpg' || ext === 'jpeg') && file.mimetype === 'image/jpeg' && file.buffer.subarray(0, 3).equals(Buffer.from([255,216,255]));
-    const webp = ext === 'webp' && file.mimetype === 'image/webp' && file.buffer.subarray(0, 4).toString('ascii') === 'RIFF' && file.buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-    if (!png && !jpeg && !webp) throw new BadRequestException('Use uma imagem PNG, JPEG ou WebP válida');
-    const path = `${tenantId}/${productId}/${randomUUID()}.${png ? 'png' : jpeg ? 'jpg' : 'webp'}`;
-    const bucket = this.db.storage.from('catalog-images');
-    const scheduledAt = new Date(Date.now() + 60 * 60_000).toISOString();
-    const queued = await this.db.from('catalog_image_cleanup').insert({ tenant_id: tenantId, object_path: path, next_attempt_at: scheduledAt });
-    if (queued.error) this.fail(queued.error);
-    const { error } = await bucket.upload(path, file.buffer, { contentType: file.mimetype, upsert: false });
-    if (error) throw new InternalServerErrorException('Não foi possível enviar a imagem');
+    const { stagedPath: path } = await this.stageCatalogImage(tenantId, productId, file);
     let swapped: { id: string; updated_at?: string } | undefined;
     try { swapped = await this.swapImage(tenantId, productId, product.image_path, path); }
     catch (failure) { await this.cleanupPath(tenantId, path); throw failure; }
-    const completed = await this.db.from('catalog_image_cleanup').update({ state: 'completed', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('object_path', path).eq('next_attempt_at', scheduledAt).eq('state', 'pending');
+    const completed = await this.db.from('catalog_image_cleanup').update({ state: 'completed', updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('object_path', path).eq('state', 'pending');
     if (completed.error) this.fail(completed.error);
     const cleanup = product.image_path ? await this.cleanupPath(tenantId, product.image_path) : null;
     return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed', updated_at: swapped?.updated_at };

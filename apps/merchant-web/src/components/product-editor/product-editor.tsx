@@ -22,6 +22,7 @@ export interface ProductEditorProps {
   storeName: string;
   productId?: string; // undefined if new
   userId?: string;
+  isAssistedEdit?: boolean;
 }
 
 export function ProductEditor({
@@ -30,6 +31,7 @@ export function ProductEditor({
   storeName,
   productId: initialProductId,
   userId,
+  isAssistedEdit = false,
 }: ProductEditorProps) {
   const router = useRouter();
   const [currentProductId, setCurrentProductId] = React.useState<string | undefined>(
@@ -134,6 +136,7 @@ export function ProductEditor({
             price_cents: number;
             active: boolean;
             position: number;
+            updated_at?: string;
             availability?: { available: boolean; price_override_cents: number | null } | null;
           }[];
         }>(`/catalog/products/${currentProductId}/variants?limit=100`);
@@ -145,6 +148,7 @@ export function ProductEditor({
           priceCents: v.price_cents,
           active: v.active,
           position: v.position,
+          updatedAt: v.updated_at,
         }));
         setVariants(mappedVariants);
 
@@ -657,16 +661,18 @@ export function ProductEditor({
             <span className="hidden sm:inline">Salvar rascunho</span>
           </Button>
 
-          <Button
-            type="button"
-            size="sm"
-            onClick={handlePublish}
-            disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
-            className="gap-1.5"
-          >
-            <Globe className="h-4 w-4" />
-            <span>Publicar</span>
-          </Button>
+          {!isAssistedEdit && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={handlePublish}
+              disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
+              className="gap-1.5"
+            >
+              <Globe className="h-4 w-4" />
+              <span>Publicar</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -801,6 +807,7 @@ export function ProductEditor({
               <SectionVariants
                 productId={currentProductId}
                 variants={variants}
+                isAssistedEdit={isAssistedEdit}
                 onVariantsChange={newVariants => {
                   setVariants(newVariants);
                 }}
@@ -880,7 +887,7 @@ export function ProductEditor({
                     <span>Próxima etapa</span>
                     <ChevronRight className="h-4 w-4" />
                   </Button>
-                ) : (
+                ) : !isAssistedEdit ? (
                   <Button
                     type="button"
                     size="sm"
@@ -891,7 +898,7 @@ export function ProductEditor({
                     <Globe className="h-4 w-4" />
                     <span>Publicar produto</span>
                   </Button>
-                )}
+                ) : null}
               </div>
             </div>
           </div>
