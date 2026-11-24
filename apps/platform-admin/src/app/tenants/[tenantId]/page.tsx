@@ -16,7 +16,7 @@ import {
   ModalForm,
 } from '@saas/ui';
 import { formatCurrencyCentsBRL } from '@saas/utils';
-import { PlatformPermissions } from '@saas/contracts';
+import { PlatformPermissions, ASSISTED_CATALOG_EDIT_ACTIONS, type AssistedCatalogEditAction } from '@saas/contracts';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
@@ -55,6 +55,15 @@ export default function PlatformTenantDetailPage() {
   const [assistedStoreId, setAssistedStoreId] = React.useState('');
   const [ownerInspectionReason, setOwnerInspectionReason] = React.useState('');
   const [ownerInspectBusy, setOwnerInspectBusy] = React.useState(false);
+
+  // MVP-15B.3-B: this is a CONSENT REQUEST, never an edit session.
+  const [editConsentOpen, setEditConsentOpen] = React.useState(false);
+  const [editConsentStoreId, setEditConsentStoreId] = React.useState('');
+  const [editConsentReason, setEditConsentReason] = React.useState('');
+  const [editConsentMinutes, setEditConsentMinutes] = React.useState(15);
+  const [editConsentActions, setEditConsentActions] = React.useState<AssistedCatalogEditAction[]>([]);
+  const [editConsentBusy, setEditConsentBusy] = React.useState(false);
+  const editConsentKey = React.useRef<string | null>(null);
 
   const load = React.useCallback(async () => {
     if (!tenantId) return;
@@ -132,6 +141,41 @@ export default function PlatformTenantDetailPage() {
       setError(err?.message || 'Erro ao solicitar acesso temporário.');
     } finally {
       setGrantBusy(false);
+    }
+  }
+
+  async function requestCatalogEditConsent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tenantId || !isPlatformOwner || !detail) return;
+    setEditConsentBusy(true); setError(''); setNotice('');
+    try {
+      if (profile?.aal !== 'aal2' || !profile.isMfaVerified) {
+        throw new Error('Solicitar edição exige MFA AAL2.');
+      }
+      const store = (detail.stores ?? []).find((s: any) => s.id === editConsentStoreId && s.status === 'active');
+      if (!store) throw new Error('Selecione uma loja ativa.');
+      if (!editConsentActions.length) throw new Error('Selecione ao menos uma operação do catálogo.');
+      if (!editConsentKey.current) editConsentKey.current = crypto.randomUUID();
+      const result = await platformApiClient<{ id: string; status: string }>(
+        '/platform/assistance/catalog-consent/requests', {
+          method: 'POST',
+          headers: { 'x-idempotency-key': editConsentKey.current },
+          body: JSON.stringify({
+            tenantId, storeId: store.id, impactScope: 'tenant_shared_catalog',
+            reason: editConsentReason.trim(), actions: editConsentActions,
+            durationMinutes: Number(editConsentMinutes),
+          }),
+        },
+      );
+      if (result.status !== 'pending') throw new Error('Solicitação sem confirmação pendente.');
+      editConsentKey.current = null;
+      setEditConsentOpen(false);
+      setEditConsentReason(''); setEditConsentActions([]);
+      setNotice('Solicitação registrada. O owner/admin da empresa deve autorizá-la em Suporte → Autorizações de assistência. Nenhuma edição foi habilitada.');
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível solicitar autorização.');
+    } finally {
+      setEditConsentBusy(false);
     }
   }
 
@@ -222,10 +266,15 @@ export default function PlatformTenantDetailPage() {
         action={
           <div className="flex flex-wrap gap-2">
             {isPlatformOwner ? (
-              <Button variant="outline" onClick={() => setOwnerInspectOpen(true)}>
-                <Eye className="mr-2 h-4 w-4" />
-                Acessar painel do cliente
-              </Button>
+              <>
+                <Button variant="outline" onClick={() => setOwnerInspectOpen(true)}>
+                  <Eye className="mr-2 h-4 w-4" />
+                  Acessar painel do cliente
+                </Button>
+                <Button variant="outline" onClick={() => setEditConsentOpen(true)}>
+                  Solicitar autorização para editar catálogo
+                </Button>
+              </>
             ) : can(PlatformPermissions.SUPPORT_ACCESS_REQUEST) ? (
               <Button variant="outline" onClick={() => setGrantModalOpen(true)}>
                 <Eye className="mr-2 h-4 w-4" />
@@ -479,6 +528,57 @@ export default function PlatformTenantDetailPage() {
               placeholder="Descreva o motivo operacional ou comercial..."
             />
           </div>
+        </div>
+      </ModalForm>
+
+      <ModalForm
+        open={editConsentOpen}
+        onOpenChange={setEditConsentOpen}
+        title="Solicitar edição assistida do catálogo"
+        description="A edição NÃO será ativada agora. O responsável do tenant deverá aprovar ações específicas e o impacto no catálogo compartilhado entre lojas."
+        submitLabel="Enviar solicitação ao lojista"
+        isLoading={editConsentBusy}
+        onSubmit={requestCatalogEditConsent}
+      >
+        <div className="space-y-4">
+          <div>
+            <Label htmlFor="edit-consent-store" required>Unidade de referência</Label>
+            <select id="edit-consent-store" required value={editConsentStoreId}
+              onChange={e => setEditConsentStoreId(e.target.value)}
+              className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <option value="">Selecione a loja</option>
+              {(stores ?? []).filter((s: any) => s.status === 'active').map((s: any) => (
+                <option key={s.id} value={s.id}>{s.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <Label htmlFor="edit-consent-reason" required>Justificativa</Label>
+            <textarea id="edit-consent-reason" required minLength={10} maxLength={500}
+              value={editConsentReason} onChange={e => setEditConsentReason(e.target.value)}
+              className="mt-1 min-h-20 w-full rounded-md border border-input bg-background p-3 text-sm"
+              placeholder="Descreva o trabalho que a equipe realizará no cardápio..." />
+          </div>
+          <div>
+            <Label htmlFor="edit-consent-duration">Tempo solicitado (5–30 minutos)</Label>
+            <Input id="edit-consent-duration" type="number" min={5} max={30} required
+              value={editConsentMinutes} onChange={e => setEditConsentMinutes(Number(e.target.value))} />
+          </div>
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">Ações solicitadas (autorização individual)</legend>
+            {ASSISTED_CATALOG_EDIT_ACTIONS.map(action => (
+              <label key={action} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={editConsentActions.includes(action)}
+                  onChange={e => setEditConsentActions(prev => e.target.checked
+                    ? [...prev, action] : prev.filter(item => item !== action))} />
+                {action}
+              </label>
+            ))}
+          </fieldset>
+          <p className="text-xs text-amber-700">
+            ATENÇÃO: produtos, variantes, categorias e complementos são compartilhados pelo tenant.
+            As alterações futuras poderão afetar outras lojas. O lojista deverá reconhecer esse impacto.
+          </p>
         </div>
       </ModalForm>
 
