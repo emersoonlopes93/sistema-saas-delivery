@@ -4,6 +4,7 @@ import { EntitlementsModule } from '../entitlements/entitlements.module.js';
 import { OrdersModule } from '../orders/orders.module.js';
 import { OperatingHoursModule } from '../operating-hours/operating-hours.module.js';
 import { PlatformAssistanceReadController } from './platform-assistance-read.controller.js';
+import { PlatformAssistedCatalogEditController } from './platform-assisted-catalog-edit.controller.js';
 import { PlatformAssistedCatalogConsentService } from './platform-assisted-catalog-consent.service.js';
 import { PlatformCatalogConsentController, TenantCatalogConsentController } from './platform-assisted-catalog-consent.controller.js';
 import { PlatformAuthGuard } from '../../core/guards/platform-auth.guard.js';
@@ -34,6 +35,7 @@ import { PlatformTenantsService } from './platform-tenants.service.js';
     PlatformAssistanceOwnerController,
     PlatformAssistanceGatewayController,
     PlatformAssistanceReadController,
+    PlatformAssistedCatalogEditController,
     PlatformCatalogConsentController,
     TenantCatalogConsentController,
   ],

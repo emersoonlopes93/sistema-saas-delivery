@@ -25,6 +25,8 @@ Este arquivo define as regras operacionais permanentes para agentes e colaborado
 4. **Atualização documental ao fim de cada incremento:**
    - Atualizar [STATUS_DO_PROJETO.md](STATUS_DO_PROJETO.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/MATRIZ_FUNCIONALIDADES.md](docs/MATRIZ_FUNCIONALIDADES.md) e, quando aplicável, [docs/AMBIENTE_E_VARIAVEIS.md](docs/AMBIENTE_E_VARIAVEIS.md) antes de encerrar a entrega.
    - Nunca confundir **código implementado** com **banco implantado**, **aplicação publicada**, **homologação externa** ou **ativação comercial**.
+5. **Entrega funcional completa por incremento:**
+   - Evitar o fracionamento excessivo de MVPs: entregar cada incremento funcional de forma completa (arquitetura, banco, backend, frontend, testes, correções, documentação e preparação para publicação) em uma única entrega coesa, mantendo os gates independentes de autorização para ações remotas sensíveis.
 
 ---
 

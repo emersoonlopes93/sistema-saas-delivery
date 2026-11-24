@@ -15,9 +15,11 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const assistedCookie = process.env.NODE_ENV === 'production'
     ? '__Host-pedehub_assisted' : 'pedehub_assisted_dev';
+  const assistedEditCookie = process.env.NODE_ENV === 'production'
+    ? '__Host-pedehub_assisted_edit' : 'pedehub_assisted_edit_dev';
   // Presence only enables rendering the shell. NOT authorization.
   // Every assisted data request validates the token on the backend via RPC.
-  if (request.cookies.has(assistedCookie) &&
+  if ((request.cookies.has(assistedCookie) || request.cookies.has(assistedEditCookie)) &&
       protectedPaths.some(prefix => matches(pathname, prefix))) {
     return NextResponse.next({
       request,

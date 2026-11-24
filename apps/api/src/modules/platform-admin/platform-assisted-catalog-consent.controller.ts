@@ -38,6 +38,31 @@ export class PlatformCatalogConsentController {
   list(@Req() req: any, @Query('status') status?: string) {
     return this.consent.listForPlatform(req.platformUser as PlatformAuthenticatedUser, status);
   }
+
+  @Post('requests/:requestId/open')
+  @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_APPROVE)
+  @RequirePrivilegedMfa()
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  open(@Req() req: any, @Param('requestId', ParseUUIDPipe) id: string) {
+    return this.consent.openSession(req.platformUser as PlatformAuthenticatedUser, id, req.correlationId);
+  }
+
+  @Post('sessions/:sessionId/revoke')
+  @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_APPROVE)
+  @RequirePrivilegedMfa()
+  @Header('Cache-Control', 'private, no-store')
+  revokeSession(@Req() req: any, @Param('sessionId', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.consent.revokeSessionByOwner(req.platformUser as PlatformAuthenticatedUser, id, body, req.correlationId);
+  }
+
+  @Get('requests/:requestId/audit')
+  @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_APPROVE)
+  @RequirePrivilegedMfa()
+  @Header('Cache-Control', 'private, no-store')
+  audit(@Req() req: any, @Param('requestId', ParseUUIDPipe) id: string) {
+    return this.consent.listAuditForPlatform(req.platformUser as PlatformAuthenticatedUser, id);
+  }
 }
 
 /**
@@ -69,5 +94,12 @@ export class TenantCatalogConsentController {
   @Header('Cache-Control', 'private, no-store')
   revoke(@Req() req: any, @Param('requestId', ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.consent.revoke(req.tenant.id, req.user.id, req.tenant.role, id, body, req.correlationId);
+  }
+
+  @Get('requests/:requestId/audit')
+  @RequirePermissions(Permissions.STORE_VIEW)
+  @Header('Cache-Control', 'private, no-store')
+  audit(@Req() req: any, @Param('requestId', ParseUUIDPipe) id: string) {
+    return this.consent.listAuditForTenant(req.tenant.id, req.tenant.role, id);
   }
 }

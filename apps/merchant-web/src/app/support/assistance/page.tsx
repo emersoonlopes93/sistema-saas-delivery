@@ -32,6 +32,17 @@ export default function AssistedCatalogConsentInbox() {
   const [duration, setDuration] = React.useState(15);
   const [acknowledged, setAcknowledged] = React.useState(false);
   const [reason, setReason] = React.useState('');
+  const [auditByRequest, setAuditByRequest] = React.useState<Record<string, any[]>>({});
+
+  const loadAudit = async (requestId: string) => {
+    if (!tenantId) return;
+    try {
+      const res = await apiClient<{ items: any[] }>(`/support/assistance/catalog-consent/requests/${requestId}/audit`, { tenantId });
+      setAuditByRequest(prev => ({ ...prev, [requestId]: res.items ?? [] }));
+    } catch (e: any) {
+      setError(e?.message || 'Não foi possível carregar o histórico de auditoria.');
+    }
+  };
 
   const load = React.useCallback(async () => {
     if (!tenantId || !allowed) {
@@ -141,6 +152,24 @@ export default function AssistedCatalogConsentInbox() {
                 </div>}
                 {(item.status === 'approved' || item.status === 'pending') && !expired && !pendingExpired &&
                   <Button size="sm" variant="outline" onClick={() => open(item, 'revoke')}>Revogar / cancelar solicitação</Button>}
+                {(item.status === 'approved' || item.status === 'revoked' || item.status === 'expired') &&
+                  <Button size="sm" variant="ghost" onClick={() => void loadAudit(item.id)}>Histórico de alterações</Button>}
+                {(() => {
+                  const auditRows = auditByRequest[item.id];
+                  if (!auditRows) return null;
+                  return (
+                    <div className="rounded-md border border-border bg-muted/40 p-3 text-xs space-y-1.5">
+                      {auditRows.length === 0 ? (
+                        <p className="text-muted-foreground">Nenhuma alteração registrada nesta solicitação.</p>
+                      ) : auditRows.map((a: any) => (
+                        <div key={a.id} className="flex flex-wrap justify-between gap-2 border-b border-border/60 pb-1 last:border-0 last:pb-0">
+                          <span className="font-medium">{a.action_code} · {a.resource_type} #{String(a.resource_id).slice(0, 8)}</span>
+                          <span className="text-muted-foreground">{new Date(a.created_at).toLocaleString('pt-BR')}</span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </CardContent>
             </Card>;
           })}

@@ -64,13 +64,16 @@ export default function PlatformTenantDetailPage() {
   const [editConsentActions, setEditConsentActions] = React.useState<AssistedCatalogEditAction[]>([]);
   const [editConsentBusy, setEditConsentBusy] = React.useState(false);
   const editConsentKey = React.useRef<string | null>(null);
+  const [editConsentRequests, setEditConsentRequests] = React.useState<any[]>([]);
+  const [editConsentAudit, setEditConsentAudit] = React.useState<Record<string, any[]>>({});
+  const [openEditBusyId, setOpenEditBusyId] = React.useState<string | null>(null);
 
   const load = React.useCallback(async () => {
     if (!tenantId) return;
     setLoading(true);
     setError('');
     try {
-      const [det, plansRes, grantsRes] = await Promise.all([
+      const [det, plansRes, grantsRes, consentRes] = await Promise.all([
         platformApiClient<any>(`/platform/tenants/${tenantId}`),
         can(PlatformPermissions.PLANS_VIEW)
           ? platformApiClient<{ plans: any[] }>('/platform/plans')
@@ -78,10 +81,14 @@ export default function PlatformTenantDetailPage() {
         can(PlatformPermissions.SUPPORT_TICKETS_VIEW)
           ? platformApiClient<any[]>(`/platform/support/access-grants?tenantId=${tenantId}`)
           : Promise.resolve([]),
+        isPlatformOwner
+          ? platformApiClient<{ items: any[] }>('/platform/assistance/catalog-consent/requests').catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] }),
       ]);
       setDetail(det);
       setPlans(plansRes.plans ?? []);
       setGrants(grantsRes ?? []);
+      setEditConsentRequests((consentRes.items ?? []).filter((r: any) => r.tenant_id === tenantId));
     } catch (err: any) {
       setError(err?.message || 'Erro ao carregar detalhes do tenant.');
     } finally {
@@ -172,10 +179,62 @@ export default function PlatformTenantDetailPage() {
       setEditConsentOpen(false);
       setEditConsentReason(''); setEditConsentActions([]);
       setNotice('Solicitação registrada. O owner/admin da empresa deve autorizá-la em Suporte → Autorizações de assistência. Nenhuma edição foi habilitada.');
+      await load();
     } catch (err: any) {
       setError(err?.message || 'Não foi possível solicitar autorização.');
     } finally {
       setEditConsentBusy(false);
+    }
+  }
+
+  async function openEditSession(requestId: string) {
+    if (!isPlatformOwner) return;
+    setOpenEditBusyId(requestId);
+    setError('');
+    setNotice('');
+    try {
+      if (!profile?.isMfaVerified || profile.aal !== 'aal2') {
+        throw new Error('Verifique o MFA AAL2 antes de abrir a edição assistida.');
+      }
+      const target = process.env.NEXT_PUBLIC_MERCHANT_WEB_URL;
+      if (!target) throw new Error('Destino do painel do cliente não configurado.');
+      const merchantUrl = new URL(target);
+      if (merchantUrl.username || merchantUrl.password || merchantUrl.search || merchantUrl.hash ||
+          merchantUrl.pathname !== '/' ||
+          (merchantUrl.protocol !== 'https:' &&
+            !(process.env.NODE_ENV === 'development' && merchantUrl.hostname === 'localhost'))) {
+        throw new Error('Endereço do painel do cliente inválido.');
+      }
+      const session = await platformApiClient<{ handoffCode: string; sessionId: string }>(
+        `/platform/assistance/catalog-consent/requests/${requestId}/open`,
+        { method: 'POST' },
+      );
+      if (!session.handoffCode || !/^[A-Za-z0-9_-]{43}$/.test(session.handoffCode)) {
+        throw new Error('Handoff de edição não confirmado pela API.');
+      }
+      const form = document.createElement('form');
+      form.action = new URL('/api/assistance/edit-handoff', merchantUrl.origin).href;
+      form.method = 'POST';
+      form.enctype = 'application/x-www-form-urlencoded';
+      const code = document.createElement('input');
+      code.type = 'hidden';
+      code.name = 'handoffCode';
+      code.value = session.handoffCode;
+      form.appendChild(code);
+      document.body.appendChild(form);
+      form.submit();
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível abrir o painel em modo de edição.');
+      setOpenEditBusyId(null);
+    }
+  }
+
+  async function loadEditAudit(requestId: string) {
+    try {
+      const res = await platformApiClient<{ items: any[] }>(`/platform/assistance/catalog-consent/requests/${requestId}/audit`);
+      setEditConsentAudit((prev) => ({ ...prev, [requestId]: res.items ?? [] }));
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível carregar auditoria de edição.');
     }
   }
 
@@ -392,6 +451,60 @@ export default function PlatformTenantDetailPage() {
                 ))}
               </div>
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {isPlatformOwner && editConsentRequests.length > 0 && (
+        <Card>
+          <CardContent className="space-y-3 p-6">
+            <h2 className="text-base font-semibold">Solicitações de Edição Assistida de Catálogo</h2>
+            <div className="divide-y divide-border">
+              {editConsentRequests.map((reqItem: any) => {
+                const isExpired = reqItem.expires_at ? Date.parse(reqItem.expires_at) <= Date.now() : false;
+                const canOpen = reqItem.status === 'approved' && !isExpired && !reqItem.revoked_at;
+                return (
+                  <div key={reqItem.id} className="space-y-2 py-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-medium">{reqItem.reason}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Status: {isExpired && reqItem.status === 'approved' ? 'expired' : reqItem.status}
+                          {' · '}Ações: {(reqItem.approved_actions ?? reqItem.requested_actions ?? []).join(', ')}
+                          {reqItem.expires_at ? ` · Expira: ${new Date(reqItem.expires_at).toLocaleString('pt-BR')}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {canOpen && (
+                          <Button size="sm" disabled={openEditBusyId === reqItem.id} onClick={() => void openEditSession(reqItem.id)}>
+                            {openEditBusyId === reqItem.id ? 'Abrindo...' : 'Abrir painel em modo de edição'}
+                          </Button>
+                        )}
+                        <Button size="sm" variant="outline" onClick={() => void loadEditAudit(reqItem.id)}>
+                          Ver auditoria
+                        </Button>
+                      </div>
+                    </div>
+                    {(() => {
+                      const auditRows = editConsentAudit[reqItem.id];
+                      if (!auditRows) return null;
+                      return (
+                        <div className="rounded-md border border-border bg-muted/40 p-2.5 text-xs space-y-1">
+                          {auditRows.length === 0 ? (
+                            <p className="text-muted-foreground">Nenhuma alteração registrada.</p>
+                          ) : auditRows.map((a: any) => (
+                            <div key={a.id} className="flex flex-wrap justify-between gap-2">
+                              <span className="font-medium">{a.action_code} · {a.resource_type} #{String(a.resource_id).slice(0, 8)}</span>
+                              <span className="text-muted-foreground">{new Date(a.created_at).toLocaleString('pt-BR')}</span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                );
+              })}
+            </div>
           </CardContent>
         </Card>
       )}

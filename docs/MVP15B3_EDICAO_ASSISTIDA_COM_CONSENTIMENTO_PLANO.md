@@ -1,6 +1,6 @@
 # MVP-15B.3 — Edição assistida de catálogo com consentimento verificável do lojista
 
-> **Estado em 24/11/2026: PLANEJADO, não implementado.** A funcionalidade do MVP-15B.2 está integrada e homologada exclusivamente em **modo leitura**. Este documento é proposta para o próximo incremento, não concede acesso nem altera o banco.
+> **Estado em 24/11/2026: IMPLEMENTADO E HOMOLOGADO LOCALMENTE na branch `feat/mvp15b3-assisted-catalog-complete` (A + B + C), aguardando gates independentes de merge na `main`, migrations #41/#42 no DEV e deploy.** O recurso permanece desligado por padrão via `ASSISTED_CATALOG_EDIT_ENABLED=false`.
 > Objetivo: permitir que um operador autorizado da plataforma ajude um restaurante a **criar ou editar itens específicos do catálogo**, mantendo identidade `platform_users`, sem login do lojista, com consentimento granular e auditável.
 
 ## 1. Princípios e escopo

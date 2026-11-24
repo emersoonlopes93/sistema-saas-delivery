@@ -4,6 +4,10 @@ export const ASSISTANCE_COOKIE = process.env.NODE_ENV === 'production'
   ? '__Host-pedehub_assisted'
   : 'pedehub_assisted_dev';
 
+export const ASSISTANCE_EDIT_COOKIE = process.env.NODE_ENV === 'production'
+  ? '__Host-pedehub_assisted_edit'
+  : 'pedehub_assisted_edit_dev';
+
 export const ASSISTANCE_COOKIE_OPTIONS = {
   httpOnly: true as const,
   secure: process.env.NODE_ENV === 'production',
@@ -65,4 +69,32 @@ export async function assistanceGatewayRequest(
       signal: AbortSignal.timeout(10000),
     },
   );
+}
+
+export async function assistanceEditGatewayRequest(
+  route: 'exchange' | 'context' | 'read' | 'mutate' | 'exit',
+  tokenOrHandoff: string,
+  options?: { endpoint?: string; body?: unknown },
+): Promise<Response> {
+  const { url, secret } = gatewayConfig();
+  const isExchange = route === 'exchange';
+  const isRead = route === 'read';
+  const isMutate = route === 'mutate';
+  const qs = isRead ? `?endpoint=${encodeURIComponent(options?.endpoint || '')}` : '';
+  return fetch(`${url}/platform/assistance/edit-gateway/${route}${qs}`, {
+    method: isRead ? 'GET' : 'POST',
+    headers: {
+      'x-assistance-gateway-secret': secret,
+      ...(isExchange || isMutate ? { 'Content-Type': 'application/json' } : {}),
+      ...(!isExchange ? { Authorization: `Bearer ${tokenOrHandoff}` } : {}),
+    },
+    body: isExchange
+      ? JSON.stringify({ handoffCode: tokenOrHandoff })
+      : isMutate
+        ? JSON.stringify(options?.body ?? {})
+        : undefined,
+    cache: 'no-store',
+    redirect: 'manual',
+    signal: AbortSignal.timeout(10000),
+  });
 }
