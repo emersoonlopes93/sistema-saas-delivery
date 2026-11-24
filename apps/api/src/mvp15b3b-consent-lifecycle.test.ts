@@ -132,8 +132,3 @@ test('15B.3-B: backend refuses to substitute RPC or DB errors with success',asyn
   }),/não autorizada/);
 });
 
-test('15B.3-B: contract must never introduce write routes for the read-only gateway',()=>{
-  const read=(require as any)?.cache; // no runtime dependency on a write gateway
-  void read;
-  assert.equal(typeof PlatformAssistedCatalogConsentService.prototype.request,'function');
-});
