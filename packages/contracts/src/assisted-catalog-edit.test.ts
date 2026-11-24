@@ -82,6 +82,8 @@ const access = () => ({
   tenantActive: true,
   storeActive: true,
   catalogEntitled: true,
+  tenantApproverStillAuthorized: true,
+  consentAuditConfirmed: true,
   operation: {
     tenantId: T, storeId: S,
     resourceTenantId: T, resourceStoreId: null,
@@ -170,6 +172,13 @@ test('15B.3-A: only an active platform_owner AAL2 with live consent and entitlem
     { catalogEntitled: false },
   ]) {
     assert.deepEqual(assessAccessUntrusted({ ...ok, ...change }), { allowed: false, reason: 'entitlement_or_establishment_inactive' });
+  }
+});
+
+test('15B.3-A: withdrawn approver membership or failed durable consent audit blocks every write', () => {
+  const ok = access();
+  for (const change of [{ tenantApproverStillAuthorized: false }, { consentAuditConfirmed: false }]) {
+    assert.deepEqual(assessAccessUntrusted({ ...ok, ...change }), { allowed: false, reason: 'invalid_consent' });
   }
 });
 
