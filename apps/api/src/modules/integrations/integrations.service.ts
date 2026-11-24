@@ -4771,15 +4771,8 @@ export class IntegrationsService {
 
       await this.notifications?.reconcilePendingMarketplaceCourierArrivalsSafe();
 
-      try {
-        await this.food99Financial?.enqueueScheduledReconciliationAutoSync();
-        await this.food99Financial?.processNextSyncRun('integrations-sync-worker');
-      } catch (err) {
-        this.logger.warn(
-          `Erro não bloqueante no tick financeiro 99Food: ${err instanceof Error ? err.message : 'erro_desconhecido'}`,
-        );
-      }
-
+      // MVP-10.5: Execução financeira da 99Food ocorre exclusivamente no worker dedicado
+      // (`Food99FinancialSyncWorker`), completamente desacoplada do mutex operacional.
       return { jobsProcessed, pollsExecuted };
     } finally {
       this.backgroundTickRunning = false;

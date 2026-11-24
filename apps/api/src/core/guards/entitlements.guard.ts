@@ -14,8 +14,8 @@ import {
 import { SupabaseService } from '../supabase/supabase.service.js';
 
 export const MODULE_KEY = 'required_module';
-export const RequireModule = (moduleKey: ModuleKey) =>
-  SetMetadata(MODULE_KEY, moduleKey);
+export const RequireModule = (...moduleKeys: ModuleKey[]) =>
+  SetMetadata(MODULE_KEY, moduleKeys.length === 1 ? moduleKeys[0] : moduleKeys);
 
 const MODULE_DEPENDENCIES: Partial<Record<ModuleKey, readonly ModuleKey[]>> = {
   pos: ['orders'],
@@ -34,12 +34,18 @@ export class EntitlementsGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const requiredModule = this.reflector.getAllAndOverride<ModuleKey>(
+    const rawRequired = this.reflector.getAllAndOverride<ModuleKey | ModuleKey[]>(
       MODULE_KEY,
       [context.getHandler(), context.getClass()],
     );
 
-    if (!requiredModule) {
+    const requiredModules: ModuleKey[] = Array.isArray(rawRequired)
+      ? rawRequired
+      : rawRequired
+        ? [rawRequired]
+        : [];
+
+    if (requiredModules.length === 0) {
       return true;
     }
 
@@ -138,20 +144,22 @@ export class EntitlementsGuard implements CanActivate {
       }
     }
 
-    if (!activeModuleKeys.has(requiredModule)) {
-      throw new ForbiddenException(
-        `O módulo '${requiredModule}' não está habilitado no plano do seu estabelecimento`,
-      );
-    }
+    for (const requiredModule of requiredModules) {
+      if (!activeModuleKeys.has(requiredModule)) {
+        throw new ForbiddenException(
+          `O módulo '${requiredModule}' não está habilitado no plano do seu estabelecimento`,
+        );
+      }
 
-    const dependencies = MODULE_DEPENDENCIES[requiredModule] ?? [];
-    const missingDependency = dependencies.find(
-      (dep) => !activeModuleKeys.has(dep),
-    );
-    if (missingDependency) {
-      throw new ForbiddenException(
-        `O módulo '${requiredModule}' requer o módulo '${missingDependency}' habilitado no plano do seu estabelecimento`,
+      const dependencies = MODULE_DEPENDENCIES[requiredModule] ?? [];
+      const missingDependency = dependencies.find(
+        (dep) => !activeModuleKeys.has(dep),
       );
+      if (missingDependency) {
+        throw new ForbiddenException(
+          `O módulo '${requiredModule}' requer o módulo '${missingDependency}' habilitado no plano do seu estabelecimento`,
+        );
+      }
     }
 
     return true;

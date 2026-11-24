@@ -38,6 +38,9 @@ export function planFinancialSync(request: FinancialSyncRequest, authorization: 
 export interface Nine9FoodFinancialRuntimeConfig {
   featureEnabled: boolean;
   autoSyncEnabled: boolean;
+  workerEnabled: boolean;
+  workerIntervalMs: number;
+  maxRunsPerTick: number;
   contractVersion: string;
   httpTimeoutMs: number;
   pageSize: number;
@@ -55,11 +58,25 @@ function readBoundedInt(raw: string | undefined, fallback: number, min: number, 
 }
 
 export function getNine9FoodFinancialRuntimeConfig(): Nine9FoodFinancialRuntimeConfig {
+  const featureEnabled = process.env.NINE9FOOD_FINANCIAL_API_ENABLED === 'true';
   return {
-    featureEnabled: process.env.NINE9FOOD_FINANCIAL_API_ENABLED === 'true',
+    featureEnabled,
     autoSyncEnabled:
-      process.env.NINE9FOOD_FINANCIAL_API_ENABLED === 'true' &&
-      process.env.NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED === 'true',
+      featureEnabled && process.env.NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED === 'true',
+    workerEnabled:
+      featureEnabled && process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED === 'true',
+    workerIntervalMs: readBoundedInt(
+      process.env.NINE9FOOD_FINANCIAL_WORKER_INTERVAL_MS,
+      30_000,
+      5_000,
+      300_000,
+    ),
+    maxRunsPerTick: readBoundedInt(
+      process.env.NINE9FOOD_FINANCIAL_WORKER_MAX_RUNS_PER_TICK,
+      1,
+      1,
+      5,
+    ),
     contractVersion: process.env.NINE9FOOD_FINANCIAL_CONTRACT_VERSION?.trim() || 'v3',
     httpTimeoutMs: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_HTTP_TIMEOUT_MS, 15_000, 2_000, 60_000),
     pageSize: readBoundedInt(process.env.NINE9FOOD_FINANCIAL_PAGE_SIZE, 200, 10, 200),

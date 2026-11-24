@@ -44,7 +44,7 @@ const sqlScalar = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const files = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    if (files.length !== 38) throw new Error(`Expected 38 migrations, got ${files.length}`);
+    if (files.length !== 43) throw new Error(`Expected 43 migrations, got ${files.length}`);
     for (const f of files) {
       sql(fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8'));
       sql(`INSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`);
@@ -62,7 +62,12 @@ const sqlScalar = (input) =>
           'marketplace_financial_bill_revisions',
           'marketplace_financial_settlements',
           'marketplace_financial_settlement_day_payments',
-          'marketplace_financial_sync_runs'
+          'marketplace_financial_sync_runs',
+          'marketplace_financial_authorizations',
+          'marketplace_financial_settlement_revisions',
+          'finance_bank_accounts',
+          'marketplace_financial_settlement_confirmations',
+          'marketplace_financial_settlement_confirmation_audits'
         ] LOOP
           IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = ('public.' || t)::regclass) THEN
             RAISE EXCEPTION 'RLS missing on %', t;
@@ -85,7 +90,12 @@ const sqlScalar = (input) =>
           'public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb, uuid, text)',
           'public.refresh_99food_settlement_compositions(uuid, uuid, uuid, uuid, text)',
           'public.associate_99food_financial_bill_orders(uuid, uuid, uuid, uuid, text)',
-          'public.link_99food_bill_entry_on_order()'
+          'public.link_99food_bill_entry_on_order()',
+          'public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text)',
+          'public.admin_revoke_99food_financial_connection(uuid, text, uuid, uuid, text)',
+          'public.confirm_99food_settlement_bank_receipt(uuid, uuid, uuid, uuid, bigint, date, text, text, uuid, uuid, text)',
+          'public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean)',
+          'public.get_99food_api_vs_xlsx_comparison(uuid, uuid, timestamptz, timestamptz, date, date, integer, integer)'
         ] LOOP
           IF has_function_privilege('anon', fn, 'EXECUTE')
              OR has_function_privilege('authenticated', fn, 'EXECUTE') THEN
@@ -277,10 +287,15 @@ const sqlScalar = (input) =>
             'externalOrderId', '99001122334455667788',
             'orderType', 1,
             'businessTs', '1763700000123',
+            'businessAt', '2026-11-21T12:00:00Z',
             'dayPaymentId', '770011223344556677',
+            'expectSettleDate', '2026-11-25',
+            'currency', 'BRL',
             'orderAmountCents', 5000,
             'settlementAmountCents', 4200,
             'commissionAmountCents', -800,
+            'shopActivityOutcomeCents', -200,
+            'shopActivitySubsidyCents', 100,
             'payloadSha256', repeat('a', 64),
             'rawPayloadSanitized', jsonb_build_object('orderId', '99001122334455667788')
           ),
@@ -371,6 +386,281 @@ const sqlScalar = (input) =>
       SELECT 'MVP10_5_FLOW_AUDIT_PASS';
     `);
     if (flow !== 'MVP10_5_FLOW_AUDIT_PASS') throw new Error(`Flow audit failed: ${flow}`);
+
+    // 3. MVP-10.5 Hardening (#43): Admin authorize/revoke + mid-run cancel, 22-col bill update,
+    //    checkpoint counter persistence, manual bank confirmation, post-confirm divergence,
+    //    server-side summary, and API vs XLSX comparison
+    const hardening = sqlScalar(`
+      INSERT INTO auth.users(id, email) VALUES
+        ('aaaa0000-0000-4000-8000-000000000001', 'owner-plat@pedehub.test'),
+        ('aaaa0000-0000-4000-8000-000000000002', 'support-plat@pedehub.test'),
+        ('bbbb0000-0000-4000-8000-000000000001', 'finance-merchant@pedehub.test');
+
+      INSERT INTO public.platform_users(id, user_id, email, full_name, role, status) VALUES
+        ('d0000000-0000-4000-8000-000000000001', 'aaaa0000-0000-4000-8000-000000000001', 'owner-plat@pedehub.test', 'Owner Platform', 'platform_owner', 'active'),
+        ('d0000000-0000-4000-8000-000000000002', 'aaaa0000-0000-4000-8000-000000000002', 'support-plat@pedehub.test', 'Support Platform', 'support', 'active');
+
+      INSERT INTO public.stores(id, tenant_id, name, slug) VALUES
+        ('22222222-bbbb-4222-8222-000000000002', '22222222-2222-4222-8222-222222222222', 'T2S2', 't2s2');
+
+      INSERT INTO public.integration_connections(
+        id, tenant_id, store_id, provider, external_store_id, status, enabled, polling_enabled,
+        financial_api_enabled, financial_api_authorized
+      ) VALUES (
+        'cccc3333-0000-4000-8000-000000000003',
+        '11111111-1111-4111-8111-111111111111',
+        '11111111-aaaa-4111-8111-000000000001',
+        '99food', '5001099', 'connected', true, true, true, false
+      ) ON CONFLICT (tenant_id, store_id, provider) DO NOTHING;
+
+      DO $$
+      DECLARE
+        v_t1 uuid := '11111111-1111-4111-8111-111111111111';
+        v_t2 uuid := '22222222-2222-4222-8222-222222222222';
+        v_s1 uuid := '11111111-aaaa-4111-8111-000000000001';
+        v_s2 uuid := '11111111-aaaa-4111-8111-000000000002';
+        v_t2s2 uuid := '22222222-bbbb-4222-8222-000000000002';
+        v_c1 uuid := 'cccc1111-0000-4000-8000-000000000001';
+        v_c2 uuid := 'cccc2222-0000-4000-8000-000000000002';
+        v_owner_pu uuid := 'd0000000-0000-4000-8000-000000000001';
+        v_owner_au uuid := 'aaaa0000-0000-4000-8000-000000000001';
+        v_sup_pu uuid := 'd0000000-0000-4000-8000-000000000002';
+        v_sup_au uuid := 'aaaa0000-0000-4000-8000-000000000002';
+        v_merch_au uuid := 'bbbb0000-0000-4000-8000-000000000001';
+        v_caught boolean := false;
+        v_auth_res jsonb;
+        v_rev_res jsonb;
+        v_run_enq jsonb;
+        v_run_claim jsonb;
+        v_run_id uuid;
+        v_lease text;
+        v_bill_id uuid;
+        v_set_id uuid;
+        v_bank_t1 uuid := 'fbaa1111-0000-4000-8000-000000000001';
+        v_bank_t2 uuid := 'fbaa2222-0000-4000-8000-000000000002';
+        v_conf1 jsonb;
+        v_conf_rep jsonb;
+        v_summary jsonb;
+        v_cmp jsonb;
+        v_meal_orig bigint;
+        v_vat bigint;
+        v_exp_date date;
+        v_stmt_id uuid := '55551111-0000-4000-8000-000000000001';
+      BEGIN
+        -- Support platform role cannot authorize 99Food Financial API
+        BEGIN
+          PERFORM public.admin_authorize_99food_financial_connection(
+            v_c1, 'v3', 'TICKET-9901', 'Tentativa indevida suporte', v_sup_pu, v_sup_au, 'corr-1', NULL
+          );
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Support role should not authorize financial API'; END IF;
+
+        -- Owner authorizes c1 with evidence; checks audit row
+        v_auth_res := public.admin_authorize_99food_financial_connection(
+          v_c1, 'v3', 'CHAMADO-99FOOD-2026-01', 'Contrato financeiro validado em painel parceiro', v_owner_pu, v_owner_au, 'corr-auth-1', '9005001001'
+        );
+        IF NOT (v_auth_res->>'financialApiAuthorized')::boolean THEN
+          RAISE EXCEPTION 'admin_authorize failed: %', v_auth_res;
+        END IF;
+
+        -- 22-column Bill revision update & checkpoint incremental counters
+        v_run_enq := public.enqueue_99food_financial_sync(v_t1, v_s1, v_c1, 'manual', 'm43:rev22', '2026-11-01', '2026-11-28', v_merch_au);
+        v_run_id := (v_run_enq->>'runId')::uuid;
+        v_run_claim := public.claim_99food_financial_sync_run('w-m43', 120, v_run_id);
+        v_lease := v_run_claim->'run'->>'leaseToken';
+
+        PERFORM public.checkpoint_99food_financial_sync_run(
+          v_run_id, v_lease, 0, 'bill_detail', 2, 120,
+          jsonb_build_object('deltaBillReceived', 3, 'deltaBillUpserted', 2)
+        );
+        IF (SELECT bill_entries_received FROM public.marketplace_financial_sync_runs WHERE id = v_run_id) <> 3 THEN
+          RAISE EXCEPTION 'Checkpoint failed to persist delta counters';
+        END IF;
+
+        -- Update existing bill entry revision 3 setting optional fields
+        PERFORM public.upsert_99food_financial_bill_entry(
+          v_t1, v_s1, v_c1, '5001001',
+          jsonb_build_object(
+            'externalOrderId', '99001122334455667788',
+            'orderType', 1,
+            'businessTs', '1763700000123',
+            'businessAt', '2026-11-21T12:00:00Z',
+            'dayPaymentId', '770011223344556677',
+            'expectSettleDate', '2026-11-29',
+            'currency', 'BRL',
+            'orderAmountCents', 5000,
+            'settlementAmountCents', 4100,
+            'commissionAmountCents', -900,
+            'mealOriginalAmountCents', 5200,
+            'vatAmountCents', -150,
+            'payloadSha256', repeat('d', 64),
+            'rawPayloadSanitized', jsonb_build_object('orderId', '99001122334455667788', 'rev', 3)
+          ),
+          v_run_id, v_lease
+        );
+
+        SELECT id, meal_original_amount_cents, vat_amount_cents, expect_settle_date
+          INTO v_bill_id, v_meal_orig, v_vat, v_exp_date
+        FROM public.marketplace_financial_bill_entries
+        WHERE connection_id = v_c1 AND external_order_id = '99001122334455667788';
+
+        IF v_meal_orig <> 5200 OR v_vat <> -150 OR v_exp_date <> '2026-11-29'::date THEN
+          RAISE EXCEPTION '22-col bill update failed: meal=%, vat=%, exp=%', v_meal_orig, v_vat, v_exp_date;
+        END IF;
+
+        -- Add bill entry 2 (API only) for comparison
+        PERFORM public.upsert_99food_financial_bill_entry(
+          v_t1, v_s1, v_c1, '5001001',
+          jsonb_build_object(
+            'externalOrderId', '99009988776655443322',
+            'orderType', 1,
+            'businessTs', '1763700000999',
+            'businessAt', '2026-11-22T12:00:00Z',
+            'dayPaymentId', '770011223344556699',
+            'currency', 'BRL',
+            'orderAmountCents', 8000,
+            'settlementAmountCents', 6800,
+            'commissionAmountCents', -1200,
+            'payloadSha256', repeat('e', 64),
+            'rawPayloadSanitized', jsonb_build_object('orderId', '99009988776655443322')
+          ),
+          v_run_id, v_lease
+        );
+
+        -- Complete run cleanly (adds delta 1 bill)
+        PERFORM public.complete_99food_financial_sync_run(v_run_id, v_lease, 1, 1, 0, 0, 0, 0);
+        IF (SELECT bill_entries_received FROM public.marketplace_financial_sync_runs WHERE id = v_run_id) <> 4 THEN
+          RAISE EXCEPTION 'Run counter accumulation mismatch after complete';
+        END IF;
+
+        -- Bank account + idempotent manual confirmation + cross-tenant protection
+        INSERT INTO public.finance_bank_accounts (id, tenant_id, store_id, name, bank_code, account_masked, account_type) VALUES
+          (v_bank_t1, v_t1, v_s1, 'Itau Matriz', '341', '****1234', 'checking'),
+          (v_bank_t2, v_t2, v_t2s2, 'Bradesco T2', '237', '****9999', 'checking');
+
+        SELECT id INTO v_set_id FROM public.marketplace_financial_settlements WHERE connection_id = v_c1 LIMIT 1;
+
+        -- Cross-tenant bank account rejected
+        v_caught := false;
+        BEGIN
+          PERFORM public.confirm_99food_settlement_bank_receipt(
+            v_t1, v_s1, v_set_id, v_bank_t2, 4500, '2026-11-26', 'TED-CROSS-001', NULL, v_merch_au,
+            '11112222-3333-4444-5555-666677778888', repeat('1', 64)
+          );
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Cross-tenant bank account should be rejected'; END IF;
+
+        -- Confirm T1 settlement idempotently
+        v_conf1 := public.confirm_99food_settlement_bank_receipt(
+          v_t1, v_s1, v_set_id, v_bank_t1, 4500, '2026-11-26', 'TED-ITAU-9910', 'Conciliado com extrato OFX', v_merch_au,
+          'aaaa2222-3333-4444-5555-666677778888', repeat('2', 64)
+        );
+        v_conf_rep := public.confirm_99food_settlement_bank_receipt(
+          v_t1, v_s1, v_set_id, v_bank_t1, 4500, '2026-11-26', 'TED-ITAU-9910', 'Conciliado com extrato OFX', v_merch_au,
+          'aaaa2222-3333-4444-5555-666677778888', repeat('2', 64)
+        );
+        IF (v_conf1->>'replayed')::boolean OR NOT (v_conf_rep->>'replayed')::boolean THEN
+          RAISE EXCEPTION 'Manual confirmation idempotency failed';
+        END IF;
+
+        -- Duplicate confirmation with another idempotency key must fail
+        v_caught := false;
+        BEGIN
+          PERFORM public.confirm_99food_settlement_bank_receipt(
+            v_t1, v_s1, v_set_id, v_bank_t1, 4500, '2026-11-26', 'TED-DUP-002', NULL, v_merch_au,
+            'bbbb2222-3333-4444-5555-666677778888', repeat('3', 64)
+          );
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Duplicate settlement confirmation must fail'; END IF;
+
+        -- Start another run, revoke mid-run, ensure run canceled and operational flags preserved
+        v_run_enq := public.enqueue_99food_financial_sync(v_t1, v_s1, v_c1, 'manual', 'm43:midrevoke', '2026-11-01', '2026-11-28', v_merch_au);
+        v_run_id := (v_run_enq->>'runId')::uuid;
+        v_run_claim := public.claim_99food_financial_sync_run('w-rev', 120, v_run_id);
+        v_lease := v_run_claim->'run'->>'leaseToken';
+
+        -- Simulate provider changing settlement withdrawAmount post-confirmation before revocation
+        PERFORM public.upsert_99food_financial_settlement(
+          v_t1, v_s1, v_c1, '5001001',
+          jsonb_build_object(
+            'weekPaymentId', '880011223344556677', 'shopId', '5001001', 'withdrawAmountCents', 4300,
+            'withdrawDate', '2026-11-26', 'settleStartDate', '2026-11-18', 'settleEndDate', '2026-11-24',
+            'currency', 'BRL', 'liabilityParty', '99Food', 'dayPaymentIds', jsonb_build_array('770011223344556677'),
+            'payloadSha256', repeat('9', 64), 'rawPayloadSanitized', jsonb_build_object('weekPaymentId', '880011223344556677', 'rev', 2)
+          ),
+          v_run_id, v_lease
+        );
+        IF (SELECT status FROM public.marketplace_financial_settlement_confirmations WHERE settlement_id = v_set_id) <> 'post_confirm_divergence' THEN
+          RAISE EXCEPTION 'Post-confirm provider change did not flag post_confirm_divergence';
+        END IF;
+        IF (SELECT confirmed_amount_cents FROM public.marketplace_financial_settlement_confirmations WHERE settlement_id = v_set_id) <> 4500 THEN
+          RAISE EXCEPTION 'Confirmed amount was silently overwritten!';
+        END IF;
+
+        -- Revoke financial authorization mid-run
+        v_rev_res := public.admin_revoke_99food_financial_connection(
+          v_c1, 'Revogacao preventiva de auditoria', v_owner_pu, v_owner_au, 'corr-rev-1'
+        );
+        IF (v_rev_res->>'canceledRunsCount')::integer < 1 THEN
+          RAISE EXCEPTION 'Revocation did not cancel active run';
+        END IF;
+        IF NOT (SELECT enabled AND polling_enabled FROM public.integration_connections WHERE id = v_c1) THEN
+          RAISE EXCEPTION 'Revocation improperly touched operational order ingestion flags!';
+        END IF;
+
+        -- Mid-run stale worker upsert fails after revocation
+        v_caught := false;
+        BEGIN
+          PERFORM public.checkpoint_99food_financial_sync_run(v_run_id, v_lease, 0, 'settlements', 1, 120, NULL);
+        EXCEPTION WHEN OTHERS THEN
+          v_caught := true;
+        END;
+        IF NOT v_caught THEN RAISE EXCEPTION 'Canceled/revoked run should fail checkpoint'; END IF;
+
+        -- Server-side KPI summary across all records
+        v_summary := public.get_99food_financial_reconciliation_summary(
+          v_t1, v_s1, NULL, '2026-11-01T00:00:00Z'::timestamptz, '2026-11-30T23:59:59Z'::timestamptz,
+          NULL, 'all', '2026-11-01', '2026-11-30', false
+        );
+        IF (v_summary->>'totalBillsCount')::integer <> 2 OR (v_summary->>'confirmedBankAmountCents')::bigint <> 4500 THEN
+          RAISE EXCEPTION 'Summary RPC mismatch: %', v_summary;
+        END IF;
+
+        -- API vs XLSX comparison
+        INSERT INTO public.marketplace_settlement_statements (
+          id, tenant_id, store_id, provider, statement_ref, document_revision, source, period_start, period_end, status
+        ) VALUES (
+          v_stmt_id, v_t1, v_s1, '99food', 'XLSX-NOV-01', 1, 'official_statement_import', '2026-11-20', '2026-11-23', 'imported'
+        );
+        INSERT INTO public.marketplace_settlement_entries (
+          tenant_id, store_id, statement_id, provider, external_order_id, statement_ref,
+          component_type, amount_cents, source, entry_trust_level, logical_entry_key, is_effective, review_status,
+          idempotency_hash, document_revision, competence_at
+        ) VALUES
+          (v_t1, v_s1, v_stmt_id, '99food', '99001122334455667788', 'XLSX-NOV-01', 'gross_sale', 5000, 'official_statement_import', 'user_uploaded_validated_layout', 'k1', true, 'verified', repeat('a', 64), 1, '2026-11-21T12:00:00Z'),
+          (v_t1, v_s1, v_stmt_id, '99food', '99001122334455667788', 'XLSX-NOV-01', 'confirmed_payout', 4200, 'official_statement_import', 'user_uploaded_validated_layout', 'k2', true, 'verified', repeat('b', 64), 1, '2026-11-21T12:00:00Z'),
+          (v_t1, v_s1, v_stmt_id, '99food', '99007777777777777777', 'XLSX-NOV-01', 'confirmed_payout', 3000, 'official_statement_import', 'user_uploaded_validated_layout', 'k3', true, 'verified', repeat('c', 64), 1, '2026-11-21T12:00:00Z');
+
+        v_cmp := public.get_99food_api_vs_xlsx_comparison(
+          v_t1, v_s1, '2026-11-01T00:00:00Z'::timestamptz, '2026-11-30T23:59:59Z'::timestamptz,
+          '2026-11-01', '2026-11-30', 50, 0
+        );
+        IF (v_cmp->'summary'->>'monetaryDivergenceCount')::integer <> 1
+           OR (v_cmp->'summary'->>'apiOnlyCount')::integer <> 1
+           OR (v_cmp->'summary'->>'xlsxOnlyCount')::integer <> 1
+           OR NOT (v_cmp->'summary'->>'incompleteXlsxPeriod')::boolean THEN
+          RAISE EXCEPTION 'Comparison RPC mismatch: %', v_cmp;
+        END IF;
+      END $$;
+      SELECT 'MVP10_5_HARDENING_PASS';
+    `);
+    if (hardening !== 'MVP10_5_HARDENING_PASS') throw new Error(`Hardening audit failed: ${hardening}`);
 
     console.log('MVP10_5_FINANCIAL_AUDIT_PASS');
   } finally {

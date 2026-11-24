@@ -21,6 +21,12 @@ module.exports = defineConfig({
       url: 'http://127.0.0.1:3014/login',
       timeout: 180000,
       reuseExistingServer: false,
+      env: {
+        NEXT_PUBLIC_SUPABASE_URL: '',
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: '',
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: '',
+        NEXT_PUBLIC_API_URL: 'http://127.0.0.1:3014/api',
+      },
     },
   ],
 });

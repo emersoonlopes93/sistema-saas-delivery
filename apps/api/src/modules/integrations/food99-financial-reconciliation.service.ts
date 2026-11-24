@@ -6,16 +6,25 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import {
+  type ConfirmNine9FoodSettlementBankInput,
+  type CreateNine9FoodBankAccountInput,
   NINE9FOOD_FINANCIAL_ORDER_TYPES,
   NINE9FOOD_FINANCIAL_ORDER_TYPE_LABELS,
+  type Nine9FoodApiVsXlsxComparisonQuery,
+  type Nine9FoodApiVsXlsxComparisonResponse,
+  type Nine9FoodBankAccountDto,
   Nine9FoodFinancialBillEntryDto,
+  type Nine9FoodFinancialBillRevisionDto,
   Nine9FoodFinancialListQuery,
   Nine9FoodFinancialOrderType,
   Nine9FoodFinancialPreferenceRequest,
   Nine9FoodFinancialReconciliationResponse,
+  type Nine9FoodFinancialSettlementConfirmationDto,
   Nine9FoodFinancialSettlementDetailDto,
   Nine9FoodFinancialSettlementDto,
+  type Nine9FoodFinancialSettlementRevisionDto,
   Nine9FoodFinancialStatusResponse,
   Nine9FoodFinancialSyncRequest,
   Nine9FoodFinancialSyncRunDto,
@@ -29,12 +38,57 @@ import {
   Food99FinancialApiError,
   Food99FinancialClientService,
   computePayloadSha256,
-  parseSignedDecimalToCents,
+  parseFood99FinancialCents,
   sanitizeFood99ErrorMessage,
+  sanitizeFood99FinancialPayload,
   splitFood99FinancialBackfill,
 } from './food99-financial-client.service.js';
 import { Food99FinancialAuthError } from './food99-financial-token.service.js';
 import { Nine9FoodAdapter } from './nine9food.adapter.js';
+
+function optionalNum(v: unknown): number | null {
+  return v !== null && v !== undefined ? Number(v) : null;
+}
+
+function getTimeZoneOffsetMs(date: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  const asUtc = Date.UTC(
+    Number(map.year),
+    Number(map.month) - 1,
+    Number(map.day),
+    Number(hour),
+    Number(map.minute),
+    Number(map.second),
+  );
+  return asUtc - date.getTime();
+}
+
+function localBoundaryToUtcIso(dateStr: string, endOfDay: boolean, timeZone: string): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const targetUtcGuess = endOfDay
+    ? Date.UTC(y, m - 1, d, 23, 59, 59, 999)
+    : Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  try {
+    const offset = getTimeZoneOffsetMs(new Date(targetUtcGuess), timeZone);
+    return new Date(targetUtcGuess - offset).toISOString();
+  } catch {
+    return new Date(targetUtcGuess).toISOString();
+  }
+}
 
 interface ClaimedFinancialSyncRun {
   id: string;
@@ -83,15 +137,34 @@ function toBillEntryDto(row: any): Nine9FoodFinancialBillEntryDto {
     orderAmountCents: Number(row.order_amount_cents),
     settlementAmountCents: Number(row.settlement_amount_cents),
     commissionAmountCents: Number(row.commission_amount_cents),
+    mealOriginalAmountCents: optionalNum(row.meal_original_amount_cents),
+    shopDeliveryAmountCents: optionalNum(row.shop_delivery_amount_cents),
+    shopPreTipsCents: optionalNum(row.shop_pre_tips_cents),
+    freeDeliveryOutcomeCents: optionalNum(row.free_delivery_outcome_cents),
+    freeDeliverySubsidyCents: optionalNum(row.free_delivery_subsidy_cents),
+    commissionSubsidyAmountCents: optionalNum(row.commission_subsidy_amount_cents),
+    b2pDeliveryAmountCents: optionalNum(row.b2p_delivery_amount_cents),
+    payCommissionAmountCents: optionalNum(row.pay_commission_amount_cents),
+    minValueDifferenceAmountCents: optionalNum(row.min_value_difference_amount_cents),
     shopActivityOutcomeCents: Number(row.shop_activity_outcome_cents ?? 0),
     shopActivitySubsidyCents: Number(row.shop_activity_subsidy_cents ?? 0),
+    mealLossDeductAmountCents: optionalNum(row.meal_loss_deduct_amount_cents),
+    vatAmountCents: optionalNum(row.vat_amount_cents),
+    merchantAppealAmountCents: optionalNum(row.merchant_appeal_amount_cents),
+    monthlyServicePriceCents: optionalNum(row.monthly_service_price_cents),
+    gmvCents: optionalNum(row.gmv_cents),
+    monthlyServiceBasePriceCents: optionalNum(row.monthly_service_base_price_cents),
     revision: Number(row.revision ?? 1),
     source: 'official_financial_api',
     syncedAt: String(row.synced_at),
   };
 }
 
-function toSettlementDto(row: any, dayPaymentIds: string[]): Nine9FoodFinancialSettlementDto {
+function toSettlementDto(
+  row: any,
+  dayPaymentIds: string[],
+  bankConfirmation: Nine9FoodFinancialSettlementConfirmationDto | null = null,
+): Nine9FoodFinancialSettlementDto {
   return {
     id: String(row.id),
     connectionId: String(row.connection_id),
@@ -126,7 +199,8 @@ function toSettlementDto(row: any, dayPaymentIds: string[]): Nine9FoodFinancialS
       row.discrepancy_details && typeof row.discrepancy_details === 'object'
         ? (row.discrepancy_details as Record<string, unknown>)
         : null,
-    bankConfirmed: false,
+    bankConfirmed: Boolean(bankConfirmation),
+    bankConfirmation,
     revision: Number(row.revision ?? 1),
     dayPaymentIds,
     syncedAt: String(row.synced_at),
@@ -204,6 +278,11 @@ function mapRpcError(error: { message?: string; code?: string }): never {
       'Lease de execução financeira expirado ou assumido por outro worker.',
     );
   }
+  if (msg.includes('financial_authorization_revoked')) {
+    throw new Food99LeaseLostError(
+      'Autorização financeira 99Food revogada durante a execução.',
+    );
+  }
   if (msg.includes('integration_connection_not_found')) {
     throw new NotFoundException('Conexão 99Food não encontrada para esta loja.');
   }
@@ -251,7 +330,7 @@ export class Food99FinancialReconciliationService {
     let query = this.db
       .from('integration_connections')
       .select(
-        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
+        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,financial_provider_shop_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -266,6 +345,18 @@ export class Food99FinancialReconciliationService {
       throw new ServiceUnavailableException(`Erro ao consultar conexão 99Food: ${error.message}`);
     }
     return data ?? null;
+  }
+
+  private async getStoreTimezone(tenantId: string, storeId: string): Promise<string> {
+    const { data } = await this.db
+      .from('stores')
+      .select('timezone')
+      .eq('tenant_id', tenantId)
+      .eq('id', storeId)
+      .maybeSingle();
+    return typeof data?.timezone === 'string' && data.timezone.trim()
+      ? data.timezone.trim()
+      : 'America/Sao_Paulo';
   }
 
   async getStatus(
@@ -307,6 +398,7 @@ export class Food99FinancialReconciliationService {
     return {
       featureEnabled: runtime.featureEnabled,
       autoSyncEnabled: runtime.autoSyncEnabled,
+      workerEnabled: runtime.workerEnabled,
       authorizationState,
       applicationAuthorized,
       operationalStoreAuthorized,
@@ -316,12 +408,27 @@ export class Food99FinancialReconciliationService {
         ? {
             connectionId: String(conn.id),
             externalStoreId: conn.external_store_id ? String(conn.external_store_id) : null,
+            financialProviderShopId: conn.financial_provider_shop_id
+              ? String(conn.financial_provider_shop_id)
+              : null,
             operationalStatus: String(conn.status),
             operationalEnabled: Boolean(conn.enabled),
             financialApiEnabled: Boolean(conn.financial_api_enabled),
             financialApiAuthorized: Boolean(conn.financial_api_authorized),
             financialContractVersion: conn.financial_contract_version
               ? String(conn.financial_contract_version)
+              : null,
+            financialApiAuthorizedAt: conn.financial_api_authorized_at
+              ? String(conn.financial_api_authorized_at)
+              : null,
+            financialApiAuthorizationEvidenceRef: conn.financial_api_authorization_evidence_ref
+              ? String(conn.financial_api_authorization_evidence_ref)
+              : null,
+            financialApiRevokedAt: conn.financial_api_revoked_at
+              ? String(conn.financial_api_revoked_at)
+              : null,
+            financialApiRevocationReason: conn.financial_api_revocation_reason
+              ? String(conn.financial_api_revocation_reason)
               : null,
             financialLastSyncAt: conn.financial_last_sync_at
               ? String(conn.financial_last_sync_at)
@@ -638,6 +745,16 @@ export class Food99FinancialReconciliationService {
       let windowIdx = Math.max(0, run.currentWindowIndex);
       let endpoint = run.currentEndpoint;
       let pageNo = Math.max(1, run.currentPageNo);
+      const allowedShopIds = new Set<string>([run.externalStoreId]);
+      if (conn.financial_provider_shop_id) {
+        allowedShopIds.add(String(conn.financial_provider_shop_id).trim());
+      }
+      let savedBillReceived = 0;
+      let savedBillUpserted = 0;
+      let savedSetReceived = 0;
+      let savedSetUpserted = 0;
+      let savedDisc = 0;
+      let savedLateOrders = 0;
 
       for (; windowIdx < windows.length; windowIdx++) {
         const win = windows[windowIdx];
@@ -657,7 +774,7 @@ export class Food99FinancialReconciliationService {
 
             for (const rawItem of page.items) {
               billReceived += 1;
-              const normalized = this.normalizeBillItem(rawItem, run.externalStoreId);
+              const normalized = this.normalizeBillItem(rawItem, run.externalStoreId, allowedShopIds);
               if (!normalized) continue;
               const { data: upRes, error: upErr } = await this.db.rpc(
                 'upsert_99food_financial_bill_entry',
@@ -684,7 +801,14 @@ export class Food99FinancialReconciliationService {
               hasMore ? 'bill_detail' : 'settlements',
               hasMore ? pageNo : 1,
               runtime.leaseSeconds,
+              {
+                window: `${win.startDate}:${win.endDate}`,
+                deltaBillReceived: billReceived - savedBillReceived,
+                deltaBillUpserted: billUpserted - savedBillUpserted,
+              },
             );
+            savedBillReceived = billReceived;
+            savedBillUpserted = billUpserted;
           }
           endpoint = 'settlements';
           pageNo = 1;
@@ -705,7 +829,11 @@ export class Food99FinancialReconciliationService {
 
             for (const rawItem of page.items) {
               settlementsReceived += 1;
-              const normalized = this.normalizeSettlementItem(rawItem, run.externalStoreId);
+              const normalized = this.normalizeSettlementItem(
+                rawItem,
+                run.externalStoreId,
+                allowedShopIds,
+              );
               const { data: upRes, error: upErr } = await this.db.rpc(
                 'upsert_99food_financial_settlement',
                 {
@@ -720,6 +848,7 @@ export class Food99FinancialReconciliationService {
               );
               if (upErr) mapRpcError(upErr);
               if (upRes?.created || upRes?.updated) settlementsUpserted += 1;
+              if (upRes?.discrepancy) discrepancies += 1;
             }
 
             hasMore = page.hasMore;
@@ -735,7 +864,16 @@ export class Food99FinancialReconciliationService {
                   : 'refresh_composition',
               hasMore ? pageNo : 1,
               runtime.leaseSeconds,
+              {
+                window: `${win.startDate}:${win.endDate}`,
+                deltaSettlementsReceived: settlementsReceived - savedSetReceived,
+                deltaSettlementsUpserted: settlementsUpserted - savedSetUpserted,
+                deltaDiscrepancies: discrepancies - savedDisc,
+              },
             );
+            savedSetReceived = settlementsReceived;
+            savedSetUpserted = settlementsUpserted;
+            savedDisc = discrepancies;
           }
           endpoint = 'bill_detail';
           pageNo = 1;
@@ -753,7 +891,7 @@ export class Food99FinancialReconciliationService {
         },
       );
       if (compErr) mapRpcError(compErr);
-      discrepancies = Number(compRes?.discrepanciesDetected ?? 0);
+      discrepancies += Number(compRes?.discrepanciesDetected ?? 0);
 
       const { data: assocCount, error: assocErr } = await this.db.rpc(
         'associate_99food_financial_bill_orders',
@@ -773,12 +911,12 @@ export class Food99FinancialReconciliationService {
         {
           p_run_id: run.id,
           p_lease_token: run.leaseToken,
-          p_bill_received: billReceived,
-          p_bill_upserted: billUpserted,
-          p_settlements_received: settlementsReceived,
-          p_settlements_upserted: settlementsUpserted,
-          p_discrepancies: discrepancies,
-          p_late_orders: lateOrders,
+          p_bill_received: Math.max(0, billReceived - savedBillReceived),
+          p_bill_upserted: Math.max(0, billUpserted - savedBillUpserted),
+          p_settlements_received: Math.max(0, settlementsReceived - savedSetReceived),
+          p_settlements_upserted: Math.max(0, settlementsUpserted - savedSetUpserted),
+          p_discrepancies: Math.max(0, discrepancies - savedDisc),
+          p_late_orders: Math.max(0, lateOrders - savedLateOrders),
         },
       );
 
@@ -810,6 +948,11 @@ export class Food99FinancialReconciliationService {
           : 'Erro desconhecido na sincronização financeira 99Food.',
       );
 
+      const retryDelaySeconds =
+        error instanceof Food99FinancialApiError && error.retryAfterMs
+          ? Math.max(10, Math.ceil(error.retryAfterMs / 1000))
+          : Math.min(900, 30 * 2 ** Math.max(0, run.attemptCount - 1));
+
       const { data: failRes, error: failErr } = await this.db.rpc(
         'fail_99food_financial_sync_run',
         {
@@ -818,14 +961,15 @@ export class Food99FinancialReconciliationService {
           p_error_code: code,
           p_error_message: message,
           p_retryable: retryable,
-          p_retry_delay_seconds: Math.min(300, 30 * Math.max(1, run.attemptCount)),
+          p_retry_delay_seconds: retryDelaySeconds,
         },
       );
 
       if (failErr) {
         if (
           String(failErr.message ?? '').includes('sync_run_lease_mismatch') ||
-          String(failErr.message ?? '').includes('sync_run_lease_expired')
+          String(failErr.message ?? '').includes('sync_run_lease_expired') ||
+          String(failErr.message ?? '').includes('financial_authorization_revoked')
         ) {
           return { claimed: true, runId: run.id, status: 'lease_lost' };
         }
@@ -854,6 +998,7 @@ export class Food99FinancialReconciliationService {
     endpoint: string,
     pageNo: number,
     leaseSeconds: number,
+    checkpointState: Record<string, unknown> | null = null,
   ): Promise<void> {
     const { data, error } = await this.db.rpc('checkpoint_99food_financial_sync_run', {
       p_run_id: runId,
@@ -862,7 +1007,7 @@ export class Food99FinancialReconciliationService {
       p_endpoint: endpoint,
       p_page_no: pageNo,
       p_lease_seconds: leaseSeconds,
-      p_checkpoint_state: null,
+      p_checkpoint_state: checkpointState,
     });
     if (error) mapRpcError(error);
     if (!data?.ok) {
@@ -873,6 +1018,7 @@ export class Food99FinancialReconciliationService {
   private normalizeBillItem(
     raw: Record<string, unknown>,
     authorizedExternalStoreId: string,
+    allowedShopIds: ReadonlySet<string> = new Set([authorizedExternalStoreId]),
   ): Record<string, unknown> | null {
     const orderType = Number(raw.orderType);
     if (!(NINE9FOOD_FINANCIAL_ORDER_TYPES as readonly number[]).includes(orderType)) {
@@ -883,7 +1029,7 @@ export class Food99FinancialReconciliationService {
     }
 
     const receivedShopId = String(raw.shopId ?? raw.shopID ?? '').trim();
-    if (receivedShopId && receivedShopId !== authorizedExternalStoreId) {
+    if (receivedShopId && !allowedShopIds.has(receivedShopId)) {
       throw new Food99FinancialApiError(
         'FINANCIAL_SHOP_IDENTITY_MISMATCH',
         `Bill Data recebido para loja divergente (${receivedShopId} != ${authorizedExternalStoreId}).`,
@@ -901,9 +1047,9 @@ export class Food99FinancialReconciliationService {
       );
     }
 
-    const orderAmountCents = parseSignedDecimalToCents(raw.orderAmount);
-    const settlementAmountCents = parseSignedDecimalToCents(raw.settlementAmount);
-    const commissionAmountCents = parseSignedDecimalToCents(raw.commissionAmount);
+    const orderAmountCents = parseFood99FinancialCents(raw.orderAmount);
+    const settlementAmountCents = parseFood99FinancialCents(raw.settlementAmount);
+    const commissionAmountCents = parseFood99FinancialCents(raw.commissionAmount);
     if (
       orderAmountCents === null ||
       settlementAmountCents === null ||
@@ -916,8 +1062,17 @@ export class Food99FinancialReconciliationService {
       );
     }
 
-    const { tsString, isoAt } = parseBusinessTimestamp(raw.businessTime);
-    const sanitized = { ...raw };
+    const currency = String(raw.currency ?? 'BRL').trim().toUpperCase() || 'BRL';
+    if (currency !== 'BRL') {
+      throw new Food99FinancialApiError(
+        'FINANCIAL_UNSUPPORTED_CURRENCY',
+        `Moeda não suportada em Bill Data 99Food: ${currency}.`,
+        false,
+      );
+    }
+
+    const { tsString, isoAt } = parseBusinessTimestamp(raw.businessTime ?? raw.businessTs);
+    const sanitized = sanitizeFood99FinancialPayload(raw) as Record<string, unknown>;
     return {
       externalOrderId,
       orderType,
@@ -931,29 +1086,29 @@ export class Food99FinancialReconciliationService {
       businessAt: isoAt,
       dayPaymentId,
       expectSettleDate: normalizeIsoDate(raw.expectSettleDate),
-      currency: String(raw.currency ?? 'BRL').trim().toUpperCase() || 'BRL',
+      currency,
       orderAmountCents,
       settlementAmountCents,
       commissionAmountCents,
-      mealOriginalAmountCents: parseSignedDecimalToCents(raw.mealOriginalAmount),
-      shopDeliveryAmountCents: parseSignedDecimalToCents(raw.shopDeliveryAmount),
-      shopPreTipsCents: parseSignedDecimalToCents(raw.shopPreTips),
-      freeDeliveryOutcomeCents: parseSignedDecimalToCents(raw.freeDeliveryOutcome),
-      freeDeliverySubsidyCents: parseSignedDecimalToCents(raw.freeDeliverySubsidy),
-      commissionBaseAmountCents: parseSignedDecimalToCents(raw.commissionBaseAmount),
-      commissionSubsidyAmountCents: parseSignedDecimalToCents(raw.commissionSubsidyAmount),
-      b2pDeliveryAmountCents: parseSignedDecimalToCents(raw.b2pDeliveryAmount),
-      payCommissionAmountCents: parseSignedDecimalToCents(raw.payCommissionAmount),
-      minValueDifferenceAmountCents: parseSignedDecimalToCents(raw.minValueDifferenceAmount),
-      shopActivityOutcomeCents: parseSignedDecimalToCents(raw.shopActivityOutcome) ?? 0,
-      shopActivitySubsidyCents: parseSignedDecimalToCents(raw.shopActivitySubsidy) ?? 0,
-      mealLossDeductAmountCents: parseSignedDecimalToCents(raw.mealLossDeductAmount),
-      vatAmountCents: parseSignedDecimalToCents(raw.vatAmount),
-      merchantAppealAmountCents: parseSignedDecimalToCents(raw.merchantAppealAmount),
-      monthlyServicePriceCents: parseSignedDecimalToCents(raw.monthlyServicePrice),
-      gmvCents: parseSignedDecimalToCents(raw.gmv),
-      monthlyServiceBasePriceCents: parseSignedDecimalToCents(raw.monthlyServiceBasePrice),
-      externalStoreId: receivedShopId || authorizedExternalStoreId,
+      mealOriginalAmountCents: parseFood99FinancialCents(raw.mealOriginalAmount),
+      shopDeliveryAmountCents: parseFood99FinancialCents(raw.shopDeliveryAmount),
+      shopPreTipsCents: parseFood99FinancialCents(raw.shopPreTips),
+      freeDeliveryOutcomeCents: parseFood99FinancialCents(raw.freeDeliveryOutcome),
+      freeDeliverySubsidyCents: parseFood99FinancialCents(raw.freeDeliverySubsidy),
+      commissionBaseAmountCents: parseFood99FinancialCents(raw.commissionBaseAmount),
+      commissionSubsidyAmountCents: parseFood99FinancialCents(raw.commissionSubsidyAmount),
+      b2pDeliveryAmountCents: parseFood99FinancialCents(raw.b2pDeliveryAmount),
+      payCommissionAmountCents: parseFood99FinancialCents(raw.payCommissionAmount),
+      minValueDifferenceAmountCents: parseFood99FinancialCents(raw.minValueDifferenceAmount),
+      shopActivityOutcomeCents: parseFood99FinancialCents(raw.shopActivityOutcome) ?? 0,
+      shopActivitySubsidyCents: parseFood99FinancialCents(raw.shopActivitySubsidy) ?? 0,
+      mealLossDeductAmountCents: parseFood99FinancialCents(raw.mealLossDeductAmount),
+      vatAmountCents: parseFood99FinancialCents(raw.vatAmount),
+      merchantAppealAmountCents: parseFood99FinancialCents(raw.merchantAppealAmount),
+      monthlyServicePriceCents: parseFood99FinancialCents(raw.monthlyServicePrice),
+      gmvCents: parseFood99FinancialCents(raw.gmv),
+      monthlyServiceBasePriceCents: parseFood99FinancialCents(raw.monthlyServiceBasePrice),
+      externalStoreId: authorizedExternalStoreId,
       payloadSha256: computePayloadSha256(sanitized),
       rawPayloadSanitized: sanitized,
     };
@@ -962,6 +1117,7 @@ export class Food99FinancialReconciliationService {
   private normalizeSettlementItem(
     raw: Record<string, unknown>,
     authorizedExternalStoreId: string,
+    allowedShopIds: ReadonlySet<string> = new Set([authorizedExternalStoreId]),
   ): Record<string, unknown> {
     const weekPaymentId = String(raw.weekPaymentId ?? raw.weekPaymentID ?? '').trim();
     const shopId = String(raw.shopId ?? raw.shopID ?? '').trim();
@@ -973,7 +1129,7 @@ export class Food99FinancialReconciliationService {
       );
     }
 
-    if (shopId !== authorizedExternalStoreId) {
+    if (!allowedShopIds.has(shopId)) {
       throw new Food99FinancialApiError(
         'FINANCIAL_SHOP_IDENTITY_MISMATCH',
         `Settlement recebido para loja divergente (${shopId} != ${authorizedExternalStoreId}).`,
@@ -981,7 +1137,7 @@ export class Food99FinancialReconciliationService {
       );
     }
 
-    const withdrawAmountCents = parseSignedDecimalToCents(raw.withdrawAmount);
+    const withdrawAmountCents = parseFood99FinancialCents(raw.withdrawAmount);
     if (withdrawAmountCents === null) {
       throw new Food99FinancialApiError(
         'FINANCIAL_SETTLEMENT_MISSING_AMOUNT',
@@ -1001,11 +1157,20 @@ export class Food99FinancialReconciliationService {
       );
     }
 
+    const currency = String(raw.currency ?? 'BRL').trim().toUpperCase() || 'BRL';
+    if (currency !== 'BRL') {
+      throw new Food99FinancialApiError(
+        'FINANCIAL_UNSUPPORTED_CURRENCY',
+        `Moeda não suportada em Settlement 99Food: ${currency}.`,
+        false,
+      );
+    }
+
     const dayPaymentIds = Array.isArray(raw.dayPaymentIDList)
-      ? raw.dayPaymentIDList.map((d) => String(d).trim()).filter(Boolean)
+      ? Array.from(new Set(raw.dayPaymentIDList.map((d) => String(d).trim()).filter(Boolean)))
       : [];
 
-    const sanitized = { ...raw };
+    const sanitized = sanitizeFood99FinancialPayload(raw) as Record<string, unknown>;
     return {
       weekPaymentId,
       shopId,
@@ -1013,12 +1178,12 @@ export class Food99FinancialReconciliationService {
       withdrawDate,
       settleStartDate,
       settleEndDate,
-      currency: String(raw.currency ?? 'BRL').trim().toUpperCase() || 'BRL',
+      currency,
       liabilityParty: String(raw.liability ?? raw.liabilityParty ?? '99Food'),
       payeeCnpj: raw.payeeCnpj ? String(raw.payeeCnpj) : null,
       payerCnpj: raw.payerCnpj ? String(raw.payerCnpj) : raw.payerCNpj ? String(raw.payerCNpj) : null,
-      cnpjWithdrawAmountCents: parseSignedDecimalToCents(raw.cnpjWithdrawAmount),
-      cercAmountCents: parseSignedDecimalToCents(raw.cercAmount),
+      cnpjWithdrawAmountCents: parseFood99FinancialCents(raw.cnpjWithdrawAmount),
+      cercAmountCents: parseFood99FinancialCents(raw.cercAmount),
       dayPaymentIds,
       payloadSha256: computePayloadSha256(sanitized),
       rawPayloadSanitized: sanitized,
@@ -1033,16 +1198,24 @@ export class Food99FinancialReconciliationService {
     const runtime = getNine9FoodFinancialRuntimeConfig();
     const limit = query.limit ?? 50;
     const offset = query.offset ?? 0;
+    const settlementLimit = query.settlementLimit ?? 50;
+    const settlementOffset = query.settlementOffset ?? 0;
+    const storeTimezone = await this.getStoreTimezone(tenantId, storeId);
+    const startTs = query.startDate ? localBoundaryToUtcIso(query.startDate, false, storeTimezone) : null;
+    const endTs = query.endDate ? localBoundaryToUtcIso(query.endDate, true, storeTimezone) : null;
 
     let settleQuery = this.db
       .from('marketplace_financial_settlements')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('provider', '99food')
       .order('withdraw_date', { ascending: false })
-      .limit(100);
+      .range(settlementOffset, settlementOffset + settlementLimit - 1);
 
+    if (query.connectionId) {
+      settleQuery = settleQuery.eq('connection_id', query.connectionId);
+    }
     if (query.discrepancyOnly) {
       settleQuery = settleQuery.or(
         'has_composition_discrepancy.eq.true,provider_status.eq.reconciliation_discrepancy',
@@ -1055,7 +1228,7 @@ export class Food99FinancialReconciliationService {
       settleQuery = settleQuery.lte('withdraw_date', query.endDate);
     }
 
-    const { data: settleRows, error: settleErr } = await settleQuery;
+    const { data: settleRows, count: settleTotalCount, error: settleErr } = await settleQuery;
     if (settleErr) {
       throw new ServiceUnavailableException(`Erro ao consultar repasses 99Food: ${settleErr.message}`);
     }
@@ -1063,20 +1236,54 @@ export class Food99FinancialReconciliationService {
     const settlementsRaw = Array.isArray(settleRows) ? settleRows : [];
     const settlementIds = settlementsRaw.map((s) => String(s.id));
     const dayIdsBySettlement = new Map<string, string[]>();
+    const confirmationBySettlement = new Map<string, Nine9FoodFinancialSettlementConfirmationDto>();
 
     if (settlementIds.length > 0) {
-      const { data: dayRows } = await this.db
-        .from('marketplace_financial_settlement_day_payments')
-        .select('settlement_id,day_payment_id')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .in('settlement_id', settlementIds);
+      const [{ data: dayRows }, { data: confRows }] = await Promise.all([
+        this.db
+          .from('marketplace_financial_settlement_day_payments')
+          .select('settlement_id,day_payment_id')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('settlement_id', settlementIds),
+        this.db
+          .from('marketplace_financial_settlement_confirmations')
+          .select('id,settlement_id,bank_account_id,confirmed_amount_cents,confirmed_date,currency,bank_reference,notes,status,provider_amount_at_confirm_cents,provider_date_at_confirm,divergence_details,confirmed_at,finance_bank_accounts(name)')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('settlement_id', settlementIds),
+      ]);
 
       for (const row of dayRows ?? []) {
         const sid = String(row.settlement_id);
         const list = dayIdsBySettlement.get(sid) ?? [];
         list.push(String(row.day_payment_id));
         dayIdsBySettlement.set(sid, list);
+      }
+
+      for (const c of confRows ?? []) {
+        const bankAcc: any = Array.isArray((c as any).finance_bank_accounts)
+          ? (c as any).finance_bank_accounts[0]
+          : (c as any).finance_bank_accounts;
+        confirmationBySettlement.set(String(c.settlement_id), {
+          id: String(c.id),
+          settlementId: String(c.settlement_id),
+          bankAccountId: String(c.bank_account_id),
+          bankAccountName: String(bankAcc?.name ?? 'Conta bancária'),
+          confirmedAmountCents: Number(c.confirmed_amount_cents),
+          confirmedDate: String(c.confirmed_date),
+          currency: String(c.currency ?? 'BRL'),
+          bankReference: String(c.bank_reference),
+          notes: c.notes ? String(c.notes) : null,
+          status: c.status === 'post_confirm_divergence' ? 'post_confirm_divergence' : 'confirmed',
+          providerAmountAtConfirmCents: Number(c.provider_amount_at_confirm_cents),
+          providerDateAtConfirm: String(c.provider_date_at_confirm),
+          divergenceDetails:
+            c.divergence_details && typeof c.divergence_details === 'object'
+              ? (c.divergence_details as Record<string, unknown>)
+              : null,
+          confirmedAt: String(c.confirmed_at),
+        });
       }
     }
 
@@ -1089,6 +1296,9 @@ export class Food99FinancialReconciliationService {
       .order('business_at', { ascending: false, nullsFirst: false })
       .range(offset, offset + limit - 1);
 
+    if (query.connectionId) {
+      billQuery = billQuery.eq('connection_id', query.connectionId);
+    }
     if (query.orderType !== undefined) {
       billQuery = billQuery.eq('order_type', query.orderType);
     }
@@ -1097,11 +1307,11 @@ export class Food99FinancialReconciliationService {
     } else if (query.unlinkedOnly) {
       billQuery = billQuery.is('order_id', null);
     }
-    if (query.startDate) {
-      billQuery = billQuery.gte('business_at', `${query.startDate}T00:00:00.000Z`);
+    if (startTs) {
+      billQuery = billQuery.gte('business_at', startTs);
     }
-    if (query.endDate) {
-      billQuery = billQuery.lte('business_at', `${query.endDate}T23:59:59.999Z`);
+    if (endTs) {
+      billQuery = billQuery.lte('business_at', endTs);
     }
 
     const { data: billRows, count: billTotalCount, error: billErr } = await billQuery;
@@ -1113,40 +1323,185 @@ export class Food99FinancialReconciliationService {
 
     const bills = Array.isArray(billRows) ? billRows : [];
     const settlements = settlementsRaw.map((row) =>
-      toSettlementDto(row, dayIdsBySettlement.get(String(row.id)) ?? []),
+      toSettlementDto(
+        row,
+        dayIdsBySettlement.get(String(row.id)) ?? [],
+        confirmationBySettlement.get(String(row.id)) ?? null,
+      ),
     );
+
+    const linkStatusFilter = query.linkedOnly
+      ? 'linked'
+      : query.unlinkedOnly
+        ? 'unlinked'
+        : 'all';
+
+    let rpcSummary: Record<string, unknown> | null = null;
+    try {
+      const { data: sumData, error: sumErr } = await this.db.rpc(
+        'get_99food_financial_reconciliation_summary',
+        {
+          p_tenant_id: tenantId,
+          p_store_id: storeId,
+          p_connection_id: query.connectionId ?? null,
+          p_start_ts: startTs,
+          p_end_ts: endTs,
+          p_order_type: query.orderType ?? null,
+          p_link_status: linkStatusFilter,
+          p_start_date: query.startDate ?? null,
+          p_end_date: query.endDate ?? null,
+          p_discrepancy_only: Boolean(query.discrepancyOnly),
+        },
+      );
+      if (!sumErr && sumData && typeof sumData === 'object') {
+        rpcSummary = sumData as Record<string, unknown>;
+      }
+    } catch {
+      rpcSummary = null;
+    }
+
+    const confirmedBankCents = rpcSummary
+      ? Number(rpcSummary.confirmedBankAmountCents ?? 0)
+      : settlements.reduce((acc, s) => acc + Number(s.bankConfirmation?.confirmedAmountCents ?? 0), 0);
+    const confirmedSettlementCount = rpcSummary
+      ? Number(rpcSummary.confirmedSettlementCount ?? 0)
+      : settlements.filter((s) => s.bankConfirmed).length;
 
     return {
       featureEnabled: runtime.featureEnabled,
       autoSyncEnabled: runtime.autoSyncEnabled,
-      bankConfirmed: false,
+      storeTimezone,
+      bankConfirmed: confirmedSettlementCount > 0,
       bankEvidenceRequired: true,
       summary: {
-        billEntryCount: Number(billTotalCount ?? bills.length),
-        linkedOrderCount: bills.filter((b) => Boolean(b.order_id)).length,
-        unlinkedOrderCount: bills.filter((b) => !b.order_id).length,
-        grossOrderAmountCents: bills.reduce((acc, b) => acc + Number(b.order_amount_cents ?? 0), 0),
-        apiSettlementNetCents: bills.reduce(
-          (acc, b) => acc + Number(b.settlement_amount_cents ?? 0),
-          0,
-        ),
-        apiCommissionCents: bills.reduce(
-          (acc, b) => acc + Number(b.commission_amount_cents ?? 0),
-          0,
-        ),
-        settlementCount: settlements.length,
-        processedByProviderCents: settlements.reduce((acc, s) => acc + s.withdrawAmountCents, 0),
-        confirmedBankCents: 0,
-        discrepancyCount: settlements.filter(
-          (s) => s.hasCompositionDiscrepancy || s.providerStatus === 'reconciliation_discrepancy',
-        ).length,
+        billEntryCount: rpcSummary
+          ? Number(rpcSummary.totalBillsCount ?? billTotalCount ?? bills.length)
+          : Number(billTotalCount ?? bills.length),
+        linkedOrderCount: rpcSummary
+          ? Number(rpcSummary.linkedOrderCount ?? 0)
+          : bills.filter((b) => Boolean(b.order_id)).length,
+        unlinkedOrderCount: rpcSummary
+          ? Number(rpcSummary.unlinkedOrderCount ?? 0)
+          : bills.filter((b) => !b.order_id).length,
+        nonOrderExpenseCount: rpcSummary
+          ? Number(rpcSummary.nonOrderExpenseCount ?? 0)
+          : bills.filter((b) => Number(b.order_type) === 5).length,
+        grossSalesCents: rpcSummary
+          ? Number(rpcSummary.grossSalesCents ?? 0)
+          : bills
+              .filter((b) => Number(b.order_type) === 1)
+              .reduce((acc, b) => acc + Number(b.gmv_cents ?? b.order_amount_cents ?? 0), 0),
+        grossOrderAmountCents: rpcSummary
+          ? Number(rpcSummary.grossOrderAmountCents ?? 0)
+          : bills.reduce((acc, b) => acc + Number(b.order_amount_cents ?? 0), 0),
+        discountsAndSubsidiesCents: rpcSummary
+          ? Number(rpcSummary.discountsAndSubsidiesCents ?? 0)
+          : bills.reduce(
+              (acc, b) =>
+                acc +
+                Number(b.shop_activity_outcome_cents ?? 0) +
+                Number(b.shop_activity_subsidy_cents ?? 0) +
+                Number(b.free_delivery_outcome_cents ?? 0) +
+                Number(b.free_delivery_subsidy_cents ?? 0) +
+                Number(b.commission_subsidy_amount_cents ?? 0),
+              0,
+            ),
+        refundsAndAdjustmentsCents: rpcSummary
+          ? Number(rpcSummary.refundsAndAdjustmentsCents ?? 0)
+          : bills
+              .filter((b) => [2, 3, 4, 8, 9].includes(Number(b.order_type)))
+              .reduce((acc, b) => acc + Number(b.settlement_amount_cents ?? 0), 0),
+        apiReceivablesCents: rpcSummary
+          ? Number(rpcSummary.apiReceivablesCents ?? 0)
+          : bills.reduce((acc, b) => acc + Number(b.settlement_amount_cents ?? 0), 0),
+        apiSettlementNetCents: rpcSummary
+          ? Number(rpcSummary.apiSettlementNetCents ?? 0)
+          : bills.reduce((acc, b) => acc + Number(b.settlement_amount_cents ?? 0), 0),
+        apiCommissionCents: rpcSummary
+          ? Number(rpcSummary.apiCommissionCents ?? 0)
+          : bills.reduce((acc, b) => acc + Number(b.commission_amount_cents ?? 0), 0),
+        settlementCount: rpcSummary
+          ? Number(rpcSummary.settlementsTotalCount ?? settleTotalCount ?? settlements.length)
+          : Number(settleTotalCount ?? settlements.length),
+        processedByProviderCents: rpcSummary
+          ? Number(rpcSummary.settlementsTotalWithdrawCents ?? 0)
+          : settlements.reduce((acc, s) => acc + s.withdrawAmountCents, 0),
+        confirmedSettlementCount,
+        confirmedBankCents,
+        pendingConfirmationWithdrawCents: rpcSummary
+          ? Number(rpcSummary.pendingConfirmationWithdrawCents ?? 0)
+          : settlements
+              .filter((s) => !s.bankConfirmed)
+              .reduce((acc, s) => acc + s.withdrawAmountCents, 0),
+        discrepancyCount: rpcSummary
+          ? Number(rpcSummary.settlementsDiscrepancyCount ?? 0)
+          : settlements.filter(
+              (s) => s.hasCompositionDiscrepancy || s.providerStatus === 'reconciliation_discrepancy',
+            ).length,
       },
       settlements,
+      totalSettlements: rpcSummary
+        ? Number(rpcSummary.settlementsTotalCount ?? settleTotalCount ?? settlements.length)
+        : Number(settleTotalCount ?? settlements.length),
+      settlementLimit,
+      settlementOffset,
       billEntries: bills.map(toBillEntryDto),
       totalBillEntries: Number(billTotalCount ?? bills.length),
       limit,
       offset,
     };
+  }
+
+  async getBillRevisions(
+    tenantId: string,
+    storeId: string,
+    billId: string,
+  ): Promise<Nine9FoodFinancialBillRevisionDto[]> {
+    const { data: bill, error: billErr } = await this.db
+      .from('marketplace_financial_bill_entries')
+      .select('id')
+      .eq('id', billId)
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .maybeSingle();
+
+    if (billErr) {
+      throw new ServiceUnavailableException(`Erro ao consultar lançamento 99Food: ${billErr.message}`);
+    }
+    if (!bill) {
+      throw new NotFoundException('Lançamento financeiro 99Food não encontrado para esta loja.');
+    }
+
+    const { data, error } = await this.db
+      .from('marketplace_financial_bill_revisions')
+      .select(
+        'id,bill_entry_id,revision,previous_settlement_amount_cents,new_settlement_amount_cents,previous_payload_sha256,new_payload_sha256,previous_snapshot,next_snapshot,sync_run_id,recorded_at',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('bill_entry_id', billId)
+      .order('revision', { ascending: false });
+
+    if (error) {
+      throw new ServiceUnavailableException(`Erro ao consultar histórico de revisões: ${error.message}`);
+    }
+
+    return (data ?? []).map((row: any) => ({
+      id: String(row.id),
+      billEntryId: String(row.bill_entry_id),
+      revision: Number(row.revision),
+      previousSettlementAmountCents:
+        row.previous_settlement_amount_cents !== null && row.previous_settlement_amount_cents !== undefined
+          ? Number(row.previous_settlement_amount_cents)
+          : null,
+      newSettlementAmountCents: Number(row.new_settlement_amount_cents),
+      previousPayloadSha256: row.previous_payload_sha256 ? String(row.previous_payload_sha256) : null,
+      newPayloadSha256: String(row.new_payload_sha256),
+      previousSnapshot: (row.previous_snapshot as Record<string, unknown> | null) ?? null,
+      nextSnapshot: (row.next_snapshot as Record<string, unknown> | null) ?? null,
+      syncRunId: row.sync_run_id ? String(row.sync_run_id) : null,
+      recordedAt: String(row.recorded_at),
+    }));
   }
 
   async getSettlementDetail(
@@ -1172,12 +1527,38 @@ export class Food99FinancialReconciliationService {
       throw new NotFoundException('Repasse financeiro 99Food não encontrado para esta loja.');
     }
 
-    const { data: dayRows } = await this.db
-      .from('marketplace_financial_settlement_day_payments')
-      .select('day_payment_id')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('settlement_id', settlementId);
+    const [{ data: dayRows }, { data: revRows }, { data: confRow }, { data: auditRows }] =
+      await Promise.all([
+        this.db
+          .from('marketplace_financial_settlement_day_payments')
+          .select('day_payment_id')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('settlement_id', settlementId),
+        this.db
+          .from('marketplace_financial_settlement_revisions')
+          .select(
+            'id,settlement_id,revision,previous_withdraw_amount_cents,new_withdraw_amount_cents,previous_withdraw_date,new_withdraw_date,previous_currency,new_currency,previous_payload_sha256,new_payload_sha256,previous_snapshot,next_snapshot,sync_run_id,recorded_at',
+          )
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('settlement_id', settlementId)
+          .order('revision', { ascending: false }),
+        this.db
+          .from('marketplace_financial_settlement_confirmations')
+          .select('id,settlement_id,bank_account_id,confirmed_amount_cents,confirmed_date,currency,bank_reference,notes,status,provider_amount_at_confirm_cents,provider_date_at_confirm,divergence_details,confirmed_at,finance_bank_accounts(name)')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('settlement_id', settlementId)
+          .maybeSingle(),
+        this.db
+          .from('marketplace_financial_settlement_confirmation_audits')
+          .select('id,action,actor_user_id,payload_json,created_at')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('settlement_id', settlementId)
+          .order('created_at', { ascending: false }),
+      ]);
 
     const dayPaymentIds = (dayRows ?? []).map((d) => String(d.day_payment_id));
     let billEntries: Nine9FoodFinancialBillEntryDto[] = [];
@@ -1196,11 +1577,251 @@ export class Food99FinancialReconciliationService {
       billEntries = (billRows ?? []).map(toBillEntryDto);
     }
 
+    const confBankAcc: any = confRow
+      ? Array.isArray((confRow as any).finance_bank_accounts)
+        ? (confRow as any).finance_bank_accounts[0]
+        : (confRow as any).finance_bank_accounts
+      : null;
+
+    const bankConfirmation: Nine9FoodFinancialSettlementConfirmationDto | null = confRow
+      ? {
+          id: String(confRow.id),
+          settlementId: String(confRow.settlement_id),
+          bankAccountId: String(confRow.bank_account_id),
+          bankAccountName: String(confBankAcc?.name ?? 'Conta bancária'),
+          confirmedAmountCents: Number(confRow.confirmed_amount_cents),
+          confirmedDate: String(confRow.confirmed_date),
+          currency: String(confRow.currency ?? 'BRL'),
+          bankReference: String(confRow.bank_reference),
+          notes: confRow.notes ? String(confRow.notes) : null,
+          status: confRow.status === 'post_confirm_divergence' ? 'post_confirm_divergence' : 'confirmed',
+          providerAmountAtConfirmCents: Number(confRow.provider_amount_at_confirm_cents),
+          providerDateAtConfirm: String(confRow.provider_date_at_confirm),
+          divergenceDetails:
+            confRow.divergence_details && typeof confRow.divergence_details === 'object'
+              ? (confRow.divergence_details as Record<string, unknown>)
+              : null,
+          confirmedAt: String(confRow.confirmed_at),
+        }
+      : null;
+
+    const revisions: Nine9FoodFinancialSettlementRevisionDto[] = (revRows ?? []).map((r: any) => ({
+      id: String(r.id),
+      settlementId: String(r.settlement_id),
+      revision: Number(r.revision),
+      previousWithdrawAmountCents: optionalNum(r.previous_withdraw_amount_cents),
+      newWithdrawAmountCents: Number(r.new_withdraw_amount_cents),
+      previousWithdrawDate: r.previous_withdraw_date ? String(r.previous_withdraw_date) : null,
+      newWithdrawDate: String(r.new_withdraw_date),
+      previousCurrency: r.previous_currency ? String(r.previous_currency) : null,
+      newCurrency: String(r.new_currency),
+      previousPayloadSha256: r.previous_payload_sha256 ? String(r.previous_payload_sha256) : null,
+      newPayloadSha256: String(r.new_payload_sha256),
+      previousSnapshot: (r.previous_snapshot as Record<string, unknown> | null) ?? null,
+      nextSnapshot: (r.next_snapshot as Record<string, unknown>) ?? {},
+      syncRunId: r.sync_run_id ? String(r.sync_run_id) : null,
+      recordedAt: String(r.recorded_at),
+    }));
+
     return {
-      settlement: toSettlementDto(settleRow, dayPaymentIds),
+      settlement: toSettlementDto(settleRow, dayPaymentIds, bankConfirmation),
       dayPaymentIds,
       billEntries,
+      revisions,
+      confirmationAudits: (auditRows ?? []).map((a: any) => ({
+        id: String(a.id),
+        action: String(a.action),
+        actorUserId: a.actor_user_id ? String(a.actor_user_id) : null,
+        payloadJson: (a.payload_json as Record<string, unknown>) ?? {},
+        createdAt: String(a.created_at),
+      })),
       bankEvidenceRequired: true,
+    };
+  }
+
+  async listBankAccounts(tenantId: string, storeId: string): Promise<Nine9FoodBankAccountDto[]> {
+    const { data, error } = await this.db
+      .from('finance_bank_accounts')
+      .select('id,tenant_id,store_id,name,bank_code,branch_masked,account_masked,account_type,active,created_at')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .order('active', { ascending: false })
+      .order('name', { ascending: true });
+
+    if (error) {
+      throw new ServiceUnavailableException(`Erro ao listar contas bancárias: ${error.message}`);
+    }
+
+    return (data ?? []).map((row: any) => ({
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      storeId: String(row.store_id),
+      name: String(row.name),
+      bankCode: row.bank_code ? String(row.bank_code) : null,
+      branchMasked: row.branch_masked ? String(row.branch_masked) : null,
+      accountMasked: String(row.account_masked),
+      accountType: row.account_type,
+      active: Boolean(row.active),
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  async createBankAccount(
+    tenantId: string,
+    storeId: string,
+    actorId: string,
+    input: CreateNine9FoodBankAccountInput,
+  ): Promise<Nine9FoodBankAccountDto> {
+    const { data, error } = await this.db
+      .from('finance_bank_accounts')
+      .insert({
+        tenant_id: tenantId,
+        store_id: storeId,
+        name: input.name.trim(),
+        bank_code: input.bankCode?.trim() || null,
+        branch_masked: input.branchMasked?.trim() || null,
+        account_masked: input.accountMasked.trim(),
+        account_type: input.accountType,
+        active: true,
+        created_by_user_id: actorId,
+      })
+      .select('id,tenant_id,store_id,name,bank_code,branch_masked,account_masked,account_type,active,created_at')
+      .single();
+
+    if (error) {
+      if (String(error.code) === '23505') {
+        throw new ConflictException('Já existe uma conta bancária cadastrada com este nome nesta loja.');
+      }
+      throw new ServiceUnavailableException(`Erro ao cadastrar conta bancária: ${error.message}`);
+    }
+
+    return {
+      id: String(data.id),
+      tenantId: String(data.tenant_id),
+      storeId: String(data.store_id),
+      name: String(data.name),
+      bankCode: data.bank_code ? String(data.bank_code) : null,
+      branchMasked: data.branch_masked ? String(data.branch_masked) : null,
+      accountMasked: String(data.account_masked),
+      accountType: data.account_type,
+      active: Boolean(data.active),
+      createdAt: String(data.created_at),
+    };
+  }
+
+  async confirmSettlementBankReceipt(
+    tenantId: string,
+    storeId: string,
+    settlementId: string,
+    actorId: string,
+    input: ConfirmNine9FoodSettlementBankInput,
+    headerIdempotencyKey?: string,
+  ) {
+    const idempotencyKey = headerIdempotencyKey?.trim() || input.idempotencyKey;
+    if (!idempotencyKey || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      throw new BadRequestException(
+        'Chave de idempotência UUID obrigatória (header x-idempotency-key ou campo idempotencyKey).',
+      );
+    }
+
+    const requestHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          settlementId,
+          bankAccountId: input.bankAccountId,
+          confirmedAmountCents: input.confirmedAmountCents,
+          confirmedDate: input.confirmedDate,
+          bankReference: input.bankReference.trim(),
+          notes: input.notes?.trim() || null,
+        }),
+      )
+      .digest('hex');
+
+    const { data, error } = await this.db.rpc('confirm_99food_settlement_bank_receipt', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_settlement_id: settlementId,
+      p_bank_account_id: input.bankAccountId,
+      p_confirmed_amount_cents: input.confirmedAmountCents,
+      p_confirmed_date: input.confirmedDate,
+      p_bank_reference: input.bankReference.trim(),
+      p_notes: input.notes?.trim() || null,
+      p_actor_user_id: actorId,
+      p_idempotency_key: idempotencyKey,
+      p_request_hash: requestHash,
+    });
+
+    if (error) {
+      const msg = String(error.message ?? '');
+      if (msg.includes('settlement_not_found') || error.code === 'P0002') {
+        throw new NotFoundException('Repasse financeiro 99Food não encontrado para esta loja.');
+      }
+      if (msg.includes('bank_account_not_found_or_inactive')) {
+        throw new BadRequestException('Conta bancária selecionada não encontrada ou inativa nesta loja.');
+      }
+      if (msg.includes('settlement_already_confirmed')) {
+        throw new ConflictException('Este repasse já possui confirmação bancária registrada.');
+      }
+      if (msg.includes('settlement_has_provider_discrepancy')) {
+        throw new ConflictException('Repasse com divergência do provedor exige revisão antes da confirmação bancária.');
+      }
+      if (msg.includes('idempotency_key_mismatch')) {
+        throw new BadRequestException('Chave de idempotência reutilizada com dados divergentes.');
+      }
+      if (msg.includes('bank_reference_required') || error.code === '22023') {
+        throw new BadRequestException('Dados obrigatórios de confirmação bancária inválidos.');
+      }
+      throw new ServiceUnavailableException(`Erro ao confirmar repasse no banco: ${msg}`);
+    }
+
+    return data;
+  }
+
+  async getApiVsXlsxComparison(
+    tenantId: string,
+    storeId: string,
+    query: Nine9FoodApiVsXlsxComparisonQuery,
+  ): Promise<Nine9FoodApiVsXlsxComparisonResponse> {
+    const storeTimezone = await this.getStoreTimezone(tenantId, storeId);
+    const startTs = query.startDate ? localBoundaryToUtcIso(query.startDate, false, storeTimezone) : null;
+    const endTs = query.endDate ? localBoundaryToUtcIso(query.endDate, true, storeTimezone) : null;
+    const limit = query.limit ?? 50;
+    const offset = query.offset ?? 0;
+
+    const { data, error } = await this.db.rpc('get_99food_api_vs_xlsx_comparison', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_start_ts: startTs,
+      p_end_ts: endTs,
+      p_start_date: query.startDate ?? null,
+      p_end_date: query.endDate ?? null,
+      p_limit: limit,
+      p_offset: offset,
+    });
+
+    if (error) {
+      throw new ServiceUnavailableException(`Erro ao gerar comparativo API × Planilha XLSX: ${error.message}`);
+    }
+
+    return {
+      storeTimezone,
+      summary: (data?.summary as any) ?? {
+        totalCount: 0,
+        matchedCount: 0,
+        monetaryDivergenceCount: 0,
+        apiOnlyCount: 0,
+        xlsxOnlyCount: 0,
+        unlinkedOrderCount: 0,
+        revisedApiOrdersCount: 0,
+        totalApiNetCents: 0,
+        totalXlsxNetCents: 0,
+        totalDeltaCents: 0,
+        xlsxStatementsCount: 0,
+        incompleteXlsxPeriod: true,
+      },
+      items: Array.isArray(data?.items) ? (data.items as any) : [],
+      limit: Number(data?.limit ?? limit),
+      offset: Number(data?.offset ?? offset),
     };
   }
 

@@ -151,6 +151,10 @@ async function setupMockSession(page, { role = 'owner' } = {}) {
       return route.continue();
     }
 
+    if (parsed.pathname === '/api/assistance/context' || parsed.pathname === '/api/assistance/edit-context') {
+      return route.fulfill({ status: 204, body: '' });
+    }
+
     const reqHeaders = route.request().headers();
     const storeId = reqHeaders['x-store-id'] || STORE_A1;
 
@@ -193,7 +197,7 @@ async function setupMockSession(page, { role = 'owner' } = {}) {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ activeModules: ['catalog', 'orders', 'finance'] }),
+        body: JSON.stringify({ activeModules: ['catalog', 'orders', 'finance', 'integrations'] }),
       });
     }
 
@@ -294,6 +298,88 @@ async function setupMockSession(page, { role = 'owner' } = {}) {
       });
     }
 
+    if (parsed.pathname === '/api/finance/marketplaces/99food/bank-accounts') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: 'bank-acc-1',
+            tenantId: TENANT_A,
+            storeId: STORE_A1,
+            name: 'Itaú Matriz',
+            bankCode: '341',
+            branchMasked: null,
+            accountMasked: '****1234',
+            accountType: 'checking',
+            active: true,
+            createdAt: '2026-11-24T00:00:00Z',
+          },
+        ]),
+      });
+    }
+
+    if (parsed.pathname === '/api/finance/marketplaces/99food/comparison') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          storeTimezone: 'America/Sao_Paulo',
+          summary: {
+            totalCount: 2,
+            matchedCount: 1,
+            monetaryDivergenceCount: 1,
+            apiOnlyCount: 0,
+            xlsxOnlyCount: 0,
+            unlinkedOrderCount: 0,
+            revisedApiOrdersCount: 1,
+            totalApiNetCents: 9000,
+            totalXlsxNetCents: 8500,
+            totalDeltaCents: 500,
+            xlsxStatementsCount: 1,
+            incompleteXlsxPeriod: false,
+          },
+          items: [
+            {
+              externalOrderId: '99001122334455667788',
+              orderId: 'ord-1',
+              comparisonStatus: 'monetary_divergence',
+              inApi: true,
+              inXlsx: true,
+              apiEventCount: 1,
+              xlsxEntryCount: 2,
+              hasApiRevision: true,
+              maxApiRevision: 2,
+              maxDocRevision: 1,
+              apiGrossCents: 5000,
+              apiCommissionCents: -1000,
+              apiNetCents: 4000,
+              xlsxGrossCents: 5000,
+              xlsxFeesCents: -1500,
+              xlsxNetCents: 3500,
+              netDeltaCents: 500,
+              eventAt: '2026-11-21T12:00:00Z',
+            },
+          ],
+          limit: 50,
+          offset: 0,
+        }),
+      });
+    }
+
+    if (parsed.pathname === '/api/finance/marketplaces/99food/settlements/st-0001/confirm-bank' && route.request().method() === 'POST') {
+      return route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          replayed: false,
+          confirmationId: 'conf-0001',
+          settlementId: 'st-0001',
+          status: 'confirmed',
+        }),
+      });
+    }
+
     if (parsed.pathname === '/api/finance/marketplaces/99food/settlements/st-0001') {
       const recon = makeFood99Reconciliation(STORE_A1);
       return route.fulfill({
@@ -337,6 +423,19 @@ test('99Food financial panel renders processed vs unconfirmed bank, detail modal
   await page.getByTestId('food99-detail-btn-880011223344556677').click();
   await expect(page.getByTestId('food99-settlement-detail')).toContainText('770011223344556677');
 
+  // Comparativo API x XLSX
+  await page.getByTestId('food99-tab-comparison').click();
+  await expect(page.getByTestId('food99-comparison-section')).toContainText('99001122334455667788');
+  await expect(page.getByTestId('food99-comparison-section')).toContainText('Divergência de valor');
+  await page.getByTestId('food99-tab-overview').click();
+
+  // Confirmação bancária manual (exige conta explícita e referência)
+  await page.getByTestId('food99-confirm-bank-btn-880011223344556677').click();
+  await page.locator('#f99-conf-account').selectOption('bank-acc-1');
+  await page.locator('#f99-conf-ref').fill('OFX-ITAU-20261126');
+  await page.getByRole('button', { name: 'Confirmar Recebimento' }).click();
+  await expect(panel).toContainText('Confirmação bancária registrada e auditada com sucesso.');
+
   await page.getByTestId('food99-manual-sync-btn').click();
   await expect(panel).toContainText('enfileirada');
   expect(syncCalls.length).toBe(1);
@@ -348,19 +447,26 @@ test('99Food financial panel renders processed vs unconfirmed bank, detail modal
   await expect(panel).toContainText('Nenhum repasse 99Food registrado');
   await expect(panel).not.toContainText('880011223344556677');
 
-  // Responsividade mobile 390px sem overflow horizontal
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(panel).toBeVisible();
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
-  );
-  expect(overflow).toBe(false);
+  // Responsividade tablet 768px e mobile 390px sem overflow horizontal
+  for (const vp of [
+    { width: 768, height: 1024 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(vp);
+    await expect(panel).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+    );
+    expect(overflow).toBe(false);
+  }
 });
 
 test('99Food financial panel blocks unauthorized role without FINANCE_VIEW', async ({ page }) => {
   await setupMockSession(page, { role: 'cashier' });
 
   await page.goto('/finance/reconciliation');
+  await expect(page).toHaveURL(/\/finance\/reconciliation/);
+  await expect(page.getByText('Acesso financeiro indisponível')).toBeVisible();
   await expect(page.getByTestId('food99-financial-panel')).toHaveCount(0);
   await expect(page.getByTestId('food99-manual-sync-btn')).toHaveCount(0);
 });

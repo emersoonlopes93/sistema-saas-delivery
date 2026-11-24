@@ -118,6 +118,9 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 | --- | --- | --- | --- |
 | `NINE9FOOD_FINANCIAL_API_ENABLED` | Não | `false` | Habilita endpoints e worker da Financial API oficial da 99Food |
 | `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED` | Não | `false` | Habilita agendamento automático por atividade de pedido e janela periódica |
+| `NINE9FOOD_FINANCIAL_WORKER_ENABLED` | Não | `false` | Habilita o worker dedicado `Food99FinancialSyncWorker` (independente de `INTEGRATIONS_WORKER_ENABLED`) |
+| `NINE9FOOD_FINANCIAL_WORKER_INTERVAL_MS` | Não | `30000` | Intervalo de polling do worker financeiro dedicado (`5000–300000` ms) |
+| `NINE9FOOD_FINANCIAL_WORKER_MAX_RUNS_PER_TICK` | Não | `1` | Limite de execuções reivindicadas por ciclo do worker financeiro (`1–5`) |
 | `NINE9FOOD_FINANCIAL_API_BASE_URL` | Não | *(usa `getBaseUrl`)* | Override explícito da URL base da Financial API (útil em mock/homologação) |
 | `NINE9FOOD_FINANCIAL_CONTRACT_VERSION` | Não | `v3` | Versão do contrato da Financial API exigida pela política de sync |
 | `NINE9FOOD_FINANCIAL_HTTP_TIMEOUT_MS` | Não | `15000` | Timeout HTTP por requisição à 99Food (`2000–60000` ms) |

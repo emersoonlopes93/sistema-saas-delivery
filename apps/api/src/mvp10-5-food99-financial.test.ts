@@ -8,14 +8,17 @@ import {
 import {
   Food99FinancialApiError,
   Food99FinancialClientService,
+  parseFood99FinancialCents,
   parseFood99FinancialJson,
-  parseSignedDecimalToCents,
   sanitizeFood99ErrorMessage,
+  sanitizeFood99FinancialPayload,
   splitFood99FinancialBackfill,
   validateFood99FinancialRange,
 } from './modules/integrations/food99-financial-client.service.js';
 import { getNine9FoodFinancialRuntimeConfig } from './modules/integrations/financial-sync-policy.js';
 import { Food99FinancialReconciliationService } from './modules/integrations/food99-financial-reconciliation.service.js';
+import { Food99FinancialSyncWorker } from './modules/integrations/food99-financial-sync.worker.js';
+import { PlatformFood99FinancialService } from './modules/platform-admin/platform-food99-financial.service.js';
 
 test('TokenService: supports legacy { accessToken, expiresIn }, single-flight, cache hit and rejects missing expiry', async () => {
   const originalFetch = globalThis.fetch;
@@ -76,7 +79,7 @@ test('TokenService: rejects response without reliable expiresIn instead of inven
   }
 });
 
-test('Lossless JSON parser preserves long 64-bit IDs and negative decimal amounts', () => {
+test('Lossless JSON parser preserves long 64-bit IDs and negative integer centavos (legacy contract)', () => {
   const raw = `{
     "errno": 0,
     "data": {
@@ -88,9 +91,9 @@ test('Lossless JSON parser preserves long 64-bit IDs and negative decimal amount
         "orderId": 99001122334455667788,
         "dayPaymentID": 77001122334455667788,
         "weekPaymentId": 88001122334455667788,
-        "orderAmount": 123.45,
-        "settlementAmount": -4.50,
-        "commissionAmount": -18.25,
+        "orderAmount": 12345,
+        "settlementAmount": -450,
+        "commissionAmount": -1825,
         "dayPaymentIDList": [77001122334455667788, 77001122334455667789]
       }]
     }
@@ -102,9 +105,13 @@ test('Lossless JSON parser preserves long 64-bit IDs and negative decimal amount
   assert.equal(item.dayPaymentID, '77001122334455667788');
   assert.equal(item.weekPaymentId, '88001122334455667788');
   assert.deepEqual(item.dayPaymentIDList, ['77001122334455667788', '77001122334455667789']);
-  assert.equal(parseSignedDecimalToCents(item.orderAmount), 12345);
-  assert.equal(parseSignedDecimalToCents(item.settlementAmount), -450);
-  assert.equal(parseSignedDecimalToCents(item.commissionAmount), -1825);
+  assert.equal(parseFood99FinancialCents(item.orderAmount), 12345);
+  assert.equal(parseFood99FinancialCents(item.settlementAmount), -450);
+  assert.equal(parseFood99FinancialCents(item.commissionAmount), -1825);
+  assert.throws(
+    () => parseFood99FinancialCents('123.45'),
+    (err: unknown) => err instanceof Food99FinancialApiError && err.code === 'FINANCIAL_INVALID_MONEY_VALUE',
+  );
 });
 
 test('Window validation enforces 31-day max per call and 3-month backfill limit', () => {
@@ -515,29 +522,29 @@ test('ReconciliationService: enforces fencing on writes, rejects missing amounts
       if (url.includes('getShopBillDetail')) {
         if (mode === 'missing_amount') {
           return new Response(
-            '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"orderId":99001122334455667788,"orderType":1,"businessTime":"1763700000000","dayPaymentID":770011223344556677,"orderAmount":50.0}]}}',
+            '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"orderId":99001122334455667788,"orderType":1,"businessTime":"1763700000000","dayPaymentID":770011223344556677,"orderAmount":5000}]}}',
             { status: 200, headers: { 'content-type': 'application/json' } },
           );
         }
         return new Response(
-          '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"orderId":99001122334455667788,"orderType":1,"businessTime":"1763700000000","dayPaymentID":770011223344556677,"orderAmount":50.0,"settlementAmount":42.0,"commissionAmount":-8.0}]}}',
+          '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"orderId":99001122334455667788,"orderType":1,"businessTime":"1763700000000","dayPaymentID":770011223344556677,"orderAmount":5000,"settlementAmount":4200,"commissionAmount":-800}]}}',
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
       if (mode === 'missing_date') {
         return new Response(
-          '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"weekPaymentId":880011223344556677,"shopId":5001001,"withdrawAmount":42.0,"dayPaymentIDList":[770011223344556677]}]}}',
+          '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"weekPaymentId":880011223344556677,"shopId":5001001,"withdrawAmount":4200,"dayPaymentIDList":[770011223344556677]}]}}',
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
       if (mode === 'shop_mismatch') {
         return new Response(
-          '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"weekPaymentId":880011223344556677,"shopId":9999999,"withdrawAmount":42.0,"withdrawDate":"2026-11-06","settleStartDate":"2026-11-01","settleEndDate":"2026-11-05"}]}}',
+          '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"weekPaymentId":880011223344556677,"shopId":9999999,"withdrawAmount":4200,"withdrawDate":"2026-11-06","settleStartDate":"2026-11-01","settleEndDate":"2026-11-05"}]}}',
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
       return new Response(
-        '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"weekPaymentId":880011223344556677,"shopId":5001001,"withdrawAmount":42.0,"withdrawDate":"2026-11-06","settleStartDate":"2026-11-01","settleEndDate":"2026-11-05","dayPaymentIDList":[770011223344556677]}]}}',
+        '{"errno":0,"data":{"total_num":1,"total_page":1,"page_no":1,"page_size":200,"data":[{"weekPaymentId":880011223344556677,"shopId":5001001,"withdrawAmount":4200,"withdrawDate":"2026-11-06","settleStartDate":"2026-11-01","settleEndDate":"2026-11-05","dayPaymentIDList":[770011223344556677]}]}}',
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }) as typeof fetch;
@@ -592,4 +599,279 @@ test('ReconciliationService: enforces fencing on writes, rejects missing amounts
     if (prevBase === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
     else process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = prevBase;
   }
+});
+
+test('sanitizeFood99FinancialPayload redacts nested secrets and consumer PII', () => {
+  const dirty = {
+    orderId: '991122',
+    orderAmount: 5000,
+    accessToken: 'secret-tok',
+    customerName: 'Maria',
+    customerPhone: '+5511999999999',
+    nested: { authorization: 'Bearer abc', email: 'm@x.com', keepAmount: -200 },
+  };
+  const clean = sanitizeFood99FinancialPayload(dirty) as any;
+  assert.equal(clean.orderId, '991122');
+  assert.equal(clean.orderAmount, 5000);
+  assert.equal(clean.accessToken, '[REDACTED]');
+  assert.equal(clean.customerName, '[REDACTED]');
+  assert.equal(clean.customerPhone, '[REDACTED]');
+  assert.equal(clean.nested.authorization, '[REDACTED]');
+  assert.equal(clean.nested.email, '[REDACTED]');
+  assert.equal(clean.nested.keepAmount, -200);
+});
+
+test('Food99FinancialSyncWorker is isolated from IntegrationsService mutex and respects dedicated flags', async () => {
+  const prevApi = process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+  const prevWorker = process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED;
+  const prevAuto = process.env.NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED;
+  let processed = 0;
+  let scanned = 0;
+
+  try {
+    process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'false';
+    process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED = 'true';
+    assert.equal(getNine9FoodFinancialRuntimeConfig().workerEnabled, false);
+
+    process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'true';
+    process.env.NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED = 'true';
+    assert.equal(getNine9FoodFinancialRuntimeConfig().workerEnabled, true);
+
+    const fakeFinancial: any = {
+      enqueueScheduledReconciliationAutoSync: async () => {
+        scanned += 1;
+        return 1;
+      },
+      processNextSyncRun: async () => {
+        processed += 1;
+        await new Promise((r) => setTimeout(r, 40));
+        return { claimed: processed === 1, runId: 'r-1', status: 'completed' };
+      },
+    };
+
+    const worker = new Food99FinancialSyncWorker(fakeFinancial);
+    const [r1, r2] = await Promise.all([
+      worker.runFinancialTick('w-a'),
+      worker.runFinancialTick('w-b'),
+    ]);
+    assert.equal(r1.skipped, false);
+    assert.equal(r1.enqueuedScheduled, 1);
+    assert.equal(r1.runsProcessed, 1);
+    assert.equal(r2.skipped, true);
+    assert.equal(scanned, 1);
+  } finally {
+    if (prevApi === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+    else process.env.NINE9FOOD_FINANCIAL_API_ENABLED = prevApi;
+    if (prevWorker === undefined) delete process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED;
+    else process.env.NINE9FOOD_FINANCIAL_WORKER_ENABLED = prevWorker;
+    if (prevAuto === undefined) delete process.env.NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED;
+    else process.env.NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED = prevAuto;
+  }
+});
+
+test('PlatformFood99FinancialService calls Control Plane authorize/revoke RPCs and handles conflict', async () => {
+  const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  const fakeDb: any = {
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      rpcs.push({ fn, args });
+      if (fn === 'admin_authorize_99food_financial_connection' && args.p_connection_id === '00000000-0000-4000-8000-000000000099') {
+        return { data: null, error: { message: 'authorization_not_ready' } };
+      }
+      return { data: { financialApiAuthorized: fn.includes('authorize'), canceledRunsCount: 2 }, error: null };
+    },
+  };
+  const svc = new PlatformFood99FinancialService({ getAdminClient: () => fakeDb } as any);
+  const actor: any = {
+    platformUserId: 'pu-1',
+    userId: 'au-1',
+    role: 'platform_owner',
+    aal: 'aal2',
+    mfaEnforced: true,
+    email: 'owner@pedehub.test',
+  };
+
+  await assert.rejects(
+    () =>
+      svc.authorizeConnection(
+        actor,
+        '00000000-0000-4000-8000-000000000099',
+        { contractVersion: 'v3', externalEvidenceRef: 'TICKET-1', reason: 'Aprovado em portal' },
+        'corr-1',
+      ),
+    (err: unknown) => err instanceof ConflictException,
+  );
+
+  const authRes = await svc.authorizeConnection(
+    actor,
+    '00000000-0000-4000-8000-000000000001',
+    { contractVersion: 'v3', externalEvidenceRef: 'TICKET-2', reason: 'Aprovado em portal' },
+    'corr-2',
+  );
+  assert.equal((authRes as any).financialApiAuthorized, true);
+
+  const revRes = await svc.revokeConnection(
+    actor,
+    '00000000-0000-4000-8000-000000000001',
+    { reason: 'Revogação preventiva solicitada' },
+    'corr-3',
+  );
+  assert.equal((revRes as any).canceledRunsCount, 2);
+  assert.equal(rpcs.length, 3);
+});
+
+test('ReconciliationService aggregates KPIs server-side across pages and exposes comparison & bank confirm', async () => {
+  const rpcCalls: string[] = [];
+  const makeChain = (rows: any[], count: number | null = null) => {
+    const chain: any = {
+      eq: () => chain,
+      not: () => chain,
+      is: () => chain,
+      gte: () => chain,
+      lte: () => chain,
+      or: () => chain,
+      in: () => Promise.resolve({ data: [], error: null }),
+      order: () => chain,
+      limit: () => chain,
+      range: () => Promise.resolve({ data: rows, count: count ?? rows.length, error: null }),
+      maybeSingle: async () => ({ data: { timezone: 'America/Sao_Paulo' }, error: null }),
+    };
+    return chain;
+  };
+
+  const fakeDb: any = {
+    from: (table: string) => ({
+      select: () => {
+        if (table === 'marketplace_financial_bill_entries') {
+          return makeChain(
+            [
+              {
+                id: 'b-page1',
+                connection_id: 'c-1',
+                external_store_id: '5001001',
+                order_id: 'o-1',
+                external_order_id: 'EXT-1',
+                order_type: 1,
+                business_ts: '1763700000000',
+                day_payment_id: 'D-1',
+                order_amount_cents: 5000,
+                settlement_amount_cents: 4200,
+                commission_amount_cents: -800,
+                synced_at: '2026-11-24T00:00:00Z',
+              },
+            ],
+            120, // Total across multiple pages
+          );
+        }
+        return makeChain([]);
+      },
+    }),
+    rpc: async (fn: string) => {
+      rpcCalls.push(fn);
+      if (fn === 'get_99food_financial_reconciliation_summary') {
+        return {
+          data: {
+            totalBillsCount: 120,
+            linkedOrderCount: 110,
+            unlinkedOrderCount: 8,
+            nonOrderExpenseCount: 2,
+            grossSalesCents: 950000,
+            grossOrderAmountCents: 960000,
+            discountsAndSubsidiesCents: -15000,
+            refundsAndAdjustmentsCents: -25000,
+            apiReceivablesCents: 400000,
+            apiSettlementNetCents: 780000,
+            apiCommissionCents: -140000,
+            settlementsTotalCount: 4,
+            settlementsTotalWithdrawCents: 380000,
+            confirmedSettlementCount: 1,
+            confirmedBankAmountCents: 120000,
+            pendingConfirmationWithdrawCents: 260000,
+            settlementsDiscrepancyCount: 1,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'get_99food_api_vs_xlsx_comparison') {
+        return {
+          data: {
+            summary: {
+              totalCount: 2,
+              matchedCount: 1,
+              monetaryDivergenceCount: 1,
+              apiOnlyCount: 0,
+              xlsxOnlyCount: 0,
+              unlinkedOrderCount: 0,
+              revisedApiOrdersCount: 1,
+              totalApiNetCents: 8400,
+              totalXlsxNetCents: 8200,
+              totalDeltaCents: 200,
+              xlsxStatementsCount: 1,
+              incompleteXlsxPeriod: false,
+            },
+            items: [
+              {
+                externalOrderId: 'EXT-1',
+                orderId: 'o-1',
+                comparisonStatus: 'monetary_divergence',
+                inApi: true,
+                inXlsx: true,
+                apiEventCount: 1,
+                xlsxEntryCount: 2,
+                hasApiRevision: true,
+                maxApiRevision: 2,
+                maxDocRevision: 1,
+                apiGrossCents: 5000,
+                apiCommissionCents: -800,
+                apiNetCents: 4200,
+                xlsxGrossCents: 5000,
+                xlsxFeesCents: -1000,
+                xlsxNetCents: 4000,
+                netDeltaCents: 200,
+                eventAt: '2026-11-24T00:00:00Z',
+              },
+            ],
+            limit: 50,
+            offset: 0,
+          },
+          error: null,
+        };
+      }
+      if (fn === 'confirm_99food_settlement_bank_receipt') {
+        return { data: { replayed: false, confirmationId: 'conf-1', status: 'confirmed' }, error: null };
+      }
+      return { data: null, error: null };
+    },
+  };
+
+  const svc = new Food99FinancialReconciliationService(
+    { getAdminClient: () => fakeDb } as any,
+    { hasPlatformCredentials: () => false, getBaseUrl: () => '' } as any,
+    new Food99FinancialClientService(new Food99FinancialTokenService()),
+  );
+
+  const recon = await svc.getReconciliation('t-1', 's-1', { limit: 50, offset: 0 });
+  assert.equal(recon.summary.billEntryCount, 120);
+  assert.equal(recon.summary.grossOrderAmountCents, 960000, 'Must reflect server-side multi-page sum, not 5000 page row');
+  assert.equal(recon.summary.confirmedBankCents, 120000);
+  assert.equal(recon.bankConfirmed, true);
+
+  const cmp = await svc.getApiVsXlsxComparison('t-1', 's-1', {});
+  assert.equal(cmp.summary.monetaryDivergenceCount, 1);
+  assert.equal(cmp.items[0].netDeltaCents, 200);
+
+  const conf = await svc.confirmSettlementBankReceipt(
+    't-1',
+    's-1',
+    'set-1',
+    'u-1',
+    {
+      bankAccountId: '00000000-0000-4000-8000-000000000001',
+      confirmedAmountCents: 120000,
+      confirmedDate: '2026-11-24',
+      bankReference: 'OFX-ITAU-01',
+    },
+    '11111111-1111-4111-8111-111111111111',
+  );
+  assert.equal((conf as any).confirmationId, 'conf-1');
+  assert.ok(rpcCalls.includes('get_99food_financial_reconciliation_summary'));
 });

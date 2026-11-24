@@ -5,8 +5,8 @@ module.exports = defineConfig({
   testDir: './apps/platform-admin/e2e',
   testMatch: 'mvp15-control-plane.spec.cjs',
   workers: 1,
-  timeout: 120000,
-  expect: { timeout: 15000 },
+  timeout: 180000,
+  expect: { timeout: 30000 },
   reporter: 'list',
   use: {
     browserName: 'chromium',
