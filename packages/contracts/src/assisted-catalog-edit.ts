@@ -41,6 +41,9 @@ const reason = z.string().trim().min(10).max(500);
 export const requestAssistedCatalogEditSchema = z.object({
   tenantId: uuid,
   storeId: uuid,
+  // Product/category/variant/modifier entities in the current schema belong to
+  // the TENANT, not one store. Consent must disclose cross-store impact.
+  impactScope: z.literal('tenant_shared_catalog'),
   ticketId: uuid.nullable().optional(),
   reason,
   actions: uniqueActions,
@@ -56,13 +59,20 @@ export type RequestAssistedCatalogEditInput = z.infer<typeof requestAssistedCata
 export const decideAssistedCatalogEditSchema = z.object({
   decision: z.enum(['approve', 'reject']),
   approvedActions: uniqueActions.optional(),
+  tenantSharedCatalogImpactAcknowledged: z.literal(true).optional(),
   durationMinutes: z.number().int().min(5).max(MAX_ASSISTED_CATALOG_EDIT_MINUTES).optional(),
   reason: z.string().trim().min(5).max(500).optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.decision === 'approve' && !value.approvedActions) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['approvedActions'], message: 'Aprovação exige escopos explícitos.' });
+  if (value.decision === 'approve') {
+    if (!value.approvedActions) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['approvedActions'], message: 'Aprovação exige escopos explícitos.' });
+    }
+    if (!value.tenantSharedCatalogImpactAcknowledged) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tenantSharedCatalogImpactAcknowledged'], message: 'É obrigatório reconhecer o impacto entre lojas.' });
+    }
   }
-  if (value.decision === 'reject' && (!value.reason || value.approvedActions || value.durationMinutes)) {
+  if (value.decision === 'reject' && (!value.reason || value.approvedActions ||
+      value.durationMinutes || value.tenantSharedCatalogImpactAcknowledged)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reason'], message: 'Rejeição exige motivo e não aceita concessões.' });
   }
 });
@@ -81,6 +91,8 @@ export const assistedCatalogEditGrantSchema = z.object({
   requestId: uuid,
   tenantId: uuid,
   storeId: uuid,
+  impactScope: z.literal('tenant_shared_catalog'),
+  tenantSharedCatalogImpactAcknowledged: z.literal(true),
   requestedByPlatformUserId: uuid,
   approvedByTenantUserId: uuid,
   approverTenantRole: z.enum(['owner', 'admin']),
@@ -101,6 +113,7 @@ export const assistedCatalogEditSessionSchema = z.object({
   tenantId: uuid,
   storeId: uuid,
   actorPlatformUserId: uuid,
+  impactScope: z.literal('tenant_shared_catalog'),
   scope: z.literal('catalog_edit'),
   status: z.literal('active'),
   actions: uniqueActions,
@@ -114,7 +127,10 @@ export const assistedCatalogEditAccessCheckSchema = z.object({
   tenantId: uuid,
   storeId: uuid,
   resourceTenantId: uuid,
-  resourceStoreId: uuid,
+  // Shared catalog rows have NO store_id. Passing a store-specific target is
+  // a scope error, not a shortcut to cross-store consent.
+  resourceStoreId: z.null(),
+  impactScope: z.literal('tenant_shared_catalog'),
   action: assistedCatalogEditActionEnum,
 }).strict();
 
@@ -149,11 +165,11 @@ export function assessAssistedCatalogEditApproval(input: {
   decision: DecideAssistedCatalogEditInput;
 }): CatalogEditDecision {
   const { request, decision } = input;
-  if (!requestAssistedCatalogEditSchema.safeParse(request).success &&
-      !requestAssistedCatalogEditSchema.safeParse({
-        tenantId: request.tenantId, storeId: request.storeId, ticketId: request.ticketId,
-        reason: request.reason, actions: request.actions, durationMinutes: request.durationMinutes,
-      }).success) return DENY('invalid_context');
+  if (!requestAssistedCatalogEditSchema.safeParse({
+    tenantId: request.tenantId, storeId: request.storeId,
+    impactScope: request.impactScope, ticketId: request.ticketId, reason: request.reason,
+    actions: request.actions, durationMinutes: request.durationMinutes,
+  }).success) return DENY('invalid_context');
   if (request.status !== 'pending' || !input.tenantActive || !input.storeActive ||
       !input.approverMembershipActive || !['owner', 'admin'].includes(input.approverRole) ||
       input.approverUserId === request.requestedByPlatformUserId) return DENY('invalid_consent');
@@ -203,7 +219,8 @@ export function assessAssistedCatalogEditAccess(input: {
       grant.requestId !== session.requestId || grant.id !== session.grantId ||
       grant.tenantId !== op.tenantId || session.tenantId !== op.tenantId ||
       grant.storeId !== op.storeId || session.storeId !== op.storeId ||
-      op.resourceTenantId !== op.tenantId || op.resourceStoreId !== op.storeId) {
+      grant.impactScope !== op.impactScope || session.impactScope !== op.impactScope ||
+      op.resourceTenantId !== op.tenantId || op.resourceStoreId !== null) {
     return DENY('scope_mismatch');
   }
   if (grant.approverTenantRole !== 'owner' && grant.approverTenantRole !== 'admin') {
