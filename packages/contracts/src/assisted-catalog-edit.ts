@@ -153,7 +153,7 @@ const DENY = (reason: CatalogEditDenyReason): CatalogEditDecision => ({ allowed:
  * Called AFTER loading a live tenant membership under trusted tenant auth.
  * The request may never be approved by the platform actor or a tenant cashier.
  */
-export function assessAssistedCatalogEditApproval(input: {
+export function assessAssistedCatalogEditDecision(input: {
   approverUserId: string;
   approverTenantId: string;
   approverStoreIds: readonly string[];
