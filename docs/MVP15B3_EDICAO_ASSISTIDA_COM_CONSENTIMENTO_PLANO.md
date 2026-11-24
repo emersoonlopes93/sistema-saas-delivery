@@ -1,0 +1,62 @@
+# MVP-15B.3 — Edição assistida de catálogo com consentimento verificável do lojista
+
+> **Estado em 24/11/2026: PLANEJADO, não implementado.** A funcionalidade do MVP-15B.2 está integrada e homologada exclusivamente em **modo leitura**. Este documento é proposta para o próximo incremento, não concede acesso nem altera o banco.
+> Objetivo: permitir que um operador autorizado da plataforma ajude um restaurante a **criar ou editar itens específicos do catálogo**, mantendo identidade `platform_users`, sem login do lojista, com consentimento granular e auditável.
+
+## 1. Princípios e escopo
+
+- **Não impersonar clientes:** nunca gerar JWT Supabase do lojista, membership fictício ou token de tenant; manter `platform_owner` como operador de plataforma com MFA AAL2.
+- **Consentimento explícito e comprovável:** owner/admin ativo do **mesmo** tenant aprova solicitação vinculada a `tenant_id`, `store_id`, ticket, motivo e ações. O operador nunca autoaprova. Aprovação não é inferida da participação em suporte.
+- **Escopo inicial somente catálogo:** criar/editar produtos, categorias, variantes, grupos de complementos, opções e imagens. Publicação, alteração de preço e disponibilidade devem ter escopos explícitos, não embutidos em “editar tudo”. Mutações de alto impacto ou em massa ficam fora do primeiro rollout.
+- **Escopo e duração mínimos:** sessão de edição proposta de no máximo **30 minutos**, com revogação imediata, abandono no logout e sem renovação automática. Continuar existindo modo leitura MVP-15B.2 independente.
+- **Proibido mesmo com consentimento:** pedidos, transições de status, pagamentos, estornos, caixa, estoque financeiro, dados bancários, contratos, SaaS/billing, membros/RBAC, OAuth, tokens, campanhas, dados pessoais, logs privados ou migração de dados.
+- **Fail-closed:** se token, concessão, MFA, tenant, loja, entitlement, autorização, versão, auditoria ou assinatura não puderem ser confirmados no servidor, responder `403/409` e não alterar recursos.
+
+## 2. Fluxo previsto (servidor é autoridade)
+
+1. Proprietário da plataforma abre Super Admin → estabelecimento → **Solicitar assistência de edição** e seleciona loja, ticket/motivo e operações exatas.
+2. Proprietário/administrador real do tenant recebe solicitação no painel, verifica o escopo e aprova ou rejeita. O ato deve revalidar a sessão dele e o vínculo atual de owner/admin.
+3. Serviço cria concessão **uma única vez** após aprovação; limite temporal, ação e recurso verificados contra token de plataforma em cada requisição. A identidade permanece do operador do PedeHub.
+4. O operador acessa o **merchant-web original** com banner explícito `Assistência autorizada para editar catálogo`, nome da loja, ações concedidas, prazo de expiração e botão de sair.
+5. Formulários existentes do catálogo chamam rotas específicas `/api/platform/assistance/*` com allowlist por **tipo de operação**. Não usar `TenantGuard/StoreGuard` fingindo vínculo de tenant.
+6. O backend valida DTO normal, tenant/loja real do recurso e restrições de entitlement; altera o dado **na mesma transação lógica** que salva o evento `before/after` redigido, `correlation_id`, aprovador, operador, ticket, sessão e versão.
+7. O lojista pode **Revogar agora**; a revogação invalida imediatamente novas leituras/escritas assistidas, inclusive em abas antigas.
+8. Encerramento e expiração não transformam a sessão em acesso normal do restaurante.
+
+## 3. Bancos, contratos e concorrência (desenho; migration ainda não criada)
+
+Propor migration aditiva contendo tabelas (nomes finais podem mudar após revisão):
+- `support_assistance_requests`: solicitante `platform_user_id`, tenant/loja, ticket, escopo solicitado, motivo, TTL, status pending/approved/rejected/expired/revoked e campos de revisão.
+- `support_assistance_approvals`: decisão **append-only** por `tenant_user_id` owner/admin, vínculo vigente, escopo concedido, timestamp, assinatura/evidência e `correlation_id`.
+- `support_assistance_edit_sessions`: referência à aprovação, `platform_user_id`, tenant/loja, hash de token, expiração, revogação, fencing/versionamento, escopos imutáveis.
+- `support_assistance_change_audit`: log append-only, chave de idempotência, recurso, versão, ação, `before/after` sanitizados e resultado; não guardar imagens em logs.
+
+Regras:
+- RLS estrita e sem GRANT de tabelas/RPCs sensíveis a `anon/authenticated` além de funções tenant-facing cuidadosamente auditadas; serviço de plataforma usa apenas permissões elevadas necessárias.
+- Respeitar `support_access_grants` da MVP-15: hoje `CHECK(scope='read_only')`. **Não** reutilizar nem afrouxar essa constraint para habilitar escrita.
+- `SELECT ... FOR UPDATE` da concessão + relógio confiável do banco + controle otimista `expectedUpdatedAt`; corrida revogação/escrita sempre bloqueia a mutação se revogada antes do commit.
+- Auditoria e alteração na mesma RPC/transação; falha de inserção do log deve abortar a escrita; não criar log apenas após mutação no serviço NestJS.
+- Upload de imagens: validar MIME real, tamanho, tenant/loja, bucket privado e atomicidade de referência; evitar objetos órfãos e URLs assinadas reutilizáveis.
+- Idempotência, rastreabilidade, limites de tentativas, rate limiting, proteção CSRF e segregação de funções.
+
+## 4. Entregas incrementais e testes obrigatórios
+
+### MVP-15B.3-A — RFC, threat model e contratos
+Inventário real das operações do `CatalogService` e componentes React, desenho da aprovação, threat model e classes de permissões. **Sem migration, sem acesso de escrita**.
+
+### MVP-15B.3-B — Solicitações, aprovação e revogação
+Migration com constraints, RLS, RPCs transacionais, API tenant-facing de aceite/rejeição e owner-facing de solicitação, interface de consentimento e auditoria. CI e testes PostgreSQL 17.11 em ambiente isolado; só depois gate independente para aplicar no DEV.
+
+### MVP-15B.3-C — Mutações delegadas restritas
+Gateway server-to-server com escopos explícitos, whitelist por operação, mesmo caso de uso/validações de catálogo do merchant normal, UI com botões condicionais e banner diferenciado. Manter todos os demais endpoints como somente leitura.
+
+### MVP-15B.3-D — Homologação e rollout
+Playwright em 390/768/1280, sessão owner/admin real AAL, operador AAL2, várias lojas, aprovação cruzada negada, revogação corrida, relógio expirado, replay de token, operação simultânea e falha de auditoria. Produto de teste visível ao lojista **somente** com autorização; usuário de plataforma permanece sem membership. Teste de regressão do 15B.2.
+
+## 5. Gate de aprovação
+
+Só considerar concluído se: pedido e aceite granulados, escrita real de catálogo em loja teste, auditoria atômica, impossibilidade de operações proibidas, rollback testado, revogação imediata, sem bypass de credenciais e CI + E2E conectado aprovados. Mesmo aprovado em DEV, feature flag de edição começa `false` em produção.
+
+**Limites de autorização atual:** este plano não autoriza criar/aplicar migration, criar permissões reais, fazer merge, deploy, alterar dados de tenant ou disponibilizar escrita delegada. Cada transição terá gate específico.
+
+**Referências:** [15B — princípios originais](MVP15B_ACESSO_ASSISTIDO_TENANT.md), [15B.2 homologação](MVP15B2_PAINEL_REAL_HOMOLOGACAO.md), [roadmap](ROADMAP.md).
