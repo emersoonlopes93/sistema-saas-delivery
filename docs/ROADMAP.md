@@ -73,7 +73,20 @@ Toda mudança deve atualizar este roadmap, o status do projeto e documentação 
 | **P2** | iFood PR #20 | Desbloqueio e homologação externa de merchant/loja |
 | **P3** | MVP-13D + MVP-16 | Cobrança SaaS externa, fiscal/regulatório, piloto com clientes, escalabilidade e lançamento |
 
-## 5. Política de segurança operacional
+## 5. Visão futura — itens solicitados, ainda sem aceite de implementação
+
+| Área | Intenção | Situação |
+| --- | --- | --- |
+| **Agente de IA/WhatsApp** | Atendimento, tomada de pedidos, retomada de carrinho e automações com consentimento | Não está homologado como agente IA de produção; requer arquitetura, custo/privacidade e integração autorizada |
+| **Roteirização avançada e rastreio em tempo real** | Otimizar múltiplos entregadores, ETA e mapa operacional | Fundação de entregas/rastreio existe; otimização avançada e telemetria em campo pendentes |
+| **App Android/tablet via Capacitor** | Empacotar experiência de loja/entregador com notificações e periféricos nativos | Futuro; web responsivo existente, app nativo não homologado |
+| **Operação multiunidade mais avançada** | Franquias, relatórios consolidados, central de campanhas e comanda de garçom completa | A fundação multi-tenant/multiloja existe; extensões específicas dependem de novo escopo |
+| **Tributário e documentos fiscais** | NF-e/NFC-e, documentos fiscais e conformidade por localidade | Não implementado; não confundir recibo ESC/POS não fiscal com documento fiscal |
+| **Novos provedores de pagamento** | Gateways alternativos e split, recebíveis, cartão online | Contrato multi-gateway previsto; apenas adapter MP Pix foi iniciado e está em homologação |
+
+Estes itens são **backlog estratégico**, sem datas ou compromisso de implantação. Não contar como entregas concluídas.
+
+## 6. Política de segurança operacional
 
 - **Supabase Cloud DEV `zuysaglsyixtxszmrlex`** é o único banco cuja sequência de **40 migrations** foi verificada nesta consolidação; aplicação em self-hosted/produção requer inventário próprio.
 - **Mercado Pago:** zero contas `payment_provider_accounts` e zero cobranças `payment_charges` no Cloud DEV consultado em 24/11; `application_fee` é gated e o código Pix atual ainda é **sandbox-only**. Não habilitar Pix/split em produção por alteração manual de flags.
