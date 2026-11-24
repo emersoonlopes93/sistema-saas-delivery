@@ -1,6 +1,6 @@
 # MVP-15B.3-B — Solicitação, consentimento e revogação (PR dependente)
 
-**Não aplicado no Cloud DEV, não publicado e não ativado.** Base: commit `690363d6` da PR #44 (15B.3-A), PR dependente. A migração é uma **proposta**, em `supabase/migrations/proposals/20261124_mvp15b3b_consented_catalog_requests.sql`. Não pertence à sequência ativa do migrator.
+**Não aplicado no Cloud DEV, não publicado e não ativado. Frontends incluídos, sem autorização para editar catálogo.** Base: commit `690363d6` da PR #44 (15B.3-A), PR dependente. A migração é uma **proposta**, em `supabase/migrations/proposals/20261124_mvp15b3b_consented_catalog_requests.sql`. Não pertence à sequência ativa do migrator.
 
 ## Fluxo implementado no backend (ativação bloqueada até migration aprovada)
 
@@ -19,7 +19,7 @@
 - **B2 — Revisão SQL:** gerar migração versionada com CLI oficial (versão conferida), revisar `SECURITY DEFINER`, `search_path=''`, `GRANT EXECUTE` somente a `service_role`, efeitos sobre Data API, concorrência e trilha de auditoria.
 - **B3 — Banco descartável:** executar em PostgreSQL 17.11 com 40 migrations da `main` e 15B.3-A contratos; negar `anon`/`authenticated`, cross-tenant, usuário removido, autoaprovação, replay, timeout, revogação simultânea, falha de audit rollback.
 - **B4 — DEV Cloud:** requer autorização expressa, separada da aprovação da PR. Não executar `apply_migration` com a proposta nem inventar que foi aplicada.
-- **B5 — Frontend:** criar modal Super Admin para solicitação, inbox no merchant-web owner/admin para consentimento e revogação; **ainda pendente** nesta entrega de backend.
+- **B5 — Frontend:** modal de solicitação no tenant do Super Admin e inbox em `/support/assistance` para owner/admin, acessível pelo suporte do merchant-web; **código incluído nesta PR**, ainda não homologado em navegador nem publicado.
 - **B6 — Homologação E2E:** solicitações reais em ambiente isolado, MFA, recusa, consentimento tenant-wide, logs e revogação. Sem catálogo escrito até MVP-15B.3-C.
 
 Observação importante: `catalog_products`, `catalog_categories`, variantes e modificadores têm `tenant_id`; alterar a partir de uma loja pode impactar todas as lojas do mesmo tenant. Aprovação requer reconhecimento explícito desse impacto. Preços-base e imagens devem receber homologação adicional.
