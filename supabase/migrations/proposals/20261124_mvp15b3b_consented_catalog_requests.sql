@@ -61,7 +61,7 @@ CREATE FUNCTION public.request_assisted_catalog_edit_atomic(
   p_reason text,p_actions text[],p_duration_minutes integer,p_client_request_id uuid,
   p_correlation_id text
 )
-RETURNS TABLE(request_id uuid,status text,created_at timestamptz)
+RETURNS TABLE(request_id uuid,request_state text,request_created_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
@@ -139,7 +139,7 @@ CREATE FUNCTION public.decide_assisted_catalog_edit_atomic(
  p_approved_actions text[],p_duration_minutes integer,p_acknowledged boolean,
  p_reason text,p_correlation_id text
 )
-RETURNS TABLE(request_id uuid,status text,decision_at timestamptz,expires_at timestamptz)
+RETURNS TABLE(request_id uuid,request_state text,decision_timestamp timestamptz,grant_expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
