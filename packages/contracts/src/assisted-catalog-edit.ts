@@ -70,6 +70,9 @@ export const decideAssistedCatalogEditSchema = z.object({
     if (!value.tenantSharedCatalogImpactAcknowledged) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tenantSharedCatalogImpactAcknowledged'], message: 'É obrigatório reconhecer o impacto entre lojas.' });
     }
+    if (value.durationMinutes === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['durationMinutes'], message: 'Aprovação exige duração explícita.' });
+    }
   }
   if (value.decision === 'reject' && (!value.reason || value.approvedActions ||
       value.durationMinutes || value.tenantSharedCatalogImpactAcknowledged)) {
