@@ -226,6 +226,7 @@ test('15B.3-A: grant, request, session and actions must remain linked and immuta
     { session: { ...ok.session, grantId: REQUEST } },
     { session: { ...ok.session, requestId: GRANT } },
     { grant: { ...ok.grant, requestedByPlatformUserId: OWNER } },
+    { grant: { ...ok.grant, approvedByTenantUserId: PLATFORM } },
     { session: { ...ok.session, actorPlatformUserId: OWNER } },
     { grant: { ...ok.grant, approvedActions: ['catalog.modifier_option.update'] } },
     { session: { ...ok.session, actions: ['catalog.product.update'] } },
