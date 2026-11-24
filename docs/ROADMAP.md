@@ -56,35 +56,40 @@ Toda mudança deve atualizar este roadmap, o status do projeto e documentação 
 | **MVP-15 — Super Admin / Control Plane** | **Integrado**, migration **#39 aplicada** Cloud DEV; app Super Admin publicado | Planos e versões, assinaturas, billing interno e memória de cálculo, papéis da equipe, MFA AAL2, suporte/tickets, acesso temporário auditado, auditoria e regras Pix. **Cobrança externa automática e split operacional não ativados** |
 | **MVP-15B.1 — Workspace de inspeção aprofundada** | Integrado; diagnóstico somente leitura | Produtos, categorias, complementos, cupons e pedidos com dados pessoais protegidos; não equivale à edição do lojista |
 | **MVP-15B.2 — Sessão assistida no merchant-web REAL** | **Integrado, publicado e homologado em HTTPS**; PR #42; migration **#40 aplicada** Cloud DEV | Botão antigo reutilizado; handoff POST único, cookie HttpOnly/Secure, banner e sair/revogar; leitura real de dashboard, catálogo e pedidos; MFA AAL2, isolamento, sem membership e sem escrita |
-| **MVP-15B.3 — Edição assistida COM consentimento do lojista** | **PRÓXIMO — plano e desenho, ainda sem código de escrita** | Autorização explícita owner/admin do tenant; escopos mínimos para catálogo; sessão curta; revogação imediata; auditoria transacional antes/depois; fail-closed. Documento [MVP15B3_EDICAO_ASSISTIDA_COM_CONSENTIMENTO_PLANO.md](MVP15B3_EDICAO_ASSISTIDA_COM_CONSENTIMENTO_PLANO.md) |
-| **MVP-15B.4 — Expansão read-only de módulos** | Futuro / dependerá de 15B.3 e revisão independente | Estoque, marketing, financeiro etc. **Não** herdam automaticamente acesso: modelos de leitura, LGPD, retenção e permissões específicos |
-| **MVP-16 — Piloto e preparação de lançamento** | Planejado | Contas piloto, métricas/SLO, carga, segurança/LGPD, backups/restore, suporte, documentação e homologação de providers e periféricos |
+| **MVP-15B.3 — Edição assistida COM consentimento do lojista** | **Em andamento (PR #44 + PR #45 implementadas; 15B.3-C planejada)** | **15B.3-A (PR #44):** contratos e RFC. **15B.3-B (PR #45, `e9e4f88`):** solicitação, inbox `/support/assistance`, aprovação/rejeição/revogação, correção CORS e migration #41 (`20261124090428`) **homologadas localmente em PG 17.11 + Playwright**, ainda **sem merge na `main` e sem aplicação no DEV**. **15B.3-C:** execução das mutações consentidas de catálogo |
+| **MVP-15B.4 — Expansão read-only de módulos** | Planejado / dependerá de 15B.3 | Estoque, marketing, financeiro etc. **Não** herdam automaticamente acesso: modelos de leitura, LGPD, retenção e permissões específicos |
+| **MVP-16 (A / B / C) — Infraestrutura, PWA/Push e Piloto** | Planejado | Detalhado na seção 5 abaixo (infraestrutura/segurança, PWA progressiva/Web Push e piloto comercial) |
 
-## 4. Backlog de liberação — prioridades e ordem recomendada
+## 4. Backlog de liberação imediata — prioridades operacionais
 
 | Prioridade | Próxima ação / gate | Requisitos para aprovar |
 | --- | --- | --- |
-| **P0** | Formalizar homologação MVP-15B.2 e manter observabilidade pós-publicação | Validar expiração/revogação e permissões em HTTPS após mudanças de infraestrutura |
-| **P1** | **MVP-15B.3 — RFC, migration aditiva e fluxo de consentimento tenant** | Especificação + threat model; PR isolada; testes concorrentes de auditoria e revogação; **sem deploy/merge/migration sem gate próprio** |
-| **P1** | **99Food Financial API — Gate de credenciais/autorização financeira** | Evidência de permissão da loja pelo provedor, rota/serviço de concessão **privilegiada, hoje ausente no controller**; flags desligadas até teste real; primeiro sync manual em loja teste |
-| **P1** | **Mercado Pago — Gate H0–H6 / Pix e split sandbox** | Conta vendedor OAuth sandbox, capacidade de split Pix `application_fee` comprovada, webhook/refund/settlement e ledger auditado, sem dinheiro real por padrão |
-| **P2** | MVP-14, impressão física e operador local | Pelo menos uma impressora USB/LAN real, reconexão, filas/leases e reimpressões |
-| **P2** | 99Food auto-sync e workers | Apenas após sync manual, deduplicação, rollback, alertas e limites; worker compartilhado requer isolamento |
-| **P2** | iFood PR #20 | Desbloqueio e homologação externa de merchant/loja |
-| **P3** | MVP-13D + MVP-16 | Cobrança SaaS externa, fiscal/regulatório, piloto com clientes, escalabilidade e lançamento |
+| **P0** | **Conclusão do MVP-15B.3 (integração PR #44/#45 → migration #41 DEV → MVP-15B.3-C)** | Conferir CI da PR #45 (`e9e4f88`), integrar PR #44/#45 na `main`, executar gate de backup/restauração + aplicação controlada da migration #41 no DEV e iniciar 15B.3-C com allowlist estrita e auditoria transacional |
+| **P1** | **Homologação da 99Food Financial API (Gate G0–G6)** | Evidência de permissão financeira real pelo provedor, fluxo privilegiado/auditado de `financial_api_authorized`, flags desligadas até teste real e primeiro sync manual em loja teste |
+| **P1** | **Homologação Pix e split Mercado Pago (Gate H0–H6)** | Conta vendedor OAuth sandbox, capacidade de split Pix `application_fee` comprovada, webhook/refund/settlement e ledger auditado, sem dinheiro real por padrão |
+| **P2** | **Impressão térmica real (MVP-14)** | Homologação em campo com impressora física USB/LAN, confiabilidade de spooler, cut/beep, reconexão e piloto por loja |
+| **P2** | **Cobrança automática de assinaturas SaaS (MVP-13D)** | Integração externa de cobrança recorrente, inadimplência, repasse de comissão, emissão fiscal e política de retry/rollback |
+| **P2** | **Retomada do MVP-11 iFood (PR #20 Draft)** | Conforme aprovação externa do provedor, certificação de escopo, vínculo merchant↔tenant/store, revisão de segurança e migration #34 isolada |
 
-## 5. Visão futura — itens solicitados, ainda sem aceite de implementação
+## 5. Roadmap Master — Expansão Proposta de Produto e Plataformas
 
-| Área | Intenção | Situação |
+> **Nota de planejamento:** as numerações abaixo (`MVP-16A` a `MVP-26`) são uma **proposta de roadmap** sujeita à revisão das dependências operacionais e comerciais acima. Nenhuma destas etapas foi iniciada em código. Referências: [MATRIZ_FUNCIONALIDADES.md](MATRIZ_FUNCIONALIDADES.md), [ARQUITETURA_MOBILE_PWA.md](ARQUITETURA_MOBILE_PWA.md) e [AGENTS.md](../AGENTS.md).
+
+| Fase / MVP (proposta) | Escopo principal | Dependências e observações |
 | --- | --- | --- |
-| **Agente de IA/WhatsApp** | Atendimento, tomada de pedidos, retomada de carrinho e automações com consentimento | Não está homologado como agente IA de produção; requer arquitetura, custo/privacidade e integração autorizada |
-| **Roteirização avançada e rastreio em tempo real** | Otimizar múltiplos entregadores, ETA e mapa operacional | Fundação de entregas/rastreio existe; otimização avançada e telemetria em campo pendentes |
-| **App Android/tablet via Capacitor** | Empacotar experiência de loja/entregador com notificações e periféricos nativos | Futuro; web responsivo existente, app nativo não homologado |
-| **Operação multiunidade mais avançada** | Franquias, relatórios consolidados, central de campanhas e comanda de garçom completa | A fundação multi-tenant/multiloja existe; extensões específicas dependem de novo escopo |
-| **Tributário e documentos fiscais** | NF-e/NFC-e, documentos fiscais e conformidade por localidade | Não implementado; não confundir recibo ESC/POS não fiscal com documento fiscal |
-| **Novos provedores de pagamento** | Gateways alternativos e split, recebíveis, cartão online | Contrato multi-gateway previsto; apenas adapter MP Pix foi iniciado e está em homologação |
-
-Estes itens são **backlog estratégico**, sem datas ou compromisso de implantação. Não contar como entregas concluídas.
+| **MVP-16A — Infraestrutura, Segurança e Confiabilidade** | Hardening de produção, observabilidade (logs/métricas/alertas), SLOs, backups automatizados/restore drill, LGPD e testes de carga | Pré-requisito para escala comercial |
+| **MVP-16B — PWA e Web Push** | Manifest, Service Worker com cache estrito (sem cache de `/api/*`, tokens ou PII) para `merchant-web` e `storefront`, e Web Push consentido | Formalizado em [ARQUITETURA_MOBILE_PWA.md](ARQUITETURA_MOBILE_PWA.md) |
+| **MVP-16C — Piloto Comercial** | Operação assistida com lojas piloto reais, validação de ponta a ponta em campo (pedidos, impressão, financeiro, suporte) | Depende de MVP-16A e gates financeiros/impressão aplicáveis |
+| **MVP-17 — Catálogo e Conversão Avançada** | Melhorias de vitrine, combos/sugestões, upsell/cross-sell, destaques e otimização de funil de conversão no `storefront` | Sobre a fundação atual de `CatalogModule` e `storefront` |
+| **MVP-18 — Receitas e Precificação Inteligente por Canal** | Evolução de fichas técnicas/CMV para margem e precificação diferenciada por canal (vitrine, balcão, 99Food, iFood) | Depende de `InventoryModule` (MVP-07) e integrações |
+| **MVP-19 — Mesas, Comandas e Garçom** | Gestão completa de salão, mesas, abertura/transferência de comandas e fluxo operacional de garçom | Extensão do `PosModule` / `OrdersModule` (MVP-06) |
+| **MVP-20 — Logística Avançada** | Roteirização inteligente, despacho multi-entregador, ETA dinâmico e telemetria operacional | Evolução de `DeliveriesModule` (P3B/P3C) e `DeliveryAreasModule` |
+| **MVP-21 — Aplicativo Gestor (`merchant-mobile`)** | App Android/iOS em React + Vite + Capacitor compartilhando `@saas/contracts`/`@saas/permissions`, alertas de pedidos, status da loja e notificações nativas (FCM/APNs) | Conforme [ARQUITETURA_MOBILE_PWA.md](ARQUITETURA_MOBILE_PWA.md) |
+| **MVP-22 — Aplicativo Entregador (`driver-mobile`)** | App Android/iOS em React + Vite + Capacitor para aceite/entrega de corridas, notificações nativas e rastreamento GPS em segundo plano somente com solução especializada e consentimento explícito | Conforme [ARQUITETURA_MOBILE_PWA.md](ARQUITETURA_MOBILE_PWA.md) e LGPD |
+| **MVP-23 — CRM e Automações** | Segmentação avançada, réguas automáticas de recompra/aniversário e campanhas orientadas a eventos | Evolução de `MarketingModule` (MVP-09) |
+| **MVP-24 — WhatsApp e Inteligência Artificial** | Atendimento automatizado, tomada de pedidos, retomada de carrinho e notificações via WhatsApp com consentimento e limites de custo/privacidade | Exige arquitetura dedicada de IA, provedor oficial e compliance |
+| **MVP-25 — Fiscal** | Emissão de NF-e/NFC-e e conformidade tributária por UF/município (não confundir com recibos ESC/POS não fiscais do MVP-14) | Exige integração fiscal credenciada e certificado A1/A3 |
+| **MVP-26 — Franquias e Inteligência de Negócios** | Painel consolidado de redes/franquias, royalties, benchmarks multiunidade e BI executivo | Sobre a fundação multi-tenant/multiloja |
 
 ## 6. Política de segurança operacional
 

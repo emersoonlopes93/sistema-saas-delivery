@@ -1,0 +1,50 @@
+# Matriz de Funcionalidades e Estado Real — PedeHub
+
+> **Data de consolidação:** 24/11/2026 | **Base `main`:** `18ac7a4b3b6b9b27b31b7e60863321cd5c4e345a` | **Cloud DEV (`zuysaglsyixtxszmrlex`):** `40/40` migrations aplicadas (`20261123120000`).
+>
+> **Regra de leitura:** os estágios são cumulativos/independentes por coluna. **Código implementado ou publicado não significa homologação externa nem ativação comercial.**
+
+## Legenda dos 8 Estados Oficiais
+
+1. **Planejada:** escopo definido no roadmap/RFC, sem implementação no repositório.
+2. **Em desenvolvimento:** implementação parcial ou em PR aberta ainda não integrada.
+3. **Implementada:** código completo no repositório (PR ou branch), ainda sem merge na `main`.
+4. **Integrada à `main`:** código mesclado na `main` com CI aprovada.
+5. **Banco implantado:** migration correspondente aplicada no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`).
+6. **Aplicação publicada:** deploy realizado no Dokploy (API) e/ou Vercel (`merchant-web`, `platform-admin`, `storefront`).
+7. **Homologada:** validada ponta a ponta em ambiente alvo/externo conforme critérios do gate.
+8. **Ativada comercialmente:** flags, credenciais e permissões liberadas para operação real com clientes.
+
+---
+
+## 1. Matriz Consolidada por Módulo e MVP
+
+| Módulo / MVP | Estado mais avançado | Estágio (1–8) | Evidência real e pendências |
+| --- | --- | --- | --- |
+| **Fundação Monorepo, Auth PKCE, Onboarding, Multi-tenant/Multi-loja** | Ativada em DEV / publicada | **6–7** (DEV) | `apps/api`, `merchant-web`, `storefront`, `platform-admin`; RLS e guards ativos; SMTP real pendente de validação de entregabilidade |
+| **Catálogo Digital (categorias, produtos, variantes, complementos, imagens)** | Publicada / operacional em DEV | **7** (DEV) | `CatalogModule`, rotas `/catalog/*` e vitrine pública; evoluções de conversão planejadas no MVP-17 |
+| **Vitrine Pública, Carrinho, Checkout e Rastreio (03A–03C.3)** | Publicada / operacional em DEV | **7** (DEV) | `apps/storefront` (`/menu/[tenantSlug]/[storeSlug]`, `/order/[token]`), criação idempotente de pedidos |
+| **Áreas de Entrega Geográficas / Geoapify (03C.4–03C.5B)** | Publicada em modo LEGACY | **6** (DEV) | `DeliveryAreasModule`; modo `SHADOW`/`GEOGRAPHIC` exige habilitação e calibração por loja |
+| **Dashboard de Loja e Gestão de Clientes (03C.6, MVP-04)** | Publicada / operacional em DEV | **6–7** (DEV) | `/dashboard`, `/customers`, `CustomersModule` |
+| **Equipe, Papéis, Convites e Permissões (P3A)** | Publicada / operacional em DEV | **6** (DEV) | `/settings/team`, `TeamModule`, `@saas/permissions`; depende de SMTP real para entrega de convites em produção |
+| **Entregadores, Atribuição e Rastreio Operacional (P3B/P3C)** | Publicada / operacional em DEV | **6–7** (DEV) | `/deliveries`, `DeliveriesModule`; piloto em campo recomendado |
+| **Pagamentos Manuais e Caixa (MVP-05)** | Publicada / operacional em DEV | **6–7** (DEV) | `/payments`, `/cash`, `PaymentsModule`, `CashModule` (não confundir com Pix online) |
+| **PDV de Balcão e KDS Cozinha (MVP-06)** | Publicada / operacional em DEV | **6–7** (DEV) | `/pos`, `/kds`, `PosModule`, `KdsModule` |
+| **Estoque, Fichas Técnicas e Fornecedores (MVP-07)** | Publicada em DEV | **6** (DEV) | `/inventory`, `InventoryModule`; acurácia em campo pendente de piloto |
+| **Financeiro da Loja, Fluxo de Caixa e DRE (MVP-08)** | Publicada em DEV | **6** (DEV) | `/finance/*`, `FinanceModule` (gestão interna; sem conciliação bancária automática) |
+| **Marketing, Cupons, Fidelidade e CRM (MVP-09)** | Publicada em DEV | **6** (DEV) | `/marketing/*`, `MarketingModule`; validação de campanhas em piloto |
+| **Horários e Status Operacional da Loja (MVP-12 / 12.1)** | Publicada / homologada em DEV | **7** (DEV) | `/settings/hours`, `OperatingHoursModule`, regras overnight e precedência no storefront |
+| **Hub 99Food Pedidos (MVP-10–10.4)** | Publicada em DEV (2 conexões) | **6** (DEV) | `/integrations/99food`, `IntegrationsModule`; 2 conexões ativas em DEV; workers/homologação externa controlada pendentes |
+| **99Food Financial API v3 (MVP-10.5)** | Banco implantado (#38) / UI publicada | **5–6** (DEV) | `Food99FinancialController`; `financial_api_enabled=false` e `financial_api_authorized=false` nas 2 lojas DEV; **0 syncs**; falta fluxo de autorização externa (Gate G0–G6) |
+| **iFood (MVP-11 — PR #20 Draft)** | Em desenvolvimento | **2** | PR #20 Draft fora da `main`; migration #34 não aplicada; aguardando certificação/aprovação externa |
+| **Impressão Térmica ESC/POS e Agente Windows (MVP-14)** | Banco implantado (#37) / código integrado | **5–6** | `PrintingModule`, `apps/print-agent`, `/settings/printing`; homologada localmente (simulador/TCP), **pendente em impressora física USB/LAN** |
+| **Pix Online e Split Mercado Pago (MVP-13A / 13B / 13C)** | Banco implantado (#35/#36) / painel visual publicado | **5–6** (DEV) | `MercadoPagoPixProvider`, `PixPaymentsService`, `/finance/reconciliation`; `0` contas MP e `0` cobranças no DEV; `sandbox-only` e `nativeSplit=unknown`; falta Gate H0–H6 |
+| **Cobrança Automática SaaS Externa (MVP-13D)** | Planejada | **1** | Faturamento interno existe no MVP-15, mas cobrança recorrente automática externa/fiscal segue planejada |
+| **Super Admin SaaS, Planos, Billing e Suporte (MVP-15 / 15B.1)** | Publicada / operacional em DEV (#39) | **6–7** | `apps/platform-admin`, `PlatformAdminModule`, `SupportModule`, `/support`, `/settings/billing`; flags financeiras externas desligadas |
+| **Sessão Assistida Read-Only no Painel Real (MVP-15B.2)** | Homologada em HTTPS (PR #42, #40) | **7** | `PlatformAssistanceReadController`, gateway Next.js, cookie HttpOnly/Secure, banner vermelho; homologada pelo usuário em HTTPS |
+| **Consentimento para Edição Assistida (MVP-15B.3-A — PR #44)** | Implementada em PR | **3** | Contratos e RFC em `packages/contracts/src/assisted-catalog-edit.ts` e `docs/MVP15B3A_RFC_CONSENTED_CATALOG_SECURITY.md` |
+| **Solicitação/Aprovação/Revogação de Edição (MVP-15B.3-B — PR #45)** | Implementada e homologada localmente (PR #45, #41) | **3** (homologada local) | UI Super Admin + `/support/assistance` + API + migration #41 (`20261124090428`); homologada em PG 17.11 e Playwright; aguardando merge e migration no DEV |
+| **Execução de Edição Consentida de Catálogo (MVP-15B.3-C)** | Planejada | **1** | Depende da integração do MVP-15B.3-B; nenhuma mutação assistida existe até esta etapa |
+| **Expansão Read-Only de Outros Módulos (MVP-15B.4)** | Planejada | **1** | Estoque, marketing, financeiro etc. requerem read models e revisão LGPD própria |
+| **Infraestrutura, Segurança, PWA/Push, Piloto (MVP-16A / 16B / 16C)** | Planejada | **1** | Hardening de produção, observabilidade, LGPD, PWA/Web Push e piloto comercial |
+| **Expansão de Produto e Ecossistema (MVP-17 a MVP-26)** | Planejada | **1** | Catálogo/conversão, receitas/precificação por canal, mesas/garçom, logística, apps mobile, CRM, WhatsApp/IA, fiscal e franquias |
