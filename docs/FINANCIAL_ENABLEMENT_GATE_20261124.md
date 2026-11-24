@@ -4,7 +4,7 @@
 ## 1. Evidência remota — Supabase Cloud DEV `zuysaglsyixtxszmrlex`
 
 - Projeto `ACTIVE_HEALTHY`, **40 migrations** aplicadas, última `20261123120000`.
-- **Mercado Pago:** tabela `payment_provider_accounts` sem contas; `payment_charges=0`; `platform_commission_entries=0`. Nunca interpretar ausência de contas como prova de `nativeSplit=verified`.
+- **Mercado Pago:** tabela `payment_provider_accounts` sem contas; `payment_charges=0`; `platform_commission_entries=0`. **`platform_settings.pix_split_enabled=false`, `external_billing_enabled=false` e `auto_charge_enabled=false`; há 1 regra e 1 versão de comissão cadastradas.** Nunca interpretar ausência de contas como prova de `nativeSplit=verified`.
 - **99Food:** 2 conexões `integration_connections` `provider='99food'`, ambiente `production`, status `connected` e `enabled=true`, porém `financial_api_enabled=false` **e** `financial_api_authorized=false` em ambas. `marketplace_financial_sync_runs=0`, `marketplace_financial_bill_entries=0`, `marketplace_financial_settlements=0`.
 - Não foi verificado que o Supabase self-hosted (se houver) ou outro banco de produção contenha a mesma sequência/dados. Nenhum dado de loja nem segredo foi lido para este relatório.
 - As flags efetivas do processo backend no Dokploy **não foram lidas**: o conector disponível mostra a aplicação/deploy, mas não expõe inventário de variáveis runtime. Código e `.env.example` adotam `false` para as features financeiras; **não usar isso como verificação remota do processo**.
