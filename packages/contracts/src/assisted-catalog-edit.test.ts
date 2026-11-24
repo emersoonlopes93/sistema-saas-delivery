@@ -106,7 +106,7 @@ test('15B.3-A: explicit catalogue allowlist excludes payments, orders, membershi
 
 test('15B.3-A: request schema is strict, bounded, nonduplicated and has explicit tenant-wide impact', () => {
   assert.equal(requestAssistedCatalogEditSchema.safeParse(request()).success, true);
-  assert.equal(requestAssistedCatalogEditSchema.safeParse({ ...request(), actions: scopes.concat(scopes[0]) }).success, false);
+  assert.equal(requestAssistedCatalogEditSchema.safeParse({ ...request(), actions: scopes.concat(scopes[0]!) }).success, false);
   assert.equal(requestAssistedCatalogEditSchema.safeParse({ ...request(), durationMinutes: 31 }).success, false);
   assert.equal(requestAssistedCatalogEditSchema.safeParse({ ...request(), durationMinutes: 4 }).success, false);
   assert.equal(requestAssistedCatalogEditSchema.safeParse({ ...request(), impactScope: undefined }).success, false);
