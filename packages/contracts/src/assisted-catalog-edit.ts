@@ -198,6 +198,9 @@ export function assessAssistedCatalogEditAccess(input: {
   tenantActive: boolean;
   storeActive: boolean;
   catalogEntitled: boolean;
+  // Must be resolved from CURRENT server-side membership and durable audit.
+  tenantApproverStillAuthorized: boolean;
+  consentAuditConfirmed: boolean;
   operation: z.input<typeof assistedCatalogEditAccessCheckSchema>;
   grant: AssistedCatalogEditGrant;
   session: AssistedCatalogEditSession;
@@ -213,6 +216,9 @@ export function assessAssistedCatalogEditAccess(input: {
       !input.platformActorActive || !platformActorId) return DENY('platform_actor_not_authorized');
   if (!input.tenantActive || !input.storeActive || !input.catalogEntitled) {
     return DENY('entitlement_or_establishment_inactive');
+  }
+  if (!input.tenantApproverStillAuthorized || !input.consentAuditConfirmed) {
+    return DENY('invalid_consent');
   }
   if (session.actorPlatformUserId !== platformActorId ||
       grant.requestedByPlatformUserId !== platformActorId ||
