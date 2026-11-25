@@ -1166,3 +1166,394 @@ test('ReconciliationService: manual sync executes inline when worker is disabled
     else process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = prevBase;
   }
 });
+
+test('Food99FinancialClientService: extracts structured sanitized diagnostics for HTTP 400/401/429/500 and never leaks secrets', async () => {
+  const originalFetch = globalThis.fetch;
+  const creds = {
+    appId: 'app-diag',
+    appSecret: 'super-secret-value',
+    baseUrl: 'https://openapi.99food.com',
+    environment: 'production' as const,
+  };
+
+  const makeClient = () => {
+    const tokenSvc = new Food99FinancialTokenService();
+    const client = new Food99FinancialClientService(tokenSvc);
+    const logged: unknown[] = [];
+    (client as any).logger = {
+      warn: (obj: unknown) => logged.push(obj),
+      error: (obj: unknown) => logged.push(obj),
+      debug: () => {},
+      log: () => {},
+    };
+    return { client, logged };
+  };
+
+  let mockHandler: (url: string, attempt: number) => Response = () => new Response('', { status: 500 });
+  let billAttempts = 0;
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/signIn')) {
+      return new Response(JSON.stringify({ accessToken: 'tok_diag_secret', expiresIn: 3600 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    billAttempts += 1;
+    return mockHandler(url, billAttempts);
+  }) as typeof fetch;
+
+  try {
+    // 1. HTTP 400 with errno + errmsg + trace header
+    {
+      const { client, logged } = makeClient();
+      mockHandler = () =>
+        new Response(JSON.stringify({ errno: 40012, errmsg: 'invalid acceptor_code format' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json', 'x-trace-id': 'tr-99-001' },
+        });
+      await assert.rejects(
+        () =>
+          client.fetchBillDetailPage({
+            credentials: creds,
+            acceptorCode: '5764608533723874210',
+            startDate: '2026-11-20',
+            endDate: '2026-11-22',
+            pageNo: 1,
+            pageSize: 200,
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof Food99FinancialApiError &&
+          err.code === 'FINANCIAL_API_ERRNO_40012' &&
+          err.retryable === false &&
+          err.statusCode === 400 &&
+          err.message.includes('HTTP 400') &&
+          err.message.includes('errno=40012') &&
+          err.message.includes('invalid acceptor_code format') &&
+          err.message.includes('trace=tr-99-001'),
+      );
+      assert.equal(logged.length, 1);
+      const entry = logged[0] as Record<string, unknown>;
+      assert.equal(entry.storeId, '5764…4210');
+      assert.equal(entry.httpStatus, 400);
+      assert.equal(entry.errno, 40012);
+      assert.equal(entry.providerTraceId, 'tr-99-001');
+    }
+
+    // 2. HTTP 400 with error_code and message
+    {
+      const { client } = makeClient();
+      mockHandler = () =>
+        new Response(JSON.stringify({ error_code: 'INVALID_PARAM', message: 'start_date out of window' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      await assert.rejects(
+        () =>
+          client.fetchBillDetailPage({
+            credentials: creds,
+            acceptorCode: '5764608533723874210',
+            startDate: '2026-11-20',
+            endDate: '2026-11-22',
+            pageNo: 1,
+            pageSize: 200,
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof Food99FinancialApiError &&
+          err.code === 'FINANCIAL_API_CODE_INVALID_PARAM' &&
+          err.message.includes('code=INVALID_PARAM') &&
+          err.message.includes('start_date out of window'),
+      );
+    }
+
+    // 3. HTTP 400 with alternative nested envelope
+    {
+      const { client } = makeClient();
+      mockHandler = () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 'SCOPE_MISSING', detail: 'merchant financial permission required', traceId: 'nested-tr-2' },
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        );
+      await assert.rejects(
+        () =>
+          client.fetchBillDetailPage({
+            credentials: creds,
+            acceptorCode: '5764608533723874210',
+            startDate: '2026-11-20',
+            endDate: '2026-11-22',
+            pageNo: 1,
+            pageSize: 200,
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof Food99FinancialApiError &&
+          err.code === 'FINANCIAL_API_CODE_SCOPE_MISSING' &&
+          err.message.includes('merchant financial permission required') &&
+          err.message.includes('trace=nested-tr-2'),
+      );
+    }
+
+    // 4. HTTP 400 without valid JSON + sensitive info redaction
+    {
+      const { client, logged } = makeClient();
+      mockHandler = () =>
+        new Response('Bad Request: Bearer secret_abc123 cookie=session_xyz admin@kigula.com', {
+          status: 400,
+          headers: { 'content-type': 'text/plain' },
+        });
+      await assert.rejects(
+        () =>
+          client.fetchBillDetailPage({
+            credentials: creds,
+            acceptorCode: '5764608533723874210',
+            startDate: '2026-11-20',
+            endDate: '2026-11-22',
+            pageNo: 1,
+            pageSize: 200,
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof Food99FinancialApiError &&
+          err.code === 'FINANCIAL_API_HTTP_400' &&
+          err.retryable === false &&
+          !err.message.includes('secret_abc123') &&
+          !err.message.includes('session_xyz') &&
+          !err.message.includes('admin@kigula.com') &&
+          err.message.includes('[REDACTED]'),
+      );
+      const logStr = JSON.stringify(logged);
+      assert.equal(logStr.includes('secret_abc123'), false);
+      assert.equal(logStr.includes('session_xyz'), false);
+      assert.equal(logStr.includes('admin@kigula.com'), false);
+      assert.equal(logStr.includes('super-secret-value'), false);
+    }
+
+    // 5. HTTP 401 (persisting after refresh), 429 (with Retry-After), and 500 (retryable)
+    {
+      const { client } = makeClient();
+      mockHandler = () =>
+        new Response(JSON.stringify({ message: 'token expired' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      await assert.rejects(
+        () =>
+          client.fetchBillDetailPage({
+            credentials: creds,
+            acceptorCode: '5764608533723874210',
+            startDate: '2026-11-20',
+            endDate: '2026-11-22',
+            pageNo: 1,
+            pageSize: 200,
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof Food99FinancialApiError &&
+          err.code === 'FINANCIAL_API_UNAUTHORIZED' &&
+          err.retryable === false &&
+          err.message.includes('HTTP 401'),
+      );
+
+      mockHandler = () =>
+        new Response(JSON.stringify({ errno: 429, errmsg: 'too many requests' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '15' },
+        });
+      await assert.rejects(
+        () =>
+          client.fetchBillDetailPage({
+            credentials: creds,
+            acceptorCode: '5764608533723874210',
+            startDate: '2026-11-20',
+            endDate: '2026-11-22',
+            pageNo: 1,
+            pageSize: 200,
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof Food99FinancialApiError &&
+          err.code === 'FINANCIAL_API_RATE_LIMITED' &&
+          err.retryable === true &&
+          err.retryAfterMs === 15000,
+      );
+
+      mockHandler = () =>
+        new Response(JSON.stringify({ errno: 5001, errmsg: 'upstream error' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      await assert.rejects(
+        () =>
+          client.fetchBillDetailPage({
+            credentials: creds,
+            acceptorCode: '5764608533723874210',
+            startDate: '2026-11-20',
+            endDate: '2026-11-22',
+            pageNo: 1,
+            pageSize: 200,
+            timeoutMs: 5000,
+          }),
+        (err: unknown) =>
+          err instanceof Food99FinancialApiError &&
+          err.code === 'FINANCIAL_API_ERRNO_5001' &&
+          err.retryable === true,
+      );
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('ReconciliationService: persists sanitized HTTP 400 diagnostics in fail_99food_financial_sync_run, logs error, ignores operational NINE9FOOD_BASE_URL, and never touches orders', async () => {
+  const prevApi = process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+  const prevApp = process.env.NINE9FOOD_APP_ID;
+  const prevSec = process.env.NINE9FOOD_CLIENT_SECRET;
+  const prevFinBase = process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
+  const prevOpBase = process.env.NINE9FOOD_BASE_URL;
+  const originalFetch = globalThis.fetch;
+
+  const capturedFailArgs: Record<string, unknown>[] = [];
+  const requestedUrls: string[] = [];
+
+  const fakeDb: any = {
+    from: () => {
+      const connRow = {
+        id: 'conn-kigula',
+        tenant_id: 't-kigula',
+        store_id: 's-kigula',
+        provider: '99food',
+        environment: 'production',
+        status: 'connected',
+        enabled: true,
+        external_store_id: '5764608533723874210',
+        financial_authorized_environment: 'production',
+        financial_authorized_external_store_id: '5764608533723874210',
+        financial_authorized_app_id: 'app-kigula',
+        financial_contract_version: 'v3',
+        financial_api_enabled: true,
+        financial_api_authorized: true,
+      };
+      const chain: any = {
+        eq: () => chain,
+        order: () => chain,
+        limit: () => chain,
+        maybeSingle: async () => ({ data: connRow, error: null }),
+      };
+      return {
+        select: () => chain,
+        insert: () => {
+          throw new Error('Must never mutate orders or other tables on financial HTTP 400');
+        },
+        update: () => {
+          throw new Error('Must never mutate orders on financial HTTP 400');
+        },
+      };
+    },
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      if (fn === 'claim_99food_financial_sync_run') {
+        return {
+          data: {
+            claimed: true,
+            run: {
+              id: 'run-400-1',
+              tenantId: 't-kigula',
+              storeId: 's-kigula',
+              connectionId: 'conn-kigula',
+              externalStoreId: '5764608533723874210',
+              triggerSource: 'manual',
+              startDate: '2026-11-20',
+              endDate: '2026-11-22',
+              attemptCount: 1,
+              maxAttempts: 3,
+              leaseToken: 'lease-400-1',
+              currentWindowIndex: 0,
+              currentEndpoint: 'bill_detail',
+              currentPageNo: 1,
+            },
+          },
+          error: null,
+        };
+      }
+      if (fn === 'assert_99food_financial_run_active') {
+        return { data: { active: true, leaseToken: 'lease-400-1' }, error: null };
+      }
+      if (fn === 'fail_99food_financial_sync_run') {
+        capturedFailArgs.push(args);
+        return { data: { ok: true, status: 'failed' }, error: null };
+      }
+      return { data: { ok: true }, error: null };
+    },
+  };
+
+  try {
+    process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'true';
+    process.env.NINE9FOOD_APP_ID = 'app-kigula';
+    process.env.NINE9FOOD_CLIENT_SECRET = 'sec-kigula';
+    delete process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
+    process.env.NINE9FOOD_BASE_URL = 'https://operational.override.invalid';
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/signIn')) {
+        return new Response(JSON.stringify({ accessToken: 'tok_kigula', expiresIn: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({ errno: 40099, errmsg: 'shop permission invalid Bearer leaked_tok' }),
+        { status: 400, headers: { 'content-type': 'application/json', 'x-trace-id': 'kig-tr-400' } },
+      );
+    }) as typeof fetch;
+
+    const client = new Food99FinancialClientService(new Food99FinancialTokenService());
+    const svc = new Food99FinancialReconciliationService(
+      { getAdminClient: () => fakeDb } as any,
+      {
+        getPlatformCredentials: () => ({ appId: 'app-kigula', appSecret: 'sec-kigula' }),
+        hasPlatformCredentials: () => true,
+        getBaseUrl: () => 'https://operational.override.invalid',
+      } as any,
+      client,
+    );
+    const serviceLogs: unknown[] = [];
+    (svc as any).logger = {
+      error: (obj: unknown) => serviceLogs.push(obj),
+      warn: () => {},
+      log: () => {},
+    };
+
+    const res = await svc.processNextSyncRun('worker-diag', 'run-400-1');
+    assert.equal(res.status, 'failed');
+    assert.ok(
+      requestedUrls.every((u) => u.startsWith('https://openapi.99food.com/')),
+      `Financial requests must use https://openapi.99food.com regardless of operational URL: ${JSON.stringify(requestedUrls)}`,
+    );
+    assert.equal(capturedFailArgs.length, 1);
+    assert.equal(capturedFailArgs[0].p_error_code, 'FINANCIAL_API_ERRNO_40099');
+    const persistedMsg = String(capturedFailArgs[0].p_error_message ?? '');
+    assert.ok(persistedMsg.includes('HTTP 400'));
+    assert.ok(persistedMsg.includes('errno=40099'));
+    assert.ok(persistedMsg.includes('kig-tr-400'));
+    assert.equal(persistedMsg.includes('leaked_tok'), false);
+    assert.equal(serviceLogs.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevApi === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+    else process.env.NINE9FOOD_FINANCIAL_API_ENABLED = prevApi;
+    if (prevApp === undefined) delete process.env.NINE9FOOD_APP_ID;
+    else process.env.NINE9FOOD_APP_ID = prevApp;
+    if (prevSec === undefined) delete process.env.NINE9FOOD_CLIENT_SECRET;
+    else process.env.NINE9FOOD_CLIENT_SECRET = prevSec;
+    if (prevFinBase === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_BASE_URL;
+    else process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = prevFinBase;
+    if (prevOpBase === undefined) delete process.env.NINE9FOOD_BASE_URL;
+    else process.env.NINE9FOOD_BASE_URL = prevOpBase;
+  }
+});

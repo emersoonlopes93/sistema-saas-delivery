@@ -333,9 +333,7 @@ export class Food99FinancialReconciliationService {
 
   private getFinancialBaseUrl(environment: 'sandbox' | 'production'): string {
     try {
-      const productionFallback =
-        environment === 'production' ? this.nine9Food.getBaseUrl('production') : 'https://openapi.99food.com';
-      return resolveTrustedFinancialBaseUrl(environment, productionFallback);
+      return resolveTrustedFinancialBaseUrl(environment, 'https://openapi.99food.com');
     } catch (err) {
       if (err instanceof Food99FinancialAuthError) {
         throw new Food99FinancialApiError(err.code, err.message, err.retryable);
@@ -1038,6 +1036,23 @@ export class Food99FinancialReconciliationService {
         error instanceof Food99FinancialApiError && error.retryAfterMs
           ? Math.max(10, Math.ceil(error.retryAfterMs / 1000))
           : Math.min(900, 30 * 2 ** Math.max(0, run.attemptCount - 1));
+
+      this.logger.error({
+        event: 'food99_financial_sync_run_failed',
+        runId: run.id,
+        connectionId: run.connectionId,
+        storeId: run.storeId,
+        triggerSource: run.triggerSource,
+        attemptCount: run.attemptCount,
+        maxAttempts: run.maxAttempts,
+        errorCode: code,
+        retryable,
+        httpStatus:
+          error instanceof Food99FinancialApiError
+            ? error.statusCode ?? null
+            : null,
+        message,
+      });
 
       const { data: failRes, error: failErr } = await this.db.rpc(
         'fail_99food_financial_sync_run',
