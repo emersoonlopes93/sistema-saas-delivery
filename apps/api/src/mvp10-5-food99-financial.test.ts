@@ -1275,7 +1275,7 @@ test('Food99FinancialClientService: extracts structured sanitized diagnostics fo
       mockHandler = () =>
         new Response(
           JSON.stringify({
-            error: { code: 'SCOPE_MISSING', detail: 'merchant financial permission required', traceId: 'nested-tr-2' },
+            error: { code: 'SCOPE_MISSING', message: 'merchant financial permission required', traceId: 'nested-tr-2' },
           }),
           { status: 400, headers: { 'content-type': 'application/json' } },
         );
@@ -1298,13 +1298,13 @@ test('Food99FinancialClientService: extracts structured sanitized diagnostics fo
       );
     }
 
-    // 4. HTTP 400 without valid JSON + sensitive info redaction
+    // 4. HTTP 400 without valid JSON: never leaks arbitrary non-JSON body text
     {
       const { client, logged } = makeClient();
       mockHandler = () =>
         new Response('Bad Request: Bearer secret_abc123 cookie=session_xyz admin@kigula.com', {
           status: 400,
-          headers: { 'content-type': 'text/plain' },
+          headers: { 'content-type': 'text/plain', 'x-trace-id': 'tr-nonjson-400' },
         });
       await assert.rejects(
         () =>
@@ -1321,10 +1321,13 @@ test('Food99FinancialClientService: extracts structured sanitized diagnostics fo
           err instanceof Food99FinancialApiError &&
           err.code === 'FINANCIAL_API_HTTP_400' &&
           err.retryable === false &&
+          err.message.includes('HTTP 400') &&
+          err.message.includes('non_json_response') &&
+          err.message.includes('trace=tr-nonjson-400') &&
+          err.message.includes('ct=text/plain') &&
           !err.message.includes('secret_abc123') &&
           !err.message.includes('session_xyz') &&
-          !err.message.includes('admin@kigula.com') &&
-          err.message.includes('[REDACTED]'),
+          !err.message.includes('admin@kigula.com'),
       );
       const logStr = JSON.stringify(logged);
       assert.equal(logStr.includes('secret_abc123'), false);
@@ -1555,5 +1558,289 @@ test('ReconciliationService: persists sanitized HTTP 400 diagnostics in fail_99f
     else process.env.NINE9FOOD_FINANCIAL_API_BASE_URL = prevFinBase;
     if (prevOpBase === undefined) delete process.env.NINE9FOOD_BASE_URL;
     else process.env.NINE9FOOD_BASE_URL = prevOpBase;
+  }
+});
+
+test('ReconciliationService: Kigula Delivery identity regression (19-digit shop_id vs UUID app_shop_id, legacy conn.id evidence, third-party rejection, and no cash/DRE/order side effects)', async () => {
+  const prevApi = process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+  const prevApp = process.env.NINE9FOOD_APP_ID;
+  const prevSec = process.env.NINE9FOOD_CLIENT_SECRET;
+  const originalFetch = globalThis.fetch;
+
+  const KIGULA_TENANT = 'bcef8278-6f97-4771-9aca-eca443e956c7';
+  const KIGULA_STORE = '0fb3ab67-2203-46b8-96d6-4b066506bfcc';
+  const KIGULA_CONN = 'bd21c6e1-42c5-4cfb-a2ad-67b76b691e0d';
+  const KIGULA_SHOP_ID = '5764608533723874210';
+
+  async function runScenario(opts: {
+    auditAppShopId: string | null;
+    authorizedAppShopId: string | null;
+    runAuthorizedAppShopId?: string | null;
+  }) {
+    const sentRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const upsertedBills: Record<string, unknown>[] = [];
+    const upsertedSettlements: Record<string, unknown>[] = [];
+    const failedCalls: Record<string, unknown>[] = [];
+
+    const fakeDb: any = {
+      from: (table: string) => {
+        if (table === 'orders' || table === 'cash_transactions' || table === 'cash_registers') {
+          throw new Error(`Must never access operational/cash table ${table}`);
+        }
+        const chain: any = {
+          eq: () => chain,
+          order: () => chain,
+          limit: () => chain,
+          maybeSingle: async () => {
+            if (table === 'integration_connections') {
+              return {
+                data: {
+                  id: KIGULA_CONN,
+                  tenant_id: KIGULA_TENANT,
+                  store_id: KIGULA_STORE,
+                  provider: '99food',
+                  environment: 'production',
+                  status: 'connected',
+                  enabled: true,
+                  external_store_id: KIGULA_SHOP_ID,
+                  financial_authorized_environment: 'production',
+                  financial_authorized_external_store_id: KIGULA_SHOP_ID,
+                  financial_authorized_app_id: 'app-kigula',
+                  financial_authorized_app_shop_id: opts.authorizedAppShopId,
+                  financial_contract_version: 'v3',
+                  financial_api_enabled: true,
+                  financial_api_authorized: true,
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          },
+          then: (resolve: (v: unknown) => void) => {
+            if (table === 'integration_audit_logs') {
+              resolve({
+                data: opts.auditAppShopId
+                  ? [
+                      {
+                        action: 'self_service_shop_bound',
+                        details: {
+                          externalStoreId: KIGULA_SHOP_ID,
+                          appShopId: opts.auditAppShopId,
+                        },
+                        created_at: '2026-11-25T05:01:48Z',
+                      },
+                    ]
+                  : [],
+                error: null,
+              });
+              return;
+            }
+            resolve({ data: [], error: null });
+          },
+        };
+        return {
+          select: () => chain,
+          insert: () => {
+            throw new Error(`Unexpected insert on ${table}`);
+          },
+          update: () => {
+            throw new Error(`Unexpected update on ${table}`);
+          },
+        };
+      },
+      rpc: async (fn: string, args: Record<string, unknown>) => {
+        if (fn === 'claim_99food_financial_sync_run') {
+          return {
+            data: {
+              claimed: true,
+              run: {
+                id: 'run-kigula-1',
+                tenantId: KIGULA_TENANT,
+                storeId: KIGULA_STORE,
+                connectionId: KIGULA_CONN,
+                externalStoreId: KIGULA_SHOP_ID,
+                authorizedAppShopId: opts.runAuthorizedAppShopId ?? opts.authorizedAppShopId,
+                triggerSource: 'manual',
+                startDate: '2026-11-20',
+                endDate: '2026-11-22',
+                attemptCount: 1,
+                maxAttempts: 3,
+                leaseToken: 'lease-kigula-1',
+                currentWindowIndex: 0,
+                currentEndpoint: 'bill_detail',
+                currentPageNo: 1,
+              },
+            },
+            error: null,
+          };
+        }
+        if (fn === 'assert_99food_financial_run_active') {
+          return { data: { active: true }, error: null };
+        }
+        if (fn === 'upsert_99food_financial_bill_entry') {
+          upsertedBills.push(args);
+          return { data: { created: true, revised: false }, error: null };
+        }
+        if (fn === 'upsert_99food_financial_settlement') {
+          upsertedSettlements.push(args);
+          return { data: { created: true, updated: false, discrepancy: false }, error: null };
+        }
+        if (fn === 'refresh_99food_settlement_compositions') {
+          return { data: { discrepanciesDetected: 0 }, error: null };
+        }
+        if (fn === 'associate_99food_financial_bill_orders') {
+          return { data: 0, error: null };
+        }
+        if (fn === 'complete_99food_financial_sync_run') {
+          return { data: { ok: true, status: 'completed' }, error: null };
+        }
+        if (fn === 'fail_99food_financial_sync_run') {
+          failedCalls.push(args);
+          return { data: { ok: true, status: 'failed' }, error: null };
+        }
+        return { data: { ok: true }, error: null };
+      },
+    };
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const parsedBody = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      sentRequests.push({ url, body: parsedBody });
+      if (url.includes('/signIn')) {
+        return new Response(JSON.stringify({ accessToken: 'tok_kigula_ok', expiresIn: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/getShopBillDetail')) {
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: {
+              page_no: 1,
+              total_page: 1,
+              data: [
+                {
+                  orderId: '99-ord-1',
+                  shopId: KIGULA_SHOP_ID,
+                  orderType: 1,
+                  dayPaymentID: 'dp-1',
+                  businessTime: '1732100000',
+                  orderAmount: 5000,
+                  settlementAmount: 4200,
+                  commissionAmount: 800,
+                  currency: 'BRL',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/getShopBillWeek')) {
+        return new Response(
+          JSON.stringify({
+            errno: 0,
+            data: {
+              page_no: 1,
+              total_page: 1,
+              data: [
+                {
+                  weekPaymentId: 'wp-1',
+                  shopId: KIGULA_SHOP_ID,
+                  withdrawDate: '2026-11-21',
+                  settleStartDate: '2026-11-20',
+                  settleEndDate: '2026-11-20',
+                  withdrawAmount: 4200,
+                  currency: 'BRL',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    const client = new Food99FinancialClientService(new Food99FinancialTokenService());
+    const svc = new Food99FinancialReconciliationService(
+      { getAdminClient: () => fakeDb } as any,
+      {
+        getPlatformCredentials: () => ({ appId: 'app-kigula', appSecret: 'sec-kigula' }),
+        hasPlatformCredentials: () => true,
+      } as any,
+      client,
+    );
+    (svc as any).logger = { error: () => {}, warn: () => {}, log: () => {} };
+
+    const result = await svc.processNextSyncRun('worker-kigula', 'run-kigula-1');
+    return { result, sentRequests, upsertedBills, upsertedSettlements, failedCalls };
+  }
+
+  try {
+    process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'true';
+    process.env.NINE9FOOD_APP_ID = 'app-kigula';
+    process.env.NINE9FOOD_CLIENT_SECRET = 'sec-kigula';
+
+    // 1. Canonical Kigula Delivery case: app_shop_id=storeId (UUID), shop_id=5764608533723874210 (19 digits)
+    {
+      const out = await runScenario({
+        auditAppShopId: KIGULA_STORE,
+        authorizedAppShopId: KIGULA_STORE,
+      });
+      assert.equal(out.result.status, 'completed', JSON.stringify(out.failedCalls));
+      const billReq = out.sentRequests.find((r) => r.url.includes('/getShopBillDetail'));
+      const weekReq = out.sentRequests.find((r) => r.url.includes('/getShopBillWeek'));
+      assert.equal(billReq?.body.acceptor_code, KIGULA_STORE);
+      assert.equal(weekReq?.body.acceptor_code, KIGULA_STORE);
+      assert.equal(out.upsertedBills.length, 1);
+      assert.equal(out.upsertedBills[0].p_external_store_id, KIGULA_SHOP_ID);
+      assert.equal(out.upsertedSettlements.length, 1);
+      assert.equal(out.upsertedSettlements[0].p_external_store_id, KIGULA_SHOP_ID);
+    }
+
+    // 2. Evidenced legacy connection.id binding in self_service_shop_bound
+    {
+      const out = await runScenario({
+        auditAppShopId: KIGULA_CONN,
+        authorizedAppShopId: KIGULA_CONN,
+      });
+      assert.equal(out.result.status, 'completed');
+      const billReq = out.sentRequests.find((r) => r.url.includes('/getShopBillDetail'));
+      const weekReq = out.sentRequests.find((r) => r.url.includes('/getShopBillWeek'));
+      assert.equal(billReq?.body.acceptor_code, KIGULA_CONN);
+      assert.equal(weekReq?.body.acceptor_code, KIGULA_CONN);
+    }
+
+    // 3. Third-party app_shop_id in audit log is rejected before any provider call
+    {
+      const out = await runScenario({
+        auditAppShopId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        authorizedAppShopId: KIGULA_STORE,
+      });
+      assert.equal(out.result.status, 'failed');
+      assert.equal(out.sentRequests.length, 0);
+      assert.equal(out.failedCalls[0].p_error_code, 'FINANCIAL_APP_SHOP_ID_MISMATCH');
+    }
+
+    // 4. Changed authorizedAppShopId invalidates execution before calling provider
+    {
+      const out = await runScenario({
+        auditAppShopId: KIGULA_STORE,
+        authorizedAppShopId: KIGULA_CONN,
+      });
+      assert.equal(out.result.status, 'failed');
+      assert.equal(out.sentRequests.length, 0);
+      assert.equal(out.failedCalls[0].p_error_code, 'FINANCIAL_AUTHORIZATION_REVOKED');
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (prevApi === undefined) delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+    else process.env.NINE9FOOD_FINANCIAL_API_ENABLED = prevApi;
+    if (prevApp === undefined) delete process.env.NINE9FOOD_APP_ID;
+    else process.env.NINE9FOOD_APP_ID = prevApp;
+    if (prevSec === undefined) delete process.env.NINE9FOOD_CLIENT_SECRET;
+    else process.env.NINE9FOOD_CLIENT_SECRET = prevSec;
   }
 });

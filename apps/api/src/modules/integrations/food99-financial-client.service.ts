@@ -713,7 +713,6 @@ export class Food99FinancialClientService {
         src.message,
         src.error_description,
         src.errorDescription,
-        src.detail,
         src.msg,
       ].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
       if (candidate) {
@@ -722,10 +721,7 @@ export class Food99FinancialClientService {
       }
     }
 
-    const nonJsonSnippet =
-      !payload && rawText.trim()
-        ? sanitizeFood99ErrorMessage(rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).slice(0, 140)
-        : null;
+    const isNonJsonBody = !payload && rawText.trim().length > 0;
 
     this.logger.warn({
       event: 'food99_financial_provider_error',
@@ -744,14 +740,15 @@ export class Food99FinancialClientService {
       errno,
       errorCode,
       providerMessage: rawProviderMsg,
-      nonJsonSnippet,
+      nonJsonBody: isNonJsonBody,
+      bodyBytes: rawText.length,
     });
 
     const diagParts: string[] = [`HTTP ${httpStatus}`];
     if (errno !== null && String(errno) !== '0') diagParts.push(`errno=${String(errno)}`);
     if (errorCode) diagParts.push(`code=${errorCode}`);
     if (rawProviderMsg) diagParts.push(`msg="${rawProviderMsg}"`);
-    else if (nonJsonSnippet) diagParts.push(`body="${nonJsonSnippet}"`);
+    else if (isNonJsonBody) diagParts.push('non_json_response');
     if (ctx.providerTraceId) diagParts.push(`trace=${ctx.providerTraceId}`);
     if (contentType && !contentType.includes('application/json')) {
       diagParts.push(`ct=${contentType.split(';')[0].trim()}`);

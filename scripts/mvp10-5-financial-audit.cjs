@@ -56,7 +56,7 @@ const sqlAsync = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const files = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    if (files.length !== 43) throw new Error(`Expected 43 migrations, got ${files.length}`);
+    if (files.length !== 44) throw new Error(`Expected 44 migrations, got ${files.length}`);
     for (const f of files) {
       sql(fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8'));
       sql(`INSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`);
@@ -96,7 +96,9 @@ const sqlAsync = (input) =>
           'public.assert_99food_financial_entitlements(uuid, uuid, timestamptz)',
           'public.assert_99food_financial_runtime_ready(uuid, uuid, public.integration_connections, timestamptz)',
           'public._lock_99food_run_context(uuid, text, boolean, boolean)',
-          'public.assert_99food_financial_run_active(uuid, text, text, text, text, text)',
+          'public.resolve_99food_effective_app_shop_id(public.integration_connections)',
+          'public.invalidate_99food_financial_auth_on_audit_bind()',
+          'public.assert_99food_financial_run_active(uuid, text, text, text, text, text, text)',
           'public.enqueue_99food_financial_sync(uuid, uuid, uuid, text, text, date, date, uuid)',
           'public.claim_99food_financial_sync_run(text, integer, uuid)',
           'public.checkpoint_99food_financial_sync_run(uuid, text, integer, text, integer, integer, jsonb)',
@@ -129,6 +131,9 @@ const sqlAsync = (input) =>
           END IF;
         END LOOP;
 
+        IF to_regprocedure('public.assert_99food_financial_run_active(uuid, text, text, text, text, text)') IS NOT NULL THEN
+          RAISE EXCEPTION 'Legacy 6-arg assert_99food_financial_run_active overload was not dropped';
+        END IF;
         IF to_regprocedure('public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text)') IS NOT NULL THEN
           RAISE EXCEPTION 'Legacy 8-arg admin_authorize overload was not dropped';
         END IF;
@@ -171,10 +176,10 @@ const sqlAsync = (input) =>
       INSERT INTO public.integration_connections(
         id, tenant_id, store_id, provider, environment, external_store_id, status, enabled,
         financial_api_enabled, financial_api_authorized,
-        financial_authorized_environment, financial_authorized_external_store_id, financial_authorized_app_id, financial_contract_version
+        financial_authorized_environment, financial_authorized_external_store_id, financial_authorized_app_id, financial_authorized_app_shop_id, financial_contract_version
       ) VALUES
-        ('cccc1111-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','99food','production','5001001','connected',true,true,false,NULL,NULL,NULL,NULL),
-        ('cccc2222-0000-4000-8000-000000000002','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000002','99food','production','5001002','connected',true,true,true,'production','5001002','app-audit','v3');
+        ('cccc1111-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','99food','production','5001001','connected',true,true,false,NULL,NULL,NULL,NULL,NULL),
+        ('cccc2222-0000-4000-8000-000000000002','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000002','99food','production','5001002','connected',true,true,true,'production','5001002','app-audit','11111111-aaaa-4111-8111-000000000002','v3');
 
       DO $$
       DECLARE
@@ -216,6 +221,7 @@ const sqlAsync = (input) =>
                financial_authorized_environment = 'production',
                financial_authorized_external_store_id = '5001001',
                financial_authorized_app_id = 'app-audit',
+               financial_authorized_app_shop_id = v_s1::text,
                financial_contract_version = 'v3'
          WHERE id = v_c1;
         v_enq1 := public.enqueue_99food_financial_sync(v_t1, v_s1, v_c1, 'manual', 'manual:2026-11-01:2026-11-10', '2026-11-01', '2026-11-10', NULL);
@@ -1069,6 +1075,124 @@ const sqlAsync = (input) =>
     `);
     if (refinedPass !== 'MVP10_5_CONCURRENCY_AND_REFINEMENT_PASS') {
       throw new Error(`Refined audit failed: ${refinedPass}`);
+    }
+
+    // 4. App Shop ID binding, legacy evidence, third-party rejection & auto-invalidation
+    const appShopIdPass = sqlScalar(`
+      DO $$
+      DECLARE
+        v_tenant uuid := 'bcef8278-6f97-4771-9aca-eca443e956c7';
+        v_store uuid := '0fb3ab67-2203-46b8-96d6-4b066506bfcc';
+        v_conn uuid := 'bd21c6e1-42c5-4cfb-a2ad-67b76b691e0d';
+        v_other_uuid uuid := 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        v_actor_plat uuid;
+        v_actor_auth uuid;
+        v_auth jsonb;
+        v_enq jsonb;
+        v_claim jsonb;
+        v_run_id uuid;
+        v_lease text;
+        v_conn_row public.integration_connections%ROWTYPE;
+      BEGIN
+        SELECT id, user_id INTO v_actor_plat, v_actor_auth FROM public.platform_users WHERE role = 'platform_owner' LIMIT 1;
+
+        INSERT INTO public.tenants (id, name, slug)
+        VALUES (v_tenant, 'Kigula Test', 'kigula-test')
+        ON CONFLICT (id) DO NOTHING;
+
+        INSERT INTO public.stores (id, tenant_id, name, slug)
+        VALUES (v_store, v_tenant, 'Kigula Matriz', 'kigula-matriz')
+        ON CONFLICT (id) DO NOTHING;
+
+        INSERT INTO public.subscriptions (tenant_id, plan_id, status)
+        VALUES (v_tenant, 'c0000000-0000-0000-0000-000000000003', 'active');
+
+        INSERT INTO public.integration_connections (
+          id, tenant_id, store_id, provider, environment, status, enabled,
+          external_store_id, client_id, financial_api_enabled
+        ) VALUES (
+          v_conn, v_tenant, v_store, '99food', 'production', 'connected', true,
+          '5764608533723874210', 'app-kigula-pg', true
+        )
+        ON CONFLICT (id) DO NOTHING;
+
+        -- 4a. Canonical binding: external_store_id=19 digits, app_shop_id=store_id (UUID)
+        INSERT INTO public.integration_audit_logs (tenant_id, store_id, provider, action, details)
+        VALUES (v_tenant, v_store, '99food', 'self_service_shop_bound', jsonb_build_object(
+          'externalStoreId', '5764608533723874210',
+          'appShopId', v_store::text
+        ));
+
+        v_auth := public.admin_authorize_99food_financial_connection(
+          v_conn, 'v3', 'kigula-ev-1', 'Authorize Kigula canonical app_shop_id',
+          v_actor_plat, v_actor_auth, 'corr-kig-1', '5764608533723874210', 'app-kigula-pg'
+        );
+        IF v_auth->>'authorizedAppShopId' <> v_store::text OR v_auth->>'authorizedExternalStoreId' <> '5764608533723874210' THEN
+          RAISE EXCEPTION 'Unexpected canonical auth identity: %', v_auth;
+        END IF;
+
+        v_enq := public.enqueue_99food_financial_sync(
+          v_tenant, v_store, v_conn, 'manual', 'kig-canon-1', '2026-11-20', '2026-11-21', NULL
+        );
+        v_claim := public.claim_99food_financial_sync_run('w-kig-1', 120, (v_enq->>'runId')::uuid);
+        IF v_claim->'run'->>'authorizedAppShopId' <> v_store::text OR v_claim->'run'->>'externalStoreId' <> '5764608533723874210' THEN
+          RAISE EXCEPTION 'Unexpected claimed run identity: %', v_claim;
+        END IF;
+        v_run_id := (v_claim->'run'->>'id')::uuid;
+        v_lease := v_claim->'run'->>'leaseToken';
+
+        PERFORM public.assert_99food_financial_run_active(
+          v_run_id, v_lease, 'production', '5764608533723874210', 'app-kigula-pg', 'v3', v_store::text
+        );
+
+        BEGIN
+          PERFORM public.assert_99food_financial_run_active(
+            v_run_id, v_lease, 'production', '5764608533723874210', 'app-kigula-pg', 'v3', '5764608533723874210'
+          );
+          RAISE EXCEPTION 'Expected assert_99food_financial_run_active to reject shop_id passed as app_shop_id';
+        EXCEPTION WHEN SQLSTATE 'P0001' THEN NULL;
+        END;
+
+        -- 4b. Evidenced legacy connection.id binding auto-invalidates previous authorization & cancels active run
+        INSERT INTO public.integration_audit_logs (tenant_id, store_id, provider, action, details, created_at)
+        VALUES (v_tenant, v_store, '99food', 'self_service_shop_bound', jsonb_build_object(
+          'externalStoreId', '5764608533723874210',
+          'appShopId', v_conn::text
+        ), clock_timestamp() + interval '1 second');
+
+        SELECT * INTO v_conn_row FROM public.integration_connections WHERE id = v_conn;
+        IF v_conn_row.financial_api_authorized IS DISTINCT FROM false THEN
+          RAISE EXCEPTION 'Expected auto-invalidation when bound app_shop_id changed from store.id to conn.id';
+        END IF;
+
+        v_auth := public.admin_authorize_99food_financial_connection(
+          v_conn, 'v3', 'kigula-ev-2', 'Authorize evidenced legacy conn.id',
+          v_actor_plat, v_actor_auth, 'corr-kig-2', '5764608533723874210', 'app-kigula-pg'
+        );
+        IF v_auth->>'authorizedAppShopId' <> v_conn::text THEN
+          RAISE EXCEPTION 'Expected evidenced legacy conn.id, got: %', v_auth;
+        END IF;
+
+        -- 4c. Third-party app_shop_id is rejected
+        INSERT INTO public.integration_audit_logs (tenant_id, store_id, provider, action, details, created_at)
+        VALUES (v_tenant, v_store, '99food', 'self_service_shop_bound', jsonb_build_object(
+          'externalStoreId', '5764608533723874210',
+          'appShopId', v_other_uuid::text
+        ), clock_timestamp() + interval '2 seconds');
+
+        BEGIN
+          PERFORM public.admin_authorize_99food_financial_connection(
+            v_conn, 'v3', 'kigula-ev-3', 'Must reject third-party app_shop_id',
+            v_actor_plat, v_actor_auth, 'corr-kig-3', '5764608533723874210', 'app-kigula-pg'
+          );
+          RAISE EXCEPTION 'Expected third-party app_shop_id to be rejected';
+        EXCEPTION WHEN SQLSTATE 'P0001' THEN NULL;
+        END;
+      END $$;
+      SELECT 'MVP10_5_APP_SHOP_ID_PASS';
+    `);
+    if (appShopIdPass !== 'MVP10_5_APP_SHOP_ID_PASS') {
+      throw new Error(`App Shop ID audit failed: ${appShopIdPass}`);
     }
 
     console.log('MVP10_5_FINANCIAL_AUDIT_PASS');

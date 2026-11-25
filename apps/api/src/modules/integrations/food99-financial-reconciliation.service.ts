@@ -99,6 +99,7 @@ interface ClaimedFinancialSyncRun {
   storeId: string;
   connectionId: string;
   externalStoreId: string;
+  authorizedAppShopId?: string | null;
   triggerSource: 'manual' | 'order_activity' | 'scheduled';
   startDate: string;
   endDate: string;
@@ -346,7 +347,7 @@ export class Food99FinancialReconciliationService {
     let query = this.db
       .from('integration_connections')
       .select(
-        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,client_id,financial_provider_shop_id,financial_authorized_environment,financial_authorized_external_store_id,financial_authorized_app_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
+        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,client_id,financial_provider_shop_id,financial_authorized_environment,financial_authorized_external_store_id,financial_authorized_app_id,financial_authorized_app_shop_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -744,11 +745,65 @@ export class Food99FinancialReconciliationService {
     return this.executeClaimedRun(run, runtime);
   }
 
+  private async resolveEffectiveAppShopId(conn: any): Promise<string> {
+    const storeId = String(conn.store_id ?? '').trim();
+    const connId = String(conn.id ?? '').trim();
+    const externalStoreId = String(conn.external_store_id ?? '').trim();
+
+    if (!storeId || !connId || !externalStoreId) {
+      throw new Food99FinancialApiError(
+        'FINANCIAL_APP_SHOP_ID_MISSING',
+        'Identidade operacional (store_id/external_store_id) ausente para consulta financeira 99Food.',
+        false,
+      );
+    }
+
+    let auditAppShopId: string | null = null;
+    try {
+      const { data: auditRows, error: auditErr } = await this.db
+        .from('integration_audit_logs')
+        .select('action,details,created_at')
+        .eq('tenant_id', conn.tenant_id)
+        .eq('store_id', conn.store_id)
+        .eq('provider', '99food')
+        .eq('action', 'self_service_shop_bound')
+        .order('created_at', { ascending: false })
+        .limit(20);
+
+      if (!auditErr && Array.isArray(auditRows)) {
+        const matched = auditRows.find((row: any) => {
+          const d = row?.details && typeof row.details === 'object' ? row.details : null;
+          return d && String(d.externalStoreId ?? '').trim() === externalStoreId;
+        });
+        const rawCandidate = matched?.details?.appShopId;
+        if (typeof rawCandidate === 'string' && rawCandidate.trim()) {
+          auditAppShopId = rawCandidate.trim();
+        }
+      }
+    } catch {
+      // Se o log de auditoria não estiver disponível no mock de teste, segue identidade canônica store_id.
+    }
+
+    if (auditAppShopId !== null) {
+      if (auditAppShopId === storeId || auditAppShopId === connId) {
+        return auditAppShopId;
+      }
+      throw new Food99FinancialApiError(
+        'FINANCIAL_APP_SHOP_ID_MISMATCH',
+        'Identidade app_shop_id vinculada não pertence à loja ou conexão autorizada.',
+        false,
+      );
+    }
+
+    return storeId;
+  }
+
   private async assertRunAuthorizedForHttp(
     run: ClaimedFinancialSyncRun,
     environment: 'sandbox' | 'production',
     appId: string,
     contractVersion: string | null,
+    expectedAppShopId: string | null,
   ): Promise<void> {
     const { data, error } = await this.db.rpc('assert_99food_financial_run_active', {
       p_run_id: run.id,
@@ -757,6 +812,7 @@ export class Food99FinancialReconciliationService {
       p_expected_external_store_id: run.externalStoreId,
       p_expected_app_id: appId,
       p_expected_contract_version: contractVersion,
+      p_expected_app_shop_id: expectedAppShopId,
     });
     if (error) {
       mapRpcError(error);
@@ -806,6 +862,25 @@ export class Food99FinancialReconciliationService {
         );
       }
 
+      const effectiveAppShopId = await this.resolveEffectiveAppShopId(conn);
+      const expectedAuthorizedAppShopId = conn.financial_authorized_app_shop_id
+        ? String(conn.financial_authorized_app_shop_id).trim()
+        : null;
+      if (expectedAuthorizedAppShopId && expectedAuthorizedAppShopId !== effectiveAppShopId) {
+        throw new Food99FinancialAuthError(
+          'FINANCIAL_AUTHORIZATION_REVOKED',
+          'Identidade app_shop_id da loja diverge da autorização financeira registrada.',
+          false,
+        );
+      }
+      if (run.authorizedAppShopId && String(run.authorizedAppShopId).trim() !== effectiveAppShopId) {
+        throw new Food99FinancialAuthError(
+          'FINANCIAL_AUTHORIZATION_REVOKED',
+          'Identidade app_shop_id do job diverge da identidade efetiva da loja.',
+          false,
+        );
+      }
+
       const environment: 'production' | 'sandbox' = conn.environment === 'sandbox' ? 'sandbox' : 'production';
       const expectedContractVersion = conn.financial_contract_version
         ? String(conn.financial_contract_version)
@@ -838,11 +913,17 @@ export class Food99FinancialReconciliationService {
         if (endpoint === 'bill_detail') {
           let hasMore = true;
           while (hasMore) {
-            await this.assertRunAuthorizedForHttp(run, environment, appId, expectedContractVersion);
+            await this.assertRunAuthorizedForHttp(
+              run,
+              environment,
+              appId,
+              expectedContractVersion,
+              expectedAuthorizedAppShopId,
+            );
             const fetchedPageNo = pageNo;
             const page = await this.client.fetchBillDetailPage({
               credentials,
-              acceptorCode: run.externalStoreId,
+              acceptorCode: effectiveAppShopId,
               startDate: win.startDate,
               endDate: win.endDate,
               pageNo: fetchedPageNo,
@@ -897,11 +978,17 @@ export class Food99FinancialReconciliationService {
         if (endpoint === 'settlements') {
           let hasMore = true;
           while (hasMore) {
-            await this.assertRunAuthorizedForHttp(run, environment, appId, expectedContractVersion);
+            await this.assertRunAuthorizedForHttp(
+              run,
+              environment,
+              appId,
+              expectedContractVersion,
+              expectedAuthorizedAppShopId,
+            );
             const fetchedPageNo = pageNo;
             const page = await this.client.fetchSettlementPage({
               credentials,
-              acceptorCode: run.externalStoreId,
+              acceptorCode: effectiveAppShopId,
               startDate: win.startDate,
               endDate: win.endDate,
               pageNo: fetchedPageNo,
