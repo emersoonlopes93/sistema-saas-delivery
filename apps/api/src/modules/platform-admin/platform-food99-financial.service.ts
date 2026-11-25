@@ -33,10 +33,11 @@ function mapAdminFinancialRpcError(err: { message?: string; code?: string }): ne
   if (
     msg.includes('authorization_not_ready') ||
     msg.includes('app_shop_id_required') ||
-    msg.includes('financial_app_identity_required')
+    msg.includes('financial_app_identity_required') ||
+    msg.includes('financial_app_shop_id_mismatch')
   ) {
     throw new ConflictException(
-      'A loja precisa estar conectada operacionalmente à 99Food com appShopId/externalStoreId e credenciais do aplicativo (app_id/client_id) antes da autorização financeira.',
+      'A loja precisa estar conectada operacionalmente à 99Food com appShopId/externalStoreId válido e credenciais do aplicativo (app_id/client_id) antes da autorização financeira.',
     );
   }
   if (

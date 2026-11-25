@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   Food99FinancialAuthError,
@@ -162,9 +162,22 @@ export function sanitizeFood99FinancialPayload(value: unknown, depth = 0): unkno
 
 export function sanitizeFood99ErrorMessage(message: string): string {
   return message
+    .replace(/[\r\n\t]+/g, ' ')
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/(secret|token|authorization)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
-    .slice(0, 300);
+    .replace(
+      /("?(?:client_?secret|app_?secret|access_?token|refresh_?token|secret|token|authorization|cookie|set-cookie|password)"?\s*[:=]\s*)"?[^"\s,;}{]+("?)/gi,
+      '$1$2[REDACTED]$2',
+    )
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
+    .trim()
+    .slice(0, 350);
+}
+
+function maskFood99StoreId(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '****';
+  if (trimmed.length <= 4) return '****';
+  return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
 }
 
 /**
@@ -301,6 +314,8 @@ export interface FetchPagedResult {
 
 @Injectable()
 export class Food99FinancialClientService {
+  private readonly logger = new Logger(Food99FinancialClientService.name);
+
   constructor(private readonly tokenService: Food99FinancialTokenService) { }
 
   async fetchBillDetailPage(params: {
@@ -353,14 +368,17 @@ export class Food99FinancialClientService {
       page_size: pageSize,
     };
 
+    const environment = params.credentials.environment ?? 'production';
     const trustedBaseUrl = validateTrustedFinancialUrl(
       params.credentials.baseUrl,
-      params.credentials.environment ?? 'production',
+      environment,
     );
+    const parsedHost = new URL(trustedBaseUrl).host;
+    const maskedStoreId = maskFood99StoreId(params.acceptorCode);
     const trustedCreds: Food99FinancialTokenCredentials = {
       ...params.credentials,
       baseUrl: trustedBaseUrl,
-      environment: params.credentials.environment ?? 'production',
+      environment,
     };
 
     let token = await this.tokenService.getAccessToken(trustedCreds, {
@@ -372,6 +390,7 @@ export class Food99FinancialClientService {
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+      const correlationId = randomUUID();
 
       try {
         const response = await fetch(url, {
@@ -381,7 +400,7 @@ export class Food99FinancialClientService {
             Accept: 'application/json',
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
-            'x-correlation-id': randomUUID(),
+            'x-correlation-id': correlationId,
           },
           body: JSON.stringify(body),
           signal: controller.signal,
@@ -397,6 +416,7 @@ export class Food99FinancialClientService {
         }
 
         const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+        const headerTraceId = this.extractHeaderTraceId(response.headers);
         if (
           contentType.includes('text/html') ||
           contentType.includes('application/xml') ||
@@ -406,9 +426,26 @@ export class Food99FinancialClientService {
             !contentType.includes('text/json') &&
             !contentType.includes('text/plain'))
         ) {
+          this.logger.warn({
+            event: 'food99_financial_unexpected_content_type',
+            endpoint: params.endpointPath,
+            environment,
+            host: parsedHost,
+            startDate: body.start_date,
+            endDate: body.end_date,
+            pageNo: params.pageNo,
+            pageSize,
+            storeId: maskedStoreId,
+            httpStatus: response.status,
+            contentType,
+            correlationId,
+            providerTraceId: headerTraceId,
+          });
           throw new Food99FinancialApiError(
             'FINANCIAL_API_UNEXPECTED_CONTENT_TYPE',
-            `Content-Type inesperado da Financial API da 99Food: ${contentType}`,
+            sanitizeFood99ErrorMessage(
+              `Content-Type inesperado da Financial API da 99Food em ${params.endpointPath} (HTTP ${response.status}, contentType=${contentType}${headerTraceId ? `, trace=${headerTraceId}` : ''}, cid=${correlationId}).`,
+            ),
             false,
             502,
           );
@@ -431,12 +468,23 @@ export class Food99FinancialClientService {
         }
 
         if (!response.ok || !this.isProviderSuccess(payload)) {
-          throw this.toFinancialError(
-            response.status,
+          throw this.toFinancialError({
+            httpStatus: response.status,
             payload,
-            params.endpointPath,
-            response.headers.get('retry-after'),
-          );
+            rawText,
+            contentType,
+            endpointPath: params.endpointPath,
+            retryAfterHeader: response.headers.get('retry-after'),
+            correlationId,
+            providerTraceId: this.extractProviderTraceId(response.headers, payload),
+            environment,
+            host: parsedHost,
+            startDate: body.start_date,
+            endDate: body.end_date,
+            pageNo: params.pageNo,
+            pageSize,
+            maskedStoreId,
+          });
         }
 
         const dataObj = this.asRecord(payload!.data);
@@ -570,14 +618,144 @@ export class Food99FinancialClientService {
     return value;
   }
 
-  private toFinancialError(
-    httpStatus: number,
+  private extractHeaderTraceId(headers: Headers): string | null {
+    for (const key of [
+      'x-trace-id',
+      'x-request-id',
+      'trace-id',
+      'request-id',
+      'x-b3-traceid',
+      'x-99food-trace-id',
+      'cf-ray',
+    ]) {
+      const val = headers.get(key)?.trim();
+      if (val) return sanitizeFood99ErrorMessage(val).slice(0, 80);
+    }
+    return null;
+  }
+
+  private extractProviderTraceId(
+    headers: Headers,
     payload: Record<string, unknown> | null,
-    endpointPath: string,
-    retryAfterHeader?: string | null,
-  ): Food99FinancialApiError {
+  ): string | null {
+    const fromHeader = this.extractHeaderTraceId(headers);
+    if (fromHeader) return fromHeader;
+    if (!payload) return null;
+    const nested = this.asRecord(payload.error) ?? this.asRecord(payload.data);
+    for (const source of [payload, nested]) {
+      if (!source) continue;
+      for (const key of ['traceId', 'trace_id', 'requestId', 'request_id']) {
+        const val = source[key];
+        if (typeof val === 'string' && val.trim()) {
+          return sanitizeFood99ErrorMessage(val.trim()).slice(0, 80);
+        }
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          return String(val);
+        }
+      }
+    }
+    return null;
+  }
+
+  private toFinancialError(ctx: {
+    httpStatus: number;
+    payload: Record<string, unknown> | null;
+    rawText: string;
+    contentType: string;
+    endpointPath: string;
+    retryAfterHeader?: string | null;
+    correlationId: string;
+    providerTraceId: string | null;
+    environment: 'sandbox' | 'production';
+    host: string;
+    startDate: string;
+    endDate: string;
+    pageNo: number;
+    pageSize: number;
+    maskedStoreId: string;
+  }): Food99FinancialApiError {
+    const { httpStatus, payload, rawText, contentType, endpointPath, retryAfterHeader } = ctx;
     const retryable = httpStatus === 429 || httpStatus >= 500;
-    const errno = typeof payload?.errno === 'number' ? payload.errno : null;
+
+    const nestedErr = this.asRecord(payload?.error) ?? this.asRecord(payload?.data);
+    const sources = [payload, nestedErr].filter((s): s is Record<string, unknown> => Boolean(s));
+
+    let errno: string | number | null = null;
+    for (const src of sources) {
+      if (typeof src.errno === 'number' && Number.isFinite(src.errno)) {
+        errno = src.errno;
+        break;
+      }
+      if (typeof src.errno === 'string' && src.errno.trim()) {
+        errno = src.errno.trim();
+        break;
+      }
+    }
+
+    let errorCode: string | null = null;
+    for (const src of sources) {
+      const candidate = src.error_code ?? src.errorCode ?? src.code;
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+        errorCode = String(candidate);
+        break;
+      }
+      if (typeof candidate === 'string' && candidate.trim()) {
+        errorCode = sanitizeFood99ErrorMessage(candidate.trim()).slice(0, 64);
+        break;
+      }
+    }
+
+    let rawProviderMsg: string | null = null;
+    for (const src of sources) {
+      const candidate = [
+        src.errmsg,
+        src.errMsg,
+        src.message,
+        src.error_description,
+        src.errorDescription,
+        src.msg,
+      ].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+      if (candidate) {
+        rawProviderMsg = sanitizeFood99ErrorMessage(candidate.trim()).slice(0, 180);
+        break;
+      }
+    }
+
+    const isNonJsonBody = !payload && rawText.trim().length > 0;
+
+    this.logger.warn({
+      event: 'food99_financial_provider_error',
+      endpoint: endpointPath,
+      environment: ctx.environment,
+      host: ctx.host,
+      startDate: ctx.startDate,
+      endDate: ctx.endDate,
+      pageNo: ctx.pageNo,
+      pageSize: ctx.pageSize,
+      storeId: ctx.maskedStoreId,
+      httpStatus,
+      contentType: contentType || null,
+      correlationId: ctx.correlationId,
+      providerTraceId: ctx.providerTraceId,
+      errno,
+      errorCode,
+      providerMessage: rawProviderMsg,
+      nonJsonBody: isNonJsonBody,
+      bodyBytes: rawText.length,
+    });
+
+    const diagParts: string[] = [`HTTP ${httpStatus}`];
+    if (errno !== null && String(errno) !== '0') diagParts.push(`errno=${String(errno)}`);
+    if (errorCode) diagParts.push(`code=${errorCode}`);
+    if (rawProviderMsg) diagParts.push(`msg="${rawProviderMsg}"`);
+    else if (isNonJsonBody) diagParts.push('non_json_response');
+    if (ctx.providerTraceId) diagParts.push(`trace=${ctx.providerTraceId}`);
+    if (contentType && !contentType.includes('application/json')) {
+      diagParts.push(`ct=${contentType.split(';')[0].trim()}`);
+    }
+    diagParts.push(`cid=${ctx.correlationId}`);
+    const diagSummary = sanitizeFood99ErrorMessage(`${endpointPath} falhou (${diagParts.join(', ')}).`);
+
     const retryAfterSeconds =
       retryAfterHeader && /^\d+$/.test(retryAfterHeader.trim())
         ? Math.min(Math.max(Number(retryAfterHeader.trim()), 1), 3600)
@@ -585,25 +763,36 @@ export class Food99FinancialClientService {
     const retryAfterMs = retryAfterSeconds !== null ? retryAfterSeconds * 1000 : undefined;
 
     if (httpStatus === 401) {
-      return new Food99FinancialApiError('FINANCIAL_API_UNAUTHORIZED', 'Não autorizado pela Financial API da 99Food.', false, 401);
+      return new Food99FinancialApiError('FINANCIAL_API_UNAUTHORIZED', diagSummary, false, 401);
     }
     if (httpStatus === 403) {
-      return new Food99FinancialApiError('FINANCIAL_API_FORBIDDEN', 'Acesso negado pela Financial API da 99Food.', false, 403);
+      return new Food99FinancialApiError('FINANCIAL_API_FORBIDDEN', diagSummary, false, 403);
     }
     if (httpStatus === 429) {
-      return new Food99FinancialApiError('FINANCIAL_API_RATE_LIMITED', 'Limite de requisições excedido na Financial API da 99Food.', true, 429, retryAfterMs);
+      return new Food99FinancialApiError('FINANCIAL_API_RATE_LIMITED', diagSummary, true, 429, retryAfterMs);
     }
-    if (errno !== null && errno !== 0) {
+    if (errno !== null && String(errno) !== '0') {
+      const normalizedErrno = String(errno).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 32);
+      const numericErrno = typeof errno === 'number' ? errno : Number(errno);
       return new Food99FinancialApiError(
-        `FINANCIAL_API_ERRNO_${errno}`,
-        sanitizeFood99ErrorMessage(`99Food rejeitou ${endpointPath} (errno ${errno}).`),
-        retryable || errno >= 5000,
+        `FINANCIAL_API_ERRNO_${normalizedErrno}`,
+        diagSummary,
+        retryable || (httpStatus < 400 && Number.isFinite(numericErrno) && numericErrno >= 5000),
+        httpStatus,
+      );
+    }
+    if (errorCode) {
+      const normalizedCode = errorCode.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 32);
+      return new Food99FinancialApiError(
+        `FINANCIAL_API_CODE_${normalizedCode}`,
+        diagSummary,
+        retryable,
         httpStatus,
       );
     }
     return new Food99FinancialApiError(
       httpStatus >= 400 ? `FINANCIAL_API_HTTP_${httpStatus}` : 'INVALID_RESPONSE',
-      sanitizeFood99ErrorMessage(`Falha ao consultar ${endpointPath} na 99Food (HTTP ${httpStatus}).`),
+      diagSummary,
       retryable,
       httpStatus,
     );
