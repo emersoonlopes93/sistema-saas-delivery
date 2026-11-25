@@ -1,6 +1,6 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
-> **Data de consolidação:** 24/11/2026 | **Base `main`:** `e2ef69d89e64dffcd9e609d8fc15dc46de12ea4e` | **Cloud DEV (`zuysaglsyixtxszmrlex`):** `42/42` migrations aplicadas (até #42 `20261124120000`; #43 pendente em PR).
+> **Data de consolidação:** 25/11/2026 | **Base `main`:** `8ced11e8d5dda954144d7def5319e464d071bbc2` (PR #48) | **Cloud DEV (`zuysaglsyixtxszmrlex`):** `44/44` migrations aplicadas (até #44 `20261125053128`).
 >
 > **Regra de leitura:** os estágios são cumulativos/independentes por coluna. **Código implementado ou publicado não significa homologação externa nem ativação comercial.**
 
@@ -35,7 +35,8 @@
 | **Marketing, Cupons, Fidelidade e CRM (MVP-09)** | Publicada em DEV | **6** (DEV) | `/marketing/*`, `MarketingModule`; validação de campanhas em piloto |
 | **Horários e Status Operacional da Loja (MVP-12 / 12.1)** | Publicada / homologada em DEV | **7** (DEV) | `/settings/hours`, `OperatingHoursModule`, regras overnight e precedência no storefront |
 | **Hub 99Food Pedidos (MVP-10–10.4)** | Publicada em DEV (2 conexões) | **6** (DEV) | `/integrations/99food`, `IntegrationsModule`; 2 conexões ativas em DEV; workers/homologação externa controlada pendentes |
-| **99Food Financial API v3 (MVP-10.5)** | Implementação concluída (`main`) · Banco DEV 43/43 · Publicação passiva Vercel OK / Dokploy pendente | **5** (passivo / não homologado externamente) | `Food99FinancialController`, `Food99FinancialSyncWorker`, `PlatformFood99FinancialController` (MFA AAL2), `#43` aplicada no DEV (`conn_99food_fin_auth=0`, `0` syncs); flags financeiras em `false`, sincronização automática bloqueada e homologação externa pendente (piloto Kigula Delivery mapeado, Gate G0–G6) |
+| **99Food Financial API v3 (MVP-10.5)** | Integrado na `main` (PR #47 + hotfix PR #48) · Banco DEV 44/44 · Deploy Dokploy pendente | **5** (passivo / não homologado externamente) | `Food99FinancialController`, `Food99FinancialSyncWorker`, `PlatformFood99FinancialController` (MFA AAL2), `#43` e `#44` (`app_shop_id` efetivo como `acceptor_code` e diagnósticos sanitizados) aplicadas no DEV (`authorized_99food_count=1`, Kigula Delivery, `0` syncs ativos); flags financeiras em `false`, sincronização automática bloqueada e homologação externa pendente (Gate G2) |
+| **Central Financeira, Contas e Rentabilidade Multicanal (MVP-10.6)** | Planejada (escopo aprovado em 25/11/2026) | **1** | Redesign integral da conciliação, contas financeiras e caixas, ledger centralizado e transferências, destinos automáticos por canal e pagamento, rentabilidade real multicanal, CMV histórico e DRE integrado, pagamentos antecipados e valores em trânsito, e autorização financeira self-service preservando permissões externas e bloqueios de segurança |
 | **iFood (MVP-11 — PR #20 Draft)** | Em desenvolvimento | **2** | PR #20 Draft fora da `main`; migration #34 não aplicada; aguardando certificação/aprovação externa |
 | **Impressão Térmica ESC/POS e Agente Windows (MVP-14)** | Banco implantado (#37) / código integrado | **5–6** | `PrintingModule`, `apps/print-agent`, `/settings/printing`; homologada localmente (simulador/TCP), **pendente em impressora física USB/LAN** |
 | **Pix Online e Split Mercado Pago (MVP-13A / 13B / 13C)** | Banco implantado (#35/#36) / painel visual publicado | **5–6** (DEV) | `MercadoPagoPixProvider`, `PixPaymentsService`, `/finance/reconciliation`; `0` contas MP e `0` cobranças no DEV; `sandbox-only` e `nativeSplit=unknown`; falta Gate H0–H6 |
