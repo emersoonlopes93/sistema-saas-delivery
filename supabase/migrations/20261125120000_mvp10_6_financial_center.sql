@@ -919,6 +919,8 @@ BEGIN
     );
   END IF;
 
+  PERFORM public.assert_finance_ledger_store_posting_enabled(p_tenant_id, p_store_id);
+
   -- Lock determinístico em contas envolvidas (ordem crescente de UUID evita deadlock)
   SELECT array_agg(DISTINCT aid ORDER BY aid)
   INTO v_account_ids
@@ -1018,6 +1020,24 @@ BEGIN
           RAISE EXCEPTION 'negative_balance_not_allowed' USING ERRCODE = 'P0001';
         END IF;
       END IF;
+
+      IF p_entry_kind = 'settlement_liquidation'
+         AND p_reversal_of_id IS NULL
+         AND v_side = 'credit'
+         AND v_acc_rec.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable')
+         AND v_bucket = 'projected' THEN
+        SELECT COALESCE(SUM(e.signed_delta_cents), 0) - v_amt
+        INTO v_projected_after
+        FROM public.finance_ledger_entries e
+        WHERE e.tenant_id = p_tenant_id
+          AND e.store_id = p_store_id
+          AND e.account_id = v_acc_id
+          AND e.balance_bucket = 'projected';
+
+        IF v_projected_after < 0 THEN
+          RAISE EXCEPTION 'insufficient_recognized_receivable_balance' USING ERRCODE = 'P0001';
+        END IF;
+      END IF;
     END IF;
 
     INSERT INTO public.finance_ledger_entries (
@@ -1104,6 +1124,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'ledger_transaction_not_found' USING ERRCODE = 'P0002';
   END IF;
+
+  PERFORM public.assert_finance_ledger_store_posting_enabled(p_tenant_id, p_store_id);
   IF v_orig.status = 'reversed' OR v_orig.reversed_by_transaction_id IS NOT NULL THEN
     RAISE EXCEPTION 'ledger_transaction_already_reversed' USING ERRCODE = 'P0001';
   END IF;
@@ -1219,6 +1241,7 @@ AS $$
     AND a.store_id = p_store_id;
 $$;
 
+DROP FUNCTION IF EXISTS public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text);
 CREATE OR REPLACE FUNCTION public.settle_courier_cash_batch(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -1231,7 +1254,8 @@ CREATE OR REPLACE FUNCTION public.settle_courier_cash_batch(
   p_notes text,
   p_actor_user_id uuid,
   p_idempotency_key uuid,
-  p_request_hash text
+  p_request_hash text,
+  p_post_to_ledger boolean DEFAULT false
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1288,7 +1312,8 @@ BEGIN
 
   v_diff := p_received_total_cents - v_expected_total;
 
-  IF p_received_total_cents > 0 THEN
+  IF p_post_to_ledger AND p_received_total_cents > 0 THEN
+    PERFORM public.assert_finance_ledger_store_posting_enabled(p_tenant_id, p_store_id);
     SELECT (public.post_finance_ledger_transaction(
       p_tenant_id,
       p_store_id,
@@ -1427,7 +1452,12 @@ BEGIN
   IF NULLIF(btrim(v_conn.external_store_id), '') IS NULL THEN
     RAISE EXCEPTION 'app_shop_id_required' USING ERRCODE = 'P0001';
   END IF;
-  IF COALESCE(p_verified_evidence->>'externalVerified', 'false') <> 'true' THEN
+  IF COALESCE(p_verified_evidence->>'externalVerified', 'false') <> 'true'
+     OR v_conn.financial_auth_state <> 'verifying'
+     OR v_conn.financial_verification_attempt_id IS NULL
+     OR v_conn.financial_verification_expires_at IS NULL
+     OR v_conn.financial_verification_expires_at < v_now
+     OR NULLIF(btrim(p_verified_evidence->>'attemptId'), '') IS DISTINCT FROM v_conn.financial_verification_attempt_id::text THEN
     RAISE EXCEPTION 'external_financial_verification_required' USING ERRCODE = 'P0001';
   END IF;
 
@@ -2175,6 +2205,57 @@ GRANT ALL ON public.finance_ledger_rollout_policies TO service_role;
 DROP POLICY IF EXISTS finance_ledger_rollout_tenant_select ON public.finance_ledger_rollout_policies;
 CREATE POLICY finance_ledger_rollout_tenant_select ON public.finance_ledger_rollout_policies
   FOR SELECT TO authenticated USING (private.is_tenant_member(tenant_id));
+
+CREATE TABLE IF NOT EXISTS public.finance_ledger_outbox (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL,
+  store_id uuid NOT NULL,
+  semantic_key text NOT NULL,
+  idempotency_key uuid NOT NULL,
+  entry_kind text NOT NULL,
+  origin_domain text NOT NULL,
+  origin_entity_id text NOT NULL,
+  payload_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'posted', 'failed_blocked', 'dead_letter')),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  last_error text NULL,
+  ledger_transaction_id uuid NULL REFERENCES public.finance_ledger_transactions(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE CASCADE,
+  UNIQUE (tenant_id, store_id, semantic_key)
+);
+
+ALTER TABLE public.finance_ledger_outbox ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.finance_ledger_outbox FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.finance_ledger_outbox TO service_role;
+
+DROP POLICY IF EXISTS finance_ledger_outbox_tenant_select ON public.finance_ledger_outbox;
+CREATE POLICY finance_ledger_outbox_tenant_select ON public.finance_ledger_outbox
+  FOR SELECT TO authenticated USING (private.is_tenant_member(tenant_id));
+
+CREATE OR REPLACE FUNCTION public.assert_finance_ledger_store_posting_enabled(
+  p_tenant_id uuid,
+  p_store_id uuid
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_enabled boolean;
+BEGIN
+  SELECT ledger_posting_enabled INTO v_enabled
+  FROM public.finance_ledger_rollout_policies
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+  FOR SHARE;
+
+  IF NOT FOUND OR v_enabled IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'finance_ledger_posting_disabled_for_store' USING ERRCODE = '42501';
+  END IF;
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.reconcile_finance_account_statement(
   p_tenant_id uuid,
@@ -3057,6 +3138,10 @@ BEGIN
 END;
 $$;
 
+ALTER TABLE public.integration_connections
+  ADD COLUMN IF NOT EXISTS financial_verification_attempt_id uuid NULL,
+  ADD COLUMN IF NOT EXISTS financial_verification_expires_at timestamptz NULL;
+
 CREATE OR REPLACE FUNCTION public.begin_99food_financial_self_verification(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -3072,6 +3157,8 @@ DECLARE
   v_conn public.integration_connections%ROWTYPE;
   v_app_shop_id text;
   v_now timestamptz;
+  v_attempt_id uuid;
+  v_expires_at timestamptz;
 BEGIN
   SELECT tm.id, r.code AS role_code INTO v_member
   FROM public.tenant_memberships tm
@@ -3117,10 +3204,15 @@ BEGIN
 
   PERFORM public.assert_99food_financial_entitlements(v_conn.tenant_id, v_conn.store_id, v_now);
 
+  v_attempt_id := gen_random_uuid();
+  v_expires_at := v_now + interval '2 minutes';
+
   PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
   UPDATE public.integration_connections
   SET financial_auth_state = 'verifying',
       financial_api_authorized = false,
+      financial_verification_attempt_id = v_attempt_id,
+      financial_verification_expires_at = v_expires_at,
       updated_at = v_now
   WHERE id = v_conn.id;
 
@@ -3129,11 +3221,14 @@ BEGIN
     'environment', v_conn.environment,
     'externalStoreId', v_conn.external_store_id,
     'effectiveAppShopId', v_app_shop_id,
-    'financialAuthState', 'verifying'
+    'financialAuthState', 'verifying',
+    'attemptId', v_attempt_id,
+    'expiresAt', v_expires_at
   );
 END;
 $$;
 
+DROP FUNCTION IF EXISTS public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text);
 CREATE OR REPLACE FUNCTION public.complete_99food_financial_self_verification(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -3147,13 +3242,15 @@ CREATE OR REPLACE FUNCTION public.complete_99food_financial_self_verification(
   p_failure_code text DEFAULT NULL,
   p_failure_message text DEFAULT NULL,
   p_verified_evidence jsonb DEFAULT '{}'::jsonb,
-  p_correlation_id text DEFAULT NULL
+  p_correlation_id text DEFAULT NULL,
+  p_attempt_id uuid DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_member record;
   v_conn public.integration_connections%ROWTYPE;
   v_current_app_shop_id text;
   v_now timestamptz;
@@ -3161,6 +3258,18 @@ DECLARE
   v_before jsonb;
   v_after jsonb;
 BEGIN
+  SELECT tm.id, r.code AS role_code INTO v_member
+  FROM public.tenant_memberships tm
+  JOIN public.roles r ON r.id = tm.role_id
+  WHERE tm.tenant_id = p_tenant_id
+    AND tm.user_id = p_actor_user_id
+    AND tm.status = 'active'
+  FOR SHARE OF tm;
+
+  IF NOT FOUND OR v_member.role_code NOT IN ('owner', 'admin', 'manager') THEN
+    RAISE EXCEPTION 'merchant_financial_self_auth_forbidden' USING ERRCODE = '42501';
+  END IF;
+
   SELECT * INTO v_conn
   FROM public.integration_connections
   WHERE id = p_connection_id
@@ -3178,18 +3287,61 @@ BEGIN
     'financialApiAuthorized', v_conn.financial_api_authorized,
     'financialAuthState', v_conn.financial_auth_state,
     'environment', v_conn.environment,
-    'externalStoreId', v_conn.external_store_id
+    'externalStoreId', v_conn.external_store_id,
+    'attemptId', v_conn.financial_verification_attempt_id
   );
 
+  -- Sem RAISE após UPDATE: persiste estado 'blocked' atomicamente e retorna para o backend lançar 403
   IF v_conn.financial_emergency_blocked THEN
     PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
     UPDATE public.integration_connections
     SET financial_api_authorized = false,
         financial_api_enabled = false,
         financial_auth_state = 'blocked',
+        financial_verification_attempt_id = NULL,
+        financial_verification_expires_at = NULL,
         updated_at = v_now
     WHERE id = v_conn.id;
-    RAISE EXCEPTION 'financial_connection_emergency_blocked' USING ERRCODE = '42501';
+    RETURN jsonb_build_object(
+      'connectionId', v_conn.id,
+      'financialApiAuthorized', false,
+      'financialAuthState', 'blocked',
+      'failureCode', 'financial_connection_emergency_blocked',
+      'failureMessage', 'Conexão bloqueada pela governança da plataforma.'
+    );
+  END IF;
+
+  -- Fencing contra tentativa antiga, revogação concorrente ou expiração
+  IF v_conn.financial_auth_state <> 'verifying'
+     OR v_conn.financial_verification_attempt_id IS NULL
+     OR (p_attempt_id IS NOT NULL AND v_conn.financial_verification_attempt_id IS DISTINCT FROM p_attempt_id) THEN
+    RETURN jsonb_build_object(
+      'connectionId', v_conn.id,
+      'financialApiAuthorized', false,
+      'financialAuthState', v_conn.financial_auth_state,
+      'failureCode', 'verification_attempt_superseded',
+      'failureMessage', 'Tentativa de verificação substituída por outra mais recente ou revogada.'
+    );
+  END IF;
+
+  IF v_conn.financial_verification_expires_at IS NULL OR v_conn.financial_verification_expires_at < v_now THEN
+    PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
+    UPDATE public.integration_connections
+    SET financial_api_authorized = false,
+        financial_auth_state = 'rejected',
+        financial_verification_attempt_id = NULL,
+        financial_verification_expires_at = NULL,
+        financial_last_error = 'Tentativa de verificação externa expirada.',
+        financial_last_error_at = v_now,
+        updated_at = v_now
+    WHERE id = v_conn.id;
+    RETURN jsonb_build_object(
+      'connectionId', v_conn.id,
+      'financialApiAuthorized', false,
+      'financialAuthState', 'rejected',
+      'failureCode', 'verification_attempt_expired',
+      'failureMessage', 'Tentativa de verificação financeira externa expirada.'
+    );
   END IF;
 
   IF v_conn.status <> 'connected'
@@ -3197,16 +3349,24 @@ BEGIN
      OR v_conn.environment IS DISTINCT FROM p_expected_environment
      OR v_conn.external_store_id IS DISTINCT FROM p_expected_external_store_id
      OR v_current_app_shop_id IS DISTINCT FROM p_expected_app_shop_id
-     OR v_conn.financial_auth_state <> 'verifying' THEN
+     OR (NULLIF(btrim(v_conn.client_id), '') IS NOT NULL AND v_conn.client_id IS DISTINCT FROM p_app_id) THEN
     PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
     UPDATE public.integration_connections
     SET financial_api_authorized = false,
         financial_auth_state = 'rejected',
+        financial_verification_attempt_id = NULL,
+        financial_verification_expires_at = NULL,
         financial_last_error = 'Identidade ou estado da conexão alterado durante verificação financeira externa.',
         financial_last_error_at = v_now,
         updated_at = v_now
     WHERE id = v_conn.id;
-    RAISE EXCEPTION 'identity_changed_during_verification' USING ERRCODE = '40001';
+    RETURN jsonb_build_object(
+      'connectionId', v_conn.id,
+      'financialApiAuthorized', false,
+      'financialAuthState', 'rejected',
+      'failureCode', 'identity_changed_during_verification',
+      'failureMessage', 'Identidade ou estado da conexão alterado durante verificação financeira externa.'
+    );
   END IF;
 
   IF NOT p_verified THEN
@@ -3214,6 +3374,8 @@ BEGIN
     UPDATE public.integration_connections
     SET financial_api_authorized = false,
         financial_auth_state = 'rejected',
+        financial_verification_attempt_id = NULL,
+        financial_verification_expires_at = NULL,
         financial_verified_evidence = COALESCE(p_verified_evidence, '{}'::jsonb),
         financial_last_error = COALESCE(NULLIF(btrim(p_failure_message), ''), 'Verificação financeira externa recusada.'),
         financial_last_error_at = v_now,
@@ -3266,6 +3428,8 @@ BEGIN
       financial_api_authorized_at = v_now,
       financial_api_authorization_evidence_ref = v_evidence_ref,
       financial_verified_evidence = COALESCE(p_verified_evidence, '{}'::jsonb),
+      financial_verification_attempt_id = NULL,
+      financial_verification_expires_at = NULL,
       financial_api_revoked_at = NULL,
       financial_api_revocation_reason = NULL,
       financial_last_error = NULL,
@@ -3311,24 +3475,240 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.get_dre_analytics(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_start_utc timestamptz,
+  p_end_utc timestamptz,
+  p_start_date date,
+  p_end_date date
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_orders jsonb;
+  v_cmv_cents bigint := 0;
+  v_unrec_cmv_cents bigint := 0;
+  v_gateway_fallback_cents bigint := 0;
+  v_other_rev_cents bigint := 0;
+  v_expenses jsonb;
+BEGIN
+  WITH ord_base AS (
+    SELECT
+      o.id,
+      o.operational_status,
+      o.payment_status,
+      o.external_provider,
+      o.total_cents,
+      o.subtotal_cents,
+      o.delivery_fee_cents,
+      o.discount_cents,
+      o.merchant_funded_discount_cents,
+      o.platform_funded_discount_cents,
+      o.platform_commission_cents,
+      o.platform_fee_cents,
+      o.payment_processing_fee_cents,
+      o.platform_logistics_cost_cents,
+      p.order_id AS proj_order_id,
+      p.financial_state,
+      p.effective_gross_sale_cents,
+      p.merchant_discounts_cents,
+      p.marketplace_subsidies_cents,
+      p.commission_cents,
+      p.payment_fees_cents,
+      p.logistics_costs_cents
+    FROM public.orders o
+    LEFT JOIN public.order_financial_projections p
+      ON p.tenant_id = o.tenant_id
+     AND p.store_id = o.store_id
+     AND p.order_id = o.id
+    WHERE o.tenant_id = p_tenant_id
+      AND o.store_id = p_store_id
+      AND o.created_at >= p_start_utc
+      AND o.created_at < p_end_utc
+  ),
+  ord_calc AS (
+    SELECT
+      id,
+      operational_status,
+      payment_status,
+      external_provider,
+      (proj_order_id IS NOT NULL) AS has_proj,
+      (proj_order_id IS NOT NULL AND payment_fees_cents IS NOT NULL) AS has_canonical_fees,
+      CASE
+        WHEN proj_order_id IS NOT NULL
+         AND financial_state = 'known'
+         AND effective_gross_sale_cents IS NOT NULL
+          THEN effective_gross_sale_cents
+        ELSE COALESCE(subtotal_cents, 0) + COALESCE(delivery_fee_cents, 0)
+      END AS order_gross_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND merchant_discounts_cents IS NOT NULL
+          THEN merchant_discounts_cents
+        WHEN merchant_funded_discount_cents IS NOT NULL
+          THEN merchant_funded_discount_cents
+        ELSE COALESCE(discount_cents, 0)
+      END AS order_discount_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND commission_cents IS NOT NULL
+          THEN ABS(commission_cents)
+        ELSE ABS(COALESCE(platform_commission_cents, platform_fee_cents, 0))
+      END AS order_comm_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND payment_fees_cents IS NOT NULL
+          THEN ABS(payment_fees_cents)
+        ELSE ABS(COALESCE(payment_processing_fee_cents, 0))
+      END AS order_pay_fee_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND logistics_costs_cents IS NOT NULL
+          THEN ABS(logistics_costs_cents)
+        ELSE ABS(COALESCE(platform_logistics_cost_cents, 0))
+      END AS order_logi_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND marketplace_subsidies_cents IS NOT NULL
+          THEN ABS(marketplace_subsidies_cents)
+        ELSE ABS(COALESCE(platform_funded_discount_cents, 0))
+      END AS order_subs_cents,
+      (
+        CASE
+          WHEN proj_order_id IS NOT NULL THEN financial_state = 'known'
+          ELSE (external_provider IS NULL OR platform_commission_cents IS NOT NULL OR COALESCE(platform_fee_cents, 0) > 0)
+        END
+      ) AS is_known_fin
+    FROM ord_base
+  )
+  SELECT jsonb_build_object(
+    'totalOrdersCount', count(*)::integer,
+    'pendingProjectionOrdersCount', count(*) FILTER (WHERE NOT has_proj)::integer,
+    'eligibleOrdersCount', count(*) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded')::integer,
+    'knownFinancialOrdersCount', count(*) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded' AND is_known_fin)::integer,
+    'grossRevenueCents', COALESCE(SUM(order_gross_cents), 0)::bigint,
+    'discountsCents', COALESCE(SUM(order_discount_cents), 0)::bigint,
+    'canceledOrdersCents', COALESCE(SUM(GREATEST(0, order_gross_cents - order_discount_cents)) FILTER (WHERE operational_status = 'canceled'), 0)::bigint,
+    'refundedOrdersCents', COALESCE(SUM(GREATEST(0, order_gross_cents - order_discount_cents)) FILTER (WHERE operational_status <> 'canceled' AND payment_status = 'refunded'), 0)::bigint,
+    'marketplaceFeesCents', COALESCE(SUM(order_comm_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint,
+    'orderPaymentProcessingFeesCents', COALESCE(SUM(order_pay_fee_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint,
+    'logisticsCostsCents', COALESCE(SUM(order_logi_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint,
+    'marketplaceSubsidiesCents', COALESCE(SUM(order_subs_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint
+  )
+  INTO v_orders
+  FROM ord_calc;
+
+  SELECT COALESCE(SUM(pc.gateway_fee_cents), 0)::bigint
+  INTO v_gateway_fallback_cents
+  FROM public.payment_charges pc
+  JOIN public.orders o
+    ON o.tenant_id = pc.tenant_id
+   AND o.store_id = pc.store_id
+   AND o.id = pc.order_id
+  LEFT JOIN public.order_financial_projections p
+    ON p.tenant_id = o.tenant_id
+   AND p.store_id = o.store_id
+   AND p.order_id = o.id
+  WHERE pc.tenant_id = p_tenant_id
+    AND pc.store_id = p_store_id
+    AND pc.status IN ('confirmed', 'partially_refunded', 'refunded')
+    AND o.created_at >= p_start_utc
+    AND o.created_at < p_end_utc
+    AND o.operational_status <> 'canceled'
+    AND o.payment_status <> 'refunded'
+    AND (p.order_id IS NULL OR p.payment_fees_cents IS NULL);
+
+  SELECT
+    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status <> 'canceled' AND o.payment_status <> 'refunded'), 0)::bigint,
+    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status = 'canceled'), 0)::bigint
+  INTO v_cmv_cents, v_unrec_cmv_cents
+  FROM public.order_inventory_consumptions c
+  JOIN public.orders o
+    ON o.tenant_id = c.tenant_id
+   AND o.store_id = c.store_id
+   AND o.id = c.order_id
+  WHERE c.tenant_id = p_tenant_id
+    AND c.store_id = p_store_id
+    AND c.status = 'consumed'
+    AND o.created_at >= p_start_utc
+    AND o.created_at < p_end_utc;
+
+  SELECT COALESCE(SUM(r.amount_cents), 0)::bigint
+  INTO v_other_rev_cents
+  FROM public.finance_manual_receivables r
+  WHERE r.tenant_id = p_tenant_id
+    AND r.store_id = p_store_id
+    AND r.status <> 'canceled'
+    AND r.due_date >= p_start_date
+    AND r.due_date <= p_end_date;
+
+  WITH pay_agg AS (
+    SELECT
+      fp.category_id,
+      COALESCE(fc.name, 'Sem categoria') AS category_name,
+      COALESCE(fc.dre_group, 'operating_expense') AS dre_group,
+      SUM(fp.amount_cents)::bigint AS total_cents
+    FROM public.finance_payables fp
+    LEFT JOIN public.finance_categories fc
+      ON fc.id = fp.category_id
+    WHERE fp.tenant_id = p_tenant_id
+      AND fp.store_id = p_store_id
+      AND fp.status <> 'canceled'
+      AND fp.due_date >= p_start_date
+      AND fp.due_date <= p_end_date
+    GROUP BY fp.category_id, COALESCE(fc.name, 'Sem categoria'), COALESCE(fc.dre_group, 'operating_expense')
+  )
+  SELECT jsonb_build_object(
+    'operatingExpensesCents', COALESCE(SUM(total_cents) FILTER (WHERE dre_group <> 'inventory_purchase'), 0)::bigint,
+    'inventoryPurchasesCents', COALESCE(SUM(total_cents) FILTER (WHERE dre_group = 'inventory_purchase'), 0)::bigint,
+    'categories', COALESCE(
+      (
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'categoryId', category_id,
+            'categoryName', category_name,
+            'dreGroup', dre_group,
+            'totalCents', total_cents
+          )
+          ORDER BY total_cents DESC
+        )
+        FROM pay_agg
+      ),
+      '[]'::jsonb
+    )
+  )
+  INTO v_expenses
+  FROM pay_agg;
+
+  RETURN jsonb_build_object(
+    'orders', v_orders,
+    'gatewayFallbackFeesCents', ABS(COALESCE(v_gateway_fallback_cents, 0)),
+    'cmvCents', COALESCE(v_cmv_cents, 0),
+    'unrecoverableCancelledCmvCents', COALESCE(v_unrec_cmv_cents, 0),
+    'otherRevenueCents', COALESCE(v_other_rev_cents, 0),
+    'expenses', v_expenses
+  );
+END;
+$$;
+
 -- Permissões estritas nas funções SECURITY DEFINER
 REVOKE ALL ON FUNCTION
   public.enforce_finance_bank_account_invariants(),
   public.enforce_finance_ledger_tx_immutability(),
   public.enforce_finance_ledger_entry_insert_lock(),
   public.verify_finance_ledger_tx_balanced(),
+  public.assert_finance_ledger_store_posting_enabled(uuid, uuid),
   public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean),
   public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid),
   public.compute_finance_account_balances(uuid, uuid),
-  public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text),
+  public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text, boolean),
   public.reconcile_finance_account_statement(uuid, uuid, uuid, date, bigint, boolean, text, uuid, uuid, text, boolean),
   public.upsert_order_payment_allocations_atomic(uuid, uuid, uuid, uuid, jsonb, boolean),
   public.create_driver_delivery_payout_atomic(uuid, uuid, uuid, text, integer, bigint, uuid, text, date, date, text, uuid, uuid, text, boolean, boolean),
   public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb),
   public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer),
+  public.get_dre_analytics(uuid, uuid, timestamptz, timestamptz, date, date),
   public.self_authorize_99food_financial_connection(uuid, uuid, uuid, uuid, text, text, jsonb, text),
   public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid),
-  public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text),
+  public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text, uuid),
   public.admin_set_99food_financial_block(uuid, boolean, text, uuid, uuid, text),
   public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean, text),
   public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamptz, timestamptz, date, date, integer, integer),
@@ -3336,18 +3716,20 @@ REVOKE ALL ON FUNCTION
 FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
+  public.assert_finance_ledger_store_posting_enabled(uuid, uuid),
   public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean),
   public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid),
   public.compute_finance_account_balances(uuid, uuid),
-  public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text),
+  public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text, boolean),
   public.reconcile_finance_account_statement(uuid, uuid, uuid, date, bigint, boolean, text, uuid, uuid, text, boolean),
   public.upsert_order_payment_allocations_atomic(uuid, uuid, uuid, uuid, jsonb, boolean),
   public.create_driver_delivery_payout_atomic(uuid, uuid, uuid, text, integer, bigint, uuid, text, date, date, text, uuid, uuid, text, boolean, boolean),
   public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb),
   public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer),
+  public.get_dre_analytics(uuid, uuid, timestamptz, timestamptz, date, date),
   public.self_authorize_99food_financial_connection(uuid, uuid, uuid, uuid, text, text, jsonb, text),
   public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid),
-  public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text),
+  public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text, uuid),
   public.admin_set_99food_financial_block(uuid, boolean, text, uuid, uuid, text),
   public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean, text),
   public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamptz, timestamptz, date, date, integer, integer),

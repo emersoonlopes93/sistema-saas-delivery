@@ -466,6 +466,7 @@ export class FinanceRoutingService {
     input: CourierDeliverySettlementInput,
   ) {
     const requestHash = sha256(input);
+    const postToLedger = await this.ledgerService.isStorePostingEnabled(tenantId, storeId);
     const { data, error } = await this.db.rpc('settle_courier_cash_batch', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
@@ -479,9 +480,13 @@ export class FinanceRoutingService {
       p_actor_user_id: actorUserId,
       p_idempotency_key: input.idempotencyKey,
       p_request_hash: requestHash,
+      p_post_to_ledger: postToLedger,
     });
 
     if (error) {
+      if (String(error.message).includes('finance_ledger_posting_disabled_for_store')) {
+        throw new ConflictException('Modo sombra ativo: loja não possui política habilitada para postagem no ledger.');
+      }
       if (String(error.message).includes('courier_holdings_not_eligible')) {
         throw new ConflictException('Um ou mais recebimentos de entregador já foram prestados ou são inválidos.');
       }

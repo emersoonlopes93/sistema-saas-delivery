@@ -1,6 +1,6 @@
 # PEDEHUB — MVP-10.6: Central Financeira, Contas e Rentabilidade Multicanal
 
-> **Estado:** Implementado localmente na branch `feat/mvp10-6-financial-center` (Migration **#45** — `20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `738a636d1fbcce6becd8783fbbd9efb0c05cfebecb2b5283df02545491b1e243`).
+> **Estado:** Implementado localmente na branch `feat/mvp10-6-financial-center` (Migration **#45** — `20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `273d294ead09e16a22cbd8e1db0a6b95616e3dc87c6a17d211ee5eea5f265dda`).
 > **Gates independentes:** Sem merge na `main`, sem promoção no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`), sem deploy remoto e com `FINANCE_LEDGER_POSTING_ENABLED=false` (modo sombra) e flags automáticas `NINE9FOOD_FINANCIAL_*=false` preservadas.
 
 ---
@@ -81,7 +81,7 @@ Durante a homologação manual real do piloto **Kigula Delivery** (`16/11/2026` 
 
 ## 7. Plano de Migração Segura, Modo Sombra, Ativação e Rollback
 
-1. **Banco:** aplicar Migration #45 (`supabase/migrations/20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `738a636d1fbcce6becd8783fbbd9efb0c05cfebecb2b5283df02545491b1e243`) somente após backup lógico testado e pré-check com `scripts/migration-gate.cjs --target=dev`.
+1. **Banco:** aplicar Migration #45 (`supabase/migrations/20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `273d294ead09e16a22cbd8e1db0a6b95616e3dc87c6a17d211ee5eea5f265dda`) somente após backup lógico testado e pré-check com `scripts/migration-gate.cjs --target=dev`.
 2. **Modo Sombra (`FINANCE_LEDGER_POSTING_ENABLED=false`):** publicar backend e frontend redesenhado mantendo `FINANCE_LEDGER_POSTING_ENABLED=false` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false`. Com a flag desligada (ou sem política explícita por loja em `finance_ledger_rollout_policies`), **toda postagem** no ledger (inclusive transferências, movimentações manuais, ajustes de conciliação, alocações e repasses) é bloqueada. Executar `GET /api/finance/ledger/backfill-preview` e `POST /api/finance/ledger/shadow-reconcile` para comparar saldos e projeções antes de qualquer gravação automática.
 3. **Ativação:** após validação dos saldos iniciais auditados por loja e autorização explícita do responsável, habilitar `FINANCE_LEDGER_POSTING_ENABLED=true` e configurar `POST /api/finance/ledger/rollout-policy` por loja.
 4. **Rollback:** retornar `FINANCE_LEDGER_POSTING_ENABLED=false` imediatamente no ambiente da API (operação não destrutiva; todas as telas legadas e relatórios em competência continuam operando normalmente).

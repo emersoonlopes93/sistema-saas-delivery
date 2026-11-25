@@ -227,6 +227,12 @@ export class FinanceCenterController {
     return this.ledgerService.updateRolloutPolicy(req.tenant.id, req.store.id, req.user.id, parsed);
   }
 
+  @Post('ledger/outbox/retry')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  retryOutbox(@Req() req: any) {
+    return this.ledgerService.retryPendingOutbox(req.tenant.id, req.store.id);
+  }
+
   // ===========================================================================
   // Roteamento Automático, Pagamentos Divididos e Entregas Próprias
   // ===========================================================================

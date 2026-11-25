@@ -66,7 +66,7 @@ const sqlAsync = (input) =>
           'finance_receipt_routing_rules','finance_routing_issues','order_payment_allocations',
           'courier_settlement_batches','courier_cash_holdings','driver_delivery_payouts',
           'order_financial_projections','order_financial_projection_revisions','finance_backfill_runs',
-          'finance_ledger_rollout_policies'
+          'finance_ledger_rollout_policies','finance_ledger_outbox'
         ] LOOP
           IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = ('public.' || t)::regclass) THEN
             RAISE EXCEPTION 'RLS missing on %', t;
@@ -80,6 +80,7 @@ const sqlAsync = (input) =>
         END LOOP;
 
         FOREACH fn IN ARRAY ARRAY[
+          'public.assert_finance_ledger_store_posting_enabled(uuid, uuid)',
           'public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean)',
           'public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid)',
           'public.compute_finance_account_balances(uuid, uuid)',
@@ -88,9 +89,10 @@ const sqlAsync = (input) =>
           'public.create_driver_delivery_payout_atomic(uuid, uuid, uuid, text, integer, bigint, uuid, text, date, date, text, uuid, uuid, text, boolean, boolean)',
           'public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb)',
           'public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer)',
-          'public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text)',
+          'public.get_dre_analytics(uuid, uuid, timestamptz, timestamptz, date, date)',
+          'public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text, boolean)',
           'public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid)',
-          'public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text)',
+          'public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text, uuid)',
           'public.self_authorize_99food_financial_connection(uuid, uuid, uuid, uuid, text, text, jsonb, text)',
           'public.admin_set_99food_financial_block(uuid, boolean, text, uuid, uuid, text)',
           'public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean, text)',
@@ -167,6 +169,25 @@ const sqlAsync = (input) =>
       RETURNING id;
     `);
 
+    // Fail-closed check: without store rollout policy enabled, ledger posting MUST reject
+    const noPolicyPost = await sqlAsync(`
+      SELECT public.post_finance_ledger_transaction(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        'sale_revenue','test','nopol-1',NULL,'${bankAcc}'::uuid,1000,'2026-11-25','2026-11-25',
+        'No policy check',NULL,'77777777-7777-4777-8777-777777777799','${'a'.repeat(64)}',NULL,
+        '[{"accountId":"${bankAcc}","entrySide":"debit","amountCents":1000},{"nominalCode":"REVENUE_SALES","entrySide":"credit","amountCents":1000}]'::jsonb
+      );
+    `);
+    if (!noPolicyPost.error || !noPolicyPost.stderr.includes('finance_ledger_posting_disabled_for_store')) {
+      throw new Error(`Expected fail-closed ledger rejection without rollout policy, got: ${noPolicyPost.stderr}`);
+    }
+
+    sql(`
+      INSERT INTO public.finance_ledger_rollout_policies(tenant_id, store_id, ledger_posting_enabled)
+      VALUES ('22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301', true)
+      ON CONFLICT (tenant_id, store_id) DO UPDATE SET ledger_posting_enabled = true;
+    `);
+
     const unbal = await sqlAsync(`
       SELECT public.post_finance_ledger_transaction(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
@@ -194,6 +215,19 @@ const sqlAsync = (input) =>
     const flags = [p1.stdout.trim(), p2.stdout.trim()].sort();
     if (flags[0] !== 'false' || flags[1] !== 'true') {
       throw new Error(`Expected one false and one true replay under concurrency, got ${flags.join(',')}`);
+    }
+
+    // Attempt to liquidate more than recognized receivable balance MUST fail
+    const overLiq = await sqlAsync(`
+      SELECT public.post_finance_ledger_transaction(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        'settlement_liquidation','99food_settlement','w-over','${rec99Acc}'::uuid,'${bankAcc}'::uuid,999999,'2026-11-25','2026-11-25',
+        'Liquidação acima do saldo reconhecido',NULL,'77777777-7777-4777-8777-777777777798','${'c'.repeat(64)}',NULL,
+        '[{"accountId":"${rec99Acc}","entrySide":"credit","amountCents":999999,"balanceBucket":"projected","isRevenueImpact":false},{"accountId":"${bankAcc}","entrySide":"debit","amountCents":999999,"balanceBucket":"available","isRevenueImpact":false}]'::jsonb
+      );
+    `);
+    if (!overLiq.error || !overLiq.stderr.includes('insufficient_recognized_receivable_balance')) {
+      throw new Error(`Expected insufficient_recognized_receivable_balance rejection, got: ${overLiq.stderr}`);
     }
 
     // Liquidate 99Food receivable -> Bank without second revenue
@@ -307,7 +341,7 @@ const sqlAsync = (input) =>
       SELECT public.settle_courier_cash_batch(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',NULL,'Motoboy Joao',
         ARRAY['${holdingId}'::uuid],1800,'${cashAcc}'::uuid,'2026-11-25','Acerto turno',NULL,
-        '88888888-8888-4888-8888-888888888802','${'1'.repeat(64)}'
+        '88888888-8888-4888-8888-888888888802','${'1'.repeat(64)}', true
       );
     `);
     const cashBal = sqlScalar(`SELECT available_cents FROM public.compute_finance_account_balances('22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301') WHERE account_id = '${cashAcc}';`);
@@ -385,10 +419,38 @@ const sqlAsync = (input) =>
     if (!unauthSelf.error || !unauthSelf.stderr.includes('merchant_financial_self_auth_forbidden')) {
       throw new Error(`Outsider should be forbidden from self-auth: ${unauthSelf.stderr}`);
     }
+    const begin1 = JSON.parse(sqlScalar(`
+      SELECT public.begin_99food_financial_self_verification(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101'
+      )::text;
+    `));
+    if (begin1.financialAuthState !== 'verifying' || !begin1.attemptId) {
+      throw new Error(`Expected verifying state + attemptId, got ${JSON.stringify(begin1)}`);
+    }
+    // Second begin supersedes attemptId #1
+    const beginVer = JSON.parse(sqlScalar(`
+      SELECT public.begin_99food_financial_self_verification(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101'
+      )::text;
+    `));
+    const staleComplete = JSON.parse(sqlScalar(`
+      SELECT public.complete_99food_financial_self_verification(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101',
+        '${begin1.environment}','${begin1.externalStoreId}',${begin1.effectiveAppShopId ? `'${begin1.effectiveAppShopId}'` : 'NULL'},NULL,
+        true,NULL,NULL,'{"stale":true}'::jsonb,NULL,'${begin1.attemptId}'::uuid
+      )::text;
+    `));
+    if (staleComplete.financialApiAuthorized || staleComplete.failureCode !== 'verification_attempt_superseded') {
+      throw new Error(`Expected superseded attempt rejection, got ${JSON.stringify(staleComplete)}`);
+    }
     const selfOk = JSON.parse(sqlScalar(`
       SELECT public.self_authorize_99food_financial_connection(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
-        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101','v3-self',NULL,'{"externalVerified":true,"evidenceRef":"audit-ok"}'::jsonb,NULL
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101','v3-self',NULL,
+        '{"externalVerified":true,"attemptId":"${beginVer.attemptId}","evidenceRef":"audit-ok"}'::jsonb,NULL
       )::text;
     `));
     if (!selfOk.financialApiAuthorized || selfOk.financialAuthState !== 'authorized') {
@@ -403,31 +465,34 @@ const sqlAsync = (input) =>
     if (!unverifiedSelf.error || !unverifiedSelf.stderr.includes('external_financial_verification_required')) {
       throw new Error(`Unverified self-auth must fail: ${unverifiedSelf.stderr}`);
     }
-    const beginVer = JSON.parse(sqlScalar(`
+    const beginVer2 = JSON.parse(sqlScalar(`
       SELECT public.begin_99food_financial_self_verification(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
         '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101'
       )::text;
     `));
-    if (beginVer.financialAuthState !== 'verifying') {
-      throw new Error(`Expected verifying state from begin_99food_financial_self_verification, got ${JSON.stringify(beginVer)}`);
-    }
-    const driftFail = await sqlAsync(`
+    const driftRes = JSON.parse(sqlScalar(`
       SELECT public.complete_99food_financial_self_verification(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
         '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101',
-        'sandbox','999999-wrong','999999-wrong','app-1',true,NULL,NULL,'{}'::jsonb,NULL
-      );
-    `);
-    if (!driftFail.error || !driftFail.stderr.includes('identity_changed_during_verification')) {
-      throw new Error(`Expected identity drift rejection, got: ${driftFail.stderr}`);
+        'sandbox','999999-wrong','999999-wrong','app-1',true,NULL,NULL,'{}'::jsonb,NULL,'${beginVer2.attemptId}'::uuid
+      )::text;
+    `));
+    if (driftRes.financialApiAuthorized || driftRes.financialAuthState !== 'rejected' || driftRes.failureCode !== 'identity_changed_during_verification') {
+      throw new Error(`Expected persisted rejected state on identity drift, got: ${JSON.stringify(driftRes)}`);
     }
+    const beginVer3 = JSON.parse(sqlScalar(`
+      SELECT public.begin_99food_financial_self_verification(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101'
+      )::text;
+    `));
     const completeOk = JSON.parse(sqlScalar(`
       SELECT public.complete_99food_financial_self_verification(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
         '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101',
-        '${beginVer.environment}','${beginVer.externalStoreId}',${beginVer.effectiveAppShopId ? `'${beginVer.effectiveAppShopId}'` : 'NULL'},NULL,
-        true,NULL,NULL,'{"emptyValid":true}'::jsonb,NULL
+        '${beginVer3.environment}','${beginVer3.externalStoreId}',${beginVer3.effectiveAppShopId ? `'${beginVer3.effectiveAppShopId}'` : 'NULL'},'app-99-test',
+        true,NULL,NULL,'{"emptyValid":true}'::jsonb,NULL,'${beginVer3.attemptId}'::uuid
       )::text;
     `));
     if (!completeOk.financialApiAuthorized || completeOk.financialAuthState !== 'authorized') {
@@ -487,7 +552,17 @@ const sqlAsync = (input) =>
     if (Number(lastPage.totalFiltered) !== projCount || Number(lastPage.summary.netReceivableTotalCents) !== projSum || lastPage.orders.length !== 50) {
       throw new Error(`10.5k scale analytics mismatch: count=${projCount} vs ${lastPage.totalFiltered}, sum=${projSum} vs ${lastPage.summary.netReceivableTotalCents}, pageLen=${lastPage.orders.length}`);
     }
-    console.log('6/7 PASS: 10,500+ projections aggregated in SQL with exact last-page pagination.');
+    const dreSql = JSON.parse(sqlScalar(`
+      SELECT public.get_dre_analytics(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '2026-01-01T00:00:00Z','2027-01-01T00:00:00Z','2026-01-01','2026-12-31'
+      )::text;
+    `));
+    const ordTotal = Number(sqlScalar(`SELECT count(*) FROM public.orders WHERE tenant_id = '22222222-2222-4222-8222-222222222201' AND store_id = '33333333-3333-4333-8333-333333333301';`));
+    if (Number(dreSql.orders.totalOrdersCount) !== ordTotal) {
+      throw new Error(`10.5k DRE SQL count mismatch: ${ordTotal} vs ${dreSql.orders.totalOrdersCount}`);
+    }
+    console.log('6/7 PASS: 10,500+ projections and DRE aggregated in SQL with exact last-page pagination.');
     console.log('7/7 PASS: All MVP-10.6 PG 17.11 audit invariants succeeded.');
   } finally {
     try { run(['rm', '-f', name]); } catch {}

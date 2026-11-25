@@ -1228,3 +1228,76 @@ test('getDre uses canonical order_financial_projections for Kigula Delivery fixt
   assert.equal(res.dre.unrecoverableCancelledCmvCents, 1500);
 });
 
+test('getDre never silently ignores order_financial_projections error and uses SQL get_dre_analytics when available', async () => {
+  const errSupabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') return makeQueryBuilder({ data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null });
+        if (table === 'orders') {
+          return makeQueryBuilder({
+            data: [{ id: 'ord-1', operational_status: 'delivered', payment_status: 'paid', subtotal_cents: 1800, delivery_fee_cents: 0, discount_cents: 0, total_cents: 1800, created_at: '2026-11-20T15:00:00Z' }],
+            error: null,
+          });
+        }
+        if (table === 'order_financial_projections') {
+          return makeQueryBuilder({ data: null, error: { message: 'projections_read_failed' } });
+        }
+        return makeQueryBuilder({ data: [], error: null });
+      },
+    }),
+  } as any;
+
+  await assert.rejects(
+    () => new FinanceService(errSupabase).getDre('t1', 's1', { period: 'current_month' }, new Date('2026-11-25T15:00:00Z')),
+    /projections_read_failed/i,
+  );
+
+  const rpcSupabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') return makeQueryBuilder({ data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null });
+        throw new Error(`Should not query ${table} directly when get_dre_analytics RPC succeeds`);
+      },
+      rpc: async (fn: string) => {
+        if (fn === 'get_dre_analytics') {
+          return {
+            data: {
+              orders: {
+                totalOrdersCount: 81,
+                pendingProjectionOrdersCount: 0,
+                eligibleOrdersCount: 81,
+                knownFinancialOrdersCount: 81,
+                grossRevenueCents: 335303,
+                discountsCents: 45000,
+                canceledOrdersCents: 0,
+                refundedOrdersCents: 0,
+                marketplaceFeesCents: 65915,
+                orderPaymentProcessingFeesCents: 0,
+                logisticsCostsCents: 40000,
+                marketplaceSubsidiesCents: 12000,
+              },
+              gatewayFallbackFeesCents: 0,
+              cmvCents: 90000,
+              unrecoverableCancelledCmvCents: 1500,
+              otherRevenueCents: 0,
+              expenses: { operatingExpensesCents: 0, inventoryPurchasesCents: 0, categories: [] },
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    }),
+  } as any;
+
+  const rpcRes = await new FinanceService(rpcSupabase).getDre(
+    't1',
+    's1',
+    { period: 'custom', startDate: '2026-11-16', endDate: '2026-11-22' },
+    new Date('2026-11-25T15:00:00Z'),
+  );
+  assert.equal(rpcRes.dre.grossRevenueCents, 335303);
+  assert.equal(rpcRes.dre.marketplaceFeesCents, 65915);
+  assert.equal(rpcRes.dre.unrecoverableCancelledCmvCents, 1500);
+});
+

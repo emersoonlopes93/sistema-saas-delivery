@@ -100,7 +100,8 @@ export class OrderProjectionAndProfitabilityService {
     endIso: string,
     timezone: string,
     triggerSource = 'profitability_refresh',
-  ): Promise<void> {
+    maxOrders: number | null = null,
+  ): Promise<{ processedCount: number; hasMorePending: boolean }> {
     const PAGE_SIZE = 500;
     const IN_BATCH = 200;
     const UPSERT_BATCH = 250;
@@ -151,7 +152,15 @@ export class OrderProjectionAndProfitabilityService {
     }
 
     let rangeOffset = 0;
+    let processedCount = 0;
+    let hasMorePending = false;
     while (true) {
+      const remaining = maxOrders !== null ? Math.max(0, maxOrders - processedCount) : PAGE_SIZE;
+      if (maxOrders !== null && remaining <= 0) {
+        hasMorePending = true;
+        break;
+      }
+      const batchLimit = Math.min(PAGE_SIZE, remaining);
       const { data: orderRows, error: ordErr } = await this.db
         .from('orders')
         .select(`
@@ -193,7 +202,7 @@ export class OrderProjectionAndProfitabilityService {
         .lt('created_at', endIso)
         .order('created_at', { ascending: true })
         .order('id', { ascending: true })
-        .range(rangeOffset, rangeOffset + PAGE_SIZE - 1);
+        .range(rangeOffset, rangeOffset + batchLimit - 1);
 
       if (ordErr) {
         throw new InternalServerErrorException(`Erro ao consultar pedidos para projeção: ${ordErr.message}`);
@@ -355,7 +364,10 @@ export class OrderProjectionAndProfitabilityService {
           : null;
 
         const announcedPriceCents = apiGmv ?? xlsxGross ?? Number(order.subtotal_cents ?? order.total_cents ?? 0);
-        const effectiveGrossSaleCents = Number(order.total_cents ?? order.subtotal_cents ?? 0);
+        const effectiveGrossSaleCents =
+          apiGmv ??
+          xlsxGross ??
+          (Number(order.subtotal_cents ?? 0) + Number(order.delivery_fee_cents ?? 0));
         const customerPaidCents =
           order.customer_paid_cents !== null && order.customer_paid_cents !== undefined
             ? Number(order.customer_paid_cents)
@@ -561,11 +573,17 @@ export class OrderProjectionAndProfitabilityService {
         }
       }
 
-      if (orderRows.length < PAGE_SIZE) {
+      processedCount += orderRows.length;
+      if (orderRows.length < batchLimit) {
         break;
       }
-      rangeOffset += PAGE_SIZE;
+      if (maxOrders !== null && processedCount >= maxOrders) {
+        hasMorePending = true;
+        break;
+      }
+      rangeOffset += batchLimit;
     }
+    return { processedCount, hasMorePending };
   }
 
   private mapProjectionRow(row: any): OrderFinancialProjectionDto {
@@ -629,14 +647,18 @@ export class OrderProjectionAndProfitabilityService {
     const limit = query.limit ?? 50;
     const offset = query.offset ?? 0;
 
+    let syncPending = false;
     if (refreshFirst && offset === 0) {
-      await this.syncOrderProjectionsForRange(
+      const syncRes = await this.syncOrderProjectionsForRange(
         tenantId,
         storeId,
         range.rangeStartUtc.toISOString(),
         range.rangeEndExclusiveUtc.toISOString(),
         timezone,
+        'profitability_refresh',
+        250,
       );
+      syncPending = syncRes.hasMorePending;
     }
 
     const { data: analytics, error: rpcErr } = await this.db.rpc('get_profitability_analytics', {
@@ -762,8 +784,9 @@ export class OrderProjectionAndProfitabilityService {
       timezone,
       periodStart: range.startDateStr,
       periodEnd: range.endDateStr,
-      methodologyNote:
-        'Margem de contribuição calculada sobre o recebível líquido apurado menos CMV histórico imutável (`order_inventory_consumptions`). Valores ausentes não são convertidos em zero.',
+      methodologyNote: syncPending
+        ? 'Margem de contribuição calculada sobre o recebível líquido apurado menos CMV histórico imutável (`order_inventory_consumptions`). Valores ausentes não são convertidos em zero. Atualização incremental limitada a 250 pedidos nesta consulta.'
+        : 'Margem de contribuição calculada sobre o recebível líquido apurado menos CMV histórico imutável (`order_inventory_consumptions`). Valores ausentes não são convertidos em zero.',
       marginTerminologyNotice:
         'Margem Bruta, Margem de Contribuição (antes de despesas fixas) e Resultado Operacional Estimado são apurados em regime de competência sem chamar margem de contribuição de lucro líquido.',
       coverage: analytics.coverage as ProfitabilityCoverageDto,

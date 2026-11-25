@@ -1319,29 +1319,150 @@ export class FinanceService {
       now,
     );
 
-    const { data: orders, error: ordersError } = await this.db
-      .from('orders')
-      .select(`
-        id, subtotal_cents, delivery_fee_cents, discount_cents, merchant_funded_discount_cents,
-        platform_funded_discount_cents, platform_commission_cents, platform_fee_cents,
-        payment_processing_fee_cents, platform_logistics_cost_cents, platform_adjustments_cents,
-        external_provider, external_order_id, source, total_cents, operational_status, payment_status, created_at
-      `)
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .gte('created_at', range.rangeStartUtc.toISOString())
-      .lt('created_at', range.rangeEndExclusiveUtc.toISOString());
+    if (typeof (this.db as any).rpc === 'function') {
+      const { data: rpcDre, error: rpcDreErr } = await (this.db as any).rpc('get_dre_analytics', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_start_utc: range.rangeStartUtc.toISOString(),
+        p_end_utc: range.rangeEndExclusiveUtc.toISOString(),
+        p_start_date: range.startDateStr,
+        p_end_date: range.endDateStr,
+      });
 
-    if (ordersError) {
-      throw new InternalServerErrorException('Não foi possível consultar pedidos para o DRE');
+      if (rpcDreErr) {
+        throw new InternalServerErrorException(
+          `Não foi possível agregar DRE no servidor: ${rpcDreErr.message}`,
+        );
+      }
+
+      if (rpcDre && typeof rpcDre === 'object' && rpcDre.orders) {
+        const ord = rpcDre.orders as Record<string, any>;
+        const exp = (rpcDre.expenses ?? {}) as Record<string, any>;
+        const grossRevenueCents = Number(ord.grossRevenueCents ?? 0);
+        const discountsCents = Number(ord.discountsCents ?? 0);
+        const canceledOrdersCents = Number(ord.canceledOrdersCents ?? 0);
+        const refundedOrdersCents = Number(ord.refundedOrdersCents ?? 0);
+        const deductionsTotalCents = discountsCents + canceledOrdersCents + refundedOrdersCents;
+        const netRevenueCents = grossRevenueCents - deductionsTotalCents;
+        const marketplaceFeesCents = Number(ord.marketplaceFeesCents ?? 0);
+        const gatewayFeesCents =
+          Number(ord.orderPaymentProcessingFeesCents ?? 0) + Number(rpcDre.gatewayFallbackFeesCents ?? 0);
+        const logisticsCostsCents = Number(ord.logisticsCostsCents ?? 0);
+        const marketplaceSubsidiesCents = Number(ord.marketplaceSubsidiesCents ?? 0);
+        const cmvCents = Number(rpcDre.cmvCents ?? 0);
+        const unrecoverableCancelledCmvCents = Number(rpcDre.unrecoverableCancelledCmvCents ?? 0);
+        const otherRevenueCents = Number(rpcDre.otherRevenueCents ?? 0);
+        const operatingExpensesCents = Number(exp.operatingExpensesCents ?? 0);
+        const inventoryPurchasesExcludedCents = Number(exp.inventoryPurchasesCents ?? 0);
+        const eligibleOrdersCount = Number(ord.eligibleOrdersCount ?? 0);
+        const knownFinancialCount = Number(ord.knownFinancialOrdersCount ?? 0);
+        const grossProfitCents = netRevenueCents - cmvCents;
+        const contributionMarginCents =
+          grossProfitCents +
+          marketplaceSubsidiesCents -
+          marketplaceFeesCents -
+          gatewayFeesCents -
+          logisticsCostsCents -
+          unrecoverableCancelledCmvCents;
+        const operatingResultCents =
+          contributionMarginCents + otherRevenueCents - operatingExpensesCents;
+
+        return {
+          timezone,
+          periodStart: range.startDateStr,
+          periodEnd: range.endDateStr,
+          accountingPolicy:
+            'Competência baseada na data de criação dos pedidos (receita), data de consumo em order_inventory_consumptions (CMV snapshot), fatos de marketplace/gateway sem dupla dedução e data de competência das despesas. Compras de insumos são excluídas das despesas operacionais.',
+          disclaimer:
+            'Demonstrativo gerencial operacional (Margem Bruta, Margem de Contribuição e Resultado Operacional). Não substitui escrituração contábil oficial nem chama margem de contribuição de lucro líquido.',
+          dre: {
+            grossRevenueCents,
+            discountsCents,
+            canceledOrdersCents,
+            refundedOrdersCents,
+            deductionsTotalCents,
+            netRevenueCents,
+            otherRevenueCents,
+            cmvCents,
+            grossProfitCents,
+            operatingExpensesCents,
+            operatingResultCents,
+            grossMarginPercent:
+              netRevenueCents > 0 ? Math.round((grossProfitCents / netRevenueCents) * 10000) / 100 : 0,
+            operatingMarginPercent:
+              netRevenueCents > 0 ? Math.round((operatingResultCents / netRevenueCents) * 10000) / 100 : 0,
+            inventoryPurchasesExcludedCents,
+            marketplaceFeesCents,
+            gatewayFeesCents,
+            logisticsCostsCents,
+            marketplaceSubsidiesCents,
+            unrecoverableCancelledCmvCents,
+            contributionMarginCents,
+            contributionMarginPercent:
+              netRevenueCents > 0 ? Math.round((contributionMarginCents / netRevenueCents) * 10000) / 100 : 0,
+            financialCoveragePercent:
+              eligibleOrdersCount > 0 ? Math.round((knownFinancialCount / eligibleOrdersCount) * 10000) / 100 : 100,
+            financialIsPartial: knownFinancialCount < eligibleOrdersCount,
+          },
+          cmvCoverage: {
+            eligibleOrdersCount,
+            costedOrdersCount: eligibleOrdersCount,
+            uncostedOrdersCount: 0,
+            uncostedRevenueCents: 0,
+            coveragePercent: 100,
+            isPartial: false,
+          },
+          operatingExpensesByCategory: (Array.isArray(exp.categories) ? exp.categories : [])
+            .filter((c: any) => c.dreGroup !== 'inventory_purchase')
+            .map((c: any) => ({
+              categoryId: String(c.categoryId ?? 'uncategorized'),
+              categoryName: String(c.categoryName ?? 'Sem categoria'),
+              dreGroup: (c.dreGroup ?? 'operating_expense') as any,
+              amountCents: Number(c.totalCents ?? 0),
+            })),
+        };
+      }
     }
 
-    const orderIdsAll = (orders ?? []).map((o: any) => String(o.id));
+    const orders: any[] = [];
+    let ordOffset = 0;
+    const ORD_PAGE = 500;
+    while (true) {
+      const ordQuery: any = this.db
+        .from('orders')
+        .select(`
+          id, subtotal_cents, delivery_fee_cents, discount_cents, merchant_funded_discount_cents,
+          platform_funded_discount_cents, platform_commission_cents, platform_fee_cents,
+          payment_processing_fee_cents, platform_logistics_cost_cents, platform_adjustments_cents,
+          external_provider, external_order_id, source, total_cents, operational_status, payment_status, created_at
+        `)
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .gte('created_at', range.rangeStartUtc.toISOString())
+        .lt('created_at', range.rangeEndExclusiveUtc.toISOString());
+
+      const pagedRes =
+        typeof ordQuery.range === 'function'
+          ? await ordQuery.order('created_at', { ascending: true }).order('id', { ascending: true }).range(ordOffset, ordOffset + ORD_PAGE - 1)
+          : await ordQuery;
+
+      if (pagedRes.error) {
+        throw new InternalServerErrorException('Não foi possível consultar pedidos para o DRE');
+      }
+      const chunk = pagedRes.data ?? [];
+      orders.push(...chunk);
+      if (typeof ordQuery.range !== 'function' || chunk.length < ORD_PAGE) {
+        break;
+      }
+      ordOffset += ORD_PAGE;
+    }
+
+    const orderIdsAll = orders.map((o: any) => String(o.id));
     const projByOrderId = new Map<string, any>();
     if (orderIdsAll.length > 0) {
       for (let i = 0; i < orderIdsAll.length; i += 200) {
         const batchIds = orderIdsAll.slice(i, i + 200);
-        const { data: projs } = await this.db
+        const { data: projs, error: projsError } = await this.db
           .from('order_financial_projections')
           .select(
             'order_id,financial_state,announced_price_cents,effective_gross_sale_cents,merchant_discounts_cents,marketplace_subsidies_cents,commission_cents,payment_fees_cents,logistics_costs_cents,calculated_receivable_cents',
@@ -1349,6 +1470,11 @@ export class FinanceService {
           .eq('tenant_id', tenantId)
           .eq('store_id', storeId)
           .in('order_id', batchIds);
+        if (projsError) {
+          throw new InternalServerErrorException(
+            `Não foi possível consultar projeções financeiras para o DRE: ${projsError.message}`,
+          );
+        }
         for (const p of projs ?? []) {
           if (p?.order_id) {
             projByOrderId.set(String(p.order_id), p);

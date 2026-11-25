@@ -94,6 +94,12 @@ function mapLedgerRpcError(error: { message?: string; code?: string }): never {
   if (msg.includes('account_type_reclassification_forbidden')) {
     throw new ConflictException('Não é permitido reclassificar conta de recebíveis/trânsito para conta disponível.');
   }
+  if (msg.includes('finance_ledger_posting_disabled_for_store')) {
+    throw new ConflictException('Modo sombra ativo: loja não possui política habilitada para postagem no ledger.');
+  }
+  if (msg.includes('insufficient_recognized_receivable_balance')) {
+    throw new ConflictException('Saldo de recebíveis reconhecidos insuficiente para liquidar este repasse sem gerar saldo artificial.');
+  }
   if (msg.includes('finance_ledger_unbalanced_transaction') || msg.includes('ledger_invalid_amount')) {
     throw new BadRequestException('Lançamento inválido ou não balanceado no ledger financeiro.');
   }
@@ -166,13 +172,13 @@ export class FinanceLedgerService {
     if (!isFinanceLedgerPostingEnabled()) {
       return false;
     }
-    const { data } = await this.db
+    const { data, error } = await this.db
       .from('finance_ledger_rollout_policies')
       .select('ledger_posting_enabled')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .maybeSingle();
-    if (data && data.ledger_posting_enabled === false) {
+    if (error || !data || data.ledger_posting_enabled !== true) {
       return false;
     }
     return true;
@@ -184,15 +190,15 @@ export class FinanceLedgerService {
         'Modo sombra ativo (FINANCE_LEDGER_POSTING_ENABLED=false): postagens no ledger estão bloqueadas até habilitação explícita.',
       );
     }
-    const { data } = await this.db
+    const { data, error } = await this.db
       .from('finance_ledger_rollout_policies')
       .select('ledger_posting_enabled')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .maybeSingle();
-    if (data && data.ledger_posting_enabled === false) {
+    if (error || !data || data.ledger_posting_enabled !== true) {
       throw new ConflictException(
-        'Política da loja mantém o ledger em modo sombra (posting desabilitado para esta unidade).',
+        'Política da loja não está explicitamente habilitada para postagem no ledger (fail-closed).',
       );
     }
   }
@@ -597,6 +603,7 @@ export class FinanceLedgerService {
     transactionId: string,
     input: ReverseLedgerTransactionInput,
   ) {
+    await this.assertLedgerPostingAllowed(tenantId, storeId);
     const requestHash = sha256({ transactionId, ...input });
     const { data, error } = await this.db.rpc('reverse_finance_ledger_transaction', {
       p_tenant_id: tenantId,
@@ -659,7 +666,7 @@ export class FinanceLedgerService {
 
     return {
       globalEnvEnabled: isFinanceLedgerPostingEnabled(),
-      storePolicyEnabled: data ? Boolean(data.ledger_posting_enabled) : isFinanceLedgerPostingEnabled(),
+      storePolicyEnabled: data ? Boolean(data.ledger_posting_enabled) : false,
       effectivePostingEnabled: await this.isStorePostingEnabled(tenantId, storeId),
       allowNegativeCashBalance: Boolean(data?.allow_negative_cash_balance),
       activatedAt: data?.activated_at ? String(data.activated_at) : null,
@@ -799,6 +806,62 @@ export class FinanceLedgerService {
     }
 
     return preview;
+  }
+
+  async retryPendingOutbox(tenantId: string, storeId: string) {
+    await this.assertLedgerPostingAllowed(tenantId, storeId);
+    const { data: pendingRows, error } = await this.db
+      .from('finance_ledger_outbox')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: true })
+      .limit(50);
+
+    if (error) {
+      throw new InternalServerErrorException(`Erro ao consultar outbox financeira: ${error.message}`);
+    }
+
+    let postedCount = 0;
+    let failedCount = 0;
+    for (const row of pendingRows ?? []) {
+      const nextAttempt = Number(row.attempts ?? 0) + 1;
+      const { data: ledRes, error: ledErr } = await this.db.rpc(
+        'post_finance_ledger_transaction',
+        row.payload_json,
+      );
+      if (ledErr) {
+        failedCount += 1;
+        await this.db
+          .from('finance_ledger_outbox')
+          .update({
+            status: nextAttempt >= 5 ? 'dead_letter' : 'pending',
+            attempts: nextAttempt,
+            last_error: String(ledErr.message ?? '').slice(0, 500),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', row.id);
+      } else {
+        postedCount += 1;
+        await this.db
+          .from('finance_ledger_outbox')
+          .update({
+            status: 'posted',
+            attempts: nextAttempt,
+            ledger_transaction_id: (ledRes as any)?.transactionId ?? null,
+            last_error: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', row.id);
+      }
+    }
+
+    return {
+      processedCount: (pendingRows ?? []).length,
+      postedCount,
+      failedCount,
+    };
   }
 
   private defaultBucketForAccount(

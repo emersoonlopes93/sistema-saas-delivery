@@ -503,3 +503,267 @@ test('FinanceRoutingService surfaces RPC errors for immutable posted allocations
     /entregador/i,
   );
 });
+
+test('FinanceLedgerService isStorePostingEnabled and reverseTransaction are fail-closed when policy is missing or query errors', async () => {
+  const prev = process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  process.env.FINANCE_LEDGER_POSTING_ENABLED = 'true';
+
+  try {
+    const missingPolicySvc = new FinanceLedgerService(
+      makeSupabaseMock({
+        from: () => ({
+          select: () => ({
+            eq() { return this; },
+            maybeSingle: async () => ({ data: null, error: null }),
+          }),
+        }),
+      }),
+    );
+    assert.equal(await missingPolicySvc.isStorePostingEnabled('t1', 's1'), false);
+
+    const errPolicySvc = new FinanceLedgerService(
+      makeSupabaseMock({
+        from: () => ({
+          select: () => ({
+            eq() { return this; },
+            maybeSingle: async () => ({ data: null, error: { message: 'db_timeout' } }),
+          }),
+        }),
+      }),
+    );
+    assert.equal(await errPolicySvc.isStorePostingEnabled('t1', 's1'), false);
+
+    await assert.rejects(
+      () =>
+        missingPolicySvc.reverseTransaction('t1', 's1', 'u1', 'tx-1', {
+          reason: 'Estorno sem política',
+          idempotencyKey: '88888888-8888-4888-8888-888888888888',
+        }),
+      /fail-closed|não está explicitamente habilitada/i,
+    );
+  } finally {
+    if (prev !== undefined) process.env.FINANCE_LEDGER_POSTING_ENABLED = prev;
+    else delete process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  }
+});
+
+test('Food99FinancialReconciliationService.confirmSettlementBankReceipt routes only 99Food receivable and records outbox on post failure', async () => {
+  const prev = process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  process.env.FINANCE_LEDGER_POSTING_ENABLED = 'true';
+
+  const outboxWrites: any[] = [];
+  const issueWrites: any[] = [];
+  let rpcPostedFromAccount: string | null = null;
+
+  const makeSvc = (rules: any[], rpcErr: any = null) =>
+    new Food99FinancialReconciliationService(
+      makeSupabaseMock({
+        rpc: (fn, params) => {
+          if (fn === 'confirm_99food_settlement_bank_receipt') {
+            return { data: { confirmationId: 'conf-1', status: 'confirmed' }, error: null };
+          }
+          if (fn === 'post_finance_ledger_transaction') {
+            rpcPostedFromAccount = params.p_from_account_id;
+            if (rpcErr) return { data: null, error: rpcErr };
+            return { data: { transactionId: 'tx-99' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+        from: (table) => {
+          if (table === 'finance_ledger_rollout_policies') {
+            return {
+              select: () => ({
+                eq() { return this; },
+                maybeSingle: async () => ({ data: { ledger_posting_enabled: true }, error: null }),
+              }),
+            };
+          }
+          if (table === 'marketplace_financial_settlements') {
+            return {
+              select: () => ({
+                eq() { return this; },
+                maybeSingle: async () => ({ data: { id: 'set-1', connection_id: 'conn-99', provider: '99food' }, error: null }),
+              }),
+            };
+          }
+          if (table === 'finance_receipt_routing_rules') {
+            return {
+              select: () => ({
+                eq() { return this; },
+                order: async () => ({ data: rules, error: null }),
+              }),
+            };
+          }
+          if (table === 'finance_routing_issues') {
+            return {
+              upsert: async (row: any) => {
+                issueWrites.push(row);
+                return { data: row, error: null };
+              },
+            };
+          }
+          if (table === 'finance_ledger_outbox') {
+            return {
+              upsert: async (row: any) => {
+                outboxWrites.push({ op: 'upsert', ...row });
+                return { data: row, error: null };
+              },
+              update: (patch: any) => ({
+                eq() { return this; },
+                then: (res: any) => {
+                  outboxWrites.push({ op: 'update', ...patch });
+                  return res({ data: null, error: null });
+                },
+              }),
+            };
+          }
+          return {};
+        },
+      }),
+      {} as any,
+      {} as any,
+    );
+
+  try {
+    // 1. Loja com iFood e 99Food simultâneos: deve ignorar regra iFood e usar exclusivamente conta 99Food
+    const svc1 = makeSvc([
+      {
+        priority: 1,
+        sales_channel: 'ifood',
+        provider_code: 'ifood',
+        connection_id: 'conn-ifood',
+        collection_responsibility: 'marketplace',
+        receipt_modality: 'settlement',
+        finance_bank_accounts: { id: 'acc-ifood', canonical_type: 'marketplace_receivable', provider_code: 'ifood', active: true },
+      },
+      {
+        priority: 2,
+        sales_channel: '99food',
+        provider_code: '99food',
+        connection_id: 'conn-99',
+        collection_responsibility: 'marketplace',
+        receipt_modality: 'settlement',
+        finance_bank_accounts: { id: 'acc-99food', canonical_type: 'marketplace_receivable', provider_code: '99food', active: true },
+      },
+    ]);
+    await svc1.confirmSettlementBankReceipt('t1', 's1', 'set-1', 'u1', {
+      bankAccountId: 'acc-bank',
+      confirmedAmountCents: 184388,
+      confirmedDate: '2026-11-25',
+      bankReference: 'TED-184388',
+      idempotencyKey: '99999999-9999-4999-8999-999999999901',
+    });
+    assert.equal(rpcPostedFromAccount, 'acc-99food');
+    assert.equal(outboxWrites.some((w) => w.op === 'update' && w.status === 'posted'), true);
+
+    // 2. Sem regra válida: registra pendência explícita em finance_routing_issues + failed_blocked na outbox (nunca pega conta arbitrária)
+    const svcNoRule = makeSvc([]);
+    await svcNoRule.confirmSettlementBankReceipt('t1', 's1', 'set-2', 'u1', {
+      bankAccountId: 'acc-bank',
+      confirmedAmountCents: 184388,
+      confirmedDate: '2026-11-25',
+      bankReference: 'TED-NO-RULE',
+      idempotencyKey: '99999999-9999-4999-8999-999999999902',
+    });
+    assert.equal(issueWrites.some((i) => i.reason_code === 'NO_ROUTING_RULE' && i.origin_entity_id === 'set-2'), true);
+    assert.equal(outboxWrites.some((w) => w.status === 'failed_blocked' && w.origin_entity_id === 'set-2'), true);
+
+    // 3. Timeout/falha pós-commit na liquidação: outbox permanece pending para retry idempotente
+    const svcFail = makeSvc(
+      [
+        {
+          priority: 1,
+          sales_channel: '99food',
+          provider_code: '99food',
+          connection_id: 'conn-99',
+          collection_responsibility: 'marketplace',
+          receipt_modality: 'settlement',
+          finance_bank_accounts: { id: 'acc-99food', canonical_type: 'marketplace_receivable', provider_code: '99food', active: true },
+        },
+      ],
+      { message: 'post_timeout' },
+    );
+    await assert.rejects(
+      () =>
+        svcFail.confirmSettlementBankReceipt('t1', 's1', 'set-3', 'u1', {
+          bankAccountId: 'acc-bank',
+          confirmedAmountCents: 184388,
+          confirmedDate: '2026-11-25',
+          bankReference: 'TED-TIMEOUT',
+          idempotencyKey: '99999999-9999-4999-8999-999999999903',
+        }),
+      /outbox durável/i,
+    );
+    assert.equal(outboxWrites.some((w) => w.op === 'update' && w.status === 'pending' && w.last_error === 'post_timeout'), true);
+  } finally {
+    if (prev !== undefined) process.env.FINANCE_LEDGER_POSTING_ENABLED = prev;
+    else delete process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  }
+});
+
+test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects superseded attempt and blocked state', async () => {
+  const makeSelfSvc = (completeResp: any) =>
+    new Food99FinancialReconciliationService(
+      makeSupabaseMock({
+        rpc: (fn) => {
+          if (fn === 'begin_99food_financial_self_verification') {
+            return {
+              data: {
+                connectionId: 'conn-1',
+                environment: 'sandbox',
+                externalStoreId: 'ext-1',
+                effectiveAppShopId: 'shop-1',
+                attemptId: 'att-1',
+              },
+              error: null,
+            };
+          }
+          if (fn === 'complete_99food_financial_self_verification') {
+            return { data: completeResp, error: null };
+          }
+          return { data: null, error: null };
+        },
+        from: () => ({
+          select: () => ({
+            eq() { return this; },
+            maybeSingle: async () => ({
+              data: {
+                id: 'conn-1',
+                tenant_id: 't1',
+                store_id: 's1',
+                provider: '99food',
+                mode: 'sandbox',
+                environment: 'sandbox',
+                external_store_id: 'ext-1',
+                financial_emergency_blocked: false,
+              },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+      { getPlatformCredentials: () => ({ appId: 'app-1', appSecret: 'sec-1' }) } as any,
+      { fetchBillDetailPage: async () => ({ items: [] }) } as any,
+    );
+
+  await assert.rejects(
+    () =>
+      makeSelfSvc({
+        financialApiAuthorized: false,
+        financialAuthState: 'rejected',
+        failureCode: 'verification_attempt_superseded',
+        failureMessage: 'Tentativa substituída.',
+      }).selfAuthorizeConnection('t1', 's1', 'conn-1', 'u1', { acknowledgeTerms: true }),
+    /substituída/i,
+  );
+
+  await assert.rejects(
+    () =>
+      makeSelfSvc({
+        financialApiAuthorized: false,
+        financialAuthState: 'blocked',
+        failureCode: 'financial_connection_emergency_blocked',
+      }).selfAuthorizeConnection('t1', 's1', 'conn-1', 'u1', { acknowledgeTerms: true }),
+    /bloqueada/i,
+  );
+});
