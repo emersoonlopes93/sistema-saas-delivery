@@ -701,8 +701,44 @@ test('Food99FinancialReconciliationService.confirmSettlementBankReceipt routes o
   }
 });
 
-test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects superseded attempt and blocked state', async () => {
-  const makeSelfSvc = (completeResp: any) =>
+test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects superseded attempt and blocked state, and blocks when NINE9FOOD_FINANCIAL_API_ENABLED=false', async () => {
+  const prevApiFlag = process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+  delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+
+  let rpcCalled = false;
+  let fromCalled = false;
+  let httpCalled = false;
+  const disabledSvc = new Food99FinancialReconciliationService(
+    makeSupabaseMock({
+      rpc: () => {
+        rpcCalled = true;
+        return { data: null, error: null };
+      },
+      from: () => {
+        fromCalled = true;
+        return {};
+      },
+    }),
+    { getPlatformCredentials: () => ({ appId: 'app-1', appSecret: 'sec-1' }) } as any,
+    {
+      fetchBillDetailPage: async () => {
+        httpCalled = true;
+        return { items: [] };
+      },
+    } as any,
+  );
+
+  try {
+    await assert.rejects(
+      () => disabledSvc.selfAuthorizeConnection('t1', 's1', 'conn-1', 'u1', { acknowledgeTerms: true }),
+      /NINE9FOOD_FINANCIAL_API_ENABLED=false/i,
+    );
+    assert.equal(rpcCalled, false);
+    assert.equal(fromCalled, false);
+    assert.equal(httpCalled, false);
+
+    process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'true';
+    const makeSelfSvc = (completeResp: any) =>
     new Food99FinancialReconciliationService(
       makeSupabaseMock({
         rpc: (fn) => {
@@ -766,4 +802,8 @@ test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects super
       }).selfAuthorizeConnection('t1', 's1', 'conn-1', 'u1', { acknowledgeTerms: true }),
     /bloqueada/i,
   );
+  } finally {
+    if (prevApiFlag !== undefined) process.env.NINE9FOOD_FINANCIAL_API_ENABLED = prevApiFlag;
+    else delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+  }
 });

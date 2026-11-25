@@ -3689,8 +3689,283 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.confirm_99food_settlement_bank_receipt(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_settlement_id uuid,
+  p_bank_account_id uuid,
+  p_confirmed_amount_cents bigint,
+  p_confirmed_date date,
+  p_bank_reference text,
+  p_notes text,
+  p_actor_user_id uuid,
+  p_idempotency_key uuid,
+  p_request_hash text
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing public.marketplace_financial_settlement_confirmations%ROWTYPE;
+  v_settlement public.marketplace_financial_settlements%ROWTYPE;
+  v_account public.finance_bank_accounts%ROWTYPE;
+  v_conf_id uuid;
+  v_now timestamptz;
+  v_ref text := NULLIF(btrim(p_bank_reference), '');
+  v_notes text := NULLIF(btrim(p_notes), '');
+  v_status text;
+  v_div jsonb := NULL;
+  v_policy_enabled boolean := false;
+  v_rec_account_id uuid := NULL;
+  v_sem_key text;
+  v_outbox_payload jsonb;
+BEGIN
+  IF p_idempotency_key IS NULL OR p_request_hash IS NULL OR char_length(p_request_hash) <> 64 THEN
+    RAISE EXCEPTION 'idempotency_key_required' USING ERRCODE = '22023';
+  END IF;
+  IF p_actor_user_id IS NULL THEN
+    RAISE EXCEPTION 'actor_required' USING ERRCODE = '22023';
+  END IF;
+  IF v_ref IS NULL OR char_length(v_ref) < 3 OR char_length(v_ref) > 160 THEN
+    RAISE EXCEPTION 'bank_reference_required' USING ERRCODE = '22023';
+  END IF;
+  IF p_confirmed_amount_cents IS NULL OR p_confirmed_date IS NULL THEN
+    RAISE EXCEPTION 'confirmed_amount_and_date_required' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT * INTO v_settlement
+  FROM public.marketplace_financial_settlements
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'settlement_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  v_now := clock_timestamp();
+  PERFORM public.assert_99food_financial_entitlements(p_tenant_id, p_store_id, v_now);
+
+  SELECT * INTO v_existing
+  FROM public.marketplace_financial_settlement_confirmations
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
+
+  IF FOUND THEN
+    IF v_existing.request_hash <> p_request_hash THEN
+      RAISE EXCEPTION 'idempotency_key_mismatch' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN jsonb_build_object(
+      'replayed', true,
+      'confirmationId', v_existing.id,
+      'settlementId', v_existing.settlement_id,
+      'bankAccountId', v_existing.bank_account_id,
+      'confirmedAmountCents', v_existing.confirmed_amount_cents,
+      'confirmedDate', v_existing.confirmed_date,
+      'status', v_existing.status,
+      'confirmedAt', v_existing.confirmed_at
+    );
+  END IF;
+
+  SELECT * INTO v_account
+  FROM public.finance_bank_accounts
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_bank_account_id AND active = true
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'bank_account_not_found_or_inactive' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_settlement.currency <> 'BRL' THEN
+    RAISE EXCEPTION 'invalid_settlement_currency' USING ERRCODE = '22023';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.marketplace_financial_settlement_confirmations
+    WHERE settlement_id = p_settlement_id
+  ) THEN
+    RAISE EXCEPTION 'settlement_already_confirmed' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_settlement.provider_status = 'reconciliation_discrepancy' THEN
+    RAISE EXCEPTION 'settlement_has_provider_discrepancy' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_confirmed_amount_cents <> v_settlement.withdraw_amount_cents
+     OR p_confirmed_date <> v_settlement.withdraw_date THEN
+    v_status := 'post_confirm_divergence';
+    v_div := jsonb_build_object(
+      'reason', 'confirmed_value_or_date_differs_from_provider',
+      'providerWithdrawAmountCents', v_settlement.withdraw_amount_cents,
+      'providerWithdrawDate', v_settlement.withdraw_date,
+      'confirmedAmountCents', p_confirmed_amount_cents,
+      'confirmedDate', p_confirmed_date
+    );
+  ELSE
+    v_status := 'confirmed';
+  END IF;
+
+  INSERT INTO public.marketplace_financial_settlement_confirmations (
+    tenant_id, store_id, settlement_id, bank_account_id,
+    confirmed_amount_cents, confirmed_date, currency, bank_reference, notes,
+    status, provider_amount_at_confirm_cents, provider_date_at_confirm, divergence_details,
+    confirmed_by_user_id, confirmed_at, idempotency_key, request_hash, created_at, updated_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_settlement_id, p_bank_account_id,
+    p_confirmed_amount_cents, p_confirmed_date, 'BRL', v_ref, v_notes,
+    v_status, v_settlement.withdraw_amount_cents, v_settlement.withdraw_date, v_div,
+    p_actor_user_id, v_now, p_idempotency_key, p_request_hash, v_now, v_now
+  )
+  RETURNING id INTO v_conf_id;
+
+  INSERT INTO public.marketplace_financial_settlement_confirmation_audits (
+    tenant_id, store_id, settlement_id, confirmation_id, action, actor_user_id, payload_json, created_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_settlement_id, v_conf_id,
+    'confirmed', p_actor_user_id,
+    jsonb_build_object(
+      'declarationType', 'merchant_declared_manual_evidence',
+      'bankAccountId', p_bank_account_id,
+      'bankAccountName', v_account.name,
+      'confirmedAmountCents', p_confirmed_amount_cents,
+      'confirmedDate', p_confirmed_date,
+      'bankReference', v_ref,
+      'providerWithdrawAmountCents', v_settlement.withdraw_amount_cents,
+      'status', v_status
+    ),
+    v_now
+  );
+
+  -- Criação atômica da outbox durável na mesma transação quando a política da loja está habilitada
+  IF p_confirmed_amount_cents > 0 THEN
+    SELECT COALESCE(ledger_posting_enabled, false) INTO v_policy_enabled
+    FROM public.finance_ledger_rollout_policies
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+    FOR SHARE;
+
+    IF COALESCE(v_policy_enabled, false) THEN
+      SELECT a.id INTO v_rec_account_id
+      FROM public.finance_receipt_routing_rules r
+      JOIN public.finance_bank_accounts a
+        ON a.tenant_id = r.tenant_id AND a.store_id = r.store_id AND a.id = r.destination_account_id
+      WHERE r.tenant_id = p_tenant_id
+        AND r.store_id = p_store_id
+        AND r.active = true
+        AND a.active = true
+        AND a.canonical_type = 'marketplace_receivable'
+        AND (a.provider_code IS NULL OR a.provider_code = '99food')
+        AND r.sales_channel IN ('99food', 'all')
+        AND (r.provider_code IS NULL OR r.provider_code = '99food')
+        AND (r.connection_id IS NULL OR r.connection_id = v_settlement.connection_id)
+        AND r.collection_responsibility IN ('marketplace', 'all')
+        AND r.receipt_modality IN ('settlement', 'all')
+      ORDER BY r.priority ASC, r.created_at ASC
+      LIMIT 1;
+
+      v_sem_key := 'mkt_confirm:' || p_settlement_id::text;
+
+      IF v_rec_account_id IS NULL THEN
+        INSERT INTO public.finance_routing_issues (
+          tenant_id, store_id, origin_domain, origin_entity_id,
+          sales_channel, payment_method, provider_code, amount_cents,
+          reason_code, reason_message, status, updated_at
+        ) VALUES (
+          p_tenant_id, p_store_id, 'marketplace_settlement_confirmation', p_settlement_id::text,
+          '99food', 'bank_transfer', '99food', p_confirmed_amount_cents,
+          'NO_ROUTING_RULE',
+          'Nenhuma regra ativa de roteamento aponta para uma conta de recebíveis 99Food válida para liquidar este repasse.',
+          'open', v_now
+        )
+        ON CONFLICT (tenant_id, store_id, origin_domain, origin_entity_id) DO UPDATE
+          SET reason_code = EXCLUDED.reason_code,
+              reason_message = EXCLUDED.reason_message,
+              status = 'open',
+              updated_at = v_now;
+
+        INSERT INTO public.finance_ledger_outbox (
+          tenant_id, store_id, semantic_key, idempotency_key, entry_kind,
+          origin_domain, origin_entity_id, status, last_error, payload_json, updated_at
+        ) VALUES (
+          p_tenant_id, p_store_id, v_sem_key, p_idempotency_key, 'settlement_liquidation',
+          'marketplace_settlement_confirmation', p_settlement_id::text, 'failed_blocked',
+          'NO_ROUTING_RULE: conta de recebíveis 99Food não roteada.',
+          jsonb_build_object(
+            'settlementId', p_settlement_id,
+            'bankAccountId', p_bank_account_id,
+            'confirmedAmountCents', p_confirmed_amount_cents,
+            'confirmedDate', p_confirmed_date
+          ),
+          v_now
+        )
+        ON CONFLICT (tenant_id, store_id, semantic_key) DO NOTHING;
+      ELSE
+        v_outbox_payload := jsonb_build_object(
+          'p_tenant_id', p_tenant_id,
+          'p_store_id', p_store_id,
+          'p_entry_kind', 'settlement_liquidation',
+          'p_origin_domain', 'marketplace_settlement_confirmation',
+          'p_origin_entity_id', p_settlement_id::text,
+          'p_from_account_id', v_rec_account_id,
+          'p_to_account_id', p_bank_account_id,
+          'p_amount_cents', p_confirmed_amount_cents,
+          'p_competence_date', p_confirmed_date,
+          'p_effective_date', p_confirmed_date,
+          'p_reason', 'Liquidação bancária repasse 99Food (' || v_ref || ')',
+          'p_reference', v_ref,
+          'p_idempotency_key', p_idempotency_key,
+          'p_request_hash', p_request_hash,
+          'p_actor_user_id', p_actor_user_id,
+          'p_entries', jsonb_build_array(
+            jsonb_build_object(
+              'accountId', v_rec_account_id,
+              'entrySide', 'credit',
+              'amountCents', p_confirmed_amount_cents,
+              'balanceBucket', 'projected',
+              'isRevenueImpact', false,
+              'isExpenseImpact', false
+            ),
+            jsonb_build_object(
+              'accountId', p_bank_account_id,
+              'entrySide', 'debit',
+              'amountCents', p_confirmed_amount_cents,
+              'balanceBucket', 'available',
+              'isRevenueImpact', false,
+              'isExpenseImpact', false
+            )
+          ),
+          'p_reversal_of_id', NULL,
+          'p_semantic_key', v_sem_key,
+          'p_allow_negative_balance', false
+        );
+
+        INSERT INTO public.finance_ledger_outbox (
+          tenant_id, store_id, semantic_key, idempotency_key, entry_kind,
+          origin_domain, origin_entity_id, status, payload_json, updated_at
+        ) VALUES (
+          p_tenant_id, p_store_id, v_sem_key, p_idempotency_key, 'settlement_liquidation',
+          'marketplace_settlement_confirmation', p_settlement_id::text, 'pending',
+          v_outbox_payload, v_now
+        )
+        ON CONFLICT (tenant_id, store_id, semantic_key) DO NOTHING;
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'replayed', false,
+    'confirmationId', v_conf_id,
+    'settlementId', p_settlement_id,
+    'bankAccountId', p_bank_account_id,
+    'confirmedAmountCents', p_confirmed_amount_cents,
+    'confirmedDate', p_confirmed_date,
+    'status', v_status,
+    'confirmedAt', v_now
+  );
+END;
+$$;
+
 -- Permissões estritas nas funções SECURITY DEFINER
 REVOKE ALL ON FUNCTION
+  public.confirm_99food_settlement_bank_receipt(uuid, uuid, uuid, uuid, bigint, date, text, text, uuid, uuid, text),
   public.enforce_finance_bank_account_invariants(),
   public.enforce_finance_ledger_tx_immutability(),
   public.enforce_finance_ledger_entry_insert_lock(),
@@ -3716,6 +3991,7 @@ REVOKE ALL ON FUNCTION
 FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
+  public.confirm_99food_settlement_bank_receipt(uuid, uuid, uuid, uuid, bigint, date, text, text, uuid, uuid, text),
   public.assert_finance_ledger_store_posting_enabled(uuid, uuid),
   public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean),
   public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid),

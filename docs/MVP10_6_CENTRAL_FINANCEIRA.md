@@ -1,6 +1,6 @@
 # PEDEHUB — MVP-10.6: Central Financeira, Contas e Rentabilidade Multicanal
 
-> **Estado:** Implementado localmente na branch `feat/mvp10-6-financial-center` (Migration **#45** — `20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `273d294ead09e16a22cbd8e1db0a6b95616e3dc87c6a17d211ee5eea5f265dda`).
+> **Estado:** Implementado localmente na branch `feat/mvp10-6-financial-center` (Migration **#45** — `20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `49a236d66dda58626f01e63426b3474da8d85c8c6b63b2e93d69e993d80de57f`).
 > **Gates independentes:** Sem merge na `main`, sem promoção no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`), sem deploy remoto e com `FINANCE_LEDGER_POSTING_ENABLED=false` (modo sombra) e flags automáticas `NINE9FOOD_FINANCIAL_*=false` preservadas.
 
 ---
@@ -81,7 +81,7 @@ Durante a homologação manual real do piloto **Kigula Delivery** (`16/11/2026` 
 
 ## 7. Plano de Migração Segura, Modo Sombra, Ativação e Rollback
 
-1. **Banco:** aplicar Migration #45 (`supabase/migrations/20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `273d294ead09e16a22cbd8e1db0a6b95616e3dc87c6a17d211ee5eea5f265dda`) somente após backup lógico testado e pré-check com `scripts/migration-gate.cjs --target=dev`.
+1. **Banco:** aplicar Migration #45 (`supabase/migrations/20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `49a236d66dda58626f01e63426b3474da8d85c8c6b63b2e93d69e993d80de57f`) somente após backup lógico testado e pré-check com `scripts/migration-gate.cjs --target=dev`.
 2. **Modo Sombra (`FINANCE_LEDGER_POSTING_ENABLED=false`):** publicar backend e frontend redesenhado mantendo `FINANCE_LEDGER_POSTING_ENABLED=false` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=false`. Com a flag desligada (ou sem política explícita por loja em `finance_ledger_rollout_policies`), **toda postagem** no ledger (inclusive transferências, movimentações manuais, ajustes de conciliação, alocações e repasses) é bloqueada. Executar `GET /api/finance/ledger/backfill-preview` e `POST /api/finance/ledger/shadow-reconcile` para comparar saldos e projeções antes de qualquer gravação automática.
 3. **Ativação:** após validação dos saldos iniciais auditados por loja e autorização explícita do responsável, habilitar `FINANCE_LEDGER_POSTING_ENABLED=true` e configurar `POST /api/finance/ledger/rollout-policy` por loja.
 4. **Rollback:** retornar `FINANCE_LEDGER_POSTING_ENABLED=false` imediatamente no ambiente da API (operação não destrutiva; todas as telas legadas e relatórios em competência continuam operando normalmente).
@@ -91,5 +91,6 @@ Durante a homologação manual real do piloto **Kigula Delivery** (`16/11/2026` 
 ## 8. Endurecimento Final da Revisão PR #49
 
 - **Idempotência semântica & RPCs atômicas:** `finance_ledger_transactions.semantic_key` com unicidade parcial, `locked_for_entries` bloqueando inserções pós-selo mesmo via `service_role`, `reconcile_finance_account_statement` atômica na data efetiva do extrato (com bloqueio de saldo negativo, imutabilidade de `opening_balance_cents` e bloqueio de reclassificação `receivable` -> `liquid`), `upsert_order_payment_allocations_atomic` exigindo confirmação/evidência em antecipados e confirmação do entregador antes de posse, e `create_driver_delivery_payout_atomic`.
-- **Rentabilidade escalável (10.500+ pedidos) & DRE canônico:** paginação/lotes reais em `syncOrderProjectionsForRange` (`500`/`200`/`250`), agregações e paginação SQL em `get_profitability_analytics` (sem `.limit(2000)` ou `.slice()`), e `FinanceService.getDre()` usando `effective_gross_sale_cents`, taxas, subsídios e descontos canônicos sem duplicar tarifas.
+- **Rentabilidade escalável (10.500+ pedidos) & DRE canônico:** paginação/lotes reais em `syncOrderProjectionsForRange` (`500`/`200`/`250`), agregações e paginação SQL em `get_profitability_analytics` e `get_dre_analytics` (sem `.limit(2000)` ou `.slice()`). Em `GET /finance/profitability`, a atualização síncrona de projeções é **limitada a 250 pedidos incrementais por consulta** (sinalizado explicitamente em `methodologyNote`), garantindo cobertura explícita (`cmvCoveragePercent`, `financialCoveragePercent`, `isPartial`) e proibindo tratar relatórios parciais como definitivos.
+- **Ativação 99Food & Outbox Atômica:** `NINE9FOOD_FINANCIAL_API_ENABLED=false` bloqueia também `selfAuthorizeConnection` antes de qualquer mutação ou chamada HTTP externa. A RPC `confirm_99food_settlement_bank_receipt` grava atomicamente na mesma transação a confirmação bancária e a entrada em `finance_ledger_outbox` quando a política da loja está habilitada, sem ignorar erros de persistência da outbox.
 - **Auto-autorização 99Food com verificação externa controlada:** fluxo em 3 etapas (`begin_99food_financial_self_verification` -> sonda controlada `fetchBillDetailPage(pageSize=1)` -> `complete_99food_financial_self_verification` revalidando identidade/bloqueio pós-HTTP).

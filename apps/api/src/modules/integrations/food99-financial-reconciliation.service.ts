@@ -547,6 +547,13 @@ export class Food99FinancialReconciliationService {
     actorUserId: string,
     _input: SelfAuthorizeNine9FoodFinancialInput,
   ) {
+    const runtime = getNine9FoodFinancialRuntimeConfig();
+    if (!runtime.featureEnabled) {
+      throw new ConflictException(
+        'Financial API automática da 99Food está desabilitada por configuração (NINE9FOOD_FINANCIAL_API_ENABLED=false).',
+      );
+    }
+
     const conn = await this.resolveConnection(tenantId, storeId, connectionId);
     if (!conn) {
       throw new NotFoundException('Conexão 99Food não encontrada para esta loja.');
@@ -2242,7 +2249,7 @@ export class Food99FinancialReconciliationService {
 
         const semanticKey = `mkt_confirm:${settlementId}`;
         if (!matchedAcc?.id) {
-          await this.db.from('finance_routing_issues').upsert(
+          const { error: issueErr } = await this.db.from('finance_routing_issues').upsert(
             {
               tenant_id: tenantId,
               store_id: storeId,
@@ -2260,7 +2267,12 @@ export class Food99FinancialReconciliationService {
             },
             { onConflict: 'tenant_id,store_id,origin_domain,origin_entity_id' },
           );
-          await this.db.from('finance_ledger_outbox').upsert(
+          if (issueErr) {
+            throw new ServiceUnavailableException(
+              `Falha ao registrar pendência de roteamento da outbox: ${issueErr.message}`,
+            );
+          }
+          const { error: outboxBlockedErr } = await this.db.from('finance_ledger_outbox').upsert(
             {
               tenant_id: tenantId,
               store_id: storeId,
@@ -2281,6 +2293,11 @@ export class Food99FinancialReconciliationService {
             },
             { onConflict: 'tenant_id,store_id,semantic_key' },
           );
+          if (outboxBlockedErr) {
+            throw new ServiceUnavailableException(
+              `Falha ao registrar bloqueio na outbox durável: ${outboxBlockedErr.message}`,
+            );
+          }
         } else {
           const outboxPayload = {
             p_tenant_id: tenantId,
@@ -2321,7 +2338,7 @@ export class Food99FinancialReconciliationService {
             p_allow_negative_balance: false,
           };
 
-          await this.db.from('finance_ledger_outbox').upsert(
+          const { error: outboxUpsertErr } = await this.db.from('finance_ledger_outbox').upsert(
             {
               tenant_id: tenantId,
               store_id: storeId,
@@ -2336,13 +2353,18 @@ export class Food99FinancialReconciliationService {
             },
             { onConflict: 'tenant_id,store_id,semantic_key' },
           );
+          if (outboxUpsertErr) {
+            throw new ServiceUnavailableException(
+              `Falha ao persistir outbox durável de liquidação: ${outboxUpsertErr.message}`,
+            );
+          }
 
           const { data: ledRes, error: ledErr } = await this.db.rpc(
             'post_finance_ledger_transaction',
             outboxPayload,
           );
           if (ledErr) {
-            await this.db
+            const { error: outboxFailUpdErr } = await this.db
               .from('finance_ledger_outbox')
               .update({
                 status: 'pending',
@@ -2354,12 +2376,18 @@ export class Food99FinancialReconciliationService {
               .eq('store_id', storeId)
               .eq('semantic_key', semanticKey);
 
+            if (outboxFailUpdErr) {
+              throw new ServiceUnavailableException(
+                `Falha ao liquidar recebível e atualizar erro na outbox: ${ledErr.message} / ${outboxFailUpdErr.message}`,
+              );
+            }
+
             throw new ServiceUnavailableException(
               `Confirmação bancária registrada na outbox durável, mas falha ao liquidar recebível no ledger: ${ledErr.message}`,
             );
           }
 
-          await this.db
+          const { error: outboxPostedErr } = await this.db
             .from('finance_ledger_outbox')
             .update({
               status: 'posted',
@@ -2370,6 +2398,11 @@ export class Food99FinancialReconciliationService {
             .eq('tenant_id', tenantId)
             .eq('store_id', storeId)
             .eq('semantic_key', semanticKey);
+          if (outboxPostedErr) {
+            throw new ServiceUnavailableException(
+              `Liquidação postada no ledger, mas falha ao marcar outbox como posted: ${outboxPostedErr.message}`,
+            );
+          }
         }
       }
     }
