@@ -1,0 +1,313 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { FinanceLedgerService, isFinanceLedgerPostingEnabled } from './finance-ledger.service.js';
+import { FinanceRoutingService } from './finance-routing.service.js';
+import { OrderProjectionAndProfitabilityService } from './order-projection-and-profitability.service.js';
+
+function makeSupabaseMock(handlers: {
+  rpc?: (fn: string, params: any) => any;
+  from?: (table: string) => any;
+}) {
+  return {
+    getAdminClient() {
+      return {
+        rpc: async (fn: string, params: any) => handlers.rpc?.(fn, params) ?? { data: null, error: null },
+        from: (table: string) => handlers.from?.(table),
+      };
+    },
+  } as any;
+}
+
+test('FinanceLedgerService keeps posting disabled by default unless env flag is true', () => {
+  const prev = process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  delete process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  assert.equal(isFinanceLedgerPostingEnabled(), false);
+  if (prev !== undefined) process.env.FINANCE_LEDGER_POSTING_ENABLED = prev;
+});
+
+test('FinanceLedgerService separates available, projected, in-transit and blocked balances accurately', async () => {
+  const accounts = [
+    {
+      id: 'acc-bank',
+      tenant_id: 't1',
+      store_id: 's1',
+      name: 'Banco Principal',
+      canonical_type: 'bank_account',
+      account_subtype: 'checking',
+      account_type: 'checking',
+      account_masked: '1234-5',
+      opening_balance_cents: 10000,
+      active: true,
+      created_at: '2026-11-25T00:00:00Z',
+      updated_at: '2026-11-25T00:00:00Z',
+    },
+    {
+      id: 'acc-99food',
+      tenant_id: 't1',
+      store_id: 's1',
+      name: 'Recebíveis 99Food',
+      canonical_type: 'marketplace_receivable',
+      account_subtype: 'marketplace',
+      account_type: 'other',
+      account_masked: '99FOOD-REC',
+      opening_balance_cents: 0,
+      active: true,
+      created_at: '2026-11-25T00:00:00Z',
+      updated_at: '2026-11-25T00:00:00Z',
+    },
+  ];
+
+  const balances = [
+    {
+      account_id: 'acc-bank',
+      available_cents: 15000,
+      projected_cents: 0,
+      in_transit_cents: 0,
+      blocked_cents: 0,
+      total_managed_cents: 15000,
+      last_movement_at: '2026-11-25T10:00:00Z',
+    },
+    {
+      account_id: 'acc-99food',
+      available_cents: 0,
+      projected_cents: 184388,
+      in_transit_cents: 0,
+      blocked_cents: 0,
+      total_managed_cents: 184388,
+      last_movement_at: '2026-11-25T10:00:00Z',
+    },
+  ];
+
+  const svc = new FinanceLedgerService(
+    makeSupabaseMock({
+      rpc: (fn) => {
+        if (fn === 'compute_finance_account_balances') return { data: balances, error: null };
+        return { data: null, error: null };
+      },
+      from: () => ({
+        select: () => ({
+          eq() { return this; },
+          order() { return this; },
+          then: (res: any) => res({ data: accounts, error: null }),
+        }),
+      }),
+    }),
+  );
+
+  const summary = await svc.listAccounts('t1', 's1');
+  assert.equal(summary.totals.availableCents, 15000);
+  assert.equal(summary.totals.projectedCents, 184388);
+  assert.equal(summary.totals.inTransitCents, 0);
+  assert.equal(summary.ledgerPostingEnabled, false);
+});
+
+test('FinanceRoutingService records explicit issue instead of inventing account when no rule matches', async () => {
+  let upsertedIssue: any = null;
+  const svc = new FinanceRoutingService(
+    makeSupabaseMock({
+      from: (table) => {
+        if (table === 'finance_receipt_routing_rules') {
+          return {
+            select: () => ({
+              eq() { return this; },
+              order() { return this; },
+              then: (res: any) => res({ data: [], error: null }),
+            }),
+          };
+        }
+        if (table === 'finance_routing_issues') {
+          return {
+            upsert: (payload: any) => {
+              upsertedIssue = payload;
+              return {
+                select: () => ({
+                  single: async () => ({ data: { id: 'issue-1' }, error: null }),
+                }),
+              };
+            },
+          };
+        }
+        return {};
+      },
+    }),
+  );
+
+  const res = await svc.resolveDestinationForContext({
+    tenantId: 't1',
+    storeId: 's1',
+    originDomain: 'order_payment_allocation',
+    originEntityId: 'ord-1:1',
+    salesChannel: 'storefront',
+    paymentMethod: 'pix',
+    collectionResponsibility: 'gateway',
+    amountCents: 3500,
+  });
+
+  assert.equal(res.matched, false);
+  assert.equal(res.rule, null);
+  assert.equal(res.issueId, 'issue-1');
+  assert.equal(upsertedIssue.reason_code, 'NO_ROUTING_RULE');
+});
+
+test('OrderProjectionAndProfitabilityService marks missing CMV as unavailable (never 0) and separates announced vs net', async () => {
+  const projections = [
+    {
+      id: 'p1',
+      order_id: 'o1',
+      sales_channel: '99food',
+      delivery_mode: 'marketplace_delivery',
+      competence_date: '2026-11-25',
+      operational_status: 'delivered',
+      payment_timing: 'marketplace_managed',
+      primary_financial_source: 'official_financial_api',
+      has_api_fact: true,
+      has_xlsx_fact: false,
+      revision: 1,
+      cmv_state: 'known',
+      financial_state: 'known',
+      announced_price_cents: 4200,
+      announced_price_state: 'known',
+      effective_gross_sale_cents: 1800,
+      effective_gross_sale_state: 'known',
+      customer_paid_cents: 1800,
+      customer_paid_state: 'known',
+      merchant_discounts_cents: 0,
+      merchant_discounts_state: 'known',
+      marketplace_subsidies_cents: 0,
+      marketplace_subsidies_state: 'known',
+      commission_cents: 300,
+      commission_state: 'known',
+      payment_fees_cents: 0,
+      payment_fees_state: 'known',
+      logistics_costs_cents: 0,
+      logistics_costs_state: 'known',
+      other_adjustments_cents: 0,
+      other_adjustments_state: 'known',
+      estimated_receivable_cents: 1500,
+      estimated_receivable_state: 'known',
+      calculated_receivable_cents: 1500,
+      calculated_receivable_state: 'known',
+      processed_payout_cents: 1500,
+      processed_payout_state: 'known',
+      confirmed_bank_receipt_cents: null,
+      confirmed_bank_receipt_state: 'unavailable',
+      historical_cmv_cents: 700,
+      historical_cmv_state: 'known',
+      contribution_margin_cents: 800,
+      contribution_margin_state: 'known',
+      unrecoverable_cancelled_cmv_cents: null,
+      provenance_json: { orderNumber: 101 },
+      updated_at: '2026-11-25T10:00:00Z',
+    },
+    {
+      id: 'p2',
+      order_id: 'o2',
+      sales_channel: 'storefront',
+      delivery_mode: 'own_delivery',
+      competence_date: '2026-11-25',
+      operational_status: 'delivered',
+      payment_timing: 'immediate_counter',
+      primary_financial_source: 'order_snapshot',
+      has_api_fact: false,
+      has_xlsx_fact: false,
+      revision: 1,
+      cmv_state: 'unavailable',
+      financial_state: 'known',
+      announced_price_cents: 1800,
+      announced_price_state: 'known',
+      effective_gross_sale_cents: 1800,
+      effective_gross_sale_state: 'known',
+      customer_paid_cents: 1800,
+      customer_paid_state: 'known',
+      merchant_discounts_cents: 0,
+      merchant_discounts_state: 'known',
+      marketplace_subsidies_cents: null,
+      marketplace_subsidies_state: 'not_applicable',
+      commission_cents: 0,
+      commission_state: 'not_applicable',
+      payment_fees_cents: 0,
+      payment_fees_state: 'known',
+      logistics_costs_cents: 0,
+      logistics_costs_state: 'known',
+      other_adjustments_cents: 0,
+      other_adjustments_state: 'not_applicable',
+      estimated_receivable_cents: 1800,
+      estimated_receivable_state: 'known',
+      calculated_receivable_cents: 1800,
+      calculated_receivable_state: 'known',
+      processed_payout_cents: 1800,
+      processed_payout_state: 'known',
+      confirmed_bank_receipt_cents: null,
+      confirmed_bank_receipt_state: 'unavailable',
+      historical_cmv_cents: null,
+      historical_cmv_state: 'unavailable',
+      contribution_margin_cents: null,
+      contribution_margin_state: 'unavailable',
+      unrecoverable_cancelled_cmv_cents: null,
+      provenance_json: { orderNumber: 102 },
+      updated_at: '2026-11-25T10:05:00Z',
+    },
+  ];
+
+  const svc = new OrderProjectionAndProfitabilityService(
+    makeSupabaseMock({
+      from: (table) => {
+        if (table === 'stores') {
+          return {
+            select: () => ({
+              eq() { return this; },
+              maybeSingle: async () => ({ data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null }),
+            }),
+          };
+        }
+        if (table === 'order_financial_projections') {
+          return {
+            select: () => ({
+              eq() { return this; },
+              gte() { return this; },
+              lte() { return this; },
+              order() { return this; },
+              limit: async () => ({ data: projections, error: null }),
+            }),
+          };
+        }
+        if (table === 'order_items' || table === 'finance_payables') {
+          return {
+            select: () => ({
+              eq() { return this; },
+              neq() { return this; },
+              gte() { return this; },
+              lte() { return this; },
+              in: async () => ({ data: [], error: null }),
+              then: (res: any) => res({ data: [], error: null }),
+            }),
+          };
+        }
+        return {};
+      },
+    }),
+  );
+
+  const report = await svc.getMultichannelProfitability(
+    't1',
+    's1',
+    { period: 'today', deliveryMode: 'all', limit: 50, offset: 0 },
+    false,
+    new Date('2026-11-25T15:00:00Z'),
+  );
+
+  assert.equal(report.coverage.totalOrdersCount, 2);
+  assert.equal(report.coverage.knownCmvOrdersCount, 1);
+  assert.equal(report.coverage.unavailableCmvOrdersCount, 1);
+  assert.equal(report.coverage.cmvCoveragePercent, 50);
+  assert.equal(report.coverage.isPartial, true);
+
+  const ch99 = report.byChannel.find((c) => c.channel === '99food')!;
+  const chOwn = report.byChannel.find((c) => c.channel === 'storefront')!;
+  assert.equal(ch99.announcedPriceCents, 4200);
+  assert.equal(ch99.netReceivableCents, 1500);
+  assert.equal(ch99.historicalCmvCents, 700);
+  assert.equal(ch99.contributionAfterCmvCents, 800);
+  assert.equal(chOwn.historicalCmvCents, null);
+  assert.equal(chOwn.contributionAfterCmvCents, null);
+});

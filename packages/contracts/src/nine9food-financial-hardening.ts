@@ -116,20 +116,24 @@ export interface Nine9FoodApiVsXlsxComparisonItemDto {
   maxApiRevision: number;
   maxDocRevision: number;
   apiGrossCents: number | null;
+  apiCommissionBaseCents?: number | null;
   apiFeesCents?: number | null;
   apiCommissionCents: number;
   apiRefundCents?: number | null;
   apiAdjustmentCents?: number | null;
   apiNetCents: number;
   xlsxGrossCents: number | null;
+  xlsxCommissionBaseCents?: number | null;
   xlsxFeesCents: number | null;
   xlsxRefundCents?: number | null;
   xlsxAdjustmentCents?: number | null;
   xlsxNetCents: number;
   netDeltaCents: number;
   feesDeltaCents?: number | null;
+  commissionBaseDeltaCents?: number | null;
   missingComponents?: string[];
   ambiguityReason?: string | null;
+  linkDiagnosis?: 'linked' | 'non_order_type5' | 'missing_internal_order' | 'xlsx_only' | null;
   eventAt: string | null;
 }
 

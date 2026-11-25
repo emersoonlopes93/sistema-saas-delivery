@@ -29,6 +29,8 @@ import {
   Nine9FoodFinancialStatusResponse,
   Nine9FoodFinancialSyncRequest,
   Nine9FoodFinancialSyncRunDto,
+  type SelfAuthorizeNine9FoodFinancialInput,
+  type UpdateNine9FoodAutoSyncConfigInput,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { resolveStoreTimezone } from '../../core/utils/timezone.js';
@@ -146,6 +148,7 @@ function toBillEntryDto(row: any): Nine9FoodFinancialBillEntryDto {
     shopPreTipsCents: optionalNum(row.shop_pre_tips_cents),
     freeDeliveryOutcomeCents: optionalNum(row.free_delivery_outcome_cents),
     freeDeliverySubsidyCents: optionalNum(row.free_delivery_subsidy_cents),
+    commissionBaseAmountCents: optionalNum(row.commission_base_amount_cents),
     commissionSubsidyAmountCents: optionalNum(row.commission_subsidy_amount_cents),
     b2pDeliveryAmountCents: optionalNum(row.b2p_delivery_amount_cents),
     payCommissionAmountCents: optionalNum(row.pay_commission_amount_cents),
@@ -289,10 +292,12 @@ function mapRpcError(error: { message?: string; code?: string }): never {
   }
   if (
     msg.includes('financial_entitlement_denied') ||
-    msg.includes('financial_tenant_or_store_inactive')
+    msg.includes('financial_tenant_or_store_inactive') ||
+    msg.includes('financial_connection_emergency_blocked') ||
+    msg.includes('merchant_financial_self_auth_forbidden')
   ) {
     throw new ForbiddenException(
-      'Assinatura/entitlement financeiro ou vínculo ativo da loja indisponível.',
+      'Assinatura/entitlement financeiro, bloqueio de emergência ou permissão insuficiente para ativar/sincronizar.',
     );
   }
   if (msg.includes('integration_connection_not_found')) {
@@ -347,7 +352,7 @@ export class Food99FinancialReconciliationService {
     let query = this.db
       .from('integration_connections')
       .select(
-        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,client_id,financial_provider_shop_id,financial_authorized_environment,financial_authorized_external_store_id,financial_authorized_app_id,financial_authorized_app_shop_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
+        'id,tenant_id,store_id,provider,environment,mode,status,enabled,external_store_id,client_id,financial_provider_shop_id,financial_authorized_environment,financial_authorized_external_store_id,financial_authorized_app_id,financial_authorized_app_shop_id,financial_api_enabled,financial_api_authorized,financial_auth_state,merchant_self_enabled,financial_emergency_blocked,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -440,6 +445,9 @@ export class Food99FinancialReconciliationService {
             operationalEnabled: Boolean(conn.enabled),
             financialApiEnabled: Boolean(conn.financial_api_enabled),
             financialApiAuthorized: Boolean(conn.financial_api_authorized),
+            financialAuthState: (conn.financial_auth_state ?? (conn.financial_api_authorized ? 'authorized' : 'not_enabled')) as any,
+            merchantSelfEnabled: Boolean(conn.merchant_self_enabled),
+            financialEmergencyBlocked: Boolean(conn.financial_emergency_blocked),
             financialContractVersion: conn.financial_contract_version
               ? String(conn.financial_contract_version)
               : null,
@@ -529,6 +537,98 @@ export class Food99FinancialReconciliationService {
       financialContractVersion: updated.financial_contract_version
         ? String(updated.financial_contract_version)
         : null,
+    };
+  }
+
+  async selfAuthorizeConnection(
+    tenantId: string,
+    storeId: string,
+    connectionId: string,
+    actorUserId: string,
+    input: SelfAuthorizeNine9FoodFinancialInput,
+  ) {
+    const conn = await this.resolveConnection(tenantId, storeId, connectionId);
+    if (!conn) {
+      throw new NotFoundException('Conexão 99Food não encontrada para esta loja.');
+    }
+    if (conn.financial_emergency_blocked) {
+      throw new ForbiddenException(
+        'A sincronização financeira desta conexão está temporariamente bloqueada pela governança da plataforma.',
+      );
+    }
+
+    const { appId, appSecret } = this.nine9Food.getPlatformCredentials();
+    if (!appId || !appSecret) {
+      throw new ConflictException(
+        'Credenciais da plataforma 99Food (NINE9FOOD_APP_ID/NINE9FOOD_CLIENT_SECRET) não configuradas no backend.',
+      );
+    }
+
+    const evidence = {
+      method: 'merchant_self_service',
+      mode: conn.mode,
+      environment: conn.environment,
+      externalStoreId: conn.external_store_id ?? null,
+      appId,
+      verifiedAt: new Date().toISOString(),
+    };
+
+    const { data, error } = await this.db.rpc('self_authorize_99food_financial_connection', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_connection_id: connectionId,
+      p_actor_user_id: actorUserId,
+      p_contract_version: input.contractVersion ?? 'v3-self-service',
+      p_provider_shop_id: input.providerShopId?.trim() || null,
+      p_verified_evidence: evidence,
+      p_correlation_id: null,
+    });
+
+    if (error) mapRpcError(error);
+    return data;
+  }
+
+  async updateAutoSyncConfig(
+    tenantId: string,
+    storeId: string,
+    connectionId: string,
+    actorUserId: string,
+    input: UpdateNine9FoodAutoSyncConfigInput,
+  ) {
+    const conn = await this.resolveConnection(tenantId, storeId, connectionId);
+    if (!conn) {
+      throw new NotFoundException('Conexão 99Food não encontrada para esta loja.');
+    }
+
+    const { data, error } = await this.db
+      .from('integration_connections')
+      .update({
+        financial_auto_sync_interval_minutes: input.periodicIntervalMinutes,
+        financial_auto_sync_lookback_days: input.lookbackDays,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', connectionId)
+      .select('id,financial_auto_sync_interval_minutes,financial_auto_sync_lookback_days')
+      .single();
+
+    if (error || !data) {
+      throw new ServiceUnavailableException('Falha ao atualizar configuração de sincronização automática.');
+    }
+
+    await this.db.from('integration_audit_logs').insert({
+      tenant_id: tenantId,
+      store_id: storeId,
+      provider: '99food',
+      actor_user_id: actorUserId,
+      action: 'financial_autosync_config_updated',
+      details: input,
+    });
+
+    return {
+      connectionId: String(data.id),
+      periodicIntervalMinutes: Number(data.financial_auto_sync_interval_minutes),
+      lookbackDays: Number(data.financial_auto_sync_lookback_days),
     };
   }
 
@@ -1410,11 +1510,29 @@ export class Food99FinancialReconciliationService {
         'has_composition_discrepancy.eq.true,provider_status.eq.reconciliation_discrepancy',
       );
     }
-    if (query.startDate) {
-      settleQuery = settleQuery.gte('withdraw_date', query.startDate);
-    }
-    if (query.endDate) {
-      settleQuery = settleQuery.lte('withdraw_date', query.endDate);
+    const settlementScope = query.settlementDateScope ?? 'either';
+    if (query.startDate || query.endDate) {
+      if (settlementScope === 'withdraw_date') {
+        if (query.startDate) settleQuery = settleQuery.gte('withdraw_date', query.startDate);
+        if (query.endDate) settleQuery = settleQuery.lte('withdraw_date', query.endDate);
+      } else if (settlementScope === 'settlement_window') {
+        if (query.startDate) settleQuery = settleQuery.gte('settle_end_date', query.startDate);
+        if (query.endDate) settleQuery = settleQuery.lte('settle_start_date', query.endDate);
+      } else {
+        const wParts: string[] = [];
+        const sParts: string[] = [];
+        if (query.startDate) {
+          wParts.push(`withdraw_date.gte.${query.startDate}`);
+          sParts.push(`settle_end_date.gte.${query.startDate}`);
+        }
+        if (query.endDate) {
+          wParts.push(`withdraw_date.lte.${query.endDate}`);
+          sParts.push(`settle_start_date.lte.${query.endDate}`);
+        }
+        const wExpr = wParts.length > 1 ? `and(${wParts.join(',')})` : wParts[0];
+        const sExpr = sParts.length > 1 ? `and(${sParts.join(',')})` : sParts[0];
+        settleQuery = settleQuery.or(`${wExpr},${sExpr}`);
+      }
     }
 
     const { data: settleRows, count: settleTotalCount, error: settleErr } = await settleQuery;
@@ -1540,6 +1658,7 @@ export class Food99FinancialReconciliationService {
           p_start_date: query.startDate ?? null,
           p_end_date: query.endDate ?? null,
           p_discrepancy_only: Boolean(query.discrepancyOnly),
+          p_settlement_date_scope: settlementScope,
         },
       );
       if (!sumErr && sumData && typeof sumData === 'object') {

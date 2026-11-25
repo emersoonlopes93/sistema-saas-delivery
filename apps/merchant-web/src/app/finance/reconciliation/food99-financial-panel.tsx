@@ -67,7 +67,8 @@ export function Food99FinancialPanel() {
   const canManage = can(Permissions.FINANCE_MANAGE);
 
   const initialDates = React.useMemo(() => defaultDateRange(), []);
-  const [activeTab, setActiveTab] = React.useState<'overview' | 'comparison'>('overview');
+  const [activeTab, setActiveTab] = React.useState<'overview' | 'bills' | 'settlements' | 'comparison' | 'issues' | 'history'>('overview');
+  const [settlementDateScope, setSettlementDateScope] = React.useState<'either' | 'settlement_window' | 'withdraw_date'>('either');
   const [startDate, setStartDate] = React.useState(initialDates.start);
   const [endDate, setEndDate] = React.useState(initialDates.end);
   const [orderTypeFilter, setOrderTypeFilter] = React.useState<string>('all');
@@ -139,6 +140,7 @@ export function Food99FinancialPanel() {
     if (linkFilter === 'linked') qs.set('linkedOnly', 'true');
     if (linkFilter === 'unlinked') qs.set('unlinkedOnly', 'true');
     if (discrepancyOnly) qs.set('discrepancyOnly', 'true');
+    qs.set('settlementDateScope', settlementDateScope);
     qs.set('limit', '50');
     qs.set('offset', String(billOffset));
     qs.set('settlementLimit', '25');
@@ -149,6 +151,8 @@ export function Food99FinancialPanel() {
     if (endDate) cmpQs.set('endDate', endDate);
     cmpQs.set('limit', '50');
     cmpQs.set('offset', String(comparisonOffset));
+
+    const shouldLoadComparison = activeTab === 'comparison' || activeTab === 'issues';
 
     Promise.all([
       apiClient<Nine9FoodFinancialStatusResponse>('/finance/marketplaces/99food/status', {
@@ -167,10 +171,12 @@ export function Food99FinancialPanel() {
         tenantId,
         storeId,
       }),
-      apiClient<Nine9FoodApiVsXlsxComparisonResponse>(
-        `/finance/marketplaces/99food/comparison?${cmpQs.toString()}`,
-        { tenantId, storeId },
-      ),
+      shouldLoadComparison
+        ? apiClient<Nine9FoodApiVsXlsxComparisonResponse>(
+            `/finance/marketplaces/99food/comparison?${cmpQs.toString()}`,
+            { tenantId, storeId },
+          )
+        : Promise.resolve(comparisonData),
     ])
       .then(([st, rec, runs, accounts, cmp]) => {
         if (!active) return;
@@ -205,6 +211,8 @@ export function Food99FinancialPanel() {
     discrepancyOnly,
     billOffset,
     settlementOffset,
+    settlementDateScope,
+    activeTab,
     comparisonOffset,
     reloadSeq,
   ]);
@@ -267,6 +275,30 @@ export function Food99FinancialPanel() {
       setReloadSeq((s) => s + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao atualizar preferência 99Food.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSelfAuthorize() {
+    if (!canManage || !tenantId || !storeId || !statusData?.connection?.connectionId) return;
+    setSubmitting(true);
+    setActionMessage(null);
+    setError(null);
+    try {
+      await apiClient(
+        `/finance/marketplaces/99food/connections/${statusData.connection.connectionId}/self-authorize`,
+        {
+          method: 'POST',
+          tenantId,
+          storeId,
+          body: JSON.stringify({ contractVersion: 'v3-self-service', acknowledgeTerms: true }),
+        },
+      );
+      setActionMessage('Conciliação financeira 99Food auto-ativada com sucesso após validação do vínculo da loja.');
+      setReloadSeq((s) => s + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha na auto-ativação financeira 99Food.');
     } finally {
       setSubmitting(false);
     }
@@ -436,6 +468,17 @@ export function Food99FinancialPanel() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {conn && canManage && !conn.financialApiAuthorized && !conn.financialEmergencyBlocked && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={submitting || !conn.operationalEnabled}
+              onClick={handleSelfAuthorize}
+              data-testid="food99-self-authorize-btn"
+            >
+              Auto-Ativar Financeiro
+            </Button>
+          )}
           {conn && canManage && (
             <Button
               type="button"
@@ -486,7 +529,23 @@ export function Food99FinancialPanel() {
             onClick={() => setActiveTab('overview')}
             data-testid="food99-tab-overview"
           >
-            Demonstrativos & Repasses
+            Visão geral
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'bills' ? 'primary' : 'outline'}
+            onClick={() => setActiveTab('bills')}
+          >
+            Pedidos e lançamentos ({totalBills})
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'settlements' ? 'primary' : 'outline'}
+            onClick={() => setActiveTab('settlements')}
+          >
+            Repasses ({totalSettlements})
           </Button>
           <Button
             type="button"
@@ -495,7 +554,23 @@ export function Food99FinancialPanel() {
             onClick={() => setActiveTab('comparison')}
             data-testid="food99-tab-comparison"
           >
-            Comparativo API × XLSX ({comparisonData?.summary.monetaryDivergenceCount ?? 0} div.)
+            Extratos e comparação ({comparisonData?.summary.monetaryDivergenceCount ?? 0} div.)
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'issues' ? 'primary' : 'outline'}
+            onClick={() => setActiveTab('issues')}
+          >
+            Divergências ({(reconData?.summary.unlinkedOrderCount ?? 0) + (reconData?.summary.discrepancyCount ?? 0)})
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant={activeTab === 'history' ? 'primary' : 'outline'}
+            onClick={() => setActiveTab('history')}
+          >
+            Histórico ({syncRuns.length})
           </Button>
         </div>
 
@@ -565,6 +640,22 @@ export function Food99FinancialPanel() {
               <option value="unlinked">Não vinculados</option>
             </select>
           </label>
+          <label className="flex flex-col gap-1 text-xs font-medium">
+            Janela de Repasses
+            <select
+              className="h-9 rounded-md border bg-background px-2 text-sm"
+              value={settlementDateScope}
+              onChange={(e) => {
+                setSettlementOffset(0);
+                setSettlementDateScope(e.target.value as 'either' | 'settlement_window' | 'withdraw_date');
+              }}
+              data-testid="food99-settlement-scope"
+            >
+              <option value="either">Apuração ou Saque</option>
+              <option value="settlement_window">Período apurado</option>
+              <option value="withdraw_date">Data de saque</option>
+            </select>
+          </label>
           <label className="flex items-center gap-2 pt-5 text-xs font-medium">
             <input
               type="checkbox"
@@ -592,12 +683,12 @@ export function Food99FinancialPanel() {
         {/* KPIs em 5 estágios (agregados no servidor sobre TODOS os registros filtrados) */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="rounded-lg border p-3">
-            <div className="text-xs text-muted-foreground">Total Bruto API</div>
+            <div className="text-xs text-muted-foreground">Bruto / GMV API</div>
             <div className="mt-1 text-lg font-semibold" data-testid="food99-kpi-gross">
-              {formatCentsBRL(reconData?.summary.grossOrderAmountCents ?? 0)}
+              {formatCentsBRL(reconData?.summary.grossSalesCents ?? reconData?.summary.grossOrderAmountCents ?? 0)}
             </div>
             <div className="text-xs text-muted-foreground">
-              {reconData?.summary.billEntryCount ?? 0} lançamentos · {reconData?.summary.linkedOrderCount ?? 0} vinc.
+              Líquido Pedido (orderAmount): {formatCentsBRL(reconData?.summary.grossOrderAmountCents ?? 0)} · {reconData?.summary.billEntryCount ?? 0} lanç.
             </div>
           </div>
           <div className="rounded-lg border p-3">
@@ -641,7 +732,7 @@ export function Food99FinancialPanel() {
           </div>
         </div>
 
-        {activeTab === 'overview' ? (
+        {activeTab === 'overview' || activeTab === 'bills' || activeTab === 'settlements' || activeTab === 'issues' ? (
           <>
             {/* Repasses (Settlements Data) */}
             <div className="space-y-2">
@@ -917,7 +1008,9 @@ export function Food99FinancialPanel() {
                         <th className="p-2">Tipo</th>
                         <th className="p-2">Vínculo</th>
                         <th className="p-2">Day Payment ID</th>
-                        <th className="p-2 text-right">Bruto</th>
+                        <th className="p-2 text-right">Bruto (GMV)</th>
+                        <th className="p-2 text-right">Líquido Pedido</th>
+                        <th className="p-2 text-right">Base Comissão</th>
                         <th className="p-2 text-right">Comissão</th>
                         <th className="p-2 text-right">Líquido API</th>
                         <th className="p-2 text-right">Rev.</th>
@@ -931,11 +1024,17 @@ export function Food99FinancialPanel() {
                           <td className="p-2">{b.orderTypeLabel}</td>
                           <td className="p-2">
                             <Badge variant={b.orderId ? 'default' : 'outline'}>
-                              {b.orderId ? 'Vinculado' : b.orderType === 5 ? 'Não aplicável' : 'Não vinculado'}
+                              {b.orderId ? 'Vinculado' : b.orderType === 5 ? 'Não aplicável (Tipo 5)' : 'Não vinculado'}
                             </Badge>
                           </td>
                           <td className="p-2 font-mono">{b.dayPaymentId}</td>
-                          <td className="p-2 text-right">{formatCentsBRL(b.orderAmountCents)}</td>
+                          <td className="p-2 text-right">{formatCentsBRL(b.gmvCents ?? b.mealOriginalAmountCents ?? b.orderAmountCents)}</td>
+                          <td className="p-2 text-right text-muted-foreground">{formatCentsBRL(b.orderAmountCents)}</td>
+                          <td className="p-2 text-right text-muted-foreground">
+                            {b.commissionBaseAmountCents !== null && b.commissionBaseAmountCents !== undefined
+                              ? formatCentsBRL(b.commissionBaseAmountCents)
+                              : '—'}
+                          </td>
                           <td className="p-2 text-right">{formatCentsBRL(b.commissionAmountCents)}</td>
                           <td className="p-2 text-right font-medium">
                             {formatCentsBRL(b.settlementAmountCents)}
@@ -1057,6 +1156,7 @@ export function Food99FinancialPanel() {
                       <th className="p-2">Pedido Externo</th>
                       <th className="p-2">Status Comparativo</th>
                       <th className="p-2 text-right">Bruto API / XLSX</th>
+                      <th className="p-2 text-right">Base Comissão</th>
                       <th className="p-2 text-right">Taxas API / XLSX</th>
                       <th className="p-2 text-right">Líquido API</th>
                       <th className="p-2 text-right">Líquido XLSX</th>
@@ -1079,6 +1179,10 @@ export function Food99FinancialPanel() {
                           <td className="p-2 text-right">
                             {formatOptionalCentsBRL(item.apiGrossCents)} /{' '}
                             {formatOptionalCentsBRL(item.xlsxGrossCents)}
+                          </td>
+                          <td className="p-2 text-right text-muted-foreground">
+                            {formatOptionalCentsBRL(item.apiCommissionBaseCents)} /{' '}
+                            {formatOptionalCentsBRL(item.xlsxCommissionBaseCents)}
                           </td>
                           <td className="p-2 text-right">
                             {formatOptionalCentsBRL(item.apiFeesCents ?? Math.abs(item.apiCommissionCents))} /{' '}
@@ -1115,7 +1219,7 @@ export function Food99FinancialPanel() {
         )}
 
         {/* Histórico de Sincronizações */}
-        {syncRuns.length > 0 && (
+        {(activeTab === 'overview' || activeTab === 'history') && syncRuns.length > 0 && (
           <div className="space-y-2">
             <h3 className="text-sm font-semibold">Execuções Recentes (Fila Durável)</h3>
             <div className="overflow-x-auto rounded-md border">

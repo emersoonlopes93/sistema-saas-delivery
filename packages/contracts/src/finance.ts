@@ -435,6 +435,15 @@ export interface DreResponse {
     grossMarginPercent: number;
     operatingMarginPercent: number;
     inventoryPurchasesExcludedCents: number;
+    marketplaceFeesCents?: number;
+    gatewayFeesCents?: number;
+    logisticsCostsCents?: number;
+    marketplaceSubsidiesCents?: number;
+    unrecoverableCancelledCmvCents?: number;
+    contributionMarginCents?: number;
+    contributionMarginPercent?: number;
+    financialCoveragePercent?: number;
+    financialIsPartial?: boolean;
   };
   cmvCoverage: {
     eligibleOrdersCount: number;

@@ -18,6 +18,8 @@ import {
   nine9foodFinancialListQuerySchema,
   nine9foodFinancialPreferenceRequestSchema,
   nine9foodFinancialSyncRequestSchema,
+  selfAuthorizeNine9FoodFinancialSchema,
+  updateNine9FoodAutoSyncConfigSchema,
 } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
@@ -179,6 +181,56 @@ export class Food99FinancialController {
       connectionId,
       parsed.data,
       user.id,
+    );
+  }
+
+  @Post('connections/:connectionId/self-authorize')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  async selfAuthorize(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+    @Param('connectionId', ParseUUIDPipe) connectionId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = selfAuthorizeNine9FoodFinancialSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Confirmação inválida para auto-autorização financeira da 99Food.',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.service.selfAuthorizeConnection(
+      tenant.id,
+      store.id,
+      connectionId,
+      user.id,
+      parsed.data,
+    );
+  }
+
+  @Put('connections/:connectionId/auto-sync-config')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  async updateAutoSyncConfig(
+    @CurrentTenant() tenant: any,
+    @CurrentStore() store: any,
+    @CurrentUser() user: any,
+    @Param('connectionId', ParseUUIDPipe) connectionId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = updateNine9FoodAutoSyncConfigSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Configuração inválida de sincronização automática 99Food.',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.service.updateAutoSyncConfig(
+      tenant.id,
+      store.id,
+      connectionId,
+      user.id,
+      parsed.data,
     );
   }
 

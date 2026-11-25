@@ -143,3 +143,8 @@ O shell compartilhado envolve dashboard e catálogo, obtém empresa, lojas e ent
 # Atualização 03A
 
 Pedidos públicos passam exclusivamente pela API NestJS, que recalcula catálogo e preços e chama a RPC transacional; acesso administrativo é protegido por tenant, loja, RBAC e entitlements. Tokens de acompanhamento não retornam dados pessoais.
+
+## Central Financeira, Ledger e Workspaces Especializados (MVP-10.6)
+
+- No `apps/api`, `FinanceModule` incorpora `FinanceLedgerService`, `FinanceRoutingService`, `OrderProjectionAndProfitabilityService` e `FinanceCenterController`, enquanto `IntegrationsModule` expõe auto-autorização financeira self-service da 99Food (`self_authorize_99food_financial_connection`) e `PlatformAdminModule` mantém o controle de bloqueio/revogação de emergência (`admin_set_99food_financial_block`).
+- No `apps/merchant-web`, `/finance/reconciliation` atua como central resumida de navegação, delegando workspaces dedicados por domínio (`/finance/accounts`, `/finance/profitability`, `/finance/reconciliation/own-sales`, `/finance/reconciliation/marketplaces/99food`, `/finance/reconciliation/marketplaces/ifood`, `/finance/reconciliation/gateways/mercadopago`, `/finance/reconciliation/statements`, `/finance/reconciliation/settlements` e `/finance/reconciliation/issues`), com carregamento restrito à página/aba ativa e paginação server-side.

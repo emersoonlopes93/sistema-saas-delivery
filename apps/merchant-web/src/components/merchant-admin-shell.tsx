@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, LayoutDashboard, LifeBuoy, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
+import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, Layers, LayoutDashboard, LifeBuoy, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, Tags, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -50,12 +50,21 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/marketing/loyalty', label: 'Cashback e pontos' },
   { href: '/marketing/coupons', label: 'Cupons' },
   { href: '/marketing', label: 'Marketing e fidelidade' },
-  { href: '/finance/dre', label: 'DRE operacional' },
+  { href: '/finance/profitability', label: 'Rentabilidade multicanal' },
+  { href: '/finance/dre', label: 'DRE gerencial' },
   { href: '/finance/cash-flow', label: 'Fluxo de caixa' },
+  { href: '/finance/reconciliation/marketplaces/99food', label: 'Conciliação 99Food' },
+  { href: '/finance/reconciliation/marketplaces/ifood', label: 'Conciliação iFood' },
+  { href: '/finance/reconciliation/gateways/mercadopago', label: 'Mercado Pago Pix' },
+  { href: '/finance/reconciliation/own-sales', label: 'Vendas próprias' },
+  { href: '/finance/reconciliation/statements', label: 'Demonstrativos XLSX' },
+  { href: '/finance/reconciliation/settlements', label: 'Repasses e confirmações' },
+  { href: '/finance/reconciliation/issues', label: 'Pendências e divergências' },
   { href: '/finance/reconciliation', label: 'Conciliação' },
   { href: '/finance/receivables', label: 'Contas a receber' },
   { href: '/finance/payables', label: 'Contas a pagar' },
-  { href: '/finance', label: 'Resumo financeiro' },
+  { href: '/finance/accounts', label: 'Contas e caixas' },
+  { href: '/finance', label: 'Visão geral financeira' },
   { href: '/inventory', label: 'Estoque e fichas técnicas' },
   { href: '/pos', label: 'PDV de balcão' },
   { href: '/kds', label: 'KDS cozinha' },
@@ -366,11 +375,13 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       title: 'Financeiro',
       items: [
         { href: '/finance', label: 'Visão geral', icon: BarChart3, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/accounts', label: 'Contas e caixas', icon: Wallet, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/cash-flow', label: 'Fluxo de caixa', icon: TrendingUp, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
         { href: '/finance/payables', label: 'Contas a pagar', icon: ArrowUpCircle, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
         { href: '/finance/receivables', label: 'Contas a receber', icon: ArrowDownCircle, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/dre', label: 'DRE gerencial', icon: FileSpreadsheet, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+        { href: '/finance/profitability', label: 'Rentabilidade', icon: Layers, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
         { href: '/finance/reconciliation', label: 'Conciliação', icon: Scale, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-        { href: '/finance/cash-flow', label: 'Fluxo de caixa', icon: TrendingUp, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
-        { href: '/finance/dre', label: 'DRE', icon: FileSpreadsheet, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
       ],
     },
     {

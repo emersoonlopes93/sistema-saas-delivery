@@ -267,6 +267,9 @@ test('FinanceService.getDre calculates revenue without double deductions, preser
             error: null,
           });
         }
+        if (table === 'payment_charges') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
         if (table === 'finance_manual_receivables') {
           return makeQueryBuilder({ data: [], error: null });
         }
@@ -590,7 +593,8 @@ test('FinanceService separates 99Food unknown payments, marketplace online payou
           table === 'finance_payables' ||
           table === 'cash_movements' ||
           table === 'inventory_movements' ||
-          table === 'order_inventory_consumptions'
+          table === 'order_inventory_consumptions' ||
+          table === 'payment_charges'
         ) {
           return makeQueryBuilder({ data: [], error: null });
         }

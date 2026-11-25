@@ -876,12 +876,36 @@ export class MarketplaceStatementsService {
         const components: Array<{
           componentType: string;
           amountCents: number;
+          attachEvidence?: boolean;
         }> = [
           {
             componentType:
               row.documentType === 'Reembolsos de pedido' ? 'refund' : 'demonstrated_payout',
             amountCents: row.orderGainCents,
+            attachEvidence: true,
           },
+          ...(row.documentType === 'Ganhos do pedido'
+            ? [
+                {
+                  componentType: 'gross_sale',
+                  amountCents:
+                    row.grossItemsCents + row.minimumOrderFeeCents + row.storeDeliveryFeeCents,
+                  attachEvidence: true,
+                },
+                {
+                  componentType: 'commission',
+                  amountCents: Math.abs(row.commissionAndDistributionCents),
+                },
+                {
+                  componentType: 'merchant_item_discount',
+                  amountCents: Math.abs(row.storeItemOfferInvestmentCents),
+                },
+                {
+                  componentType: 'platform_item_discount',
+                  amountCents: Math.abs(row.platformItemOfferContributionCents),
+                },
+              ]
+            : []),
           {
             componentType: 'payment_processing_fee',
             amountCents: Math.abs(row.paymentProcessingFeeCents),
@@ -933,6 +957,22 @@ export class MarketplaceStatementsService {
 
           if (revErr) {
             throw new InternalServerErrorException(`Erro ao registrar lançamento: ${revErr.message}`);
+          }
+          if (comp.attachEvidence && revRes?.entryId) {
+            const competenceIso = row.orderDate ? new Date(`${row.orderDate}T12:00:00.000Z`).toISOString() : null;
+            await this.db.rpc('update_marketplace_settlement_entry_evidence', {
+              p_tenant_id: tenantId,
+              p_store_id: storeId,
+              p_entry_id: revRes.entryId,
+              p_evidence_json: {
+                commissionBaseCents: row.commissionBaseCents,
+                grossItemsCents: row.grossItemsCents,
+                minimumOrderFeeCents: row.minimumOrderFeeCents,
+                storeDeliveryFeeCents: row.storeDeliveryFeeCents,
+                documentType: row.documentType,
+              },
+              p_competence_at: competenceIso,
+            });
           }
           if (revRes?.action === 'inserted') importedEntriesCount += 1;
           else if (revRes?.action === 'superseded_revision') supersededRevisionsCount += 1;

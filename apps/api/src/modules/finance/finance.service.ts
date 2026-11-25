@@ -1321,7 +1321,12 @@ export class FinanceService {
 
     const { data: orders, error: ordersError } = await this.db
       .from('orders')
-      .select('id, subtotal_cents, delivery_fee_cents, discount_cents, merchant_funded_discount_cents, total_cents, operational_status, payment_status, created_at')
+      .select(`
+        id, subtotal_cents, delivery_fee_cents, discount_cents, merchant_funded_discount_cents,
+        platform_funded_discount_cents, platform_commission_cents, platform_fee_cents,
+        payment_processing_fee_cents, platform_logistics_cost_cents, platform_adjustments_cents,
+        external_provider, source, total_cents, operational_status, payment_status, created_at
+      `)
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .gte('created_at', range.rangeStartUtc.toISOString())
@@ -1335,7 +1340,13 @@ export class FinanceService {
     let discountsCents = 0;
     let canceledOrdersCents = 0;
     let refundedOrdersCents = 0;
+    let marketplaceFeesCents = 0;
+    let orderPaymentProcessingFeesCents = 0;
+    let logisticsCostsCents = 0;
+    let marketplaceSubsidiesCents = 0;
+    let knownFinancialCount = 0;
     const eligibleOrders: { id: string; totalCents: number }[] = [];
+    const canceledOrderIds: string[] = [];
 
     for (const order of orders ?? []) {
       const orderGross = (order.subtotal_cents ?? 0) + (order.delivery_fee_cents ?? 0);
@@ -1350,15 +1361,65 @@ export class FinanceService {
       if (order.operational_status === 'canceled') {
         // Pedido cancelado deduz exatamente sua receita líquida restante no período
         canceledOrdersCents += Math.max(0, orderGross - orderDiscount);
+        canceledOrderIds.push(order.id);
       } else if (order.payment_status === 'refunded') {
         refundedOrdersCents += Math.max(0, orderGross - orderDiscount);
       } else {
         eligibleOrders.push({ id: order.id, totalCents: order.total_cents ?? 0 });
+        const isMkt = Boolean((order as any).external_provider);
+        const comm = Math.abs(
+          Number((order as any).platform_commission_cents ?? (order as any).platform_fee_cents ?? 0),
+        );
+        const payFee = Math.abs(Number((order as any).payment_processing_fee_cents ?? 0));
+        const logi = Math.abs(Number((order as any).platform_logistics_cost_cents ?? 0));
+        const subs = Math.abs(Number((order as any).platform_funded_discount_cents ?? 0));
+        marketplaceFeesCents += comm;
+        orderPaymentProcessingFeesCents += payFee;
+        logisticsCostsCents += logi;
+        marketplaceSubsidiesCents += subs;
+        if (!isMkt || (order as any).platform_commission_cents !== null || (order as any).platform_fee_cents > 0) {
+          knownFinancialCount += 1;
+        }
       }
     }
 
     const deductionsTotalCents = discountsCents + canceledOrdersCents + refundedOrdersCents;
     const netRevenueCents = grossRevenueCents - deductionsTotalCents;
+
+    // Tarifas reais de gateway Pix (payment_charges) sem duplicar taxas já descontadas no marketplace
+    let gatewayFeesCents = orderPaymentProcessingFeesCents;
+    let unrecoverableCancelledCmvCents = 0;
+    if (eligibleOrders.length > 0) {
+      const eligibleIds = eligibleOrders.map((o) => o.id);
+      const { data: gatewayCharges } = await this.db
+        .from('payment_charges')
+        .select('order_id,gateway_fee_cents')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('order_id', eligibleIds)
+        .in('status', ['confirmed', 'partially_refunded', 'refunded']);
+
+      for (const ch of gatewayCharges ?? []) {
+        if (ch.gateway_fee_cents !== null && ch.gateway_fee_cents !== undefined) {
+          gatewayFeesCents += Math.abs(Number(ch.gateway_fee_cents));
+        }
+      }
+    }
+    if (canceledOrderIds.length > 0) {
+      const canceledIdSet = new Set(canceledOrderIds);
+      const { data: canceledCons } = await this.db
+        .from('order_inventory_consumptions')
+        .select('order_id, total_cost_cents')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('status', 'consumed')
+        .in('order_id', canceledOrderIds);
+      for (const c of canceledCons ?? []) {
+        if (c.order_id && canceledIdSet.has(c.order_id)) {
+          unrecoverableCancelledCmvCents += Number(c.total_cost_cents ?? 0);
+        }
+      }
+    }
 
     // CMV via snapshots históricos persistidos em order_inventory_consumptions
     let cmvCents = 0;
@@ -1465,25 +1526,41 @@ export class FinanceService {
     }
 
     const grossProfitCents = netRevenueCents - cmvCents;
-    const operatingResultCents = grossProfitCents + otherRevenueCents - operatingExpensesCents;
+    const contributionMarginCents =
+      grossProfitCents +
+      marketplaceSubsidiesCents -
+      marketplaceFeesCents -
+      gatewayFeesCents -
+      logisticsCostsCents -
+      unrecoverableCancelledCmvCents;
+    const operatingResultCents =
+      contributionMarginCents + otherRevenueCents - operatingExpensesCents;
 
     const grossMarginPercent =
       netRevenueCents > 0
         ? Math.round((grossProfitCents / netRevenueCents) * 10000) / 100
         : 0;
+    const contributionMarginPercent =
+      netRevenueCents > 0
+        ? Math.round((contributionMarginCents / netRevenueCents) * 10000) / 100
+        : 0;
     const operatingMarginPercent =
       netRevenueCents > 0
         ? Math.round((operatingResultCents / netRevenueCents) * 10000) / 100
         : 0;
+    const financialCoveragePercent =
+      eligibleOrdersCount > 0
+        ? Math.round((knownFinancialCount / eligibleOrdersCount) * 10000) / 100
+        : 100;
 
     return {
       timezone,
       periodStart: range.startDateStr,
       periodEnd: range.endDateStr,
       accountingPolicy:
-        'Competência baseada na data de criação dos pedidos (receita), data de consumo em order_inventory_consumptions (CMV snapshot) e data de competência das despesas. Compras de insumos são excluídas das despesas operacionais para evitar dupla contagem com o CMV.',
+        'Competência baseada na data de criação dos pedidos (receita), data de consumo em order_inventory_consumptions (CMV snapshot), fatos de marketplace/gateway sem dupla dedução e data de competência das despesas. Compras de insumos são excluídas das despesas operacionais.',
       disclaimer:
-        'Demonstrativo gerencial operacional. Não substitui escrituração contábil oficial nem relatório fiscal homologado.',
+        'Demonstrativo gerencial operacional (Margem Bruta, Margem de Contribuição e Resultado Operacional). Não substitui escrituração contábil oficial nem chama margem de contribuição de lucro líquido.',
       dre: {
         grossRevenueCents,
         discountsCents,
@@ -1499,6 +1576,15 @@ export class FinanceService {
         grossMarginPercent,
         operatingMarginPercent,
         inventoryPurchasesExcludedCents,
+        marketplaceFeesCents,
+        gatewayFeesCents,
+        logisticsCostsCents,
+        marketplaceSubsidiesCents,
+        unrecoverableCancelledCmvCents,
+        contributionMarginCents,
+        contributionMarginPercent,
+        financialCoveragePercent,
+        financialIsPartial: knownFinancialCount < eligibleOrdersCount,
       },
       cmvCoverage: {
         eligibleOrdersCount,

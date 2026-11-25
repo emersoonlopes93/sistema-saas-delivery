@@ -102,6 +102,7 @@ export const nine9foodFinancialListQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).max(50000).optional(),
   settlementLimit: z.coerce.number().int().min(1).max(200).optional(),
   settlementOffset: z.coerce.number().int().min(0).max(50000).optional(),
+  settlementDateScope: z.enum(['either', 'withdraw_date', 'settlement_window']).optional(),
   connectionId: z.string().uuid().optional(),
 });
 
@@ -115,6 +116,9 @@ export interface Nine9FoodFinancialConnectionStatusDto {
   operationalEnabled: boolean;
   financialApiEnabled: boolean;
   financialApiAuthorized: boolean;
+  financialAuthState?: 'not_enabled' | 'verifying' | 'authorized' | 'rejected' | 'revoked' | 'blocked';
+  merchantSelfEnabled?: boolean;
+  financialEmergencyBlocked?: boolean;
   financialContractVersion: string | null;
   financialApiAuthorizedAt?: string | null;
   financialApiAuthorizationEvidenceRef?: string | null;
@@ -164,6 +168,7 @@ export interface Nine9FoodFinancialBillEntryDto {
   shopPreTipsCents?: number | null;
   freeDeliveryOutcomeCents?: number | null;
   freeDeliverySubsidyCents?: number | null;
+  commissionBaseAmountCents?: number | null;
   commissionSubsidyAmountCents?: number | null;
   b2pDeliveryAmountCents?: number | null;
   payCommissionAmountCents?: number | null;
