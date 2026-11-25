@@ -545,7 +545,7 @@ export class Food99FinancialReconciliationService {
     storeId: string,
     connectionId: string,
     actorUserId: string,
-    input: SelfAuthorizeNine9FoodFinancialInput,
+    _input: SelfAuthorizeNine9FoodFinancialInput,
   ) {
     const conn = await this.resolveConnection(tenantId, storeId, connectionId);
     if (!conn) {
@@ -564,28 +564,115 @@ export class Food99FinancialReconciliationService {
       );
     }
 
+    // 1. Transição transacional para 'verifying' com validação de vínculo e entitlements
+    const { data: beginData, error: beginErr } = await this.db.rpc(
+      'begin_99food_financial_self_verification',
+      {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_connection_id: connectionId,
+        p_actor_user_id: actorUserId,
+      },
+    );
+    if (beginErr) mapRpcError(beginErr);
+
+    const beginRes = (beginData ?? {}) as {
+      environment: 'sandbox' | 'production';
+      externalStoreId: string;
+      effectiveAppShopId: string;
+    };
+    const env = beginRes.environment === 'production' ? 'production' : 'sandbox';
+    const baseUrl = this.getFinancialBaseUrl(env);
+
+    // 2. Verificação financeira externa controlada em janela mínima [ontem..hoje], pageSize=1
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const yesterdayStr = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+
+    let verified = false;
+    let failureCode: string | null = null;
+    let failureMessage: string | null = null;
+    let checkedItemsCount = 0;
+
+    try {
+      const probe = await this.client.fetchBillDetailPage({
+        credentials: {
+          appId,
+          appSecret,
+          baseUrl,
+          environment: env,
+        },
+        acceptorCode: beginRes.effectiveAppShopId,
+        startDate: yesterdayStr,
+        endDate: todayStr,
+        pageNo: 1,
+        pageSize: 1,
+        timeoutMs: 10_000,
+      });
+      // Resposta HTTP 200 estruturada e sem erro de protocolo (mesmo vazia) comprova acesso financeiro
+      verified = true;
+      checkedItemsCount = probe.items.length;
+    } catch (err: any) {
+      verified = false;
+      failureCode = err?.code ? String(err.code) : 'EXTERNAL_VERIFICATION_FAILED';
+      failureMessage = err?.message
+        ? String(err.message).slice(0, 300)
+        : 'Falha ao validar acesso na Financial API 99Food.';
+    }
+
     const evidence = {
-      method: 'merchant_self_service',
+      method: 'merchant_self_service_external_verified',
       mode: conn.mode,
-      environment: conn.environment,
-      externalStoreId: conn.external_store_id ?? null,
+      environment: env,
+      externalStoreId: beginRes.externalStoreId,
+      effectiveAppShopId: beginRes.effectiveAppShopId,
       appId,
+      contractVersion: 'v3',
+      externalVerified: verified,
+      checkedWindow: `${yesterdayStr}..${todayStr}`,
+      checkedItemsCount,
+      failureCode,
       verifiedAt: new Date().toISOString(),
     };
 
-    const { data, error } = await this.db.rpc('self_authorize_99food_financial_connection', {
-      p_tenant_id: tenantId,
-      p_store_id: storeId,
-      p_connection_id: connectionId,
-      p_actor_user_id: actorUserId,
-      p_contract_version: input.contractVersion ?? 'v3-self-service',
-      p_provider_shop_id: input.providerShopId?.trim() || null,
-      p_verified_evidence: evidence,
-      p_correlation_id: null,
-    });
+    // 3. Revalidação pós-chamada externa + commit atômico ('authorized' ou 'rejected')
+    const { data: completeData, error: completeErr } = await this.db.rpc(
+      'complete_99food_financial_self_verification',
+      {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_connection_id: connectionId,
+        p_actor_user_id: actorUserId,
+        p_expected_environment: beginRes.environment,
+        p_expected_external_store_id: beginRes.externalStoreId,
+        p_expected_app_shop_id: beginRes.effectiveAppShopId,
+        p_app_id: appId,
+        p_verified: verified,
+        p_failure_code: failureCode,
+        p_failure_message: failureMessage,
+        p_verified_evidence: evidence,
+        p_correlation_id: null,
+      },
+    );
 
-    if (error) mapRpcError(error);
-    return data;
+    if (completeErr) {
+      const cMsg = String(completeErr.message ?? '');
+      if (cMsg.includes('identity_changed_during_verification')) {
+        throw new ConflictException(
+          'A identidade ou estado da conexão 99Food mudou durante a verificação externa. Refaça a verificação.',
+        );
+      }
+      mapRpcError(completeErr);
+    }
+
+    if (!verified) {
+      throw new ConflictException(
+        failureMessage ||
+          'A 99Food não confirmou autorização financeira para esta loja. A conexão permanece rejeitada/não autorizada.',
+      );
+    }
+
+    return completeData;
   }
 
   async updateAutoSyncConfig(
@@ -2080,6 +2167,74 @@ export class Food99FinancialReconciliationService {
         throw new BadRequestException('Dados obrigatórios de confirmação bancária inválidos.');
       }
       throw new ServiceUnavailableException(`Erro ao confirmar repasse no banco: ${msg}`);
+    }
+
+    // Se ledger estiver habilitado para a loja e houver conta de recebíveis 99Food, liquida o recebível sem gerar segunda receita
+    if (process.env.FINANCE_LEDGER_POSTING_ENABLED === 'true' && input.confirmedAmountCents > 0) {
+      const { data: policyRow } = await this.db
+        .from('finance_ledger_rollout_policies')
+        .select('ledger_posting_enabled')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .maybeSingle();
+
+      if (!policyRow || policyRow.ledger_posting_enabled !== false) {
+        const { data: recAcc } = await this.db
+          .from('finance_bank_accounts')
+          .select('id')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('canonical_type', 'marketplace_receivable')
+          .eq('active', true)
+          .limit(1)
+          .maybeSingle();
+
+        if (recAcc?.id) {
+          const { error: ledErr } = await this.db.rpc('post_finance_ledger_transaction', {
+            p_tenant_id: tenantId,
+            p_store_id: storeId,
+            p_entry_kind: 'settlement_liquidation',
+            p_origin_domain: 'marketplace_settlement_confirmation',
+            p_origin_entity_id: settlementId,
+            p_from_account_id: recAcc.id,
+            p_to_account_id: input.bankAccountId,
+            p_amount_cents: input.confirmedAmountCents,
+            p_competence_date: input.confirmedDate,
+            p_effective_date: input.confirmedDate,
+            p_reason: `Liquidação bancária repasse 99Food (${input.bankReference.trim()})`,
+            p_reference: input.bankReference.trim(),
+            p_idempotency_key: idempotencyKey,
+            p_request_hash: requestHash,
+            p_actor_user_id: actorId,
+            p_entries: [
+              {
+                accountId: recAcc.id,
+                entrySide: 'credit',
+                amountCents: input.confirmedAmountCents,
+                balanceBucket: 'projected',
+                isRevenueImpact: false,
+                isExpenseImpact: false,
+              },
+              {
+                accountId: input.bankAccountId,
+                entrySide: 'debit',
+                amountCents: input.confirmedAmountCents,
+                balanceBucket: 'available',
+                isRevenueImpact: false,
+                isExpenseImpact: false,
+              },
+            ],
+            p_reversal_of_id: null,
+            p_semantic_key: `mkt_confirm:${settlementId}`,
+            p_allow_negative_balance: false,
+          });
+          if (ledErr) {
+            throw new ServiceUnavailableException(
+              `Confirmação bancária registrada, mas falha ao liquidar recebível no ledger: ${ledErr.message}`,
+            );
+          }
+        }
+      }
     }
 
     return data;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { FinanceLedgerService, isFinanceLedgerPostingEnabled } from './finance-ledger.service.js';
 import { FinanceRoutingService } from './finance-routing.service.js';
 import { OrderProjectionAndProfitabilityService } from './order-projection-and-profitability.service.js';
+import { Food99FinancialReconciliationService } from '../integrations/food99-financial-reconciliation.service.js';
 
 function makeSupabaseMock(handlers: {
   rpc?: (fn: string, params: any) => any;
@@ -103,34 +104,33 @@ test('FinanceLedgerService separates available, projected, in-transit and blocke
 
 test('FinanceRoutingService records explicit issue instead of inventing account when no rule matches', async () => {
   let upsertedIssue: any = null;
-  const svc = new FinanceRoutingService(
-    makeSupabaseMock({
-      from: (table) => {
-        if (table === 'finance_receipt_routing_rules') {
-          return {
-            select: () => ({
-              eq() { return this; },
-              order() { return this; },
-              then: (res: any) => res({ data: [], error: null }),
-            }),
-          };
-        }
-        if (table === 'finance_routing_issues') {
-          return {
-            upsert: (payload: any) => {
-              upsertedIssue = payload;
-              return {
-                select: () => ({
-                  single: async () => ({ data: { id: 'issue-1' }, error: null }),
-                }),
-              };
-            },
-          };
-        }
-        return {};
-      },
-    }),
-  );
+  const supabase = makeSupabaseMock({
+    from: (table) => {
+      if (table === 'finance_receipt_routing_rules') {
+        return {
+          select: () => ({
+            eq() { return this; },
+            order() { return this; },
+            then: (res: any) => res({ data: [], error: null }),
+          }),
+        };
+      }
+      if (table === 'finance_routing_issues') {
+        return {
+          upsert: (payload: any) => {
+            upsertedIssue = payload;
+            return {
+              select: () => ({
+                single: async () => ({ data: { id: 'issue-1' }, error: null }),
+              }),
+            };
+          },
+        };
+      }
+      return {};
+    },
+  });
+  const svc = new FinanceRoutingService(supabase, new FinanceLedgerService(supabase));
 
   const res = await svc.resolveDestinationForContext({
     tenantId: 't1',
@@ -251,6 +251,82 @@ test('OrderProjectionAndProfitabilityService marks missing CMV as unavailable (n
 
   const svc = new OrderProjectionAndProfitabilityService(
     makeSupabaseMock({
+      rpc: (fn) => {
+        if (fn === 'get_profitability_analytics') {
+          return {
+            data: {
+              totalFiltered: 2,
+              limit: 50,
+              offset: 0,
+              coverage: {
+                totalOrdersCount: 2,
+                knownFinancialOrdersCount: 2,
+                estimatedFinancialOrdersCount: 0,
+                unavailableFinancialOrdersCount: 0,
+                knownCmvOrdersCount: 1,
+                unavailableCmvOrdersCount: 1,
+                financialCoveragePercent: 100,
+                cmvCoveragePercent: 50,
+                isPartial: true,
+                warnings: ['1 pedido sem CMV histórico apurado.'],
+              },
+              summary: {
+                ordersCount: 2,
+                announcedPriceTotalCents: 6000,
+                effectiveGrossSaleCents: 3600,
+                netReceivableTotalCents: 3300,
+                confirmedBankReceiptCents: 0,
+                marketplaceCommissionTotalCents: 300,
+                gatewayFeesTotalCents: 0,
+                logisticsCostsTotalCents: 0,
+                merchantDiscountsTotalCents: 0,
+                marketplaceSubsidiesTotalCents: 0,
+                historicalCmvTotalCents: 700,
+                unrecoverableCancelledCmvCents: 0,
+                grossMarginBeforeChannelFeesCents: 2900,
+                contributionMarginAfterCmvCents: 800,
+              },
+              byChannel: [
+                {
+                  channel: '99food',
+                  orders_count: 1,
+                  announced_price_cents: 4200,
+                  effective_gross_sale_cents: 1800,
+                  net_receivable_cents: 1500,
+                  commission_cents: 300,
+                  payment_fees_cents: 0,
+                  logistics_costs_cents: 0,
+                  historical_cmv_cents: 700,
+                  has_known_cmv: true,
+                  contribution_after_cmv_cents: 800,
+                  financial_known_orders_count: 1,
+                  cmv_known_orders_count: 1,
+                },
+                {
+                  channel: 'storefront',
+                  orders_count: 1,
+                  announced_price_cents: 1800,
+                  effective_gross_sale_cents: 1800,
+                  net_receivable_cents: 1800,
+                  commission_cents: 0,
+                  payment_fees_cents: 0,
+                  logistics_costs_cents: 0,
+                  historical_cmv_cents: null,
+                  has_known_cmv: false,
+                  contribution_after_cmv_cents: null,
+                  financial_known_orders_count: 1,
+                  cmv_known_orders_count: 0,
+                },
+              ],
+              byDeliveryMode: [],
+              byProduct: [],
+              orders: projections,
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
       from: (table) => {
         if (table === 'stores') {
           return {
@@ -260,25 +336,13 @@ test('OrderProjectionAndProfitabilityService marks missing CMV as unavailable (n
             }),
           };
         }
-        if (table === 'order_financial_projections') {
-          return {
-            select: () => ({
-              eq() { return this; },
-              gte() { return this; },
-              lte() { return this; },
-              order() { return this; },
-              limit: async () => ({ data: projections, error: null }),
-            }),
-          };
-        }
-        if (table === 'order_items' || table === 'finance_payables') {
+        if (table === 'finance_payables') {
           return {
             select: () => ({
               eq() { return this; },
               neq() { return this; },
               gte() { return this; },
               lte() { return this; },
-              in: async () => ({ data: [], error: null }),
               then: (res: any) => res({ data: [], error: null }),
             }),
           };
@@ -310,4 +374,132 @@ test('OrderProjectionAndProfitabilityService marks missing CMV as unavailable (n
   assert.equal(ch99.contributionAfterCmvCents, 800);
   assert.equal(chOwn.historicalCmvCents, null);
   assert.equal(chOwn.contributionAfterCmvCents, null);
+});
+
+test('FinanceLedgerService blocks transfers, manual movements, and reconciliation adjustments in shadow mode', async () => {
+  const prev = process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  delete process.env.FINANCE_LEDGER_POSTING_ENABLED;
+
+  const svc = new FinanceLedgerService(
+    makeSupabaseMock({
+      from: (table) => {
+        if (table === 'finance_ledger_rollout_policies') {
+          return {
+            select: () => ({
+              eq() { return this; },
+              maybeSingle: async () => ({ data: { ledger_posting_enabled: false }, error: null }),
+            }),
+          };
+        }
+        return {};
+      },
+    }),
+  );
+
+  try {
+    await assert.rejects(
+      () =>
+        svc.postTransfer('t1', 's1', 'u1', {
+          fromAccountId: '11111111-1111-4111-8111-111111111111',
+          toAccountId: '22222222-2222-4222-8222-222222222222',
+          toBucket: 'available',
+          amountCents: 1000,
+          effectiveDate: '2026-11-25',
+          reason: 'Teste sombra',
+          idempotencyKey: '33333333-3333-4333-8333-333333333333',
+        }),
+      /FINANCE_LEDGER_POSTING_ENABLED=false/i,
+    );
+
+    await assert.rejects(
+      () =>
+        svc.postManualMovement('t1', 's1', 'u1', {
+          accountId: '11111111-1111-4111-8111-111111111111',
+          movementType: 'inflow',
+          balanceBucket: 'available',
+          amountCents: 1000,
+          effectiveDate: '2026-11-25',
+          reason: 'Teste sombra',
+          idempotencyKey: '44444444-4444-4444-8444-444444444444',
+        }),
+      /FINANCE_LEDGER_POSTING_ENABLED=false/i,
+    );
+
+    await assert.rejects(
+      () =>
+        svc.reconcileAccountStatement('t1', 's1', 'acc-1', 'u1', {
+          statementDate: '2026-11-25',
+          statementBalanceCents: 5000,
+          createAdjustmentIfDivergent: true,
+          allowNegativeBalance: false,
+          idempotencyKey: '55555555-5555-4555-8555-555555555555',
+        }),
+      /FINANCE_LEDGER_POSTING_ENABLED=false/i,
+    );
+  } finally {
+    if (prev !== undefined) process.env.FINANCE_LEDGER_POSTING_ENABLED = prev;
+  }
+});
+
+test('FinanceRoutingService surfaces RPC errors for immutable posted allocations and unconfirmed courier cash', async () => {
+  const immutableSvc = new FinanceRoutingService(
+    makeSupabaseMock({
+      rpc: () => ({
+        data: null,
+        error: { message: 'ledger_allocation_immutable_after_posting' },
+      }),
+    }),
+    new FinanceLedgerService(makeSupabaseMock({})),
+  );
+
+  await assert.rejects(
+    () =>
+      immutableSvc.upsertOrderPaymentAllocations('t1', 's1', 'ord-1', 'u1', {
+        idempotencyKey: '66666666-6666-4666-8666-666666666666',
+        allocations: [
+          {
+            paymentMethod: 'pix',
+            amountCents: 1000,
+            collectionResponsibility: 'store',
+            receiptModality: 'advance',
+            isAdvancePayment: true,
+            paymentTiming: 'pay_in_advance',
+            paymentConfirmed: true,
+            paymentEvidenceRef: 'PIX-123',
+            courierConfirmed: false,
+          },
+        ],
+      }),
+    /estorno/i,
+  );
+
+  const courierSvc = new FinanceRoutingService(
+    makeSupabaseMock({
+      rpc: () => ({
+        data: null,
+        error: { message: 'courier_confirmation_required_before_collection' },
+      }),
+    }),
+    new FinanceLedgerService(makeSupabaseMock({})),
+  );
+
+  await assert.rejects(
+    () =>
+      courierSvc.upsertOrderPaymentAllocations('t1', 's1', 'ord-1', 'u1', {
+        idempotencyKey: '77777777-7777-4777-8777-777777777777',
+        allocations: [
+          {
+            paymentMethod: 'cash',
+            amountCents: 1000,
+            collectionResponsibility: 'courier',
+            receiptModality: 'on_delivery',
+            isAdvancePayment: false,
+            paymentTiming: 'pay_on_delivery',
+            paymentConfirmed: false,
+            courierConfirmed: false,
+          },
+        ],
+      }),
+    /entregador/i,
+  );
 });

@@ -65,7 +65,8 @@ const sqlAsync = (input) =>
           'finance_ledger_transactions','finance_ledger_entries','finance_account_reconciliations',
           'finance_receipt_routing_rules','finance_routing_issues','order_payment_allocations',
           'courier_settlement_batches','courier_cash_holdings','driver_delivery_payouts',
-          'order_financial_projections','order_financial_projection_revisions','finance_backfill_runs'
+          'order_financial_projections','order_financial_projection_revisions','finance_backfill_runs',
+          'finance_ledger_rollout_policies'
         ] LOOP
           IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = ('public.' || t)::regclass) THEN
             RAISE EXCEPTION 'RLS missing on %', t;
@@ -79,10 +80,17 @@ const sqlAsync = (input) =>
         END LOOP;
 
         FOREACH fn IN ARRAY ARRAY[
-          'public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid)',
+          'public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean)',
           'public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid)',
           'public.compute_finance_account_balances(uuid, uuid)',
+          'public.reconcile_finance_account_statement(uuid, uuid, uuid, date, bigint, boolean, text, uuid, uuid, text, boolean)',
+          'public.upsert_order_payment_allocations_atomic(uuid, uuid, uuid, uuid, jsonb, boolean)',
+          'public.create_driver_delivery_payout_atomic(uuid, uuid, uuid, text, integer, bigint, uuid, text, date, date, text, uuid, uuid, text, boolean, boolean)',
+          'public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb)',
+          'public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer)',
           'public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text)',
+          'public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid)',
+          'public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text)',
           'public.self_authorize_99food_financial_connection(uuid, uuid, uuid, uuid, text, text, jsonb, text)',
           'public.admin_set_99food_financial_block(uuid, boolean, text, uuid, uuid, text)',
           'public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean, text)',
@@ -210,6 +218,55 @@ const sqlAsync = (input) =>
     if (!mutRes.error || !mutRes.stderr.includes('immutable')) {
       throw new Error(`Ledger entry deletion should fail, got: ${mutRes.stderr}`);
     }
+    const postSealInsert = await sqlAsync(`
+      INSERT INTO public.finance_ledger_entries(
+        tenant_id, store_id, transaction_id, account_id, entry_side, amount_cents, balance_bucket, is_revenue_impact
+      ) VALUES (
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301','${txToRev}','${bankAcc}','debit',100,'available',false
+      );
+    `);
+    if (!postSealInsert.error || !postSealInsert.stderr.includes('finance_ledger_transaction_locked')) {
+      throw new Error(`Post-seal service_role insert should fail, got: ${postSealInsert.stderr}`);
+    }
+    const obMut = await sqlAsync(`UPDATE public.finance_bank_accounts SET opening_balance_cents = 999999 WHERE id = '${bankAcc}';`);
+    if (!obMut.error || !obMut.stderr.includes('opening_balance_immutable')) {
+      throw new Error(`Opening balance mutation should fail, got: ${obMut.stderr}`);
+    }
+    const recReclass = await sqlAsync(`UPDATE public.finance_bank_accounts SET canonical_type = 'bank_account' WHERE id = '${rec99Acc}';`);
+    if (!recReclass.error || !recReclass.stderr.includes('account_type_reclassification_forbidden')) {
+      throw new Error(`Receivable->bank reclassification should fail, got: ${recReclass.stderr}`);
+    }
+    // Atomic reconciliation check: effective date excludes future tx + replay idempotent + negative balance guard
+    const recNeg = await sqlAsync(`
+      SELECT public.reconcile_finance_account_statement(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '${bankAcc}'::uuid,'2026-11-21',-500,true,'Teste negativo',NULL,
+        '77777777-7777-4777-8777-777777777710','${'a'.repeat(64)}',false
+      );
+    `);
+    if (!recNeg.error || !recNeg.stderr.includes('negative_balance_not_allowed')) {
+      throw new Error(`Expected negative balance guard in reconciliation, got: ${recNeg.stderr}`);
+    }
+    const recOk1 = JSON.parse(sqlScalar(`
+      SELECT public.reconcile_finance_account_statement(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '${bankAcc}'::uuid,'2026-11-24',12000,true,'Extrato D-1',NULL,
+        '77777777-7777-4777-8777-777777777711','${'b'.repeat(64)}',false
+      )::text;
+    `));
+    if (recOk1.computedBalanceCents !== 10000 || recOk1.differenceCents !== 2000 || !recOk1.adjustmentTransactionId) {
+      throw new Error(`Unexpected reconciliation at effective date 2026-11-24: ${JSON.stringify(recOk1)}`);
+    }
+    const recReplay = JSON.parse(sqlScalar(`
+      SELECT public.reconcile_finance_account_statement(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '${bankAcc}'::uuid,'2026-11-24',12000,true,'Extrato D-1 replay outra chave',NULL,
+        '77777777-7777-4777-8777-777777777712','${'c'.repeat(64)}',false
+      )::text;
+    `));
+    if (!recReplay.replayed || recReplay.adjustmentTransactionId !== recOk1.adjustmentTransactionId) {
+      throw new Error(`Expected replay with same adjustment tx under new idempotency key: ${JSON.stringify(recReplay)}`);
+    }
     sql(`
       SELECT public.reverse_finance_ledger_transaction(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
@@ -331,11 +388,50 @@ const sqlAsync = (input) =>
     const selfOk = JSON.parse(sqlScalar(`
       SELECT public.self_authorize_99food_financial_connection(
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
-        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101','v3-self',NULL,'{"evidenceRef":"audit-ok"}'::jsonb,NULL
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101','v3-self',NULL,'{"externalVerified":true,"evidenceRef":"audit-ok"}'::jsonb,NULL
       )::text;
     `));
     if (!selfOk.financialApiAuthorized || selfOk.financialAuthState !== 'authorized') {
       throw new Error(`Expected self-auth authorized, got ${JSON.stringify(selfOk)}`);
+    }
+    const unverifiedSelf = await sqlAsync(`
+      SELECT public.self_authorize_99food_financial_connection(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101','v3-self',NULL,'{"evidenceRef":"no-external-probe"}'::jsonb,NULL
+      );
+    `);
+    if (!unverifiedSelf.error || !unverifiedSelf.stderr.includes('external_financial_verification_required')) {
+      throw new Error(`Unverified self-auth must fail: ${unverifiedSelf.stderr}`);
+    }
+    const beginVer = JSON.parse(sqlScalar(`
+      SELECT public.begin_99food_financial_self_verification(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101'
+      )::text;
+    `));
+    if (beginVer.financialAuthState !== 'verifying') {
+      throw new Error(`Expected verifying state from begin_99food_financial_self_verification, got ${JSON.stringify(beginVer)}`);
+    }
+    const driftFail = await sqlAsync(`
+      SELECT public.complete_99food_financial_self_verification(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101',
+        'sandbox','999999-wrong','999999-wrong','app-1',true,NULL,NULL,'{}'::jsonb,NULL
+      );
+    `);
+    if (!driftFail.error || !driftFail.stderr.includes('identity_changed_during_verification')) {
+      throw new Error(`Expected identity drift rejection, got: ${driftFail.stderr}`);
+    }
+    const completeOk = JSON.parse(sqlScalar(`
+      SELECT public.complete_99food_financial_self_verification(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '66666666-6666-4666-8666-666666666601','11111111-1111-4111-8111-111111111101',
+        '${beginVer.environment}','${beginVer.externalStoreId}',${beginVer.effectiveAppShopId ? `'${beginVer.effectiveAppShopId}'` : 'NULL'},NULL,
+        true,NULL,NULL,'{"emptyValid":true}'::jsonb,NULL
+      )::text;
+    `));
+    if (!completeOk.financialApiAuthorized || completeOk.financialAuthState !== 'authorized') {
+      throw new Error(`Expected complete_99food_financial_self_verification authorized, got ${JSON.stringify(completeOk)}`);
     }
     sql(`
       SELECT public.admin_set_99food_financial_block(
@@ -354,7 +450,7 @@ const sqlAsync = (input) =>
     }
     console.log('5/7 PASS: Self-service 99Food authorization & Super Admin emergency block verified.');
 
-    // 6. Scale test (>1,200 rows) + EXPLAIN index plan check
+    // 6. Scale test (>=10,500 orders in one store) + SQL analytics & last-page verification
     sql(`
       INSERT INTO public.orders(
         tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
@@ -366,7 +462,7 @@ const sqlAsync = (input) =>
         200 + g, gen_random_uuid(), '${'9'.repeat(64)}',
         'storefront','pickup','Cliente Escala','11999990000',
         1800, 0, 0, 1800, 'pix'
-      FROM generate_series(1, 1200) g;
+      FROM generate_series(1, 10500) g;
 
       INSERT INTO public.order_financial_projections(
         tenant_id, store_id, order_id, sales_channel, delivery_mode, competence_date,
@@ -379,17 +475,19 @@ const sqlAsync = (input) =>
       FROM public.orders
       WHERE order_number >= 201;
     `);
-    const explain = sqlScalar(`
-      EXPLAIN (FORMAT TEXT)
-      SELECT count(*), sum(calculated_receivable_cents)
-      FROM public.order_financial_projections
-      WHERE tenant_id = '22222222-2222-4222-8222-222222222201'
-        AND store_id = '33333333-3333-4333-8333-333333333301'
-        AND competence_date >= '2026-11-01';
-    `);
-    const projCount = sqlScalar(`SELECT count(*) FROM public.order_financial_projections;`);
-    if (Number(projCount) < 1200) throw new Error(`Expected >= 1200 projections, got ${projCount}`);
-    console.log('6/7 PASS: >1,200 projections inserted and aggregated cleanly.');
+    const projCount = Number(sqlScalar(`SELECT count(*) FROM public.order_financial_projections WHERE tenant_id = '22222222-2222-4222-8222-222222222201' AND store_id = '33333333-3333-4333-8333-333333333301';`));
+    const projSum = Number(sqlScalar(`SELECT coalesce(sum(calculated_receivable_cents),0) FROM public.order_financial_projections WHERE tenant_id = '22222222-2222-4222-8222-222222222201' AND store_id = '33333333-3333-4333-8333-333333333301';`));
+    if (projCount < 10500) throw new Error(`Expected >= 10500 projections, got ${projCount}`);
+    const lastPage = JSON.parse(sqlScalar(`
+      SELECT public.get_profitability_analytics(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        '2026-11-01','2026-11-30',NULL,NULL,NULL,50,10450
+      )::text;
+    `));
+    if (Number(lastPage.totalFiltered) !== projCount || Number(lastPage.summary.netReceivableTotalCents) !== projSum || lastPage.orders.length !== 50) {
+      throw new Error(`10.5k scale analytics mismatch: count=${projCount} vs ${lastPage.totalFiltered}, sum=${projSum} vs ${lastPage.summary.netReceivableTotalCents}, pageLen=${lastPage.orders.length}`);
+    }
+    console.log('6/7 PASS: 10,500+ projections aggregated in SQL with exact last-page pagination.');
     console.log('7/7 PASS: All MVP-10.6 PG 17.11 audit invariants succeeded.');
   } finally {
     try { run(['rm', '-f', name]); } catch {}

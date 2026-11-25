@@ -270,6 +270,9 @@ test('FinanceService.getDre calculates revenue without double deductions, preser
         if (table === 'payment_charges') {
           return makeQueryBuilder({ data: [], error: null });
         }
+        if (table === 'order_financial_projections') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
         if (table === 'finance_manual_receivables') {
           return makeQueryBuilder({ data: [], error: null });
         }
@@ -594,7 +597,8 @@ test('FinanceService separates 99Food unknown payments, marketplace online payou
           table === 'cash_movements' ||
           table === 'inventory_movements' ||
           table === 'order_inventory_consumptions' ||
-          table === 'payment_charges'
+          table === 'payment_charges' ||
+          table === 'order_financial_projections'
         ) {
           return makeQueryBuilder({ data: [], error: null });
         }
@@ -826,7 +830,8 @@ test('FinanceService: keeps DRE, CashFlow and Receivables coherent across all 5 
           table === 'finance_manual_receivables' ||
           table === 'finance_payables' ||
           table === 'cash_movements' ||
-          table === 'order_inventory_consumptions'
+          table === 'order_inventory_consumptions' ||
+          table === 'order_financial_projections'
         ) {
           return makeQueryBuilder({ data: [], error: null });
         }
@@ -1098,5 +1103,128 @@ test('FinanceService (MVP-10.4 Fase 2B): protege Contas a Receber contra expecte
   assert.equal(rSettled?.pendingAmountCents, 0);
   assert.equal(rNegative?.receivedAmountCents, -150);
   assert.equal(rNegative?.pendingAmountCents, 0);
+});
+
+test('getDre uses canonical order_financial_projections for Kigula Delivery fixture (GMV vs orderAmount, fees, subsidies, no double-count)', async () => {
+  const kigulaProjections = [
+    {
+      order_id: 'ord-k1',
+      sales_channel: '99food',
+      operational_status: 'delivered',
+      financial_state: 'known',
+      primary_financial_source: 'official_financial_api',
+      effective_gross_sale_cents: 335303,
+      merchant_discounts_cents: 45000,
+      marketplace_subsidies_cents: 12000,
+      commission_cents: 65915,
+      payment_fees_cents: 0,
+      logistics_costs_cents: 40000,
+      calculated_receivable_cents: 184388,
+      historical_cmv_cents: 90000,
+      historical_cmv_state: 'known',
+      unrecoverable_cancelled_cmv_cents: null,
+    },
+    {
+      order_id: 'ord-k2',
+      sales_channel: '99food',
+      operational_status: 'cancelled',
+      financial_state: 'known',
+      primary_financial_source: 'official_financial_api',
+      effective_gross_sale_cents: 0,
+      merchant_discounts_cents: 0,
+      marketplace_subsidies_cents: 0,
+      commission_cents: 0,
+      payment_fees_cents: 0,
+      logistics_costs_cents: 0,
+      calculated_receivable_cents: 0,
+      historical_cmv_cents: null,
+      historical_cmv_state: 'unavailable',
+      unrecoverable_cancelled_cmv_cents: 1500,
+    },
+  ];
+
+  const supabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') return makeQueryBuilder({ data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null });
+        if (table === 'orders') {
+          return makeQueryBuilder({
+            data: [
+              {
+                id: 'ord-k1',
+                status: 'delivered',
+                operational_status: 'delivered',
+                source: '99food',
+                total_cents: 184388,
+                subtotal_cents: 290303,
+                delivery_fee_cents: 40000,
+                discount_cents: 45000,
+                merchant_funded_discount_cents: 45000,
+                platform_funded_discount_cents: 12000,
+                platform_fee_cents: 65915,
+                net_payout_cents: 184388,
+                payment_method: 'platform_online',
+                payment_status: 'paid',
+                created_at: '2026-11-20T15:00:00Z',
+              },
+              {
+                id: 'ord-k2',
+                status: 'cancelled',
+                operational_status: 'canceled',
+                source: '99food',
+                total_cents: 0,
+                subtotal_cents: 0,
+                delivery_fee_cents: 0,
+                discount_cents: 0,
+                merchant_funded_discount_cents: 0,
+                platform_funded_discount_cents: 0,
+                platform_fee_cents: 0,
+                net_payout_cents: 0,
+                payment_method: 'platform_online',
+                payment_status: 'cancelled',
+                created_at: '2026-11-21T15:00:00Z',
+              },
+            ],
+            error: null,
+          });
+        }
+        if (table === 'order_financial_projections') {
+          return makeQueryBuilder({ data: kigulaProjections, error: null });
+        }
+        if (table === 'order_inventory_consumptions') {
+          return makeQueryBuilder({
+            data: [
+              { order_id: 'ord-k1', status: 'consumed', total_cost_cents: 90000 },
+              { order_id: 'ord-k2', status: 'consumed', total_cost_cents: 1500 },
+            ],
+            error: null,
+          });
+        }
+        if (table === 'payment_charges') {
+          return makeQueryBuilder({ data: [{ order_id: 'ord-k1', fee_cents: 9999 }], error: null });
+        }
+        if (table === 'finance_manual_receivables' || table === 'finance_payables') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        throw new Error(`Unexpected table ${table}`);
+      },
+    }),
+  } as any;
+
+  const service = new FinanceService(supabase);
+  const res = await service.getDre(
+    'ten-kigula',
+    'sto-kigula',
+    { period: 'custom', startDate: '2026-11-16', endDate: '2026-11-22' },
+    new Date('2026-11-25T15:00:00Z'),
+  );
+
+  assert.equal(res.dre.grossRevenueCents, 335303);
+  assert.equal(res.dre.discountsCents, 45000);
+  assert.equal(res.dre.marketplaceFeesCents, 65915);
+  assert.equal(res.dre.gatewayFeesCents, 0);
+  assert.equal(res.dre.logisticsCostsCents, 40000);
+  assert.equal(res.dre.cmvCents, 90000);
+  assert.equal(res.dre.unrecoverableCancelledCmvCents, 1500);
 });
 

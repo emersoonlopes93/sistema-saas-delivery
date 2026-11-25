@@ -292,7 +292,7 @@ export function Food99FinancialPanel() {
           method: 'POST',
           tenantId,
           storeId,
-          body: JSON.stringify({ contractVersion: 'v3-self-service', acknowledgeTerms: true }),
+          body: JSON.stringify({ acknowledgeTerms: true }),
         },
       );
       setActionMessage('Conciliação financeira 99Food auto-ativada com sucesso após validação do vínculo da loja.');

@@ -1325,7 +1325,7 @@ export class FinanceService {
         id, subtotal_cents, delivery_fee_cents, discount_cents, merchant_funded_discount_cents,
         platform_funded_discount_cents, platform_commission_cents, platform_fee_cents,
         payment_processing_fee_cents, platform_logistics_cost_cents, platform_adjustments_cents,
-        external_provider, source, total_cents, operational_status, payment_status, created_at
+        external_provider, external_order_id, source, total_cents, operational_status, payment_status, created_at
       `)
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -1334,6 +1334,27 @@ export class FinanceService {
 
     if (ordersError) {
       throw new InternalServerErrorException('Não foi possível consultar pedidos para o DRE');
+    }
+
+    const orderIdsAll = (orders ?? []).map((o: any) => String(o.id));
+    const projByOrderId = new Map<string, any>();
+    if (orderIdsAll.length > 0) {
+      for (let i = 0; i < orderIdsAll.length; i += 200) {
+        const batchIds = orderIdsAll.slice(i, i + 200);
+        const { data: projs } = await this.db
+          .from('order_financial_projections')
+          .select(
+            'order_id,financial_state,announced_price_cents,effective_gross_sale_cents,merchant_discounts_cents,marketplace_subsidies_cents,commission_cents,payment_fees_cents,logistics_costs_cents,calculated_receivable_cents',
+          )
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .in('order_id', batchIds);
+        for (const p of projs ?? []) {
+          if (p?.order_id) {
+            projByOrderId.set(String(p.order_id), p);
+          }
+        }
+      }
     }
 
     let grossRevenueCents = 0;
@@ -1345,16 +1366,25 @@ export class FinanceService {
     let logisticsCostsCents = 0;
     let marketplaceSubsidiesCents = 0;
     let knownFinancialCount = 0;
-    const eligibleOrders: { id: string; totalCents: number }[] = [];
+    const eligibleOrders: { id: string; totalCents: number; hasCanonicalFees: boolean }[] = [];
     const canceledOrderIds: string[] = [];
 
     for (const order of orders ?? []) {
-      const orderGross = (order.subtotal_cents ?? 0) + (order.delivery_fee_cents ?? 0);
+      const proj = projByOrderId.get(String(order.id));
+      const orderGross =
+        proj &&
+        proj.financial_state === 'known' &&
+        proj.effective_gross_sale_cents !== null &&
+        proj.effective_gross_sale_cents !== undefined
+          ? Number(proj.effective_gross_sale_cents)
+          : (order.subtotal_cents ?? 0) + (order.delivery_fee_cents ?? 0);
       const orderDiscount =
-        (order as any).merchant_funded_discount_cents !== null &&
-        (order as any).merchant_funded_discount_cents !== undefined
-          ? Number((order as any).merchant_funded_discount_cents)
-          : (order.discount_cents ?? 0);
+        proj && proj.merchant_discounts_cents !== null && proj.merchant_discounts_cents !== undefined
+          ? Number(proj.merchant_discounts_cents)
+          : (order as any).merchant_funded_discount_cents !== null &&
+              (order as any).merchant_funded_discount_cents !== undefined
+            ? Number((order as any).merchant_funded_discount_cents)
+            : (order.discount_cents ?? 0);
       grossRevenueCents += orderGross;
       discountsCents += orderDiscount;
 
@@ -1365,19 +1395,40 @@ export class FinanceService {
       } else if (order.payment_status === 'refunded') {
         refundedOrdersCents += Math.max(0, orderGross - orderDiscount);
       } else {
-        eligibleOrders.push({ id: order.id, totalCents: order.total_cents ?? 0 });
+        const hasCanonicalProj = Boolean(proj);
+        eligibleOrders.push({
+          id: order.id,
+          totalCents: order.total_cents ?? 0,
+          hasCanonicalFees: Boolean(hasCanonicalProj && proj.payment_fees_cents !== null && proj.payment_fees_cents !== undefined),
+        });
         const isMkt = Boolean((order as any).external_provider);
-        const comm = Math.abs(
-          Number((order as any).platform_commission_cents ?? (order as any).platform_fee_cents ?? 0),
-        );
-        const payFee = Math.abs(Number((order as any).payment_processing_fee_cents ?? 0));
-        const logi = Math.abs(Number((order as any).platform_logistics_cost_cents ?? 0));
-        const subs = Math.abs(Number((order as any).platform_funded_discount_cents ?? 0));
+        const comm =
+          hasCanonicalProj && proj.commission_cents !== null && proj.commission_cents !== undefined
+            ? Math.abs(Number(proj.commission_cents))
+            : Math.abs(
+                Number((order as any).platform_commission_cents ?? (order as any).platform_fee_cents ?? 0),
+              );
+        const payFee =
+          hasCanonicalProj && proj.payment_fees_cents !== null && proj.payment_fees_cents !== undefined
+            ? Math.abs(Number(proj.payment_fees_cents))
+            : Math.abs(Number((order as any).payment_processing_fee_cents ?? 0));
+        const logi =
+          hasCanonicalProj && proj.logistics_costs_cents !== null && proj.logistics_costs_cents !== undefined
+            ? Math.abs(Number(proj.logistics_costs_cents))
+            : Math.abs(Number((order as any).platform_logistics_cost_cents ?? 0));
+        const subs =
+          hasCanonicalProj && proj.marketplace_subsidies_cents !== null && proj.marketplace_subsidies_cents !== undefined
+            ? Math.abs(Number(proj.marketplace_subsidies_cents))
+            : Math.abs(Number((order as any).platform_funded_discount_cents ?? 0));
         marketplaceFeesCents += comm;
         orderPaymentProcessingFeesCents += payFee;
         logisticsCostsCents += logi;
         marketplaceSubsidiesCents += subs;
-        if (!isMkt || (order as any).platform_commission_cents !== null || (order as any).platform_fee_cents > 0) {
+        if (
+          hasCanonicalProj
+            ? proj.financial_state === 'known'
+            : !isMkt || (order as any).platform_commission_cents !== null || Number((order as any).platform_fee_cents ?? 0) > 0
+        ) {
           knownFinancialCount += 1;
         }
       }
@@ -1386,17 +1437,17 @@ export class FinanceService {
     const deductionsTotalCents = discountsCents + canceledOrdersCents + refundedOrdersCents;
     const netRevenueCents = grossRevenueCents - deductionsTotalCents;
 
-    // Tarifas reais de gateway Pix (payment_charges) sem duplicar taxas já descontadas no marketplace
+    // Tarifas reais de gateway Pix (payment_charges) sem duplicar taxas já vindas da projeção canônica
     let gatewayFeesCents = orderPaymentProcessingFeesCents;
     let unrecoverableCancelledCmvCents = 0;
-    if (eligibleOrders.length > 0) {
-      const eligibleIds = eligibleOrders.map((o) => o.id);
+    const ordersNeedingGatewayFees = eligibleOrders.filter((o) => !o.hasCanonicalFees).map((o) => o.id);
+    if (ordersNeedingGatewayFees.length > 0) {
       const { data: gatewayCharges } = await this.db
         .from('payment_charges')
         .select('order_id,gateway_fee_cents')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
-        .in('order_id', eligibleIds)
+        .in('order_id', ordersNeedingGatewayFees)
         .in('status', ['confirmed', 'partially_refunded', 'refunded']);
 
       for (const ch of gatewayCharges ?? []) {

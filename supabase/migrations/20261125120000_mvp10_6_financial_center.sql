@@ -80,6 +80,50 @@ COMMENT ON TABLE public.finance_bank_accounts IS
 CREATE INDEX IF NOT EXISTS finance_bank_accounts_store_type_idx
   ON public.finance_bank_accounts (tenant_id, store_id, canonical_type, active);
 
+CREATE OR REPLACE FUNCTION public.enforce_finance_bank_account_invariants()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_old_group text;
+  v_new_group text;
+BEGIN
+  IF OLD.opening_balance_audited_at IS NOT NULL
+     OR EXISTS (SELECT 1 FROM public.finance_ledger_entries e WHERE e.account_id = OLD.id) THEN
+    IF NEW.opening_balance_cents IS DISTINCT FROM OLD.opening_balance_cents
+       OR NEW.opening_balance_audited_at IS DISTINCT FROM OLD.opening_balance_audited_at
+       OR NEW.opening_balance_audited_by_user_id IS DISTINCT FROM OLD.opening_balance_audited_by_user_id THEN
+      RAISE EXCEPTION 'opening_balance_immutable' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF NEW.canonical_type IS DISTINCT FROM OLD.canonical_type THEN
+    v_old_group := CASE
+      WHEN OLD.canonical_type IN ('cash_register', 'bank_account', 'digital_wallet') THEN 'liquid'
+      WHEN OLD.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable') THEN 'receivable'
+      ELSE 'transit'
+    END;
+    v_new_group := CASE
+      WHEN NEW.canonical_type IN ('cash_register', 'bank_account', 'digital_wallet') THEN 'liquid'
+      WHEN NEW.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable') THEN 'receivable'
+      ELSE 'transit'
+    END;
+    IF v_old_group <> v_new_group THEN
+      RAISE EXCEPTION 'account_type_reclassification_forbidden' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trigger_finance_bank_accounts_invariants ON public.finance_bank_accounts;
+CREATE TRIGGER trigger_finance_bank_accounts_invariants
+  BEFORE UPDATE ON public.finance_bank_accounts
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_finance_bank_account_invariants();
+
 -- ============================================================================
 -- 2. Ledger Financeiro Centralizado, Balanceado e Imutável
 -- ============================================================================
@@ -114,7 +158,9 @@ CREATE TABLE IF NOT EXISTS public.finance_ledger_transactions (
   reason text NOT NULL CHECK (char_length(btrim(reason)) >= 3 AND char_length(reason) <= 500),
   reference text NULL CHECK (reference IS NULL OR char_length(reference) <= 160),
   idempotency_key uuid NOT NULL,
+  semantic_key text NULL CHECK (semantic_key IS NULL OR char_length(btrim(semantic_key)) BETWEEN 3 AND 200),
   request_hash text NOT NULL CHECK (char_length(request_hash) = 64),
+  locked_for_entries boolean NOT NULL DEFAULT false,
   reversal_of_transaction_id uuid NULL,
   reversed_by_transaction_id uuid NULL,
   actor_user_id uuid NULL REFERENCES auth.users(id) ON DELETE SET NULL,
@@ -134,6 +180,10 @@ CREATE TABLE IF NOT EXISTS public.finance_ledger_transactions (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_finance_ledger_single_reversal
   ON public.finance_ledger_transactions (tenant_id, store_id, reversal_of_transaction_id)
   WHERE reversal_of_transaction_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_finance_ledger_semantic_key
+  ON public.finance_ledger_transactions (tenant_id, store_id, semantic_key)
+  WHERE semantic_key IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS finance_ledger_tx_store_eff_idx
   ON public.finance_ledger_transactions (tenant_id, store_id, effective_date DESC, posted_at DESC);
@@ -200,6 +250,17 @@ SET search_path = ''
 AS $$
 BEGIN
   IF TG_OP = 'UPDATE' THEN
+    IF current_setting('pedehub.allow_ledger_lock_seal', true) = '1'
+       AND OLD.locked_for_entries = false
+       AND NEW.locked_for_entries = true
+       AND OLD.status = NEW.status
+       AND OLD.amount_cents = NEW.amount_cents
+       AND OLD.idempotency_key = NEW.idempotency_key
+       AND OLD.semantic_key IS NOT DISTINCT FROM NEW.semantic_key
+       AND OLD.entry_kind = NEW.entry_kind THEN
+      RETURN NEW;
+    END IF;
+
     IF current_setting('pedehub.allow_ledger_status_reversal', true) = '1'
        AND OLD.status = 'posted'
        AND NEW.status = 'reversed'
@@ -216,6 +277,34 @@ BEGIN
   RAISE EXCEPTION 'finance_ledger_transaction_immutable' USING ERRCODE = '42501';
 END;
 $$;
+
+CREATE OR REPLACE FUNCTION public.enforce_finance_ledger_entry_insert_lock()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_locked boolean;
+BEGIN
+  SELECT locked_for_entries INTO v_locked
+  FROM public.finance_ledger_transactions
+  WHERE id = NEW.transaction_id
+    AND tenant_id = NEW.tenant_id
+    AND store_id = NEW.store_id;
+
+  IF NOT FOUND OR v_locked IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'finance_ledger_transaction_locked' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trigger_finance_ledger_entries_block_post_seal ON public.finance_ledger_entries;
+CREATE TRIGGER trigger_finance_ledger_entries_block_post_seal
+  BEFORE INSERT ON public.finance_ledger_entries
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_finance_ledger_entry_insert_lock();
 
 DROP TRIGGER IF EXISTS trigger_finance_ledger_tx_immutable_row ON public.finance_ledger_transactions;
 CREATE TRIGGER trigger_finance_ledger_tx_immutable_row
@@ -397,6 +486,9 @@ CREATE TABLE IF NOT EXISTS public.order_payment_allocations (
   routing_rule_id uuid NULL,
   routing_rule_snapshot jsonb NULL,
   external_reference text NULL CHECK (external_reference IS NULL OR char_length(external_reference) <= 160),
+  payment_confirmed_at timestamptz NULL,
+  payment_evidence_ref text NULL CHECK (payment_evidence_ref IS NULL OR char_length(payment_evidence_ref) <= 200),
+  ledger_transaction_id uuid NULL,
   collected_at timestamptz NULL,
   settled_at timestamptz NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -755,7 +847,9 @@ CREATE OR REPLACE FUNCTION public.post_finance_ledger_transaction(
   p_request_hash text,
   p_actor_user_id uuid,
   p_entries jsonb,
-  p_reversal_of_id uuid DEFAULT NULL
+  p_reversal_of_id uuid DEFAULT NULL,
+  p_semantic_key text DEFAULT NULL,
+  p_allow_negative_balance boolean DEFAULT false
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -767,14 +861,18 @@ DECLARE
   v_now timestamptz;
   v_account_ids uuid[];
   v_locked_count integer;
+  v_inactive_count integer;
   v_item jsonb;
   v_acc_id uuid;
+  v_acc_rec record;
   v_nom_code text;
   v_side text;
   v_amt bigint;
   v_bucket text;
   v_rev_impact boolean;
   v_exp_impact boolean;
+  v_sem_key text := NULLIF(btrim(p_semantic_key), '');
+  v_projected_after bigint;
 BEGIN
   IF p_amount_cents IS NULL OR p_amount_cents <= 0 THEN
     RAISE EXCEPTION 'ledger_invalid_amount' USING ERRCODE = '22023';
@@ -790,12 +888,22 @@ BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(p_tenant_id::text || ':' || p_store_id::text || ':' || p_idempotency_key::text, 0)
   );
+  IF v_sem_key IS NOT NULL THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('sem:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_sem_key, 0)
+    );
+  END IF;
 
   SELECT * INTO v_existing
   FROM public.finance_ledger_transactions
   WHERE tenant_id = p_tenant_id
     AND store_id = p_store_id
-    AND idempotency_key = p_idempotency_key
+    AND (
+      idempotency_key = p_idempotency_key
+      OR (v_sem_key IS NOT NULL AND semantic_key = v_sem_key)
+    )
+  ORDER BY (idempotency_key = p_idempotency_key) DESC
+  LIMIT 1
   FOR UPDATE;
 
   IF FOUND THEN
@@ -825,9 +933,11 @@ BEGIN
   ) q;
 
   IF v_account_ids IS NOT NULL AND array_length(v_account_ids, 1) > 0 THEN
-    SELECT count(*)::integer INTO v_locked_count
+    SELECT count(*)::integer,
+           count(*) FILTER (WHERE active IS DISTINCT FROM true)::integer
+    INTO v_locked_count, v_inactive_count
     FROM (
-      SELECT id
+      SELECT id, active
       FROM public.finance_bank_accounts
       WHERE tenant_id = p_tenant_id
         AND store_id = p_store_id
@@ -839,6 +949,9 @@ BEGIN
     IF v_locked_count <> array_length(v_account_ids, 1) THEN
       RAISE EXCEPTION 'finance_account_not_found_for_store' USING ERRCODE = 'P0002';
     END IF;
+    IF p_entry_kind <> 'refund_reversal' AND p_reversal_of_id IS NULL AND v_inactive_count > 0 THEN
+      RAISE EXCEPTION 'finance_account_archived' USING ERRCODE = 'P0001';
+    END IF;
   END IF;
 
   v_now := clock_timestamp();
@@ -847,12 +960,14 @@ BEGIN
     tenant_id, store_id, entry_kind, status, origin_domain, origin_entity_id,
     from_account_id, to_account_id, amount_cents, currency,
     competence_date, effective_date, reason, reference,
-    idempotency_key, request_hash, reversal_of_transaction_id, actor_user_id, posted_at, created_at
+    idempotency_key, semantic_key, request_hash, locked_for_entries,
+    reversal_of_transaction_id, actor_user_id, posted_at, created_at
   ) VALUES (
     p_tenant_id, p_store_id, p_entry_kind, 'posted', p_origin_domain, p_origin_entity_id,
     p_from_account_id, p_to_account_id, p_amount_cents, 'BRL',
     p_competence_date, p_effective_date, p_reason, p_reference,
-    p_idempotency_key, p_request_hash, p_reversal_of_id, p_actor_user_id, v_now, v_now
+    p_idempotency_key, v_sem_key, p_request_hash, false,
+    p_reversal_of_id, p_actor_user_id, v_now, v_now
   )
   RETURNING id INTO v_tx_id;
 
@@ -866,6 +981,45 @@ BEGIN
     v_rev_impact := COALESCE((v_item->>'isRevenueImpact')::boolean, false);
     v_exp_impact := COALESCE((v_item->>'isExpenseImpact')::boolean, false);
 
+    IF v_acc_id IS NOT NULL THEN
+      SELECT canonical_type, opening_balance_cents INTO v_acc_rec
+      FROM public.finance_bank_accounts
+      WHERE id = v_acc_id AND tenant_id = p_tenant_id AND store_id = p_store_id;
+
+      IF v_acc_rec.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable')
+         AND v_bucket <> 'projected' THEN
+        RAISE EXCEPTION 'incompatible_account_bucket' USING ERRCODE = '22023';
+      END IF;
+      IF v_acc_rec.canonical_type IN ('in_transit', 'courier_cash')
+         AND v_bucket <> 'in_transit' THEN
+        RAISE EXCEPTION 'incompatible_account_bucket' USING ERRCODE = '22023';
+      END IF;
+      IF v_acc_rec.canonical_type IN ('cash_register', 'bank_account', 'digital_wallet')
+         AND v_bucket NOT IN ('available', 'blocked') THEN
+        RAISE EXCEPTION 'incompatible_account_bucket' USING ERRCODE = '22023';
+      END IF;
+
+      IF NOT p_allow_negative_balance
+         AND p_reversal_of_id IS NULL
+         AND v_side = 'credit'
+         AND v_acc_rec.canonical_type IN ('cash_register', 'bank_account', 'digital_wallet')
+         AND v_bucket = 'available' THEN
+        SELECT
+          (CASE WHEN v_bucket = 'available' THEN COALESCE(v_acc_rec.opening_balance_cents, 0) ELSE 0 END)
+          + COALESCE(SUM(e.signed_delta_cents), 0) - v_amt
+        INTO v_projected_after
+        FROM public.finance_ledger_entries e
+        WHERE e.tenant_id = p_tenant_id
+          AND e.store_id = p_store_id
+          AND e.account_id = v_acc_id
+          AND e.balance_bucket = 'available';
+
+        IF v_projected_after < 0 THEN
+          RAISE EXCEPTION 'negative_balance_not_allowed' USING ERRCODE = 'P0001';
+        END IF;
+      END IF;
+    END IF;
+
     INSERT INTO public.finance_ledger_entries (
       tenant_id, store_id, transaction_id, account_id, nominal_code,
       entry_side, amount_cents, signed_delta_cents, balance_bucket,
@@ -877,6 +1031,11 @@ BEGIN
       v_bucket, v_rev_impact, v_exp_impact, v_now
     );
   END LOOP;
+
+  PERFORM set_config('pedehub.allow_ledger_lock_seal', '1', true);
+  UPDATE public.finance_ledger_transactions
+  SET locked_for_entries = true
+  WHERE id = v_tx_id;
 
   RETURN jsonb_build_object(
     'replayed', false,
@@ -979,7 +1138,9 @@ BEGIN
     p_request_hash,
     p_actor_user_id,
     v_rev_entries,
-    v_orig.id
+    v_orig.id,
+    'rev:' || v_orig.id::text,
+    true
   );
 
   v_rev_tx_id := (v_post_res->>'transactionId')::uuid;
@@ -1141,7 +1302,7 @@ BEGIN
       p_settled_date,
       'Prestação de contas entregador: ' || btrim(p_driver_name),
       NULL,
-      gen_random_uuid(),
+      p_idempotency_key,
       p_request_hash,
       p_actor_user_id,
       jsonb_build_array(
@@ -1157,7 +1318,13 @@ BEGIN
           'amountCents', p_received_total_cents,
           'balanceBucket', 'available'
         )
-      )
+      ),
+      NULL,
+      'courier_batch:' || (
+        SELECT string_agg(x::text, ',' ORDER BY x ASC)
+        FROM unnest(p_holding_ids) AS x
+      ),
+      false
     )->>'transactionId')::uuid INTO v_tx_id;
   END IF;
 
@@ -1259,6 +1426,9 @@ BEGIN
   END IF;
   IF NULLIF(btrim(v_conn.external_store_id), '') IS NULL THEN
     RAISE EXCEPTION 'app_shop_id_required' USING ERRCODE = 'P0001';
+  END IF;
+  IF COALESCE(p_verified_evidence->>'externalVerified', 'false') <> 'true' THEN
+    RAISE EXCEPTION 'external_financial_verification_required' USING ERRCODE = 'P0001';
   END IF;
 
   v_app_id := COALESCE(
@@ -1864,6 +2034,15 @@ BEGIN
           OR (p.api_refund_cents IS DISTINCT FROM p.xlsx_refund_cents)
           OR (p.api_adjustment_cents IS DISTINCT FROM p.xlsx_adjustment_cents)
           THEN 'monetary_divergence'
+        WHEN (p.api_gross_cents IS NOT NULL AND p.xlsx_gross_cents IS NULL)
+          OR (p.api_gross_cents IS NULL AND p.xlsx_gross_cents IS NOT NULL)
+          OR (p.api_fees_cents IS NOT NULL AND p.xlsx_fees_cents IS NULL)
+          OR (p.api_fees_cents IS NULL AND p.xlsx_fees_cents IS NOT NULL)
+          OR (p.api_refund_cents IS NOT NULL AND p.xlsx_refund_cents IS NULL)
+          OR (p.api_refund_cents IS NULL AND p.xlsx_refund_cents IS NOT NULL)
+          OR (p.api_adjustment_cents IS NOT NULL AND p.xlsx_adjustment_cents IS NULL)
+          OR (p.api_adjustment_cents IS NULL AND p.xlsx_adjustment_cents IS NOT NULL)
+          THEN 'incomplete_components'
         ELSE 'matched'
       END AS comparison_status,
       (COALESCE(p.api_net_cents, 0) - COALESCE(p.xlsx_net_cents, 0))::bigint AS net_delta_cents,
@@ -1970,15 +2149,1186 @@ BEGIN
 END;
 $$;
 
+-- ============================================================================
+-- 12. Política de Rollout do Ledger por Loja + RPCs Atômicas de Revisão Final
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.finance_ledger_rollout_policies (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL,
+  store_id uuid NOT NULL,
+  ledger_posting_enabled boolean NOT NULL DEFAULT false,
+  allow_manual_in_shadow boolean NOT NULL DEFAULT false,
+  allow_negative_cash_balance boolean NOT NULL DEFAULT false,
+  activated_at timestamptz NULL,
+  activated_by_user_id uuid NULL REFERENCES auth.users(id) ON DELETE SET NULL,
+  notes text NULL CHECK (notes IS NULL OR char_length(notes) <= 500),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE CASCADE,
+  UNIQUE (tenant_id, store_id)
+);
+
+ALTER TABLE public.finance_ledger_rollout_policies ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.finance_ledger_rollout_policies FROM PUBLIC, anon, authenticated;
+GRANT ALL ON public.finance_ledger_rollout_policies TO service_role;
+
+DROP POLICY IF EXISTS finance_ledger_rollout_tenant_select ON public.finance_ledger_rollout_policies;
+CREATE POLICY finance_ledger_rollout_tenant_select ON public.finance_ledger_rollout_policies
+  FOR SELECT TO authenticated USING (private.is_tenant_member(tenant_id));
+
+CREATE OR REPLACE FUNCTION public.reconcile_finance_account_statement(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_account_id uuid,
+  p_statement_date date,
+  p_statement_balance_cents bigint,
+  p_create_adjustment_if_divergent boolean,
+  p_notes text,
+  p_actor_user_id uuid,
+  p_idempotency_key uuid,
+  p_request_hash text,
+  p_allow_negative_balance boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing public.finance_account_reconciliations%ROWTYPE;
+  v_acc public.finance_bank_accounts%ROWTYPE;
+  v_bucket text;
+  v_opening_eff bigint := 0;
+  v_ledger_eff bigint := 0;
+  v_computed_cents bigint;
+  v_diff bigint;
+  v_adj_tx_id uuid := NULL;
+  v_adj_idemp uuid;
+  v_recon_id uuid;
+  v_now timestamptz := clock_timestamp();
+BEGIN
+  IF p_idempotency_key IS NULL THEN
+    RAISE EXCEPTION 'ledger_idempotency_key_required' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('recon:' || p_tenant_id::text || ':' || p_store_id::text || ':' || p_idempotency_key::text, 0)
+  );
+
+  SELECT * INTO v_existing
+  FROM public.finance_account_reconciliations
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND idempotency_key = p_idempotency_key
+  FOR UPDATE;
+
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'replayed', true,
+      'reconciliationId', v_existing.id,
+      'statementBalanceCents', v_existing.statement_balance_cents,
+      'computedBalanceCents', v_existing.computed_balance_cents,
+      'differenceCents', v_existing.difference_cents,
+      'adjustmentTransactionId', v_existing.adjustment_transaction_id
+    );
+  END IF;
+
+  SELECT * INTO v_acc
+  FROM public.finance_bank_accounts
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_account_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance_account_not_found_for_store' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_acc.active IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'finance_account_archived' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT * INTO v_existing
+  FROM public.finance_account_reconciliations
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND account_id = p_account_id
+    AND statement_date = p_statement_date
+    AND statement_balance_cents = p_statement_balance_cents
+    AND difference_cents <> 0
+    AND adjustment_transaction_id IS NOT NULL
+  ORDER BY created_at DESC
+  LIMIT 1
+  FOR UPDATE;
+
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'replayed', true,
+      'reconciliationId', v_existing.id,
+      'statementBalanceCents', v_existing.statement_balance_cents,
+      'computedBalanceCents', v_existing.computed_balance_cents,
+      'differenceCents', v_existing.difference_cents,
+      'adjustmentTransactionId', v_existing.adjustment_transaction_id
+    );
+  END IF;
+
+  v_bucket := CASE
+    WHEN v_acc.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable') THEN 'projected'
+    WHEN v_acc.canonical_type IN ('in_transit', 'courier_cash') THEN 'in_transit'
+    ELSE 'available'
+  END;
+
+  IF NOT p_allow_negative_balance
+     AND v_acc.canonical_type IN ('cash_register', 'bank_account', 'digital_wallet')
+     AND p_statement_balance_cents < 0 THEN
+    RAISE EXCEPTION 'negative_balance_not_allowed' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_acc.opening_balance_audited_at IS NULL
+     OR (v_acc.opening_balance_audited_at AT TIME ZONE 'UTC')::date <= p_statement_date THEN
+    v_opening_eff := COALESCE(v_acc.opening_balance_cents, 0);
+  END IF;
+
+  SELECT COALESCE(SUM(e.signed_delta_cents), 0)::bigint
+  INTO v_ledger_eff
+  FROM public.finance_ledger_entries e
+  JOIN public.finance_ledger_transactions t
+    ON t.id = e.transaction_id
+   AND t.tenant_id = e.tenant_id
+   AND t.store_id = e.store_id
+  WHERE e.tenant_id = p_tenant_id
+    AND e.store_id = p_store_id
+    AND e.account_id = p_account_id
+    AND e.balance_bucket = v_bucket
+    AND t.effective_date <= p_statement_date;
+
+  v_computed_cents := v_opening_eff + v_ledger_eff;
+  v_diff := p_statement_balance_cents - v_computed_cents;
+
+  IF p_create_adjustment_if_divergent AND v_diff <> 0 THEN
+    v_adj_idemp := (
+      substr(md5('adj:' || p_account_id::text || ':' || p_idempotency_key::text), 1, 8) || '-' ||
+      substr(md5('adj:' || p_account_id::text || ':' || p_idempotency_key::text), 9, 4) || '-4' ||
+      substr(md5('adj:' || p_account_id::text || ':' || p_idempotency_key::text), 14, 3) || '-a' ||
+      substr(md5('adj:' || p_account_id::text || ':' || p_idempotency_key::text), 18, 3) || '-' ||
+      substr(md5('adj:' || p_account_id::text || ':' || p_idempotency_key::text), 21, 12)
+    )::uuid;
+
+    SELECT (public.post_finance_ledger_transaction(
+      p_tenant_id,
+      p_store_id,
+      'manual_adjustment',
+      'account_reconciliation',
+      p_account_id::text || ':' || p_statement_date::text,
+      CASE WHEN v_diff > 0 THEN NULL ELSE p_account_id END,
+      CASE WHEN v_diff > 0 THEN p_account_id ELSE NULL END,
+      abs(v_diff),
+      p_statement_date,
+      p_statement_date,
+      'Ajuste de conciliação de extrato (' || p_statement_date::text || '): ' || COALESCE(NULLIF(btrim(p_notes), ''), 'diferença de conferência'),
+      'recon:' || p_account_id::text || ':' || p_statement_date::text,
+      v_adj_idemp,
+      p_request_hash,
+      p_actor_user_id,
+      jsonb_build_array(
+        jsonb_build_object(
+          'accountId', p_account_id,
+          'entrySide', CASE WHEN v_diff > 0 THEN 'debit' ELSE 'credit' END,
+          'amountCents', abs(v_diff),
+          'balanceBucket', v_bucket,
+          'isRevenueImpact', false,
+          'isExpenseImpact', false
+        ),
+        jsonb_build_object(
+          'nominalCode', 'ADJUSTMENT_CONTRA',
+          'entrySide', CASE WHEN v_diff > 0 THEN 'credit' ELSE 'debit' END,
+          'amountCents', abs(v_diff),
+          'balanceBucket', v_bucket,
+          'isRevenueImpact', false,
+          'isExpenseImpact', false
+        )
+      ),
+      NULL,
+      'acct_recon_adj:' || p_account_id::text || ':' || p_idempotency_key::text,
+      p_allow_negative_balance
+    )->>'transactionId')::uuid INTO v_adj_tx_id;
+  END IF;
+
+  INSERT INTO public.finance_account_reconciliations (
+    tenant_id, store_id, account_id, statement_date,
+    statement_balance_cents, computed_balance_cents, difference_cents,
+    adjustment_transaction_id, notes, reconciled_by_user_id, idempotency_key, created_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_account_id, p_statement_date,
+    p_statement_balance_cents, v_computed_cents, v_diff,
+    v_adj_tx_id, NULLIF(btrim(p_notes), ''), p_actor_user_id, p_idempotency_key, v_now
+  )
+  RETURNING id INTO v_recon_id;
+
+  UPDATE public.finance_bank_accounts
+  SET last_reconciled_at = v_now,
+      last_reconciled_balance_cents = p_statement_balance_cents,
+      updated_at = v_now
+  WHERE id = p_account_id
+    AND tenant_id = p_tenant_id
+    AND store_id = p_store_id;
+
+  RETURN jsonb_build_object(
+    'replayed', false,
+    'reconciliationId', v_recon_id,
+    'statementBalanceCents', p_statement_balance_cents,
+    'computedBalanceCents', v_computed_cents,
+    'differenceCents', v_diff,
+    'adjustmentTransactionId', v_adj_tx_id
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.upsert_order_payment_allocations_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_order_id uuid,
+  p_actor_user_id uuid,
+  p_allocations jsonb,
+  p_post_to_ledger boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_existing_posted integer;
+  v_sum bigint := 0;
+  v_idx integer := 0;
+  v_item jsonb;
+  v_alloc_id uuid;
+  v_status text;
+  v_confirmed boolean;
+  v_evidence text;
+  v_routed_acc uuid;
+  v_timing text;
+  v_resp text;
+  v_is_adv boolean;
+  v_amt bigint;
+  v_bucket text;
+  v_tx_id uuid;
+  v_idemp uuid;
+  v_now timestamptz := clock_timestamp();
+  v_result jsonb := '[]'::jsonb;
+BEGIN
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'order_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  SELECT count(*)::integer INTO v_existing_posted
+  FROM public.order_payment_allocations
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND order_id = p_order_id
+    AND ledger_transaction_id IS NOT NULL;
+
+  IF v_existing_posted > 0 THEN
+    RAISE EXCEPTION 'order_allocation_already_posted_to_ledger' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT COALESCE(SUM((x->>'amountCents')::bigint), 0)
+  INTO v_sum
+  FROM jsonb_array_elements(p_allocations) AS x;
+
+  IF v_sum <> v_order.total_cents THEN
+    RAISE EXCEPTION 'order_allocations_sum_mismatch' USING ERRCODE = '22023';
+  END IF;
+
+  DELETE FROM public.order_payment_allocations
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND order_id = p_order_id;
+
+  FOR v_item IN SELECT value FROM jsonb_array_elements(p_allocations)
+  LOOP
+    v_idx := v_idx + 1;
+    v_amt := (v_item->>'amountCents')::bigint;
+    v_is_adv := COALESCE((v_item->>'isAdvancePayment')::boolean, false);
+    v_confirmed := COALESCE((v_item->>'paymentConfirmed')::boolean, false);
+    v_evidence := NULLIF(btrim(v_item->>'paymentEvidenceRef'), '');
+    v_routed_acc := NULLIF(v_item->>'routedAccountId', '')::uuid;
+    v_timing := COALESCE(NULLIF(btrim(v_item->>'paymentTiming'), ''), 'immediate_counter');
+    v_resp := COALESCE(NULLIF(btrim(v_item->>'collectionResponsibility'), ''), 'store');
+
+    -- Nunca considerar pago apenas por isAdvancePayment=true; exige confirmação + evidência
+    IF v_confirmed AND v_evidence IS NOT NULL THEN
+      v_status := 'paid';
+    ELSIF v_resp = 'courier' AND COALESCE((v_item->>'courierConfirmed')::boolean, false) THEN
+      v_status := 'collected_by_courier';
+    ELSE
+      v_status := 'pending';
+    END IF;
+
+    v_tx_id := NULL;
+    INSERT INTO public.order_payment_allocations (
+      tenant_id, store_id, order_id, allocation_index,
+      payment_method, provider_code, amount_cents,
+      collection_responsibility, receipt_modality, payment_timing,
+      is_advance_payment, status, routed_account_id, routing_rule_id,
+      routing_rule_snapshot, external_reference,
+      payment_confirmed_at, payment_evidence_ref, ledger_transaction_id,
+      collected_at, created_at, updated_at
+    ) VALUES (
+      p_tenant_id, p_store_id, p_order_id, v_idx,
+      v_item->>'paymentMethod', NULLIF(btrim(v_item->>'providerCode'), ''), v_amt,
+      v_resp, COALESCE(NULLIF(btrim(v_item->>'receiptModality'), ''), 'immediate'), v_timing,
+      v_is_adv, v_status, v_routed_acc, NULLIF(v_item->>'routingRuleId', '')::uuid,
+      v_item->'routingRuleSnapshot', NULLIF(btrim(v_item->>'externalReference'), ''),
+      CASE WHEN v_status = 'paid' THEN v_now ELSE NULL END,
+      v_evidence,
+      NULL,
+      CASE WHEN v_status = 'collected_by_courier' THEN v_now ELSE NULL END,
+      v_now, v_now
+    )
+    RETURNING id INTO v_alloc_id;
+
+    IF p_post_to_ledger AND v_status = 'paid' AND v_routed_acc IS NOT NULL THEN
+      v_bucket := CASE
+        WHEN v_resp IN ('marketplace', 'gateway') THEN 'projected'
+        ELSE 'available'
+      END;
+      v_idemp := (
+        substr(md5('alloc:' || p_order_id::text || ':' || v_idx::text), 1, 8) || '-' ||
+        substr(md5('alloc:' || p_order_id::text || ':' || v_idx::text), 9, 4) || '-4' ||
+        substr(md5('alloc:' || p_order_id::text || ':' || v_idx::text), 14, 3) || '-a' ||
+        substr(md5('alloc:' || p_order_id::text || ':' || v_idx::text), 18, 3) || '-' ||
+        substr(md5('alloc:' || p_order_id::text || ':' || v_idx::text), 21, 12)
+      )::uuid;
+
+      SELECT (public.post_finance_ledger_transaction(
+        p_tenant_id,
+        p_store_id,
+        CASE WHEN v_is_adv THEN 'customer_advance' ELSE 'sale_revenue' END,
+        'order_payment_allocation',
+        p_order_id::text || ':' || v_idx::text,
+        NULL,
+        v_routed_acc,
+        v_amt,
+        (v_order.created_at AT TIME ZONE 'UTC')::date,
+        (v_now AT TIME ZONE 'UTC')::date,
+        CASE WHEN v_is_adv THEN 'Adiantamento confirmado pedido ' ELSE 'Recebimento confirmado pedido ' END || p_order_id::text || ' (parcela #' || v_idx::text || ')',
+        v_evidence,
+        v_idemp,
+        encode(digest(p_order_id::text || ':' || v_idx::text || ':' || v_amt::text || ':' || v_evidence, 'sha256'), 'hex'),
+        p_actor_user_id,
+        jsonb_build_array(
+          jsonb_build_object(
+            'accountId', v_routed_acc,
+            'entrySide', 'debit',
+            'amountCents', v_amt,
+            'balanceBucket', v_bucket,
+            'isRevenueImpact', NOT v_is_adv,
+            'isExpenseImpact', false
+          ),
+          jsonb_build_object(
+            'nominalCode', CASE WHEN v_is_adv THEN 'CUSTOMER_ADVANCE_LIABILITY' ELSE 'REVENUE_SALES' END,
+            'entrySide', 'credit',
+            'amountCents', v_amt,
+            'balanceBucket', v_bucket,
+            'isRevenueImpact', NOT v_is_adv,
+            'isExpenseImpact', false
+          )
+        ),
+        NULL,
+        'order_alloc:' || p_order_id::text || ':' || v_idx::text || ':' || CASE WHEN v_is_adv THEN 'advance' ELSE 'sale' END,
+        false
+      )->>'transactionId')::uuid INTO v_tx_id;
+
+      UPDATE public.order_payment_allocations
+      SET ledger_transaction_id = v_tx_id
+      WHERE id = v_alloc_id;
+    END IF;
+
+    v_result := v_result || jsonb_build_array(jsonb_build_object(
+      'id', v_alloc_id,
+      'allocationIndex', v_idx,
+      'status', v_status,
+      'amountCents', v_amt,
+      'routedAccountId', v_routed_acc,
+      'ledgerTransactionId', v_tx_id
+    ));
+  END LOOP;
+
+  RETURN jsonb_build_object('orderId', p_order_id, 'allocations', v_result);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.create_driver_delivery_payout_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_driver_user_id uuid,
+  p_driver_name text,
+  p_delivery_run_count integer,
+  p_amount_cents bigint,
+  p_source_account_id uuid,
+  p_payment_method text,
+  p_competence_date date,
+  p_effective_date date,
+  p_notes text,
+  p_actor_user_id uuid,
+  p_idempotency_key uuid,
+  p_request_hash text,
+  p_post_to_ledger boolean DEFAULT false,
+  p_allow_negative_balance boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing public.driver_delivery_payouts%ROWTYPE;
+  v_acc public.finance_bank_accounts%ROWTYPE;
+  v_tx_id uuid := NULL;
+  v_payout_id uuid;
+  v_now timestamptz := clock_timestamp();
+BEGIN
+  IF p_idempotency_key IS NULL THEN
+    RAISE EXCEPTION 'ledger_idempotency_key_required' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('driver_payout:' || p_tenant_id::text || ':' || p_store_id::text || ':' || p_idempotency_key::text, 0)
+  );
+
+  SELECT * INTO v_existing
+  FROM public.driver_delivery_payouts
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND idempotency_key = p_idempotency_key
+  FOR UPDATE;
+
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'replayed', true,
+      'id', v_existing.id,
+      'ledgerTransactionId', v_existing.ledger_transaction_id,
+      'amountCents', v_existing.amount_cents
+    );
+  END IF;
+
+  SELECT * INTO v_acc
+  FROM public.finance_bank_accounts
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_source_account_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_acc.active IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'finance_account_not_found_for_store' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_acc.canonical_type NOT IN ('cash_register', 'bank_account', 'digital_wallet') THEN
+    RAISE EXCEPTION 'incompatible_account_bucket' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_post_to_ledger THEN
+    SELECT (public.post_finance_ledger_transaction(
+      p_tenant_id,
+      p_store_id,
+      'driver_payout',
+      'driver_delivery_payout',
+      p_idempotency_key::text,
+      p_source_account_id,
+      NULL,
+      p_amount_cents,
+      p_competence_date,
+      p_effective_date,
+      'Pagamento entregador ' || btrim(p_driver_name) || ' (' || p_delivery_run_count::text || ' entregas)',
+      NULL,
+      p_idempotency_key,
+      p_request_hash,
+      p_actor_user_id,
+      jsonb_build_array(
+        jsonb_build_object(
+          'accountId', p_source_account_id,
+          'entrySide', 'credit',
+          'amountCents', p_amount_cents,
+          'balanceBucket', 'available',
+          'isRevenueImpact', false,
+          'isExpenseImpact', true
+        ),
+        jsonb_build_object(
+          'nominalCode', 'EXPENSE_OPERATIONAL',
+          'entrySide', 'debit',
+          'amountCents', p_amount_cents,
+          'balanceBucket', 'available',
+          'isRevenueImpact', false,
+          'isExpenseImpact', true
+        )
+      ),
+      NULL,
+      'driver_payout:' || p_tenant_id::text || ':' || p_store_id::text || ':' || p_idempotency_key::text,
+      p_allow_negative_balance
+    )->>'transactionId')::uuid INTO v_tx_id;
+  END IF;
+
+  INSERT INTO public.driver_delivery_payouts (
+    tenant_id, store_id, driver_user_id, driver_name,
+    delivery_run_count, amount_cents, source_account_id, payment_method,
+    competence_date, effective_date, notes, ledger_transaction_id,
+    paid_by_user_id, idempotency_key, created_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_driver_user_id, btrim(p_driver_name),
+    p_delivery_run_count, p_amount_cents, p_source_account_id, p_payment_method,
+    p_competence_date, p_effective_date, NULLIF(btrim(p_notes), ''), v_tx_id,
+    p_actor_user_id, p_idempotency_key, v_now
+  )
+  RETURNING id INTO v_payout_id;
+
+  RETURN jsonb_build_object(
+    'replayed', false,
+    'id', v_payout_id,
+    'ledgerTransactionId', v_tx_id,
+    'amountCents', p_amount_cents
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.upsert_order_financial_projections_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_trigger_source text,
+  p_items jsonb
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_item jsonb;
+  v_order_id uuid;
+  v_existing public.order_financial_projections%ROWTYPE;
+  v_proj_id uuid;
+  v_next_rev integer;
+  v_now timestamptz := clock_timestamp();
+  v_upserted integer := 0;
+BEGIN
+  IF p_items IS NULL OR jsonb_typeof(p_items) <> 'array' THEN
+    RAISE EXCEPTION 'projection_items_array_required' USING ERRCODE = '22023';
+  END IF;
+
+  FOR v_item IN SELECT value FROM jsonb_array_elements(p_items) ORDER BY value->>'order_id' ASC
+  LOOP
+    v_order_id := (v_item->>'order_id')::uuid;
+
+    SELECT * INTO v_existing
+    FROM public.order_financial_projections
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND order_id = v_order_id
+    FOR UPDATE;
+
+    IF FOUND AND v_existing.facts_sha256 = (v_item->>'facts_sha256') THEN
+      CONTINUE;
+    END IF;
+
+    v_next_rev := CASE WHEN FOUND THEN v_existing.revision + 1 ELSE 1 END;
+
+    INSERT INTO public.order_financial_projections (
+      tenant_id, store_id, order_id, sales_channel, delivery_mode, competence_date,
+      operational_status, payment_timing, primary_financial_source, has_api_fact, has_xlsx_fact,
+      revision, cmv_state, financial_state,
+      announced_price_cents, announced_price_state,
+      effective_gross_sale_cents, effective_gross_sale_state,
+      customer_paid_cents, customer_paid_state,
+      merchant_discounts_cents, merchant_discounts_state,
+      marketplace_subsidies_cents, marketplace_subsidies_state,
+      commission_cents, commission_state,
+      payment_fees_cents, payment_fees_state,
+      logistics_costs_cents, logistics_costs_state,
+      other_adjustments_cents, other_adjustments_state,
+      estimated_receivable_cents, estimated_receivable_state,
+      calculated_receivable_cents, calculated_receivable_state,
+      processed_payout_cents, processed_payout_state,
+      confirmed_bank_receipt_cents, confirmed_bank_receipt_state,
+      historical_cmv_cents, historical_cmv_state,
+      contribution_margin_cents, contribution_margin_state,
+      unrecoverable_cancelled_cmv_cents, provenance_json, facts_sha256,
+      created_at, updated_at
+    ) VALUES (
+      p_tenant_id, p_store_id, v_order_id,
+      v_item->>'sales_channel', v_item->>'delivery_mode', (v_item->>'competence_date')::date,
+      v_item->>'operational_status', v_item->>'payment_timing', v_item->>'primary_financial_source',
+      COALESCE((v_item->>'has_api_fact')::boolean, false), COALESCE((v_item->>'has_xlsx_fact')::boolean, false),
+      v_next_rev, v_item->>'cmv_state', v_item->>'financial_state',
+      NULLIF(v_item->>'announced_price_cents', '')::bigint, v_item->>'announced_price_state',
+      NULLIF(v_item->>'effective_gross_sale_cents', '')::bigint, v_item->>'effective_gross_sale_state',
+      NULLIF(v_item->>'customer_paid_cents', '')::bigint, v_item->>'customer_paid_state',
+      NULLIF(v_item->>'merchant_discounts_cents', '')::bigint, v_item->>'merchant_discounts_state',
+      NULLIF(v_item->>'marketplace_subsidies_cents', '')::bigint, v_item->>'marketplace_subsidies_state',
+      NULLIF(v_item->>'commission_cents', '')::bigint, v_item->>'commission_state',
+      NULLIF(v_item->>'payment_fees_cents', '')::bigint, v_item->>'payment_fees_state',
+      NULLIF(v_item->>'logistics_costs_cents', '')::bigint, v_item->>'logistics_costs_state',
+      NULLIF(v_item->>'other_adjustments_cents', '')::bigint, v_item->>'other_adjustments_state',
+      NULLIF(v_item->>'estimated_receivable_cents', '')::bigint, v_item->>'estimated_receivable_state',
+      NULLIF(v_item->>'calculated_receivable_cents', '')::bigint, v_item->>'calculated_receivable_state',
+      NULLIF(v_item->>'processed_payout_cents', '')::bigint, v_item->>'processed_payout_state',
+      NULLIF(v_item->>'confirmed_bank_receipt_cents', '')::bigint, v_item->>'confirmed_bank_receipt_state',
+      NULLIF(v_item->>'historical_cmv_cents', '')::bigint, v_item->>'historical_cmv_state',
+      NULLIF(v_item->>'contribution_margin_cents', '')::bigint, v_item->>'contribution_margin_state',
+      NULLIF(v_item->>'unrecoverable_cancelled_cmv_cents', '')::bigint,
+      v_item->'provenance_json', v_item->>'facts_sha256',
+      v_now, v_now
+    )
+    ON CONFLICT (tenant_id, store_id, order_id) DO UPDATE SET
+      sales_channel = EXCLUDED.sales_channel,
+      delivery_mode = EXCLUDED.delivery_mode,
+      competence_date = EXCLUDED.competence_date,
+      operational_status = EXCLUDED.operational_status,
+      payment_timing = EXCLUDED.payment_timing,
+      primary_financial_source = EXCLUDED.primary_financial_source,
+      has_api_fact = EXCLUDED.has_api_fact,
+      has_xlsx_fact = EXCLUDED.has_xlsx_fact,
+      revision = EXCLUDED.revision,
+      cmv_state = EXCLUDED.cmv_state,
+      financial_state = EXCLUDED.financial_state,
+      announced_price_cents = EXCLUDED.announced_price_cents,
+      announced_price_state = EXCLUDED.announced_price_state,
+      effective_gross_sale_cents = EXCLUDED.effective_gross_sale_cents,
+      effective_gross_sale_state = EXCLUDED.effective_gross_sale_state,
+      customer_paid_cents = EXCLUDED.customer_paid_cents,
+      customer_paid_state = EXCLUDED.customer_paid_state,
+      merchant_discounts_cents = EXCLUDED.merchant_discounts_cents,
+      merchant_discounts_state = EXCLUDED.merchant_discounts_state,
+      marketplace_subsidies_cents = EXCLUDED.marketplace_subsidies_cents,
+      marketplace_subsidies_state = EXCLUDED.marketplace_subsidies_state,
+      commission_cents = EXCLUDED.commission_cents,
+      commission_state = EXCLUDED.commission_state,
+      payment_fees_cents = EXCLUDED.payment_fees_cents,
+      payment_fees_state = EXCLUDED.payment_fees_state,
+      logistics_costs_cents = EXCLUDED.logistics_costs_cents,
+      logistics_costs_state = EXCLUDED.logistics_costs_state,
+      other_adjustments_cents = EXCLUDED.other_adjustments_cents,
+      other_adjustments_state = EXCLUDED.other_adjustments_state,
+      estimated_receivable_cents = EXCLUDED.estimated_receivable_cents,
+      estimated_receivable_state = EXCLUDED.estimated_receivable_state,
+      calculated_receivable_cents = EXCLUDED.calculated_receivable_cents,
+      calculated_receivable_state = EXCLUDED.calculated_receivable_state,
+      processed_payout_cents = EXCLUDED.processed_payout_cents,
+      processed_payout_state = EXCLUDED.processed_payout_state,
+      confirmed_bank_receipt_cents = EXCLUDED.confirmed_bank_receipt_cents,
+      confirmed_bank_receipt_state = EXCLUDED.confirmed_bank_receipt_state,
+      historical_cmv_cents = EXCLUDED.historical_cmv_cents,
+      historical_cmv_state = EXCLUDED.historical_cmv_state,
+      contribution_margin_cents = EXCLUDED.contribution_margin_cents,
+      contribution_margin_state = EXCLUDED.contribution_margin_state,
+      unrecoverable_cancelled_cmv_cents = EXCLUDED.unrecoverable_cancelled_cmv_cents,
+      provenance_json = EXCLUDED.provenance_json,
+      facts_sha256 = EXCLUDED.facts_sha256,
+      updated_at = v_now
+    RETURNING id INTO v_proj_id;
+
+    IF v_next_rev > 1 THEN
+      INSERT INTO public.order_financial_projection_revisions (
+        tenant_id, store_id, projection_id, order_id, revision,
+        trigger_source, previous_facts, next_facts, recorded_at
+      ) VALUES (
+        p_tenant_id, p_store_id, v_proj_id, v_order_id, v_next_rev,
+        COALESCE(NULLIF(btrim(p_trigger_source), ''), 'profitability_refresh'),
+        v_existing.provenance_json,
+        v_item->'facts_snapshot',
+        v_now
+      );
+    END IF;
+
+    v_upserted := v_upserted + 1;
+  END LOOP;
+
+  RETURN jsonb_build_object('upsertedCount', v_upserted);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_profitability_analytics(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_start_date date,
+  p_end_date date,
+  p_channel text DEFAULT NULL,
+  p_delivery_mode text DEFAULT NULL,
+  p_search text DEFAULT NULL,
+  p_limit integer DEFAULT 50,
+  p_offset integer DEFAULT 0
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 50), 1), 100);
+  v_offset integer := GREATEST(COALESCE(p_offset, 0), 0);
+  v_search text := NULLIF(lower(btrim(COALESCE(p_search, ''))), '');
+  v_summary jsonb;
+  v_coverage jsonb;
+  v_by_channel jsonb;
+  v_by_mode jsonb;
+  v_by_product jsonb;
+  v_orders jsonb;
+  v_total_filtered integer := 0;
+BEGIN
+  WITH filtered AS (
+    SELECT p.*
+    FROM public.order_financial_projections p
+    WHERE p.tenant_id = p_tenant_id
+      AND p.store_id = p_store_id
+      AND p.competence_date >= p_start_date
+      AND p.competence_date <= p_end_date
+      AND (p_channel IS NULL OR p_channel = 'all' OR p.sales_channel = p_channel)
+      AND (
+        p_delivery_mode IS NULL OR p_delivery_mode = 'all'
+        OR (p_delivery_mode = 'delivery' AND p.delivery_mode IN ('own_delivery', 'marketplace_delivery', 'delivery'))
+        OR (p_delivery_mode = 'pickup' AND p.delivery_mode = 'pickup')
+        OR (p_delivery_mode NOT IN ('delivery', 'pickup') AND p.delivery_mode = p_delivery_mode)
+      )
+      AND (
+        v_search IS NULL
+        OR lower(COALESCE(p.provenance_json->>'orderNumber', '')) LIKE '%' || v_search || '%'
+        OR lower(p.sales_channel) LIKE '%' || v_search || '%'
+      )
+  ),
+  agg AS (
+    SELECT
+      count(*)::integer AS total_rows,
+      count(*) FILTER (WHERE operational_status <> 'canceled')::integer AS active_orders_count,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known')::integer AS known_cmv_count,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'partial')::integer AS partial_cmv_count,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND cmv_state NOT IN ('known', 'partial'))::integer AS unavailable_cmv_count,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND financial_state = 'known')::integer AS known_fin_count,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND financial_state IN ('estimated', 'partial'))::integer AS est_fin_count,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND financial_state NOT IN ('known', 'estimated', 'partial'))::integer AS unavail_fin_count,
+      COALESCE(SUM(COALESCE(announced_price_cents, 0)) FILTER (WHERE operational_status <> 'canceled'), 0)::bigint AS announced_total,
+      COALESCE(SUM(COALESCE(effective_gross_sale_cents, 0)) FILTER (WHERE operational_status <> 'canceled'), 0)::bigint AS effective_gross_total,
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)), 0)::bigint AS net_receivable_total,
+      COALESCE(SUM(COALESCE(confirmed_bank_receipt_cents, 0)), 0)::bigint AS confirmed_bank_total,
+      COALESCE(SUM(COALESCE(commission_cents, 0)), 0)::bigint AS commission_total,
+      COALESCE(SUM(COALESCE(payment_fees_cents, 0)), 0)::bigint AS payment_fees_total,
+      COALESCE(SUM(COALESCE(logistics_costs_cents, 0)), 0)::bigint AS logistics_total,
+      COALESCE(SUM(COALESCE(merchant_discounts_cents, 0)), 0)::bigint AS merchant_disc_total,
+      COALESCE(SUM(COALESCE(marketplace_subsidies_cents, 0)), 0)::bigint AS subsidies_total,
+      COALESCE(SUM(COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS historical_cmv_total,
+      COALESCE(SUM(COALESCE(unrecoverable_cancelled_cmv_cents, 0)), 0)::bigint AS unrec_cmv_total,
+      COALESCE(SUM(
+        CASE
+          WHEN operational_status <> 'canceled' AND cmv_state = 'known'
+            THEN COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0) - COALESCE(historical_cmv_cents, 0)
+          ELSE 0
+        END
+      ), 0)::bigint AS contribution_total
+    FROM filtered
+  ),
+  channel_agg AS (
+    SELECT
+      sales_channel,
+      count(*) FILTER (WHERE operational_status <> 'canceled')::integer AS orders_count,
+      COALESCE(SUM(COALESCE(announced_price_cents, 0)) FILTER (WHERE operational_status <> 'canceled'), 0)::bigint AS announced_price_cents,
+      COALESCE(SUM(COALESCE(effective_gross_sale_cents, 0)) FILTER (WHERE operational_status <> 'canceled'), 0)::bigint AS effective_gross_sale_cents,
+      COALESCE(SUM(COALESCE(merchant_discounts_cents, 0)), 0)::bigint AS merchant_discounts_cents,
+      COALESCE(SUM(COALESCE(marketplace_subsidies_cents, 0)), 0)::bigint AS marketplace_subsidies_cents,
+      COALESCE(SUM(COALESCE(commission_cents, 0)), 0)::bigint AS commission_cents,
+      COALESCE(SUM(COALESCE(payment_fees_cents, 0)), 0)::bigint AS payment_fees_cents,
+      COALESCE(SUM(COALESCE(logistics_costs_cents, 0)), 0)::bigint AS logistics_costs_cents,
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)), 0)::bigint AS net_receivable_cents,
+      COALESCE(SUM(COALESCE(confirmed_bank_receipt_cents, 0)), 0)::bigint AS confirmed_bank_receipt_cents,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known')::integer AS cmv_known_orders_count,
+      count(*) FILTER (WHERE operational_status <> 'canceled' AND financial_state = 'known')::integer AS financial_known_orders_count,
+      COALESCE(SUM(COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS historical_cmv_cents,
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0) - COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS contribution_after_cmv_cents
+    FROM filtered
+    GROUP BY sales_channel
+  ),
+  mode_agg AS (
+    SELECT
+      delivery_mode,
+      count(*) FILTER (WHERE operational_status <> 'canceled')::integer AS orders_count,
+      COALESCE(SUM(COALESCE(effective_gross_sale_cents, 0)) FILTER (WHERE operational_status <> 'canceled'), 0)::bigint AS effective_gross_sale_cents,
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)), 0)::bigint AS net_receivable_cents,
+      COALESCE(SUM(COALESCE(logistics_costs_cents, 0)), 0)::bigint AS logistics_costs_cents,
+      bool_or(operational_status <> 'canceled' AND cmv_state = 'known') AS has_known_cmv,
+      COALESCE(SUM(COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS historical_cmv_cents,
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0) - COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS contribution_after_cmv_cents
+    FROM filtered
+    GROUP BY delivery_mode
+  ),
+  order_items_enriched AS (
+    SELECT
+      f.order_id,
+      COALESCE(f.calculated_receivable_cents, f.estimated_receivable_cents, 0)::numeric AS order_net,
+      (f.cmv_state = 'known' AND f.historical_cmv_cents IS NOT NULL) AS cmv_known,
+      COALESCE(f.historical_cmv_cents, 0)::numeric AS order_cmv,
+      oi.product_id,
+      oi.product_name,
+      oi.quantity,
+      oi.total_cents AS item_total_cents,
+      pr.category_id,
+      cat.name AS category_name,
+      count(*) OVER (PARTITION BY f.order_id) AS items_in_order,
+      SUM(oi.total_cents) OVER (PARTITION BY f.order_id) AS order_items_sum
+    FROM filtered f
+    JOIN public.order_items oi
+      ON oi.tenant_id = p_tenant_id
+     AND oi.order_id = f.order_id
+    LEFT JOIN public.catalog_products pr ON pr.id = oi.product_id
+    LEFT JOIN public.catalog_categories cat ON cat.id = pr.category_id
+    WHERE f.operational_status <> 'canceled'
+  ),
+  prod_agg AS (
+    SELECT
+      COALESCE(product_id::text, 'unmapped:' || product_name) AS product_id,
+      MAX(product_name) AS product_name,
+      MAX(category_id::text) AS category_id,
+      MAX(category_name) AS category_name,
+      SUM(COALESCE(quantity, 1))::integer AS units_sold,
+      count(*) FILTER (WHERE items_in_order = 1)::integer AS direct_orders_count,
+      count(*) FILTER (WHERE items_in_order > 1)::integer AS multi_item_allocated_orders_count,
+      SUM(COALESCE(item_total_cents, 0))::bigint AS effective_gross_sale_cents,
+      SUM(ROUND(order_net * (CASE WHEN items_in_order = 1 OR order_items_sum <= 0 THEN 1.0 / items_in_order ELSE COALESCE(item_total_cents, 0)::numeric / order_items_sum END)))::bigint AS estimated_net_receivable_cents,
+      SUM(CASE WHEN cmv_known THEN ROUND(order_cmv * (CASE WHEN items_in_order = 1 OR order_items_sum <= 0 THEN 1.0 / items_in_order ELSE COALESCE(item_total_cents, 0)::numeric / order_items_sum END)) ELSE 0 END)::bigint AS historical_cmv_cents,
+      SUM(CASE WHEN cmv_known THEN ROUND(order_net * (CASE WHEN items_in_order = 1 OR order_items_sum <= 0 THEN 1.0 / items_in_order ELSE COALESCE(item_total_cents, 0)::numeric / order_items_sum END)) - ROUND(order_cmv * (CASE WHEN items_in_order = 1 OR order_items_sum <= 0 THEN 1.0 / items_in_order ELSE COALESCE(item_total_cents, 0)::numeric / order_items_sum END)) ELSE 0 END)::bigint AS post_cmv_contribution_cents,
+      count(*) FILTER (WHERE cmv_known)::integer AS cmv_known_count,
+      count(*)::integer AS total_appearances
+    FROM order_items_enriched
+    GROUP BY COALESCE(product_id::text, 'unmapped:' || product_name)
+    ORDER BY effective_gross_sale_cents DESC
+    LIMIT 100
+  ),
+  paged_orders AS (
+    SELECT *
+    FROM filtered
+    ORDER BY competence_date DESC, updated_at DESC, order_id DESC
+    LIMIT v_limit OFFSET v_offset
+  )
+  SELECT
+    agg.total_rows,
+    jsonb_build_object(
+      'ordersCount', agg.active_orders_count,
+      'announcedPriceTotalCents', agg.announced_total,
+      'effectiveGrossSaleCents', agg.effective_gross_total,
+      'netReceivableTotalCents', agg.net_receivable_total,
+      'confirmedBankReceiptCents', agg.confirmed_bank_total,
+      'marketplaceCommissionTotalCents', agg.commission_total,
+      'gatewayFeesTotalCents', agg.payment_fees_total,
+      'logisticsCostsTotalCents', agg.logistics_total,
+      'merchantDiscountsTotalCents', agg.merchant_disc_total,
+      'marketplaceSubsidiesTotalCents', agg.subsidies_total,
+      'historicalCmvTotalCents', agg.historical_cmv_total,
+      'unrecoverableCancelledCmvCents', agg.unrec_cmv_total,
+      'grossMarginBeforeChannelFeesCents', (agg.effective_gross_total - agg.historical_cmv_total),
+      'contributionMarginAfterCmvCents', agg.contribution_total
+    ),
+    jsonb_build_object(
+      'totalOrdersCount', agg.active_orders_count,
+      'knownCmvOrdersCount', agg.known_cmv_count,
+      'partialCmvOrdersCount', agg.partial_cmv_count,
+      'unavailableCmvOrdersCount', agg.unavailable_cmv_count,
+      'cmvCoveragePercent', CASE WHEN agg.active_orders_count > 0 THEN ROUND((agg.known_cmv_count::numeric / agg.active_orders_count) * 100)::integer ELSE 100 END,
+      'knownFinancialOrdersCount', agg.known_fin_count,
+      'estimatedFinancialOrdersCount', agg.est_fin_count,
+      'unavailableFinancialOrdersCount', agg.unavail_fin_count,
+      'financialCoveragePercent', CASE WHEN agg.active_orders_count > 0 THEN ROUND(((agg.known_fin_count + agg.est_fin_count)::numeric / agg.active_orders_count) * 100)::integer ELSE 100 END,
+      'isPartial', (agg.unavailable_cmv_count > 0 OR agg.unavail_fin_count > 0)
+    ),
+    COALESCE((SELECT jsonb_agg(to_jsonb(channel_agg)) FROM channel_agg), '[]'::jsonb),
+    COALESCE((SELECT jsonb_agg(to_jsonb(mode_agg)) FROM mode_agg), '[]'::jsonb),
+    COALESCE((SELECT jsonb_agg(to_jsonb(prod_agg)) FROM prod_agg), '[]'::jsonb),
+    COALESCE((SELECT jsonb_agg(to_jsonb(paged_orders)) FROM paged_orders), '[]'::jsonb)
+  INTO v_total_filtered, v_summary, v_coverage, v_by_channel, v_by_mode, v_by_product, v_orders
+  FROM agg;
+
+  RETURN jsonb_build_object(
+    'totalFiltered', v_total_filtered,
+    'summary', v_summary,
+    'coverage', v_coverage,
+    'byChannel', v_by_channel,
+    'byDeliveryMode', v_by_mode,
+    'byProduct', v_by_product,
+    'orders', v_orders,
+    'limit', v_limit,
+    'offset', v_offset
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.begin_99food_financial_self_verification(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_connection_id uuid,
+  p_actor_user_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_member record;
+  v_conn public.integration_connections%ROWTYPE;
+  v_app_shop_id text;
+  v_now timestamptz;
+BEGIN
+  SELECT tm.id, r.code AS role_code INTO v_member
+  FROM public.tenant_memberships tm
+  JOIN public.roles r ON r.id = tm.role_id
+  WHERE tm.tenant_id = p_tenant_id
+    AND tm.user_id = p_actor_user_id
+    AND tm.status = 'active'
+  FOR SHARE OF tm;
+
+  IF NOT FOUND OR v_member.role_code NOT IN ('owner', 'admin', 'manager') THEN
+    RAISE EXCEPTION 'merchant_financial_self_auth_forbidden' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT * INTO v_conn
+  FROM public.integration_connections
+  WHERE id = p_connection_id
+    AND tenant_id = p_tenant_id
+    AND store_id = p_store_id
+  FOR UPDATE;
+
+  v_now := clock_timestamp();
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'integration_connection_not_found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_conn.provider <> '99food' THEN
+    RAISE EXCEPTION 'invalid_integration_provider' USING ERRCODE = '22023';
+  END IF;
+  IF v_conn.financial_emergency_blocked THEN
+    RAISE EXCEPTION 'financial_connection_emergency_blocked' USING ERRCODE = '42501';
+  END IF;
+  IF v_conn.status <> 'connected' OR v_conn.enabled IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'authorization_not_ready' USING ERRCODE = 'P0001';
+  END IF;
+  IF NULLIF(btrim(v_conn.external_store_id), '') IS NULL THEN
+    RAISE EXCEPTION 'app_shop_id_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_app_shop_id := public.resolve_99food_effective_app_shop_id(v_conn);
+  IF v_app_shop_id IS NULL THEN
+    RAISE EXCEPTION 'financial_app_shop_id_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM public.assert_99food_financial_entitlements(v_conn.tenant_id, v_conn.store_id, v_now);
+
+  PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
+  UPDATE public.integration_connections
+  SET financial_auth_state = 'verifying',
+      financial_api_authorized = false,
+      updated_at = v_now
+  WHERE id = v_conn.id;
+
+  RETURN jsonb_build_object(
+    'connectionId', v_conn.id,
+    'environment', v_conn.environment,
+    'externalStoreId', v_conn.external_store_id,
+    'effectiveAppShopId', v_app_shop_id,
+    'financialAuthState', 'verifying'
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.complete_99food_financial_self_verification(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_connection_id uuid,
+  p_actor_user_id uuid,
+  p_expected_environment text,
+  p_expected_external_store_id text,
+  p_expected_app_shop_id text,
+  p_app_id text,
+  p_verified boolean,
+  p_failure_code text DEFAULT NULL,
+  p_failure_message text DEFAULT NULL,
+  p_verified_evidence jsonb DEFAULT '{}'::jsonb,
+  p_correlation_id text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_conn public.integration_connections%ROWTYPE;
+  v_current_app_shop_id text;
+  v_now timestamptz;
+  v_evidence_ref text;
+  v_before jsonb;
+  v_after jsonb;
+BEGIN
+  SELECT * INTO v_conn
+  FROM public.integration_connections
+  WHERE id = p_connection_id
+    AND tenant_id = p_tenant_id
+    AND store_id = p_store_id
+  FOR UPDATE;
+
+  v_now := clock_timestamp();
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'integration_connection_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  v_current_app_shop_id := public.resolve_99food_effective_app_shop_id(v_conn);
+  v_before := jsonb_build_object(
+    'financialApiAuthorized', v_conn.financial_api_authorized,
+    'financialAuthState', v_conn.financial_auth_state,
+    'environment', v_conn.environment,
+    'externalStoreId', v_conn.external_store_id
+  );
+
+  IF v_conn.financial_emergency_blocked THEN
+    PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
+    UPDATE public.integration_connections
+    SET financial_api_authorized = false,
+        financial_api_enabled = false,
+        financial_auth_state = 'blocked',
+        updated_at = v_now
+    WHERE id = v_conn.id;
+    RAISE EXCEPTION 'financial_connection_emergency_blocked' USING ERRCODE = '42501';
+  END IF;
+
+  IF v_conn.status <> 'connected'
+     OR v_conn.enabled IS DISTINCT FROM true
+     OR v_conn.environment IS DISTINCT FROM p_expected_environment
+     OR v_conn.external_store_id IS DISTINCT FROM p_expected_external_store_id
+     OR v_current_app_shop_id IS DISTINCT FROM p_expected_app_shop_id
+     OR v_conn.financial_auth_state <> 'verifying' THEN
+    PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
+    UPDATE public.integration_connections
+    SET financial_api_authorized = false,
+        financial_auth_state = 'rejected',
+        financial_last_error = 'Identidade ou estado da conexão alterado durante verificação financeira externa.',
+        financial_last_error_at = v_now,
+        updated_at = v_now
+    WHERE id = v_conn.id;
+    RAISE EXCEPTION 'identity_changed_during_verification' USING ERRCODE = '40001';
+  END IF;
+
+  IF NOT p_verified THEN
+    PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
+    UPDATE public.integration_connections
+    SET financial_api_authorized = false,
+        financial_auth_state = 'rejected',
+        financial_verified_evidence = COALESCE(p_verified_evidence, '{}'::jsonb),
+        financial_last_error = COALESCE(NULLIF(btrim(p_failure_message), ''), 'Verificação financeira externa recusada.'),
+        financial_last_error_at = v_now,
+        updated_at = v_now
+    WHERE id = v_conn.id;
+
+    INSERT INTO public.marketplace_financial_authorizations (
+      tenant_id, store_id, connection_id, provider, action, contract_version,
+      authorized_environment, authorized_external_store_id, authorized_app_id, authorized_app_shop_id,
+      external_evidence_ref, reason, actor_platform_user_id, actor_auth_user_id,
+      correlation_id, previous_state, new_state, created_at
+    ) VALUES (
+      v_conn.tenant_id, v_conn.store_id, v_conn.id, '99food', 'self_rejected',
+      'v3', v_conn.environment, v_conn.external_store_id, p_app_id, v_current_app_shop_id,
+      COALESCE(NULLIF(btrim(p_failure_code), ''), 'EXTERNAL_CHECK_FAILED'),
+      COALESCE(NULLIF(btrim(p_failure_message), ''), 'Verificação financeira externa recusada pela 99Food.'),
+      NULL, p_actor_user_id, NULLIF(btrim(p_correlation_id), ''),
+      v_before,
+      jsonb_build_object('financialApiAuthorized', false, 'financialAuthState', 'rejected', 'failureCode', p_failure_code),
+      v_now
+    );
+
+    RETURN jsonb_build_object(
+      'connectionId', v_conn.id,
+      'financialApiAuthorized', false,
+      'financialAuthState', 'rejected',
+      'failureCode', p_failure_code,
+      'failureMessage', p_failure_message
+    );
+  END IF;
+
+  PERFORM public.assert_99food_financial_entitlements(v_conn.tenant_id, v_conn.store_id, v_now);
+
+  v_evidence_ref := COALESCE(
+    NULLIF(btrim(p_verified_evidence->>'evidenceRef'), ''),
+    'self-verified:' || to_char(v_now, 'YYYYMMDDHH24MISS')
+  );
+
+  PERFORM set_config('pedehub.skip_fin_deauth_trigger', '1', true);
+  UPDATE public.integration_connections
+  SET financial_api_authorized = true,
+      financial_api_enabled = true,
+      financial_auth_state = 'authorized',
+      merchant_self_enabled = true,
+      financial_contract_version = 'v3',
+      financial_authorized_environment = v_conn.environment,
+      financial_authorized_external_store_id = v_conn.external_store_id,
+      financial_authorized_app_id = p_app_id,
+      financial_authorized_app_shop_id = v_current_app_shop_id,
+      financial_api_authorized_at = v_now,
+      financial_api_authorization_evidence_ref = v_evidence_ref,
+      financial_verified_evidence = COALESCE(p_verified_evidence, '{}'::jsonb),
+      financial_api_revoked_at = NULL,
+      financial_api_revocation_reason = NULL,
+      financial_last_error = NULL,
+      updated_at = v_now
+  WHERE id = v_conn.id;
+
+  v_after := jsonb_build_object(
+    'financialApiAuthorized', true,
+    'financialAuthState', 'authorized',
+    'financialApiEnabled', true,
+    'merchantSelfEnabled', true,
+    'authorizedEnvironment', v_conn.environment,
+    'authorizedExternalStoreId', v_conn.external_store_id,
+    'authorizedAppId', p_app_id,
+    'authorizedAppShopId', v_current_app_shop_id,
+    'authorizedAt', v_now
+  );
+
+  INSERT INTO public.marketplace_financial_authorizations (
+    tenant_id, store_id, connection_id, provider, action, contract_version,
+    authorized_environment, authorized_external_store_id, authorized_app_id, authorized_app_shop_id,
+    external_evidence_ref, reason, actor_platform_user_id, actor_auth_user_id,
+    correlation_id, previous_state, new_state, created_at
+  ) VALUES (
+    v_conn.tenant_id, v_conn.store_id, v_conn.id, '99food', 'self_authorized',
+    'v3', v_conn.environment, v_conn.external_store_id, p_app_id, v_current_app_shop_id,
+    v_evidence_ref,
+    'Auto-ativação financeira comprovada por verificação externa controlada da Financial API 99Food.',
+    NULL, p_actor_user_id, NULLIF(btrim(p_correlation_id), ''),
+    v_before, v_after, v_now
+  );
+
+  RETURN jsonb_build_object(
+    'connectionId', v_conn.id,
+    'financialApiAuthorized', true,
+    'financialApiEnabled', true,
+    'financialAuthState', 'authorized',
+    'merchantSelfEnabled', true,
+    'authorizedExternalStoreId', v_conn.external_store_id,
+    'authorizedAppShopId', v_current_app_shop_id,
+    'authorizedAt', v_now
+  );
+END;
+$$;
+
 -- Permissões estritas nas funções SECURITY DEFINER
 REVOKE ALL ON FUNCTION
+  public.enforce_finance_bank_account_invariants(),
   public.enforce_finance_ledger_tx_immutability(),
+  public.enforce_finance_ledger_entry_insert_lock(),
   public.verify_finance_ledger_tx_balanced(),
-  public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid),
+  public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean),
   public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid),
   public.compute_finance_account_balances(uuid, uuid),
   public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text),
+  public.reconcile_finance_account_statement(uuid, uuid, uuid, date, bigint, boolean, text, uuid, uuid, text, boolean),
+  public.upsert_order_payment_allocations_atomic(uuid, uuid, uuid, uuid, jsonb, boolean),
+  public.create_driver_delivery_payout_atomic(uuid, uuid, uuid, text, integer, bigint, uuid, text, date, date, text, uuid, uuid, text, boolean, boolean),
+  public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb),
+  public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer),
   public.self_authorize_99food_financial_connection(uuid, uuid, uuid, uuid, text, text, jsonb, text),
+  public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid),
+  public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text),
   public.admin_set_99food_financial_block(uuid, boolean, text, uuid, uuid, text),
   public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean, text),
   public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamptz, timestamptz, date, date, integer, integer),
@@ -1986,11 +3336,18 @@ REVOKE ALL ON FUNCTION
 FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
-  public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid),
+  public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean),
   public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid),
   public.compute_finance_account_balances(uuid, uuid),
   public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text),
+  public.reconcile_finance_account_statement(uuid, uuid, uuid, date, bigint, boolean, text, uuid, uuid, text, boolean),
+  public.upsert_order_payment_allocations_atomic(uuid, uuid, uuid, uuid, jsonb, boolean),
+  public.create_driver_delivery_payout_atomic(uuid, uuid, uuid, text, integer, bigint, uuid, text, date, date, text, uuid, uuid, text, boolean, boolean),
+  public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb),
+  public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer),
   public.self_authorize_99food_financial_connection(uuid, uuid, uuid, uuid, text, text, jsonb, text),
+  public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid),
+  public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text),
   public.admin_set_99food_financial_block(uuid, boolean, text, uuid, uuid, text),
   public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean, text),
   public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamptz, timestamptz, date, date, integer, integer),

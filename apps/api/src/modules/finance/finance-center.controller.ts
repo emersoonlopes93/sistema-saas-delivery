@@ -203,6 +203,30 @@ export class FinanceCenterController {
     return this.ledgerService.previewBackfill(req.tenant.id, req.store.id, req.user.id, true);
   }
 
+  @Get('ledger/rollout-policy')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  getRolloutPolicy(@Req() req: any) {
+    return this.ledgerService.getRolloutPolicy(req.tenant.id, req.store.id);
+  }
+
+  @Post('ledger/rollout-policy')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  updateRolloutPolicy(@Req() req: any, @Body() body: unknown) {
+    const schema = z
+      .object({
+        ledgerPostingEnabled: z.boolean(),
+        allowNegativeCashBalance: z.boolean().optional(),
+        notes: z.string().trim().max(500).optional().nullable(),
+      })
+      .strict();
+    const parsed = parseOrThrow<{
+      ledgerPostingEnabled: boolean;
+      allowNegativeCashBalance?: boolean;
+      notes?: string | null;
+    }>(schema, body, 'Política de ativação do ledger inválida.');
+    return this.ledgerService.updateRolloutPolicy(req.tenant.id, req.store.id, req.user.id, parsed);
+  }
+
   // ===========================================================================
   // Roteamento Automático, Pagamentos Divididos e Entregas Próprias
   // ===========================================================================

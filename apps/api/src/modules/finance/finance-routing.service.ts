@@ -14,9 +14,9 @@ import type {
   UpsertOrderPaymentAllocationsInput,
   UpsertReceiptRoutingRuleInput,
 } from '@saas/contracts';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import { isFinanceLedgerPostingEnabled } from './finance-ledger.service.js';
+import { FinanceLedgerService } from './finance-ledger.service.js';
 
 function sha256(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -24,7 +24,10 @@ function sha256(value: unknown): string {
 
 @Injectable()
 export class FinanceRoutingService {
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    private readonly ledgerService: FinanceLedgerService,
+  ) {}
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -323,10 +326,10 @@ export class FinanceRoutingService {
     }
 
     const salesChannel = String(order.external_provider ?? order.source ?? 'storefront');
-    const resolvedRows: any[] = [];
+    const resolvedItems: Record<string, unknown>[] = [];
 
     for (let idx = 0; idx < input.allocations.length; idx++) {
-      const alloc = input.allocations[idx];
+      const alloc = input.allocations[idx]!;
       let routedAccountId = alloc.destinationAccountId ?? null;
       let routingRuleId: string | null = null;
       let ruleSnapshot: Record<string, unknown> | null = null;
@@ -364,85 +367,54 @@ export class FinanceRoutingService {
         };
       }
 
-      resolvedRows.push({
-        tenant_id: tenantId,
-        store_id: storeId,
-        order_id: orderId,
-        allocation_index: idx + 1,
-        payment_method: alloc.paymentMethod,
-        provider_code: alloc.providerCode ?? null,
-        amount_cents: alloc.amountCents,
-        collection_responsibility: alloc.collectionResponsibility,
-        receipt_modality: alloc.receiptModality,
-        payment_timing: alloc.paymentTiming,
-        is_advance_payment: alloc.isAdvancePayment,
-        status:
-          alloc.isAdvancePayment
-            ? 'paid'
-            : alloc.collectionResponsibility === 'courier' && alloc.paymentTiming === 'pay_on_delivery'
-              ? 'collected_by_courier'
-              : 'pending',
-        routed_account_id: routedAccountId,
-        routing_rule_id: routingRuleId,
-        routing_rule_snapshot: ruleSnapshot,
-        external_reference: alloc.externalReference ?? null,
+      resolvedItems.push({
+        paymentMethod: alloc.paymentMethod,
+        providerCode: alloc.providerCode ?? null,
+        amountCents: alloc.amountCents,
+        collectionResponsibility: alloc.collectionResponsibility,
+        receiptModality: alloc.receiptModality,
+        paymentTiming: alloc.paymentTiming,
+        isAdvancePayment: alloc.isAdvancePayment,
+        paymentConfirmed: Boolean(alloc.paymentConfirmed),
+        paymentEvidenceRef: alloc.paymentEvidenceRef ?? null,
+        courierConfirmed: Boolean(alloc.courierConfirmed),
+        routedAccountId,
+        routingRuleId,
+        routingRuleSnapshot: ruleSnapshot,
+        externalReference: alloc.externalReference ?? null,
       });
     }
 
-    const { data: saved, error: saveErr } = await this.db
-      .from('order_payment_allocations')
-      .upsert(resolvedRows, { onConflict: 'tenant_id,store_id,order_id,allocation_index' })
-      .select('*');
+    const postToLedger = await this.ledgerService.isStorePostingEnabled(tenantId, storeId);
+    const { data, error } = await this.db.rpc('upsert_order_payment_allocations_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_actor_user_id: actorUserId,
+      p_allocations: resolvedItems,
+      p_post_to_ledger: postToLedger,
+    });
 
-    if (saveErr) {
-      throw new InternalServerErrorException(`Erro ao salvar divisão de pagamento: ${saveErr.message}`);
-    }
-
-    // Se pagamento antecipado (pay_in_advance) confirmado e flag do ledger ligada, registra sem duplicar na entrega
-    if (isFinanceLedgerPostingEnabled()) {
-      for (const row of saved ?? []) {
-        if (row.is_advance_payment && row.routed_account_id) {
-          await this.db.rpc('post_finance_ledger_transaction', {
-            p_tenant_id: tenantId,
-            p_store_id: storeId,
-            p_entry_kind: 'customer_advance',
-            p_origin_domain: 'order_payment_allocation',
-            p_origin_entity_id: String(row.id),
-            p_from_account_id: null,
-            p_to_account_id: row.routed_account_id,
-            p_amount_cents: Number(row.amount_cents),
-            p_competence_date: new Date().toISOString().slice(0, 10),
-            p_effective_date: new Date().toISOString().slice(0, 10),
-            p_reason: `Pagamento antecipado pedido ${orderId} (parcela #${row.allocation_index})`,
-            p_reference: row.external_reference ?? orderId,
-            p_idempotency_key: randomUUID(),
-            p_request_hash: sha256({ orderId, allocationId: row.id }),
-            p_actor_user_id: actorUserId,
-            p_entries: [
-              {
-                accountId: row.routed_account_id,
-                entrySide: 'debit',
-                amountCents: Number(row.amount_cents),
-                balanceBucket: 'available',
-                isRevenueImpact: false,
-              },
-              {
-                nominalCode: 'CUSTOMER_ADVANCE_LIABILITY',
-                entrySide: 'credit',
-                amountCents: Number(row.amount_cents),
-                balanceBucket: 'available',
-                isRevenueImpact: false,
-              },
-            ],
-          });
-        }
+    if (error) {
+      const msg = String(error.message ?? '');
+      if (msg.includes('order_allocation_already_posted_to_ledger')) {
+        throw new ConflictException(
+          'Parcelas já contabilizadas no ledger não podem ser alteradas silenciosamente; realize o estorno antes.',
+        );
       }
+      if (msg.includes('order_allocations_sum_mismatch')) {
+        throw new BadRequestException('Soma das parcelas diverge do total do pedido.');
+      }
+      if (msg.includes('finance_account_not_found') || msg.includes('order_not_found')) {
+        throw new NotFoundException('Pedido ou conta de destino não encontrada.');
+      }
+      if (msg.includes('negative_balance_not_allowed') || msg.includes('incompatible_account_bucket')) {
+        throw new BadRequestException(`Regra financeira violada ao lançar parcela: ${msg}`);
+      }
+      throw new InternalServerErrorException(`Falha ao salvar/contabilizar divisão de pagamento: ${msg}`);
     }
 
-    return {
-      orderId,
-      allocations: saved ?? [],
-    };
+    return data;
   }
 
   async listCourierHoldings(
@@ -565,74 +537,36 @@ export class FinanceRoutingService {
     input: CreateDriverPayoutInput,
   ) {
     const requestHash = sha256(input);
-    let ledgerTxId: string | null = null;
+    const postToLedger = await this.ledgerService.isStorePostingEnabled(tenantId, storeId);
 
-    if (isFinanceLedgerPostingEnabled()) {
-      const { data: txRes, error: txErr } = await this.db.rpc('post_finance_ledger_transaction', {
-        p_tenant_id: tenantId,
-        p_store_id: storeId,
-        p_entry_kind: 'driver_payout',
-        p_origin_domain: 'driver_delivery_payout',
-        p_origin_entity_id: input.idempotencyKey,
-        p_from_account_id: input.sourceAccountId,
-        p_to_account_id: null,
-        p_amount_cents: input.amountCents,
-        p_competence_date: input.competenceDate,
-        p_effective_date: input.effectiveDate,
-        p_reason: `Pagamento entregador ${input.driverName} (${input.deliveryRunCount} entregas)`,
-        p_reference: null,
-        p_idempotency_key: input.idempotencyKey,
-        p_request_hash: requestHash,
-        p_actor_user_id: actorUserId,
-        p_entries: [
-          {
-            accountId: input.sourceAccountId,
-            entrySide: 'credit',
-            amountCents: input.amountCents,
-            balanceBucket: 'available',
-            isExpenseImpact: true,
-          },
-          {
-            nominalCode: 'EXPENSE_OPERATIONAL',
-            entrySide: 'debit',
-            amountCents: input.amountCents,
-            balanceBucket: 'available',
-            isExpenseImpact: true,
-          },
-        ],
-      });
-      if (txErr) {
-        throw new InternalServerErrorException(`Erro ao lançar pagamento do entregador no ledger: ${txErr.message}`);
+    const { data, error } = await this.db.rpc('create_driver_delivery_payout_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_driver_user_id: input.driverUserId ?? null,
+      p_driver_name: input.driverName.trim(),
+      p_delivery_run_count: input.deliveryRunCount,
+      p_amount_cents: input.amountCents,
+      p_source_account_id: input.sourceAccountId,
+      p_payment_method: input.paymentMethod,
+      p_competence_date: input.competenceDate,
+      p_effective_date: input.effectiveDate,
+      p_notes: input.notes ?? null,
+      p_actor_user_id: actorUserId,
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: requestHash,
+      p_post_to_ledger: postToLedger,
+      p_allow_negative_balance: false,
+    });
+
+    if (error) {
+      const msg = String(error.message ?? '');
+      if (msg.includes('finance_account_not_found')) {
+        throw new NotFoundException('Conta pagadora não encontrada ou arquivada para esta loja.');
       }
-      ledgerTxId = txRes?.transactionId ? String(txRes.transactionId) : null;
-    }
-
-    const { data, error } = await this.db
-      .from('driver_delivery_payouts')
-      .upsert(
-        {
-          tenant_id: tenantId,
-          store_id: storeId,
-          driver_user_id: input.driverUserId ?? null,
-          driver_name: input.driverName.trim(),
-          delivery_run_count: input.deliveryRunCount,
-          amount_cents: input.amountCents,
-          source_account_id: input.sourceAccountId,
-          payment_method: input.paymentMethod,
-          competence_date: input.competenceDate,
-          effective_date: input.effectiveDate,
-          notes: input.notes ?? null,
-          ledger_transaction_id: ledgerTxId,
-          paid_by_user_id: actorUserId,
-          idempotency_key: input.idempotencyKey,
-        },
-        { onConflict: 'tenant_id,store_id,idempotency_key' },
-      )
-      .select('*')
-      .single();
-
-    if (error || !data) {
-      throw new InternalServerErrorException('Não foi possível registrar pagamento de entregador.');
+      if (msg.includes('negative_balance_not_allowed') || msg.includes('incompatible_account_bucket')) {
+        throw new BadRequestException(`Pagamento não permitido pela política da conta: ${msg}`);
+      }
+      throw new InternalServerErrorException(`Erro ao registrar pagamento do entregador: ${msg}`);
     }
 
     return data;

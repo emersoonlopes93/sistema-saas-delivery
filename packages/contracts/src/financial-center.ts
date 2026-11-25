@@ -201,6 +201,7 @@ export const reconcileFinancialAccountSchema = z
     statementDate: isoDateSchema,
     notes: z.string().trim().max(500).optional().nullable(),
     createAdjustmentIfDivergent: z.boolean().default(false),
+    allowNegativeBalance: z.boolean().default(false),
     idempotencyKey: z.string().uuid(),
   })
   .strict();
@@ -374,10 +375,17 @@ export const splitPaymentAllocationItemSchema = z
     receiptModality: receiptModalitySchema.default('immediate'),
     isAdvancePayment: z.boolean().default(false),
     paymentTiming: z.enum(['pay_in_advance', 'pay_on_delivery', 'immediate_counter']).default('immediate_counter'),
+    paymentConfirmed: z.boolean().default(false),
+    paymentEvidenceRef: z.string().trim().max(200).optional().nullable(),
+    courierConfirmed: z.boolean().default(false),
     externalReference: z.string().trim().max(160).optional().nullable(),
     destinationAccountId: z.string().uuid().optional().nullable(),
   })
-  .strict();
+  .strict()
+  .refine((v) => !v.paymentConfirmed || Boolean(v.paymentEvidenceRef && v.paymentEvidenceRef.trim().length >= 2), {
+    message: 'Evidência de confirmação de pagamento obrigatória para parcela confirmada.',
+    path: ['paymentEvidenceRef'],
+  });
 
 export const upsertOrderPaymentAllocationsSchema = z
   .object({
@@ -632,11 +640,9 @@ export type FinancialAuthState = z.infer<typeof financialAuthStateSchema>;
 
 export const selfAuthorizeNine9FoodFinancialSchema = z
   .object({
-    contractVersion: z.string().trim().min(1).max(40).default('v3-self-service'),
     acknowledgeTerms: z.literal(true, {
       errorMap: () => ({ message: 'Confirme a ativação da conciliação financeira para esta loja.' }),
     }),
-    providerShopId: z.string().trim().max(80).optional().nullable(),
   })
   .strict();
 

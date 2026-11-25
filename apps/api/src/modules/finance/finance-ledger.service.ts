@@ -21,7 +21,7 @@ import type {
   ReverseLedgerTransactionInput,
   UpdateFinancialAccountInput,
 } from '@saas/contracts';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 
 export function isFinanceLedgerPostingEnabled(): boolean {
@@ -78,6 +78,21 @@ function mapLedgerRpcError(error: { message?: string; code?: string }): never {
   }
   if (msg.includes('ledger_transaction_already_reversed')) {
     throw new ConflictException('Este lançamento já foi estornado anteriormente.');
+  }
+  if (msg.includes('finance_account_archived')) {
+    throw new ConflictException('Conta financeira arquivada não permite novas movimentações.');
+  }
+  if (msg.includes('negative_balance_not_allowed')) {
+    throw new BadRequestException('Política da conta não permite saldo disponível negativo.');
+  }
+  if (msg.includes('incompatible_account_bucket')) {
+    throw new BadRequestException('Bucket de saldo incompatível com o tipo canônico da conta.');
+  }
+  if (msg.includes('opening_balance_immutable')) {
+    throw new ConflictException('Saldo inicial auditado é imutável após confirmação.');
+  }
+  if (msg.includes('account_type_reclassification_forbidden')) {
+    throw new ConflictException('Não é permitido reclassificar conta de recebíveis/trânsito para conta disponível.');
   }
   if (msg.includes('finance_ledger_unbalanced_transaction') || msg.includes('ledger_invalid_amount')) {
     throw new BadRequestException('Lançamento inválido ou não balanceado no ledger financeiro.');
@@ -145,6 +160,41 @@ export class FinanceLedgerService {
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
+  }
+
+  async isStorePostingEnabled(tenantId: string, storeId: string): Promise<boolean> {
+    if (!isFinanceLedgerPostingEnabled()) {
+      return false;
+    }
+    const { data } = await this.db
+      .from('finance_ledger_rollout_policies')
+      .select('ledger_posting_enabled')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .maybeSingle();
+    if (data && data.ledger_posting_enabled === false) {
+      return false;
+    }
+    return true;
+  }
+
+  async assertLedgerPostingAllowed(tenantId: string, storeId: string): Promise<void> {
+    if (!isFinanceLedgerPostingEnabled()) {
+      throw new ConflictException(
+        'Modo sombra ativo (FINANCE_LEDGER_POSTING_ENABLED=false): postagens no ledger estão bloqueadas até habilitação explícita.',
+      );
+    }
+    const { data } = await this.db
+      .from('finance_ledger_rollout_policies')
+      .select('ledger_posting_enabled')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .maybeSingle();
+    if (data && data.ledger_posting_enabled === false) {
+      throw new ConflictException(
+        'Política da loja mantém o ledger em modo sombra (posting desabilitado para esta unidade).',
+      );
+    }
   }
 
   async listAccounts(
@@ -407,6 +457,7 @@ export class FinanceLedgerService {
     actorUserId: string,
     input: CreateFinancialTransferInput,
   ) {
+    await this.assertLedgerPostingAllowed(tenantId, storeId);
     const accounts = await this.listAccounts(tenantId, storeId, false);
     const fromAcc = accounts.accounts.find((a) => a.id === input.fromAccountId);
     const toAcc = accounts.accounts.find((a) => a.id === input.toAccountId);
@@ -464,6 +515,7 @@ export class FinanceLedgerService {
     actorUserId: string,
     input: CreateFinancialManualMovementInput,
   ) {
+    await this.assertLedgerPostingAllowed(tenantId, storeId);
     const accounts = await this.listAccounts(tenantId, storeId, false);
     const targetAcc = accounts.accounts.find((a) => a.id === input.accountId);
     if (!targetAcc) {
@@ -568,83 +620,82 @@ export class FinanceLedgerService {
     accountId: string,
     input: ReconcileFinancialAccountInput,
   ) {
-    const summary = await this.listAccounts(tenantId, storeId, true);
-    const account = summary.accounts.find((a) => a.id === accountId);
-    if (!account) {
-      throw new NotFoundException('Conta financeira não encontrada.');
+    if (input.createAdjustmentIfDivergent) {
+      await this.assertLedgerPostingAllowed(tenantId, storeId);
     }
+    const requestHash = sha256({
+      accountId,
+      statementDate: input.statementDate,
+      statementBalanceCents: input.statementBalanceCents,
+      createAdjustmentIfDivergent: input.createAdjustmentIfDivergent,
+      notes: input.notes ?? null,
+    });
 
-    const bucket = this.defaultBucketForAccount(account.canonicalType);
-    const computedCents =
-      bucket === 'available'
-        ? account.balances.availableCents
-        : bucket === 'projected'
-          ? account.balances.projectedCents
-          : bucket === 'in_transit'
-            ? account.balances.inTransitCents
-            : account.balances.blockedCents;
+    const { data, error } = await this.db.rpc('reconcile_finance_account_statement', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_account_id: accountId,
+      p_statement_date: input.statementDate,
+      p_statement_balance_cents: input.statementBalanceCents,
+      p_create_adjustment_if_divergent: input.createAdjustmentIfDivergent,
+      p_notes: input.notes ?? null,
+      p_actor_user_id: actorUserId,
+      p_idempotency_key: input.idempotencyKey,
+      p_request_hash: requestHash,
+      p_allow_negative_balance: Boolean(input.allowNegativeBalance),
+    });
 
-    const diffCents = input.statementBalanceCents - computedCents;
-    let adjustmentTransactionId: string | null = null;
+    if (error) mapLedgerRpcError(error);
+    return data;
+  }
 
-    if (input.createAdjustmentIfDivergent && diffCents !== 0) {
-      const adj = await this.postManualMovement(tenantId, storeId, actorUserId, {
-        accountId,
-        movementType: 'adjustment',
-        amountCents: Math.abs(diffCents),
-        signedAdjustmentCents: diffCents,
-        balanceBucket: bucket,
-        effectiveDate: input.statementDate,
-        competenceDate: input.statementDate,
-        reason: `Ajuste de conciliação de extrato (${input.statementDate}): ${input.notes ?? 'diferença de conferência'}`,
-        reference: `recon:${accountId}:${input.statementDate}`,
-        idempotencyKey: randomUUID(),
-      });
-      adjustmentTransactionId = adj?.transactionId ? String(adj.transactionId) : null;
-    }
+  async getRolloutPolicy(tenantId: string, storeId: string) {
+    const { data } = await this.db
+      .from('finance_ledger_rollout_policies')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .maybeSingle();
 
+    return {
+      globalEnvEnabled: isFinanceLedgerPostingEnabled(),
+      storePolicyEnabled: data ? Boolean(data.ledger_posting_enabled) : isFinanceLedgerPostingEnabled(),
+      effectivePostingEnabled: await this.isStorePostingEnabled(tenantId, storeId),
+      allowNegativeCashBalance: Boolean(data?.allow_negative_cash_balance),
+      activatedAt: data?.activated_at ? String(data.activated_at) : null,
+      notes: data?.notes ? String(data.notes) : null,
+    };
+  }
+
+  async updateRolloutPolicy(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: { ledgerPostingEnabled: boolean; allowNegativeCashBalance?: boolean; notes?: string | null },
+  ) {
+    const nowIso = new Date().toISOString();
     const { data, error } = await this.db
-      .from('finance_account_reconciliations')
+      .from('finance_ledger_rollout_policies')
       .upsert(
         {
           tenant_id: tenantId,
           store_id: storeId,
-          account_id: accountId,
-          statement_date: input.statementDate,
-          statement_balance_cents: input.statementBalanceCents,
-          computed_balance_cents: computedCents,
-          difference_cents: diffCents,
-          adjustment_transaction_id: adjustmentTransactionId,
+          ledger_posting_enabled: input.ledgerPostingEnabled,
+          allow_negative_cash_balance: Boolean(input.allowNegativeCashBalance),
+          activated_at: input.ledgerPostingEnabled ? nowIso : null,
+          activated_by_user_id: input.ledgerPostingEnabled ? actorUserId : null,
           notes: input.notes ?? null,
-          reconciled_by_user_id: actorUserId,
-          idempotency_key: input.idempotencyKey,
+          updated_at: nowIso,
         },
-        { onConflict: 'tenant_id,store_id,idempotency_key' },
+        { onConflict: 'tenant_id,store_id' },
       )
       .select('*')
       .single();
 
     if (error || !data) {
-      throw new InternalServerErrorException('Não foi possível salvar conciliação da conta.');
+      throw new InternalServerErrorException('Não foi possível salvar política de ativação do ledger.');
     }
-
-    await this.db
-      .from('finance_bank_accounts')
-      .update({
-        last_reconciled_at: new Date().toISOString(),
-        last_reconciled_balance_cents: input.statementBalanceCents,
-      })
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', accountId);
-
-    return {
-      reconciliationId: String(data.id),
-      statementBalanceCents: input.statementBalanceCents,
-      computedBalanceCents: computedCents,
-      differenceCents: diffCents,
-      adjustmentTransactionId,
-    };
+    return this.getRolloutPolicy(tenantId, storeId);
   }
 
   async previewBackfill(
