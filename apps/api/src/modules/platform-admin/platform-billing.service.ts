@@ -644,4 +644,64 @@ export class PlatformBillingService {
 
     return version;
   }
+
+  async listMercadoPagoProviderAccounts(environment?: string) {
+    let query = this.db
+      .from('payment_provider_accounts')
+      .select('id, tenant_id, store_id, provider_code, environment, auth_status, refresh_state, external_account_id, verified_live_mode, provider_enabled, tenant_enabled, pix_enabled, split_enabled, emergency_blocked, emergency_blocked_at, emergency_blocked_reason, authorized_at, revoked_at, updated_at, tenants(name), stores(name)')
+      .eq('provider_code', 'mercado_pago')
+      .order('updated_at', { ascending: false })
+      .limit(200);
+
+    if (environment === 'sandbox' || environment === 'production') {
+      query = query.eq('environment', environment);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      throw new InternalServerErrorException('Falha ao listar contas Mercado Pago: ' + error.message);
+    }
+    return { accounts: data ?? [] };
+  }
+
+  async setMercadoPagoEmergencyBlock(
+    actor: PlatformAuthenticatedUser,
+    accountId: string,
+    input: { blocked: boolean; reason: string },
+    correlationId?: string,
+  ) {
+    const cleanReason = input.reason.trim();
+    if (input.blocked && cleanReason.length < 3) {
+      throw new BadRequestException('Informe um motivo válido (mínimo 3 caracteres) para bloqueio emergencial.');
+    }
+
+    const { data, error } = await this.db.rpc('admin_set_payment_provider_emergency_block', {
+      p_account_id: accountId,
+      p_blocked: input.blocked,
+      p_reason: cleanReason || null,
+      p_platform_user_id: actor.platformUserId,
+    });
+
+    if (error) {
+      if (error.message?.includes('payment_provider_account_not_found')) {
+        throw new NotFoundException('Conta Mercado Pago não encontrada.');
+      }
+      throw new InternalServerErrorException('Falha ao atualizar bloqueio emergencial: ' + error.message);
+    }
+
+    await this.audit.record({
+      actorPlatformUserId: actor.platformUserId,
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: 'MERCADO_PAGO_EMERGENCY_BLOCK_UPDATED',
+      entityType: 'payment_provider_accounts',
+      entityId: accountId,
+      tenantId: (data as any)?.tenantId ?? null,
+      correlationId,
+      reason: cleanReason || (input.blocked ? 'Bloqueio emergencial' : 'Desbloqueio emergencial'),
+      afterState: data,
+    });
+
+    return data;
+  }
 }

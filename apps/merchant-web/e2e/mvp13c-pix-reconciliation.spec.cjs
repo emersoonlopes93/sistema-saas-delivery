@@ -107,9 +107,38 @@ function makeOverview(storeId, status = 'all') {
 async function setupMockSession(page, { role = 'owner', failPixOverview = false, delayMs = 0 } = {}) {
   const requestedHeaders = [];
 
+  await page.context().addCookies([
+    {
+      name: 'sb-127-auth-token',
+      value: encodeURIComponent(
+        JSON.stringify({
+          access_token: 'mock-access-token',
+          refresh_token: 'mock-refresh-token',
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          expires_in: 3600,
+          token_type: 'bearer',
+          user: { id: 'user-1', email: 'gestor@pedehub.local' },
+        }),
+      ),
+      domain: '127.0.0.1',
+      path: '/',
+    },
+  ]);
+
   await page.addInitScript(({ tenantId, storeId }) => {
     localStorage.setItem('saas_tenant_id', tenantId);
     localStorage.setItem('saas_store_id', storeId);
+    localStorage.setItem(
+      'sb-127-auth-token',
+      JSON.stringify({
+        access_token: 'mock-access-token',
+        refresh_token: 'mock-refresh-token',
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        expires_in: 3600,
+        token_type: 'bearer',
+        user: { id: 'user-1', email: 'gestor@pedehub.local' },
+      }),
+    );
   }, { tenantId: TENANT_A, storeId: STORE_A1 });
 
   await page.route('**/*', async route => {
@@ -137,6 +166,10 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
 
     if (!parsed.pathname.startsWith('/api/')) {
       return route.continue();
+    }
+
+    if (parsed.pathname === '/api/assistance/context' || parsed.pathname === '/api/assistance/edit-context') {
+      return route.fulfill({ status: 204, body: '' });
     }
 
     const reqHeaders = route.request().headers();
@@ -262,7 +295,7 @@ test('MVP-13C E2E: métricas, filtros, troca de loja isolada, estados e responsi
   const { requestedHeaders } = await setupMockSession(page, { role: 'owner', delayMs: 120 });
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto('/finance/reconciliation');
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
 
   const panel = page.getByTestId('pix-reconciliation-panel');
   await expect(panel).toBeVisible();
@@ -270,10 +303,10 @@ test('MVP-13C E2E: métricas, filtros, troca de loja isolada, estados e responsi
   // 6 métricas financeiras visíveis
   const metricsGrid = page.getByTestId('pix-six-metrics-grid');
   await expect(metricsGrid).toContainText('Bruto Total');
-  await expect(metricsGrid).toContainText('Comissão Plataforma');
+  await expect(metricsGrid).toContainText('Comissão PedeHub');
   await expect(metricsGrid).toContainText('Tarifas Gateway');
-  await expect(metricsGrid).toContainText('Líquido Estimado');
-  await expect(metricsGrid).toContainText('Líquido Liquidado');
+  await expect(metricsGrid).toContainText('Recebível Estimado');
+  await expect(metricsGrid).toContainText('Liberado Carteira MP');
   await expect(metricsGrid).toContainText('Estornos');
 
   // Cobranças e histórico de relatórios
@@ -305,7 +338,14 @@ test('MVP-13C E2E: métricas, filtros, troca de loja isolada, estados e responsi
     expect(store2Req.tenantId).toBe(TENANT_A);
   }
 
-  // Responsividade mobile
+  // Responsividade tablet (768px) e mobile (390px)
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await expect(panel).toBeVisible();
+  const hasTabletOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2,
+  );
+  expect(hasTabletOverflow).toBe(false);
+
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(panel).toBeVisible();
   const hasHorizontalOverflow = await page.evaluate(
@@ -316,12 +356,12 @@ test('MVP-13C E2E: métricas, filtros, troca de loja isolada, estados e responsi
 
 test('MVP-13C E2E: estado de erro na API e bloqueio sem FINANCE_MANAGE', async ({ page }) => {
   await setupMockSession(page, { role: 'owner', failPixOverview: true });
-  await page.goto('/finance/reconciliation');
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
   await expect(page.getByTestId('pix-reconciliation-error')).toContainText('Falha simulada');
 
   // Usuário sem FINANCE_VIEW / FINANCE_MANAGE (cashier) é bloqueado
   await setupMockSession(page, { role: 'cashier' });
-  await page.goto('/finance/reconciliation');
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
   await expect(page.getByTestId('pix-reconciliation-panel')).toHaveCount(0);
   await expect(page.getByTestId('pix-import-csv-toggle')).toHaveCount(0);
 });

@@ -27,6 +27,10 @@ import type { IntegrationConnectionStatus, IntegrationsOverviewResponse } from '
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { Nine9FoodConnectModal } from '@/components/integrations/nine9food-connect-modal';
+import {
+  MercadoPagoConnectModal,
+  type MercadoPagoAccountStatus,
+} from '@/components/integrations/mercadopago-connect-modal';
 import { ResolveUnmappedProductModal } from '@/components/integrations/resolve-unmapped-product-modal';
 import { apiClient } from '@/lib/api-client';
 
@@ -52,10 +56,12 @@ export default function IntegrationsHubPage() {
   } = useMerchantAdmin();
 
   const [data, setData] = React.useState<IntegrationsOverviewResponse | null>(null);
+  const [mpAccount, setMpAccount] = React.useState<MercadoPagoAccountStatus | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState('');
   const [modalOpen, setModalOpen] = React.useState(false);
+  const [mpModalOpen, setMpModalOpen] = React.useState(false);
   const [resolveModalOpen, setResolveModalOpen] = React.useState(false);
   const [showAdvanced, setShowAdvanced] = React.useState(false);
   const hasLoadedRef = React.useRef(false);
@@ -79,12 +85,19 @@ export default function IntegrationsHubPage() {
         setError('');
       }
       try {
-        const res = await apiClient<IntegrationsOverviewResponse>('/integrations/overview', {
-          tenantId,
-          storeId,
-        });
+        const [res, mpRes] = await Promise.all([
+          apiClient<IntegrationsOverviewResponse>('/integrations/overview', {
+            tenantId,
+            storeId,
+          }),
+          apiClient<MercadoPagoAccountStatus>(
+            '/payments/online/providers/mercado_pago/account?environment=sandbox',
+            { tenantId, storeId },
+          ).catch(() => null),
+        ]);
         hasLoadedRef.current = true;
         setData(res);
+        setMpAccount(mpRes);
         setError('');
       } catch (err) {
         if (!hasLoadedRef.current) {
@@ -268,34 +281,68 @@ export default function IntegrationsHubPage() {
           </CardContent>
         </Card>
 
-        {/* Card 3: Pix e Gateways (Planejado) */}
-        <Card className="min-w-0 opacity-85">
+        {/* Card 3: Mercado Pago · Pix Online */}
+        <Card className="min-w-0 border-sky-500/40 transition-shadow hover:shadow-md">
           <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
-                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400">
                     <QrCode className="h-5 w-5" />
                   </span>
                   <div className="min-w-0">
                     <h2 className="text-base font-bold text-foreground">
-                      Pix e Gateways de Pagamento
+                      Mercado Pago · Pix Online
                     </h2>
-                    <p className="text-xs text-muted-foreground">Pagamentos digitais</p>
+                    <p className="text-xs text-muted-foreground">Gateway de pagamentos e conciliação</p>
                   </div>
                 </div>
-                <Badge variant="outline" className="shrink-0">Planejado</Badge>
+                <Badge
+                  variant={
+                    mpAccount?.emergencyBlocked
+                      ? 'destructive'
+                      : mpAccount?.authStatus === 'authorized'
+                        ? 'success'
+                        : mpAccount?.authStatus === 'pending'
+                          ? 'default'
+                          : 'outline'
+                  }
+                  className="shrink-0"
+                >
+                  {mpAccount?.emergencyBlocked
+                    ? 'Bloqueado'
+                    : mpAccount?.authStatus === 'authorized'
+                      ? 'Conectado'
+                      : mpAccount?.authStatus === 'pending'
+                        ? 'Aguardando OAuth'
+                        : mpAccount?.authStatus === 'revoked'
+                          ? 'Desconectado'
+                          : 'Não conectado'}
+                </Badge>
               </div>
 
               <p className="text-sm text-muted-foreground leading-relaxed">
-                Geração automática de cobranças Pix dinâmicas com conciliação direta no financeiro.
+                Receba pagamentos Pix na própria conta Mercado Pago com geração automática de QR Code,
+                confirmação via webhook e conciliação financeira.
               </p>
+
+              {mpAccount?.externalAccountId && (
+                <p className="break-words text-xs font-medium text-sky-700 dark:text-sky-300">
+                  Conta vinculada: {mpAccount.externalAccountId} ({mpAccount.environment})
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
-              <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
-              <Button size="sm" variant="outline" disabled>
-                Em breve
+              <Link href="/finance/reconciliation/gateways/mercadopago" className="text-xs font-medium text-primary hover:underline">
+                Abrir conciliação financeira
+              </Link>
+              <Button
+                size="sm"
+                variant={mpAccount?.authStatus === 'authorized' ? 'outline' : 'primary'}
+                onClick={() => setMpModalOpen(true)}
+              >
+                {mpAccount?.authStatus === 'authorized' ? 'Gerenciar' : 'Conectar'}
               </Button>
             </div>
           </CardContent>
@@ -403,6 +450,18 @@ export default function IntegrationsHubPage() {
           connection={nine9}
           canManage={canManage}
           canSync={canSync}
+          onUpdated={handleBackgroundRefresh}
+        />
+      )}
+
+      {tenantId && storeId && (
+        <MercadoPagoConnectModal
+          open={mpModalOpen}
+          onClose={() => setMpModalOpen(false)}
+          tenantId={tenantId}
+          storeId={storeId}
+          account={mpAccount}
+          canManage={canManage}
           onUpdated={handleBackgroundRefresh}
         />
       )}

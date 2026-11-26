@@ -522,7 +522,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
             ...(event.processing_status === 'quarantined' ? { processing_status: 'received', quarantine_reason: null } : {}) });
           return { data: { resolved: true, blocked: false, chargeId: chargeRow.id, tenantId: chargeRow.tenant_id, storeId: chargeRow.store_id }, error: null };
         }
-        if (fn === 'apply_online_pix_event') {
+        if (fn === 'apply_online_pix_event' || fn === 'apply_online_pix_event_with_outbox') {
           for (const [key,value] of eventsStore.entries()) if (value.id === args.p_event_id) {
             if (value.lease_token !== args.p_token) return { error: { message: 'stale' } };
             eventsStore.set(key,{...value,processing_status:args.p_action,lease_until:null});
@@ -588,8 +588,10 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       headers: validHeaders,
     });
     assert.equal(resOk.status, 'processed');
-    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').length, 2);
-    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').at(-1)!.args.p_payload.amountCents, 2500);
+    const isApplyPixEvent = (c: { fn: string }) =>
+      c.fn === 'apply_online_pix_event' || c.fn === 'apply_online_pix_event_with_outbox';
+    assert.equal(rpcCalls.filter(isApplyPixEvent).length, 2);
+    assert.equal(rpcCalls.filter(isApplyPixEvent).at(-1)!.args.p_payload.amountCents, 2500);
 
     // 4. Replay idêntico -> ignored_duplicate
     const resDup = await service.ingestMercadoPagoWebhook({
@@ -597,7 +599,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       headers: validHeaders,
     });
     assert.equal(resDup.status, 'ignored_duplicate');
-    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').length, 2);
+    assert.equal(rpcCalls.filter(isApplyPixEvent).length, 2);
 
     // 5. Mesmo providerEventId com payload alterado -> conflicting_duplicate
     const bodyConflicting = JSON.stringify({
@@ -611,7 +613,7 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     });
     assert.equal(resConflict.status, 'conflicting_duplicate');
     assert.equal((resConflict as any).quarantined, true);
-    assert.equal(rpcCalls.filter(c => c.fn === 'apply_online_pix_event').length, 2);
+    assert.equal(rpcCalls.filter(isApplyPixEvent).length, 2);
 
     // 6. Webhook para cobrança desconhecida -> quarantined
     const bodyUnknown = JSON.stringify({

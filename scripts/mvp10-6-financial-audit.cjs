@@ -47,7 +47,7 @@ const sqlAsync = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const migFiles = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    if (migFiles.length < 46) throw new Error(`Expected >= 46 migrations, found ${migFiles.length}`);
+    if (migFiles.length < 47) throw new Error(`Expected >= 47 migrations, found ${migFiles.length}`);
     const batched = migFiles
       .map((f) => `${fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8').replace(/^\uFEFF/, '')}\nINSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`)
       .join('\n');
@@ -184,9 +184,49 @@ const sqlAsync = (input) =>
     }
 
     sql(`
-      INSERT INTO public.finance_ledger_rollout_policies(tenant_id, store_id, ledger_posting_enabled)
-      VALUES ('22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301', true)
-      ON CONFLICT (tenant_id, store_id) DO UPDATE SET ledger_posting_enabled = true;
+      INSERT INTO public.finance_receipt_routing_rules(
+        tenant_id, store_id, name, sales_channel, payment_method, provider_code,
+        destination_account_id, destination_bucket, priority, active
+      ) VALUES (
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301',
+        'Roteamento Padrão Audit', 'pos', 'cash', NULL,
+        '${cashAcc}'::uuid, 'available', 10, true
+      )
+      ON CONFLICT DO NOTHING;
+
+      INSERT INTO public.finance_opening_balances(
+        tenant_id, store_id, account_id, balance_bucket, opening_balance_cents, cutoff_at, evidence_ref, confirmed_at
+      )
+      SELECT
+        a.tenant_id, a.store_id, a.id,
+        CASE
+          WHEN a.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable') THEN 'projected'
+          WHEN a.canonical_type IN ('in_transit', 'courier_cash') THEN 'in_transit'
+          ELSE 'available'
+        END,
+        COALESCE(a.opening_balance_cents, 0),
+        '2026-11-01T00:00:00-03:00'::timestamptz,
+        'AUDIT-OPENING-01',
+        now()
+      FROM public.finance_bank_accounts a
+      WHERE a.tenant_id = '22222222-2222-4222-8222-222222222201'
+        AND a.store_id = '33333333-3333-4333-8333-333333333301'
+        AND a.active = true
+      ON CONFLICT DO NOTHING;
+
+      INSERT INTO public.finance_ledger_rollout_policies(
+        tenant_id, store_id, ledger_posting_enabled,
+        cutoff_at, cutoff_timezone, opening_confirmed_at, opening_evidence_ref
+      )
+      VALUES (
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301', true,
+        '2026-11-01T00:00:00-03:00'::timestamptz, 'America/Sao_Paulo', now(), 'AUDIT-OPENING-01'
+      )
+      ON CONFLICT (tenant_id, store_id) DO UPDATE SET
+        ledger_posting_enabled = true,
+        cutoff_at = COALESCE(public.finance_ledger_rollout_policies.cutoff_at, '2026-11-01T00:00:00-03:00'::timestamptz),
+        opening_confirmed_at = COALESCE(public.finance_ledger_rollout_policies.opening_confirmed_at, now()),
+        opening_evidence_ref = COALESCE(public.finance_ledger_rollout_policies.opening_evidence_ref, 'AUDIT-OPENING-01');
     `);
 
     const unbal = await sqlAsync(`
@@ -692,13 +732,26 @@ const sqlAsync = (input) =>
         'America/Sao_Paulo',
         'extrato-d0-changed',
         NULL,
-        '[]'::jsonb,
+        '[{"accountId":"77777777-7777-4777-8777-777777777701","balanceBucket":"available","openingBalanceCents":10000}]'::jsonb,
         true,
         false
       );
     `);
-    if (!immutableCutoffErr.error || !immutableCutoffErr.stderr.includes('cutoff_date_immutable_after_postings')) {
-      throw new Error(`Expected cutoff_date_immutable_after_postings, got: ${immutableCutoffErr.stderr}`);
+    if (
+      !immutableCutoffErr.error
+      || (!immutableCutoffErr.stderr.includes('cutoff_date_immutable_after_postings')
+          && !immutableCutoffErr.stderr.includes('opening_balances_immutable_after_postings'))
+    ) {
+      throw new Error(`Expected cutoff/opening immutability error, got: ${immutableCutoffErr.stderr}`);
+    }
+    const directCutoffUpdateErr = await sqlAsync(`
+      UPDATE public.finance_ledger_rollout_policies
+      SET cutoff_at = '2026-11-27T00:00:00-03:00'::timestamptz
+      WHERE tenant_id = '22222222-2222-4222-8222-222222222201'
+        AND store_id = '33333333-3333-4333-8333-333333333302';
+    `);
+    if (!directCutoffUpdateErr.error || !directCutoffUpdateErr.stderr.includes('cutoff_date_immutable_after_postings')) {
+      throw new Error(`Expected cutoff_date_immutable_after_postings on direct update, got: ${directCutoffUpdateErr.stderr}`);
     }
 
     // Split payment partiallyPostedOrders + pre-D0 exclusion in preview_finance_backfill

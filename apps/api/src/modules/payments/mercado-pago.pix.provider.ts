@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type {
+  AsyncSettlementReportProvider,
   ChargeEvent,
   ChargeEventType,
   PaymentActivation,
@@ -13,6 +14,8 @@ import type {
   ProviderErrorCode,
   ProviderResult,
   ProviderSettlement,
+  SettlementReportRequest,
+  SettlementReportTask,
   WebhookInput,
 } from '@saas/contracts';
 import { MERCADO_PAGO_DEFAULT_CAPABILITIES } from '@saas/contracts';
@@ -151,7 +154,7 @@ function mapHttpStatusToProviderErrorCode(status: number): ProviderErrorCode {
   return 'provider_unavailable';
 }
 
-export class MercadoPagoPixProvider implements PixPaymentProvider {
+export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettlementReportProvider {
   readonly code = 'mercado_pago' as const;
   readonly capabilities: ProviderCapabilities = MERCADO_PAGO_DEFAULT_CAPABILITIES;
 
@@ -230,6 +233,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
     redirectUri?: string;
     clientId?: string;
     clientSecret?: string;
+    environment?: 'sandbox' | 'production';
   }): Promise<ProviderResult<MercadoPagoOAuthTokenResponse>> {
     const clientId = params.clientId || this.config.clientId || process.env.MERCADO_PAGO_CLIENT_ID;
     const clientSecret =
@@ -259,13 +263,14 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
       form.set('code_verifier', params.codeVerifier);
     }
 
-    return this.requestOAuthToken(form);
+    return this.requestOAuthToken(form, params.environment ?? 'sandbox');
   }
 
   async refreshAccessToken(params: {
     refreshToken: string;
     clientId?: string;
     clientSecret?: string;
+    environment?: 'sandbox' | 'production';
   }): Promise<ProviderResult<MercadoPagoOAuthTokenResponse>> {
     const clientId = params.clientId || this.config.clientId || process.env.MERCADO_PAGO_CLIENT_ID;
     const clientSecret =
@@ -289,7 +294,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
       refresh_token: params.refreshToken,
     });
 
-    return this.requestOAuthToken(form);
+    return this.requestOAuthToken(form, params.environment ?? 'sandbox');
   }
 
   async createPixCharge(
@@ -424,9 +429,22 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
   }
 
   async verifySandboxAccount(token: string, expectedSellerId: string): Promise<boolean> {
+    return this.verifyAccountIdentity(token, expectedSellerId, 'sandbox');
+  }
+
+  async verifyAccountIdentity(
+    token: string,
+    expectedSellerId: string,
+    environment: 'sandbox' | 'production',
+  ): Promise<boolean> {
     const result = await this.requestJson<Record<string, any>>('GET', '/users/me', { token });
-    return result.ok && String(result.value?.id) === expectedSellerId
-      && Array.isArray(result.value?.tags) && result.value.tags.includes('test_user');
+    if (!result.ok || String(result.value?.id) !== expectedSellerId) {
+      return false;
+    }
+    if (environment === 'sandbox') {
+      return Array.isArray(result.value?.tags) && result.value.tags.includes('test_user');
+    }
+    return true;
   }
 
   async refundPixCharge(
@@ -477,6 +495,146 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
             : request.amountCents,
       },
     };
+  }
+
+  async createSettlementReport(
+    request: SettlementReportRequest,
+    context?: MercadoPagoExecutionContext,
+  ): Promise<ProviderResult<SettlementReportTask>> {
+    const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
+    if (!token) {
+      return {
+        ok: false,
+        error: {
+          code: 'invalid_request',
+          message: 'Token OAuth do restaurante ausente para solicitar Release Report.',
+          retryable: false,
+        },
+      };
+    }
+    const res = await this.requestJson<Record<string, any>>(
+      'POST',
+      '/v1/account/release_report',
+      {
+        token,
+        body: {
+          begin_date: request.beginDate,
+          end_date: request.endDate,
+        },
+      },
+    );
+    if (!res.ok) return res;
+    const taskId = String(res.value.id ?? res.value.task_id ?? '').trim();
+    if (!taskId) {
+      return {
+        ok: false,
+        error: {
+          code: 'provider_unavailable',
+          message: 'Release Report não retornou task_id válido.',
+          retryable: true,
+        },
+      };
+    }
+    return {
+      ok: true,
+      value: {
+        taskId,
+        status: 'pending',
+        fileName: typeof res.value.file_name === 'string' ? res.value.file_name : null,
+      },
+    };
+  }
+
+  async getSettlementReportTask(
+    taskId: string,
+    context?: MercadoPagoExecutionContext,
+  ): Promise<ProviderResult<SettlementReportTask>> {
+    const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
+    if (!token) {
+      return {
+        ok: false,
+        error: {
+          code: 'invalid_request',
+          message: 'Token OAuth do restaurante ausente para consultar Release Report.',
+          retryable: false,
+        },
+      };
+    }
+    const res = await this.requestJson<Record<string, any>>(
+      'GET',
+      `/v1/account/release_report/task/${encodeURIComponent(taskId)}`,
+      { token },
+    );
+    if (!res.ok) return res;
+    const rawStatus = String(res.value.status ?? 'pending').toLowerCase();
+    const status: SettlementReportTask['status'] =
+      rawStatus === 'ready' || rawStatus === 'generated' || rawStatus === 'completed'
+        ? 'ready'
+        : rawStatus === 'failed' || rawStatus === 'error'
+          ? 'failed'
+          : rawStatus === 'processing'
+            ? 'processing'
+            : 'pending';
+    return {
+      ok: true,
+      value: {
+        taskId,
+        status,
+        fileName: typeof res.value.file_name === 'string' ? res.value.file_name : null,
+      },
+    };
+  }
+
+  async downloadSettlementReport(
+    fileName: string,
+    context?: MercadoPagoExecutionContext,
+  ): Promise<ProviderResult<{ rawContent: string; format: 'csv' | 'xlsx' }>> {
+    const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
+    if (!token) {
+      return {
+        ok: false,
+        error: {
+          code: 'invalid_request',
+          message: 'Token OAuth do restaurante ausente para baixar Release Report.',
+          retryable: false,
+        },
+      };
+    }
+    let response: Response;
+    try {
+      response = await this.fetchFn(
+        `${this.apiBaseUrl}/v1/account/release_report/${encodeURIComponent(fileName)}`,
+        {
+          method: 'GET',
+          headers: {
+            accept: 'text/csv, application/json',
+            authorization: `Bearer ${token}`,
+          },
+          signal: AbortSignal.timeout(this.timeoutMs),
+        },
+      );
+    } catch (error) {
+      return {
+        ok: false,
+        error: {
+          code: 'provider_unavailable',
+          message: `Erro ao baixar Release Report Mercado Pago: ${error instanceof Error ? error.message : 'erro desconhecido'}`,
+          retryable: true,
+        },
+      };
+    }
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: {
+          code: mapHttpStatusToProviderErrorCode(response.status),
+          message: `Mercado Pago Release Report erro (${response.status})`,
+          retryable: response.status === 429 || response.status >= 500,
+        },
+      };
+    }
+    const rawContent = await response.text();
+    return { ok: true, value: { rawContent, format: 'csv' } };
   }
 
   async listSettlements(_input: {
@@ -704,9 +862,13 @@ export class MercadoPagoPixProvider implements PixPaymentProvider {
 
   private async requestOAuthToken(
     form: URLSearchParams,
+    environment: 'sandbox' | 'production' = 'sandbox',
   ): Promise<ProviderResult<MercadoPagoOAuthTokenResponse>> {
-    // MVP-13B has no production authorization path. Request an actual sandbox grant.
-    form.set('test_token', 'true');
+    if (environment === 'sandbox') {
+      form.set('test_token', 'true');
+    } else {
+      form.delete('test_token');
+    }
     let response: Response;
     try {
       response = await this.fetchFn(`${this.apiBaseUrl}/oauth/token`, {

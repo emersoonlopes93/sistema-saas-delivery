@@ -300,6 +300,27 @@ export class PlatformAdminController {
     );
   }
 
+  @Get('finance/mercadopago/accounts')
+  @RequirePlatformPermissions(PlatformPermissions.REVENUE_VIEW)
+  listMercadoPagoAccounts(@Query('environment') environment?: string) {
+    return this.billingService.listMercadoPagoProviderAccounts(environment);
+  }
+
+  @Post('finance/mercadopago/accounts/:accountId/emergency-block')
+  @RequirePlatformPermissions(PlatformPermissions.COMMISSIONS_MANAGE)
+  setMercadoPagoEmergencyBlock(
+    @Req() req: any,
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @Body() body: { blocked?: boolean; reason?: string },
+  ) {
+    return this.billingService.setMercadoPagoEmergencyBlock(
+      this.actor(req),
+      accountId,
+      { blocked: Boolean(body?.blocked), reason: String(body?.reason ?? '') },
+      req.correlationId,
+    );
+  }
+
   /* ---- Central de Suporte & Acesso Temporário ---- */
 
   @Get('support/tickets')
