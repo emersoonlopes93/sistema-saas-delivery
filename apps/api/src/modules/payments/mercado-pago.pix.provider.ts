@@ -263,7 +263,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       form.set('code_verifier', params.codeVerifier);
     }
 
-    return this.requestOAuthToken(form, params.environment ?? 'sandbox');
+    return this.requestOAuthToken(form, params.environment ?? 'production');
   }
 
   async refreshAccessToken(params: {
@@ -294,7 +294,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       refresh_token: params.refreshToken,
     });
 
-    return this.requestOAuthToken(form, params.environment ?? 'sandbox');
+    return this.requestOAuthToken(form, params.environment ?? 'production');
   }
 
   async createPixCharge(
@@ -441,10 +441,11 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     if (!result.ok || String(result.value?.id) !== expectedSellerId) {
       return false;
     }
+    const isTestUser = Array.isArray(result.value?.tags) && result.value.tags.includes('test_user');
     if (environment === 'sandbox') {
-      return Array.isArray(result.value?.tags) && result.value.tags.includes('test_user');
+      return isTestUser;
     }
-    return true;
+    return !isTestUser;
   }
 
   async refundPixCharge(
@@ -897,7 +898,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         ok: false,
         error: {
           code: mapHttpStatusToProviderErrorCode(response.status || 502),
-          message: `Mercado Pago OAuth recusou requisição (${response.status}): ${json.error || json.message || 'erro desconhecido'}`,
+          message: `Mercado Pago OAuth recusou requisição (${response.status}): ${[json.error, json.message].filter(Boolean).join(' - ') || 'erro desconhecido'}`,
           retryable: response.status === 429 || response.status >= 500,
         },
       };

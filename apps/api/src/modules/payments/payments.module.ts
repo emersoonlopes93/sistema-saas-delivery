@@ -6,13 +6,13 @@ import { PaymentProviderRegistry } from './payment-provider.registry.js';
 import { PaymentWebhooksController } from './payment-webhooks.controller.js';
 import { PaymentsController } from './payments.controller.js';
 import { PaymentsService } from './payments.service.js';
-import { PixPaymentsController } from './pix-payments.controller.js';
+import { PixOAuthCallbackController, PixPaymentsController } from './pix-payments.controller.js';
 import { PixPaymentsService } from './pix-payments.service.js';
 import { PixReconciliationService } from './pix-reconciliation.service.js';
 
 @Module({
   imports: [MarketingModule, FinanceModule],
-  controllers: [PaymentsController, PixPaymentsController, PaymentWebhooksController],
+  controllers: [PaymentsController, PixPaymentsController, PixOAuthCallbackController, PaymentWebhooksController],
   providers: [
     PaymentsService,
     PaymentProviderRegistry,

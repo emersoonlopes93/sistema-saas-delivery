@@ -21,12 +21,12 @@ import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { PixPaymentsService } from './pix-payments.service.js';
 import { PixReconciliationService } from './pix-reconciliation.service.js';
 
-const environmentSchema = z.enum(['sandbox', 'production']).default('sandbox');
+const environmentSchema = z.enum(['sandbox', 'production']).default('production');
 
 const completeOAuthSchema = z.object({
   code: z.string().min(1).max(500),
   state: z.string().min(8).max(500),
-  environment: environmentSchema.optional(),
+  environment: z.enum(['sandbox', 'production']).optional(),
 });
 
 const createChargeSchema = z.object({
@@ -73,7 +73,7 @@ export class PixPaymentsController {
     @Param('providerCode') providerCode: string,
     @Query('environment') environment?: string,
   ) {
-    const env = environmentSchema.safeParse(environment ?? 'sandbox');
+    const env = environmentSchema.safeParse(environment ?? 'production');
     if (!env.success) {
       throw new BadRequestException('Parâmetro environment inválido');
     }
@@ -92,31 +92,15 @@ export class PixPaymentsController {
     @Req() req: any,
     @Body() body: { environment?: 'sandbox' | 'production' },
   ) {
-    const env = environmentSchema.safeParse(body?.environment ?? 'sandbox');
+    const env = environmentSchema.safeParse(body?.environment ?? 'production');
     if (!env.success) {
       throw new BadRequestException('Parâmetro environment inválido');
     }
 
     return this.pixPayments.startMercadoPagoAuthorization(req.tenant.id, req.store.id, {
       environment: env.data,
+      actorUserId: req.user?.id,
     });
-  }
-
-  @Post('providers/mercado_pago/oauth/complete')
-  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
-  async completeMercadoPagoOAuth(@Req() req: any, @Body() body: unknown) {
-    const parsed = completeOAuthSchema.safeParse(body || {});
-    if (!parsed.success) {
-      throw new BadRequestException(
-        'Dados inválidos para callback OAuth: ' + parsed.error.issues[0]?.message,
-      );
-    }
-
-    return this.pixPayments.completeMercadoPagoAuthorization(
-      req.tenant.id,
-      req.store.id,
-      parsed.data,
-    );
   }
 
   @Post('providers/:providerCode/configure')
@@ -126,7 +110,7 @@ export class PixPaymentsController {
     @Param('providerCode') providerCode: string,
     @Body() body: { environment?: 'sandbox' | 'production'; pixEnabled?: boolean },
   ) {
-    const env = environmentSchema.safeParse(body?.environment ?? 'sandbox');
+    const env = environmentSchema.safeParse(body?.environment ?? 'production');
     if (!env.success || typeof body?.pixEnabled !== 'boolean') {
       throw new BadRequestException('Parâmetros inválidos para configuração do provedor');
     }
@@ -146,7 +130,7 @@ export class PixPaymentsController {
     @Param('providerCode') providerCode: string,
     @Body() body: { environment?: 'sandbox' | 'production' },
   ) {
-    const env = environmentSchema.safeParse(body?.environment ?? 'sandbox');
+    const env = environmentSchema.safeParse(body?.environment ?? 'production');
     if (!env.success) {
       throw new BadRequestException('Parâmetro environment inválido');
     }
@@ -304,6 +288,27 @@ export class PixPaymentsController {
 
     throw new ForbiddenException(
       'Dados financeiros declarados pelo cliente não são aceitos como prova de liquidação do Mercado Pago',
+    );
+  }
+}
+
+@Controller('payments/online')
+@UseGuards(AuthGuard)
+export class PixOAuthCallbackController {
+  constructor(private readonly pixPayments: PixPaymentsService) {}
+
+  @Post('providers/mercado_pago/oauth/complete')
+  async completeMercadoPagoOAuth(@Req() req: any, @Body() body: unknown) {
+    const parsed = completeOAuthSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Dados inválidos para callback OAuth: ' + parsed.error.issues[0]?.message,
+      );
+    }
+
+    return this.pixPayments.completeMercadoPagoAuthorizationFromCallback(
+      String(req.user?.id ?? ''),
+      parsed.data,
     );
   }
 }

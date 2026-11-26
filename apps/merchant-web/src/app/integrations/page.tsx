@@ -56,7 +56,12 @@ export default function IntegrationsHubPage() {
   } = useMerchantAdmin();
 
   const [data, setData] = React.useState<IntegrationsOverviewResponse | null>(null);
-  const [mpAccount, setMpAccount] = React.useState<MercadoPagoAccountStatus | null>(null);
+  const [mpAccounts, setMpAccounts] = React.useState<{
+    production: MercadoPagoAccountStatus | null;
+    sandbox: MercadoPagoAccountStatus | null;
+  }>({ production: null, sandbox: null });
+  const [mpEnv, setMpEnv] = React.useState<'production' | 'sandbox'>('production');
+  const mpAccount = mpAccounts[mpEnv] ?? mpAccounts.production ?? mpAccounts.sandbox;
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -85,11 +90,15 @@ export default function IntegrationsHubPage() {
         setError('');
       }
       try {
-        const [res, mpRes] = await Promise.all([
+        const [res, mpProdRes, mpSandboxRes] = await Promise.all([
           apiClient<IntegrationsOverviewResponse>('/integrations/overview', {
             tenantId,
             storeId,
           }),
+          apiClient<MercadoPagoAccountStatus>(
+            '/payments/online/providers/mercado_pago/account?environment=production',
+            { tenantId, storeId },
+          ).catch(() => null),
           apiClient<MercadoPagoAccountStatus>(
             '/payments/online/providers/mercado_pago/account?environment=sandbox',
             { tenantId, storeId },
@@ -97,7 +106,10 @@ export default function IntegrationsHubPage() {
         ]);
         hasLoadedRef.current = true;
         setData(res);
-        setMpAccount(mpRes);
+        setMpAccounts({ production: mpProdRes, sandbox: mpSandboxRes });
+        if (mpProdRes?.authStatus !== 'authorized' && mpSandboxRes?.authStatus === 'authorized') {
+          setMpEnv('sandbox');
+        }
         setError('');
       } catch (err) {
         if (!hasLoadedRef.current) {
@@ -460,7 +472,9 @@ export default function IntegrationsHubPage() {
           onClose={() => setMpModalOpen(false)}
           tenantId={tenantId}
           storeId={storeId}
-          account={mpAccount}
+          account={mpAccounts[mpEnv]}
+          environment={mpEnv}
+          onEnvironmentChange={setMpEnv}
           canManage={canManage}
           onUpdated={handleBackgroundRefresh}
         />

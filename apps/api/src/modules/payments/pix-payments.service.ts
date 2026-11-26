@@ -12,6 +12,10 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
+import { hasPermission, Permissions } from '@saas/permissions';
+import { EntitlementsGuard } from '../../core/guards/entitlements.guard.js';
+import { StoreGuard } from '../../core/guards/store.guard.js';
+import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import type {
   AppliedCommissionSnapshot,
   CommissionRuleVersion,
@@ -44,12 +48,49 @@ import { pixRecoveryTestBarrier } from './pix-recovery-test-hook.js';
 
 export interface StartMercadoPagoOAuthInput {
   environment?: 'sandbox' | 'production';
+  actorUserId?: string;
 }
 
 export interface CompleteMercadoPagoOAuthInput {
   code: string;
   state: string;
   environment?: 'sandbox' | 'production';
+}
+
+export type OAuthErrorCategory =
+  | 'credentials'
+  | 'pkce'
+  | 'redirect_uri'
+  | 'token_exchange'
+  | 'identity'
+  | 'environment'
+  | 'persistence'
+  | 'replay'
+  | 'expired'
+  | 'blocked'
+  | 'revoked'
+  | 'superseded';
+
+function sanitizeOAuthErrorMessage(msg: string): string {
+  return String(msg || 'Falha OAuth Mercado Pago')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\b(APP_USR|TEST|TG)-[A-Za-z0-9\-_]+/gi, '[REDACTED]')
+    .replace(/(access_token|refresh_token|client_secret|code|state|code_verifier)=([^\s&]+)/gi, '$1=[REDACTED]')
+    .slice(0, 400);
+}
+
+function classifyOAuthTokenError(code: string, message: string): OAuthErrorCategory {
+  const lower = `${code} ${message}`.toLowerCase();
+  if (lower.includes('provider_disabled') || lower.includes('invalid_client') || lower.includes('client_id') || lower.includes('client_secret')) {
+    return 'credentials';
+  }
+  if (lower.includes('redirect_uri')) {
+    return 'redirect_uri';
+  }
+  if (lower.includes('code_verifier') || lower.includes('code_challenge') || lower.includes('pkce')) {
+    return 'pkce';
+  }
+  return 'token_exchange';
 }
 
 export interface CreateOnlinePixChargeInput {
@@ -133,9 +174,32 @@ export class PixPaymentsService {
     tenantId: string,
     storeId: string,
     providerCode: string = PREFERRED_PAYMENT_PROVIDER_CODE,
-    environment: 'sandbox' | 'production' = 'sandbox',
+    environment: 'sandbox' | 'production' = 'production',
   ) {
     const account = await this.findProviderAccount(tenantId, storeId, providerCode, environment);
+    const { data: latestAttempt } = await this.db
+      .from('payment_oauth_attempts')
+      .select('id, status, error_category, error_code, error_message, created_at, completed_at')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider_code', providerCode)
+      .eq('environment', environment)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const latestOAuthAttempt = latestAttempt
+      ? {
+          diagnosticId: String(latestAttempt.id),
+          status: String(latestAttempt.status),
+          errorCategory: latestAttempt.error_category ? String(latestAttempt.error_category) : null,
+          errorCode: latestAttempt.error_code ? String(latestAttempt.error_code) : null,
+          errorMessage: latestAttempt.error_message ? String(latestAttempt.error_message) : null,
+          createdAt: String(latestAttempt.created_at),
+          completedAt: latestAttempt.completed_at ? String(latestAttempt.completed_at) : null,
+        }
+      : null;
+
     if (!account) {
       return {
         configured: false,
@@ -143,6 +207,9 @@ export class PixPaymentsService {
         environment,
         authStatus: 'disconnected',
         externalAccountId: null,
+        lastErrorCode: latestOAuthAttempt?.errorCode ?? null,
+        lastErrorMessage: latestOAuthAttempt?.errorMessage ?? null,
+        latestOAuthAttempt,
         activation: this.extractActivation(null),
         capabilities: MERCADO_PAGO_DEFAULT_CAPABILITIES,
       };
@@ -162,6 +229,9 @@ export class PixPaymentsService {
       externalPublicKey: account.external_public_key,
       tokenExpiresAt: account.token_expires_at,
       authorizedAt: account.authorized_at,
+      lastErrorCode: account.last_error_code ?? latestOAuthAttempt?.errorCode ?? null,
+      lastErrorMessage: account.last_error_message ?? latestOAuthAttempt?.errorMessage ?? null,
+      latestOAuthAttempt,
       activation: this.extractActivation(account),
       capabilities: this.extractCapabilities(account),
     };
@@ -215,7 +285,7 @@ export class PixPaymentsService {
     storeId: string,
     input: StartMercadoPagoOAuthInput = {},
   ) {
-    const environment = input.environment ?? 'sandbox';
+    const environment = input.environment ?? 'production';
     const mp = this.registry.getMercadoPagoProvider();
     const state = randomBytes(24).toString('base64url');
     const stateHash = createHash('sha256').update(state, 'utf8').digest('hex');
@@ -234,38 +304,64 @@ export class PixPaymentsService {
     }
 
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    const existing = await this.findExactProviderAccount(tenantId, storeId, mp.code, environment);
+    let diagnosticId: string | null = null;
 
-    if (existing) {
-      const { error } = await this.db
-        .from('payment_provider_accounts')
-        .update({
-          auth_status: existing.auth_status === 'authorized' ? 'authorized' : 'pending',
+    if (input.actorUserId) {
+      const { data: startRes, error: startErr } = await this.db.rpc('start_mercado_pago_oauth_attempt', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_actor_user_id: input.actorUserId,
+        p_provider_code: mp.code,
+        p_environment: environment,
+        p_state_hash: stateHash,
+        p_code_verifier_enc: encryptedVerifier.ciphertext,
+        p_encryption_key_id: encryptedVerifier.keyId,
+        p_expires_at: expiresAt,
+      });
+      if (startErr) {
+        if (String(startErr.message || '').includes('emergency_blocked')) {
+          throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
+        }
+        throw new InternalServerErrorException('Falha ao iniciar fluxo OAuth Mercado Pago: ' + startErr.message);
+      }
+      diagnosticId = startRes?.attemptId ? String(startRes.attemptId) : null;
+    } else {
+      const nowIso = new Date().toISOString();
+      const existing = await this.findExactProviderAccount(tenantId, storeId, mp.code, environment);
+      if (existing) {
+        if (this.isEmergencyBlocked(existing)) {
+          throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
+        }
+        const { error } = await this.db
+          .from('payment_provider_accounts')
+          .update({
+            auth_status: existing.auth_status === 'authorized' ? 'authorized' : 'pending',
+            oauth_state_hash: stateHash,
+            oauth_code_verifier_enc: encryptedVerifier.ciphertext,
+            oauth_state_expires_at: expiresAt,
+            encryption_key_id: encryptedVerifier.keyId,
+            updated_at: nowIso,
+          })
+          .eq('id', existing.id)
+          .eq('tenant_id', tenantId);
+        if (error) {
+          throw new InternalServerErrorException('Falha ao iniciar fluxo OAuth Mercado Pago: ' + error.message);
+        }
+      } else {
+        const { error } = await this.db.from('payment_provider_accounts').insert({
+          tenant_id: tenantId,
+          store_id: storeId,
+          provider_code: mp.code,
+          environment,
+          auth_status: 'pending',
           oauth_state_hash: stateHash,
           oauth_code_verifier_enc: encryptedVerifier.ciphertext,
           oauth_state_expires_at: expiresAt,
           encryption_key_id: encryptedVerifier.keyId,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', existing.id)
-        .eq('tenant_id', tenantId);
-      if (error) {
-        throw new InternalServerErrorException('Falha ao iniciar fluxo OAuth Mercado Pago: ' + error.message);
-      }
-    } else {
-      const { error } = await this.db.from('payment_provider_accounts').insert({
-        tenant_id: tenantId,
-        store_id: storeId,
-        provider_code: mp.code,
-        environment,
-        auth_status: 'pending',
-        oauth_state_hash: stateHash,
-        oauth_code_verifier_enc: encryptedVerifier.ciphertext,
-        oauth_state_expires_at: expiresAt,
-        encryption_key_id: encryptedVerifier.keyId,
-      });
-      if (error) {
-        throw new InternalServerErrorException('Falha ao registrar conta OAuth Mercado Pago: ' + error.message);
+        });
+        if (error) {
+          throw new InternalServerErrorException('Falha ao registrar conta OAuth Mercado Pago: ' + error.message);
+        }
       }
     }
 
@@ -275,101 +371,405 @@ export class PixPaymentsService {
       authorizationUrl: urlResult.value,
       state,
       expiresAt,
+      diagnosticId,
     };
+  }
+
+  private async assertUserCanManageStoreIntegrations(
+    actorUserId: string,
+    tenantId: string,
+    storeId: string,
+    diagnosticId: string,
+  ): Promise<void> {
+    if (!actorUserId) {
+      throw new ForbiddenException({
+        message: 'Usuário autenticado obrigatório para concluir autorização OAuth.',
+        errorCategory: 'identity',
+        errorCode: 'oauth_actor_missing',
+        diagnosticId,
+      });
+    }
+
+    const syntheticRequest: Record<string, any> = {
+      user: { id: actorUserId },
+      headers: {
+        'x-tenant-id': tenantId,
+        'x-store-id': storeId,
+      },
+      params: {},
+    };
+    const syntheticContext: any = {
+      switchToHttp: () => ({ getRequest: () => syntheticRequest }),
+      getHandler: () => (() => undefined),
+      getClass: () => PixPaymentsService,
+    };
+
+    try {
+      await new TenantGuard(this.supabase).canActivate(syntheticContext);
+      await new StoreGuard(this.supabase).canActivate(syntheticContext);
+      const role = syntheticRequest.tenant?.role;
+      if (!role || !hasPermission(role, Permissions.INTEGRATIONS_MANAGE)) {
+        throw new ForbiddenException('Permissão insuficiente para gerenciar integrações desta loja.');
+      }
+      await new EntitlementsGuard(
+        { getAllAndOverride: () => 'catalog' } as any,
+        this.supabase,
+      ).canActivate(syntheticContext);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Acesso negado para concluir autorização OAuth.';
+      throw new ForbiddenException({
+        message: msg,
+        errorCategory: 'identity',
+        errorCode: 'oauth_authorization_forbidden',
+        diagnosticId,
+      });
+    }
+  }
+
+  async completeMercadoPagoAuthorizationFromCallback(
+    actorUserId: string,
+    input: CompleteMercadoPagoOAuthInput,
+  ) {
+    const incomingStateHash = createHash('sha256').update(input.state, 'utf8').digest('hex');
+    const { data: attempt, error: attemptErr } = await this.db
+      .from('payment_oauth_attempts')
+      .select('*')
+      .eq('state_hash', incomingStateHash)
+      .maybeSingle();
+
+    if (attemptErr) {
+      throw new InternalServerErrorException('Falha ao consultar tentativa OAuth Mercado Pago.');
+    }
+    if (!attempt) {
+      throw new BadRequestException({
+        message: 'Nenhuma autorização OAuth pendente encontrada para este state. Inicie uma nova conexão.',
+        errorCategory: 'replay',
+        errorCode: 'oauth_attempt_not_found',
+        diagnosticId: null,
+      });
+    }
+
+    if (String(attempt.actor_user_id) !== actorUserId) {
+      throw new ForbiddenException({
+        message: 'Esta tentativa OAuth foi iniciada por outro usuário.',
+        errorCategory: 'identity',
+        errorCode: 'oauth_actor_mismatch',
+        diagnosticId: String(attempt.id),
+      });
+    }
+
+    await this.assertUserCanManageStoreIntegrations(
+      actorUserId,
+      String(attempt.tenant_id),
+      String(attempt.store_id),
+      String(attempt.id),
+    );
+
+    return this.executeAttemptCompletion(attempt, input.code);
   }
 
   async completeMercadoPagoAuthorization(
     tenantId: string,
     storeId: string,
     input: CompleteMercadoPagoOAuthInput,
+    actorUserId?: string,
   ) {
-    const environment = input.environment ?? 'sandbox';
-    const mp = this.registry.getMercadoPagoProvider();
-    const account = await this.findExactProviderAccount(tenantId, storeId, mp.code, environment);
-
-    if (!account || !account.oauth_state_hash || !account.oauth_state_expires_at) {
-      throw new BadRequestException('Nenhuma autorização OAuth pendente para esta loja');
-    }
-    if (this.isEmergencyBlocked(account)) {
-      throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
-    }
-
-    if (new Date(account.oauth_state_expires_at).getTime() < Date.now()) {
-      throw new BadRequestException('Estado OAuth expirado. Inicie a autorização novamente.');
-    }
-
     const incomingStateHash = createHash('sha256').update(input.state, 'utf8').digest('hex');
-    if (incomingStateHash !== account.oauth_state_hash) {
-      throw new UnauthorizedException('Parâmetro state OAuth inválido');
+    const { data: attempt, error: attemptErr } = await this.db
+      .from('payment_oauth_attempts')
+      .select('*')
+      .eq('state_hash', incomingStateHash)
+      .maybeSingle();
+
+    if (attemptErr) {
+      throw new InternalServerErrorException('Falha ao consultar tentativa OAuth Mercado Pago.');
+    }
+    if (!attempt) {
+      throw new BadRequestException({
+        message: 'Nenhuma autorização OAuth pendente para esta loja',
+        errorCategory: 'replay',
+        errorCode: 'oauth_attempt_not_found',
+        diagnosticId: null,
+      });
     }
 
-    // Consumo único atômico do state OAuth para impedir replay concorrente
-    const { data: claimedAccount, error: claimErr } = await this.db
-      .from('payment_provider_accounts')
+    if (String(attempt.tenant_id) !== tenantId || String(attempt.store_id) !== storeId) {
+      throw new ForbiddenException({
+        message: 'Tentativa OAuth pertence a outra empresa ou loja.',
+        errorCategory: 'identity',
+        errorCode: 'oauth_scope_mismatch',
+        diagnosticId: String(attempt.id),
+      });
+    }
+
+    if (actorUserId && String(attempt.actor_user_id) !== actorUserId) {
+      throw new ForbiddenException({
+        message: 'Esta tentativa OAuth foi iniciada por outro usuário.',
+        errorCategory: 'identity',
+        errorCode: 'oauth_actor_mismatch',
+        diagnosticId: String(attempt.id),
+      });
+    }
+
+    return this.executeAttemptCompletion(attempt, input.code);
+  }
+
+  private async failOAuthAttempt(
+    attempt: Record<string, any>,
+    category: OAuthErrorCategory,
+    code: string,
+    rawMessage: string,
+  ): Promise<{ diagnosticId: string; errorCategory: OAuthErrorCategory; errorCode: string; message: string }> {
+    const diagnosticId = String(attempt.id);
+    const sanitized = sanitizeOAuthErrorMessage(rawMessage);
+
+    const { error: failErr } = await this.db.rpc('fail_mercado_pago_oauth_attempt', {
+      p_attempt_id: diagnosticId,
+      p_error_category: category,
+      p_error_code: code,
+      p_error_message: sanitized,
+    });
+    if (failErr) {
+      this.logger.error(`Falha ao persistir diagnóstico da tentativa OAuth ${diagnosticId}: ${failErr.message}`);
+      throw new InternalServerErrorException('Falha ao registrar diagnóstico OAuth.');
+    }
+
+    return { diagnosticId, errorCategory: category, errorCode: code, message: sanitized };
+  }
+
+  private async executeAttemptCompletion(
+    attempt: Record<string, any>,
+    code: string,
+  ): Promise<{
+    ok: true;
+    idempotentReplay: boolean;
+    diagnosticId: string;
+    tenantId: string;
+    storeId: string;
+    providerCode: string;
+    environment: 'sandbox' | 'production';
+    authStatus: string;
+    externalAccountId: string | null;
+    tokenExpiresAt: string | null;
+  }> {
+    const diagnosticId = String(attempt.id);
+    const tenantId = String(attempt.tenant_id);
+    const storeId = String(attempt.store_id);
+    const environment = attempt.environment as 'sandbox' | 'production';
+    const mp = this.registry.getMercadoPagoProvider();
+
+    if (attempt.status === 'succeeded') {
+      return {
+        ok: true,
+        idempotentReplay: true,
+        diagnosticId,
+        tenantId,
+        storeId,
+        providerCode: mp.code,
+        environment,
+        authStatus: 'authorized',
+        externalAccountId: attempt.external_account_id ? String(attempt.external_account_id) : null,
+        tokenExpiresAt: null,
+      };
+    }
+
+    if (attempt.status === 'failed') {
+      throw new BadRequestException({
+        message: String(attempt.error_message || 'A tentativa OAuth anterior falhou. Inicie uma nova conexão.'),
+        errorCategory: attempt.error_category ?? 'token_exchange',
+        errorCode: attempt.error_code ?? 'oauth_attempt_failed',
+        diagnosticId,
+        environment,
+      });
+    }
+
+    if (attempt.status === 'superseded') {
+      throw new BadRequestException({
+        message: 'Esta tentativa OAuth foi substituída por uma autorização mais recente.',
+        errorCategory: 'superseded',
+        errorCode: attempt.error_code ?? 'oauth_attempt_superseded',
+        diagnosticId,
+        environment,
+      });
+    }
+
+    if (attempt.status === 'expired') {
+      throw new BadRequestException({
+        message: 'Estado OAuth expirado. Inicie a autorização novamente.',
+        errorCategory: 'expired',
+        errorCode: 'oauth_state_expired',
+        diagnosticId,
+        environment,
+      });
+    }
+
+    if (attempt.status === 'processing') {
+      const consumedMs = attempt.consumed_at ? new Date(attempt.consumed_at).getTime() : 0;
+      if (consumedMs > 0 && Date.now() - consumedMs > 5 * 60 * 1000) {
+        const info = await this.failOAuthAttempt(
+          attempt,
+          'token_exchange',
+          'oauth_attempt_abandoned',
+          'Tentativa OAuth interrompida durante o processamento. Inicie uma nova conexão.',
+        );
+        throw new BadRequestException({ ...info, environment });
+      }
+      throw new ConflictException({
+        message: 'Autorização OAuth já está em processamento. Aguarde ou recarregue em instantes.',
+        errorCategory: 'replay',
+        errorCode: 'oauth_attempt_processing',
+        diagnosticId,
+        environment,
+      });
+    }
+
+    if (new Date(attempt.expires_at).getTime() < Date.now()) {
+      const { error: expErr } = await this.db.rpc('expire_mercado_pago_oauth_attempt', {
+        p_attempt_id: diagnosticId,
+      });
+      if (expErr) {
+        throw new InternalServerErrorException('Falha ao registrar expiração OAuth.');
+      }
+
+      throw new BadRequestException({
+        message: 'Estado OAuth expirado. Inicie a autorização novamente.',
+        errorCategory: 'expired',
+        errorCode: 'oauth_state_expired',
+        diagnosticId,
+        environment,
+      });
+    }
+
+    const existingBeforeClaim = await this.findExactProviderAccount(tenantId, storeId, mp.code, environment);
+    if (existingBeforeClaim && this.isEmergencyBlocked(existingBeforeClaim)) {
+      const info = await this.failOAuthAttempt(
+        attempt,
+        'blocked',
+        'emergency_blocked',
+        'Conta bloqueada emergencialmente pela plataforma.',
+      );
+      throw new ForbiddenException(info);
+    }
+
+    const nowIso = new Date().toISOString();
+    const { data: claimed, error: claimErr } = await this.db
+      .from('payment_oauth_attempts')
       .update({
-        oauth_state_hash: null,
-        oauth_code_verifier_enc: null,
-        oauth_state_expires_at: null,
-        updated_at: new Date().toISOString(),
+        status: 'processing',
+        consumed_at: nowIso,
+        updated_at: nowIso,
       })
-      .eq('id', account.id)
-      .eq('tenant_id', tenantId)
-      .eq('oauth_state_hash', incomingStateHash)
-      .select('id')
+      .eq('id', diagnosticId)
+      .eq('status', 'pending')
+      .select('*')
       .maybeSingle();
 
     if (claimErr) {
       throw new InternalServerErrorException('Falha ao validar consumo único de state OAuth');
     }
-    if (!claimedAccount) {
-      throw new ConflictException('Autorização OAuth já consumida ou invalidada');
+
+    if (!claimed) {
+      const { data: current } = await this.db
+        .from('payment_oauth_attempts')
+        .select('*')
+        .eq('id', diagnosticId)
+        .maybeSingle();
+      if (current && current.status !== 'pending') {
+        return this.executeAttemptCompletion(current, code);
+      }
+      throw new ConflictException({
+        message: 'Autorização OAuth já consumida ou invalidada.',
+        errorCategory: 'replay',
+        errorCode: 'oauth_state_already_consumed',
+        diagnosticId,
+        environment,
+      });
     }
 
-    const codeVerifier = account.oauth_code_verifier_enc
-      ? decryptPaymentSecret(account.oauth_code_verifier_enc, {
-          tenantId,
-          storeId,
-          providerCode: mp.code,
-          field: 'oauth_code_verifier_enc',
-        })
-      : undefined;
+    let codeVerifier: string | undefined;
+    try {
+      codeVerifier = attempt.code_verifier_enc
+        ? decryptPaymentSecret(attempt.code_verifier_enc, {
+            tenantId,
+            storeId,
+            providerCode: mp.code,
+            field: 'oauth_code_verifier_enc',
+          })
+        : undefined;
+    } catch (err) {
+      const info = await this.failOAuthAttempt(
+        attempt,
+        'pkce',
+        'pkce_decrypt_failed',
+        'Falha ao descriptografar verificador PKCE da tentativa OAuth.',
+      );
+      throw new InternalServerErrorException(info);
+    }
 
     const tokenResult = await mp.exchangeAuthorizationCode({
-      code: input.code,
+      code,
       codeVerifier,
       environment,
     });
     if (!tokenResult.ok) {
-      throw new BadRequestException(tokenResult.error.message);
+      const category = classifyOAuthTokenError(tokenResult.error.code, tokenResult.error.message);
+      const info = await this.failOAuthAttempt(
+        attempt,
+        category,
+        tokenResult.error.code,
+        tokenResult.error.message,
+      );
+      throw new BadRequestException(info);
     }
+
     const expectedLive = environment === 'production';
+    if (tokenResult.value.liveMode !== expectedLive) {
+      const msg =
+        environment === 'sandbox'
+          ? 'Ambiente OAuth não comprovado como sandbox (live_mode divergente).'
+          : 'Ambiente OAuth não comprovado como produção (live_mode divergente).';
+      const info = await this.failOAuthAttempt(attempt, 'environment', 'oauth_live_mode_mismatch', msg);
+      throw new ForbiddenException(info);
+    }
+
     if (
-      tokenResult.value.liveMode !== expectedLive ||
       !tokenResult.value.userId ||
       !(await mp.verifyAccountIdentity(tokenResult.value.accessToken, tokenResult.value.userId, environment))
     ) {
-      throw new ForbiddenException(
+      const msg =
         environment === 'sandbox'
-          ? 'Ambiente OAuth não comprovado como sandbox'
-          : 'Ambiente OAuth não comprovado como produção para o vendedor autorizado',
-      );
+          ? 'Identidade da conta sandbox (/users/me) não comprovada como usuário de teste.'
+          : 'Identidade da conta de produção (/users/me) não comprovada para o vendedor autorizado.';
+      const info = await this.failOAuthAttempt(attempt, 'identity', 'oauth_identity_mismatch', msg);
+      throw new ForbiddenException(info);
     }
 
-    const encAccess = encryptPaymentSecret(tokenResult.value.accessToken, {
-      tenantId,
-      storeId,
-      providerCode: mp.code,
-      field: 'oauth_access_token_enc',
-    });
-
-    const encRefresh = tokenResult.value.refreshToken
-      ? encryptPaymentSecret(tokenResult.value.refreshToken, {
-          tenantId,
-          storeId,
-          providerCode: mp.code,
-          field: 'oauth_refresh_token_enc',
-        })
-      : null;
+    let encAccess: { ciphertext: string; keyId: string };
+    let encRefresh: { ciphertext: string; keyId: string } | null;
+    try {
+      encAccess = encryptPaymentSecret(tokenResult.value.accessToken, {
+        tenantId,
+        storeId,
+        providerCode: mp.code,
+        field: 'oauth_access_token_enc',
+      });
+      encRefresh = tokenResult.value.refreshToken
+        ? encryptPaymentSecret(tokenResult.value.refreshToken, {
+            tenantId,
+            storeId,
+            providerCode: mp.code,
+            field: 'oauth_refresh_token_enc',
+          })
+        : null;
+    } catch {
+      const info = await this.failOAuthAttempt(
+        attempt,
+        'persistence',
+        'oauth_secret_encryption_failed',
+        'Falha ao criptografar credenciais OAuth no servidor.',
+      );
+      throw new InternalServerErrorException(info);
+    }
 
     const now = Date.now();
     const tokenExpiresAt = new Date(now + tokenResult.value.expiresInSeconds * 1000).toISOString();
@@ -377,38 +777,88 @@ export class PixPaymentsService {
       ? new Date(now + 180 * 24 * 60 * 60 * 1000).toISOString()
       : null;
 
-    const { error } = await this.db
-      .from('payment_provider_accounts')
-      .update({
-        auth_status: 'authorized',
-        refresh_state: 'idle', refresh_lease_token: null, refresh_lease_until: null,
-        external_account_id: tokenResult.value.userId,
-        verified_live_mode: tokenResult.value.liveMode,
-        external_public_key: tokenResult.value.publicKey,
-        oauth_access_token_enc: encAccess.ciphertext,
-        oauth_refresh_token_enc: encRefresh ? encRefresh.ciphertext : null,
-        encryption_key_id: encAccess.keyId,
-        token_expires_at: tokenExpiresAt,
-        refresh_token_expires_at: refreshExpiresAt,
-        oauth_scopes: tokenResult.value.scope,
-        oauth_state_hash: null,
-        oauth_code_verifier_enc: null,
-        oauth_state_expires_at: null,
-        authorized_at: new Date().toISOString(),
-        revoked_at: null,
-        last_error_code: null,
-        last_error_message: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', account.id)
-      .eq('tenant_id', tenantId);
+    if (attempt.actor_user_id) {
+      try {
+        await this.assertUserCanManageStoreIntegrations(
+          String(attempt.actor_user_id),
+          tenantId,
+          storeId,
+          diagnosticId,
+        );
+      } catch (authErr) {
+        const msg = authErr instanceof Error ? authErr.message : 'Autorização do usuário/loja revogada durante OAuth.';
+        const info = await this.failOAuthAttempt(attempt, 'identity', 'oauth_authorization_revoked', msg);
+        throw new ForbiddenException(info);
+      }
+    }
 
-    if (error) {
-      throw new InternalServerErrorException('Falha ao persistir credenciais OAuth: ' + error.message);
+    const { data: rpcRes, error: rpcErr } = await this.db.rpc('complete_mercado_pago_oauth_attempt', {
+      p_attempt_id: diagnosticId,
+      p_external_account_id: tokenResult.value.userId,
+      p_verified_live_mode: tokenResult.value.liveMode,
+      p_external_public_key: tokenResult.value.publicKey,
+      p_oauth_access_token_enc: encAccess.ciphertext,
+      p_oauth_refresh_token_enc: encRefresh ? encRefresh.ciphertext : null,
+      p_encryption_key_id: encAccess.keyId,
+      p_token_expires_at: tokenExpiresAt,
+      p_refresh_token_expires_at: refreshExpiresAt,
+      p_oauth_scopes: tokenResult.value.scope,
+    });
+
+    if (rpcErr) {
+      const info = await this.failOAuthAttempt(
+        attempt,
+        'persistence',
+        'oauth_account_persist_failed',
+        'Falha ao persistir credenciais OAuth: ' + rpcErr.message,
+      );
+      throw new InternalServerErrorException(info);
+    }
+
+    if (!rpcRes || rpcRes.ok !== true) {
+      const reason = String(rpcRes?.reason ?? 'persistence');
+      if (reason === 'superseded') {
+        throw new BadRequestException({
+          message: 'Tentativa OAuth substituída por uma autorização mais recente.',
+          errorCategory: 'superseded',
+          errorCode: 'oauth_attempt_superseded',
+          diagnosticId,
+          environment,
+        });
+      }
+      if (reason === 'blocked') {
+        throw new ForbiddenException({
+          message: 'Conta bloqueada emergencialmente pela plataforma.',
+          errorCategory: 'blocked',
+          errorCode: 'emergency_blocked',
+          diagnosticId,
+          environment,
+        });
+      }
+      if (reason === 'revoked') {
+        throw new ForbiddenException({
+          message: 'Conta desconectada/revogada durante o processamento OAuth.',
+          errorCategory: 'revoked',
+          errorCode: 'account_revoked_during_oauth',
+          diagnosticId,
+          environment,
+        });
+      }
+      throw new InternalServerErrorException({
+        message: 'Persistência OAuth não concluída.',
+        errorCategory: 'persistence',
+        errorCode: 'oauth_account_persist_incomplete',
+        diagnosticId,
+        environment,
+      });
     }
 
     return {
       ok: true,
+      idempotentReplay: false,
+      diagnosticId,
+      tenantId,
+      storeId,
       providerCode: mp.code,
       environment,
       authStatus: 'authorized',
@@ -450,6 +900,24 @@ export class PixPaymentsService {
     if (error) {
       throw new InternalServerErrorException('Falha ao revogar conta de pagamento: ' + error.message);
     }
+
+    const nowIso = new Date().toISOString();
+    await this.db
+      .from('payment_oauth_attempts')
+      .update({
+        status: 'failed',
+        code_verifier_enc: null,
+        error_category: 'revoked',
+        error_code: 'account_revoked',
+        error_message: 'Conta desconectada/revogada pelo estabelecimento.',
+        completed_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider_code', providerCode)
+      .eq('environment', environment)
+      .eq('status', 'pending');
 
     return { ok: true, authStatus: 'revoked' };
   }
