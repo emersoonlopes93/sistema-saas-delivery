@@ -11,8 +11,8 @@ import {
 } from '@nestjs/common';
 import {
   activeOnlinePixAccountQuery,
-  resolveOnlinePixPilotEnvironment,
-} from '../payments/online-pix-pilot.policy.js';
+  resolveOnlinePixCheckoutEnvironment,
+} from '../payments/online-pix-checkout.policy.js';
 import {
   ACTIVE_ORDER_STATUSES,
   CheckoutInput,
@@ -207,7 +207,7 @@ export class OrdersService {
 
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
-    const configuredPixEnv = resolveOnlinePixPilotEnvironment(tenant.id, store.id);
+    const configuredPixEnv = resolveOnlinePixCheckoutEnvironment();
     const [settings, zones, operating, mpAccount] = await Promise.all([
       this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
       this.db.from('delivery_zones').select('id,name,fee_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).order('position').order('name'),

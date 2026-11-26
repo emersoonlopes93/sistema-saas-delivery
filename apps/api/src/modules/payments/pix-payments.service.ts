@@ -47,9 +47,8 @@ import {
 import { pixRecoveryTestBarrier } from './pix-recovery-test-hook.js';
 import {
   activeOnlinePixAccountQuery,
-  isOnlinePixCheckoutEnabled,
-  resolveOnlinePixPilotEnvironment,
-} from './online-pix-pilot.policy.js';
+  resolveOnlinePixCheckoutEnvironment,
+} from './online-pix-checkout.policy.js';
 
 export interface StartMercadoPagoOAuthInput {
   environment?: 'sandbox' | 'production';
@@ -142,6 +141,12 @@ export class PixPaymentsService {
     return Boolean(account?.emergency_blocked);
   }
 
+  private hasVerifiedProviderAuthorization(account: Record<string, any>): boolean {
+    return account.auth_status === 'authorized'
+      && Boolean(account.oauth_access_token_enc && account.external_account_id)
+      && this.isExpectedLiveMode(account, account.verified_live_mode);
+  }
+
   private extractActivation(account: Record<string, any> | null): PaymentActivation {
     if (!account) {
       return {
@@ -212,6 +217,7 @@ export class PixPaymentsService {
         providerCode,
         environment,
         authStatus: 'disconnected',
+        canEnablePix: false,
         externalAccountId: null,
         lastErrorCode: latestOAuthAttempt?.errorCode ?? null,
         lastErrorMessage: latestOAuthAttempt?.errorMessage ?? null,
@@ -227,6 +233,11 @@ export class PixPaymentsService {
       providerCode: account.provider_code,
       environment: account.environment,
       authStatus: account.auth_status,
+      canEnablePix: account.provider_code === PREFERRED_PAYMENT_PROVIDER_CODE
+        && resolveOnlinePixCheckoutEnvironment() === environment
+        && !this.isEmergencyBlocked(account)
+        && account.refresh_state !== 'reauthorization_required'
+        && this.hasVerifiedProviderAuthorization(account),
       refreshState: account.refresh_state ?? 'idle',
       emergencyBlocked: Boolean(account.emergency_blocked),
       emergencyBlockedAt: account.emergency_blocked_at ?? null,
@@ -252,20 +263,19 @@ export class PixPaymentsService {
     const environment = input.environment ?? 'production';
     if (input.pixEnabled && (
       providerCode !== PREFERRED_PAYMENT_PROVIDER_CODE
-      || resolveOnlinePixPilotEnvironment(tenantId, storeId) !== environment
+      || resolveOnlinePixCheckoutEnvironment() !== environment
     )) {
-      throw new ForbiddenException('Pix online indisponível para esta loja e ambiente.');
+      throw new ForbiddenException('Pix online indisponível no ambiente selecionado.');
     }
     const account = await this.findExactProviderAccount(tenantId, storeId, providerCode, environment);
     if (!account) {
       throw new NotFoundException('Conta de provedor de pagamento não encontrada para esta unidade.');
     }
     if (input.pixEnabled) {
-      if (this.isEmergencyBlocked(account) || !account.provider_enabled || !account.tenant_enabled) {
-        throw new ForbiddenException('A plataforma precisa liberar esta conta para habilitar o Pix online.');
+      if (this.isEmergencyBlocked(account)) {
+        throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
       }
-      if (account.auth_status !== 'authorized' || !account.oauth_access_token_enc || !account.external_account_id
-        || !this.isExpectedLiveMode(account, account.verified_live_mode)) {
+      if (!this.hasVerifiedProviderAuthorization(account)) {
         throw new ConflictException('Conecte e autorize a conta Mercado Pago via OAuth antes de habilitar Pix online.');
       }
       if (account.refresh_state === 'reauthorization_required') {
@@ -276,6 +286,8 @@ export class PixPaymentsService {
     let update = this.db
       .from('payment_provider_accounts')
       .update({
+        ...(input.pixEnabled ? { provider_enabled: true } : {}),
+        tenant_enabled: input.pixEnabled,
         pix_enabled: input.pixEnabled,
         updated_at: new Date(Math.max(Date.now(), Date.parse(account.updated_at) + 1)).toISOString(),
       })
@@ -286,8 +298,6 @@ export class PixPaymentsService {
       .eq('environment', environment);
     if (input.pixEnabled) {
       update = update.eq('updated_at', account.updated_at)
-        .eq('provider_enabled', true)
-        .eq('tenant_enabled', true)
         .eq('emergency_blocked', false)
         .eq('auth_status', 'authorized')
         .eq('verified_live_mode', environment === 'production')
@@ -1066,7 +1076,7 @@ export class PixPaymentsService {
     storeId: string,
     input: CreateOnlinePixChargeInput,
   ) {
-    const configuredEnv = resolveOnlinePixPilotEnvironment(tenantId, storeId);
+    const configuredEnv = resolveOnlinePixCheckoutEnvironment();
     if (!configuredEnv) {
       throw new ForbiddenException('Pagamento Pix online indisponível para esta loja e ambiente.');
     }
@@ -1109,7 +1119,7 @@ export class PixPaymentsService {
 
     const { data: order, error: orderErr } = await this.db
       .from('orders')
-      .select('id, order_number, total_cents, payment_method, payment_status, operational_status')
+      .select('id, order_number, total_cents, payment_method, payment_status, operational_status, source, external_provider')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', input.orderId)
@@ -1119,6 +1129,9 @@ export class PixPaymentsService {
       throw new NotFoundException('Pedido não encontrado nesta loja');
     }
 
+    if (order.external_provider || order.source === '99food' || order.source === 'ifood') {
+      throw new BadRequestException('Pagamentos de pedidos de marketplace são tratados no canal de origem.');
+    }
     if (order.payment_method !== 'pix') {
       throw new BadRequestException('Pedido não utiliza forma de pagamento Pix');
     }
@@ -1241,7 +1254,7 @@ export class PixPaymentsService {
     if (currentAccount.error) {
       throw new ServiceUnavailableException('Não foi possível revalidar a disponibilidade do Pix online.');
     }
-    if (!currentAccount.data || resolveOnlinePixPilotEnvironment(tenantId, storeId) !== configuredEnv) {
+    if (!currentAccount.data || resolveOnlinePixCheckoutEnvironment() !== configuredEnv) {
       throw new ForbiddenException('Pagamento Pix online foi desativado antes do envio da cobrança.');
     }
     const providerResult = await mp.createPixChargeDetailed(
@@ -1872,8 +1885,8 @@ export class PixPaymentsService {
     publicToken: string,
     input: { payerEmail?: string } = {},
   ) {
-    if (!isOnlinePixCheckoutEnabled()) {
-      throw new ForbiddenException('Checkout Pix online está desativado por política da plataforma.');
+    if (!resolveOnlinePixCheckoutEnvironment()) {
+      throw new ForbiddenException('Checkout Pix online indisponível no ambiente atual.');
     }
 
     const { data: order, error: orderErr } = await this.db
@@ -1888,10 +1901,6 @@ export class PixPaymentsService {
     if (order.payment_method !== 'pix') {
       throw new BadRequestException('Pedido não utiliza forma de pagamento Pix.');
     }
-    if (!resolveOnlinePixPilotEnvironment(order.tenant_id, order.store_id)) {
-      throw new ForbiddenException('Checkout Pix online não habilitado para esta loja.');
-    }
-
     const existing = await this.getPublicOnlinePixCharge(publicToken);
     if (existing.charge && ['pending', 'confirmed'].includes(existing.charge.status)) {
       return existing;

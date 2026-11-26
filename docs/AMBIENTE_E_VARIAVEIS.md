@@ -69,10 +69,8 @@
 | `MERCADO_PAGO_WEBHOOK_SECRET` | Somente com webhooks ativos | **Segredo** | Assinatura HMAC-SHA256 `x-signature` |
 | `MERCADO_PAGO_API_BASE_URL` / `MERCADO_PAGO_AUTH_BASE_URL` | Não (padrões oficiais) | Config | Endpoints API/Auth Mercado Pago |
 | `PIX_WEBHOOK_RECOVERY_LIMIT` | Não (`50` padrão) | Config | Lote do runner de recuperação `pix-webhook-recovery.runner.ts` |
-| `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Autoriza novas cobranças Pix online nas rotas pública e autenticada, dentro do piloto |
-| `ONLINE_PIX_ENVIRONMENT` | Sim para ativar o piloto | Config | Ambiente explícito `production` ou `sandbox`. Ausente ou inválido, o Pix online fica indisponível |
-| `ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS` | Sim para ativar o piloto | Piloto | UUIDs dos tenants autorizados, separados por vírgula. Lista vazia bloqueia novas cobranças |
-| `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS` | Sim para ativar o piloto | Piloto | UUIDs das lojas autorizadas, separados por vírgula. Lista vazia bloqueia novas cobranças |
+| `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Libera a ativação no painel da loja e novas cobranças nas rotas pública e autenticada. A loja precisa ter conta verificada e Pix online ativo |
+| `ONLINE_PIX_ENVIRONMENT` | Sim para habilitar o Pix online | Config | Seleciona o ambiente da conta Mercado Pago, `production` ou `sandbox`. Ausente ou inválido, o Pix online fica indisponível |
 | `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED` | Não (`false` padrão) | Feature flag | Habilita solicitação/download assíncrono do Release Report oficial do Mercado Pago |
 
 ### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)

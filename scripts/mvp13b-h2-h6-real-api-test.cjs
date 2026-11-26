@@ -26,7 +26,6 @@ const OTHER_STORE = '22222222-aaaa-4222-8222-000000000002';
 
 const KIGULA_OWNER_ID = '33333333-3333-4333-8333-000000000001';
 const OTHER_OWNER_ID = '33333333-3333-4333-8333-000000000002';
-const PLATFORM_OWNER_ID = '33333333-3333-4333-8333-000000000099';
 
 const KIGULA_ORDER_1 = '44444444-4444-4444-8444-000000000001';
 const KIGULA_ORDER_2 = '44444444-4444-4444-8444-000000000002';
@@ -132,16 +131,11 @@ async function waitReady(fn, label) {
       `
       INSERT INTO auth.users(id, email) VALUES
         ('${KIGULA_OWNER_ID}', 'owner@kigula.local'),
-        ('${OTHER_OWNER_ID}', 'owner@other.local'),
-        ('${PLATFORM_OWNER_ID}', 'superadmin@pedehub.local');
+        ('${OTHER_OWNER_ID}', 'owner@other.local');
 
       INSERT INTO public.profiles(id, full_name, email) VALUES
         ('${KIGULA_OWNER_ID}', 'Owner Kigula', 'owner@kigula.local'),
-        ('${OTHER_OWNER_ID}', 'Owner Other', 'owner@other.local'),
-        ('${PLATFORM_OWNER_ID}', 'Super Admin', 'superadmin@pedehub.local');
-
-      INSERT INTO public.platform_users(user_id, email, full_name, role, status, mfa_enforced) VALUES
-        ('${PLATFORM_OWNER_ID}', 'superadmin@pedehub.local', 'Super Admin', 'platform_owner', 'active', false);
+        ('${OTHER_OWNER_ID}', 'Owner Other', 'owner@other.local');
 
       INSERT INTO public.tenants(id, name, slug, status) VALUES
         ('${KIGULA_TENANT}', 'Kigula Delivery', 'kigula', 'active'),
@@ -213,13 +207,14 @@ async function waitReady(fn, label) {
       res.setHeader('content-type', 'application/json');
 
       if (req.method === 'POST' && reqPath === '/oauth/token') {
+        const otherSeller = new URLSearchParams(raw).get('code') === 'MP-OTHER-PROD';
         return res.end(
           JSON.stringify({
-            access_token: 'APP_USR-h2h6-prod-token',
-            refresh_token: 'TG-h2h6-prod-refresh',
+            access_token: otherSeller ? 'APP_USR-h2h6-other-token' : 'APP_USR-h2h6-prod-token',
+            refresh_token: otherSeller ? 'TG-h2h6-other-refresh' : 'TG-h2h6-prod-refresh',
             expires_in: 21600,
             scope: 'read write offline_access',
-            user_id: 777001,
+            user_id: otherSeller ? 777002 : 777001,
             public_key: 'APP_USR-h2h6-pub',
             live_mode: true,
           }),
@@ -227,7 +222,8 @@ async function waitReady(fn, label) {
       }
 
       if (req.method === 'GET' && reqPath === '/users/me') {
-        return res.end(JSON.stringify({ id: 777001, tags: [] }));
+        const otherSeller = req.headers.authorization === 'Bearer APP_USR-h2h6-other-token';
+        return res.end(JSON.stringify({ id: otherSeller ? 777002 : 777001, tags: [] }));
       }
 
       if (req.method === 'POST' && reqPath === '/v1/payments') {
@@ -338,7 +334,6 @@ async function waitReady(fn, label) {
     const serviceJwt = signJwt({ role: 'service_role' });
     const kigulaOwnerJwt = signJwt({ sub: KIGULA_OWNER_ID, role: 'authenticated', aal: 'aal1' });
     const otherOwnerJwt = signJwt({ sub: OTHER_OWNER_ID, role: 'authenticated', aal: 'aal1' });
-    const platformJwt = signJwt({ sub: PLATFORM_OWNER_ID, role: 'authenticated', aal: 'aal2' });
 
     const apiProc = spawn(process.execPath, ['apps/api/dist/main.js'], {
       cwd: root,
@@ -361,8 +356,6 @@ async function waitReady(fn, label) {
         FINANCE_LEDGER_POSTING_ENABLED: 'false',
         ONLINE_PIX_CHECKOUT_ENABLED: 'true',
         ONLINE_PIX_ENVIRONMENT: 'production',
-        ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS: KIGULA_TENANT,
-        ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS: KIGULA_STORE,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -403,25 +396,16 @@ async function waitReady(fn, label) {
       `SELECT id FROM public.payment_provider_accounts WHERE tenant_id='${KIGULA_TENANT}' AND store_id='${KIGULA_STORE}' AND environment='production';`,
     );
     assert.ok(kigulaProdAccountId);
-    const kigulaSandboxAccountId = sqlScalar(
-      'h2h6_test',
-      `SELECT id FROM public.payment_provider_accounts WHERE tenant_id='${KIGULA_TENANT}' AND store_id='${KIGULA_STORE}' AND environment='sandbox';`,
-    );
-    const pilotPath = (id) => `/api/platform/finance/mercadopago/accounts/${id}/pilot-activation`;
-    const enablePilot = { providerEnabled: true, tenantEnabled: true, reason: 'H2-H6 pilot activation for Kigula' };
-
-    const invalidBooleans = await callApi(pilotPath(kigulaProdAccountId), {
-      jwt: platformJwt,
-      body: { ...enablePilot, providerEnabled: 'false' },
+    const configurePix = '/api/payments/online/providers/mercado_pago/configure';
+    const wrongEnvironment = await callApi(configurePix, {
+      jwt: kigulaOwnerJwt,
+      tenantId: KIGULA_TENANT,
+      storeId: KIGULA_STORE,
+      body: { environment: 'sandbox', pixEnabled: true },
     });
-    assert.equal(invalidBooleans.status, 400);
-    const wrongEnvironment = await callApi(pilotPath(kigulaSandboxAccountId), {
-      jwt: platformJwt,
-      body: enablePilot,
-    });
-    assert.equal(wrongEnvironment.status, 404);
+    assert.equal(wrongEnvironment.status, 403);
 
-    // 2) Before Super Admin pilot activation: checkoutConfig=false & charge creation=403
+    // 2) The store offers online Pix once the merchant enables it.
     const chkBefore = await callApi('/api/public/menu/kigula/matriz/checkout', { method: 'GET' });
     assert.equal(chkBefore.status, 200);
     assert.equal(chkBefore.json.onlinePixEnabled, false);
@@ -434,17 +418,7 @@ async function waitReady(fn, label) {
     });
     assert.equal(chgBefore.status, 403);
 
-    // 3) Super Admin activates Kigula pilot account (provider_enabled + tenant_enabled), then Kigula enables Pix self-service
-    const actOn = await callApi(pilotPath(kigulaProdAccountId), {
-      jwt: platformJwt,
-      body: enablePilot,
-    });
-    assert.equal(actOn.status, 201, `Expected 201 for pilot-activation, got ${actOn.status}: ${JSON.stringify(actOn.json)}`);
-    assert.equal(actOn.json.provider_enabled, true);
-    assert.equal(actOn.json.tenant_enabled, true);
-    assert.equal(actOn.json.auditRecorded, true);
-
-    const cfgPix = await callApi('/api/payments/online/providers/mercado_pago/configure', {
+    const cfgPix = await callApi(configurePix, {
       jwt: kigulaOwnerJwt,
       tenantId: KIGULA_TENANT,
       storeId: KIGULA_STORE,
@@ -453,7 +427,7 @@ async function waitReady(fn, label) {
     assert.equal(cfgPix.status, 201, `Expected 201 for configure, got ${cfgPix.status}: ${JSON.stringify(cfgPix.json)}`);
     assert.equal(cfgPix.json.activation?.pixEnabled, true);
 
-    // 4) checkoutConfig=true for Kigula, false for Other Store
+    // 3) Both tenants can enable Pix independently after OAuth.
     const chkKigula = await callApi('/api/public/menu/kigula/matriz/checkout', { method: 'GET' });
     assert.equal(chkKigula.status, 200);
     assert.equal(chkKigula.json.onlinePixEnabled, true);
@@ -462,7 +436,30 @@ async function waitReady(fn, label) {
     assert.equal(chkOther.status, 200);
     assert.equal(chkOther.json.onlinePixEnabled, false);
 
-    // 5) Create Pix charge on Kigula (no split) + idempotent replay + block Other Store
+    const otherOAuth = await callApi('/api/payments/online/providers/mercado_pago/oauth/start', {
+      jwt: otherOwnerJwt,
+      tenantId: OTHER_TENANT,
+      storeId: OTHER_STORE,
+      body: { environment: 'production' },
+    });
+    assert.equal(otherOAuth.status, 201);
+    const otherOAuthDone = await callApi('/api/payments/online/providers/mercado_pago/oauth/complete', {
+      jwt: otherOwnerJwt,
+      body: { code: 'MP-OTHER-PROD', state: otherOAuth.json.state },
+    });
+    assert.equal(otherOAuthDone.status, 201);
+    const otherPix = await callApi(configurePix, {
+      jwt: otherOwnerJwt,
+      tenantId: OTHER_TENANT,
+      storeId: OTHER_STORE,
+      body: { environment: 'production', pixEnabled: true },
+    });
+    assert.equal(otherPix.status, 201);
+    assert.equal(otherPix.json.activation?.pixEnabled, true);
+    const otherEnabled = await callApi('/api/public/menu/outra-empresa/loja-2/checkout', { method: 'GET' });
+    assert.equal(otherEnabled.json.onlinePixEnabled, true);
+
+    // 4) Create Pix without split and retain idempotency and order ownership.
     const chg1 = await callApi('/api/payments/online/pix/charges', {
       jwt: kigulaOwnerJwt,
       tenantId: KIGULA_TENANT,
@@ -485,24 +482,25 @@ async function waitReady(fn, label) {
     assert.equal(chgReplay.json.id, chg1.json.id);
     assert.equal(mpPaymentCreateCount, 1);
 
-    const chgOther = await callApi('/api/payments/online/pix/charges', {
+    const crossTenantCharge = await callApi('/api/payments/online/pix/charges', {
       jwt: otherOwnerJwt,
       tenantId: OTHER_TENANT,
       storeId: OTHER_STORE,
-      body: { orderId: OTHER_ORDER_1, payerEmail: 'cliente@other.com.br' },
+      body: { orderId: KIGULA_ORDER_1, payerEmail: 'cliente@other.com.br' },
     });
-    assert.equal(chgOther.status, 403);
+    assert.equal(crossTenantCharge.status, 404);
 
-    // Pause new charges while the first payment is still pending.
-    const actOff = await callApi(pilotPath(kigulaProdAccountId), {
-      jwt: platformJwt,
-      body: { providerEnabled: false, tenantEnabled: false, reason: 'Pausa do piloto H2-H6' },
+    // 5) The merchant pauses the store while the first payment is pending.
+    const actOff = await callApi(configurePix, {
+      jwt: kigulaOwnerJwt,
+      tenantId: KIGULA_TENANT,
+      storeId: KIGULA_STORE,
+      body: { environment: 'production', pixEnabled: false },
     });
     assert.equal(actOff.status, 201);
-    assert.equal(actOff.json.provider_enabled, false);
-    assert.equal(actOff.json.tenant_enabled, false);
-    assert.equal(actOff.json.pix_enabled, false);
-    assert.equal(actOff.json.auditRecorded, true);
+    assert.equal(actOff.json.activation?.pixEnabled, false);
+    const otherAfterPause = await callApi('/api/public/menu/outra-empresa/loja-2/checkout', { method: 'GET' });
+    assert.equal(otherAfterPause.json.onlinePixEnabled, true);
 
     const chkAfterOff = await callApi('/api/public/menu/kigula/matriz/checkout', { method: 'GET' });
     assert.equal(chkAfterOff.json.onlinePixEnabled, false);

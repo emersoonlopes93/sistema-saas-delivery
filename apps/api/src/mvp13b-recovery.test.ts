@@ -13,8 +13,6 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
     PAYMENTS_ENCRYPTION_KEY: `hex:${'ab'.repeat(32)}`,
     ONLINE_PIX_ENVIRONMENT: 'sandbox',
     ONLINE_PIX_CHECKOUT_ENABLED: 'true',
-    ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS: 'tenant',
-    ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS: 'store',
   };
   const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);

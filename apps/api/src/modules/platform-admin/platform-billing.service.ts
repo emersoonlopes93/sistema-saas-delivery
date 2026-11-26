@@ -1,11 +1,9 @@
 import {
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import {
   calculateMonthlyInvoice,
@@ -16,30 +14,17 @@ import {
   generateSaasBillingSchema,
   getCompetenceBoundsUtc,
   planVersionSchema,
-  PREFERRED_PAYMENT_PROVIDER_CODE,
   reviewSaasInvoiceSchema,
   toCompetence,
   type DetailedRevenueOrderRow,
 } from '@saas/contracts';
-import { z } from 'zod';
 import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.guard.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import {
-  isStoreEligibleForOnlinePixPilot,
-  resolveConfiguredOnlinePixEnvironment,
-  resolveOnlinePixPilotEnvironment,
-} from '../payments/online-pix-pilot.policy.js';
 import { PlatformAuditService } from './platform-audit.service.js';
 import {
   fetchAllPaginated,
   loadCompetenceOrdersAndRefunds,
 } from './platform-billing.helpers.js';
-
-const mercadoPagoPilotActivationSchema = z.object({
-  providerEnabled: z.boolean(),
-  tenantEnabled: z.boolean(),
-  reason: z.string().trim().min(3).max(500),
-}).strict();
 
 @Injectable()
 export class PlatformBillingService {
@@ -718,125 +703,5 @@ export class PlatformBillingService {
     });
 
     return data;
-  }
-
-  async setMercadoPagoPilotActivation(
-    actor: PlatformAuthenticatedUser,
-    accountId: string,
-    input: unknown,
-    correlationId?: string,
-  ) {
-    const parsed = mercadoPagoPilotActivationSchema.safeParse(input);
-    if (!parsed.success) {
-      throw new BadRequestException('Informe os dois indicadores booleanos e um motivo com 3 a 500 caracteres.');
-    }
-    const { providerEnabled, tenantEnabled, reason } = parsed.data;
-    const enabling = providerEnabled || tenantEnabled;
-    const environment = resolveConfiguredOnlinePixEnvironment();
-    if (!environment) {
-      throw new ForbiddenException('Configure o ambiente do piloto Mercado Pago.');
-    }
-    const { data: account, error: accErr } = await this.db
-      .from('payment_provider_accounts')
-      .select('id, tenant_id, store_id, auth_status, verified_live_mode, emergency_blocked, provider_enabled, tenant_enabled, pix_enabled, refresh_state, external_account_id, oauth_access_token_enc, updated_at')
-      .eq('id', accountId)
-      .eq('provider_code', PREFERRED_PAYMENT_PROVIDER_CODE)
-      .eq('environment', environment)
-      .maybeSingle();
-
-    if (accErr) {
-      throw new InternalServerErrorException('Falha ao consultar conta Mercado Pago.');
-    }
-    if (!account?.store_id || !isStoreEligibleForOnlinePixPilot(account.tenant_id, account.store_id)) {
-      throw new NotFoundException('Conta Mercado Pago do piloto não encontrada.');
-    }
-
-    if (enabling) {
-      if (resolveOnlinePixPilotEnvironment(account.tenant_id, account.store_id) !== environment) {
-        throw new ForbiddenException('A chave global do Pix online precisa estar habilitada para ativar o piloto.');
-      }
-      if (account.emergency_blocked) {
-        throw new BadRequestException('Conta bloqueada emergencialmente não pode ser habilitada no piloto.');
-      }
-      if (account.auth_status !== 'authorized' || !account.external_account_id
-        || !account.oauth_access_token_enc || account.refresh_state === 'reauthorization_required') {
-        throw new BadRequestException('Conta precisa estar autorizada via OAuth antes da habilitação de piloto.');
-      }
-      if (account.verified_live_mode !== (environment === 'production')) {
-        throw new BadRequestException('Ambiente da conta incompatível com a verificação do provedor.');
-      }
-    }
-
-    const auditContext = {
-      actorPlatformUserId: actor.platformUserId,
-      actorUserId: actor.userId,
-      actorRole: actor.role,
-      entityType: 'payment_provider_accounts',
-      entityId: account.id,
-      tenantId: account.tenant_id,
-      storeId: account.store_id,
-      reason,
-      beforeState: {
-        providerEnabled: account.provider_enabled,
-        tenantEnabled: account.tenant_enabled,
-        pixEnabled: account.pix_enabled,
-      },
-    };
-    const forcePixOff = !providerEnabled || !tenantEnabled;
-    if (enabling) {
-      const auditIntent = await this.audit.record({
-        ...auditContext,
-        correlationId,
-        action: 'MERCADO_PAGO_PILOT_ACTIVATION_REQUESTED',
-        afterState: { providerEnabled, tenantEnabled, pixEnabled: !forcePixOff && account.pix_enabled, environment },
-      });
-      if (!auditIntent.recorded) {
-        throw new ServiceUnavailableException('Ativação do piloto indisponível enquanto a auditoria estiver inacessível.');
-      }
-      correlationId = auditIntent.correlationId;
-    }
-
-    const updatedAt = new Date(Math.max(Date.now(), Date.parse(account.updated_at) + 1)).toISOString();
-    let update = this.db
-      .from('payment_provider_accounts')
-      .update({
-        provider_enabled: providerEnabled,
-        tenant_enabled: tenantEnabled,
-        ...(forcePixOff ? { pix_enabled: false } : {}),
-        updated_at: updatedAt,
-      })
-      .eq('id', account.id)
-      .eq('tenant_id', account.tenant_id)
-      .eq('store_id', account.store_id)
-      .eq('provider_code', PREFERRED_PAYMENT_PROVIDER_CODE)
-      .eq('environment', environment);
-    if (enabling) {
-      update = update.eq('updated_at', account.updated_at)
-        .eq('auth_status', 'authorized')
-        .eq('verified_live_mode', environment === 'production')
-        .eq('emergency_blocked', false)
-        .neq('refresh_state', 'reauthorization_required')
-        .not('oauth_access_token_enc', 'is', null)
-        .eq('external_account_id', account.external_account_id);
-    }
-    const { data: updated, error: updErr } = await update
-      .select('id, tenant_id, store_id, environment, provider_enabled, tenant_enabled, pix_enabled, split_enabled')
-      .maybeSingle();
-
-    if (updErr) {
-      throw new InternalServerErrorException('Falha ao atualizar política de piloto Mercado Pago.');
-    }
-    if (!updated) {
-      throw new ConflictException('A conta do piloto mudou. Consulte o estado atual antes de reenviar.');
-    }
-
-    const audit = await this.audit.record({
-      ...auditContext,
-      action: 'MERCADO_PAGO_PILOT_ACTIVATION_UPDATED',
-      correlationId,
-      afterState: updated,
-    });
-
-    return { ...updated, auditRecorded: audit.recorded };
   }
 }

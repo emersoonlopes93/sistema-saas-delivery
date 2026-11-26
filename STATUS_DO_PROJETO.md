@@ -13,9 +13,9 @@
 **MVP-10.5 — Financial API v3 da 99Food (Sincronização Manual Homologada na Kigula, Auto-Sync Desligado):**
 - **Sincronização financeira manual homologada na Kigula Delivery (`0fb3ab67-2203-46b8-96d6-4b066506bfcc`):** repasse confirmado preservado em `184388` centavos; sincronização automática e workers permanecem desligados (`false`).
 
-**MVP-13B/C — Mercado Pago, Pix, Split e Conciliação (`main@ff5ceba2`, Migration #48 no DEV, H1 homologado e H2–H6 preparado para piloto Kigula):**
+**MVP-13B/C — Mercado Pago, Pix, Split e Conciliação (`main@ff5ceba2`, Migration #48 no DEV, H1 homologado e H2–H6 em preparação):**
 - PR #52 integrada (`main@ff5ceba2`, CI `45871390370` verde) e **H1 OAuth real de produção homologado na Kigula Delivery** (`auth_status=authorized`, `verified_live_mode=true`, token criptografado presente, `state`/PKCE limpos; `sandbox` sem homologação externa).
-- **Preparação H2–H6 (PR #53).** Chave global, ambiente explícito, tenant e loja autorizados são obrigatórios para novas cobranças. O Super Admin libera a conta Mercado Pago da unidade com auditoria e atualização condicionada, e o lojista pode habilitar o Pix nessa conta. Cobranças existentes continuam consultáveis durante a pausa. H2–H6 dependem de homologação externa. `nativeSplit` segue `unknown`.
+- **Preparação H2–H6 (PR #53).** Com a chave geral da API ligada e o ambiente do Mercado Pago definido, cada loja de homologação conecta sua conta e ativa ou pausa o Pix no próprio painel. Pedidos de marketplace seguem a cobrança do canal de origem. Cobranças existentes continuam consultáveis durante a pausa. H2–H6 aguardam evidência externa e `nativeSplit` segue `unknown`.
 
 **MVP-10.6 — Central Financeira, Contas e Rentabilidade Multicanal (Publicado em Modo Sombra na `main@55895d86` — Hardening #46 na `fix/mvp10-6-shadow-rollout-hardening`):**
 - **Publicação Passiva Homologada:** interface, healthcheck (`{"status":"ok"}`), `45/45` migrations e modo sombra (`FINANCE_LEDGER_POSTING_ENABLED=false`, `NINE9FOOD_FINANCIAL_*=false`) confirmados no Cloud DEV (`0` transações no ledger, `0` eventos na outbox, `0` políticas habilitadas, `0` execuções de backfill).

@@ -3,29 +3,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 export type OnlinePixEnvironment = 'production' | 'sandbox';
 
-export function resolveConfiguredOnlinePixEnvironment(): OnlinePixEnvironment | null {
+export function resolveOnlinePixCheckoutEnvironment(): OnlinePixEnvironment | null {
+  if (process.env.ONLINE_PIX_CHECKOUT_ENABLED !== 'true') return null;
   const environment = process.env.ONLINE_PIX_ENVIRONMENT?.trim().toLowerCase();
   return environment === 'production' || environment === 'sandbox' ? environment : null;
-}
-
-function includesConfiguredId(list: string | undefined, id: string): boolean {
-  return Boolean(id && list?.split(',').some((item) => item.trim().toLowerCase() === id.toLowerCase()));
-}
-
-export function isStoreEligibleForOnlinePixPilot(tenantId: string, storeId: string): boolean {
-  return includesConfiguredId(process.env.ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS, tenantId)
-    && includesConfiguredId(process.env.ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS, storeId);
-}
-
-export function isOnlinePixCheckoutEnabled(): boolean {
-  return process.env.ONLINE_PIX_CHECKOUT_ENABLED === 'true';
-}
-
-export function resolveOnlinePixPilotEnvironment(tenantId: string, storeId: string): OnlinePixEnvironment | null {
-  if (!isOnlinePixCheckoutEnabled() || !isStoreEligibleForOnlinePixPilot(tenantId, storeId)) {
-    return null;
-  }
-  return resolveConfiguredOnlinePixEnvironment();
 }
 
 export function activeOnlinePixAccountQuery(

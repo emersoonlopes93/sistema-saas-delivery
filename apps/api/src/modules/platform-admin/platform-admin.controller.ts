@@ -321,21 +321,6 @@ export class PlatformAdminController {
     );
   }
 
-  @Post('finance/mercadopago/accounts/:accountId/pilot-activation')
-  @RequirePlatformPermissions(PlatformPermissions.COMMISSIONS_MANAGE)
-  setMercadoPagoPilotActivation(
-    @Req() req: any,
-    @Param('accountId', ParseUUIDPipe) accountId: string,
-    @Body() body: unknown,
-  ) {
-    return this.billingService.setMercadoPagoPilotActivation(
-      this.actor(req),
-      accountId,
-      body,
-      req.correlationId,
-    );
-  }
-
   /* ---- Central de Suporte & Acesso Temporário ---- */
 
   @Get('support/tickets')

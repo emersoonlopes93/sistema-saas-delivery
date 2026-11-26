@@ -4,30 +4,30 @@
 **Base de código:** `main@ff5ceba231f287d93ff0b4e368f89156cf105eda` (PR #52 integrada, CI `45871390370` SUCCESS).
 **Banco de desenvolvimento:** Supabase Cloud DEV `zuysaglsyixtxszmrlex`, **48/48 migrations**; **Supabase self-hosted fora de escopo**.
 **Interface:** painel de conciliação Pix habilitado somente no Vercel Production do `merchant-web`; API Dokploy publicada.
-**Restrição central:** manter `ONLINE_PIX_CHECKOUT_ENABLED=false` e `FINANCE_LEDGER_POSTING_ENABLED=false` até autorização de ativação do piloto no Dokploy; `nativeSplit` permanece `'unknown'`.
+**Ambiente de homologação.** A base DEV atende às lojas de teste antes do lançamento. Os pedidos reais de marketplace da Kigula continuam no fluxo da integração. O lançamento comercial terá uma base de produção própria.
 
 ## 1. Distinção de marcos
 
 - **Concluído e homologado (H1):** OAuth real de produção na Kigula Delivery (`auth_status=authorized`, `verified_live_mode=true`, token criptografado presente, `state` e PKCE limpos). Conta `sandbox` permanece sem homologação externa.
-- A oferta no checkout e as novas cobranças nas rotas pública e autenticada usam o ambiente explícito e exigem a presença do tenant e da loja nas duas listas do piloto. Utilizam a conta Mercado Pago exata da unidade, com OAuth verificado e liberação administrativa.
-- A habilitação administrativa exige motivo, registro prévio de auditoria e uma atualização condicionada ao estado da conta. O lojista controla `pix_enabled` depois que o Super Admin libera provedor e tenant.
+- Com a chave geral da API ligada, a loja pode ativar e pausar Pix no painel após conectar sua conta Mercado Pago no ambiente configurado. A oferta no checkout e as duas rotas de cobrança usam a conta verificada da unidade.
+- A criação de Pix online é reservada às vendas próprias. Pedidos de marketplace têm suas cobranças tratadas pelo canal de origem.
 - A cobrança em recuperação retoma a conta e o vendedor originais, e o estorno verifica a mesma identidade antes de enviar a operação. A correção PostgREST v12 em `claimLeaseWithOrNull` cobre cobrança, webhook e estorno.
 - **Ainda não comprovado externamente (H2–H6):** cobrança Pix real em produção na Kigula, webhook real, estorno parcial/total real, tarifa efetiva, liquidação, Release Report e split nativo com `application_fee`.
-- **Não autorizado neste ciclo:** liberação comercial geral para outras lojas/tenants ou ativação do ledger definitivo (`FINANCE_LEDGER_POSTING_ENABLED=true`).
+- A preparação do DEV é anterior à liberação comercial. Split e ledger definitivo ficam desligados durante H2/H3.
 
 ## 2. Pré-requisitos — Gate H0 (somente leitura)
 
-1. Confirmar `main`, CI, deployment da API e do painel, Supabase Cloud DEV 36/36, isolamento tenant/loja e estado fail-closed.
+1. Confirmar a revisão publicada da API e do painel e o estado do Supabase Cloud DEV (48/48 migrations).
 2. Revisar os contratos `packages/contracts/src/payment-provider.ts` e `pix-split.ts`; adapter `apps/api/src/modules/payments/mercado-pago.pix.provider.ts`; serviços `pix-payments.service.ts`, `pix-reconciliation.service.ts`; controllers, webhook e runner finito de recuperação.
 3. Conferir a documentação oficial **atual** do Mercado Pago sobre contas de teste, Pix, OAuth, notificações, estornos, split 1:1 e relatórios. Não inferir que o sandbox suporta cada cenário: registrar limitações por produto/conta.
 4. Inventariar pré-requisitos de aplicação de teste, seller/payer de teste, credenciais, URL de callback, webhook e segredo de assinatura; registrar somente presença/ausência, ambiente e escopo, **nunca valores secretos**.
-5. Definir ambiente isolado com base descartável, snapshots/backup recuperáveis e endpoints não comerciais; sem reutilizar credenciais de produção. Qualquer escrita em Supabase DEV ou provedor requer nova autorização explícita.
+5. Usar fixtures locais nas simulações. Na homologação no DEV, usar pedidos de teste do cardápio. Movimentações financeiras reais têm escopo de autorização próprio.
 6. Definir observabilidade: IDs de correlação, idempotência, eventos e relatórios; logs sem token, QR Pix, dados pessoais ou segredos. Preparar procedimento de interrupção e restauração.
 7. Verificar que `MERCADO_PAGO_DEFAULT_CAPABILITIES.nativeSplit` permanece `'unknown'` e todas as flags operacionais de Pix/split/workers continuam desativadas.
 
 **Saída H0:** inventário de pendências e matriz de capacidade do sandbox; GO/NO-GO para **preparar** ambiente de testes, sem acionar o provedor.
 
-## 3. Matriz de homologação proposta (cada execução requer autorização separada)
+## 3. Matriz de homologação
 
 | Gate | Cenários obrigatórios | Evidência mínima | Critério de bloqueio |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@
 | **H5 — Split Pix** | Seller/payer teste, `application_fee`, tarifa do gateway, líquido do vendedor, reembolsos e diferenças de capacidades | Evidência autoritativa do provedor por conta e cenário; confronto com `commission_snapshot` | **Manter `nativeSplit='unknown'`** se não houver prova real, inclusive se o sandbox não suportar o cenário |
 | **H6 — Liquidação e relatórios** | `fee_details`, `money_release_status`, `money_release_date`, `net_received_amount`; Release Report oficial (tarefa/download CSV), linhas, `SOURCE_ID`/`EXTERNAL_REFERENCE`, deduplicação e quarentena | Amostra sanitizada do layout, IDs de tarefa, mapeamento por cobrança, valores brutos/taxas/líquidos/estornos e timestamps | Não inventar tarifa/líquido quando `NULL`; não promover CSV manual a prova autoritativa |
 
-A ordem H1→H6 é sugerida, mas a execução deve ser dividida em mudanças pequenas e reversíveis. Se o sandbox não permitir Pix liquidado ou split real, registrar **não homologado** e definir teste controlado posterior, sem falsificar evidências.
+A sequência sugerida é H1→H6. Se o sandbox não permitir Pix liquidado ou split real, registrar a capacidade externa como pendente.
 
 ## 4. Gates de segurança e integridade
 
@@ -54,23 +54,11 @@ A ordem H1→H6 é sugerida, mas a execução deve ser dividida em mudanças peq
 
 Para cada gate, registrar: ambiente/contas de teste (sem segredos), versão do código, data, casos executados, resultados e falhas, evidência externa redigida, diferenças banco/provedor, risco residual e **GO/NO-GO individual**.
 
-A aprovação de H0–H6 **não ativa automaticamente Pix/split**. Ativação operacional futura requer plano de rollout por tenant/loja, observabilidade, limites, rollback e autorização específica; MVP-13D (planos/assinaturas) permanece independente e não iniciado.
+O lançamento comercial tem validação e autorização próprias. MVP-13D (planos e assinaturas) é uma etapa independente.
 
-## 6. Configuração do Piloto H2–H6 (Kigula Delivery) e Rollback Imediato
+## 6. Ativação e pausa no DEV
 
-Para executar a homologação controlada **H2–H6** exclusivamente na Kigula Delivery (após merge, deploy e autorização explícita de flags no Dokploy):
-
-1. **Variáveis de ambiente na API (Dokploy):**
-   - `ONLINE_PIX_ENVIRONMENT=production` (explícito para a conta real da Kigula)
-   - `ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS=bcef8278-6f97-4771-9aca-eca443e956c7`
-   - `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS=0fb3ab67-2203-46b8-96d6-4b066506bfcc`
-   - `ONLINE_PIX_CHECKOUT_ENABLED=true` (somente durante a janela de homologação)
-   - `FINANCE_LEDGER_POSTING_ENABLED=false` (modo sombra preservado)
-2. **Habilitação controlada da conta:**
-   - Super Admin executa `POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation` com `{ "providerEnabled": true, "tenantEnabled": true, "reason": "Piloto H2-H6 Kigula" }`.
-   - O lojista habilita Pix em `POST /api/payments/online/providers/mercado_pago/configure` com `{ "environment": "production", "pixEnabled": true }`. A modalidade Pix também precisa estar habilitada nas configurações de pedidos da loja.
-   - Durante H2/H3, verificar `nativeSplit=unknown`, `split_enabled=false`, `allow_ledger_receivable=false` e `FINANCE_LEDGER_POSTING_ENABLED=false`. As cobranças do teste devem registrar `split_strategy = 'none'` e `commission_cents = 0`.
-3. **Pausa e acompanhamento de cobranças existentes**
-   - O Super Admin chama `POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation` com `{ "providerEnabled": false, "tenantEnabled": false, "reason": "Pausa do piloto Kigula" }`. A operação zera as três flags da conta na mesma atualização. Funciona com a chave global desligada enquanto as listas e o ambiente identificarem a conta do piloto. O campo `auditRecorded` indica a gravação do resultado da operação.
-   - Para suspender a criação em toda a API, definir `ONLINE_PIX_CHECKOUT_ENABLED=false` no Dokploy e reiniciar as instâncias. Uma lista vazia também impede novas cobranças. O bloqueio emergencial da conta continua disponível pelo endpoint dedicado.
-   - Conferir que `onlinePixEnabled` volta a `false`, que novas cobranças são rejeitadas e que pedidos com cobrança já registrada continuam consultáveis pelo token público. Acompanhar no provedor as requisições que já tinham sido enviadas no instante da pausa.
+1. Na configuração da API, habilitar `ONLINE_PIX_CHECKOUT_ENABLED=true` e definir `ONLINE_PIX_ENVIRONMENT` com o ambiente da conta Mercado Pago usada no teste. Para a conta real já conectada da Kigula, o valor é `production`. Para uma conta de teste verificada, usar `sandbox`.
+2. No painel da loja, abrir **Integrações → Mercado Pago**, selecionar o ambiente, conectar a conta via OAuth e clicar em **Ativar Pix**. A mesma ação serve para todas as lojas de homologação que tenham a própria conta verificada. A modalidade Pix nas configurações de pedidos controla a oferta dessa forma de pagamento no checkout.
+3. Em H2/H3, conferir `nativeSplit=unknown`, `split_enabled=false`, `allow_ledger_receivable=false` e `FINANCE_LEDGER_POSTING_ENABLED=false`. Usar pedidos de teste do cardápio. As cobranças de teste devem registrar `split_strategy = 'none'` e `commission_cents = 0`.
+4. Para suspender novas cobranças em uma loja, clicar em **Pausar Pix** no mesmo painel. Para suspender na API inteira, usar `ONLINE_PIX_CHECKOUT_ENABLED=false`. As cobranças existentes continuam consultáveis.
