@@ -24,6 +24,17 @@ export type MercadoPagoAccountStatus = {
   externalPublicKey?: string | null;
   tokenExpiresAt?: string | null;
   authorizedAt?: string | null;
+  lastErrorCode?: string | null;
+  lastErrorMessage?: string | null;
+  latestOAuthAttempt?: {
+    diagnosticId: string;
+    status: string;
+    errorCategory: string | null;
+    errorCode: string | null;
+    errorMessage: string | null;
+    createdAt: string;
+    completedAt: string | null;
+  } | null;
   activation: {
     providerEnabled: boolean;
     tenantEnabled: boolean;
@@ -49,6 +60,8 @@ export function MercadoPagoConnectModal({
   tenantId,
   storeId,
   account,
+  environment: selectedEnvironment = 'production',
+  onEnvironmentChange,
   canManage,
   onUpdated,
 }: {
@@ -57,13 +70,15 @@ export function MercadoPagoConnectModal({
   tenantId: string;
   storeId: string;
   account: MercadoPagoAccountStatus | null;
+  environment?: 'sandbox' | 'production';
+  onEnvironmentChange?: (env: 'sandbox' | 'production') => void;
   canManage: boolean;
   onUpdated: () => Promise<void> | void;
 }) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
-  const environment = account?.environment ?? 'sandbox';
+  const environment = selectedEnvironment;
 
   async function handleStartOAuth(e: React.FormEvent) {
     e.preventDefault();
@@ -188,10 +203,52 @@ export function MercadoPagoConnectModal({
                       : 'Desconectado'}
             </Badge>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground">Ambiente</span>
-            <span className="font-mono font-medium">{environment}</span>
+            {onEnvironmentChange ? (
+              <div className="inline-flex rounded-md border border-border bg-background p-0.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError('');
+                    setNotice('');
+                    onEnvironmentChange('production');
+                  }}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    environment === 'production'
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Produção
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError('');
+                    setNotice('');
+                    onEnvironmentChange('sandbox');
+                  }}
+                  className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    environment === 'sandbox'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Sandbox (Homologação)
+                </button>
+              </div>
+            ) : (
+              <span className="font-mono font-medium">{environment}</span>
+            )}
           </div>
+          <p className="text-[11px] text-muted-foreground">
+            {environment === 'production'
+              ? 'Fluxo comercial padrão: conecte a conta Mercado Pago real da loja.'
+              : 'Ambiente Sandbox reservado exclusivamente para homologação autorizada com contas de teste.'}
+          </p>
           {account?.externalAccountId && (
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Vendedor (ID)</span>
@@ -202,6 +259,20 @@ export function MercadoPagoConnectModal({
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Autorizado em</span>
               <span>{new Date(account.authorizedAt).toLocaleString('pt-BR')}</span>
+            </div>
+          )}
+          {(account?.latestOAuthAttempt?.status === 'failed' || account?.lastErrorMessage) && (
+            <div className="rounded border border-destructive/30 bg-destructive/10 p-2 text-[11px] text-destructive">
+              <p className="font-semibold">
+                Última tentativa OAuth falhou
+                {account.latestOAuthAttempt?.errorCategory ? ` (${account.latestOAuthAttempt.errorCategory})` : ''}
+              </p>
+              <p>{account.latestOAuthAttempt?.errorMessage ?? account.lastErrorMessage}</p>
+              {account.latestOAuthAttempt?.diagnosticId && (
+                <p className="mt-0.5 font-mono text-[10px]">
+                  Diagnóstico: {account.latestOAuthAttempt.diagnosticId}
+                </p>
+              )}
             </div>
           )}
         </div>
