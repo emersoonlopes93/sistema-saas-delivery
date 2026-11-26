@@ -146,7 +146,7 @@ BEGIN
     IF v_event.charge_id IS NOT NULL THEN
       SELECT * INTO v_charge FROM public.payment_charges WHERE id = v_event.charge_id;
       IF FOUND THEN
-        IF lower(COALESCE(p_payload->>'status', '')) = 'approved' THEN
+        IF lower(COALESCE(p_payload->>'status', '')) IN ('approved', 'refunded') THEN
           INSERT INTO public.payment_financial_sync_tasks (
             tenant_id, store_id, charge_id, semantic_key, event_kind, payload_json, status, created_at, updated_at
           ) VALUES (
@@ -207,6 +207,78 @@ $$;
 
 REVOKE ALL ON FUNCTION public.apply_online_pix_event_with_outbox(uuid, text, text, jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.apply_online_pix_event_with_outbox(uuid, text, text, jsonb) TO service_role;
+
+-- Confirmação atômica (criação já aprovada e consulta autoritativa manual): confirma a cobrança e
+-- persiste a tarefa financeira durável na MESMA transação, inclusive com o ledger em modo sombra.
+CREATE OR REPLACE FUNCTION public.confirm_online_pix_charge_with_outbox(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_charge_id uuid,
+  p_provider_charge_id text,
+  p_paid_cents integer,
+  p_provider_status_detail text DEFAULT NULL,
+  p_confirmed_at timestamptz DEFAULT now(),
+  p_allow_late_confirmation boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_charge public.payment_charges%ROWTYPE;
+  v_res jsonb;
+  v_now timestamptz := clock_timestamp();
+BEGIN
+  SELECT * INTO v_charge
+  FROM public.payment_charges
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_charge_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'payment_charge_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_res := public.confirm_online_pix_charge(
+    p_tenant_id => p_tenant_id,
+    p_store_id => p_store_id,
+    p_charge_id => p_charge_id,
+    p_provider_charge_id => p_provider_charge_id,
+    p_paid_cents => p_paid_cents,
+    p_provider_status => 'approved',
+    p_provider_status_detail => p_provider_status_detail,
+    p_confirmed_at => p_confirmed_at,
+    p_record_commission => v_charge.split_strategy <> 'none',
+    p_commission_entry_type => CASE WHEN v_charge.split_strategy = 'native_split' THEN 'processed' ELSE 'accrued' END,
+    p_allow_late_confirmation => p_allow_late_confirmation
+  );
+
+  SELECT * INTO v_charge FROM public.payment_charges WHERE id = p_charge_id;
+
+  INSERT INTO public.payment_financial_sync_tasks (
+    tenant_id, store_id, charge_id, semantic_key, event_kind, payload_json, status, created_at, updated_at
+  ) VALUES (
+    v_charge.tenant_id, v_charge.store_id, v_charge.id,
+    'pix_confirm:' || v_charge.id::text,
+    'confirmed',
+    jsonb_build_object(
+      'chargeId', v_charge.id,
+      'orderId', v_charge.order_id,
+      'providerCode', v_charge.provider_code,
+      'grossCents', v_charge.gross_cents,
+      'commissionCents', v_charge.commission_cents,
+      'splitStrategy', v_charge.split_strategy,
+      'confirmedAt', COALESCE(v_charge.confirmed_at, v_now)
+    ),
+    'pending', v_now, v_now
+  )
+  ON CONFLICT (tenant_id, store_id, semantic_key) DO NOTHING;
+
+  RETURN v_res || jsonb_build_object('financialTaskQueued', true);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.confirm_online_pix_charge_with_outbox(uuid, uuid, uuid, text, integer, text, timestamptz, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.confirm_online_pix_charge_with_outbox(uuid, uuid, uuid, text, integer, text, timestamptz, boolean) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.reconcile_online_pix_settlement_with_outbox(
   p_tenant_id uuid,

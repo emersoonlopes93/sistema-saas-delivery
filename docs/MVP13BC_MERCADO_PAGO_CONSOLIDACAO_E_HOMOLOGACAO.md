@@ -42,7 +42,7 @@
 ## 3. Migration Aditiva
 
 - **Arquivo:** `supabase/migrations/20261126120000_mvp13bc_mercadopago_integration.sql` (não aplicada em ambiente remoto; será a **#47** após integração da PR #50; nenhuma migration histórica #35, #36, #45 ou PR #50 foi alterada).
-- **SHA-256:** `D4F93BB3AAB949824993A3384BDE6B58D6A73EB92AA45CE91EFA41982AE6C2B1`.
+- **SHA-256:** `153AED6A5EB98CD61061D4CAF0BAE429BBA6E7CFC5765A24AB811FC0B299D1E0`.
 - **Conteúdo:** colunas `emergency_blocked*` em `payment_provider_accounts`, colunas `receivable_account_id`, `wallet_account_id` e `financial_sync_status` em `payment_charges`, tabela durável `payment_financial_sync_tasks`, RPCs atômicas `apply_online_pix_event_with_outbox`, `reconcile_online_pix_settlement_with_outbox`, `complete_online_pix_refund_with_outbox`, `admin_set_payment_provider_emergency_block` e `get_store_pix_reconciliation_summary_filtered`.
 
 ---

@@ -757,32 +757,22 @@ export class PixPaymentsService {
     }
 
     if (providerResult.value.rawStatus.toLowerCase() === 'approved') {
-      const { error: confirmErr } = await this.db.rpc('confirm_online_pix_charge', {
+      const confirmedAt = new Date().toISOString();
+      const { error: confirmErr } = await this.db.rpc('confirm_online_pix_charge_with_outbox', {
         p_tenant_id: tenantId,
         p_store_id: storeId,
         p_charge_id: insertedCharge.id,
         p_provider_charge_id: providerResult.value.charge.providerChargeId,
-        p_amount_cents: grossCents,
-        p_provider_status: 'approved',
+        p_paid_cents: grossCents,
         p_provider_status_detail: providerResult.value.rawStatusDetail,
-        p_confirmed_at: new Date().toISOString(),
+        p_confirmed_at: confirmedAt,
         p_allow_late_confirmation: false,
-        p_commission_entry_type: dbSplitStrategy === 'none' ? 'accrued' : 'accrued',
       });
       if (confirmErr) {
         throw new ServiceUnavailableException('Falha ao confirmar cobrança já aprovada: ' + confirmErr.message);
       }
       if (this.financeBridge) {
-        await this.financeBridge.onPixChargeConfirmed({
-          tenantId,
-          storeId,
-          chargeId: insertedCharge.id,
-          orderId: order.id,
-          grossCents,
-          commissionCents: Number(updatedCharge?.commission_cents ?? splitBreakdown.platformCommissionCents ?? 0),
-          providerCode,
-          confirmedAt: new Date().toISOString(),
-        });
+        await this.financeBridge.processPendingSyncTasks(tenantId, storeId, insertedCharge.id);
       }
     }
 
@@ -1400,6 +1390,10 @@ export class PixPaymentsService {
       throw new NotFoundException('Conta do provedor não encontrada.');
     }
 
+    if (!this.isExpectedLiveMode(account, account.verified_live_mode)) {
+      throw new ConflictException('Ambiente da conta Mercado Pago incompatível com o configurado para esta loja.');
+    }
+
     const token = await this.getValidAccessToken(account);
     await this.assertSandboxIdentity(account, token);
     const mp = this.registry.getMercadoPagoProvider();
@@ -1408,38 +1402,41 @@ export class PixPaymentsService {
       throw new ServiceUnavailableException(lookup.error.message);
     }
 
+    if (
+      lookup.value.charge.amountCents !== Number(charge.gross_cents)
+      || lookup.value.charge.providerChargeId !== charge.provider_charge_id
+      || lookup.value.currency !== 'BRL'
+      || lookup.value.paymentMethod !== 'pix'
+      || lookup.value.externalReference !== charge.order_id
+      || !account.external_account_id
+      || lookup.value.receivingAccountId !== account.external_account_id
+      || lookup.value.receivingAccountId !== charge.receiving_account_id
+      || !this.isExpectedLiveMode(account, lookup.value.liveMode)
+    ) {
+      throw new ConflictException(
+        'Divergência autoritativa entre cobrança local e consulta no provedor (valor, moeda, método, referência, conta recebedora ou ambiente).',
+      );
+    }
+
     const rawStatus = lookup.value.rawStatus.toLowerCase();
     if (rawStatus === 'approved' && ['created', 'pending', 'unknown', 'expired'].includes(charge.status)) {
-      const { error: confErr } = await this.db.rpc('confirm_online_pix_charge', {
+      const confirmedAt = new Date().toISOString();
+      const { error: confErr } = await this.db.rpc('confirm_online_pix_charge_with_outbox', {
         p_tenant_id: tenantId,
         p_store_id: storeId,
         p_charge_id: charge.id,
         p_provider_charge_id: charge.provider_charge_id,
-        p_amount_cents: Number(charge.gross_cents),
-        p_provider_status: 'approved',
+        p_paid_cents: Number(charge.gross_cents),
         p_provider_status_detail: lookup.value.rawStatusDetail,
-        p_confirmed_at: new Date().toISOString(),
+        p_confirmed_at: confirmedAt,
         p_allow_late_confirmation: charge.status === 'expired',
-        p_commission_entry_type: 'accrued',
       });
       if (confErr) {
         throw new ServiceUnavailableException('Falha ao confirmar cobrança na sincronização: ' + confErr.message);
       }
-      if (this.financeBridge) {
-        await this.financeBridge.onPixChargeConfirmed({
-          tenantId,
-          storeId,
-          chargeId: charge.id,
-          orderId: charge.order_id,
-          grossCents: Number(charge.gross_cents),
-          commissionCents: Number(charge.commission_cents ?? 0),
-          providerCode: charge.provider_code,
-          confirmedAt: new Date().toISOString(),
-        });
-      }
     }
     if (this.financeBridge) {
-      await this.financeBridge.processPendingSyncTasks(tenantId, storeId);
+      await this.financeBridge.processPendingSyncTasks(tenantId, storeId, charge.id);
     }
 
     return {
