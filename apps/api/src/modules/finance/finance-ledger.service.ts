@@ -100,6 +100,18 @@ function mapLedgerRpcError(error: { message?: string; code?: string }): never {
   if (msg.includes('insufficient_recognized_receivable_balance')) {
     throw new ConflictException('Saldo de recebíveis reconhecidos insuficiente para liquidar este repasse sem gerar saldo artificial.');
   }
+  if (msg.includes('origin_before_cutoff_included_in_opening_balance')) {
+    throw new ConflictException('Fato anterior à data de corte D0 já está refletido no saldo inicial auditado.');
+  }
+  if (msg.includes('effective_date_before_cutoff')) {
+    throw new BadRequestException('Data efetiva da liquidação/estorno não pode ser anterior à data de corte D0.');
+  }
+  if (msg.includes('cutoff_date_immutable_after_postings')) {
+    throw new ConflictException('Data de corte D0 é imutável após existirem movimentações confirmadas no ledger.');
+  }
+  if (msg.includes('opening_prerequisites_not_met')) {
+    throw new ConflictException(`Pré-requisitos de abertura financeira não satisfeitos: ${msg}`);
+  }
   if (msg.includes('finance_ledger_unbalanced_transaction') || msg.includes('ledger_invalid_amount')) {
     throw new BadRequestException('Lançamento inválido ou não balanceado no ledger financeiro.');
   }
@@ -669,6 +681,10 @@ export class FinanceLedgerService {
       storePolicyEnabled: data ? Boolean(data.ledger_posting_enabled) : false,
       effectivePostingEnabled: await this.isStorePostingEnabled(tenantId, storeId),
       allowNegativeCashBalance: Boolean(data?.allow_negative_cash_balance),
+      cutoffAt: data?.cutoff_at ? String(data.cutoff_at) : null,
+      cutoffTimezone: data?.cutoff_timezone ? String(data.cutoff_timezone) : 'America/Sao_Paulo',
+      openingConfirmedAt: data?.opening_confirmed_at ? String(data.opening_confirmed_at) : null,
+      openingEvidenceRef: data?.opening_evidence_ref ? String(data.opening_evidence_ref) : null,
       activatedAt: data?.activated_at ? String(data.activated_at) : null,
       notes: data?.notes ? String(data.notes) : null,
     };
@@ -680,6 +696,27 @@ export class FinanceLedgerService {
     actorUserId: string,
     input: { ledgerPostingEnabled: boolean; allowNegativeCashBalance?: boolean; notes?: string | null },
   ) {
+    if (input.ledgerPostingEnabled) {
+      const current = await this.getRolloutPolicy(tenantId, storeId);
+      if (!current.cutoffAt || !current.openingConfirmedAt) {
+        throw new ConflictException(
+          'Ativação bloqueada: confirme primeiro a abertura financeira com data de corte D0 e saldos iniciais auditados.',
+        );
+      }
+      const preview = await this.previewBackfill(tenantId, storeId);
+      if (
+        (preview.routingDiagnostics?.liquidAccountsCount ?? 0) === 0 ||
+        (preview.routingDiagnostics?.routingRulesCount ?? 0) === 0 ||
+        (preview.routingDiagnostics?.ambiguousRulesCount ?? 0) > 0 ||
+        (preview.routingDiagnostics?.incompatibleRulesCount ?? 0) > 0 ||
+        (preview.routingDiagnostics?.openIssuesCount ?? 0) > 0
+      ) {
+        throw new ConflictException(
+          'Ativação bloqueada: existem contas líquidas ausentes, regras de roteamento pendentes/ambíguas/incompatíveis ou pendências em aberto.',
+        );
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const { data, error } = await this.db
       .from('finance_ledger_rollout_policies')
@@ -705,6 +742,49 @@ export class FinanceLedgerService {
     return this.getRolloutPolicy(tenantId, storeId);
   }
 
+  async confirmFinancialOpening(
+    tenantId: string,
+    storeId: string,
+    actorUserId: string,
+    input: {
+      cutoffAt: string;
+      cutoffTimezone?: string;
+      openingEvidenceRef?: string | null;
+      openingNotes?: string | null;
+      activatePosting?: boolean;
+      allowNegativeCashBalance?: boolean;
+      balances: Array<{
+        accountId: string;
+        balanceBucket: 'available' | 'projected' | 'in_transit' | 'blocked';
+        openingBalanceCents: number;
+        evidenceRef?: string | null;
+        notes?: string | null;
+      }>;
+    },
+  ) {
+    if (input.activatePosting && !isFinanceLedgerPostingEnabled()) {
+      throw new ConflictException(
+        'Ativação bloqueada: variável global FINANCE_LEDGER_POSTING_ENABLED permanece desligada (false).',
+      );
+    }
+
+    const { data, error } = await this.db.rpc('confirm_finance_opening_and_rollout', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_actor_user_id: actorUserId,
+      p_cutoff_at: input.cutoffAt,
+      p_cutoff_timezone: input.cutoffTimezone ?? 'America/Sao_Paulo',
+      p_opening_evidence_ref: input.openingEvidenceRef ?? null,
+      p_opening_notes: input.openingNotes ?? null,
+      p_balances: input.balances,
+      p_activate_posting: Boolean(input.activatePosting),
+      p_allow_negative_cash_balance: Boolean(input.allowNegativeCashBalance),
+    });
+
+    if (error) mapLedgerRpcError(error);
+    return data;
+  }
+
   async previewBackfill(
     tenantId: string,
     storeId: string,
@@ -725,13 +805,25 @@ export class FinanceLedgerService {
     const raw = sqlPreview as Record<string, any>;
     const counts = (raw.counts ?? {}) as Record<string, any>;
     const totals = (raw.totalsCents ?? {}) as Record<string, any>;
+    const cutoff = (raw.cutoff ?? {}) as Record<string, any>;
+    const coverage = (raw.coverage ?? {}) as Record<string, any>;
+    const routingDiagnostics = (raw.routingDiagnostics ?? {}) as Record<string, any>;
     const routingRulesCount = Number(counts.routingRulesCount ?? 0);
     const accountsCount = Number(counts.accountsCount ?? 0);
     const missingRoutingDestinations = Number(counts.missingRoutingDestinations ?? 0);
+    const ambiguousRulesCount = Number(routingDiagnostics.ambiguousRulesCount ?? 0);
+    const incompatibleRulesCount = Number(routingDiagnostics.incompatibleRulesCount ?? 0);
+    const ordersBeforeCutoff = Number(counts.ordersBeforeCutoff ?? 0);
+    const partiallyPostedOrders = Number(counts.partiallyPostedOrders ?? 0);
+    const reversedOrders = Number(counts.reversedOrders ?? 0);
+    const storePostingEnabled = await this.isStorePostingEnabled(tenantId, storeId);
 
     const warnings: string[] = [
       'Saldos iniciais não são inventados automaticamente; informe o saldo inicial auditado em cada conta na data de corte antes da virada definitiva.',
       'Valores de pedidos utilizam exclusivamente projeções financeiras canônicas (order_financial_projections) com financial_state=known.',
+      ...(cutoff.cutoffAt
+        ? [`Data de corte D0 configurada: ${cutoff.cutoffAt} (${cutoff.cutoffTimezone ?? 'America/Sao_Paulo'}). ${ordersBeforeCutoff} pedido(s) anteriores a D0 permanecem fora da fila de postagem automática por já comporem os saldos iniciais.`]
+        : ['Data de corte D0 ainda não configurada; pedidos permanecem sem barreira de abertura até a definição da data de corte.']),
       ...(accountsCount === 0
         ? ['Nenhuma conta financeira ativa cadastrada na loja.']
         : []),
@@ -741,21 +833,57 @@ export class FinanceLedgerService {
       ...(missingRoutingDestinations > 0
         ? [`Existem ${missingRoutingDestinations} pendência(s) de roteamento financeiro em aberto.`]
         : []),
-      ...((await this.isStorePostingEnabled(tenantId, storeId))
+      ...(ambiguousRulesCount > 0
+        ? [`Existem ${ambiguousRulesCount} regra(s) de roteamento ambígua(s) na loja; resolva antes da virada.`]
+        : []),
+      ...(incompatibleRulesCount > 0
+        ? [`Existem ${incompatibleRulesCount} regra(s) de roteamento apontando para conta incompatível/inativa.`]
+        : []),
+      ...(partiallyPostedOrders > 0
+        ? [`Existem ${partiallyPostedOrders} pedido(s) parcialmente postado(s) (ex.: pagamento dividido com parcela pendente).`]
+        : []),
+      ...(Number(coverage.unavailableOrdersCount ?? 0) > 0
+        ? [`Existem ${coverage.unavailableOrdersCount} pedido(s) sem cobertura financeira suficiente (financial_state=unavailable); não serão inventados.`]
+        : []),
+      ...(storePostingEnabled
         ? []
         : ['Posting automático do ledger permanece DESLIGADO (modo sombra fail-closed) até habilitação explícita.']),
     ];
 
     const preview: FinanceBackfillPreviewDto = {
-      ledgerPostingEnabled: await this.isStorePostingEnabled(tenantId, storeId),
+      ledgerPostingEnabled: storePostingEnabled,
       generatedAt: new Date().toISOString(),
+      cutoff: {
+        cutoffAt: cutoff.cutoffAt ?? null,
+        cutoffTimezone: cutoff.cutoffTimezone ?? 'America/Sao_Paulo',
+        cutoffDate: cutoff.cutoffDate ?? null,
+        openingConfirmedAt: cutoff.openingConfirmedAt ?? null,
+        openingEvidenceRef: cutoff.openingEvidenceRef ?? null,
+      },
+      coverage: {
+        knownOrdersCount: Number(coverage.knownOrdersCount ?? 0),
+        estimatedOrdersCount: Number(coverage.estimatedOrdersCount ?? 0),
+        unavailableOrdersCount: Number(coverage.unavailableOrdersCount ?? 0),
+      },
+      routingDiagnostics: {
+        liquidAccountsCount: Number(routingDiagnostics.liquidAccountsCount ?? 0),
+        routingRulesCount: Number(routingDiagnostics.routingRulesCount ?? routingRulesCount),
+        ambiguousRulesCount,
+        incompatibleRulesCount,
+        missingDestinationOrdersCount: Number(routingDiagnostics.missingDestinationOrdersCount ?? 0),
+        openIssuesCount: Number(routingDiagnostics.openIssuesCount ?? missingRoutingDestinations),
+      },
       counts: {
         eligiblePaidOrders: Number(counts.eligiblePaidOrders ?? 0),
+        ordersBeforeCutoff,
+        ordersTotalPaid: Number(counts.ordersTotalPaid ?? 0),
         eligiblePayables: Number(counts.eligiblePayables ?? 0),
         eligibleConfirmedSettlements: Number(counts.eligibleConfirmedSettlements ?? 0),
         eligibleCourierBatches: Number(counts.eligibleCourierBatches ?? 0),
         eligibleDriverPayouts: Number(counts.eligibleDriverPayouts ?? 0),
         alreadyPostedOrigins: Number(counts.alreadyPostedOrigins ?? 0),
+        partiallyPostedOrders,
+        reversedOrders,
         pendingBackfillOrigins: Number(counts.pendingBackfillOrigins ?? 0),
         missingRoutingDestinations,
         accountsCount,

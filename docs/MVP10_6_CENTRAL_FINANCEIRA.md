@@ -122,3 +122,21 @@ Durante a homologação manual real do piloto **Kigula Delivery** (`16/11/2026` 
 1. **Ativação restrita do ledger (somente Kigula Delivery):** após promoção #46, correção das contas/regras e confirmação do proprietário, habilitar `FINANCE_LEDGER_POSTING_ENABLED=true` na API **mantendo todas as demais lojas sem linha habilitada** (fail-closed) e ativar apenas `0fb3ab67-2203-46b8-96d6-4b066506bfcc` via `POST /api/finance/ledger/rollout-policy`.
 2. **Homologação separada da sincronização automática 99Food:** executar apenas após estabilização do modo ativo na Kigula, habilitando `NINE9FOOD_FINANCIAL_API_ENABLED`, `NINE9FOOD_FINANCIAL_WORKER_ENABLED` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED` mediante autorização explícita em gate separado.
 - **Auto-autorização 99Food com verificação externa controlada:** fluxo em 3 etapas (`begin_99food_financial_self_verification` -> sonda controlada `fetchBillDetailPage(pageSize=1)` -> `complete_99food_financial_self_verification` revalidando identidade/bloqueio pós-HTTP).
+
+
+---
+
+## 10. Endurecimento Final do Modo Sombra (PR #50 / Migration #46)
+
+- **Migration aditiva #46:** `supabase/migrations/20261126013526_mvp10_6_shadow_rollout_hardening.sql` (SHA-256 LF: `27c067663d36dedf5382d1862d5eda4390462a53f84683505ed783361ee65b58`, pendente de promoção no Cloud DEV).
+- **Data de corte efetiva (`D0`) e saldos iniciais auditáveis:**
+  - `finance_ledger_rollout_policies` com `cutoff_at`, `cutoff_timezone`, `opening_confirmed_at`, `opening_confirmed_by_user_id`, `opening_evidence_ref` e `opening_notes`.
+  - Tabela `finance_opening_balances` por `(tenant_id, store_id, account_id, balance_bucket)` com RLS e `REVOKE ALL` / `GRANT ALL TO service_role`.
+  - RPC `confirm_finance_opening_and_rollout` exigindo contas líquidas, regras de roteamento, `0` pendências abertas, `opening_evidence_ref` na ativação e compatibilidade de bucket; trigger `enforce_finance_rollout_cutoff_immutability` bloqueando alteração de `cutoff_at` após lançamentos confirmados.
+  - `post_finance_ledger_transaction` bloqueia fatos de origem anteriores a `D0` (`origin_before_cutoff_included_in_opening_balance`), mas permite `settlement_liquidation` e `refund_reversal` com `effective_date >= D0` sobre recebíveis/vendas pré-D0 (consumindo `finance_opening_balances` no bucket `projected`/`in_transit`).
+- **Preview fiel de backfill (`preview_finance_backfill`):** verificação por parcela em `order_payment_allocations` (`partiallyPostedOrders`), estornos (`reversedOrders`), simulação por conta destino (`simulatedDeltaCents`, `projectedAfterBackfillCents`), diagnóstico de regras ambíguas/incompatíveis e separação explícita pré-D0 vs. pós-D0 e `known`/`estimated`/`unavailable`.
+- **Semântica real 99Food & Cobertura de CMV:**
+  - Em `get_99food_financial_reconciliation_summary`, separação entre `grossSalesCents` (`order_type = 1`, ex.: `342601`) e `grossItemsPostReversalsCents` (`order_type IN (1,2,3,4,8,9)`, ex.: `335303` = R$ 3.353,03), preservando `apiSettlementNetCents` (`184388` = R$ 1.843,88) e removendo fallback cego de `order_amount_cents` em `apiGmv`.
+  - Para apuração automática de CMV histórico em pedidos de marketplace (como 99Food), os itens importados precisam de `order_items.product_id` vinculado a `catalog_products` + `product_recipes` (na auditoria da Kigula, `153/156` itens estão sem `product_id`, mantendo `cmv_state = 'unavailable'` sem inventar custo).
+- **Fluxo de Abertura na UI:** `/finance/accounts` (aba *Migração Segura & Preview*) disponibiliza o registro da abertura `D0` e saldos iniciais por conta/bucket via `POST /api/finance/ledger/opening` (mantendo modo sombra por padrão) e tabela simulada por conta; `/finance/profitability` destaca explicitamente as contagens de pedidos sem CMV e sem cobertura financeira suficiente.
+- **Validações locais concluídas:** build completo do monorepo, `pnpm test`, `financial-center.spec.js` (`11/11`), `check-env-docs.cjs`, `mvp10-5-financial-audit.cjs` e `mvp10-6-financial-audit.cjs` (`8/8 PASS` em PostgreSQL 17.11 descartável, incluindo 10.500+ pedidos e cenários D0).

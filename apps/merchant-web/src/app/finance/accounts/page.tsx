@@ -95,6 +95,14 @@ function AccountsContent() {
   const [holdings, setHoldings] = React.useState<CourierCashHoldingDto[]>([]);
   const [payouts, setPayouts] = React.useState<any[]>([]);
   const [backfill, setBackfill] = React.useState<FinanceBackfillPreviewDto | null>(null);
+  const [openingCutoffAt, setOpeningCutoffAt] = React.useState(`${todayIso()}T00:00`);
+  const [openingTimezone, setOpeningTimezone] = React.useState('America/Sao_Paulo');
+  const [openingEvidenceRef, setOpeningEvidenceRef] = React.useState('');
+  const [openingNotes, setOpeningNotes] = React.useState('');
+  const [openingBalances, setOpeningBalances] = React.useState<
+    Record<string, { bucket: 'available' | 'projected' | 'in_transit' | 'blocked'; reais: string }>
+  >({});
+  const [openingSubmitting, setOpeningSubmitting] = React.useState(false);
 
   // Drawer extrato individual
   const [drawerAccountId, setDrawerAccountId] = React.useState<string | null>(null);
@@ -184,11 +192,48 @@ function AccountsContent() {
             setPayouts(pList);
           }
         } else if (tab === 'backfill') {
-          const bf = await apiClient<FinanceBackfillPreviewDto>('/finance/ledger/backfill-preview', {
-            tenantId,
-            storeId,
-          });
-          if (active) setBackfill(bf);
+          const [bf, accSummary] = await Promise.all([
+            apiClient<FinanceBackfillPreviewDto>('/finance/ledger/backfill-preview', {
+              tenantId,
+              storeId,
+            }),
+            summary
+              ? Promise.resolve(summary)
+              : apiClient<FinancialAccountsSummaryResponse>('/finance/accounts', { tenantId, storeId }),
+          ]);
+          if (active) {
+            setBackfill(bf);
+            if (!summary) setSummary(accSummary);
+            if (bf.cutoff?.cutoffAt) {
+              setOpeningCutoffAt(bf.cutoff.cutoffAt.slice(0, 16));
+            }
+            if (bf.cutoff?.cutoffTimezone) {
+              setOpeningTimezone(bf.cutoff.cutoffTimezone);
+            }
+            if (bf.cutoff?.openingEvidenceRef) {
+              setOpeningEvidenceRef(bf.cutoff.openingEvidenceRef);
+            }
+            setOpeningBalances((prev) => {
+              const next = { ...prev };
+              for (const acc of accSummary.accounts) {
+                if (!next[acc.id]) {
+                  const defaultBucket =
+                    acc.canonicalType === 'marketplace_receivable' ||
+                    acc.canonicalType === 'gateway_receivable' ||
+                    acc.canonicalType === 'acquirer_receivable'
+                      ? 'projected'
+                      : acc.canonicalType === 'in_transit' || acc.canonicalType === 'courier_cash'
+                        ? 'in_transit'
+                        : 'available';
+                  next[acc.id] = {
+                    bucket: defaultBucket,
+                    reais: (acc.openingBalanceCents / 100).toFixed(2).replace('.', ','),
+                  };
+                }
+              }
+              return next;
+            });
+          }
         }
       } catch (err: any) {
         if (active) setError(err?.message || 'Erro ao carregar central de contas.');
@@ -770,48 +815,274 @@ function AccountsContent() {
           </Card>
         </div>
       ) : (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Preview Seguro de Migração & Reconciliação (Modo Sombra)</CardTitle>
-            <CardDescription>
-              Auditoria preparatória antes da ativação do posting automático do ledger.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 text-sm">
-            {backfill && (
-              <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="rounded-lg border p-3">
-                    <div className="text-xs text-muted-foreground">Pedidos Pagos Elegíveis</div>
-                    <div className="text-lg font-semibold">{backfill.counts.eligiblePaidOrders}</div>
-                    <div className="text-xs text-muted-foreground">
-                      Total: {formatCentsBRL(backfill.totalsCents.ordersNetRecognizedCents)}
-                    </div>
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Abertura Financeira (Data de Corte D0 &amp; Saldos Iniciais)</CardTitle>
+              <CardDescription>
+                Defina a data e o fuso de corte financeiro da loja, os saldos iniciais auditados por conta e a evidência de conferência. Fatos anteriores a D0 ficam bloqueados no ledger por já comporem os saldos iniciais.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm">
+              {backfill?.routingDiagnostics && (
+                <div className="grid grid-cols-2 gap-2 rounded-lg border bg-muted/30 p-3 text-xs sm:grid-cols-5">
+                  <div>
+                    <div className="text-muted-foreground">Contas líquidas</div>
+                    <div className="font-semibold">{backfill.routingDiagnostics.liquidAccountsCount}</div>
                   </div>
-                  <div className="rounded-lg border p-3">
-                    <div className="text-xs text-muted-foreground">Liquidações a Pagar</div>
-                    <div className="text-lg font-semibold">{backfill.counts.eligiblePayables}</div>
-                    <div className="text-xs text-muted-foreground">
-                      Total: {formatCentsBRL(backfill.totalsCents.payablesOutflowCents)}
-                    </div>
+                  <div>
+                    <div className="text-muted-foreground">Regras ativas</div>
+                    <div className="font-semibold">{backfill.routingDiagnostics.routingRulesCount}</div>
                   </div>
-                  <div className="rounded-lg border p-3">
-                    <div className="text-xs text-muted-foreground">Repasses Confirmados</div>
-                    <div className="text-lg font-semibold">{backfill.counts.eligibleConfirmedSettlements}</div>
-                    <div className="text-xs text-muted-foreground">
-                      Total: {formatCentsBRL(backfill.totalsCents.confirmedSettlementsCents)}
-                    </div>
+                  <div>
+                    <div className="text-muted-foreground">Regras ambíguas</div>
+                    <div className="font-semibold">{backfill.routingDiagnostics.ambiguousRulesCount}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">Regras incompatíveis</div>
+                    <div className="font-semibold">{backfill.routingDiagnostics.incompatibleRulesCount}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted-foreground">Pendências abertas</div>
+                    <div className="font-semibold">{backfill.routingDiagnostics.openIssuesCount}</div>
                   </div>
                 </div>
-                <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-1">
-                  {backfill.warnings.map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </CardContent>
-        </Card>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <Label className="text-xs">Data e hora de corte (D0)</Label>
+                  <Input
+                    type="datetime-local"
+                    value={openingCutoffAt}
+                    onChange={(e) => setOpeningCutoffAt(e.target.value)}
+                    disabled={!canManage || Boolean(backfill?.cutoff?.openingConfirmedAt)}
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Fuso horário</Label>
+                  <Input
+                    value={openingTimezone}
+                    onChange={(e) => setOpeningTimezone(e.target.value)}
+                    disabled={!canManage || Boolean(backfill?.cutoff?.openingConfirmedAt)}
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Referência / Evidência (extrato, fechamento)</Label>
+                  <Input
+                    placeholder="Ex.: extrato-itau-2026-11-26"
+                    value={openingEvidenceRef}
+                    onChange={(e) => setOpeningEvidenceRef(e.target.value)}
+                    disabled={!canManage}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <Label className="text-xs">Observações da abertura</Label>
+                <Input
+                  placeholder="Notas operacionais ou justificativa de saldo inicial"
+                  value={openingNotes}
+                  onChange={(e) => setOpeningNotes(e.target.value)}
+                  disabled={!canManage}
+                />
+              </div>
+
+              {(summary?.accounts ?? []).length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    Saldos iniciais por conta e bucket (R$)
+                  </div>
+                  <div className="space-y-2">
+                    {(summary?.accounts ?? []).filter((a) => a.active).map((acc) => {
+                      const entry = openingBalances[acc.id] ?? { bucket: 'available', reais: '0,00' };
+                      return (
+                        <div key={acc.id} className="grid grid-cols-1 gap-2 rounded-lg border p-2 sm:grid-cols-3 items-center">
+                          <div className="text-xs">
+                            <div className="font-medium">{acc.name}</div>
+                            <div className="text-muted-foreground">{ACCOUNT_TYPE_LABELS[acc.canonicalType]}</div>
+                          </div>
+                          <select
+                            className="h-9 rounded-md border bg-background px-2 text-xs"
+                            value={entry.bucket}
+                            disabled={!canManage}
+                            onChange={(e) =>
+                              setOpeningBalances((prev) => ({
+                                ...prev,
+                                [acc.id]: {
+                                  ...entry,
+                                  bucket: e.target.value as 'available' | 'projected' | 'in_transit' | 'blocked',
+                                },
+                              }))
+                            }
+                          >
+                            <option value="available">Disponível (available)</option>
+                            <option value="projected">Previsto / Recebível (projected)</option>
+                            <option value="in_transit">Em trânsito (in_transit)</option>
+                            <option value="blocked">Bloqueado (blocked)</option>
+                          </select>
+                          <Input
+                            className="h-9 text-xs"
+                            value={entry.reais}
+                            disabled={!canManage}
+                            placeholder="0,00"
+                            onChange={(e) =>
+                              setOpeningBalances((prev) => ({
+                                ...prev,
+                                [acc.id]: { ...entry, reais: e.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {canManage && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {backfill?.cutoff?.openingConfirmedAt
+                      ? `Abertura confirmada em ${new Date(backfill.cutoff.openingConfirmedAt).toLocaleString('pt-BR')}`
+                      : 'Salvar abertura mantém o ledger em modo sombra (não ativa posting automático).'}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={openingSubmitting || !openingCutoffAt}
+                    onClick={async () => {
+                      if (!tenantId || !storeId) return;
+                      setOpeningSubmitting(true);
+                      setError('');
+                      setNotice('');
+                      try {
+                        const balancesPayload = (summary?.accounts ?? [])
+                          .filter((a) => a.active)
+                          .map((acc) => {
+                            const entry = openingBalances[acc.id] ?? { bucket: 'available', reais: '0,00' };
+                            return {
+                              accountId: acc.id,
+                              balanceBucket: entry.bucket,
+                              openingBalanceCents: parseReaisToCents(entry.reais) ?? 0,
+                              evidenceRef: openingEvidenceRef.trim() || undefined,
+                            };
+                          });
+                        await apiClient('/finance/ledger/opening', {
+                          method: 'POST',
+                          tenantId,
+                          storeId,
+                          body: JSON.stringify({
+                            cutoffAt: openingCutoffAt.length === 16 ? `${openingCutoffAt}:00-03:00` : openingCutoffAt,
+                            cutoffTimezone: openingTimezone.trim() || 'America/Sao_Paulo',
+                            openingEvidenceRef: openingEvidenceRef.trim() || undefined,
+                            openingNotes: openingNotes.trim() || undefined,
+                            activatePosting: false,
+                            balances: balancesPayload,
+                          }),
+                        });
+                        setNotice('Abertura financeira (D0 e saldos iniciais) salva com sucesso em modo sombra.');
+                        setReloadSeq((s) => s + 1);
+                      } catch (err: any) {
+                        setError(err?.message || 'Erro ao registrar abertura financeira.');
+                      } finally {
+                        setOpeningSubmitting(false);
+                      }
+                    }}
+                  >
+                    {openingSubmitting ? 'Salvando...' : 'Salvar Abertura D0 (Modo Sombra)'}
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Preview Seguro de Migração &amp; Reconciliação (Modo Sombra)</CardTitle>
+              <CardDescription>
+                Simulação determinística pós-corte D0 antes da ativação do posting automático do ledger.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4 text-sm">
+              {backfill && (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="rounded-lg border p-3">
+                      <div className="text-xs text-muted-foreground">Pedidos Pagos Pós-D0 Elegíveis</div>
+                      <div className="text-lg font-semibold">{backfill.counts.eligiblePaidOrders}</div>
+                      <div className="text-xs text-muted-foreground">
+                        Total: {formatCentsBRL(backfill.totalsCents.ordersNetRecognizedCents)} · Pré-D0:{' '}
+                        {backfill.counts.ordersBeforeCutoff ?? 0}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border p-3">
+                      <div className="text-xs text-muted-foreground">Liquidações a Pagar / Parciais</div>
+                      <div className="text-lg font-semibold">
+                        {backfill.counts.eligiblePayables} · {backfill.counts.partiallyPostedOrders ?? 0} parciais
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        Total: {formatCentsBRL(backfill.totalsCents.payablesOutflowCents)} · Estornos:{' '}
+                        {backfill.counts.reversedOrders ?? 0}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border p-3">
+                      <div className="text-xs text-muted-foreground">Repasses Confirmados</div>
+                      <div className="text-lg font-semibold">{backfill.counts.eligibleConfirmedSettlements}</div>
+                      <div className="text-xs text-muted-foreground">
+                        Total: {formatCentsBRL(backfill.totalsCents.confirmedSettlementsCents)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {backfill.coverage && (
+                    <div className="rounded-lg border p-3 text-xs text-muted-foreground">
+                      Cobertura das projeções: <strong>{backfill.coverage.knownOrdersCount}</strong> apurados (known) ·{' '}
+                      <strong>{backfill.coverage.estimatedOrdersCount}</strong> estimados ·{' '}
+                      <strong>{backfill.coverage.unavailableOrdersCount}</strong> indisponíveis (nunca zerados).
+                    </div>
+                  )}
+
+                  {(backfill.byAccount?.length ?? 0) > 0 && (
+                    <div className="overflow-x-auto rounded-lg border">
+                      <table className="w-full text-xs">
+                        <thead className="bg-muted/50 text-left text-muted-foreground">
+                          <tr>
+                            <th className="p-2">Conta</th>
+                            <th className="p-2 text-right">Saldo Atual</th>
+                            <th className="p-2 text-right">Delta Simulado</th>
+                            <th className="p-2 text-right">Projetado Pós-Backfill</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {(backfill.byAccount ?? []).map((acc) => {
+                            const currentCents = acc.availableCents + acc.projectedCents + acc.inTransitCents;
+                            return (
+                              <tr key={acc.accountId}>
+                                <td className="p-2 font-medium">{acc.name}</td>
+                                <td className="p-2 text-right">{formatCentsBRL(currentCents)}</td>
+                                <td className="p-2 text-right">{formatCentsBRL(acc.simulatedDeltaCents ?? 0)}</td>
+                                <td className="p-2 text-right font-semibold">
+                                  {formatCentsBRL(acc.projectedAfterBackfillCents ?? currentCents)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  <ul className="list-disc pl-5 text-xs text-muted-foreground space-y-1">
+                    {backfill.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {/* Drawer lateral de Extrato Individual da Conta */}

@@ -335,8 +335,7 @@ export class OrderProjectionAndProfitabilityService {
           ? saleBills.reduce((s, b) => {
               const gmv = Number(b.gmv_cents ?? 0);
               const meal = Number(b.meal_original_amount_cents ?? 0);
-              const ordAmt = Number(b.order_amount_cents ?? 0);
-              return s + (gmv !== 0 ? gmv : meal !== 0 ? meal : ordAmt);
+              return s + (gmv !== 0 ? gmv : meal !== 0 ? meal : 0);
             }, 0)
           : null;
         const apiNet = apiBills.length > 0

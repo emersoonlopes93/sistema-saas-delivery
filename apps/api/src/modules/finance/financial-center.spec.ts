@@ -885,8 +885,28 @@ test('FinanceLedgerService.previewBackfill uses SQL RPC fail-closed, validates a
                 { movementType: 'order_sale', originDomain: 'order_sale', eligibleCount: 120, postedCount: 0, pendingCount: 120, totalCents: 283606 },
               ],
               byAccount: [
-                { accountId: 'acc-1', name: 'Caixa', canonicalType: 'cash_register', providerCode: null, active: true, openingBalanceCents: 0, availableCents: 0, projectedCents: 0, inTransitCents: 0, blockedCents: 0 },
+                { accountId: 'acc-1', accountName: 'Caixa', accountType: 'cash_register', currentBalanceCents: 0, simulatedDeltaCents: 283606, projectedAfterBackfillCents: 283606 },
               ],
+              cutoff: {
+                cutoffAt: '2026-11-26T00:00:00-03:00',
+                cutoffTimezone: 'America/Sao_Paulo',
+                cutoffDate: '2026-11-26',
+                openingConfirmedAt: null,
+                openingEvidenceRef: null,
+              },
+              coverage: {
+                knownOrdersCount: 120,
+                estimatedOrdersCount: 2,
+                unavailableOrdersCount: 23,
+              },
+              routingDiagnostics: {
+                liquidAccountsCount: 1,
+                routingRulesCount: 0,
+                ambiguousRulesCount: 0,
+                incompatibleRulesCount: 0,
+                missingDestinationOrdersCount: 0,
+                openIssuesCount: 0,
+              },
             },
             error: null,
           };
@@ -915,8 +935,51 @@ test('FinanceLedgerService.previewBackfill uses SQL RPC fail-closed, validates a
   const preview = await okSvc.previewBackfill('t1', 's1', 'u1', false);
   assert.equal(preview.counts.eligiblePaidOrders, 120);
   assert.equal(preview.counts.routingRulesCount, 0);
+  assert.equal(preview.coverage?.unavailableOrdersCount, 23);
+  assert.equal(preview.byAccount?.[0]?.simulatedDeltaCents, 283606);
+  assert.equal(preview.byAccount?.[0]?.projectedAfterBackfillCents, 283606);
   assert.equal(preview.totalsCents.ordersNetRecognizedCents, 283606);
   assert.equal(preview.warnings.some((w) => w.includes('finance_receipt_routing_rules')), true);
+  assert.equal(preview.warnings.some((w) => w.includes('financial_state=unavailable')), true);
 
   await assert.rejects(() => okSvc.previewBackfill('t1', 's1', 'u1', true), /finance_backfill_runs/i);
+});
+
+test('FinanceLedgerService.confirmFinancialOpening enforces global flag and maps cutoff/prerequisite errors', async () => {
+  const prevFlag = process.env.FINANCE_LEDGER_POSTING_ENABLED;
+  process.env.FINANCE_LEDGER_POSTING_ENABLED = 'false';
+  try {
+    const svc = new FinanceLedgerService(
+      makeSupabaseMock({
+        rpc: (fn) => {
+          if (fn === 'confirm_finance_opening_and_rollout') {
+            return { data: null, error: { message: 'opening_prerequisites_not_met:no_routing_rules' } };
+          }
+          return { data: null, error: null };
+        },
+      }),
+    );
+
+    await assert.rejects(
+      () =>
+        svc.confirmFinancialOpening('t1', 's1', 'u1', {
+          cutoffAt: '2026-11-26T00:00:00-03:00',
+          activatePosting: true,
+          balances: [],
+        }),
+      /FINANCE_LEDGER_POSTING_ENABLED/i,
+    );
+
+    await assert.rejects(
+      () =>
+        svc.confirmFinancialOpening('t1', 's1', 'u1', {
+          cutoffAt: '2026-11-26T00:00:00-03:00',
+          activatePosting: false,
+          balances: [{ accountId: 'acc-1', balanceBucket: 'available', openingBalanceCents: 10000 }],
+        }),
+      /Pré-requisitos de abertura financeira não satisfeitos/i,
+    );
+  } finally {
+    process.env.FINANCE_LEDGER_POSTING_ENABLED = prevFlag;
+  }
 });

@@ -573,8 +573,214 @@ const sqlAsync = (input) =>
     if (Number(bfPrev.counts.eligiblePaidOrders) < 10500 || Number(bfPrev.counts.alreadyPostedOrigins) < 1) {
       throw new Error(`10.5k preview_finance_backfill mismatch: ${JSON.stringify(bfPrev.counts)}`);
     }
-    console.log('6/7 PASS: 10,500+ projections, DRE and preview_finance_backfill aggregated in SQL with exact last-page pagination.');
-    console.log('7/7 PASS: All MVP-10.6 PG 17.11 audit invariants succeeded.');
+    if (!Array.isArray(bfPrev.byAccount) || bfPrev.byAccount.some((a) => typeof a.simulatedDeltaCents !== 'number' || typeof a.projectedAfterBackfillCents !== 'number')) {
+      throw new Error(`10.5k preview_finance_backfill missing simulatedDeltaCents/projectedAfterBackfillCents: ${JSON.stringify(bfPrev.byAccount)}`);
+    }
+    console.log('6/8 PASS: 10,500+ projections, DRE and preview_finance_backfill aggregated in SQL with exact last-page pagination.');
+
+    // 7. Shadow Rollout Hardening (Migration #46): D0 cutoff, opening balances, pre-D0 blocking,
+    //    post-D0 liquidation/refund on pre-D0 items, split parcel partiallyPostedOrders, cutoff immutability
+    sql(`
+      INSERT INTO public.stores(id, tenant_id, name, slug)
+      VALUES ('33333333-3333-4333-8333-333333333302', '22222222-2222-4222-8222-222222222201', 'Loja D0 Audit', 'loja-d0-audit')
+      ON CONFLICT (id) DO NOTHING;
+
+      INSERT INTO public.finance_bank_accounts(id, tenant_id, store_id, name, account_masked, canonical_type, account_subtype, account_type, opening_balance_cents)
+      VALUES
+        ('77777777-7777-4777-8777-777777777701', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333302', 'Itau D0', '****0001', 'bank_account', 'checking', 'checking', 0),
+        ('77777777-7777-4777-8777-777777777702', '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333302', '99Food Recebiveis D0', '****0099', 'marketplace_receivable', 'marketplace', 'other', 0);
+    `);
+
+    const missingRulesErr = await sqlAsync(`
+      SELECT public.confirm_finance_opening_and_rollout(
+        '22222222-2222-4222-8222-222222222201',
+        '33333333-3333-4333-8333-333333333302',
+        '11111111-1111-4111-8111-111111111101',
+        '2026-11-26T00:00:00-03:00'::timestamptz,
+        'America/Sao_Paulo',
+        NULL,
+        'Teste prereq',
+        '[{"accountId":"77777777-7777-4777-8777-777777777701","balanceBucket":"available","openingBalanceCents":10000}]'::jsonb,
+        true,
+        false
+      );
+    `);
+    if (!missingRulesErr.error || !missingRulesErr.stderr.includes('opening_prerequisites_not_met')) {
+      throw new Error(`Expected opening_prerequisites_not_met without routing rules/evidence, got: ${missingRulesErr.stderr}`);
+    }
+
+    sql(`
+      INSERT INTO public.finance_receipt_routing_rules(
+        tenant_id, store_id, name, sales_channel, payment_method, provider_code,
+        destination_account_id, destination_bucket, priority, active
+      ) VALUES (
+        '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333302',
+        'Regra D0 99Food', '99food', 'other', '99food',
+        '77777777-7777-4777-8777-777777777702', 'projected', 10, true
+      ), (
+        '22222222-2222-4222-8222-222222222201', '33333333-3333-4333-8333-333333333302',
+        'Regra D0 PIX', 'storefront', 'pix', NULL,
+        '77777777-7777-4777-8777-777777777701', 'available', 10, true
+      );
+
+      SELECT public.confirm_finance_opening_and_rollout(
+        '22222222-2222-4222-8222-222222222201',
+        '33333333-3333-4333-8333-333333333302',
+        '11111111-1111-4111-8111-111111111101',
+        '2026-11-26T00:00:00-03:00'::timestamptz,
+        'America/Sao_Paulo',
+        'extrato-d0-2026-11-26',
+        'Abertura auditada',
+        '[
+          {"accountId":"77777777-7777-4777-8777-777777777701","balanceBucket":"available","openingBalanceCents":10000,"evidenceRef":"extrato-itau"},
+          {"accountId":"77777777-7777-4777-8777-777777777702","balanceBucket":"projected","openingBalanceCents":5000,"evidenceRef":"extrato-99food"}
+        ]'::jsonb,
+        true,
+        false
+      );
+    `);
+
+    const preCutoffSale = await sqlAsync(`
+      SELECT public.post_finance_ledger_transaction(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302',
+        'sale_revenue','order','pre-d0-order-1',NULL,
+        '77777777-7777-4777-8777-777777777701'::uuid,2500,'2026-11-25','2026-11-25',
+        'Venda pre-D0',NULL,gen_random_uuid(),'${'a'.repeat(64)}','11111111-1111-4111-8111-111111111101'::uuid,
+        '[{"accountId":"77777777-7777-4777-8777-777777777701","entrySide":"debit","amountCents":2500},{"nominalCode":"REVENUE_SALES","entrySide":"credit","amountCents":2500}]'::jsonb
+      );
+    `);
+    if (!preCutoffSale.error || !preCutoffSale.stderr.includes('origin_before_cutoff_included_in_opening_balance')) {
+      throw new Error(`Expected origin_before_cutoff_included_in_opening_balance, got: ${preCutoffSale.stderr}`);
+    }
+
+    // Post-D0 liquidation of pre-D0 projected opening balance (5000 -> Itau D0)
+    sql(`
+      SELECT public.post_finance_ledger_transaction(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302',
+        'settlement_liquidation','marketplace_settlement','pre-d0-settle-1',
+        '77777777-7777-4777-8777-777777777702'::uuid,'77777777-7777-4777-8777-777777777701'::uuid,5000,'2026-11-25','2026-11-26',
+        'Repasse pre-D0',NULL,gen_random_uuid(),'${'b'.repeat(64)}','11111111-1111-4111-8111-111111111101'::uuid,
+        '[{"accountId":"77777777-7777-4777-8777-777777777701","entrySide":"debit","balanceBucket":"available","amountCents":5000},{"accountId":"77777777-7777-4777-8777-777777777702","entrySide":"credit","balanceBucket":"projected","amountCents":5000}]'::jsonb
+      );
+      -- Post-D0 refund_reversal referencing a pre-D0 sale
+      SELECT public.post_finance_ledger_transaction(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302',
+        'refund_reversal','order','pre-d0-refund-1',
+        '77777777-7777-4777-8777-777777777701'::uuid,NULL,1200,'2026-11-24','2026-11-26',
+        'Estorno pos-D0 venda pre-D0',NULL,gen_random_uuid(),'${'c'.repeat(64)}','11111111-1111-4111-8111-111111111101'::uuid,
+        '[{"nominalCode":"REVENUE_SALES","entrySide":"debit","amountCents":1200},{"accountId":"77777777-7777-4777-8777-777777777701","entrySide":"credit","balanceBucket":"available","amountCents":1200}]'::jsonb
+      );
+    `);
+
+    const balD0 = JSON.parse(sqlScalar(`
+      SELECT coalesce(json_agg(t), '[]'::json)::text FROM public.compute_finance_account_balances(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302'
+      ) t;
+    `));
+    const itauD0 = balD0.find((a) => a.account_id === '77777777-7777-4777-8777-777777777701');
+    const rec99D0 = balD0.find((a) => a.account_id === '77777777-7777-4777-8777-777777777702');
+    if (Number(itauD0?.available_cents) !== 13800 || Number(rec99D0?.projected_cents) !== 0) {
+      throw new Error(`D0 post-cutoff balances mismatch: itau=${JSON.stringify(itauD0)} rec99=${JSON.stringify(rec99D0)}`);
+    }
+
+    const immutableCutoffErr = await sqlAsync(`
+      SELECT public.confirm_finance_opening_and_rollout(
+        '22222222-2222-4222-8222-222222222201',
+        '33333333-3333-4333-8333-333333333302',
+        '11111111-1111-4111-8111-111111111101',
+        '2026-11-27T00:00:00-03:00'::timestamptz,
+        'America/Sao_Paulo',
+        'extrato-d0-changed',
+        NULL,
+        '[]'::jsonb,
+        true,
+        false
+      );
+    `);
+    if (!immutableCutoffErr.error || !immutableCutoffErr.stderr.includes('cutoff_date_immutable_after_postings')) {
+      throw new Error(`Expected cutoff_date_immutable_after_postings, got: ${immutableCutoffErr.stderr}`);
+    }
+
+    // Split payment partiallyPostedOrders + pre-D0 exclusion in preview_finance_backfill
+    sql(`
+      INSERT INTO public.orders(
+        id, tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+        source, fulfillment_type, customer_name, customer_phone,
+        subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method,
+        payment_status, operational_status, created_at
+      ) VALUES
+      (
+        '88888888-8888-4888-8888-888888888801',
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302','${custId}',
+        9001, gen_random_uuid(), '${'a'.repeat(64)}',
+        'storefront','pickup','Cliente Pre D0','11999990001',
+        2000, 0, 0, 2000, 'pix', 'paid', 'delivered', '2026-11-25T18:00:00-03:00'::timestamptz
+      ),
+      (
+        '88888888-8888-4888-8888-888888888802',
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302','${custId}',
+        9002, gen_random_uuid(), '${'b'.repeat(64)}',
+        'storefront','pickup','Cliente Split D0','11999990002',
+        3000, 0, 0, 3000, 'pix', 'paid', 'delivered', '2026-11-26T10:00:00-03:00'::timestamptz
+      );
+
+      INSERT INTO public.order_financial_projections(
+        tenant_id, store_id, order_id, sales_channel, delivery_mode, competence_date,
+        operational_status, effective_gross_sale_cents, calculated_receivable_cents, historical_cmv_cents,
+        contribution_margin_cents, cmv_state, financial_state, facts_sha256
+      ) VALUES
+      (
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302','88888888-8888-4888-8888-888888888801',
+        'storefront','pickup','2026-11-25','delivered',2000,2000,800,1200,'known','known','${'c'.repeat(64)}'
+      ),
+      (
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302','88888888-8888-4888-8888-888888888802',
+        'storefront','pickup','2026-11-26','delivered',3000,3000,1000,2000,'known','known','${'d'.repeat(64)}'
+      );
+
+      INSERT INTO public.order_payment_allocations(
+        id, tenant_id, store_id, order_id, allocation_index, payment_method, status, amount_cents, is_advance_payment
+      ) VALUES
+      (
+        '99999999-9999-4999-8999-999999999901',
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302','88888888-8888-4888-8888-888888888802',
+        1,'pix','paid',1500,false
+      ),
+      (
+        '99999999-9999-4999-8999-999999999902',
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302','88888888-8888-4888-8888-888888888802',
+        2,'cash','paid',1500,false
+      );
+
+      UPDATE public.order_payment_allocations
+      SET ledger_transaction_id = (
+        public.post_finance_ledger_transaction(
+          '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302',
+          'sale_revenue','order_payment_allocation','99999999-9999-4999-8999-999999999901',NULL,
+          '77777777-7777-4777-8777-777777777701'::uuid,1500,'2026-11-26','2026-11-26',
+          'Parcela 1 split',NULL,gen_random_uuid(),'${'d'.repeat(64)}','11111111-1111-4111-8111-111111111101'::uuid,
+          '[{"accountId":"77777777-7777-4777-8777-777777777701","entrySide":"debit","amountCents":1500},{"nominalCode":"REVENUE_SALES","entrySide":"credit","amountCents":1500}]'::jsonb
+        )->>'transactionId'
+      )::uuid
+      WHERE id = '99999999-9999-4999-8999-999999999901';
+    `);
+
+    const bfD0 = JSON.parse(sqlScalar(`
+      SELECT public.preview_finance_backfill(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333302'
+      )::text;
+    `));
+    if (
+      Number(bfD0.counts.ordersBeforeCutoff) !== 1 ||
+      Number(bfD0.counts.eligiblePaidOrders) !== 1 ||
+      Number(bfD0.counts.partiallyPostedOrders) !== 1 ||
+      bfD0.cutoff?.cutoffDate !== '2026-11-26'
+    ) {
+      throw new Error(`D0 preview_finance_backfill mismatch: ${JSON.stringify(bfD0)}`);
+    }
+
+    console.log('7/8 PASS: Migration #46 D0 cutoff, opening balances, post-D0 liquidations/refunds, split parcel detection & cutoff immutability verified.');
+    console.log('8/8 PASS: All MVP-10.6 PG 17.11 audit invariants succeeded.');
   } finally {
     try { run(['rm', '-f', name]); } catch { }
   }

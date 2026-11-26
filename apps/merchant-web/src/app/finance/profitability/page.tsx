@@ -129,8 +129,10 @@ function ProfitabilityContent() {
           <div>
             <strong>Relatório parcial:</strong> Cobertura de CMV histórico em{' '}
             <strong>{data.coverage.cmvCoveragePercent}%</strong> ({data.coverage.knownCmvOrdersCount} de{' '}
-            {data.coverage.totalOrdersCount} pedidos com snapshot) e cobertura financeira em{' '}
-            <strong>{data.coverage.financialCoveragePercent}%</strong>. Pedidos sem ficha técnica são
+            {data.coverage.totalOrdersCount} pedidos com snapshot;{' '}
+            {data.coverage.unavailableCmvOrdersCount} sem CMV) e cobertura financeira em{' '}
+            <strong>{data.coverage.financialCoveragePercent}%</strong> (
+            {data.coverage.unavailableFinancialOrdersCount} sem cobertura financeira suficiente). Pedidos sem ficha técnica ou projeção confirmada são
             marcados como indisponíveis (nunca zerados).
           </div>
         </div>

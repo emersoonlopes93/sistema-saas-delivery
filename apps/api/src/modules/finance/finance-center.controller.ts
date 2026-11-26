@@ -233,6 +233,50 @@ export class FinanceCenterController {
     return this.ledgerService.retryPendingOutbox(req.tenant.id, req.store.id);
   }
 
+  @Post('ledger/opening')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  confirmOpening(@Req() req: any, @Body() body: unknown) {
+    const schema = z
+      .object({
+        cutoffAt: z.string().datetime(),
+        cutoffTimezone: z.string().trim().min(3).max(80).optional(),
+        openingEvidenceRef: z.string().trim().max(200).optional().nullable(),
+        openingNotes: z.string().trim().max(500).optional().nullable(),
+        activatePosting: z.boolean().optional(),
+        allowNegativeCashBalance: z.boolean().optional(),
+        balances: z
+          .array(
+            z
+              .object({
+                accountId: z.string().uuid(),
+                balanceBucket: z.enum(['available', 'projected', 'in_transit', 'blocked']),
+                openingBalanceCents: z.number().int(),
+                evidenceRef: z.string().trim().max(200).optional().nullable(),
+                notes: z.string().trim().max(500).optional().nullable(),
+              })
+              .strict(),
+          )
+          .max(100),
+      })
+      .strict();
+    const parsed = parseOrThrow<{
+      cutoffAt: string;
+      cutoffTimezone?: string;
+      openingEvidenceRef?: string | null;
+      openingNotes?: string | null;
+      activatePosting?: boolean;
+      allowNegativeCashBalance?: boolean;
+      balances: Array<{
+        accountId: string;
+        balanceBucket: 'available' | 'projected' | 'in_transit' | 'blocked';
+        openingBalanceCents: number;
+        evidenceRef?: string | null;
+        notes?: string | null;
+      }>;
+    }>(schema, body, 'Dados de abertura financeira inválidos.');
+    return this.ledgerService.confirmFinancialOpening(req.tenant.id, req.store.id, req.user.id, parsed);
+  }
+
   // ===========================================================================
   // Roteamento Automático, Pagamentos Divididos e Entregas Próprias
   // ===========================================================================

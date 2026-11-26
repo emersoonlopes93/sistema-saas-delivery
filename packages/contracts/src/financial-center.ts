@@ -257,6 +257,26 @@ export interface FinanceAccountStatementResponse {
 export interface FinanceBackfillPreviewDto {
   ledgerPostingEnabled: boolean;
   generatedAt: string;
+  cutoff?: {
+    cutoffAt: string | null;
+    cutoffTimezone: string;
+    cutoffDate: string | null;
+    openingConfirmedAt: string | null;
+    openingEvidenceRef: string | null;
+  };
+  coverage?: {
+    knownOrdersCount: number;
+    estimatedOrdersCount: number;
+    unavailableOrdersCount: number;
+  };
+  routingDiagnostics?: {
+    liquidAccountsCount: number;
+    routingRulesCount: number;
+    ambiguousRulesCount: number;
+    incompatibleRulesCount: number;
+    missingDestinationOrdersCount: number;
+    openIssuesCount: number;
+  };
   counts: {
     eligiblePaidOrders: number;
     eligiblePayables: number;
@@ -264,6 +284,10 @@ export interface FinanceBackfillPreviewDto {
     alreadyPostedOrigins: number;
     pendingBackfillOrigins: number;
     missingRoutingDestinations: number;
+    ordersBeforeCutoff?: number;
+    ordersTotalPaid?: number;
+    partiallyPostedOrders?: number;
+    reversedOrders?: number;
     eligibleCourierBatches?: number;
     eligibleDriverPayouts?: number;
     accountsCount?: number;
@@ -273,6 +297,8 @@ export interface FinanceBackfillPreviewDto {
     ordersNetRecognizedCents: number;
     payablesOutflowCents: number;
     confirmedSettlementsCents: number;
+    ordersBeforeCutoffNetCents?: number;
+    ordersTotalKnownNetCents?: number;
     courierBatchesCents?: number;
     driverPayoutsCents?: number;
   };
@@ -281,6 +307,8 @@ export interface FinanceBackfillPreviewDto {
     originDomain: string;
     eligibleCount: number;
     postedCount: number;
+    reversedCount?: number;
+    partialCount?: number;
     pendingCount: number;
     totalCents: number;
   }>;
@@ -295,6 +323,8 @@ export interface FinanceBackfillPreviewDto {
     projectedCents: number;
     inTransitCents: number;
     blockedCents: number;
+    simulatedDeltaCents?: number;
+    projectedAfterBackfillCents?: number;
   }>;
   warnings: string[];
 }
