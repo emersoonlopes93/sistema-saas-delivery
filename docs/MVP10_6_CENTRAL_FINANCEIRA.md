@@ -1,7 +1,7 @@
 # PEDEHUB — MVP-10.6: Central Financeira, Contas e Rentabilidade Multicanal
 
-> **Estado:** Implementado localmente na branch `feat/mvp10-6-financial-center` (Migration **#45** — `20261125120000_mvp10_6_financial_center.sql`, SHA-256 LF `49a236d66dda58626f01e63426b3474da8d85c8c6b63b2e93d69e993d80de57f`).
-> **Gates independentes:** Sem merge na `main`, sem promoção no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`), sem deploy remoto e com `FINANCE_LEDGER_POSTING_ENABLED=false` (modo sombra) e flags automáticas `NINE9FOOD_FINANCIAL_*=false` preservadas.
+> **Estado:** Publicado em modo sombra na `main@55895d861951d57f8884e83ec6423ab0be74a6bc` (PR #49, CI `45732418928`, Migration **#45** aplicada no Cloud DEV `45/45`, Dokploy `c8Hr5s0r_3ASwou0l1uk4`, Vercel READY). Hardening aditivo (Migration **#46** `20261126013526_mvp10_6_shadow_rollout_hardening.sql`) preparado na branch `fix/mvp10-6-shadow-rollout-hardening`.
+> **Gates independentes:** `FINANCE_LEDGER_POSTING_ENABLED=false` (modo sombra) e flags automáticas `NINE9FOOD_FINANCIAL_*=false` preservadas.
 
 ---
 
@@ -92,5 +92,51 @@ Durante a homologação manual real do piloto **Kigula Delivery** (`16/11/2026` 
 
 - **Idempotência semântica & RPCs atômicas:** `finance_ledger_transactions.semantic_key` com unicidade parcial, `locked_for_entries` bloqueando inserções pós-selo mesmo via `service_role`, `reconcile_finance_account_statement` atômica na data efetiva do extrato (com bloqueio de saldo negativo, imutabilidade de `opening_balance_cents` e bloqueio de reclassificação `receivable` -> `liquid`), `upsert_order_payment_allocations_atomic` exigindo confirmação/evidência em antecipados e confirmação do entregador antes de posse, e `create_driver_delivery_payout_atomic`.
 - **Rentabilidade escalável (10.500+ pedidos) & DRE canônico:** paginação/lotes reais em `syncOrderProjectionsForRange` (`500`/`200`/`250`), agregações e paginação SQL em `get_profitability_analytics` e `get_dre_analytics` (sem `.limit(2000)` ou `.slice()`). Em `GET /finance/profitability`, a atualização síncrona de projeções é **limitada a 250 pedidos incrementais por consulta** (sinalizado explicitamente em `methodologyNote`), garantindo cobertura explícita (`cmvCoveragePercent`, `financialCoveragePercent`, `isPartial`) e proibindo tratar relatórios parciais como definitivos.
-- **Ativação 99Food & Outbox Atômica:** `NINE9FOOD_FINANCIAL_API_ENABLED=false` bloqueia também `selfAuthorizeConnection` antes de qualquer mutação ou chamada HTTP externa. A RPC `confirm_99food_settlement_bank_receipt` grava atomicamente na mesma transação a confirmação bancária e a entrada em `finance_ledger_outbox` quando a política da loja está habilitada, sem ignorar erros de persistência da outbox.
+- **Auto-autorização 99Food & Outbox Atômica:** `NINE9FOOD_FINANCIAL_API_ENABLED=false` bloqueia também `selfAuthorizeConnection` antes de qualquer mutação ou chamada HTTP externa. A RPC `confirm_99food_settlement_bank_receipt` grava atomicamente na mesma transação a confirmação bancária e a entrada em `finance_ledger_outbox` quando a política da loja está habilitada, sem ignorar erros de persistência da outbox.
+
+---
+
+## 9. Auditoria em Modo Sombra (Kigula Delivery), Plano de Abertura Financeira e Rollout Piloto
+
+### Diagnóstico Read-Only no DEV (Kigula Delivery — `0fb3ab67-2203-46b8-96d6-4b066506bfcc`)
+- **Pedidos e Projeções:** `145` pedidos (`127` pagos não cancelados, `6` cancelados, `12` pendentes/parciais; `142` `99food`, `2` `storefront`, `1` `pos`) e `145` projeções (`88` `official_financial_api`, `31` `official_statement_import`, `26` `order_snapshot`). Todas com `cmv_state = 'unavailable'` (sem consumos de ficha técnica lançados no período).
+- **Confronto 99Food (16/11–22/11):** `82` lançamentos, `81` pedidos distintos, `77` vinculados e `5` sem vínculo; `meal_original_amount_cents = 335303` (**R$ 3.353,03**), `order_amount_cents = 184388` (**R$ 1.843,88**), `settlement_amount_cents = 184388` (**R$ 1.843,88**), `commission_base_amount_cents = 258388` (**R$ 2.583,88**), `1` repasse (`2122532188326367882`) confirmado em **R$ 1.843,88**.
+- **Divergência corrigida na Migration #46:** na API v3 real da 99Food, `gmv_cents` veio `0` enquanto `meal_original_amount_cents` trouxe `335303`; ajustado fallback `NULLIF(gmv_cents, 0)` em `order-projection-and-profitability.service.ts` e `get_99food_financial_reconciliation_summary`.
+- **Bloqueios atuais na loja piloto para ativação do ledger:**
+  1. As `3` contas cadastradas (`Mercado-Pago`, `Ifood Pago`, `Caixa`) foram criadas com `canonical_type = 'marketplace_receivable'` e `opening_balance_cents = 0`;
+  2. `0` regras em `finance_receipt_routing_rules` e `0` políticas em `finance_ledger_rollout_policies`;
+  3. Migration **#46** (`preview_finance_backfill` SQL sem truncamento + fallback `NULLIF(gmv_cents, 0)`) pendente de promoção no DEV.
+
+### Plano de Abertura Financeira (Data de Corte por Loja)
+1. **Definir data de corte (`D0`, ex.: `01/12/2026 00:00` no fuso da loja):** nenhuma movimentação histórica anterior a `D0` deve ser postada como saldo corrente após o saldo inicial auditado, evitando dupla contabilização.
+2. **Separar e auditar os 6 blocos de abertura na data `D0`:**
+   - **Saldo inicial bancário efetivamente disponível** (`bank_account` / `digital_wallet` -> `available`): extrato bancário real em `D0 - 1` 23:59;
+   - **Dinheiro físico** (`cash_register` -> `available`): conferência física de gaveta/cofre em `D0`;
+   - **Recebíveis de marketplace** (`marketplace_receivable` -> `projected`, ex.: 99Food): apenas ciclos fechados/em aberto ainda **não** creditados no banco até `D0`;
+   - **Recebíveis de gateways/adquirentes** (`gateway_receivable` / `acquirer_receivable` -> `projected`): liquidações pendentes após `D0`;
+   - **Valores em trânsito / entregadores** (`in_transit` / `courier_cash` -> `in_transit`): entregas em aberto aguardando prestação de contas em `D0`;
+   - **Obrigações pendentes** (`finance_payables` e `driver_delivery_payouts` em aberto até `D0`): registradas apenas no contas a pagar, sem abater duas vezes do saldo inicial.
+3. **Relatório de preview obrigatório para confirmação manual do proprietário:** executar `GET /api/finance/ledger/backfill-preview` (`preview_finance_backfill`) após aplicar #46 e confirmar: contas ativas com tipos canônicos corretos, regras de roteamento configuradas (`99food`, `storefront`, `pos`), e saldos iniciais auditados por conta.
+
+### Ativação Piloto Restrita e Auto-Sync 99Food (Etapas Independentes)
+1. **Ativação restrita do ledger (somente Kigula Delivery):** após promoção #46, correção das contas/regras e confirmação do proprietário, habilitar `FINANCE_LEDGER_POSTING_ENABLED=true` na API **mantendo todas as demais lojas sem linha habilitada** (fail-closed) e ativar apenas `0fb3ab67-2203-46b8-96d6-4b066506bfcc` via `POST /api/finance/ledger/rollout-policy`.
+2. **Homologação separada da sincronização automática 99Food:** executar apenas após estabilização do modo ativo na Kigula, habilitando `NINE9FOOD_FINANCIAL_API_ENABLED`, `NINE9FOOD_FINANCIAL_WORKER_ENABLED` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED` mediante autorização explícita em gate separado.
 - **Auto-autorização 99Food com verificação externa controlada:** fluxo em 3 etapas (`begin_99food_financial_self_verification` -> sonda controlada `fetchBillDetailPage(pageSize=1)` -> `complete_99food_financial_self_verification` revalidando identidade/bloqueio pós-HTTP).
+
+
+---
+
+## 10. Endurecimento Final do Modo Sombra (PR #50 / Migration #46)
+
+- **Migration aditiva #46:** `supabase/migrations/20261126013526_mvp10_6_shadow_rollout_hardening.sql` (SHA-256 LF: `6aa068d6a15b89236bc3a3164294889e22891399da4450d4adb78b42b194e4b0`, pendente de promoção no Cloud DEV).
+- **Data de corte efetiva (`D0`) e saldos iniciais auditáveis:**
+  - `finance_ledger_rollout_policies` com `cutoff_at`, `cutoff_timezone`, `opening_confirmed_at`, `opening_confirmed_by_user_id`, `opening_evidence_ref` e `opening_notes`.
+  - Tabela `finance_opening_balances` por `(tenant_id, store_id, account_id, balance_bucket)` com RLS e `REVOKE ALL` / `GRANT ALL TO service_role`.
+  - RPC `confirm_finance_opening_and_rollout` exigindo contas líquidas, regras de roteamento, `0` pendências abertas, `opening_evidence_ref` na ativação e compatibilidade de bucket; trigger `enforce_finance_rollout_cutoff_immutability` bloqueando alteração de `cutoff_at` após lançamentos confirmados.
+  - `post_finance_ledger_transaction` bloqueia fatos de origem anteriores a `D0` (`origin_before_cutoff_included_in_opening_balance`), mas permite `settlement_liquidation` e `refund_reversal` com `effective_date >= D0` sobre recebíveis/vendas pré-D0 (consumindo `finance_opening_balances` no bucket `projected`/`in_transit`).
+- **Preview fiel de backfill (`preview_finance_backfill`):** verificação por parcela em `order_payment_allocations` (`partiallyPostedOrders`), estornos (`reversedOrders`), simulação por conta destino (`simulatedDeltaCents`, `projectedAfterBackfillCents`), diagnóstico de regras ambíguas/incompatíveis e separação explícita pré-D0 vs. pós-D0 e `known`/`estimated`/`unavailable`.
+- **Semântica real 99Food & Cobertura de CMV:**
+  - Em `get_99food_financial_reconciliation_summary`, separação entre `grossSalesCents` (`order_type = 1`, ex.: `342601`) e `grossItemsPostReversalsCents` (`order_type IN (1,2,3,4,8,9)`, ex.: `335303` = R$ 3.353,03), preservando `apiSettlementNetCents` (`184388` = R$ 1.843,88) e removendo fallback cego de `order_amount_cents` em `apiGmv`.
+  - Para apuração automática de CMV histórico em pedidos de marketplace (como 99Food), os itens importados precisam de `order_items.product_id` vinculado a `catalog_products` + `product_recipes` (na auditoria da Kigula, `153/156` itens estão sem `product_id`, mantendo `cmv_state = 'unavailable'` sem inventar custo).
+- **Fluxo de Abertura na UI:** `/finance/accounts` (aba *Migração Segura & Preview*) disponibiliza o registro da abertura `D0` e saldos iniciais por conta/bucket via `POST /api/finance/ledger/opening` (mantendo modo sombra por padrão) e tabela simulada por conta; `/finance/profitability` destaca explicitamente as contagens de pedidos sem CMV e sem cobertura financeira suficiente.
+- **Validações locais concluídas:** build completo do monorepo, `pnpm test`, `financial-center.spec.js` (`11/11`), `check-env-docs.cjs`, `mvp10-5-financial-audit.cjs` e `mvp10-6-financial-audit.cjs` (`8/8 PASS` em PostgreSQL 17.11 descartável, incluindo 10.500+ pedidos e cenários D0).
