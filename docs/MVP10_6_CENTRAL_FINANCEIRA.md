@@ -128,7 +128,7 @@ Durante a homologação manual real do piloto **Kigula Delivery** (`16/11/2026` 
 
 ## 10. Endurecimento Final do Modo Sombra (PR #50 / Migration #46)
 
-- **Migration aditiva #46:** `supabase/migrations/20261126013526_mvp10_6_shadow_rollout_hardening.sql` (SHA-256 LF: `27c067663d36dedf5382d1862d5eda4390462a53f84683505ed783361ee65b58`, pendente de promoção no Cloud DEV).
+- **Migration aditiva #46:** `supabase/migrations/20261126013526_mvp10_6_shadow_rollout_hardening.sql` (SHA-256 LF: `6aa068d6a15b89236bc3a3164294889e22891399da4450d4adb78b42b194e4b0`, pendente de promoção no Cloud DEV).
 - **Data de corte efetiva (`D0`) e saldos iniciais auditáveis:**
   - `finance_ledger_rollout_policies` com `cutoff_at`, `cutoff_timezone`, `opening_confirmed_at`, `opening_confirmed_by_user_id`, `opening_evidence_ref` e `opening_notes`.
   - Tabela `finance_opening_balances` por `(tenant_id, store_id, account_id, balance_bucket)` com RLS e `REVOKE ALL` / `GRANT ALL TO service_role`.

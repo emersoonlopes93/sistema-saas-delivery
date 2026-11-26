@@ -95,7 +95,7 @@ function AccountsContent() {
   const [holdings, setHoldings] = React.useState<CourierCashHoldingDto[]>([]);
   const [payouts, setPayouts] = React.useState<any[]>([]);
   const [backfill, setBackfill] = React.useState<FinanceBackfillPreviewDto | null>(null);
-  const [openingCutoffAt, setOpeningCutoffAt] = React.useState(`${todayIso()}T00:00`);
+  const [openingCutoffAt, setOpeningCutoffAt] = React.useState(todayIso());
   const [openingTimezone, setOpeningTimezone] = React.useState('America/Sao_Paulo');
   const [openingEvidenceRef, setOpeningEvidenceRef] = React.useState('');
   const [openingNotes, setOpeningNotes] = React.useState('');
@@ -851,10 +851,10 @@ function AccountsContent() {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <Label className="text-xs">Data e hora de corte (D0)</Label>
+                  <Label className="text-xs">Data de corte (D0 · 00:00 no fuso da loja)</Label>
                   <Input
-                    type="datetime-local"
-                    value={openingCutoffAt}
+                    type="date"
+                    value={openingCutoffAt.slice(0, 10)}
                     onChange={(e) => setOpeningCutoffAt(e.target.value)}
                     disabled={!canManage || Boolean(backfill?.cutoff?.openingConfirmedAt)}
                   />
@@ -973,7 +973,7 @@ function AccountsContent() {
                           tenantId,
                           storeId,
                           body: JSON.stringify({
-                            cutoffAt: openingCutoffAt.length === 16 ? `${openingCutoffAt}:00-03:00` : openingCutoffAt,
+                            cutoffAt: `${openingCutoffAt.slice(0, 10)}T00:00:00-03:00`,
                             cutoffTimezone: openingTimezone.trim() || 'America/Sao_Paulo',
                             openingEvidenceRef: openingEvidenceRef.trim() || undefined,
                             openingNotes: openingNotes.trim() || undefined,

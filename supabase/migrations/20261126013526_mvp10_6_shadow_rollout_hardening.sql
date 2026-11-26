@@ -77,6 +77,183 @@ CREATE TRIGGER trg_finance_rollout_cutoff_immutable
   BEFORE UPDATE ON public.finance_ledger_rollout_policies
   FOR EACH ROW EXECUTE FUNCTION public.enforce_finance_rollout_cutoff_immutability();
 
+CREATE OR REPLACE FUNCTION public.enforce_finance_opening_balances_immutability()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_tenant_id uuid := COALESCE(NEW.tenant_id, OLD.tenant_id);
+  v_store_id uuid := COALESCE(NEW.store_id, OLD.store_id);
+BEGIN
+  IF COALESCE(current_setting('pedehub.allow_cutoff_correction', true), '') <> '1' THEN
+    IF EXISTS (
+      SELECT 1
+      FROM public.finance_ledger_transactions t
+      WHERE t.tenant_id = v_tenant_id
+        AND t.store_id = v_store_id
+        AND t.status = 'posted'
+    ) THEN
+      RAISE EXCEPTION 'opening_balances_immutable_after_postings' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_finance_opening_balances_immutable ON public.finance_opening_balances;
+CREATE TRIGGER trg_finance_opening_balances_immutable
+  BEFORE INSERT OR UPDATE OR DELETE ON public.finance_opening_balances
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_finance_opening_balances_immutability();
+
+CREATE OR REPLACE FUNCTION public.assert_finance_rollout_activation_ready(
+  p_tenant_id uuid,
+  p_store_id uuid
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_liquid_count integer := 0;
+  v_rules_count integer := 0;
+  v_ambiguous_count integer := 0;
+  v_incompatible_count integer := 0;
+  v_open_issues integer := 0;
+  v_missing_opening_accounts integer := 0;
+BEGIN
+  SELECT count(*)::integer INTO v_liquid_count
+  FROM public.finance_bank_accounts
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND active = true
+    AND canonical_type IN ('cash_register', 'bank_account', 'digital_wallet');
+
+  IF v_liquid_count = 0 THEN
+    RAISE EXCEPTION 'opening_prerequisites_not_met:liquid_account_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT count(*)::integer INTO v_rules_count
+  FROM public.finance_receipt_routing_rules
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND active = true;
+
+  IF v_rules_count = 0 THEN
+    RAISE EXCEPTION 'opening_prerequisites_not_met:routing_rules_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT count(*)::integer INTO v_ambiguous_count
+  FROM (
+    SELECT 1
+    FROM public.finance_receipt_routing_rules
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND active = true
+    GROUP BY
+      COALESCE(sales_channel, '*'),
+      payment_method,
+      COALESCE(provider_code, '*'),
+      COALESCE(collection_responsibility, '*'),
+      COALESCE(receipt_modality, '*'),
+      priority
+    HAVING count(*) > 1
+  ) dup;
+
+  IF v_ambiguous_count > 0 THEN
+    RAISE EXCEPTION 'opening_prerequisites_not_met:ambiguous_routing_rules' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT count(*)::integer INTO v_incompatible_count
+  FROM public.finance_receipt_routing_rules r
+  JOIN public.finance_bank_accounts a ON a.id = r.destination_account_id
+  WHERE r.tenant_id = p_tenant_id
+    AND r.store_id = p_store_id
+    AND r.active = true
+    AND (
+      a.active = false
+      OR (a.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable') AND r.destination_bucket <> 'projected')
+      OR (a.canonical_type IN ('in_transit', 'courier_cash') AND r.destination_bucket <> 'in_transit')
+      OR (a.canonical_type IN ('cash_register', 'bank_account', 'digital_wallet') AND r.destination_bucket NOT IN ('available', 'blocked'))
+    );
+
+  IF v_incompatible_count > 0 THEN
+    RAISE EXCEPTION 'opening_prerequisites_not_met:incompatible_routing_rules' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT count(*)::integer INTO v_open_issues
+  FROM public.finance_routing_issues
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND status = 'open';
+
+  IF v_open_issues > 0 THEN
+    RAISE EXCEPTION 'opening_prerequisites_not_met:open_routing_issues' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT count(*)::integer INTO v_missing_opening_accounts
+  FROM public.finance_bank_accounts a
+  WHERE a.tenant_id = p_tenant_id
+    AND a.store_id = p_store_id
+    AND a.active = true
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.finance_opening_balances ob
+      WHERE ob.tenant_id = p_tenant_id
+        AND ob.store_id = p_store_id
+        AND ob.account_id = a.id
+    );
+
+  IF v_missing_opening_accounts > 0 THEN
+    RAISE EXCEPTION 'opening_prerequisites_not_met:incomplete_opening_balances' USING ERRCODE = 'P0001';
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.assert_finance_rollout_activation_ready(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.assert_finance_rollout_activation_ready(uuid, uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.enforce_finance_rollout_policy_guards()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_tz text := COALESCE(NULLIF(btrim(NEW.cutoff_timezone), ''), 'America/Sao_Paulo');
+  v_local_ts timestamp;
+BEGIN
+  IF NEW.cutoff_at IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = v_tz) THEN
+      RAISE EXCEPTION 'invalid_store_timezone' USING ERRCODE = '22023';
+    END IF;
+    v_local_ts := NEW.cutoff_at AT TIME ZONE v_tz;
+    IF v_local_ts <> date_trunc('day', v_local_ts) THEN
+      RAISE EXCEPTION 'cutoff_must_be_midnight_in_store_timezone' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+
+  IF NEW.ledger_posting_enabled = true THEN
+    IF NEW.cutoff_at IS NULL THEN
+      RAISE EXCEPTION 'opening_prerequisites_not_met:cutoff_at_required' USING ERRCODE = 'P0001';
+    END IF;
+    IF NEW.opening_confirmed_at IS NULL THEN
+      RAISE EXCEPTION 'opening_prerequisites_not_met:opening_not_confirmed' USING ERRCODE = 'P0001';
+    END IF;
+    IF NULLIF(btrim(NEW.opening_evidence_ref), '') IS NULL THEN
+      RAISE EXCEPTION 'opening_prerequisites_not_met:opening_evidence_required' USING ERRCODE = 'P0001';
+    END IF;
+    PERFORM public.assert_finance_rollout_activation_ready(NEW.tenant_id, NEW.store_id);
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_finance_rollout_policy_guards ON public.finance_ledger_rollout_policies;
+CREATE TRIGGER trg_finance_rollout_policy_guards
+  BEFORE INSERT OR UPDATE ON public.finance_ledger_rollout_policies
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_finance_rollout_policy_guards();
+
 -- ----------------------------------------------------------------------------
 -- 2. RPC confirm_finance_opening_and_rollout (valida pré-requisitos e abre corte D0)
 -- ----------------------------------------------------------------------------
@@ -100,9 +277,9 @@ DECLARE
   v_now timestamptz := clock_timestamp();
   v_tz text := COALESCE(NULLIF(btrim(p_cutoff_timezone), ''), 'America/Sao_Paulo');
   v_ev_ref text := NULLIF(btrim(p_opening_evidence_ref), '');
+  v_local_ts timestamp;
   v_liquid_count integer := 0;
   v_rules_count integer := 0;
-  v_open_issues integer := 0;
   v_item jsonb;
   v_acc_id uuid;
   v_bucket text;
@@ -113,8 +290,21 @@ BEGIN
     RAISE EXCEPTION 'cutoff_at_required' USING ERRCODE = '22023';
   END IF;
 
+  IF NOT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = v_tz) THEN
+    RAISE EXCEPTION 'invalid_store_timezone' USING ERRCODE = '22023';
+  END IF;
+
+  v_local_ts := p_cutoff_at AT TIME ZONE v_tz;
+  IF v_local_ts <> date_trunc('day', v_local_ts) THEN
+    RAISE EXCEPTION 'cutoff_must_be_midnight_in_store_timezone' USING ERRCODE = '22023';
+  END IF;
+
   IF p_balances IS NULL OR jsonb_typeof(p_balances) <> 'array' THEN
     RAISE EXCEPTION 'invalid_opening_balances_payload' USING ERRCODE = '22023';
+  END IF;
+
+  IF p_activate_posting AND jsonb_array_length(p_balances) = 0 THEN
+    RAISE EXCEPTION 'opening_prerequisites_not_met:opening_balances_required' USING ERRCODE = 'P0001';
   END IF;
 
   SELECT count(*)::integer INTO v_liquid_count
@@ -129,27 +319,6 @@ BEGIN
   WHERE tenant_id = p_tenant_id
     AND store_id = p_store_id
     AND active = true;
-
-  SELECT count(*)::integer INTO v_open_issues
-  FROM public.finance_routing_issues
-  WHERE tenant_id = p_tenant_id
-    AND store_id = p_store_id
-    AND status = 'open';
-
-  IF p_activate_posting THEN
-    IF v_liquid_count = 0 THEN
-      RAISE EXCEPTION 'opening_prerequisites_not_met:liquid_account_required' USING ERRCODE = 'P0001';
-    END IF;
-    IF v_rules_count = 0 THEN
-      RAISE EXCEPTION 'opening_prerequisites_not_met:routing_rules_required' USING ERRCODE = 'P0001';
-    END IF;
-    IF v_open_issues > 0 THEN
-      RAISE EXCEPTION 'opening_prerequisites_not_met:open_routing_issues' USING ERRCODE = 'P0001';
-    END IF;
-    IF v_ev_ref IS NULL THEN
-      RAISE EXCEPTION 'opening_prerequisites_not_met:opening_evidence_required' USING ERRCODE = 'P0001';
-    END IF;
-  END IF;
 
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_balances)
   LOOP

@@ -979,6 +979,46 @@ test('FinanceLedgerService.confirmFinancialOpening enforces global flag and maps
         }),
       /Pré-requisitos de abertura financeira não satisfeitos/i,
     );
+
+    await assert.rejects(
+      () => svc.updateRolloutPolicy('t1', 's1', 'u1', { ledgerPostingEnabled: true }),
+      /FINANCE_LEDGER_POSTING_ENABLED/i,
+    );
+
+    process.env.FINANCE_LEDGER_POSTING_ENABLED = 'true';
+    await assert.rejects(
+      () =>
+        svc.confirmFinancialOpening('t1', 's1', 'u1', {
+          cutoffAt: '2026-11-26T00:00:00-03:00',
+          activatePosting: true,
+          balances: [],
+        }),
+      /saldos iniciais de todas as contas ativas/i,
+    );
+
+    const bypassSvc = new FinanceLedgerService(
+      makeSupabaseMock({
+        from: (table) => {
+          if (table === 'finance_ledger_rollout_policies') {
+            return {
+              upsert: () => ({
+                select: () => ({
+                  single: async () => ({
+                    data: null,
+                    error: { message: 'opening_prerequisites_not_met:incomplete_opening_balances' },
+                  }),
+                }),
+              }),
+            };
+          }
+          return {};
+        },
+      }),
+    );
+    await assert.rejects(
+      () => bypassSvc.updateRolloutPolicy('t1', 's1', 'u1', { ledgerPostingEnabled: true }),
+      /Pré-requisitos de abertura financeira não satisfeitos/i,
+    );
   } finally {
     process.env.FINANCE_LEDGER_POSTING_ENABLED = prevFlag;
   }

@@ -109,6 +109,12 @@ function mapLedgerRpcError(error: { message?: string; code?: string }): never {
   if (msg.includes('cutoff_date_immutable_after_postings')) {
     throw new ConflictException('Data de corte D0 é imutável após existirem movimentações confirmadas no ledger.');
   }
+  if (msg.includes('opening_balances_immutable_after_postings')) {
+    throw new ConflictException('Saldos iniciais de abertura são imutáveis após existirem movimentações confirmadas no ledger; utilize ajustes auditáveis.');
+  }
+  if (msg.includes('cutoff_must_be_midnight_in_store_timezone')) {
+    throw new BadRequestException('A data de corte D0 deve corresponder exatamente à meia-noite (00:00:00) no fuso horário da loja.');
+  }
   if (msg.includes('opening_prerequisites_not_met')) {
     throw new ConflictException(`Pré-requisitos de abertura financeira não satisfeitos: ${msg}`);
   }
@@ -696,25 +702,10 @@ export class FinanceLedgerService {
     actorUserId: string,
     input: { ledgerPostingEnabled: boolean; allowNegativeCashBalance?: boolean; notes?: string | null },
   ) {
-    if (input.ledgerPostingEnabled) {
-      const current = await this.getRolloutPolicy(tenantId, storeId);
-      if (!current.cutoffAt || !current.openingConfirmedAt) {
-        throw new ConflictException(
-          'Ativação bloqueada: confirme primeiro a abertura financeira com data de corte D0 e saldos iniciais auditados.',
-        );
-      }
-      const preview = await this.previewBackfill(tenantId, storeId);
-      if (
-        (preview.routingDiagnostics?.liquidAccountsCount ?? 0) === 0 ||
-        (preview.routingDiagnostics?.routingRulesCount ?? 0) === 0 ||
-        (preview.routingDiagnostics?.ambiguousRulesCount ?? 0) > 0 ||
-        (preview.routingDiagnostics?.incompatibleRulesCount ?? 0) > 0 ||
-        (preview.routingDiagnostics?.openIssuesCount ?? 0) > 0
-      ) {
-        throw new ConflictException(
-          'Ativação bloqueada: existem contas líquidas ausentes, regras de roteamento pendentes/ambíguas/incompatíveis ou pendências em aberto.',
-        );
-      }
+    if (input.ledgerPostingEnabled && !isFinanceLedgerPostingEnabled()) {
+      throw new ConflictException(
+        'Ativação bloqueada: variável global FINANCE_LEDGER_POSTING_ENABLED permanece desligada (false).',
+      );
     }
 
     const nowIso = new Date().toISOString();
@@ -736,7 +727,8 @@ export class FinanceLedgerService {
       .select('*')
       .single();
 
-    if (error || !data) {
+    if (error) mapLedgerRpcError(error);
+    if (!data) {
       throw new InternalServerErrorException('Não foi possível salvar política de ativação do ledger.');
     }
     return this.getRolloutPolicy(tenantId, storeId);
@@ -765,6 +757,11 @@ export class FinanceLedgerService {
     if (input.activatePosting && !isFinanceLedgerPostingEnabled()) {
       throw new ConflictException(
         'Ativação bloqueada: variável global FINANCE_LEDGER_POSTING_ENABLED permanece desligada (false).',
+      );
+    }
+    if (input.activatePosting && (!Array.isArray(input.balances) || input.balances.length === 0)) {
+      throw new ConflictException(
+        'Ativação bloqueada: informe e confirme explicitamente os saldos iniciais de todas as contas ativas (inclusive saldo zero).',
       );
     }
 
