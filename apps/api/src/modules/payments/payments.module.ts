@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
+import { FinanceModule } from '../finance/finance.module.js';
 import { MarketingModule } from '../marketing/marketing.module.js';
+import { MercadoPagoFinanceBridgeService } from './mercado-pago-finance-bridge.service.js';
 import { PaymentProviderRegistry } from './payment-provider.registry.js';
 import { PaymentWebhooksController } from './payment-webhooks.controller.js';
 import { PaymentsController } from './payments.controller.js';
@@ -9,10 +11,22 @@ import { PixPaymentsService } from './pix-payments.service.js';
 import { PixReconciliationService } from './pix-reconciliation.service.js';
 
 @Module({
-  imports: [MarketingModule],
+  imports: [MarketingModule, FinanceModule],
   controllers: [PaymentsController, PixPaymentsController, PaymentWebhooksController],
-  providers: [PaymentsService, PaymentProviderRegistry, PixPaymentsService, PixReconciliationService],
-  exports: [PaymentsService, PaymentProviderRegistry, PixPaymentsService, PixReconciliationService],
+  providers: [
+    PaymentsService,
+    PaymentProviderRegistry,
+    MercadoPagoFinanceBridgeService,
+    PixPaymentsService,
+    PixReconciliationService,
+  ],
+  exports: [
+    PaymentsService,
+    PaymentProviderRegistry,
+    MercadoPagoFinanceBridgeService,
+    PixPaymentsService,
+    PixReconciliationService,
+  ],
 })
 export class PaymentsModule {}
 

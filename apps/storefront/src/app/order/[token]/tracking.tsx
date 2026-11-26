@@ -40,6 +40,14 @@ export default function Tracking({ token }: { token: string }) {
   const [connectionWarning, setConnectionWarning] = useState('');
   const [isOffline, setIsOffline] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [pixCharge, setPixCharge] = useState<{
+    chargeId: string;
+    status: string;
+    qrCodePayload: string | null;
+    qrCodeBase64: string | null;
+    expiresAt: string | null;
+  } | null>(null);
+  const [pixCopied, setPixCopied] = useState(false);
 
   const dataRef = useRef<PublicOrderTrackingData | null>(null);
   dataRef.current = data;
@@ -65,6 +73,30 @@ export default function Tracking({ token }: { token: string }) {
       abortControllerRef.current?.abort();
     };
   }, [clearRetryTimer]);
+
+  useEffect(() => {
+    if (!data || data.paymentMethod !== 'pix' || data.paymentStatus !== 'pending') {
+      setPixCharge(null);
+      return;
+    }
+    let active = true;
+    fetch(`${base}/public/orders/${encodeURIComponent(token)}/pix-charge`, {
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (active && payload?.hasCharge && payload?.charge) {
+          setPixCharge(payload.charge);
+        }
+      })
+      .catch(() => {
+        // Silent fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, [data?.paymentMethod, data?.paymentStatus, token]);
 
   const load = useCallback(
     async (options?: { silent?: boolean; retryAttempt?: number }) => {
@@ -380,6 +412,54 @@ export default function Tracking({ token }: { token: string }) {
                   <p className="tracking-updated-at">Última verificação às {lastUpdatedAt}</p>
                 ) : null}
               </div>
+
+              {pixCharge && data.paymentStatus === 'pending' && (
+                <div
+                  className="tracking-section"
+                  data-testid="tracking-online-pix-box"
+                  style={{
+                    padding: '14px',
+                    borderRadius: '12px',
+                    border: '1px solid #d4d4d8',
+                    display: 'grid',
+                    gap: '10px',
+                    justifyItems: 'center',
+                  }}
+                >
+                  <h3>Pagamento Pix Online</h3>
+                  {pixCharge.qrCodeBase64 ? (
+                    <img
+                      src={`data:image/png;base64,${pixCharge.qrCodeBase64}`}
+                      alt="QR Code Pix"
+                      style={{ width: 180, height: 180, borderRadius: 8 }}
+                    />
+                  ) : null}
+                  {pixCharge.qrCodePayload ? (
+                    <>
+                      <textarea
+                        readOnly
+                        rows={3}
+                        value={pixCharge.qrCodePayload}
+                        aria-label="Pix Copia e Cola"
+                        style={{ width: '100%', fontSize: '0.75rem', fontFamily: 'monospace' }}
+                      />
+                      <button
+                        type="button"
+                        className="secondary full"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(pixCharge.qrCodePayload || '');
+                          setPixCopied(true);
+                        }}
+                      >
+                        {pixCopied ? 'Código Pix copiado!' : 'Copiar código Pix'}
+                      </button>
+                    </>
+                  ) : null}
+                  {pixCharge.expiresAt ? (
+                    <small>Válido até {new Date(pixCharge.expiresAt).toLocaleString('pt-BR')}</small>
+                  ) : null}
+                </div>
+              )}
 
               {/* Visual Timeline */}
               <div className="tracking-section" data-testid="tracking-timeline">

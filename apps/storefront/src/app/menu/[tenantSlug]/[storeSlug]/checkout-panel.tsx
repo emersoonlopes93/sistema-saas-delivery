@@ -21,6 +21,7 @@ type Config = {
   deliveryEnabled: boolean;
   pickupEnabled: boolean;
   payments: { cash: boolean; card: boolean; pix: boolean };
+  onlinePixEnabled?: boolean;
   zones: { id: string; name: string; fee_cents: number }[];
   operating?: PublicStoreOperatingState;
 };
@@ -74,6 +75,15 @@ export function CheckoutPanel({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmed, setConfirmed] = useState<any>(null);
+  const [pixCharge, setPixCharge] = useState<{
+    chargeId: string;
+    status: string;
+    amountCents: number;
+    qrCodePayload: string | null;
+    qrCodeBase64: string | null;
+    expiresAt: string | null;
+  } | null>(null);
+  const [pixCopied, setPixCopied] = useState(false);
   const [fulfillment, setFulfillment] = useState<"delivery" | "pickup">(
     "pickup",
   );
@@ -524,6 +534,25 @@ export function CheckoutPanel({
         );
       }
       setConfirmed(data);
+      setPixCharge(null);
+      if (payment === "pix" && config?.onlinePixEnabled && data?.publicToken) {
+        const publicOrdersBase = path.replace(/\/public\/menu\/.*$/, "/public/orders");
+        try {
+          const pixRes = await fetch(`${publicOrdersBase}/${data.publicToken}/pix-charge`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (pixRes.ok) {
+            const pixData = await pixRes.json();
+            if (pixData?.charge) {
+              setPixCharge(pixData.charge);
+            }
+          }
+        } catch {
+          // O consumidor ainda pode recuperar o QR Code na página de acompanhamento /order/:token
+        }
+      }
       onConfirmed();
     } catch (reason) {
       setError(
@@ -567,8 +596,58 @@ export function CheckoutPanel({
             <p>
               Pedido #{confirmed.orderNumber} · {money(confirmed.totalCents)}
             </p>
+            {pixCharge && (
+              <div
+                data-testid="storefront-online-pix-box"
+                style={{
+                  margin: "14px 0",
+                  padding: "14px",
+                  borderRadius: "12px",
+                  border: "1px solid #d4d4d8",
+                  display: "grid",
+                  gap: "10px",
+                  justifyItems: "center",
+                }}
+              >
+                <strong style={{ fontSize: "0.95rem" }}>Pague com Pix Online</strong>
+                {pixCharge.qrCodeBase64 && (
+                  <img
+                    src={`data:image/png;base64,${pixCharge.qrCodeBase64}`}
+                    alt="QR Code Pix"
+                    style={{ width: 180, height: 180, borderRadius: 8 }}
+                  />
+                )}
+                {pixCharge.qrCodePayload && (
+                  <>
+                    <textarea
+                      readOnly
+                      rows={3}
+                      value={pixCharge.qrCodePayload}
+                      aria-label="Pix Copia e Cola"
+                      style={{ width: "100%", fontSize: "0.75rem", fontFamily: "monospace" }}
+                    />
+                    <button
+                      type="button"
+                      className="secondary full"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(pixCharge.qrCodePayload || "");
+                        setPixCopied(true);
+                      }}
+                    >
+                      {pixCopied ? "Código Pix copiado!" : "Copiar código Pix"}
+                    </button>
+                  </>
+                )}
+                {pixCharge.expiresAt && (
+                  <small className="hint">
+                    Válido até {new Date(pixCharge.expiresAt).toLocaleString("pt-BR")}
+                  </small>
+                )}
+              </div>
+            )}
             <p className="hint">
-              Status: aguardando confirmação da loja. Pagamento: pendente.
+              Status: aguardando confirmação da loja. Pagamento:{" "}
+              {pixCharge?.status === "confirmed" ? "confirmado" : "pendente"}.
             </p>
             <Link className="primary full" href={`/order/${confirmed.publicToken}`}>Acompanhar pedido</Link>
             <button type="button" className="link" onClick={onClose}>Voltar ao cardápio</button>
@@ -919,7 +998,7 @@ export function CheckoutPanel({
                                 checked={payment === "pix"}
                                 onChange={() => setPayment("pix")}
                               />{" "}
-                              Pix no recebimento
+                              {config.onlinePixEnabled ? "Pix online (QR Code)" : "Pix no recebimento"}
                             </label>
                           )}
                         </div>

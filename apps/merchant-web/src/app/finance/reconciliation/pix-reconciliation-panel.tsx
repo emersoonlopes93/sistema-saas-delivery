@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  ModalForm,
 } from '@saas/ui';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
@@ -52,6 +53,19 @@ type PixSettlementReportRow = {
   completed_at: string | null;
 };
 
+type PixSyncEventRow = {
+  id: string;
+  charge_id: string | null;
+  provider_code: string;
+  provider_event_id: string;
+  event_type: string;
+  processing_status: string;
+  quarantine_reason: string | null;
+  signature_verified: boolean;
+  created_at: string;
+  processed_at: string | null;
+};
+
 type PixOverviewResponse = {
   summary: {
     pendingCount: number;
@@ -66,8 +80,55 @@ type PixOverviewResponse = {
     totalRefundedCents: number;
     totalDivergenceCents: number;
   };
+  pagination?: {
+    limit: number;
+    offset: number;
+    totalMatchingCharges: number;
+    hasMore: boolean;
+    isPartialSummary: boolean;
+  };
   charges: PixChargeReconciliationRow[];
   reports: PixSettlementReportRow[];
+  syncEvents?: PixSyncEventRow[];
+};
+
+type ChargeDetailResponse = {
+  chargeId: string;
+  orderId: string;
+  providerCode: string;
+  providerChargeId: string | null;
+  chargeStatus: string;
+  splitStrategy: string;
+  grossCents: number;
+  contractualCommissionCents: number;
+  gatewayFeeCents: number | null;
+  estimatedMerchantNetCents: number;
+  settledMerchantNetCents: number | null;
+  refundedCents: number;
+  settledPlatformCommissionCents: number | null;
+  netDivergenceCents: number | null;
+  reconciliationStatus: string;
+  settledAt: string | null;
+  reconciliations: Array<{
+    id: string;
+    settlement_reference: string;
+    evidence_source: string;
+    gross_cents: number;
+    gateway_fee_cents: number | null;
+    settled_merchant_net_cents: number | null;
+    net_divergence_cents: number | null;
+    reconciliation_status: string;
+    settled_at: string | null;
+    created_at: string;
+  }>;
+  ledgerEntries: Array<{
+    id: string;
+    entry_type: string;
+    amount_cents: number;
+    currency: string;
+    notes: string | null;
+    created_at: string;
+  }>;
 };
 
 const PIX_REC_STATUS_LABELS: Record<string, string> = {
@@ -84,6 +145,29 @@ const EVIDENCE_SOURCE_LABELS: Record<string, string> = {
   sandbox_synthetic_fixture: 'Fixture Sandbox',
 };
 
+type ReconTab =
+  | 'overview'
+  | 'charges'
+  | 'receivables'
+  | 'fees'
+  | 'refunds'
+  | 'statements'
+  | 'divergences'
+  | 'syncs';
+
+const RECON_TABS: Array<{ key: ReconTab; label: string }> = [
+  { key: 'overview', label: 'Visão geral' },
+  { key: 'charges', label: 'Cobranças' },
+  { key: 'receivables', label: 'Recebíveis e liberações' },
+  { key: 'fees', label: 'Taxas e comissões' },
+  { key: 'refunds', label: 'Reembolsos' },
+  { key: 'statements', label: 'Demonstrativos' },
+  { key: 'divergences', label: 'Divergências' },
+  { key: 'syncs', label: 'Histórico de sincronizações' },
+];
+
+const PAGE_LIMIT = 25;
+
 const PIX_RECONCILIATION_PANEL_ENABLED =
   process.env.NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED === 'true';
 
@@ -97,16 +181,40 @@ export function PixReconciliationPanel() {
 function PixReconciliationPanelContent() {
   const { tenantId, storeId, can } = useMerchantAdmin();
   const canManage = can(Permissions.FINANCE_MANAGE);
+
+  const [activeTab, setActiveTab] = React.useState<ReconTab>('overview');
   const [statusFilter, setStatusFilter] = React.useState('all');
+  const [searchQ, setSearchQ] = React.useState('');
+  const [fromDate, setFromDate] = React.useState('');
+  const [toDate, setToDate] = React.useState('');
+  const [offset, setOffset] = React.useState(0);
+
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [data, setData] = React.useState<PixOverviewResponse | null>(null);
+
   const [showImport, setShowImport] = React.useState(false);
   const [externalReportId, setExternalReportId] = React.useState('');
   const [rawCsv, setRawCsv] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [importMessage, setImportMessage] = React.useState<string | null>(null);
   const [reloadSeq, setReloadSeq] = React.useState(0);
+
+  const [selectedChargeId, setSelectedChargeId] = React.useState<string | null>(null);
+  const [chargeDetail, setChargeDetail] = React.useState<ChargeDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = React.useState(false);
+  const [syncingChargeId, setSyncingChargeId] = React.useState<string | null>(null);
+
+  const [refundTarget, setRefundTarget] = React.useState<PixChargeReconciliationRow | null>(null);
+  const [refundAmountReais, setRefundAmountReais] = React.useState('');
+  const [refundReason, setRefundReason] = React.useState('');
+  const [refundBusy, setRefundBusy] = React.useState(false);
+
+  const effectiveStatus = React.useMemo(() => {
+    if (activeTab === 'divergences') return 'divergent';
+    if (activeTab === 'refunds') return 'refunded';
+    return statusFilter;
+  }, [activeTab, statusFilter]);
 
   React.useEffect(() => {
     setData(null);
@@ -115,14 +223,23 @@ function PixReconciliationPanelContent() {
     setLoading(true);
     setError(null);
 
+    const qs = new URLSearchParams({
+      status: effectiveStatus,
+      limit: String(PAGE_LIMIT),
+      offset: String(offset),
+    });
+    if (searchQ.trim()) qs.set('q', searchQ.trim());
+    if (fromDate) qs.set('from', `${fromDate}T00:00:00.000Z`);
+    if (toDate) qs.set('to', `${toDate}T23:59:59.999Z`);
+
     apiClient<PixOverviewResponse>(
-      `/payments/online/pix/reconciliation/overview?status=${encodeURIComponent(statusFilter)}`,
+      `/payments/online/pix/reconciliation/overview?${qs.toString()}`,
       { tenantId, storeId },
     )
-      .then(res => {
+      .then((res) => {
         if (active) setData(res);
       })
-      .catch(err => {
+      .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Erro ao carregar conciliação Pix');
       })
       .finally(() => {
@@ -132,7 +249,77 @@ function PixReconciliationPanelContent() {
     return () => {
       active = false;
     };
-  }, [tenantId, storeId, statusFilter, reloadSeq]);
+  }, [tenantId, storeId, effectiveStatus, offset, searchQ, fromDate, toDate, reloadSeq]);
+
+  async function openChargeDetail(chargeId: string) {
+    if (!tenantId || !storeId) return;
+    setSelectedChargeId(chargeId);
+    setDetailLoading(true);
+    setChargeDetail(null);
+    try {
+      const detail = await apiClient<ChargeDetailResponse>(
+        `/payments/online/pix/charges/${chargeId}/reconciliation`,
+        { tenantId, storeId },
+      );
+      setChargeDetail(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar detalhes da cobrança');
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  async function handleSyncCharge(chargeId: string) {
+    if (!canManage || !tenantId || !storeId) return;
+    setSyncingChargeId(chargeId);
+    setError(null);
+    try {
+      const res = await apiClient<{ providerStatus: string }>(
+        `/payments/online/pix/charges/${chargeId}/sync`,
+        { method: 'POST', tenantId, storeId },
+      );
+      setImportMessage(`Cobrança consultada no provedor: status atual "${res.providerStatus}".`);
+      setReloadSeq((s) => s + 1);
+      if (selectedChargeId === chargeId) {
+        await openChargeDetail(chargeId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao consultar cobrança no provedor');
+    } finally {
+      setSyncingChargeId(null);
+    }
+  }
+
+  async function handleRefundSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canManage || !tenantId || !storeId || !refundTarget) return;
+    setRefundBusy(true);
+    setError(null);
+    try {
+      const parsedAmountCents = refundAmountReais.trim()
+        ? Math.round(Number(refundAmountReais.replace(',', '.')) * 100)
+        : undefined;
+      await apiClient(`/payments/online/pix/charges/${refundTarget.chargeId}/refund`, {
+        method: 'POST',
+        tenantId,
+        storeId,
+        body: JSON.stringify({
+          ...(parsedAmountCents && parsedAmountCents > 0 ? { amountCents: parsedAmountCents } : {}),
+          reason: refundReason.trim() || 'Estorno solicitado pela conciliação',
+          idempotencyKey: `ui-refund:${refundTarget.chargeId}:${Date.now()}`,
+        }),
+      });
+      setImportMessage('Estorno registrado com sucesso.');
+      setRefundTarget(null);
+      setRefundAmountReais('');
+      setRefundReason('');
+      setReloadSeq((s) => s + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao solicitar estorno');
+    } finally {
+      setRefundBusy(false);
+    }
+  }
 
   async function handleManualCsvImport(event: React.FormEvent) {
     event.preventDefault();
@@ -153,10 +340,12 @@ function PixReconciliationPanelContent() {
           rawCsv,
         }),
       });
-      setImportMessage('Relatório importado em quarentena para auditoria (sem alterar liquidações definitivas).');
+      setImportMessage(
+        'Relatório importado em quarentena para auditoria (sem alterar liquidações definitivas).',
+      );
       setExternalReportId('');
       setRawCsv('');
-      setReloadSeq(s => s + 1);
+      setReloadSeq((s) => s + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao importar CSV para auditoria');
     } finally {
@@ -165,6 +354,10 @@ function PixReconciliationPanelContent() {
   }
 
   const summary = data?.summary;
+  const charges = data?.charges ?? [];
+  const reports = data?.reports ?? [];
+  const syncEvents = data?.syncEvents ?? [];
+  const pagination = data?.pagination;
 
   return (
     <Card data-testid="pix-reconciliation-panel">
@@ -172,43 +365,43 @@ function PixReconciliationPanelContent() {
         <div>
           <CardTitle>Conciliação Pix Online (Gateway e Liquidações)</CardTitle>
           <CardDescription>
-            Separação auditável entre bruto, comissão contratual, tarifa efetiva do gateway, líquido
-            estimado, líquido liquidado e estornos da unidade selecionada.
+            Separação auditável entre venda reconhecida, comissão contratual, tarifa efetiva do
+            gateway, recebível líquido estimado, carteira liberada e estornos.
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {[
-            { key: 'all', label: 'Todas' },
-            { key: 'pending_settlement', label: 'Pendentes' },
-            { key: 'reconciled', label: 'Conciliadas' },
-            { key: 'divergent', label: 'Divergentes' },
-            { key: 'partially_refunded', label: 'Estorno parcial' },
-            { key: 'refunded', label: 'Estornadas' },
-          ].map(opt => (
-            <Button
-              key={opt.key}
-              type="button"
-              size="sm"
-              variant={statusFilter === opt.key ? 'primary' : 'outline'}
-              onClick={() => setStatusFilter(opt.key)}
-            >
-              {opt.label}
-            </Button>
-          ))}
           {canManage && (
             <Button
               type="button"
               size="sm"
               variant="secondary"
               data-testid="pix-import-csv-toggle"
-              onClick={() => setShowImport(v => !v)}
+              onClick={() => setShowImport((v) => !v)}
             >
               {showImport ? 'Fechar importação' : 'Importar CSV (Quarentena)'}
             </Button>
           )}
         </div>
       </CardHeader>
+
       <CardContent className="space-y-6">
+        <div className="flex flex-wrap gap-1.5 border-b border-border pb-3">
+          {RECON_TABS.map((tab) => (
+            <Button
+              key={tab.key}
+              type="button"
+              size="sm"
+              variant={activeTab === tab.key ? 'primary' : 'outline'}
+              onClick={() => {
+                setActiveTab(tab.key);
+                setOffset(0);
+              }}
+            >
+              {tab.label}
+            </Button>
+          ))}
+        </div>
+
         {error && (
           <div
             data-testid="pix-reconciliation-error"
@@ -244,7 +437,7 @@ function PixReconciliationPanelContent() {
                   type="text"
                   required
                   value={externalReportId}
-                  onChange={e => setExternalReportId(e.target.value)}
+                  onChange={(e) => setExternalReportId(e.target.value)}
                   placeholder="ex: mp-release-2026-11-20"
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm"
                 />
@@ -256,7 +449,7 @@ function PixReconciliationPanelContent() {
                 required
                 rows={4}
                 value={rawCsv}
-                onChange={e => setRawCsv(e.target.value)}
+                onChange={(e) => setRawCsv(e.target.value)}
                 placeholder="DATE;SOURCE_ID;EXTERNAL_REFERENCE;RECORD_TYPE;GROSS_AMOUNT;MP_FEE_AMOUNT;APPLICATION_FEE_AMOUNT;NET_CREDIT_AMOUNT;NET_DEBIT_AMOUNT"
                 className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
               />
@@ -269,153 +462,510 @@ function PixReconciliationPanelContent() {
 
         {summary && (
           <div className="space-y-3">
-            <div className="flex flex-wrap gap-2 text-xs">
-              <Badge variant="outline">Pendentes: {summary.pendingCount}</Badge>
-              <Badge variant="outline">Conciliadas: {summary.reconciledCount}</Badge>
-              <Badge variant={summary.divergentCount > 0 ? 'destructive' : 'outline'}>
-                Divergentes: {summary.divergentCount} ({formatCentsBRL(summary.totalDivergenceCents)})
-              </Badge>
-              <Badge variant="outline">Estornadas: {summary.refundedCount}</Badge>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2 text-xs">
+                <Badge variant="outline">Pendentes: {summary.pendingCount}</Badge>
+                <Badge variant="outline">Conciliadas: {summary.reconciledCount}</Badge>
+                <Badge variant={summary.divergentCount > 0 ? 'destructive' : 'outline'}>
+                  Divergentes: {summary.divergentCount} ({formatCentsBRL(summary.totalDivergenceCents)})
+                </Badge>
+                <Badge variant="outline">Estornadas: {summary.refundedCount}</Badge>
+              </div>
+              <span className="text-[11px] text-muted-foreground">
+                Indicadores agregados sobre todo o período filtrado
+              </span>
             </div>
+
             <div
               data-testid="pix-six-metrics-grid"
               className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6"
             >
               <div className="rounded-lg border p-3">
-                <p className="text-xs text-muted-foreground">Bruto Total</p>
+                <p className="text-xs text-muted-foreground">Bruto Total (Apurado)</p>
                 <p className="mt-1 text-lg font-semibold">{formatCentsBRL(summary.totalGrossCents)}</p>
               </div>
               <div className="rounded-lg border p-3">
-                <p className="text-xs text-muted-foreground">Comissão Plataforma</p>
-                <p className="mt-1 text-lg font-semibold">{formatCentsBRL(summary.totalCommissionCents)}</p>
+                <p className="text-xs text-muted-foreground">Comissão PedeHub</p>
+                <p className="mt-1 text-lg font-semibold">
+                  {formatCentsBRL(summary.totalCommissionCents)}
+                </p>
               </div>
               <div className="rounded-lg border p-3">
                 <p className="text-xs text-muted-foreground">Tarifas Gateway</p>
-                <p className="mt-1 text-lg font-semibold">{formatCentsBRL(summary.totalGatewayFeeCents)}</p>
+                <p className="mt-1 text-lg font-semibold">
+                  {formatCentsBRL(summary.totalGatewayFeeCents)}
+                </p>
               </div>
               <div className="rounded-lg border p-3">
-                <p className="text-xs text-muted-foreground">Líquido Estimado</p>
-                <p className="mt-1 text-lg font-semibold">{formatCentsBRL(summary.totalEstimatedNetCents)}</p>
+                <p className="text-xs text-muted-foreground">Recebível Estimado</p>
+                <p className="mt-1 text-lg font-semibold">
+                  {formatCentsBRL(summary.totalEstimatedNetCents)}
+                </p>
               </div>
               <div className="rounded-lg border p-3">
-                <p className="text-xs text-muted-foreground">Líquido Liquidado</p>
-                <p className="mt-1 text-lg font-semibold">{formatCentsBRL(summary.totalSettledNetCents)}</p>
+                <p className="text-xs text-muted-foreground">Liberado Carteira MP</p>
+                <p className="mt-1 text-lg font-semibold">
+                  {formatCentsBRL(summary.totalSettledNetCents)}
+                </p>
               </div>
               <div className="rounded-lg border p-3">
                 <p className="text-xs text-muted-foreground">Estornos</p>
-                <p className="mt-1 text-lg font-semibold">{formatCentsBRL(summary.totalRefundedCents)}</p>
+                <p className="mt-1 text-lg font-semibold">
+                  {formatCentsBRL(summary.totalRefundedCents)}
+                </p>
               </div>
             </div>
           </div>
         )}
 
-        <div className="overflow-x-auto rounded-lg border">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b bg-muted/40 text-xs uppercase text-muted-foreground">
-              <tr>
-                <th className="px-3 py-2">Cobrança</th>
-                <th className="px-3 py-2">Status</th>
-                <th className="px-3 py-2">Bruto</th>
-                <th className="px-3 py-2">Comissão</th>
-                <th className="px-3 py-2">Tarifa Gateway</th>
-                <th className="px-3 py-2">Líquido Estimado</th>
-                <th className="px-3 py-2">Líquido Liquidado</th>
-                <th className="px-3 py-2">Divergência</th>
-                <th className="px-3 py-2">Estornos</th>
-                <th className="px-3 py-2">Evidência / Data</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {loading && (
-                <tr>
-                  <td colSpan={10} className="px-3 py-6 text-center text-muted-foreground">
-                    Carregando conciliação Pix...
-                  </td>
-                </tr>
+        {(activeTab === 'overview' ||
+          activeTab === 'charges' ||
+          activeTab === 'receivables' ||
+          activeTab === 'fees' ||
+          activeTab === 'refunds' ||
+          activeTab === 'divergences') && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              {activeTab !== 'divergences' && activeTab !== 'refunds' && (
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { key: 'all', label: 'Todas' },
+                    { key: 'pending_settlement', label: 'Pendentes' },
+                    { key: 'reconciled', label: 'Conciliadas' },
+                    { key: 'divergent', label: 'Divergentes' },
+                    { key: 'partially_refunded', label: 'Estorno parcial' },
+                    { key: 'refunded', label: 'Estornadas' },
+                  ].map((opt) => (
+                    <Button
+                      key={opt.key}
+                      type="button"
+                      size="sm"
+                      variant={statusFilter === opt.key ? 'primary' : 'outline'}
+                      onClick={() => {
+                        setStatusFilter(opt.key);
+                        setOffset(0);
+                      }}
+                    >
+                      {opt.label}
+                    </Button>
+                  ))}
+                </div>
               )}
-              {!loading && (!data || data.charges.length === 0) && (
-                <tr>
-                  <td colSpan={10} className="px-3 py-6 text-center text-muted-foreground">
-                    Nenhuma cobrança Pix online registrada para esta unidade neste filtro.
-                  </td>
-                </tr>
-              )}
-              {!loading &&
-                data?.charges.map(row => (
-                  <tr key={row.chargeId} className="hover:bg-muted/20">
-                    <td className="px-3 py-2 font-mono text-xs">
-                      {row.providerChargeId || row.chargeId.slice(0, 8)}
-                    </td>
-                    <td className="px-3 py-2">
-                      <Badge variant={row.reconciliationStatus === 'divergent' ? 'destructive' : 'secondary'}>
-                        {PIX_REC_STATUS_LABELS[row.reconciliationStatus] || row.reconciliationStatus}
-                      </Badge>
-                    </td>
-                    <td className="px-3 py-2">{formatCentsBRL(row.grossCents)}</td>
-                    <td className="px-3 py-2">{formatCentsBRL(row.contractualCommissionCents)}</td>
-                    <td className="px-3 py-2">
-                      {row.gatewayFeeCents === null ? (
-                        <span className="text-xs text-muted-foreground">Pendente</span>
-                      ) : (
-                        formatCentsBRL(row.gatewayFeeCents)
-                      )}
-                    </td>
-                    <td className="px-3 py-2">{formatCentsBRL(row.estimatedMerchantNetCents)}</td>
-                    <td className="px-3 py-2">
-                      {row.settledMerchantNetCents === null ? (
-                        <span className="text-xs text-muted-foreground">Aguardando liquidação</span>
-                      ) : (
-                        formatCentsBRL(row.settledMerchantNetCents)
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      {row.netDivergenceCents === null ? (
-                        <span className="text-xs text-muted-foreground">—</span>
-                      ) : (
-                        formatCentsBRL(row.netDivergenceCents)
-                      )}
-                    </td>
-                    <td className="px-3 py-2">{formatCentsBRL(row.refundedCents)}</td>
-                    <td className="px-3 py-2 text-xs text-muted-foreground">
-                      <div>
-                        {row.evidenceSource
-                          ? EVIDENCE_SOURCE_LABELS[row.evidenceSource] || row.evidenceSource
-                          : 'Sem evidência'}
-                      </div>
-                      <div>{row.settledAt ? new Date(row.settledAt).toLocaleString('pt-BR') : '—'}</div>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </div>
+              <input
+                type="search"
+                value={searchQ}
+                onChange={(e) => {
+                  setSearchQ(e.target.value);
+                  setOffset(0);
+                }}
+                placeholder="Buscar ID cobrança MP ou UUID..."
+                className="h-8 rounded-md border bg-background px-2.5 text-xs"
+              />
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => {
+                  setFromDate(e.target.value);
+                  setOffset(0);
+                }}
+                className="h-8 rounded-md border bg-background px-2 text-xs"
+              />
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => {
+                  setToDate(e.target.value);
+                  setOffset(0);
+                }}
+                className="h-8 rounded-md border bg-background px-2 text-xs"
+              />
+            </div>
 
-        <div className="space-y-2">
-          <h4 className="text-sm font-medium">Relatórios de Liquidação Ingeridos</h4>
-          {(!data || data.reports.length === 0) ? (
-            <p className="text-xs text-muted-foreground">
-              Nenhum relatório de liquidação ingerido para esta loja até o momento.
-            </p>
-          ) : (
-            <div className="grid gap-2 sm:grid-cols-2">
-              {data.reports.map(rep => (
-                <div key={rep.id} className="rounded-md border p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-medium">{rep.external_report_id}</span>
-                    <Badge variant="outline">{rep.status}</Badge>
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b bg-muted/40 text-xs uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2">Cobrança</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Bruto</th>
+                    <th className="px-3 py-2">Comissão</th>
+                    <th className="px-3 py-2">Tarifa Gateway</th>
+                    <th className="px-3 py-2">Recebível Estimado</th>
+                    <th className="px-3 py-2">Liberado MP</th>
+                    <th className="px-3 py-2">Divergência</th>
+                    <th className="px-3 py-2">Estornos</th>
+                    <th className="px-3 py-2">Evidência / Data</th>
+                    <th className="px-3 py-2 text-right">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {loading && (
+                    <tr>
+                      <td colSpan={11} className="px-3 py-6 text-center text-muted-foreground">
+                        Carregando conciliação Pix...
+                      </td>
+                    </tr>
+                  )}
+                  {!loading && charges.length === 0 && (
+                    <tr>
+                      <td colSpan={11} className="px-3 py-6 text-center text-muted-foreground">
+                        Nenhuma cobrança Pix online registrada para esta unidade neste filtro.
+                      </td>
+                    </tr>
+                  )}
+                  {!loading &&
+                    charges.map((row) => (
+                      <tr key={row.chargeId} className="hover:bg-muted/20">
+                        <td className="px-3 py-2 font-mono text-xs">
+                          {row.providerChargeId || row.chargeId.slice(0, 8)}
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge
+                            variant={
+                              row.reconciliationStatus === 'divergent' ? 'destructive' : 'secondary'
+                            }
+                          >
+                            {PIX_REC_STATUS_LABELS[row.reconciliationStatus] ??
+                              row.reconciliationStatus}
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2">{formatCentsBRL(row.grossCents)}</td>
+                        <td className="px-3 py-2">
+                          {formatCentsBRL(row.contractualCommissionCents)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {row.gatewayFeeCents === null ? (
+                            <span className="text-xs text-muted-foreground">Indisponível</span>
+                          ) : (
+                            formatCentsBRL(row.gatewayFeeCents)
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          {formatCentsBRL(row.estimatedMerchantNetCents)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {row.settledMerchantNetCents === null ? (
+                            <span className="text-xs text-muted-foreground">Aguardando liberação</span>
+                          ) : (
+                            formatCentsBRL(row.settledMerchantNetCents)
+                          )}
+                        </td>
+                        <td className="px-3 py-2">
+                          {row.netDivergenceCents === null
+                            ? '—'
+                            : formatCentsBRL(row.netDivergenceCents)}
+                        </td>
+                        <td className="px-3 py-2">{formatCentsBRL(row.refundedCents)}</td>
+                        <td className="px-3 py-2 text-xs text-muted-foreground">
+                          <div>
+                            {row.evidenceSource
+                              ? (EVIDENCE_SOURCE_LABELS[row.evidenceSource] ?? row.evidenceSource)
+                              : 'Sem evidência externa'}
+                          </div>
+                          <div>
+                            {row.settledAt
+                              ? new Date(row.settledAt).toLocaleDateString('pt-BR')
+                              : new Date(row.createdAt).toLocaleDateString('pt-BR')}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="flex justify-end gap-1">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void openChargeDetail(row.chargeId)}
+                            >
+                              Detalhes
+                            </Button>
+                            {canManage &&
+                              row.providerChargeId &&
+                              row.chargeStatus === 'confirmed' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => setRefundTarget(row)}
+                                >
+                                  Estornar
+                                </Button>
+                              )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+
+            {pagination && (
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>
+                  Exibindo {charges.length} de {pagination.totalMatchingCharges} cobranças
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={offset === 0}
+                    onClick={() => setOffset((o) => Math.max(0, o - PAGE_LIMIT))}
+                  >
+                    Anterior
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!pagination.hasMore}
+                    onClick={() => setOffset((o) => o + PAGE_LIMIT)}
+                  >
+                    Próxima
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {(activeTab === 'overview' || activeTab === 'statements') && reports.length > 0 && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold">Relatórios de Liberação Ingeridos</h3>
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b bg-muted/40 uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2">Relatório</th>
+                    <th className="px-3 py-2">Origem</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Linhas</th>
+                    <th className="px-3 py-2">Conciliadas</th>
+                    <th className="px-3 py-2">Quarentena</th>
+                    <th className="px-3 py-2">Duplicadas</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {reports.map((rep) => (
+                    <tr key={rep.id}>
+                      <td className="px-3 py-2 font-mono">{rep.external_report_id}</td>
+                      <td className="px-3 py-2">{rep.source_origin}</td>
+                      <td className="px-3 py-2">{rep.status}</td>
+                      <td className="px-3 py-2">{rep.total_rows}</td>
+                      <td className="px-3 py-2">{rep.reconciled_rows}</td>
+                      <td className="px-3 py-2">{rep.quarantined_rows}</td>
+                      <td className="px-3 py-2">{rep.duplicate_rows}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'syncs' && (
+          <div className="space-y-2">
+            <h3 className="text-sm font-semibold">Histórico de Webhooks e Sincronizações</h3>
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b bg-muted/40 uppercase text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2">Evento Provedor</th>
+                    <th className="px-3 py-2">Tipo</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Assinatura</th>
+                    <th className="px-3 py-2">Motivo Quarentena</th>
+                    <th className="px-3 py-2">Recebido em</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {syncEvents.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">
+                        Nenhum evento de webhook registrado para as cobranças exibidas.
+                      </td>
+                    </tr>
+                  ) : (
+                    syncEvents.map((ev) => (
+                      <tr key={ev.id}>
+                        <td className="px-3 py-2 font-mono">{ev.provider_event_id}</td>
+                        <td className="px-3 py-2">{ev.event_type}</td>
+                        <td className="px-3 py-2">
+                          <Badge
+                            variant={
+                              ev.processing_status === 'quarantined' ||
+                              ev.processing_status === 'failed'
+                                ? 'destructive'
+                                : 'secondary'
+                            }
+                          >
+                            {ev.processing_status}
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2">{ev.signature_verified ? 'Válida' : 'Não'}</td>
+                        <td className="px-3 py-2">{ev.quarantine_reason ?? '—'}</td>
+                        <td className="px-3 py-2">
+                          {new Date(ev.created_at).toLocaleString('pt-BR')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {selectedChargeId && (
+          <div
+            role="dialog"
+            aria-label="Detalhes da cobrança Pix"
+            className="fixed inset-0 z-50 flex justify-end bg-black/40"
+            onClick={() => setSelectedChargeId(null)}
+          >
+            <div
+              className="h-full w-full max-w-lg overflow-y-auto bg-background p-6 shadow-xl space-y-5"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b pb-3">
+                <div>
+                  <h3 className="text-base font-bold">Detalhes da Cobrança Pix</h3>
+                  <p className="text-xs font-mono text-muted-foreground">{selectedChargeId}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelectedChargeId(null)}
+                >
+                  Fechar
+                </Button>
+              </div>
+
+              {detailLoading && (
+                <p className="text-sm text-muted-foreground">Carregando detalhes...</p>
+              )}
+
+              {chargeDetail && (
+                <div className="space-y-4 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="rounded-lg border p-2.5">
+                      <span className="text-muted-foreground">Bruto</span>
+                      <p className="text-sm font-semibold">
+                        {formatCentsBRL(chargeDetail.grossCents)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border p-2.5">
+                      <span className="text-muted-foreground">Comissão PedeHub</span>
+                      <p className="text-sm font-semibold">
+                        {formatCentsBRL(chargeDetail.contractualCommissionCents)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border p-2.5">
+                      <span className="text-muted-foreground">Tarifa Gateway</span>
+                      <p className="text-sm font-semibold">
+                        {chargeDetail.gatewayFeeCents === null
+                          ? 'Indisponível'
+                          : formatCentsBRL(chargeDetail.gatewayFeeCents)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border p-2.5">
+                      <span className="text-muted-foreground">Recebível Estimado</span>
+                      <p className="text-sm font-semibold">
+                        {formatCentsBRL(chargeDetail.estimatedMerchantNetCents)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border p-2.5">
+                      <span className="text-muted-foreground">Liberado Carteira MP</span>
+                      <p className="text-sm font-semibold">
+                        {chargeDetail.settledMerchantNetCents === null
+                          ? 'Aguardando liberação'
+                          : formatCentsBRL(chargeDetail.settledMerchantNetCents)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border p-2.5">
+                      <span className="text-muted-foreground">Estornado</span>
+                      <p className="text-sm font-semibold">
+                        {formatCentsBRL(chargeDetail.refundedCents)}
+                      </p>
+                    </div>
                   </div>
-                  <div className="mt-1 text-muted-foreground">
-                    {rep.report_type} · {rep.source_origin}
-                  </div>
-                  <div className="mt-1">
-                    Linhas: {rep.total_rows} · Conciliadas: {rep.reconciled_rows} · Quarentena:{' '}
-                    {rep.quarantined_rows} · Duplicadas: {rep.duplicate_rows}
+
+                  {canManage && chargeDetail.providerChargeId && (
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={syncingChargeId === chargeDetail.chargeId}
+                        onClick={() => void handleSyncCharge(chargeDetail.chargeId)}
+                      >
+                        {syncingChargeId === chargeDetail.chargeId
+                          ? 'Consultando...'
+                          : 'Consultar no Mercado Pago'}
+                      </Button>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <h4 className="font-semibold">Lançamentos de Comissão</h4>
+                    {chargeDetail.ledgerEntries.length === 0 ? (
+                      <p className="text-muted-foreground">Nenhum lançamento registrado.</p>
+                    ) : (
+                      <div className="space-y-1">
+                        {chargeDetail.ledgerEntries.map((le) => (
+                          <div
+                            key={le.id}
+                            className="flex items-center justify-between rounded border px-2.5 py-1.5"
+                          >
+                            <span>{le.entry_type}</span>
+                            <span className="font-semibold">{formatCentsBRL(le.amount_cents)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
-              ))}
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
+
+        <ModalForm
+          open={Boolean(refundTarget)}
+          onOpenChange={(next) => {
+            if (!next) setRefundTarget(null);
+          }}
+          title="Solicitar Estorno Pix Online"
+          description="Informe o valor parcial em reais ou deixe em branco para estorno total do saldo restante."
+          submitLabel="Confirmar Estorno"
+          isLoading={refundBusy}
+          onSubmit={handleRefundSubmit}
+        >
+          <div className="space-y-3 text-xs">
+            <label className="block space-y-1">
+              <span className="font-medium">Valor em R$ (opcional para parcial)</span>
+              <input
+                type="text"
+                value={refundAmountReais}
+                onChange={(e) => setRefundAmountReais(e.target.value)}
+                placeholder="Ex: 15,00 (vazio = total)"
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium">Motivo do estorno</span>
+              <input
+                type="text"
+                required
+                minLength={3}
+                value={refundReason}
+                onChange={(e) => setRefundReason(e.target.value)}
+                placeholder="Ex: Cancelamento a pedido do cliente"
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              />
+            </label>
+          </div>
+        </ModalForm>
       </CardContent>
     </Card>
   );

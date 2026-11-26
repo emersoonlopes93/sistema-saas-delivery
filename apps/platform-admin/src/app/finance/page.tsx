@@ -17,6 +17,7 @@ import {
 import { formatCurrencyCentsBRL } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { PlatformFood99FinancialSection } from '@/components/platform-food99-financial-section';
+import { PlatformMercadoPagoSection } from '@/components/platform-mercadopago-section';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
 
@@ -214,6 +215,7 @@ export default function PlatformFinancePage() {
       </div>
 
       <PlatformFood99FinancialSection />
+      <PlatformMercadoPagoSection />
 
       <ModalForm
         open={ruleOpen}

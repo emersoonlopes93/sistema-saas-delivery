@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Optional, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { checkoutInputSchema, dashboardQuerySchema, deliveryAddressAutocompleteQuerySchema, deliveryQuoteInputSchema, orderStatusTransitionSchema, updateOrderDeliveryOwnershipSchema, validateCouponInputSchema } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
@@ -7,6 +7,7 @@ import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissi
 import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { PublicRateGuard } from '../catalog/public-catalog.controller.js';
+import { PixPaymentsService } from '../payments/pix-payments.service.js';
 import { OrdersService } from './orders.service.js';
 
 @Controller('public/menu/:tenantSlug/:storeSlug') @UseGuards(PublicRateGuard)
@@ -19,7 +20,21 @@ export class PublicOrdersController {
   @Post('orders') create(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = checkoutInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Dados de checkout inválidos'); return this.orders.createPublicOrder(tenant, store, parsed.data); }
 }
 @Controller('public/orders') @UseGuards(PublicRateGuard)
-export class PublicOrderTrackingController { constructor(private readonly orders: OrdersService) {} @Get(':token') track(@Param('token', ParseUUIDPipe) token: string) { return this.orders.publicTracking(token); } }
+export class PublicOrderTrackingController {
+  constructor(
+    private readonly orders: OrdersService,
+    @Optional() private readonly pixPayments?: PixPaymentsService,
+  ) {}
+  @Get(':token') track(@Param('token', ParseUUIDPipe) token: string) { return this.orders.publicTracking(token); }
+  @Get(':token/pix-charge') getPixCharge(@Param('token', ParseUUIDPipe) token: string) {
+    if (!this.pixPayments) throw new BadRequestException('Pix online indisponível.');
+    return this.pixPayments.getPublicOnlinePixCharge(token);
+  }
+  @Post(':token/pix-charge') createPixCharge(@Param('token', ParseUUIDPipe) token: string, @Body() body?: { payerEmail?: string }) {
+    if (!this.pixPayments) throw new BadRequestException('Pix online indisponível.');
+    return this.pixPayments.createPublicOnlinePixCharge(token, body);
+  }
+}
 @Controller('orders') @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard) @RequireModule('catalog')
 export class OrdersController {
   constructor(private readonly orders: OrdersService) {}

@@ -26,7 +26,7 @@ function assertCents(name: string, value: number, { allowZero = true } = {}): vo
 /* Política configurável e versionada de comissão                             */
 /* -------------------------------------------------------------------------- */
 
-export const commissionFeeTypeEnum = z.enum(['fixed']);
+export const commissionFeeTypeEnum = z.enum(['fixed', 'percentage', 'hybrid']);
 export type CommissionFeeType = z.infer<typeof commissionFeeTypeEnum>;
 
 export const commissionScopeEnum = z.enum(['global', 'tenant']);
@@ -40,6 +40,7 @@ export const commissionRuleVersionSchema = z.object({
   enabled: z.boolean(),
   feeType: commissionFeeTypeEnum,
   feeCents: z.number().int().min(0).max(MAX_PIX_AMOUNT_CENTS),
+  feeBps: z.number().int().min(0).max(10000).default(0),
   currency: z.literal('BRL').default('BRL'),
   effectiveFrom: z.string().datetime({ offset: true }),
   createdByPlatformUserId: z.string().min(1).max(120),
@@ -62,6 +63,7 @@ export const appliedCommissionSnapshotSchema = z.object({
   enabled: z.boolean(),
   feeType: commissionFeeTypeEnum,
   feeCents: z.number().int().min(0).max(MAX_PIX_AMOUNT_CENTS),
+  feeBps: z.number().int().min(0).max(10000).default(0),
   currency: z.literal('BRL'),
   effectiveFrom: z.string().datetime({ offset: true }),
   capturedAt: z.string().datetime({ offset: true }),
@@ -177,6 +179,7 @@ export function createChargeCommissionSnapshot(input: {
     enabled: input.rule.enabled,
     feeType: input.rule.feeType,
     feeCents: input.rule.enabled ? input.rule.feeCents : 0,
+    feeBps: input.rule.enabled ? (input.rule.feeBps ?? 0) : 0,
     currency: input.rule.currency,
     effectiveFrom: new Date(effMs).toISOString(),
     capturedAt: capturedDate.toISOString(),
@@ -315,10 +318,19 @@ export function computePixSplit(input: {
   }
 
   const snapshotDisabled = Boolean(snapshot && !snapshot.enabled);
-  const commissionRate = snapshot && snapshot.enabled ? snapshot.feeCents : 0;
   const bearer = input.gatewayFeeBearer ?? 'restaurant';
   assertCents('grossCents', input.grossCents, { allowZero: false });
   assertCents('gatewayFeeCents', input.gatewayFeeCents);
+
+  let commissionRate = 0;
+  if (snapshot && snapshot.enabled) {
+    const fixedPart = snapshot.feeType === 'percentage' ? 0 : snapshot.feeCents;
+    const bpsPart =
+      snapshot.feeType === 'fixed'
+        ? 0
+        : Math.round((input.grossCents * (snapshot.feeBps ?? 0)) / 10000);
+    commissionRate = fixedPart + bpsPart;
+  }
   assertCents('commissionCents', commissionRate);
   if (input.gatewayFeeCents > input.grossCents) {
     throw new RangeError('gatewayFeeCents não pode exceder grossCents');

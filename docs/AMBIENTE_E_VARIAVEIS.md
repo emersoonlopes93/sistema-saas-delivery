@@ -69,6 +69,8 @@
 | `MERCADO_PAGO_WEBHOOK_SECRET` | Somente com webhooks ativos | **Segredo** | Assinatura HMAC-SHA256 `x-signature` |
 | `MERCADO_PAGO_API_BASE_URL` / `MERCADO_PAGO_AUTH_BASE_URL` | Não (padrões oficiais) | Config | Endpoints API/Auth Mercado Pago |
 | `PIX_WEBHOOK_RECOVERY_LIMIT` | Não (`50` padrão) | Config | Lote do runner de recuperação `pix-webhook-recovery.runner.ts` |
+| `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Habilita criação pública de cobranças Pix online no checkout do cardápio (fail-closed) |
+| `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED` | Não (`false` padrão) | Feature flag | Habilita solicitação/download assíncrono do Release Report oficial do Mercado Pago |
 
 ### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)
 

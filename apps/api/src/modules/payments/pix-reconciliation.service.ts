@@ -1,13 +1,16 @@
 import {
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { decimalBrlToCents } from './mercado-pago.pix.provider.js';
+import { MercadoPagoFinanceBridgeService } from './mercado-pago-finance-bridge.service.js';
 
 export type SettlementEvidenceSource =
   | 'provider_api_fee_details'
@@ -134,7 +137,10 @@ export function computeSettlementEvidenceHash(payload: {
 
 @Injectable()
 export class PixReconciliationService {
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    @Optional() @Inject(MercadoPagoFinanceBridgeService) private readonly financeBridge?: MercadoPagoFinanceBridgeService,
+  ) {}
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -204,6 +210,17 @@ export class PixReconciliationService {
         throw new NotFoundException('Cobrança Pix não encontrada nesta loja');
       }
       throw new InternalServerErrorException('Falha ao conciliar cobrança Pix: ' + msg);
+    }
+
+    if (this.financeBridge && input.settledMerchantNetCents !== null && input.settledAt) {
+      await this.financeBridge.onPixChargeReleased({
+        tenantId,
+        storeId,
+        chargeId: charge.id,
+        settledMerchantNetCents: input.settledMerchantNetCents,
+        settledAt: input.settledAt,
+        providerCode: charge.provider_code,
+      });
     }
 
     return data;
@@ -286,9 +303,13 @@ export class PixReconciliationService {
     statusFilter?: string,
     limitRaw = 50,
     offsetRaw = 0,
+    filters?: { from?: string; to?: string; q?: string },
   ) {
     const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : 50, 1), 200);
     const offset = Math.max(Number.isFinite(offsetRaw) ? Math.trunc(offsetRaw) : 0, 0);
+    const searchQ = filters?.q?.trim();
+    const fromIso = filters?.from?.trim() || null;
+    const toIso = filters?.to?.trim() || null;
 
     let chargesQuery = this.db
       .from('payment_charges')
@@ -303,15 +324,35 @@ export class PixReconciliationService {
     if (statusFilter && statusFilter !== 'all') {
       chargesQuery = chargesQuery.eq('reconciliation_status', statusFilter);
     }
+    if (fromIso) {
+      chargesQuery = chargesQuery.gte('created_at', fromIso);
+    }
+    if (toIso) {
+      chargesQuery = chargesQuery.lt('created_at', toIso);
+    }
+    if (searchQ) {
+      chargesQuery = chargesQuery.or(`provider_charge_id.ilike.%${searchQ}%,id.eq.${/^[0-9a-f-]{36}$/i.test(searchQ) ? searchQ : '00000000-0000-0000-0000-000000000000'}`);
+    }
 
     const [{ data: charges, error: chargesErr }, { data: summaryData, error: summaryErr }] =
       await Promise.all([
         chargesQuery,
-        this.db.rpc('get_store_pix_reconciliation_summary', {
-          p_tenant_id: tenantId,
-          p_store_id: storeId,
-          p_status_filter: statusFilter && statusFilter !== 'all' ? statusFilter : null,
-        }),
+        this.db.rpc(
+          fromIso || toIso ? 'get_store_pix_reconciliation_summary_filtered' : 'get_store_pix_reconciliation_summary',
+          fromIso || toIso
+            ? {
+                p_tenant_id: tenantId,
+                p_store_id: storeId,
+                p_status_filter: statusFilter && statusFilter !== 'all' ? statusFilter : null,
+                p_from: fromIso,
+                p_to: toIso,
+              }
+            : {
+                p_tenant_id: tenantId,
+                p_store_id: storeId,
+                p_status_filter: statusFilter && statusFilter !== 'all' ? statusFilter : null,
+              },
+        ),
       ]);
 
     if (chargesErr) {
@@ -391,6 +432,21 @@ export class PixReconciliationService {
 
     const totalMatchingCharges = Number(summaryData.totalMatchingCharges ?? mappedCharges.length);
 
+    const chargeIds = mappedCharges.map((c: any) => c.chargeId);
+    let syncEvents: any[] = [];
+    if (chargeIds.length > 0) {
+      const eventsChain: any = this.db
+        .from('payment_provider_events')
+        .select('id, charge_id, provider_code, provider_event_id, event_type, processing_status, quarantine_reason, signature_verified, created_at, processed_at');
+      if (typeof eventsChain?.in === 'function') {
+        const { data: evData } = await eventsChain
+          .in('charge_id', chargeIds)
+          .order('created_at', { ascending: false })
+          .limit(50);
+        syncEvents = evData || [];
+      }
+    }
+
     return {
       summary: {
         pendingCount: Number(summaryData.pendingCount ?? 0),
@@ -414,6 +470,7 @@ export class PixReconciliationService {
       },
       charges: mappedCharges,
       reports: reports || [],
+      syncEvents: syncEvents || [],
     };
   }
 

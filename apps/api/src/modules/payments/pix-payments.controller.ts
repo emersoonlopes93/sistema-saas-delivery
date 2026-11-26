@@ -119,6 +119,26 @@ export class PixPaymentsController {
     );
   }
 
+  @Post('providers/:providerCode/configure')
+  @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
+  async configureProvider(
+    @Req() req: any,
+    @Param('providerCode') providerCode: string,
+    @Body() body: { environment?: 'sandbox' | 'production'; pixEnabled?: boolean },
+  ) {
+    const env = environmentSchema.safeParse(body?.environment ?? 'sandbox');
+    if (!env.success || typeof body?.pixEnabled !== 'boolean') {
+      throw new BadRequestException('Parâmetros inválidos para configuração do provedor');
+    }
+
+    return this.pixPayments.configureSelfServicePix(
+      req.tenant.id,
+      req.store.id,
+      providerCode,
+      { environment: env.data, pixEnabled: body.pixEnabled },
+    );
+  }
+
   @Post('providers/:providerCode/revoke')
   @RequirePermissions(Permissions.INTEGRATIONS_MANAGE)
   async revokeProvider(
@@ -175,6 +195,15 @@ export class PixPaymentsController {
     );
   }
 
+  @Post('pix/charges/:chargeId/sync')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  async syncCharge(
+    @Req() req: any,
+    @Param('chargeId', ParseUUIDPipe) chargeId: string,
+  ) {
+    return this.pixPayments.syncChargeWithProvider(req.tenant.id, req.store.id, chargeId);
+  }
+
   @Get('pix/reconciliation/overview')
   @RequirePermissions(Permissions.FINANCE_VIEW)
   async getReconciliationOverview(
@@ -182,6 +211,9 @@ export class PixPaymentsController {
     @Query('status') status?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('q') q?: string,
   ) {
     return this.pixReconciliation.listStorePixReconciliationOverview(
       req.tenant.id,
@@ -189,6 +221,7 @@ export class PixPaymentsController {
       status,
       limit ? Number(limit) : 50,
       offset ? Number(offset) : 0,
+      { from, to, q },
     );
   }
 
