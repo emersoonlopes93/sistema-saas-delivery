@@ -10,7 +10,9 @@ import { createChargeCommissionSnapshot, INITIAL_GLOBAL_PIX_COMMISSION_RULE } fr
 for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_account', 'wrong_seller', 'identity_unavailable', 'other_tenant', 'live_mode']) {
  test(`Pix charge recovery preserves original operation after ${fault}`, async () => {
   const previous=process.env.PAYMENTS_ENCRYPTION_KEY;
+  const prevEnv=process.env.ONLINE_PIX_ENVIRONMENT;
   process.env.PAYMENTS_ENCRYPTION_KEY=`hex:${'ab'.repeat(32)}`;
+  process.env.ONLINE_PIX_ENVIRONMENT='sandbox';
   try {
    const account:any={id:'account',tenant_id:'tenant',store_id:'store',provider_code:'mercado_pago',
     environment:'sandbox',verified_live_mode:false,external_account_id:'seller',auth_status:'authorized',
@@ -39,6 +41,7 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
      eq:(k:string,v:any)=>{filters.push(r=>r[k]===v);return q;},is:(k:string,v:any)=>{filters.push(r=>r[k]==v);return q;},
      in:(k:string,v:any[])=>{filters.push(r=>v.includes(r[k]));return q;},
      gt:(k:string,v:any)=>{filters.push(r=>r[k]>v);return q;},
+     lt:(k:string,v:any)=>{filters.push(r=>r[k]!=null && r[k]<v);return q;},
      or:()=>{filters.push(r=>!r.creation_lease_until || Date.parse(r.creation_lease_until)<Date.now());return q;},
      single:async()=>execute(),maybeSingle:async()=>execute(),then:(f:any)=>Promise.resolve(execute()).then(f)};
     return q;
@@ -81,7 +84,10 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
    const recovered=await service.createOnlinePixCharge('tenant','store',input);
    assert.equal(recovered.provider_charge_id,'provider-charge');assert.equal(creates,1);
    assert.equal(new Set(bodies).size,1);
-  } finally { if(previous===undefined)delete process.env.PAYMENTS_ENCRYPTION_KEY;else process.env.PAYMENTS_ENCRYPTION_KEY=previous; }
+  } finally {
+   if(previous===undefined)delete process.env.PAYMENTS_ENCRYPTION_KEY;else process.env.PAYMENTS_ENCRYPTION_KEY=previous;
+   if(prevEnv===undefined)delete process.env.ONLINE_PIX_ENVIRONMENT;else process.env.ONLINE_PIX_ENVIRONMENT=prevEnv;
+  }
  });
 }
 

@@ -321,6 +321,25 @@ export class PlatformAdminController {
     );
   }
 
+  @Post('finance/mercadopago/accounts/:accountId/pilot-activation')
+  @RequirePlatformPermissions(PlatformPermissions.COMMISSIONS_MANAGE)
+  setMercadoPagoPilotActivation(
+    @Req() req: any,
+    @Param('accountId', ParseUUIDPipe) accountId: string,
+    @Body() body: { providerEnabled?: boolean; tenantEnabled?: boolean; reason?: string },
+  ) {
+    return this.billingService.setMercadoPagoPilotActivation(
+      this.actor(req),
+      accountId,
+      {
+        providerEnabled: Boolean(body?.providerEnabled),
+        tenantEnabled: Boolean(body?.tenantEnabled),
+        reason: String(body?.reason ?? ''),
+      },
+      req.correlationId,
+    );
+  }
+
   /* ---- Central de Suporte & Acesso Temporário ---- */
 
   @Get('support/tickets')

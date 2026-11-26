@@ -704,4 +704,79 @@ export class PlatformBillingService {
 
     return data;
   }
+
+  async setMercadoPagoPilotActivation(
+    actor: PlatformAuthenticatedUser,
+    accountId: string,
+    input: { providerEnabled: boolean; tenantEnabled: boolean; reason: string },
+    correlationId?: string,
+  ) {
+    const cleanReason = input.reason.trim();
+    if (cleanReason.length < 3) {
+      throw new BadRequestException('Informe um motivo válido (mínimo 3 caracteres) para ativação/pausa de piloto.');
+    }
+
+    const { data: account, error: accErr } = await this.db
+      .from('payment_provider_accounts')
+      .select('id, tenant_id, store_id, provider_code, environment, auth_status, verified_live_mode, emergency_blocked, provider_enabled, tenant_enabled, pix_enabled, split_enabled')
+      .eq('id', accountId)
+      .maybeSingle();
+
+    if (accErr) {
+      throw new InternalServerErrorException('Falha ao consultar conta Mercado Pago: ' + accErr.message);
+    }
+    if (!account) {
+      throw new NotFoundException('Conta Mercado Pago não encontrada.');
+    }
+
+    if (input.providerEnabled || input.tenantEnabled) {
+      if (account.emergency_blocked) {
+        throw new BadRequestException('Conta bloqueada emergencialmente não pode ser habilitada no piloto.');
+      }
+      if (account.auth_status !== 'authorized') {
+        throw new BadRequestException('Conta precisa estar autorizada via OAuth antes da habilitação de piloto.');
+      }
+      const expectedLive = account.environment === 'production';
+      if (account.verified_live_mode !== expectedLive) {
+        throw new BadRequestException('verified_live_mode incompatível com o ambiente da conta.');
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const { data: updated, error: updErr } = await this.db
+      .from('payment_provider_accounts')
+      .update({
+        provider_enabled: Boolean(input.providerEnabled),
+        tenant_enabled: Boolean(input.tenantEnabled),
+        ...( !input.providerEnabled || !input.tenantEnabled ? { pix_enabled: false } : {} ),
+        updated_at: nowIso,
+      })
+      .eq('id', accountId)
+      .select('id, tenant_id, store_id, environment, provider_enabled, tenant_enabled, pix_enabled, split_enabled')
+      .single();
+
+    if (updErr || !updated) {
+      throw new InternalServerErrorException('Falha ao atualizar política de piloto Mercado Pago: ' + (updErr?.message ?? 'erro desconhecido'));
+    }
+
+    await this.audit.record({
+      actorPlatformUserId: actor.platformUserId,
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: 'MERCADO_PAGO_PILOT_ACTIVATION_UPDATED',
+      entityType: 'payment_provider_accounts',
+      entityId: accountId,
+      tenantId: account.tenant_id,
+      correlationId,
+      reason: cleanReason,
+      beforeState: {
+        providerEnabled: account.provider_enabled,
+        tenantEnabled: account.tenant_enabled,
+        pixEnabled: account.pix_enabled,
+      },
+      afterState: updated,
+    });
+
+    return updated;
+  }
 }

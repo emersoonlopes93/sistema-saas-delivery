@@ -99,6 +99,36 @@ export interface CreateOnlinePixChargeInput {
   description?: string;
   payerEmail?: string;
   expiresInSeconds?: number;
+  environment?: 'sandbox' | 'production';
+}
+
+export function resolveConfiguredOnlinePixEnvironment(): 'production' | 'sandbox' {
+  const raw = (process.env.ONLINE_PIX_ENVIRONMENT ?? '').trim().toLowerCase();
+  if (!raw || raw === 'production') return 'production';
+  if (raw === 'sandbox') return 'sandbox';
+  throw new ForbiddenException('Configuração ONLINE_PIX_ENVIRONMENT inválida (fail-closed).');
+}
+
+function parseAllowlistSet(raw: string | undefined): Set<string> | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const items = trimmed
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return items.length > 0 ? new Set(items) : null;
+}
+
+export function isStoreEligibleForOnlinePixPilot(tenantId: string, storeId: string): boolean {
+  const allowedTenants = parseAllowlistSet(process.env.ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS);
+  if (allowedTenants && !allowedTenants.has(tenantId.toLowerCase())) {
+    return false;
+  }
+  const allowedStores = parseAllowlistSet(process.env.ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS);
+  if (allowedStores && !allowedStores.has(storeId.toLowerCase())) {
+    return false;
+  }
+  return true;
 }
 
 export interface RefundOnlinePixChargeInput {
@@ -243,7 +273,7 @@ export class PixPaymentsService {
     providerCode: string = PREFERRED_PAYMENT_PROVIDER_CODE,
     input: { environment?: 'sandbox' | 'production'; pixEnabled: boolean },
   ) {
-    const environment = input.environment ?? 'sandbox';
+    const environment = input.environment ?? 'production';
     const account = await this.findExactProviderAccount(tenantId, storeId, providerCode, environment);
     if (!account) {
       throw new NotFoundException('Conta de provedor de pagamento não encontrada para esta unidade.');
@@ -871,7 +901,7 @@ export class PixPaymentsService {
     tenantId: string,
     storeId: string,
     providerCode: string = PREFERRED_PAYMENT_PROVIDER_CODE,
-    environment: 'sandbox' | 'production' = 'sandbox',
+    environment: 'sandbox' | 'production' = 'production',
   ) {
     const account = await this.findExactProviderAccount(tenantId, storeId, providerCode, environment);
     if (!account) {
@@ -1006,13 +1036,48 @@ export class PixPaymentsService {
     });
   }
 
+  private async claimLeaseWithOrNull(
+    table: 'payment_charges' | 'payment_provider_events' | 'payment_refund_operations',
+    leaseCol: 'creation_lease_until' | 'lease_until',
+    updateValues: Record<string, unknown>,
+    baseFilter: (q: any) => any,
+  ): Promise<{ id: string } | null> {
+    const nowIso = new Date().toISOString();
+    const first = await baseFilter(this.db.from(table).update(updateValues))
+      .is(leaseCol, null)
+      .select('id')
+      .maybeSingle();
+    if (first.error) {
+      throw new ServiceUnavailableException('Falha ao adquirir lease de processamento');
+    }
+    if (first.data) {
+      return first.data as { id: string };
+    }
+
+    const second = await baseFilter(this.db.from(table).update(updateValues))
+      .lt(leaseCol, nowIso)
+      .select('id')
+      .maybeSingle();
+    if (second.error) {
+      throw new ServiceUnavailableException('Falha ao adquirir lease de processamento');
+    }
+    return (second.data as { id: string } | null) ?? null;
+  }
+
   async createOnlinePixCharge(
     tenantId: string,
     storeId: string,
     input: CreateOnlinePixChargeInput,
   ) {
+    if (!isStoreEligibleForOnlinePixPilot(tenantId, storeId)) {
+      throw new ForbiddenException('Pagamento Pix online restrito ao piloto autorizado.');
+    }
+    const configuredEnv = resolveConfiguredOnlinePixEnvironment();
+    if (input.environment && input.environment !== configuredEnv) {
+      throw new ForbiddenException('Ambiente solicitado diverge do ambiente configurado para Pix online.');
+    }
     const providerCode = PREFERRED_PAYMENT_PROVIDER_CODE;
-    const account = await this.findProviderAccount(tenantId, storeId, providerCode, 'sandbox');
+    const account = await this.findProviderAccount(tenantId, storeId, providerCode, configuredEnv);
     const activation = this.extractActivation(account);
     const capabilities = this.extractCapabilities(account);
 
@@ -1163,12 +1228,13 @@ export class PixPaymentsService {
       );
     }
     const creationLease = randomBytes(24).toString('hex');
-    const { data: creationClaim, error: creationClaimError } = await this.db.from('payment_charges')
-      .update({ status: 'unknown', creation_lease: creationLease, creation_lease_until: new Date(Date.now() + 120000).toISOString() })
-      .eq('id', insertedCharge.id).in('status', ['created', 'unknown'])
-      .or(`creation_lease_until.is.null,creation_lease_until.lt.${new Date().toISOString()}`)
-      .select('id').maybeSingle();
-    if (creationClaimError || !creationClaim) throw new ServiceUnavailableException('Cobrança em processamento');
+    const creationClaim = await this.claimLeaseWithOrNull(
+      'payment_charges',
+      'creation_lease_until',
+      { status: 'unknown', creation_lease: creationLease, creation_lease_until: new Date(Date.now() + 120000).toISOString() },
+      (q) => q.eq('id', insertedCharge.id).in('status', ['created', 'unknown']),
+    );
+    if (!creationClaim) throw new ServiceUnavailableException('Cobrança em processamento');
 
     const sellerToken = await this.getValidAccessToken(account);
     const mp = this.registry.getMercadoPagoProvider();
@@ -1321,15 +1387,17 @@ export class PixPaymentsService {
     }
 
     const leaseToken = randomBytes(24).toString('hex');
-    const { data: leased, error: leaseError } = await this.db
-      .from('payment_provider_events')
-      .update({ processing_status: 'processing', lease_token: leaseToken,
-        lease_until: new Date(Date.now() + 120000).toISOString() })
-      .eq('id', eventRow.id)
-      .or(`lease_until.is.null,lease_until.lt.${new Date().toISOString()}`)
-      .in('processing_status', ['received', 'failed', 'processing'])
-      .select('id').maybeSingle();
-    if (leaseError || !leased) throw new ServiceUnavailableException('Evento aguardando processamento recuperável');
+    const leased = await this.claimLeaseWithOrNull(
+      'payment_provider_events',
+      'lease_until',
+      {
+        processing_status: 'processing',
+        lease_token: leaseToken,
+        lease_until: new Date(Date.now() + 120000).toISOString(),
+      },
+      (q) => q.eq('id', eventRow.id).in('processing_status', ['received', 'failed', 'processing']),
+    );
+    if (!leased) throw new ServiceUnavailableException('Evento aguardando processamento recuperável');
 
     // 3. Consulta direta no provedor (source of truth) usando conta do tenant
     const { data: account, error: accountLookupError } = await this.db
@@ -1553,11 +1621,13 @@ export class PixPaymentsService {
         idempotency_key: idempotencyKey, amount_cents: refundCents }).select('*').single();
     if (operationResult.error || !operationResult.data) throw new ConflictException('Existe estorno pendente de reconciliação');
     const refundToken = randomBytes(24).toString('hex');
-    const { data: refundClaim, error: refundClaimError } = await this.db.from('payment_refund_operations')
-      .update({ lease_token: refundToken, lease_until: new Date(Date.now() + 120000).toISOString() })
-      .eq('id', operationResult.data.id).eq('tenant_id', tenantId).in('status', ['pending','unknown'])
-      .or(`lease_until.is.null,lease_until.lt.${new Date().toISOString()}`).select('id').maybeSingle();
-    if (refundClaimError || !refundClaim) throw new ServiceUnavailableException('Estorno em processamento');
+    const refundClaim = await this.claimLeaseWithOrNull(
+      'payment_refund_operations',
+      'lease_until',
+      { lease_token: refundToken, lease_until: new Date(Date.now() + 120000).toISOString() },
+      (q) => q.eq('id', operationResult.data.id).eq('tenant_id', tenantId).in('status', ['pending', 'unknown']),
+    );
+    if (!refundClaim) throw new ServiceUnavailableException('Estorno em processamento');
 
     const { data: account } = await this.db
       .from('payment_provider_accounts')
@@ -1811,6 +1881,9 @@ export class PixPaymentsService {
     }
     if (order.payment_method !== 'pix') {
       throw new BadRequestException('Pedido não utiliza forma de pagamento Pix.');
+    }
+    if (!isStoreEligibleForOnlinePixPilot(order.tenant_id, order.store_id)) {
+      throw new ForbiddenException('Checkout Pix online não habilitado para esta loja.');
     }
 
     const existing = await this.getPublicOnlinePixCharge(publicToken);

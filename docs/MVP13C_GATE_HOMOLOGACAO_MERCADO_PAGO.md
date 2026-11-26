@@ -1,17 +1,21 @@
 # Gate de homologação Mercado Pago — após o MVP-13C
 
-**Estado em 22/11/2026:** planejamento e critérios de aceite; **nenhuma homologação real do Mercado Pago executada**.
-**Base de código:** `main@785ac3a549c1f435a105e27c75d34d4564413138`.
-**Banco de desenvolvimento:** Supabase Cloud DEV `zuysaglsyixtxszmrlex`, 36/36 migrations; **Supabase self-hosted fora de escopo**.
-**Interface:** painel de conciliação Pix habilitado somente no Vercel Production do `merchant-web`; API Dokploy no mesmo SHA.
-**Restrição central:** não ativar cobrança Pix online, `nativeSplit`, split, recebíveis, webhooks operacionais, polling ou recovery workers; não criar transações externas sem autorização específica.
+**Estado em 26/11/2026:** **H1 OAuth real de produção homologado** na Kigula Delivery (`tenantId: bcef8278-6f97-4771-9aca-eca443e956c7`, `storeId: 0fb3ab67-2203-46b8-96d6-4b066506bfcc`); **preparação H2–H6 concluída** na branch `fix/mercadopago-production-payment-readiness` (sem cobranças Pix reais executadas ainda).
+**Base de código:** `main@ff5ceba231f287d93ff0b4e368f89156cf105eda` (PR #52 integrada, CI `45871390370` SUCCESS).
+**Banco de desenvolvimento:** Supabase Cloud DEV `zuysaglsyixtxszmrlex`, **48/48 migrations**; **Supabase self-hosted fora de escopo**.
+**Interface:** painel de conciliação Pix habilitado somente no Vercel Production do `merchant-web`; API Dokploy publicada.
+**Restrição central:** manter `ONLINE_PIX_CHECKOUT_ENABLED=false` e `FINANCE_LEDGER_POSTING_ENABLED=false` até autorização de ativação do piloto no Dokploy; `nativeSplit` permanece `'unknown'`.
 
 ## 1. Distinção de marcos
 
-- **Concluído:** implementação e integração dos MVPs 13A/13B/13C, migration #36 no Cloud DEV, API e painel implantados, E2E isolados e aceite visual da interface.
-- **Ainda não comprovado:** OAuth de vendedor com contas de teste reais do Mercado Pago, Pix autorizado pelo provedor, entrega e recuperação de webhooks reais, reembolsos reais em sandbox, tarifa efetiva, liquidação, relatório de liberações e split nativo com `application_fee`.
-- **Não autorizado:** habilitação comercial, testes com dinheiro real, mudança de flags remotas, criação de credenciais em ambientes ativos, aplicação de migrations, deploys ou alterações no PR #20 Draft.
-- A definição de **Homologado** do `docs/ROADMAP.md` exige evidência ponta a ponta com provedor externo, não apenas mocks, testes unitários ou screenshots.
+- **Concluído e homologado (H1):** OAuth real de produção na Kigula Delivery (`auth_status=authorized`, `verified_live_mode=true`, token criptografado presente, `state` e PKCE limpos). Conta `sandbox` permanece sem homologação externa.
+- **Preparado para H2–H6 (validado em unitários + PostgreSQL 17.11/PostgREST/NestJS simulado):**
+  - Resolução canônica de ambiente (`ONLINE_PIX_ENVIRONMENT=production` por padrão, `sandbox` explícito, sem fallback silencioso);
+  - Política restrita ao piloto Kigula (`ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS=bcef8278-6f97-4771-9aca-eca443e956c7`, `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS=0fb3ab67-2203-46b8-96d6-4b066506bfcc`);
+  - Ativação e rollback imediato pelo Super Admin (`POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation`);
+  - Correção de compatibilidade PostgREST v12 no `claimLeaseWithOrNull` (sem `.or(...)` em `PATCH`) para cobrança, webhook e estorno.
+- **Ainda não comprovado externamente (H2–H6):** cobrança Pix real em produção na Kigula, webhook real, estorno parcial/total real, tarifa efetiva, liquidação, Release Report e split nativo com `application_fee`.
+- **Não autorizado neste ciclo:** liberação comercial geral para outras lojas/tenants ou ativação do ledger definitivo (`FINANCE_LEDGER_POSTING_ENABLED=true`).
 
 ## 2. Pré-requisitos — Gate H0 (somente leitura)
 
@@ -54,6 +58,20 @@ Para cada gate, registrar: ambiente/contas de teste (sem segredos), versão do c
 
 A aprovação de H0–H6 **não ativa automaticamente Pix/split**. Ativação operacional futura requer plano de rollout por tenant/loja, observabilidade, limites, rollback e autorização específica; MVP-13D (planos/assinaturas) permanece independente e não iniciado.
 
-## 6. Próxima ação autorizável
+## 6. Configuração do Piloto H2–H6 (Kigula Delivery) e Rollback Imediato
 
-**Somente Gate H0 (read-only):** inventário técnico e de capacidades oficiais do Mercado Pago, identificação dos pré-requisitos ausentes e proposta de harness isolado. Não criar contas, configurar segredos, disparar OAuth, criar Pix, estornar, ingerir relatórios reais, ativar flags ou realizar deploy nesta etapa.
+Para executar a homologação controlada **H2–H6** exclusivamente na Kigula Delivery (após merge, deploy e autorização explícita de flags no Dokploy):
+
+1. **Variáveis de ambiente na API (Dokploy):**
+   - `ONLINE_PIX_ENVIRONMENT=production` (padrão; nunca usar `sandbox` com conta real)
+   - `ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS=bcef8278-6f97-4771-9aca-eca443e956c7`
+   - `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS=0fb3ab67-2203-46b8-96d6-4b066506bfcc`
+   - `ONLINE_PIX_CHECKOUT_ENABLED=true` (somente durante a janela de homologação)
+   - `FINANCE_LEDGER_POSTING_ENABLED=false` (modo sombra preservado)
+2. **Habilitação controlada da conta:**
+   - Super Admin executa `POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation` com `{ "providerEnabled": true, "tenantEnabled": true, "reason": "Piloto H2-H6 Kigula" }`.
+   - Lojista (ou fluxo autenticado da Kigula) habilita Pix em `POST /api/payments/online/providers/mercado_pago/configure` com `{ "environment": "production", "pixEnabled": true }`.
+   - `nativeSplit` permanece `unknown`; toda cobrança sai com `split_strategy = 'none'` e `commission_cents = 0`.
+3. **Procedimento de Rollback Imediato (< 10 segundos):**
+   - **Via Super Admin API (sem redeploy):** chamar `POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation` com `{ "providerEnabled": false, "tenantEnabled": false, "reason": "Rollback imediato piloto H2-H6" }` (zera `pix_enabled=false` atomicamente) ou `POST /api/platform/finance/mercadopago/accounts/:accountId/emergency-block`.
+   - **Via Dokploy (kill-switch global):** definir `ONLINE_PIX_CHECKOUT_ENABLED=false` ou esvaziar `ONLINE_PIX_CHECKOUT_ALLOWED_*` e reiniciar a API.

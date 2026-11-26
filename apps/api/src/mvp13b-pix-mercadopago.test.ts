@@ -472,6 +472,8 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
               };
               const chain: any = {
                 eq: (key: string,value: any) => { filters.push(v=>v[key]===value); return chain; },
+                is: (key: string,value: any) => { filters.push(v=>v[key]==value); return chain; },
+                lt: (key: string,value: any) => { filters.push(v=>v[key]!=null && v[key]<value); return chain; },
                 in: (key: string,values: any[]) => { filters.push(v=>values.includes(v[key])); return chain; },
                 or: () => { filters.push(v=>!v.lease_until || Date.parse(v.lease_until)<Date.now()); return chain; },
                 select: () => chain, single: async()=>apply(), maybeSingle: async()=>apply(),

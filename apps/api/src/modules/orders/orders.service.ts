@@ -10,6 +10,10 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  isStoreEligibleForOnlinePixPilot,
+  resolveConfiguredOnlinePixEnvironment,
+} from '../payments/pix-payments.service.js';
+import {
   ACTIVE_ORDER_STATUSES,
   CheckoutInput,
   CommercialDashboardResponse,
@@ -203,17 +207,23 @@ export class OrdersService {
 
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const onlinePixGlobalEnabled =
+      process.env.ONLINE_PIX_CHECKOUT_ENABLED === 'true' &&
+      isStoreEligibleForOnlinePixPilot(tenant.id, store.id);
+    const configuredPixEnv = onlinePixGlobalEnabled ? resolveConfiguredOnlinePixEnvironment() : null;
     const [settings, zones, operating, mpAccount] = await Promise.all([
       this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
       this.db.from('delivery_zones').select('id,name,fee_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).order('position').order('name'),
       this.db.rpc('evaluate_store_operating_state', { p_tenant_id: tenant.id, p_store_id: store.id }),
-      process.env.ONLINE_PIX_CHECKOUT_ENABLED === 'true'
+      onlinePixGlobalEnabled && configuredPixEnv
         ? this.db
             .from('payment_provider_accounts')
             .select('id')
             .eq('tenant_id', tenant.id)
             .eq('store_id', store.id)
             .eq('provider_code', 'mercado_pago')
+            .eq('environment', configuredPixEnv)
+            .eq('verified_live_mode', configuredPixEnv === 'production')
             .eq('auth_status', 'authorized')
             .eq('provider_enabled', true)
             .eq('tenant_enabled', true)
@@ -229,7 +239,7 @@ export class OrdersService {
       deliveryEnabled: settings.data.delivery_enabled,
       pickupEnabled: settings.data.pickup_enabled,
       payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled },
-      onlinePixEnabled: Boolean(settings.data.pix_enabled && mpAccount?.data?.id && process.env.ONLINE_PIX_CHECKOUT_ENABLED === 'true'),
+      onlinePixEnabled: Boolean(settings.data.pix_enabled && mpAccount?.data?.id && onlinePixGlobalEnabled),
       zones: zones.data ?? [],
       operating: publicOperating,
     };
