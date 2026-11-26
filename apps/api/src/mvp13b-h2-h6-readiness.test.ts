@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { MercadoPagoPixProvider } from './modules/payments/mercado-pago.pix.provider.js';
 import { PaymentProviderRegistry } from './modules/payments/payment-provider.registry.js';
 import { encryptPaymentSecret } from './modules/payments/payment-secrets.crypto.js';
 import {
-  isStoreEligibleForOnlinePixPilot,
-  PixPaymentsService,
-  resolveConfiguredOnlinePixEnvironment,
-} from './modules/payments/pix-payments.service.js';
+  resolveOnlinePixPilotEnvironment,
+} from './modules/payments/online-pix-pilot.policy.js';
+import { PixPaymentsService } from './modules/payments/pix-payments.service.js';
 import { OrdersService } from './modules/orders/orders.service.js';
+import { PlatformBillingService } from './modules/platform-admin/platform-billing.service.js';
 
 const KIGULA_TENANT = 'bcef8278-6f97-4771-9aca-eca443e956c7';
 const KIGULA_STORE = '0fb3ab67-2203-46b8-96d6-4b066506bfcc';
 const OTHER_TENANT = '99999999-9999-4999-8999-999999999999';
 const OTHER_STORE = '88888888-8888-4888-8888-888888888888';
+const PILOT_ENV = {
+  ONLINE_PIX_CHECKOUT_ENABLED: 'true',
+  ONLINE_PIX_ENVIRONMENT: 'production',
+  ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS: KIGULA_TENANT,
+  ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS: KIGULA_STORE,
+};
 
 function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T> | T): Promise<T> {
   const prev: Record<string, string | undefined> = {};
@@ -33,23 +39,34 @@ function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<
     });
 }
 
-test('H2–H6: resolução canônica de ambiente e política de piloto Kigula Delivery', async () => {
-  await withEnv(
-    {
-      ONLINE_PIX_ENVIRONMENT: undefined,
-      ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS: KIGULA_TENANT,
-      ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS: KIGULA_STORE,
-    },
-    () => {
-      assert.equal(resolveConfiguredOnlinePixEnvironment(), 'production');
-      assert.equal(isStoreEligibleForOnlinePixPilot(KIGULA_TENANT, KIGULA_STORE), true);
-      assert.equal(isStoreEligibleForOnlinePixPilot(OTHER_TENANT, KIGULA_STORE), false);
-      assert.equal(isStoreEligibleForOnlinePixPilot(KIGULA_TENANT, OTHER_STORE), false);
-    },
+test('H2 exige ambiente explícito, loja e tenant permitidos e chave global ligada', async () => {
+  const service = new PixPaymentsService(
+    { getAdminClient: () => assert.fail('Criação fora do piloto consultou o banco') } as any,
+    new PaymentProviderRegistry(),
   );
+  await withEnv(PILOT_ENV, async () => {
+    assert.equal(resolveOnlinePixPilotEnvironment(KIGULA_TENANT, KIGULA_STORE), 'production');
+    assert.equal(resolveOnlinePixPilotEnvironment(OTHER_TENANT, KIGULA_STORE), null);
+    assert.equal(resolveOnlinePixPilotEnvironment(KIGULA_TENANT, OTHER_STORE), null);
 
-  await withEnv({ ONLINE_PIX_ENVIRONMENT: 'invalid_env' }, () => {
-    assert.throws(() => resolveConfiguredOnlinePixEnvironment(), (err) => err instanceof ForbiddenException);
+    for (const env of [
+      { ONLINE_PIX_CHECKOUT_ENABLED: 'false' },
+      { ONLINE_PIX_ENVIRONMENT: undefined },
+      { ONLINE_PIX_ENVIRONMENT: 'invalid_env' },
+      { ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS: '' },
+      { ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS: ' , ' },
+    ]) {
+      await withEnv(env, async () => {
+        assert.equal(resolveOnlinePixPilotEnvironment(KIGULA_TENANT, KIGULA_STORE), null);
+        await assert.rejects(
+          () => service.createOnlinePixCharge(KIGULA_TENANT, KIGULA_STORE, { orderId: 'order-1' }),
+          ForbiddenException,
+        );
+      });
+    }
+    await withEnv({ ONLINE_PIX_ENVIRONMENT: 'sandbox' }, () => {
+      assert.equal(resolveOnlinePixPilotEnvironment(KIGULA_TENANT, KIGULA_STORE), 'sandbox');
+    });
   });
 });
 
@@ -57,10 +74,7 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
   await withEnv(
     {
       PAYMENTS_ENCRYPTION_KEY: `hex:${'ab'.repeat(32)}`,
-      ONLINE_PIX_CHECKOUT_ENABLED: 'true',
-      ONLINE_PIX_ENVIRONMENT: 'production',
-      ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS: KIGULA_TENANT,
-      ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS: KIGULA_STORE,
+      ...PILOT_ENV,
     },
     async () => {
       const prodTokenEnc = encryptPaymentSecret('APP_USR-prod-token', {
@@ -95,6 +109,7 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
             auth_status: 'authorized',
             verified_live_mode: true,
             external_account_id: 'seller-kigula-prod',
+            refresh_state: 'idle',
             provider_enabled: true,
             tenant_enabled: true,
             pix_enabled: true,
@@ -106,9 +121,15 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
             verified_capabilities: { pixCharge: true, nativeSplit: 'unknown' },
           },
         ],
+        store_order_settings: [{
+          tenant_id: KIGULA_TENANT,
+          store_id: KIGULA_STORE,
+          pix_enabled: true,
+        }],
         orders: [
           {
             id: 'ord-kigula-1',
+            public_token: 'public-kigula',
             tenant_id: KIGULA_TENANT,
             store_id: KIGULA_STORE,
             order_number: 101,
@@ -129,6 +150,7 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
           },
         ],
         payment_charges: [],
+        payment_refund_operations: [],
         platform_commission_rules: [
           {
             id: 'rule-1',
@@ -186,6 +208,16 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
               filters.push((r) => r[k] === v);
               return q;
             },
+            neq: (k: string, v: unknown) => {
+              filters.push((r) => r[k] != null && r[k] !== v);
+              return q;
+            },
+            not: (k: string, op: string, v: unknown) => {
+              assert.equal(op, 'is');
+              assert.equal(v, null);
+              filters.push((r) => r[k] != null);
+              return q;
+            },
             is: (k: string, v: any) => {
               filters.push((r) => (v === null ? r[k] == null : r[k] === v));
               return q;
@@ -198,6 +230,8 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
               filters.push((r) => r[k] != null && r[k] < v);
               return q;
             },
+            order: () => q,
+            limit: () => q,
             or: () => q,
             single: async () => {
               const res = await execute();
@@ -231,8 +265,10 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
       };
 
       let mpCalls = 0;
+      let pauseDuringIdentityCheck = false;
       const mockFetch = (async (url: string) => {
         if (String(url).includes('/users/me')) {
+          if (pauseDuringIdentityCheck) tables.payment_provider_accounts[1].pix_enabled = false;
           return new Response(JSON.stringify({ id: 'seller-kigula-prod', tags: [] }), { status: 200 });
         }
         if (String(url).includes('/v1/payments')) {
@@ -316,13 +352,23 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
       );
 
       // 6) checkoutConfig só expõe onlinePixEnabled=true para Kigula quando elegível e bloqueia outras lojas
-      const makeOrdersDb = (tId: string, sId: string) => ({
+      const makeOrdersDb = () => ({
         from: (table: string) => {
           const filters: Array<(r: any) => boolean> = [];
           const q: any = {
             select: () => q,
             eq: (k: string, v: any) => {
               filters.push((r) => r[k] === v);
+              return q;
+            },
+            neq: (k: string, v: unknown) => {
+              filters.push((r) => r[k] != null && r[k] !== v);
+              return q;
+            },
+            not: (k: string, op: string, v: unknown) => {
+              assert.equal(op, 'is');
+              assert.equal(v, null);
+              filters.push((r) => r[k] != null);
               return q;
             },
             order: () => q,
@@ -350,7 +396,7 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
 
       tables.payment_provider_accounts[1].emergency_blocked = false;
       const ordersKigula = new OrdersService(
-        { getAdminClient: () => makeOrdersDb(KIGULA_TENANT, KIGULA_STORE) } as any,
+        { getAdminClient: makeOrdersDb } as any,
         {} as any,
         { resolve: async () => ({ tenant: { id: KIGULA_TENANT }, store: { id: KIGULA_STORE } }) } as any,
       );
@@ -358,12 +404,183 @@ test('H2–H6: conta production autorizada coexiste com sandbox pendente, cria P
       assert.equal(cfgKigula.onlinePixEnabled, true);
 
       const ordersOther = new OrdersService(
-        { getAdminClient: () => makeOrdersDb(OTHER_TENANT, OTHER_STORE) } as any,
+        { getAdminClient: makeOrdersDb } as any,
         {} as any,
         { resolve: async () => ({ tenant: { id: OTHER_TENANT }, store: { id: OTHER_STORE } }) } as any,
       );
       const cfgOther = await ordersOther.checkoutConfig('outra', 'loja');
       assert.equal(cfgOther.onlinePixEnabled, false);
+
+      await withEnv({ ONLINE_PIX_ENVIRONMENT: 'invalid' }, async () => {
+        const config = await ordersKigula.checkoutConfig('kigula', 'matriz');
+        assert.equal(config.onlinePixEnabled, false);
+        assert.equal(config.payments.pix, true);
+      });
+
+      const productionAccount = tables.payment_provider_accounts[1];
+      productionAccount.store_id = null;
+      await assert.rejects(
+        () => svc.createOnlinePixCharge(KIGULA_TENANT, KIGULA_STORE, { orderId: 'ord-kigula-1' }),
+        ForbiddenException,
+      );
+      productionAccount.store_id = KIGULA_STORE;
+
+      const persistedCharge = tables.payment_charges[0];
+      await withEnv({ ONLINE_PIX_CHECKOUT_ENABLED: 'false' }, async () => {
+        const existing = await svc.getPublicOnlinePixCharge('public-kigula');
+        assert.equal(existing.charge?.chargeId, persistedCharge.id);
+        await assert.rejects(() => svc.createPublicOnlinePixCharge('public-kigula'), ForbiddenException);
+      });
+      persistedCharge.status = 'confirmed';
+      persistedCharge.refunded_cents = 0;
+      productionAccount.external_account_id = 'another-seller';
+      await assert.rejects(
+        () => svc.refundOnlinePixCharge(KIGULA_TENANT, KIGULA_STORE, persistedCharge.id, 'actor', { amountCents: 1000 }),
+        ConflictException,
+      );
+      assert.equal(tables.payment_refund_operations.length, 0);
+
+      persistedCharge.status = 'unknown';
+      const retry = () => svc.createOnlinePixCharge(KIGULA_TENANT, KIGULA_STORE, {
+        orderId: 'ord-kigula-1',
+        idempotencyKey: persistedCharge.idempotency_key,
+      });
+      await assert.rejects(retry, ConflictException);
+      productionAccount.external_account_id = 'seller-kigula-prod';
+      persistedCharge.creation_lease_until = null;
+      pauseDuringIdentityCheck = true;
+      await assert.rejects(retry, ForbiddenException);
+      assert.equal(mpCalls, 1);
     },
   );
+});
+
+test('Super Admin limita o piloto à conta Mercado Pago autorizada e rejeita atualização concorrente', async () => {
+  const initialAccount = {
+    id: 'pilot-account',
+    tenant_id: KIGULA_TENANT,
+    store_id: KIGULA_STORE,
+    provider_code: 'mercado_pago',
+    environment: 'production',
+    auth_status: 'authorized',
+    verified_live_mode: true,
+    emergency_blocked: false,
+    provider_enabled: false,
+    tenant_enabled: false,
+    pix_enabled: false,
+    refresh_state: 'idle',
+    external_account_id: 'seller',
+    oauth_access_token_enc: 'fixture',
+    updated_at: '2026-11-26T18:00:00.000Z',
+  };
+  let account = { ...initialAccount };
+  let auditRecorded = true;
+  let revokeBeforeUpdate = false;
+  let writeCount = 0;
+  const actions: string[] = [];
+  const db = {
+    from(table: string) {
+      assert.equal(table, 'payment_provider_accounts');
+      let patch: Partial<typeof account> | undefined;
+      const matches: Array<() => boolean> = [];
+      const query = {
+        select: () => query,
+        eq: (key: keyof typeof account, value: unknown) => {
+          matches.push(() => account[key] === value);
+          return query;
+        },
+        neq: (key: keyof typeof account, value: unknown) => {
+          matches.push(() => account[key] !== value);
+          return query;
+        },
+        not: (key: keyof typeof account, op: string, value: unknown) => {
+          assert.equal(op, 'is');
+          assert.equal(value, null);
+          matches.push(() => account[key] != null);
+          return query;
+        },
+        update: (values: Partial<typeof account>) => {
+          patch = values;
+          return query;
+        },
+        async maybeSingle() {
+          if (!matches.every((match) => match())) return { data: null, error: null };
+          if (patch) {
+            Object.assign(account, patch);
+            writeCount++;
+          }
+          return { data: { ...account }, error: null };
+        },
+      };
+      return query;
+    },
+  };
+  const service = new PlatformBillingService(
+    { getAdminClient: () => db } as any,
+    { record: async (entry: { action: string; storeId: string; correlationId?: string }) => {
+      assert.equal(entry.storeId, KIGULA_STORE);
+      actions.push(entry.action);
+      if (revokeBeforeUpdate) {
+        account.auth_status = 'revoked';
+        account.updated_at = '2026-11-26T18:00:01.000Z';
+      }
+      return { recorded: auditRecorded, correlationId: entry.correlationId ?? 'audit-id' };
+    } } as any,
+  );
+  const actor = { platformUserId: 'operator', userId: 'operator', role: 'platform_owner' } as const;
+  const enable = { providerEnabled: true, tenantEnabled: true, reason: 'Piloto autorizado' };
+  const setActivation = (input: unknown) => service.setMercadoPagoPilotActivation(actor as any, account.id, input);
+
+  await withEnv(PILOT_ENV, async () => {
+    for (const input of [
+      { ...enable, providerEnabled: 'false' },
+      { providerEnabled: false, reason: enable.reason },
+      { ...enable, reason: 123 },
+    ]) {
+      await assert.rejects(() => setActivation(input), BadRequestException);
+    }
+    for (const override of [
+      { store_id: OTHER_STORE },
+      { tenant_id: OTHER_TENANT },
+      { store_id: null },
+      { environment: 'sandbox' },
+      { provider_code: 'other_gateway' },
+    ]) {
+      account = { ...initialAccount, ...override } as typeof account;
+      await assert.rejects(() => setActivation(enable), NotFoundException);
+    }
+    assert.equal(writeCount, 0);
+    assert.deepEqual(actions, []);
+
+    account = { ...initialAccount };
+    auditRecorded = false;
+    await assert.rejects(() => setActivation(enable), ServiceUnavailableException);
+    auditRecorded = true;
+    revokeBeforeUpdate = true;
+    await assert.rejects(() => setActivation(enable), ConflictException);
+    assert.equal(account.provider_enabled, false);
+    assert.equal(writeCount, 0);
+
+    revokeBeforeUpdate = false;
+    account = { ...initialAccount };
+    const activated = await setActivation(enable);
+    assert.equal(activated.provider_enabled, true);
+    assert.equal(activated.tenant_enabled, true);
+    assert.equal(activated.pix_enabled, false);
+    assert.deepEqual(actions.slice(-2), [
+      'MERCADO_PAGO_PILOT_ACTIVATION_REQUESTED',
+      'MERCADO_PAGO_PILOT_ACTIVATION_UPDATED',
+    ]);
+
+    account.pix_enabled = true;
+    auditRecorded = false;
+    await withEnv({ ONLINE_PIX_CHECKOUT_ENABLED: 'false' }, async () => {
+      await assert.rejects(() => setActivation(enable), ForbiddenException);
+      const paused = await setActivation({ ...enable, providerEnabled: false, tenantEnabled: false });
+      assert.equal(paused.provider_enabled, false);
+      assert.equal(paused.tenant_enabled, false);
+      assert.equal(paused.pix_enabled, false);
+      assert.equal(paused.auditRecorded, false);
+    });
+  });
 });

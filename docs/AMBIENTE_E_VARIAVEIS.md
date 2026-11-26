@@ -69,10 +69,10 @@
 | `MERCADO_PAGO_WEBHOOK_SECRET` | Somente com webhooks ativos | **Segredo** | Assinatura HMAC-SHA256 `x-signature` |
 | `MERCADO_PAGO_API_BASE_URL` / `MERCADO_PAGO_AUTH_BASE_URL` | Não (padrões oficiais) | Config | Endpoints API/Auth Mercado Pago |
 | `PIX_WEBHOOK_RECOVERY_LIMIT` | Não (`50` padrão) | Config | Lote do runner de recuperação `pix-webhook-recovery.runner.ts` |
-| `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Habilita criação pública de cobranças Pix online no checkout do cardápio (fail-closed) |
-| `ONLINE_PIX_ENVIRONMENT` | Não (`production` padrão) | Config | Ambiente canônico do Pix online (`production` ou `sandbox`); sem fallback silencioso entre ambientes |
-| `ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS` | Não (vazio = todos) | Piloto / Allowlist | Lista separada por vírgula de UUIDs de tenants autorizados para Pix online (ex.: Kigula Delivery) |
-| `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS` | Não (vazio = todas) | Piloto / Allowlist | Lista separada por vírgula de UUIDs de lojas autorizadas para Pix online (ex.: loja piloto Kigula) |
+| `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Autoriza novas cobranças Pix online nas rotas pública e autenticada, dentro do piloto |
+| `ONLINE_PIX_ENVIRONMENT` | Sim para ativar o piloto | Config | Ambiente explícito `production` ou `sandbox`. Ausente ou inválido, o Pix online fica indisponível |
+| `ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS` | Sim para ativar o piloto | Piloto | UUIDs dos tenants autorizados, separados por vírgula. Lista vazia bloqueia novas cobranças |
+| `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS` | Sim para ativar o piloto | Piloto | UUIDs das lojas autorizadas, separados por vírgula. Lista vazia bloqueia novas cobranças |
 | `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED` | Não (`false` padrão) | Feature flag | Habilita solicitação/download assíncrono do Release Report oficial do Mercado Pago |
 
 ### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)

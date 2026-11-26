@@ -45,6 +45,11 @@ import {
   encryptPaymentSecret,
 } from './payment-secrets.crypto.js';
 import { pixRecoveryTestBarrier } from './pix-recovery-test-hook.js';
+import {
+  activeOnlinePixAccountQuery,
+  isOnlinePixCheckoutEnabled,
+  resolveOnlinePixPilotEnvironment,
+} from './online-pix-pilot.policy.js';
 
 export interface StartMercadoPagoOAuthInput {
   environment?: 'sandbox' | 'production';
@@ -100,35 +105,6 @@ export interface CreateOnlinePixChargeInput {
   payerEmail?: string;
   expiresInSeconds?: number;
   environment?: 'sandbox' | 'production';
-}
-
-export function resolveConfiguredOnlinePixEnvironment(): 'production' | 'sandbox' {
-  const raw = (process.env.ONLINE_PIX_ENVIRONMENT ?? '').trim().toLowerCase();
-  if (!raw || raw === 'production') return 'production';
-  if (raw === 'sandbox') return 'sandbox';
-  throw new ForbiddenException('Configuração ONLINE_PIX_ENVIRONMENT inválida (fail-closed).');
-}
-
-function parseAllowlistSet(raw: string | undefined): Set<string> | null {
-  const trimmed = (raw ?? '').trim();
-  if (!trimmed) return null;
-  const items = trimmed
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  return items.length > 0 ? new Set(items) : null;
-}
-
-export function isStoreEligibleForOnlinePixPilot(tenantId: string, storeId: string): boolean {
-  const allowedTenants = parseAllowlistSet(process.env.ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS);
-  if (allowedTenants && !allowedTenants.has(tenantId.toLowerCase())) {
-    return false;
-  }
-  const allowedStores = parseAllowlistSet(process.env.ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS);
-  if (allowedStores && !allowedStores.has(storeId.toLowerCase())) {
-    return false;
-  }
-  return true;
 }
 
 export interface RefundOnlinePixChargeInput {
@@ -206,7 +182,7 @@ export class PixPaymentsService {
     providerCode: string = PREFERRED_PAYMENT_PROVIDER_CODE,
     environment: 'sandbox' | 'production' = 'production',
   ) {
-    const account = await this.findProviderAccount(tenantId, storeId, providerCode, environment);
+    const account = await this.findExactProviderAccount(tenantId, storeId, providerCode, environment);
     const { data: latestAttempt } = await this.db
       .from('payment_oauth_attempts')
       .select('id, status, error_category, error_code, error_message, created_at, completed_at')
@@ -274,37 +250,58 @@ export class PixPaymentsService {
     input: { environment?: 'sandbox' | 'production'; pixEnabled: boolean },
   ) {
     const environment = input.environment ?? 'production';
+    if (input.pixEnabled && (
+      providerCode !== PREFERRED_PAYMENT_PROVIDER_CODE
+      || resolveOnlinePixPilotEnvironment(tenantId, storeId) !== environment
+    )) {
+      throw new ForbiddenException('Pix online indisponível para esta loja e ambiente.');
+    }
     const account = await this.findExactProviderAccount(tenantId, storeId, providerCode, environment);
     if (!account) {
       throw new NotFoundException('Conta de provedor de pagamento não encontrada para esta unidade.');
     }
-    if (this.isEmergencyBlocked(account)) {
-      throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
-    }
     if (input.pixEnabled) {
-      if (account.auth_status !== 'authorized' || !account.oauth_access_token_enc) {
+      if (this.isEmergencyBlocked(account) || !account.provider_enabled || !account.tenant_enabled) {
+        throw new ForbiddenException('A plataforma precisa liberar esta conta para habilitar o Pix online.');
+      }
+      if (account.auth_status !== 'authorized' || !account.oauth_access_token_enc || !account.external_account_id
+        || !this.isExpectedLiveMode(account, account.verified_live_mode)) {
         throw new ConflictException('Conecte e autorize a conta Mercado Pago via OAuth antes de habilitar Pix online.');
       }
       if (account.refresh_state === 'reauthorization_required') {
         throw new ConflictException('Reautorização OAuth necessária antes de habilitar Pix online.');
       }
-      if (!account.provider_enabled) {
-        throw new ForbiddenException('O provedor ainda não está liberado para operação comercial pela plataforma.');
-      }
     }
 
-    const { error } = await this.db
+    let update = this.db
       .from('payment_provider_accounts')
       .update({
-        tenant_enabled: input.pixEnabled,
         pix_enabled: input.pixEnabled,
-        updated_at: new Date().toISOString(),
+        updated_at: new Date(Math.max(Date.now(), Date.parse(account.updated_at) + 1)).toISOString(),
       })
       .eq('id', account.id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('provider_code', providerCode)
+      .eq('environment', environment);
+    if (input.pixEnabled) {
+      update = update.eq('updated_at', account.updated_at)
+        .eq('provider_enabled', true)
+        .eq('tenant_enabled', true)
+        .eq('emergency_blocked', false)
+        .eq('auth_status', 'authorized')
+        .eq('verified_live_mode', environment === 'production')
+        .neq('refresh_state', 'reauthorization_required')
+        .not('oauth_access_token_enc', 'is', null)
+        .eq('external_account_id', account.external_account_id);
+    }
+    const { data: updated, error } = await update.select('id').maybeSingle();
 
     if (error) {
-      throw new InternalServerErrorException('Falha ao atualizar configuração Pix online: ' + error.message);
+      throw new InternalServerErrorException('Falha ao atualizar configuração Pix online.');
+    }
+    if (!updated) {
+      throw new ConflictException('A configuração da conta mudou. Consulte o estado atual antes de reenviar.');
     }
 
     return this.getProviderAccountStatus(tenantId, storeId, providerCode, environment);
@@ -1069,33 +1066,28 @@ export class PixPaymentsService {
     storeId: string,
     input: CreateOnlinePixChargeInput,
   ) {
-    if (!isStoreEligibleForOnlinePixPilot(tenantId, storeId)) {
-      throw new ForbiddenException('Pagamento Pix online restrito ao piloto autorizado.');
+    const configuredEnv = resolveOnlinePixPilotEnvironment(tenantId, storeId);
+    if (!configuredEnv) {
+      throw new ForbiddenException('Pagamento Pix online indisponível para esta loja e ambiente.');
     }
-    const configuredEnv = resolveConfiguredOnlinePixEnvironment();
     if (input.environment && input.environment !== configuredEnv) {
       throw new ForbiddenException('Ambiente solicitado diverge do ambiente configurado para Pix online.');
     }
     const providerCode = PREFERRED_PAYMENT_PROVIDER_CODE;
-    const account = await this.findProviderAccount(tenantId, storeId, providerCode, configuredEnv);
+    const [accountResult, storeSettings] = await Promise.all([
+      activeOnlinePixAccountQuery(this.db, tenantId, storeId, configuredEnv, '*').maybeSingle(),
+      this.db.from('store_order_settings').select('pix_enabled')
+        .eq('tenant_id', tenantId).eq('store_id', storeId).maybeSingle(),
+    ]);
+    if (accountResult.error || storeSettings.error) {
+      throw new ServiceUnavailableException('Não foi possível verificar a disponibilidade do Pix online.');
+    }
+    const account = accountResult.data;
+    if (!account || storeSettings.data?.pix_enabled !== true) {
+      throw new ForbiddenException('Pagamento Pix online está desativado para esta loja.');
+    }
     const activation = this.extractActivation(account);
     const capabilities = this.extractCapabilities(account);
-
-    if (this.isEmergencyBlocked(account)) {
-      throw new ForbiddenException('Conta de pagamento bloqueada emergencialmente pela plataforma.');
-    }
-    if (!account || !activation.providerEnabled || !activation.tenantEnabled || !activation.pixEnabled) {
-      throw new ForbiddenException(
-        'Pagamento Pix online está desativado por política de ativação (fail-closed).',
-      );
-    }
-    if (!this.isExpectedLiveMode(account, account.verified_live_mode)) {
-      throw new ForbiddenException('Ambiente da conta de pagamento não verificado pelo provedor');
-    }
-
-    if (account.auth_status !== 'authorized' || !account.oauth_access_token_enc) {
-      throw new ConflictException('Conta do provedor Pix não está autorizada para esta unidade.');
-    }
 
     const splitStrategy = resolveSplitStrategy({ activation, capabilities });
     if (splitStrategy === 'disabled') {
@@ -1178,9 +1170,13 @@ export class PixPaymentsService {
       if (existingCharge.order_id !== order.id) throw new ConflictException('Chave vinculada a outro pedido');
       if (existingCharge.status === 'failed') throw new ConflictException('Cobrança recusada pelo provedor');
       if (!['created', 'unknown'].includes(existingCharge.status)) return existingCharge;
+      if (existingCharge.provider_account_id !== account.id
+        || existingCharge.receiving_account_id !== account.external_account_id) {
+        throw new ConflictException('A cobrança em processamento está vinculada à conta original do provedor.');
+      }
     }
 
-    const grossCents = Number(payrec.amount_cents);
+    const grossCents = Number(existingCharge?.gross_cents ?? payrec.amount_cents);
     const fullSnapshot = existingCharge?.commission_snapshot ?? await this.resolveEffectiveCommissionSnapshot(tenantId);
 
     const splitBreakdown = computePixSplit({
@@ -1191,12 +1187,11 @@ export class PixPaymentsService {
       commissionSnapshot: fullSnapshot,
     });
 
-    const dbSplitStrategy =
-      splitStrategy === 'native_split'
-        ? 'native_split'
-        : splitStrategy === 'ledger_receivable'
-          ? 'ledger_receivable'
-          : 'none';
+    const dbSplitStrategy = existingCharge?.split_strategy
+      ?? (splitStrategy === 'pix_no_commission' ? 'none' : splitStrategy);
+    if (dbSplitStrategy === 'native_split' && splitStrategy !== 'native_split') {
+      throw new ForbiddenException('Split da cobrança original não está disponível.');
+    }
 
     const { data: insertedCharge, error: insertErr } = existingCharge ? { data: existingCharge, error: null } : await this.db
       .from('payment_charges')
@@ -1239,6 +1234,16 @@ export class PixPaymentsService {
     const sellerToken = await this.getValidAccessToken(account);
     const mp = this.registry.getMercadoPagoProvider();
     await this.assertSandboxIdentity(account, sellerToken);
+    const currentAccount = await activeOnlinePixAccountQuery(this.db, tenantId, storeId, configuredEnv, 'id')
+      .eq('id', account.id)
+      .eq('external_account_id', account.external_account_id)
+      .maybeSingle();
+    if (currentAccount.error) {
+      throw new ServiceUnavailableException('Não foi possível revalidar a disponibilidade do Pix online.');
+    }
+    if (!currentAccount.data || resolveOnlinePixPilotEnvironment(tenantId, storeId) !== configuredEnv) {
+      throw new ForbiddenException('Pagamento Pix online foi desativado antes do envio da cobrança.');
+    }
     const providerResult = await mp.createPixChargeDetailed(
       {
         providerCode,
@@ -1251,8 +1256,8 @@ export class PixPaymentsService {
         idempotencyKey,
         description: insertedCharge.provider_request.description,
         commissionSnapshot: fullSnapshot,
-        ...(dbSplitStrategy === 'native_split' && splitBreakdown.platformCommissionCents > 0
-          ? { nativeSplit: { platformCommissionCents: splitBreakdown.platformCommissionCents } }
+        ...(insertedCharge.split_strategy === 'native_split' && insertedCharge.commission_cents > 0
+          ? { nativeSplit: { platformCommissionCents: Number(insertedCharge.commission_cents) } }
           : {}),
       },
       {
@@ -1616,6 +1621,26 @@ export class PixPaymentsService {
       || (!priorRefund && refundCents + Number(charge.refunded_cents) > Number(charge.gross_cents))) {
       throw new ConflictException('Valor de estorno inválido');
     }
+    const mp = this.registry.getMercadoPagoProvider();
+    if (originalProviderCode !== mp.code) {
+      throw new BadRequestException(`Provedor ${originalProviderCode} não suportado para estorno neste runtime`);
+    }
+    const { data: account } = await this.db
+      .from('payment_provider_accounts')
+      .select('*')
+      .eq('id', charge.provider_account_id)
+      .eq('tenant_id', tenantId)
+      .single();
+    if (!account || account.provider_code !== originalProviderCode
+      || (account.store_id !== null && account.store_id !== storeId)
+      || !charge.receiving_account_id || charge.receiving_account_id !== account.external_account_id) {
+      throw new ConflictException('A conta recebedora original da cobrança não está disponível para estorno.');
+    }
+    if (this.isEmergencyBlocked(account)) {
+      throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
+    }
+    if (!this.isExpectedLiveMode(account, account.verified_live_mode)) throw new ForbiddenException('Ambiente do provedor não verificado');
+
     const operationResult = priorRefund ? { data: priorRefund, error: null } : await this.db
       .from('payment_refund_operations').insert({ tenant_id: tenantId, charge_id: charge.id,
         idempotency_key: idempotencyKey, amount_cents: refundCents }).select('*').single();
@@ -1629,27 +1654,8 @@ export class PixPaymentsService {
     );
     if (!refundClaim) throw new ServiceUnavailableException('Estorno em processamento');
 
-    const { data: account } = await this.db
-      .from('payment_provider_accounts')
-      .select('*')
-      .eq('id', charge.provider_account_id)
-      .eq('tenant_id', tenantId)
-      .single();
-
-    if (!account) {
-      throw new ConflictException('Conta do provedor não encontrada para estorno');
-    }
-    if (this.isEmergencyBlocked(account)) {
-      throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
-    }
-    if (!this.isExpectedLiveMode(account, account.verified_live_mode)) throw new ForbiddenException('Ambiente do provedor não verificado');
-
     const sellerToken = await this.getValidAccessToken(account);
-    const mp = this.registry.getMercadoPagoProvider();
     await this.assertSandboxIdentity(account, sellerToken);
-    if (originalProviderCode !== mp.code) {
-      throw new BadRequestException(`Provedor ${originalProviderCode} não suportado para estorno neste runtime`);
-    }
 
     const refundRes = await mp.refundPixCharge(
       {
@@ -1866,7 +1872,7 @@ export class PixPaymentsService {
     publicToken: string,
     input: { payerEmail?: string } = {},
   ) {
-    if (process.env.ONLINE_PIX_CHECKOUT_ENABLED !== 'true') {
+    if (!isOnlinePixCheckoutEnabled()) {
       throw new ForbiddenException('Checkout Pix online está desativado por política da plataforma.');
     }
 
@@ -1882,7 +1888,7 @@ export class PixPaymentsService {
     if (order.payment_method !== 'pix') {
       throw new BadRequestException('Pedido não utiliza forma de pagamento Pix.');
     }
-    if (!isStoreEligibleForOnlinePixPilot(order.tenant_id, order.store_id)) {
+    if (!resolveOnlinePixPilotEnvironment(order.tenant_id, order.store_id)) {
       throw new ForbiddenException('Checkout Pix online não habilitado para esta loja.');
     }
 
@@ -2007,19 +2013,4 @@ export class PixPaymentsService {
     return data;
   }
 
-  private async findProviderAccount(
-    tenantId: string,
-    storeId: string,
-    providerCode: string,
-    environment: 'sandbox' | 'production',
-  ) {
-    const storeAccount = await this.findExactProviderAccount(
-      tenantId,
-      storeId,
-      providerCode,
-      environment,
-    );
-    if (storeAccount) return storeAccount;
-    return this.findExactProviderAccount(tenantId, null, providerCode, environment);
-  }
 }

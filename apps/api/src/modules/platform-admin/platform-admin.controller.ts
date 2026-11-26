@@ -326,16 +326,12 @@ export class PlatformAdminController {
   setMercadoPagoPilotActivation(
     @Req() req: any,
     @Param('accountId', ParseUUIDPipe) accountId: string,
-    @Body() body: { providerEnabled?: boolean; tenantEnabled?: boolean; reason?: string },
+    @Body() body: unknown,
   ) {
     return this.billingService.setMercadoPagoPilotActivation(
       this.actor(req),
       accountId,
-      {
-        providerEnabled: Boolean(body?.providerEnabled),
-        tenantEnabled: Boolean(body?.tenantEnabled),
-        reason: String(body?.reason ?? ''),
-      },
+      body,
       req.correlationId,
     );
   }

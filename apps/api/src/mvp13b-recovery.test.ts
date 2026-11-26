@@ -9,19 +9,25 @@ import { createChargeCommissionSnapshot, INITIAL_GLOBAL_PIX_COMMISSION_RULE } fr
 // An HTTP-boundary fault harness; database fencing is tested separately in real PostgreSQL.
 for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_account', 'wrong_seller', 'identity_unavailable', 'other_tenant', 'live_mode']) {
  test(`Pix charge recovery preserves original operation after ${fault}`, async () => {
-  const previous=process.env.PAYMENTS_ENCRYPTION_KEY;
-  const prevEnv=process.env.ONLINE_PIX_ENVIRONMENT;
-  process.env.PAYMENTS_ENCRYPTION_KEY=`hex:${'ab'.repeat(32)}`;
-  process.env.ONLINE_PIX_ENVIRONMENT='sandbox';
+  const env = {
+    PAYMENTS_ENCRYPTION_KEY: `hex:${'ab'.repeat(32)}`,
+    ONLINE_PIX_ENVIRONMENT: 'sandbox',
+    ONLINE_PIX_CHECKOUT_ENABLED: 'true',
+    ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS: 'tenant',
+    ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS: 'store',
+  };
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
   try {
    const account:any={id:'account',tenant_id:'tenant',store_id:'store',provider_code:'mercado_pago',
     environment:'sandbox',verified_live_mode:false,external_account_id:'seller',auth_status:'authorized',
-    provider_enabled:true,tenant_enabled:true,pix_enabled:true,split_enabled:false,
+    provider_enabled:true,tenant_enabled:true,pix_enabled:true,split_enabled:false,emergency_blocked:false,refresh_state:'idle',
     token_expires_at:new Date(Date.now()+3600000).toISOString(),
     oauth_access_token_enc:encryptPaymentSecret('simulated-token',{tenantId:'tenant',storeId:'store',providerCode:'mercado_pago',field:'oauth_access_token_enc'}).ciphertext};
    if(fault==='other_tenant')account.tenant_id='other-tenant';
    if(fault==='live_mode')account.verified_live_mode=true;
-   const tables:Record<string,any[]>={payment_provider_accounts:[account],orders:[{id:'order',tenant_id:'tenant',store_id:'store',
+   const tables:Record<string,any[]>={payment_provider_accounts:[account],
+    store_order_settings:[{tenant_id:'tenant',store_id:'store',pix_enabled:true}],orders:[{id:'order',tenant_id:'tenant',store_id:'store',
     order_number:1,total_cents:1000,payment_method:'pix',payment_status:'pending',operational_status:'pending'}],
     payment_records:[{id:'record',tenant_id:'tenant',order_id:'order',amount_cents:1000}],payment_charges:[]};
    let failPersist=fault==='persist_response';
@@ -39,6 +45,8 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
     };
     const q:any={select:()=>q,insert:(r:any)=>{insertion=r;return q;},update:(r:any)=>{patch=r;return q;},
      eq:(k:string,v:any)=>{filters.push(r=>r[k]===v);return q;},is:(k:string,v:any)=>{filters.push(r=>r[k]==v);return q;},
+     neq:(k:string,v:unknown)=>{filters.push(r=>r[k]!=null && r[k]!==v);return q;},
+     not:(k:string,op:string,v:unknown)=>{assert.equal(op,'is');assert.equal(v,null);filters.push(r=>r[k]!=null);return q;},
      in:(k:string,v:any[])=>{filters.push(r=>v.includes(r[k]));return q;},
      gt:(k:string,v:any)=>{filters.push(r=>r[k]>v);return q;},
      lt:(k:string,v:any)=>{filters.push(r=>r[k]!=null && r[k]<v);return q;},
@@ -85,8 +93,10 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
    assert.equal(recovered.provider_charge_id,'provider-charge');assert.equal(creates,1);
    assert.equal(new Set(bodies).size,1);
   } finally {
-   if(previous===undefined)delete process.env.PAYMENTS_ENCRYPTION_KEY;else process.env.PAYMENTS_ENCRYPTION_KEY=previous;
-   if(prevEnv===undefined)delete process.env.ONLINE_PIX_ENVIRONMENT;else process.env.ONLINE_PIX_ENVIRONMENT=prevEnv;
+   for (const [key, value] of Object.entries(previous)) {
+     if (value === undefined) delete process.env[key];
+     else process.env[key] = value;
+   }
   }
  });
 }

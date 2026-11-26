@@ -403,6 +403,23 @@ async function waitReady(fn, label) {
       `SELECT id FROM public.payment_provider_accounts WHERE tenant_id='${KIGULA_TENANT}' AND store_id='${KIGULA_STORE}' AND environment='production';`,
     );
     assert.ok(kigulaProdAccountId);
+    const kigulaSandboxAccountId = sqlScalar(
+      'h2h6_test',
+      `SELECT id FROM public.payment_provider_accounts WHERE tenant_id='${KIGULA_TENANT}' AND store_id='${KIGULA_STORE}' AND environment='sandbox';`,
+    );
+    const pilotPath = (id) => `/api/platform/finance/mercadopago/accounts/${id}/pilot-activation`;
+    const enablePilot = { providerEnabled: true, tenantEnabled: true, reason: 'H2-H6 pilot activation for Kigula' };
+
+    const invalidBooleans = await callApi(pilotPath(kigulaProdAccountId), {
+      jwt: platformJwt,
+      body: { ...enablePilot, providerEnabled: 'false' },
+    });
+    assert.equal(invalidBooleans.status, 400);
+    const wrongEnvironment = await callApi(pilotPath(kigulaSandboxAccountId), {
+      jwt: platformJwt,
+      body: enablePilot,
+    });
+    assert.equal(wrongEnvironment.status, 404);
 
     // 2) Before Super Admin pilot activation: checkoutConfig=false & charge creation=403
     const chkBefore = await callApi('/api/public/menu/kigula/matriz/checkout', { method: 'GET' });
@@ -418,13 +435,14 @@ async function waitReady(fn, label) {
     assert.equal(chgBefore.status, 403);
 
     // 3) Super Admin activates Kigula pilot account (provider_enabled + tenant_enabled), then Kigula enables Pix self-service
-    const actOn = await callApi(`/api/platform/finance/mercadopago/accounts/${kigulaProdAccountId}/pilot-activation`, {
+    const actOn = await callApi(pilotPath(kigulaProdAccountId), {
       jwt: platformJwt,
-      body: { providerEnabled: true, tenantEnabled: true, reason: 'H2-H6 pilot activation for Kigula' },
+      body: enablePilot,
     });
     assert.equal(actOn.status, 201, `Expected 201 for pilot-activation, got ${actOn.status}: ${JSON.stringify(actOn.json)}`);
     assert.equal(actOn.json.provider_enabled, true);
     assert.equal(actOn.json.tenant_enabled, true);
+    assert.equal(actOn.json.auditRecorded, true);
 
     const cfgPix = await callApi('/api/payments/online/providers/mercado_pago/configure', {
       jwt: kigulaOwnerJwt,
@@ -475,7 +493,45 @@ async function waitReady(fn, label) {
     });
     assert.equal(chgOther.status, 403);
 
-    // 6) Webhook confirmation on original production account (shadow mode: 0 ledger_entries)
+    // Pause new charges while the first payment is still pending.
+    const actOff = await callApi(pilotPath(kigulaProdAccountId), {
+      jwt: platformJwt,
+      body: { providerEnabled: false, tenantEnabled: false, reason: 'Pausa do piloto H2-H6' },
+    });
+    assert.equal(actOff.status, 201);
+    assert.equal(actOff.json.provider_enabled, false);
+    assert.equal(actOff.json.tenant_enabled, false);
+    assert.equal(actOff.json.pix_enabled, false);
+    assert.equal(actOff.json.auditRecorded, true);
+
+    const chkAfterOff = await callApi('/api/public/menu/kigula/matriz/checkout', { method: 'GET' });
+    assert.equal(chkAfterOff.json.onlinePixEnabled, false);
+    assert.equal(chkAfterOff.json.payments.pix, true);
+
+    const chgAfterOff = await callApi('/api/payments/online/pix/charges', {
+      jwt: kigulaOwnerJwt,
+      tenantId: KIGULA_TENANT,
+      storeId: KIGULA_STORE,
+      body: { orderId: KIGULA_ORDER_2, payerEmail: 'cliente2@kigula.com.br' },
+    });
+    assert.equal(chgAfterOff.status, 403);
+
+    const publicToken = sqlScalar(
+      'h2h6_test',
+      `SELECT public_token FROM public.orders WHERE id='${KIGULA_ORDER_1}';`,
+    );
+    const existing = await callApi(`/api/public/orders/${publicToken}/pix-charge`, { method: 'GET' });
+    assert.equal(existing.status, 200);
+    assert.equal(existing.json.charge?.chargeId, chg1.json.id);
+    const nextPublicToken = sqlScalar(
+      'h2h6_test',
+      `SELECT public_token FROM public.orders WHERE id='${KIGULA_ORDER_2}';`,
+    );
+    const publicAfterOff = await callApi(`/api/public/orders/${nextPublicToken}/pix-charge`, { body: {} });
+    assert.equal(publicAfterOff.status, 403);
+    assert.equal(mpPaymentCreateCount, 1);
+
+    // 6) Webhook confirmation on the original production account after pausing new charges.
     mpPaymentStatus = 'approved';
     const ts = String(Math.floor(Date.now() / 1000));
     const reqId = 'req-h2h6-1';
@@ -519,27 +575,6 @@ async function waitReady(fn, label) {
               (SELECT count(*)::text FROM public.payment_refund_receipts WHERE charge_id='${chg1.json.id}');`,
     );
     assert.equal(refundCheck, 'refunded|2');
-
-    // 8) Immediate emergency rollback via Super Admin pilot-activation
-    const actOff = await callApi(`/api/platform/finance/mercadopago/accounts/${kigulaProdAccountId}/pilot-activation`, {
-      jwt: platformJwt,
-      body: { providerEnabled: false, tenantEnabled: false, reason: 'Rollback imediato H2-H6' },
-    });
-    assert.equal(actOff.status, 201);
-    assert.equal(actOff.json.provider_enabled, false);
-    assert.equal(actOff.json.tenant_enabled, false);
-    assert.equal(actOff.json.pix_enabled, false);
-
-    const chkAfterOff = await callApi('/api/public/menu/kigula/matriz/checkout', { method: 'GET' });
-    assert.equal(chkAfterOff.json.onlinePixEnabled, false);
-
-    const chgAfterOff = await callApi('/api/payments/online/pix/charges', {
-      jwt: kigulaOwnerJwt,
-      tenantId: KIGULA_TENANT,
-      storeId: KIGULA_STORE,
-      body: { orderId: KIGULA_ORDER_2, payerEmail: 'cliente2@kigula.com.br' },
-    });
-    assert.equal(chgAfterOff.status, 403);
 
     console.log('MVP13B_H2_H6_REAL_API_TEST_PASS');
   } finally {

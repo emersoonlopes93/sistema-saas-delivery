@@ -1,6 +1,6 @@
 # Gate de homologação Mercado Pago — após o MVP-13C
 
-**Estado em 26/11/2026:** **H1 OAuth real de produção homologado** na Kigula Delivery (`tenantId: bcef8278-6f97-4771-9aca-eca443e956c7`, `storeId: 0fb3ab67-2203-46b8-96d6-4b066506bfcc`); **preparação H2–H6 concluída** na branch `fix/mercadopago-production-payment-readiness` (sem cobranças Pix reais executadas ainda).
+**Estado em 26/11/2026.** H1 OAuth real de produção homologado na Kigula Delivery (`tenantId: bcef8278-6f97-4771-9aca-eca443e956c7`, `storeId: 0fb3ab67-2203-46b8-96d6-4b066506bfcc`). O [PR #53](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/53) está em revisão técnica. H2–H6 aguardam homologação externa.
 **Base de código:** `main@ff5ceba231f287d93ff0b4e368f89156cf105eda` (PR #52 integrada, CI `45871390370` SUCCESS).
 **Banco de desenvolvimento:** Supabase Cloud DEV `zuysaglsyixtxszmrlex`, **48/48 migrations**; **Supabase self-hosted fora de escopo**.
 **Interface:** painel de conciliação Pix habilitado somente no Vercel Production do `merchant-web`; API Dokploy publicada.
@@ -9,11 +9,9 @@
 ## 1. Distinção de marcos
 
 - **Concluído e homologado (H1):** OAuth real de produção na Kigula Delivery (`auth_status=authorized`, `verified_live_mode=true`, token criptografado presente, `state` e PKCE limpos). Conta `sandbox` permanece sem homologação externa.
-- **Preparado para H2–H6 (validado em unitários + PostgreSQL 17.11/PostgREST/NestJS simulado):**
-  - Resolução canônica de ambiente (`ONLINE_PIX_ENVIRONMENT=production` por padrão, `sandbox` explícito, sem fallback silencioso);
-  - Política restrita ao piloto Kigula (`ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS=bcef8278-6f97-4771-9aca-eca443e956c7`, `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS=0fb3ab67-2203-46b8-96d6-4b066506bfcc`);
-  - Ativação e rollback imediato pelo Super Admin (`POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation`);
-  - Correção de compatibilidade PostgREST v12 no `claimLeaseWithOrNull` (sem `.or(...)` em `PATCH`) para cobrança, webhook e estorno.
+- A oferta no checkout e as novas cobranças nas rotas pública e autenticada usam o ambiente explícito e exigem a presença do tenant e da loja nas duas listas do piloto. Utilizam a conta Mercado Pago exata da unidade, com OAuth verificado e liberação administrativa.
+- A habilitação administrativa exige motivo, registro prévio de auditoria e uma atualização condicionada ao estado da conta. O lojista controla `pix_enabled` depois que o Super Admin libera provedor e tenant.
+- A cobrança em recuperação retoma a conta e o vendedor originais, e o estorno verifica a mesma identidade antes de enviar a operação. A correção PostgREST v12 em `claimLeaseWithOrNull` cobre cobrança, webhook e estorno.
 - **Ainda não comprovado externamente (H2–H6):** cobrança Pix real em produção na Kigula, webhook real, estorno parcial/total real, tarifa efetiva, liquidação, Release Report e split nativo com `application_fee`.
 - **Não autorizado neste ciclo:** liberação comercial geral para outras lojas/tenants ou ativação do ledger definitivo (`FINANCE_LEDGER_POSTING_ENABLED=true`).
 
@@ -63,15 +61,16 @@ A aprovação de H0–H6 **não ativa automaticamente Pix/split**. Ativação op
 Para executar a homologação controlada **H2–H6** exclusivamente na Kigula Delivery (após merge, deploy e autorização explícita de flags no Dokploy):
 
 1. **Variáveis de ambiente na API (Dokploy):**
-   - `ONLINE_PIX_ENVIRONMENT=production` (padrão; nunca usar `sandbox` com conta real)
+   - `ONLINE_PIX_ENVIRONMENT=production` (explícito para a conta real da Kigula)
    - `ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS=bcef8278-6f97-4771-9aca-eca443e956c7`
    - `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS=0fb3ab67-2203-46b8-96d6-4b066506bfcc`
    - `ONLINE_PIX_CHECKOUT_ENABLED=true` (somente durante a janela de homologação)
    - `FINANCE_LEDGER_POSTING_ENABLED=false` (modo sombra preservado)
 2. **Habilitação controlada da conta:**
    - Super Admin executa `POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation` com `{ "providerEnabled": true, "tenantEnabled": true, "reason": "Piloto H2-H6 Kigula" }`.
-   - Lojista (ou fluxo autenticado da Kigula) habilita Pix em `POST /api/payments/online/providers/mercado_pago/configure` com `{ "environment": "production", "pixEnabled": true }`.
-   - `nativeSplit` permanece `unknown`; toda cobrança sai com `split_strategy = 'none'` e `commission_cents = 0`.
-3. **Procedimento de Rollback Imediato (< 10 segundos):**
-   - **Via Super Admin API (sem redeploy):** chamar `POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation` com `{ "providerEnabled": false, "tenantEnabled": false, "reason": "Rollback imediato piloto H2-H6" }` (zera `pix_enabled=false` atomicamente) ou `POST /api/platform/finance/mercadopago/accounts/:accountId/emergency-block`.
-   - **Via Dokploy (kill-switch global):** definir `ONLINE_PIX_CHECKOUT_ENABLED=false` ou esvaziar `ONLINE_PIX_CHECKOUT_ALLOWED_*` e reiniciar a API.
+   - O lojista habilita Pix em `POST /api/payments/online/providers/mercado_pago/configure` com `{ "environment": "production", "pixEnabled": true }`. A modalidade Pix também precisa estar habilitada nas configurações de pedidos da loja.
+   - Durante H2/H3, verificar `nativeSplit=unknown`, `split_enabled=false`, `allow_ledger_receivable=false` e `FINANCE_LEDGER_POSTING_ENABLED=false`. As cobranças do teste devem registrar `split_strategy = 'none'` e `commission_cents = 0`.
+3. **Pausa e acompanhamento de cobranças existentes**
+   - O Super Admin chama `POST /api/platform/finance/mercadopago/accounts/:accountId/pilot-activation` com `{ "providerEnabled": false, "tenantEnabled": false, "reason": "Pausa do piloto Kigula" }`. A operação zera as três flags da conta na mesma atualização. Funciona com a chave global desligada enquanto as listas e o ambiente identificarem a conta do piloto. O campo `auditRecorded` indica a gravação do resultado da operação.
+   - Para suspender a criação em toda a API, definir `ONLINE_PIX_CHECKOUT_ENABLED=false` no Dokploy e reiniciar as instâncias. Uma lista vazia também impede novas cobranças. O bloqueio emergencial da conta continua disponível pelo endpoint dedicado.
+   - Conferir que `onlinePixEnabled` volta a `false`, que novas cobranças são rejeitadas e que pedidos com cobrança já registrada continuam consultáveis pelo token público. Acompanhar no provedor as requisições que já tinham sido enviadas no instante da pausa.

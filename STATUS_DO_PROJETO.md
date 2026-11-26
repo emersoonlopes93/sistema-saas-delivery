@@ -2,7 +2,7 @@
 
 ## ESTADO ATUAL VERIFICADO — 26/11/2026
 
-**GitHub e Branches:** `main@ff5ceba231f287d93ff0b4e368f89156cf105eda` (PRs #50, #51 e #52 integradas; CI `45871390370` SUCCESS; MVP-10.6 e Mercado Pago publicados passivamente no Dokploy e Vercel). Preparação final H2–H6 na branch `fix/mercadopago-production-payment-readiness`.
+**GitHub e Branches:** `main@ff5ceba231f287d93ff0b4e368f89156cf105eda` (PRs #50, #51 e #52 integradas; CI `45871390370` SUCCESS; MVP-10.6 e Mercado Pago publicados passivamente no Dokploy e Vercel). A preparação H2–H6 está no [PR #53](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/53), em rascunho.
 
 **MVP-15B.3 (Edição assistida com consentimento do lojista) — Publicado e Homologado em Ambiente Real HTTPS (Piloto Restrito):**
 - Código integrado na `main` (PR #46), migrations `#41` (`CEB9B35513D9FCBA9D62656D65F4DB06CDA68BF4DEFE42F6F1AF9DC9C6F3D34D`) e `#42` (`3DF5BE84940D1C2D88CA4C4665152604F36A34702541326710980003A9FB2884`) aplicadas no Supabase Cloud DEV `zuysaglsyixtxszmrlex`.
@@ -15,7 +15,7 @@
 
 **MVP-13B/C — Mercado Pago, Pix, Split e Conciliação (`main@ff5ceba2`, Migration #48 no DEV, H1 homologado e H2–H6 preparado para piloto Kigula):**
 - PR #52 integrada (`main@ff5ceba2`, CI `45871390370` verde) e **H1 OAuth real de produção homologado na Kigula Delivery** (`auth_status=authorized`, `verified_live_mode=true`, token criptografado presente, `state`/PKCE limpos; `sandbox` sem homologação externa).
-- **Preparação H2–H6 (`fix/mercadopago-production-payment-readiness`):** resolução canônica `ONLINE_PIX_ENVIRONMENT` (`production` padrão, sem fallback para `sandbox`), allowlist restrita à Kigula (`ONLINE_PIX_CHECKOUT_ALLOWED_TENANT_IDS` / `ONLINE_PIX_CHECKOUT_ALLOWED_STORE_IDS`), ativação/rollback imediato pelo Super Admin (`pilot-activation`), correção PostgREST v12 no `claimLeaseWithOrNull` e validação integrada em PostgreSQL 17.11 (`MVP13B_H2_H6_REAL_API_TEST_PASS`). **`nativeSplit` permanece `unknown`** e flags financeiras remotas permanecem desligadas até ativação controlada do piloto.
+- **Preparação H2–H6 (PR #53).** Chave global, ambiente explícito, tenant e loja autorizados são obrigatórios para novas cobranças. O Super Admin libera a conta Mercado Pago da unidade com auditoria e atualização condicionada, e o lojista pode habilitar o Pix nessa conta. Cobranças existentes continuam consultáveis durante a pausa. H2–H6 dependem de homologação externa. `nativeSplit` segue `unknown`.
 
 **MVP-10.6 — Central Financeira, Contas e Rentabilidade Multicanal (Publicado em Modo Sombra na `main@55895d86` — Hardening #46 na `fix/mvp10-6-shadow-rollout-hardening`):**
 - **Publicação Passiva Homologada:** interface, healthcheck (`{"status":"ok"}`), `45/45` migrations e modo sombra (`FINANCE_LEDGER_POSTING_ENABLED=false`, `NINE9FOOD_FINANCIAL_*=false`) confirmados no Cloud DEV (`0` transações no ledger, `0` eventos na outbox, `0` políticas habilitadas, `0` execuções de backfill).
