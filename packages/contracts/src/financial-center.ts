@@ -264,12 +264,38 @@ export interface FinanceBackfillPreviewDto {
     alreadyPostedOrigins: number;
     pendingBackfillOrigins: number;
     missingRoutingDestinations: number;
+    eligibleCourierBatches?: number;
+    eligibleDriverPayouts?: number;
+    accountsCount?: number;
+    routingRulesCount?: number;
   };
   totalsCents: {
     ordersNetRecognizedCents: number;
     payablesOutflowCents: number;
     confirmedSettlementsCents: number;
+    courierBatchesCents?: number;
+    driverPayoutsCents?: number;
   };
+  byMovementType?: Array<{
+    movementType: string;
+    originDomain: string;
+    eligibleCount: number;
+    postedCount: number;
+    pendingCount: number;
+    totalCents: number;
+  }>;
+  byAccount?: Array<{
+    accountId: string;
+    name: string;
+    canonicalType: FinancialAccountType;
+    providerCode: string | null;
+    active: boolean;
+    openingBalanceCents: number;
+    availableCents: number;
+    projectedCents: number;
+    inTransitCents: number;
+    blockedCents: number;
+  }>;
   warnings: string[];
 }
 

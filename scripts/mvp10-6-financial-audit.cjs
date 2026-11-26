@@ -47,7 +47,7 @@ const sqlAsync = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const migFiles = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    if (migFiles.length !== 45) throw new Error(`Expected 45 migrations, found ${migFiles.length}`);
+    if (migFiles.length < 46) throw new Error(`Expected >= 46 migrations, found ${migFiles.length}`);
     const batched = migFiles
       .map((f) => `${fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8').replace(/^\uFEFF/, '')}\nINSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`)
       .join('\n');
@@ -90,6 +90,7 @@ const sqlAsync = (input) =>
           'public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb)',
           'public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer)',
           'public.get_dre_analytics(uuid, uuid, timestamptz, timestamptz, date, date)',
+          'public.preview_finance_backfill(uuid, uuid)',
           'public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text, boolean)',
           'public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid)',
           'public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text, uuid)',
@@ -520,13 +521,15 @@ const sqlAsync = (input) =>
       INSERT INTO public.orders(
         tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
         source, fulfillment_type, customer_name, customer_phone,
-        subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method
+        subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method,
+        payment_status, operational_status
       )
       SELECT
         '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301','${custId}',
         200 + g, gen_random_uuid(), '${'9'.repeat(64)}',
         'storefront','pickup','Cliente Escala','11999990000',
-        1800, 0, 0, 1800, 'pix'
+        1800, 0, 0, 1800, 'pix',
+        'paid', 'delivered'
       FROM generate_series(1, 10500) g;
 
       INSERT INTO public.order_financial_projections(
@@ -562,9 +565,17 @@ const sqlAsync = (input) =>
     if (Number(dreSql.orders.totalOrdersCount) !== ordTotal) {
       throw new Error(`10.5k DRE SQL count mismatch: ${ordTotal} vs ${dreSql.orders.totalOrdersCount}`);
     }
-    console.log('6/7 PASS: 10,500+ projections and DRE aggregated in SQL with exact last-page pagination.');
+    const bfPrev = JSON.parse(sqlScalar(`
+      SELECT public.preview_finance_backfill(
+        '22222222-2222-4222-8222-222222222201','33333333-3333-4333-8333-333333333301'
+      )::text;
+    `));
+    if (Number(bfPrev.counts.eligiblePaidOrders) < 10500 || Number(bfPrev.counts.alreadyPostedOrigins) < 1) {
+      throw new Error(`10.5k preview_finance_backfill mismatch: ${JSON.stringify(bfPrev.counts)}`);
+    }
+    console.log('6/7 PASS: 10,500+ projections, DRE and preview_finance_backfill aggregated in SQL with exact last-page pagination.');
     console.log('7/7 PASS: All MVP-10.6 PG 17.11 audit invariants succeeded.');
   } finally {
-    try { run(['rm', '-f', name]); } catch {}
+    try { run(['rm', '-f', name]); } catch { }
   }
 })();

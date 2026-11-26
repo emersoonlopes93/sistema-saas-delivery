@@ -82,7 +82,7 @@ function mapRpcError(error: { message?: string; code?: string }): never {
 
 @Injectable()
 export class FinanceService {
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(private readonly supabase: SupabaseService) { }
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -758,7 +758,7 @@ export class FinanceService {
           // - `price.real_price -> expected_payout_cents` sem comprovação não entra em `pendingAmountCents`.
           const extSnapshot =
             order.external_financial_snapshot &&
-            typeof order.external_financial_snapshot === 'object'
+              typeof order.external_financial_snapshot === 'object'
               ? (order.external_financial_snapshot as Record<string, any>)
               : null;
           const provenance =
@@ -772,17 +772,17 @@ export class FinanceService {
             confirmedSource === 'official_statement_import';
           const verifiedConfirmedPayoutCents =
             typeof order.confirmed_payout_cents === 'number' &&
-            Number.isFinite(order.confirmed_payout_cents) &&
-            isConfirmedSourceTrusted
+              Number.isFinite(order.confirmed_payout_cents) &&
+              isConfirmedSourceTrusted
               ? order.confirmed_payout_cents
               : null;
 
           const demonstratedFromRow =
             typeof (order as any).demonstrated_payout_cents === 'number' &&
-            Number.isFinite((order as any).demonstrated_payout_cents)
+              Number.isFinite((order as any).demonstrated_payout_cents)
               ? (order as any).demonstrated_payout_cents
               : typeof extSnapshot?.demonstratedPayoutCents === 'number' &&
-                  Number.isFinite(extSnapshot.demonstratedPayoutCents)
+                Number.isFinite(extSnapshot.demonstratedPayoutCents)
                 ? extSnapshot.demonstratedPayoutCents
                 : null;
 
@@ -797,8 +797,8 @@ export class FinanceService {
           const trustedPendingPayoutCents =
             demonstratedFromRow ??
             (!hasUnverifiedRealPriceOnly &&
-            typeof order.expected_payout_cents === 'number' &&
-            Number.isFinite(order.expected_payout_cents)
+              typeof order.expected_payout_cents === 'number' &&
+              Number.isFinite(order.expected_payout_cents)
               ? order.expected_payout_cents
               : null);
 
@@ -1499,16 +1499,16 @@ export class FinanceService {
       const proj = projByOrderId.get(String(order.id));
       const orderGross =
         proj &&
-        proj.financial_state === 'known' &&
-        proj.effective_gross_sale_cents !== null &&
-        proj.effective_gross_sale_cents !== undefined
+          proj.financial_state === 'known' &&
+          proj.effective_gross_sale_cents !== null &&
+          proj.effective_gross_sale_cents !== undefined
           ? Number(proj.effective_gross_sale_cents)
           : (order.subtotal_cents ?? 0) + (order.delivery_fee_cents ?? 0);
       const orderDiscount =
         proj && proj.merchant_discounts_cents !== null && proj.merchant_discounts_cents !== undefined
           ? Number(proj.merchant_discounts_cents)
           : (order as any).merchant_funded_discount_cents !== null &&
-              (order as any).merchant_funded_discount_cents !== undefined
+            (order as any).merchant_funded_discount_cents !== undefined
             ? Number((order as any).merchant_funded_discount_cents)
             : (order.discount_cents ?? 0);
       grossRevenueCents += orderGross;
@@ -1532,8 +1532,8 @@ export class FinanceService {
           hasCanonicalProj && proj.commission_cents !== null && proj.commission_cents !== undefined
             ? Math.abs(Number(proj.commission_cents))
             : Math.abs(
-                Number((order as any).platform_commission_cents ?? (order as any).platform_fee_cents ?? 0),
-              );
+              Number((order as any).platform_commission_cents ?? (order as any).platform_fee_cents ?? 0),
+            );
         const payFee =
           hasCanonicalProj && proj.payment_fees_cents !== null && proj.payment_fees_cents !== undefined
             ? Math.abs(Number(proj.payment_fees_cents))
@@ -1941,8 +1941,8 @@ export class FinanceService {
       }
       const collectibleCents =
         (po as any).collection_responsibility === 'merchant' &&
-        (po as any).amount_to_collect_cents !== null &&
-        (po as any).amount_to_collect_cents !== undefined
+          (po as any).amount_to_collect_cents !== null &&
+          (po as any).amount_to_collect_cents !== undefined
           ? Number((po as any).amount_to_collect_cents)
           : po.total_cents;
       expectedInflowsCents += collectibleCents;

@@ -711,90 +711,70 @@ export class FinanceLedgerService {
     actorUserId?: string,
     recordRun = false,
   ): Promise<FinanceBackfillPreviewDto> {
-    const [
-      { data: paidOrders },
-      { data: paidPayables },
-      { data: confirmedSettlements },
-      { data: postedOrigins },
-      { count: openRoutingIssuesCount },
-    ] = await Promise.all([
-      this.db
-        .from('orders')
-        .select('id,total_cents,platform_net_cents')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('payment_status', 'paid')
-        .neq('operational_status', 'canceled'),
-      this.db
-        .from('finance_payable_settlements')
-        .select('id,amount_cents')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId),
-      this.db
-        .from('marketplace_financial_settlement_confirmations')
-        .select('id,confirmed_amount_cents')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId),
-      this.db
-        .from('finance_ledger_transactions')
-        .select('origin_domain,origin_entity_id')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId),
-      this.db
-        .from('finance_routing_issues')
-        .select('id', { count: 'exact', head: true })
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('status', 'open'),
-    ]);
+    const { data: sqlPreview, error: rpcErr } = await this.db.rpc('preview_finance_backfill', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+    });
 
-    const postedSet = new Set(
-      (postedOrigins ?? []).map((r: any) => `${String(r.origin_domain)}:${String(r.origin_entity_id)}`),
-    );
-    const eligiblePaidOrders = (paidOrders ?? []).length;
-    const eligiblePayables = (paidPayables ?? []).length;
-    const eligibleConfirmedSettlements = (confirmedSettlements ?? []).length;
+    if (rpcErr || !sqlPreview || typeof sqlPreview !== 'object') {
+      throw new InternalServerErrorException(
+        `Falha fail-closed ao gerar preview de backfill financeiro: ${rpcErr?.message ?? 'resposta vazia'}`,
+      );
+    }
 
-    const alreadyPostedOrigins = postedSet.size;
-    const totalEligible =
-      eligiblePaidOrders + eligiblePayables + eligibleConfirmedSettlements;
-    const pendingBackfillOrigins = Math.max(0, totalEligible - alreadyPostedOrigins);
+    const raw = sqlPreview as Record<string, any>;
+    const counts = (raw.counts ?? {}) as Record<string, any>;
+    const totals = (raw.totalsCents ?? {}) as Record<string, any>;
+    const routingRulesCount = Number(counts.routingRulesCount ?? 0);
+    const accountsCount = Number(counts.accountsCount ?? 0);
+    const missingRoutingDestinations = Number(counts.missingRoutingDestinations ?? 0);
+
+    const warnings: string[] = [
+      'Saldos iniciais não são inventados automaticamente; informe o saldo inicial auditado em cada conta na data de corte antes da virada definitiva.',
+      'Valores de pedidos utilizam exclusivamente projeções financeiras canônicas (order_financial_projections) com financial_state=known.',
+      ...(accountsCount === 0
+        ? ['Nenhuma conta financeira ativa cadastrada na loja.']
+        : []),
+      ...(routingRulesCount === 0
+        ? ['Nenhuma regra de roteamento (finance_receipt_routing_rules) configurada na loja; defina os destinos antes de habilitar o ledger.']
+        : []),
+      ...(missingRoutingDestinations > 0
+        ? [`Existem ${missingRoutingDestinations} pendência(s) de roteamento financeiro em aberto.`]
+        : []),
+      ...((await this.isStorePostingEnabled(tenantId, storeId))
+        ? []
+        : ['Posting automático do ledger permanece DESLIGADO (modo sombra fail-closed) até habilitação explícita.']),
+    ];
 
     const preview: FinanceBackfillPreviewDto = {
-      ledgerPostingEnabled: isFinanceLedgerPostingEnabled(),
+      ledgerPostingEnabled: await this.isStorePostingEnabled(tenantId, storeId),
       generatedAt: new Date().toISOString(),
       counts: {
-        eligiblePaidOrders,
-        eligiblePayables,
-        eligibleConfirmedSettlements,
-        alreadyPostedOrigins,
-        pendingBackfillOrigins,
-        missingRoutingDestinations: Number(openRoutingIssuesCount ?? 0),
+        eligiblePaidOrders: Number(counts.eligiblePaidOrders ?? 0),
+        eligiblePayables: Number(counts.eligiblePayables ?? 0),
+        eligibleConfirmedSettlements: Number(counts.eligibleConfirmedSettlements ?? 0),
+        eligibleCourierBatches: Number(counts.eligibleCourierBatches ?? 0),
+        eligibleDriverPayouts: Number(counts.eligibleDriverPayouts ?? 0),
+        alreadyPostedOrigins: Number(counts.alreadyPostedOrigins ?? 0),
+        pendingBackfillOrigins: Number(counts.pendingBackfillOrigins ?? 0),
+        missingRoutingDestinations,
+        accountsCount,
+        routingRulesCount,
       },
       totalsCents: {
-        ordersNetRecognizedCents: (paidOrders ?? []).reduce(
-          (acc: number, o: any) => acc + Number(o.platform_net_cents ?? o.total_cents ?? 0),
-          0,
-        ),
-        payablesOutflowCents: (paidPayables ?? []).reduce(
-          (acc: number, p: any) => acc + Number(p.amount_cents ?? 0),
-          0,
-        ),
-        confirmedSettlementsCents: (confirmedSettlements ?? []).reduce(
-          (acc: number, s: any) => acc + Number(s.confirmed_amount_cents ?? 0),
-          0,
-        ),
+        ordersNetRecognizedCents: Number(totals.ordersNetRecognizedCents ?? 0),
+        payablesOutflowCents: Number(totals.payablesOutflowCents ?? 0),
+        confirmedSettlementsCents: Number(totals.confirmedSettlementsCents ?? 0),
+        courierBatchesCents: Number(totals.courierBatchesCents ?? 0),
+        driverPayoutsCents: Number(totals.driverPayoutsCents ?? 0),
       },
-      warnings: [
-        'Saldos iniciais não são inventados automaticamente; informe o saldo inicial auditado em cada conta antes da virada definitiva.',
-        ...(isFinanceLedgerPostingEnabled()
-          ? []
-          : ['Posting automático do ledger permanece DESLIGADO (FINANCE_LEDGER_POSTING_ENABLED=false) para validação em modo sombra.']),
-      ],
+      byMovementType: Array.isArray(raw.byMovementType) ? raw.byMovementType : [],
+      byAccount: Array.isArray(raw.byAccount) ? raw.byAccount : [],
+      warnings,
     };
 
     if (recordRun) {
-      await this.db.from('finance_backfill_runs').insert({
+      const { error: runErr } = await this.db.from('finance_backfill_runs').insert({
         tenant_id: tenantId,
         store_id: storeId,
         mode: 'shadow_reconcile',
@@ -803,6 +783,11 @@ export class FinanceLedgerService {
         warnings_json: preview.warnings,
         actor_user_id: actorUserId ?? null,
       });
+      if (runErr) {
+        throw new InternalServerErrorException(
+          `Preview gerado, mas falha ao persistir auditoria em finance_backfill_runs: ${runErr.message}`,
+        );
+      }
     }
 
     return preview;

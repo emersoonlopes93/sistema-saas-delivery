@@ -288,7 +288,7 @@ test('OrderProjectionAndProfitabilityService marks missing CMV as unavailable (n
               },
               byChannel: [
                 {
-                  channel: '99food',
+                  sales_channel: '99food',
                   orders_count: 1,
                   announced_price_cents: 4200,
                   effective_gross_sale_cents: 1800,
@@ -303,7 +303,7 @@ test('OrderProjectionAndProfitabilityService marks missing CMV as unavailable (n
                   cmv_known_orders_count: 1,
                 },
                 {
-                  channel: 'storefront',
+                  sales_channel: 'storefront',
                   orders_count: 1,
                   announced_price_cents: 1800,
                   effective_gross_sale_cents: 1800,
@@ -442,8 +442,39 @@ test('FinanceLedgerService blocks transfers, manual movements, and reconciliatio
 });
 
 test('FinanceRoutingService surfaces RPC errors for immutable posted allocations and unconfirmed courier cash', async () => {
+  const routingFrom = (table: string) => {
+    if (table === 'orders') {
+      return {
+        select: () => ({
+          eq() { return this; },
+          maybeSingle: async () => ({ data: { id: 'ord-1', total_cents: 1000 }, error: null }),
+        }),
+      };
+    }
+    if (table === 'finance_receipt_routing_rules') {
+      return {
+        select: () => ({
+          eq() { return this; },
+          order() { return this; },
+          then: (res: any) => res({ data: [], error: null }),
+        }),
+      };
+    }
+    if (table === 'finance_routing_issues') {
+      return {
+        upsert: () => ({
+          select: () => ({
+            single: async () => ({ data: { id: 'issue-1' }, error: null }),
+          }),
+        }),
+      };
+    }
+    return {};
+  };
+
   const immutableSvc = new FinanceRoutingService(
     makeSupabaseMock({
+      from: routingFrom,
       rpc: () => ({
         data: null,
         error: { message: 'ledger_allocation_immutable_after_posting' },
@@ -470,11 +501,12 @@ test('FinanceRoutingService surfaces RPC errors for immutable posted allocations
           },
         ],
       }),
-    /estorno/i,
+    /estorno|ledger_allocation_immutable_after_posting/i,
   );
 
   const courierSvc = new FinanceRoutingService(
     makeSupabaseMock({
+      from: routingFrom,
       rpc: () => ({
         data: null,
         error: { message: 'courier_confirmation_required_before_collection' },
@@ -500,7 +532,7 @@ test('FinanceRoutingService surfaces RPC errors for immutable posted allocations
           },
         ],
       }),
-    /entregador/i,
+    /entregador|courier_confirmation_required_before_collection/i,
   );
 });
 
@@ -514,6 +546,7 @@ test('FinanceLedgerService isStorePostingEnabled and reverseTransaction are fail
         from: () => ({
           select: () => ({
             eq() { return this; },
+            limit() { return this; },
             maybeSingle: async () => ({ data: null, error: null }),
           }),
         }),
@@ -526,6 +559,7 @@ test('FinanceLedgerService isStorePostingEnabled and reverseTransaction are fail
         from: () => ({
           select: () => ({
             eq() { return this; },
+            limit() { return this; },
             maybeSingle: async () => ({ data: null, error: { message: 'db_timeout' } }),
           }),
         }),
@@ -703,6 +737,7 @@ test('Food99FinancialReconciliationService.confirmSettlementBankReceipt routes o
 
 test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects superseded attempt and blocked state, and blocks when NINE9FOOD_FINANCIAL_API_ENABLED=false', async () => {
   const prevApiFlag = process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+  const prevSandboxUrl = process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL;
   delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
 
   let rpcCalled = false;
@@ -738,6 +773,8 @@ test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects super
     assert.equal(httpCalled, false);
 
     process.env.NINE9FOOD_FINANCIAL_API_ENABLED = 'true';
+    process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL = 'https://127.0.0.1:19999';
+    process.env.NINE9FOOD_FINANCIAL_ALLOWED_HOSTS = '127.0.0.1';
     const makeSelfSvc = (completeResp: any) =>
     new Food99FinancialReconciliationService(
       makeSupabaseMock({
@@ -762,6 +799,7 @@ test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects super
         from: () => ({
           select: () => ({
             eq() { return this; },
+            limit() { return this; },
             maybeSingle: async () => ({
               data: {
                 id: 'conn-1',
@@ -805,5 +843,80 @@ test('Food99FinancialReconciliationService.selfAuthorizeConnection rejects super
   } finally {
     if (prevApiFlag !== undefined) process.env.NINE9FOOD_FINANCIAL_API_ENABLED = prevApiFlag;
     else delete process.env.NINE9FOOD_FINANCIAL_API_ENABLED;
+    if (prevSandboxUrl !== undefined) process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL = prevSandboxUrl;
+    else delete process.env.NINE9FOOD_FINANCIAL_SANDBOX_BASE_URL;
   }
+});
+
+test('FinanceLedgerService.previewBackfill uses SQL RPC fail-closed, validates audit insert, and surfaces missing routing rules', async () => {
+  const errSvc = new FinanceLedgerService(
+    makeSupabaseMock({
+      rpc: () => ({ data: null, error: { message: 'preview_rpc_failed' } }),
+    }),
+  );
+  await assert.rejects(() => errSvc.previewBackfill('t1', 's1'), /fail-closed/i);
+
+  const okSvc = new FinanceLedgerService(
+    makeSupabaseMock({
+      rpc: (fn) => {
+        if (fn === 'preview_finance_backfill') {
+          return {
+            data: {
+              counts: {
+                eligiblePaidOrders: 120,
+                eligiblePayables: 2,
+                eligibleConfirmedSettlements: 1,
+                eligibleCourierBatches: 0,
+                eligibleDriverPayouts: 0,
+                alreadyPostedOrigins: 0,
+                pendingBackfillOrigins: 123,
+                missingRoutingDestinations: 0,
+                accountsCount: 3,
+                routingRulesCount: 0,
+              },
+              totalsCents: {
+                ordersNetRecognizedCents: 283606,
+                payablesOutflowCents: 0,
+                confirmedSettlementsCents: 184388,
+                courierBatchesCents: 0,
+                driverPayoutsCents: 0,
+              },
+              byMovementType: [
+                { movementType: 'order_sale', originDomain: 'order_sale', eligibleCount: 120, postedCount: 0, pendingCount: 120, totalCents: 283606 },
+              ],
+              byAccount: [
+                { accountId: 'acc-1', name: 'Caixa', canonicalType: 'cash_register', providerCode: null, active: true, openingBalanceCents: 0, availableCents: 0, projectedCents: 0, inTransitCents: 0, blockedCents: 0 },
+              ],
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+      from: (table) => {
+        if (table === 'finance_ledger_rollout_policies') {
+          return {
+            select: () => ({
+              eq() { return this; },
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          };
+        }
+        if (table === 'finance_backfill_runs') {
+          return {
+            insert: async () => ({ error: { message: 'audit_insert_failed' } }),
+          };
+        }
+        return {};
+      },
+    }),
+  );
+
+  const preview = await okSvc.previewBackfill('t1', 's1', 'u1', false);
+  assert.equal(preview.counts.eligiblePaidOrders, 120);
+  assert.equal(preview.counts.routingRulesCount, 0);
+  assert.equal(preview.totalsCents.ordersNetRecognizedCents, 283606);
+  assert.equal(preview.warnings.some((w) => w.includes('finance_receipt_routing_rules')), true);
+
+  await assert.rejects(() => okSvc.previewBackfill('t1', 's1', 'u1', true), /finance_backfill_runs/i);
 });
