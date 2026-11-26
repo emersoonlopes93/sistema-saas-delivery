@@ -604,15 +604,29 @@ export class PixPaymentsService {
       throw new ConflictException('Pedido já possui pagamento finalizado');
     }
 
-    const { data: payrec, error: payrecErr } = await this.db
+    let { data: payrec } = await this.db
       .from('payment_records')
       .select('id, amount_cents, status, method')
       .eq('tenant_id', tenantId)
       .eq('order_id', order.id)
-      .single();
+      .maybeSingle();
 
-    if (payrecErr || !payrec) {
-      throw new NotFoundException('Registro de pagamento do pedido não encontrado');
+    if (!payrec) {
+      const { data: createdPayrec, error: createPayrecErr } = await this.db
+        .from('payment_records')
+        .insert({
+          tenant_id: tenantId,
+          order_id: order.id,
+          method: 'pix',
+          status: 'pending',
+          amount_cents: Number(order.total_cents),
+        })
+        .select('id, amount_cents, status, method')
+        .single();
+      if (createPayrecErr || !createdPayrec) {
+        throw new NotFoundException('Registro de pagamento do pedido não encontrado');
+      }
+      payrec = createdPayrec;
     }
 
     const idempotencyKey =
@@ -740,6 +754,36 @@ export class PixPaymentsService {
 
     if (updErr) {
       throw new InternalServerErrorException('Falha ao atualizar cobrança Pix: ' + updErr.message);
+    }
+
+    if (providerResult.value.rawStatus.toLowerCase() === 'approved') {
+      const { error: confirmErr } = await this.db.rpc('confirm_online_pix_charge', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_charge_id: insertedCharge.id,
+        p_provider_charge_id: providerResult.value.charge.providerChargeId,
+        p_amount_cents: grossCents,
+        p_provider_status: 'approved',
+        p_provider_status_detail: providerResult.value.rawStatusDetail,
+        p_confirmed_at: new Date().toISOString(),
+        p_allow_late_confirmation: false,
+        p_commission_entry_type: dbSplitStrategy === 'none' ? 'accrued' : 'accrued',
+      });
+      if (confirmErr) {
+        throw new ServiceUnavailableException('Falha ao confirmar cobrança já aprovada: ' + confirmErr.message);
+      }
+      if (this.financeBridge) {
+        await this.financeBridge.onPixChargeConfirmed({
+          tenantId,
+          storeId,
+          chargeId: insertedCharge.id,
+          orderId: order.id,
+          grossCents,
+          commissionCents: Number(updatedCharge?.commission_cents ?? splitBreakdown.platformCommissionCents ?? 0),
+          providerCode,
+          confirmedAt: new Date().toISOString(),
+        });
+      }
     }
 
     return updatedCharge;
@@ -883,22 +927,38 @@ export class PixPaymentsService {
 
     const rawStatus = lookup.value.rawStatus.toLowerCase();
 
-    const { error: finishError } = await this.db.rpc('apply_online_pix_event', {
+    const { error: finishError } = await this.db.rpc('apply_online_pix_event_with_outbox', {
       p_event_id: eventRow.id, p_token: leaseToken, p_action: 'processed',
       p_payload: { status: rawStatus, amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds },
     });
     if (finishError) throw new ServiceUnavailableException('Conclusão financeira não persistida ou tentativa obsoleta');
 
-    if (rawStatus === 'approved' && this.financeBridge) {
-      await this.financeBridge.onPixChargeConfirmed({
-        tenantId: charge.tenant_id,
-        storeId: charge.store_id,
-        chargeId: charge.id,
-        orderId: charge.order_id,
-        grossCents: Number(charge.gross_cents),
-        providerCode: charge.provider_code,
-        confirmedAt: new Date().toISOString(),
-      });
+    if (this.financeBridge) {
+      if (rawStatus === 'approved') {
+        await this.financeBridge.onPixChargeConfirmed({
+          tenantId: charge.tenant_id,
+          storeId: charge.store_id,
+          chargeId: charge.id,
+          orderId: charge.order_id,
+          grossCents: Number(charge.gross_cents),
+          commissionCents: Number(charge.commission_cents ?? 0),
+          providerCode: charge.provider_code,
+          confirmedAt: new Date().toISOString(),
+        });
+      }
+      for (const ref of lookup.value.refunds) {
+        if (ref.status.toLowerCase() === 'approved' && ref.amountCents > 0) {
+          await this.financeBridge.onPixChargeRefunded({
+            tenantId: charge.tenant_id,
+            storeId: charge.store_id,
+            chargeId: charge.id,
+            providerRefundId: ref.id,
+            refundDeltaCents: ref.amountCents,
+            refundedAt: new Date().toISOString(),
+            providerCode: charge.provider_code,
+          });
+        }
+      }
     }
 
     return {
@@ -946,9 +1006,37 @@ export class PixPaymentsService {
           await this.quarantineEvent(claim.eventId, claim.leaseToken, 'recovery_authoritative_identity_mismatch'); results.quarantined++; continue;
         }
         await pixRecoveryTestBarrier('before-financial-rpc');
-        const { error: finishError } = await this.db.rpc('apply_online_pix_event', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: 'processed',
-          p_payload: { status: lookup.value.rawStatus.toLowerCase(), amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds } });
+        const recStatus = lookup.value.rawStatus.toLowerCase();
+        const { error: finishError } = await this.db.rpc('apply_online_pix_event_with_outbox', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: 'processed',
+          p_payload: { status: recStatus, amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds } });
         if (finishError) throw new Error('recovery_financial_persist_failed');
+        if (this.financeBridge) {
+          if (recStatus === 'approved') {
+            await this.financeBridge.onPixChargeConfirmed({
+              tenantId: charge.tenant_id,
+              storeId: charge.store_id,
+              chargeId: charge.id,
+              orderId: charge.order_id,
+              grossCents: Number(charge.gross_cents),
+              commissionCents: Number(charge.commission_cents ?? 0),
+              providerCode: charge.provider_code,
+              confirmedAt: new Date().toISOString(),
+            });
+          }
+          for (const ref of lookup.value.refunds) {
+            if (ref.status.toLowerCase() === 'approved' && ref.amountCents > 0) {
+              await this.financeBridge.onPixChargeRefunded({
+                tenantId: charge.tenant_id,
+                storeId: charge.store_id,
+                chargeId: charge.id,
+                providerRefundId: ref.id,
+                refundDeltaCents: ref.amountCents,
+                refundedAt: new Date().toISOString(),
+                providerCode: charge.provider_code,
+              });
+            }
+          }
+        }
         await pixRecoveryTestBarrier('after-financial-rpc');
         results.processed++;
       } catch (cause) {
@@ -1054,7 +1142,7 @@ export class PixPaymentsService {
       throw new ServiceUnavailableException(refundRes.error.message);
     }
 
-    const { data: rpcData, error: rpcErr } = await this.db.rpc('complete_online_pix_refund', {
+    const { data: rpcData, error: rpcErr } = await this.db.rpc('complete_online_pix_refund_with_outbox', {
       p_operation_id: operationResult.data.id,
       p_tenant_id: tenantId,
       p_provider_refund_id: refundRes.value.providerRefundId,
@@ -1064,6 +1152,18 @@ export class PixPaymentsService {
 
     if (rpcErr) {
       throw new ConflictException('Falha ao registrar estorno local: ' + rpcErr.message);
+    }
+
+    if (this.financeBridge) {
+      await this.financeBridge.onPixChargeRefunded({
+        tenantId,
+        storeId,
+        chargeId: charge.id,
+        providerRefundId: refundRes.value.providerRefundId,
+        refundDeltaCents: refundRes.value.amountCents,
+        refundedAt: new Date().toISOString(),
+        providerCode: originalProviderCode,
+      });
     }
 
     return rpcData;
@@ -1244,7 +1344,7 @@ export class PixPaymentsService {
 
     const { data: order, error: orderErr } = await this.db
       .from('orders')
-      .select('id, tenant_id, store_id, order_number, total_cents, payment_method, payment_status, operational_status, customer_email')
+      .select('id, tenant_id, store_id, order_number, total_cents, payment_method, payment_status, operational_status')
       .eq('public_token', publicToken)
       .maybeSingle();
 
@@ -1262,9 +1362,7 @@ export class PixPaymentsService {
 
     const payerEmail =
       input.payerEmail?.trim() ||
-      (typeof order.customer_email === 'string' && order.customer_email.includes('@')
-        ? order.customer_email
-        : `pedido.${String(order.order_number)}@clientes.pedehub.local`);
+      `pedido.${String(order.order_number)}@clientes.pedehub.local`;
 
     await this.createOnlinePixCharge(order.tenant_id, order.store_id, {
       orderId: order.id,
@@ -1301,9 +1399,6 @@ export class PixPaymentsService {
     if (accErr || !account) {
       throw new NotFoundException('Conta do provedor não encontrada.');
     }
-    if (this.isEmergencyBlocked(account)) {
-      throw new ForbiddenException('Conta bloqueada emergencialmente pela plataforma.');
-    }
 
     const token = await this.getValidAccessToken(account);
     await this.assertSandboxIdentity(account, token);
@@ -1311,6 +1406,40 @@ export class PixPaymentsService {
     const lookup = await mp.getPixChargeDetailed(charge.provider_charge_id, { sellerAccessToken: token });
     if (!lookup.ok) {
       throw new ServiceUnavailableException(lookup.error.message);
+    }
+
+    const rawStatus = lookup.value.rawStatus.toLowerCase();
+    if (rawStatus === 'approved' && ['created', 'pending', 'unknown', 'expired'].includes(charge.status)) {
+      const { error: confErr } = await this.db.rpc('confirm_online_pix_charge', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_charge_id: charge.id,
+        p_provider_charge_id: charge.provider_charge_id,
+        p_amount_cents: Number(charge.gross_cents),
+        p_provider_status: 'approved',
+        p_provider_status_detail: lookup.value.rawStatusDetail,
+        p_confirmed_at: new Date().toISOString(),
+        p_allow_late_confirmation: charge.status === 'expired',
+        p_commission_entry_type: 'accrued',
+      });
+      if (confErr) {
+        throw new ServiceUnavailableException('Falha ao confirmar cobrança na sincronização: ' + confErr.message);
+      }
+      if (this.financeBridge) {
+        await this.financeBridge.onPixChargeConfirmed({
+          tenantId,
+          storeId,
+          chargeId: charge.id,
+          orderId: charge.order_id,
+          grossCents: Number(charge.gross_cents),
+          commissionCents: Number(charge.commission_cents ?? 0),
+          providerCode: charge.provider_code,
+          confirmedAt: new Date().toISOString(),
+        });
+      }
+    }
+    if (this.financeBridge) {
+      await this.financeBridge.processPendingSyncTasks(tenantId, storeId);
     }
 
     return {

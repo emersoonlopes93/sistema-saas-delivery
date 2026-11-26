@@ -167,15 +167,54 @@ test('MVP-13B/C: createPublicOnlinePixCharge falha fechado quando ONLINE_PIX_CHE
   }
 });
 
-test('MVP-13B/C: MercadoPagoFinanceBridgeService respeita shadow mode e enfileira outbox quando habilitado', async () => {
+test('MVP-13B/C: MercadoPagoFinanceBridgeService respeita shadow mode e enfileira partidas dobradas canônicas quando habilitado', async () => {
   const insertedOutbox: any[] = [];
-  const fakeDb = {
-    from: (table: string) => ({
-      upsert: async (row: any) => {
-        if (table === 'finance_ledger_outbox') insertedOutbox.push(row);
-        return { error: null };
-      },
-    }),
+  const chargeUpdates: any[] = [];
+  let chargeRow: Record<string, any> = {
+    receivable_account_id: null,
+    wallet_account_id: null,
+    gross_cents: 5000,
+    commission_cents: 20,
+    settled_at: null,
+  };
+  const fakeDb: any = {
+    from: (table: string) => {
+      if (table === 'payment_charges') {
+        const q: any = {
+          select: () => q,
+          eq: () => q,
+          maybeSingle: async () => ({ data: chargeRow, error: null }),
+          update: (vals: any) => {
+            chargeUpdates.push(vals);
+            chargeRow = { ...chargeRow, ...vals };
+            return q;
+          },
+        };
+        return q;
+      }
+      if (table === 'finance_ledger_transactions') {
+        const q: any = {
+          select: () => q,
+          eq: () => q,
+          like: () => q,
+          limit: async () => ({ data: [], error: null }),
+        };
+        return q;
+      }
+      if (table === 'payment_financial_sync_tasks') {
+        const q: any = {
+          update: () => q,
+          eq: () => q,
+        };
+        return q;
+      }
+      return {
+        upsert: async (row: any) => {
+          if (table === 'finance_ledger_outbox') insertedOutbox.push(row);
+          return { error: null };
+        },
+      };
+    },
   };
 
   const disabledBridge = new MercadoPagoFinanceBridgeService(
@@ -189,6 +228,7 @@ test('MVP-13B/C: MercadoPagoFinanceBridgeService respeita shadow mode e enfileir
     chargeId: 'c1',
     orderId: 'o1',
     grossCents: 5000,
+    commissionCents: 20,
     providerCode: 'mercado_pago',
     confirmedAt: '2026-11-25T12:00:00.000Z',
   });
@@ -205,6 +245,8 @@ test('MVP-13B/C: MercadoPagoFinanceBridgeService respeita shadow mode e enfileir
         rule: {
           destinationAccountId:
             params.receiptModality === 'settlement' ? 'acc-wallet-mp' : 'acc-gateway-rec',
+          destinationAccountType:
+            params.receiptModality === 'settlement' ? 'digital_wallet' : 'gateway_receivable',
         },
         issueId: null,
       }),
@@ -217,23 +259,37 @@ test('MVP-13B/C: MercadoPagoFinanceBridgeService respeita shadow mode e enfileir
     chargeId: 'c1',
     orderId: 'o1',
     grossCents: 5000,
+    commissionCents: 20,
     providerCode: 'mercado_pago',
     confirmedAt: '2026-11-25T12:00:00.000Z',
   });
   assert.equal(resConfirm.enqueued, true);
   assert.equal(insertedOutbox[0]?.semantic_key, 'mp_pix_confirm:c1');
-  assert.equal(insertedOutbox[0]?.payload_json?.p_entries[0]?.balanceBucket, 'projected');
+  assert.equal(insertedOutbox[0]?.payload_json?.p_entries[0]?.accountId, 'acc-gateway-rec');
+  assert.equal(insertedOutbox[0]?.payload_json?.p_entries[0]?.amountCents, 4980);
+  assert.equal(insertedOutbox[0]?.payload_json?.p_entries[1]?.nominalCode, 'EXPENSE_OPERATIONAL');
+  assert.equal(insertedOutbox[0]?.payload_json?.p_entries[1]?.amountCents, 20);
+  assert.equal(insertedOutbox[0]?.payload_json?.p_entries[2]?.nominalCode, 'REVENUE_SALES');
+  assert.equal(insertedOutbox[0]?.payload_json?.p_entries[2]?.amountCents, 5000);
 
   const resRelease = await enabledBridge.onPixChargeReleased({
     tenantId: 't1',
     storeId: 's1',
     chargeId: 'c1',
     settledMerchantNetCents: 4930,
+    gatewayFeeCents: 50,
+    settledPlatformCommissionCents: 20,
+    settlementReference: 'stl-1',
     settledAt: '2026-11-26T12:00:00.000Z',
     providerCode: 'mercado_pago',
   });
   assert.equal(resRelease.enqueued, true);
-  assert.equal(insertedOutbox[1]?.semantic_key, 'mp_pix_release:c1');
-  assert.equal(insertedOutbox[1]?.payload_json?.p_entries[0]?.isRevenueImpact, false);
-  assert.equal(insertedOutbox[1]?.payload_json?.p_entries[1]?.balanceBucket, 'available');
+  assert.equal(insertedOutbox[1]?.semantic_key, 'mp_pix_fee:c1:stl-1');
+  assert.equal(insertedOutbox[1]?.payload_json?.p_entries[0]?.nominalCode, 'EXPENSE_OPERATIONAL');
+  assert.equal(insertedOutbox[1]?.payload_json?.p_entries[0]?.amountCents, 50);
+  assert.equal(insertedOutbox[2]?.semantic_key, 'mp_pix_release:c1:stl-1');
+  assert.equal(insertedOutbox[2]?.payload_json?.p_entries[0]?.accountId, 'acc-gateway-rec');
+  assert.equal(insertedOutbox[2]?.payload_json?.p_entries[0]?.isRevenueImpact, false);
+  assert.equal(insertedOutbox[2]?.payload_json?.p_entries[1]?.accountId, 'acc-wallet-mp');
+  assert.equal(insertedOutbox[2]?.payload_json?.p_entries[1]?.balanceBucket, 'available');
 });

@@ -69,10 +69,14 @@ type PixSyncEventRow = {
 type PixOverviewResponse = {
   summary: {
     pendingCount: number;
+    confirmedCount?: number;
+    expiredCount?: number;
     reconciledCount: number;
     divergentCount: number;
     refundedCount: number;
+    gatewayFeeKnownCount?: number;
     totalGrossCents: number;
+    unpaidGrossCents?: number;
     totalCommissionCents: number;
     totalGatewayFeeCents: number;
     totalEstimatedNetCents: number;
@@ -493,8 +497,17 @@ function PixReconciliationPanelContent() {
               <div className="rounded-lg border p-3">
                 <p className="text-xs text-muted-foreground">Tarifas Gateway</p>
                 <p className="mt-1 text-lg font-semibold">
-                  {formatCentsBRL(summary.totalGatewayFeeCents)}
+                  {summary.confirmedCount !== undefined &&
+                  summary.confirmedCount > 0 &&
+                  (summary.gatewayFeeKnownCount ?? 0) === 0
+                    ? 'Indisponível'
+                    : formatCentsBRL(summary.totalGatewayFeeCents)}
                 </p>
+                {summary.confirmedCount !== undefined && summary.confirmedCount > 0 && (
+                  <p className="text-[10px] text-muted-foreground">
+                    Cobertura: {summary.gatewayFeeKnownCount ?? 0}/{summary.confirmedCount}
+                  </p>
+                )}
               </div>
               <div className="rounded-lg border p-3">
                 <p className="text-xs text-muted-foreground">Recebível Estimado</p>

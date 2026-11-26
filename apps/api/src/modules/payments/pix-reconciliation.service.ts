@@ -178,7 +178,7 @@ export class PixReconciliationService {
       settledAt: input.settledAt,
     });
 
-    const { data, error } = await this.db.rpc('reconcile_online_pix_settlement', {
+    const { data, error } = await this.db.rpc('reconcile_online_pix_settlement_with_outbox', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
       p_charge_id: charge.id,
@@ -218,6 +218,10 @@ export class PixReconciliationService {
         storeId,
         chargeId: charge.id,
         settledMerchantNetCents: input.settledMerchantNetCents,
+        gatewayFeeCents: input.gatewayFeeCents,
+        settledPlatformCommissionCents: input.settledPlatformCommissionCents,
+        settlementReference: input.settlementReference,
+        evidenceHash,
         settledAt: input.settledAt,
         providerCode: charge.provider_code,
       });
@@ -307,7 +311,9 @@ export class PixReconciliationService {
   ) {
     const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? Math.trunc(limitRaw) : 50, 1), 200);
     const offset = Math.max(Number.isFinite(offsetRaw) ? Math.trunc(offsetRaw) : 0, 0);
-    const searchQ = filters?.q?.trim();
+    const rawSearch = filters?.q?.trim() ?? '';
+    // Sanitização estrita para evitar injeção de operadores PostgREST (.or())
+    const safeSearch = rawSearch.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
     const fromIso = filters?.from?.trim() || null;
     const toIso = filters?.to?.trim() || null;
 
@@ -319,6 +325,7 @@ export class PixReconciliationService {
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
       .range(offset, offset + limit - 1);
 
     if (statusFilter && statusFilter !== 'all') {
@@ -330,22 +337,27 @@ export class PixReconciliationService {
     if (toIso) {
       chargesQuery = chargesQuery.lt('created_at', toIso);
     }
-    if (searchQ) {
-      chargesQuery = chargesQuery.or(`provider_charge_id.ilike.%${searchQ}%,id.eq.${/^[0-9a-f-]{36}$/i.test(searchQ) ? searchQ : '00000000-0000-0000-0000-000000000000'}`);
+    if (safeSearch) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(safeSearch);
+      chargesQuery = isUuid
+        ? chargesQuery.or(`provider_charge_id.ilike.%${safeSearch}%,id.eq.${safeSearch},order_id.eq.${safeSearch}`)
+        : chargesQuery.ilike('provider_charge_id', `%${safeSearch}%`);
     }
 
+    const useFilteredSummary = Boolean(fromIso || toIso || safeSearch);
     const [{ data: charges, error: chargesErr }, { data: summaryData, error: summaryErr }] =
       await Promise.all([
         chargesQuery,
         this.db.rpc(
-          fromIso || toIso ? 'get_store_pix_reconciliation_summary_filtered' : 'get_store_pix_reconciliation_summary',
-          fromIso || toIso
+          useFilteredSummary ? 'get_store_pix_reconciliation_summary_filtered' : 'get_store_pix_reconciliation_summary',
+          useFilteredSummary
             ? {
                 p_tenant_id: tenantId,
                 p_store_id: storeId,
                 p_status_filter: statusFilter && statusFilter !== 'all' ? statusFilter : null,
                 p_from: fromIso,
                 p_to: toIso,
+                p_search: safeSearch || null,
               }
             : {
                 p_tenant_id: tenantId,
@@ -450,10 +462,14 @@ export class PixReconciliationService {
     return {
       summary: {
         pendingCount: Number(summaryData.pendingCount ?? 0),
+        confirmedCount: Number(summaryData.confirmedCount ?? 0),
+        expiredCount: Number(summaryData.expiredCount ?? 0),
         reconciledCount: Number(summaryData.reconciledCount ?? 0),
         divergentCount: Number(summaryData.divergentCount ?? 0),
         refundedCount: Number(summaryData.refundedCount ?? 0),
+        gatewayFeeKnownCount: Number(summaryData.gatewayFeeKnownCount ?? 0),
         totalGrossCents: Number(summaryData.totalGrossCents ?? 0),
+        unpaidGrossCents: Number(summaryData.unpaidGrossCents ?? 0),
         totalCommissionCents: Number(summaryData.totalCommissionCents ?? 0),
         totalGatewayFeeCents: Number(summaryData.totalGatewayFeeCents ?? 0),
         totalEstimatedNetCents: Number(summaryData.totalEstimatedNetCents ?? 0),

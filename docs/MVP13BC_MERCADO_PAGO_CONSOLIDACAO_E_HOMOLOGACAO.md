@@ -41,9 +41,9 @@
 
 ## 3. Migration Aditiva
 
-- **Arquivo:** `supabase/migrations/20261126120000_mvp13bc_mercadopago_integration.sql` (não aplicada em ambiente remoto; nenhuma migration histórica #35, #36 ou #45 foi alterada).
-- **SHA-256:** `FFD7345583AB1F337E5E125526D7D4C53F45DB639CFA20D7594B0C9631EED0CF`.
-- **Conteúdo:** colunas `emergency_blocked*` em `payment_provider_accounts`, RPC `admin_set_payment_provider_emergency_block` e RPC `get_store_pix_reconciliation_summary_filtered`.
+- **Arquivo:** `supabase/migrations/20261126120000_mvp13bc_mercadopago_integration.sql` (não aplicada em ambiente remoto; será a **#47** após integração da PR #50; nenhuma migration histórica #35, #36, #45 ou PR #50 foi alterada).
+- **SHA-256:** `D4F93BB3AAB949824993A3384BDE6B58D6A73EB92AA45CE91EFA41982AE6C2B1`.
+- **Conteúdo:** colunas `emergency_blocked*` em `payment_provider_accounts`, colunas `receivable_account_id`, `wallet_account_id` e `financial_sync_status` em `payment_charges`, tabela durável `payment_financial_sync_tasks`, RPCs atômicas `apply_online_pix_event_with_outbox`, `reconcile_online_pix_settlement_with_outbox`, `complete_online_pix_refund_with_outbox`, `admin_set_payment_provider_emergency_block` e `get_store_pix_reconciliation_summary_filtered`.
 
 ---
 
@@ -70,4 +70,22 @@ Para executar a homologação externa **H1–H6**, o proprietário deverá confi
   1. `nativeSplit` permanece `'unknown'` até validação empírica com Seller/Payer de teste no Gate H5.
   2. Layout oficial do Release Report CSV (`/v1/account/release_report`) e comportamento de `fee_details` / `money_release_status` em Pix real dependem dos Gates H5/H6.
   3. Migrations #45 (MVP-10.6) e a nova migration aditiva (`20261126120000`) aguardam coordenação de ordem e gate de aplicação no Supabase Cloud DEV.
-- **Parecer Gate H0 + Entrega Local:** **APTO** para revisão técnica e PR Draft. **BLOQUEADO** para ativação comercial, merge na `main`, migration remota, deploy ou chamadas reais ao Mercado Pago até autorização explícita dos gates independentes.
+- **Parecer Gate H0 + Entrega Local:** **APTO** para revisão técnica na PR #51. **BLOQUEADO** para ativação comercial, merge na `main`, migration remota, deploy ou chamadas reais ao Mercado Pago até autorização explícita dos gates independentes.
+
+---
+
+## 7. Fechamento da Revisão Final — PR #51
+
+1. **Partidas dobradas corrigidas (`MercadoPagoFinanceBridgeService`):**
+   - Confirmação Pix reconhece recebível líquido em `gateway_receivable` (`projected`) com contrapartidas nominais canônicas (`REVENUE_SALES` ou `RECEIVABLE_RECOGNITION` quando já reconhecida pelo domínio de pedidos, mais `EXPENSE_OPERATIONAL` para comissão).
+   - Tarifa do gateway (`expense_payment` em `EXPENSE_OPERATIONAL`) reduz `gateway_receivable` (`projected`).
+   - Liberação transfere o líquido exato da conta histórica `receivable_account_id` (`projected`) para `digital_wallet` (`available`), zerando o recebível sem gerar receita duplicada.
+2. **Persistência transacional e recuperação (`payment_financial_sync_tasks`):**
+   - RPCs atômicas `apply_online_pix_event_with_outbox`, `reconcile_online_pix_settlement_with_outbox` e `complete_online_pix_refund_with_outbox` gravam a tarefa financeira na mesma transação SQL, preservando evidências inclusive em modo sombra (`FINANCE_LEDGER_POSTING_ENABLED=false`) e permitindo reprocessamento via `processPendingSyncTasks`.
+3. **Destinos históricos, conciliação e 10.000+ cobranças:**
+   - `receivable_account_id` e `wallet_account_id` persistidos em `payment_charges` preservam a origem histórica mesmo se regras de roteamento mudarem.
+   - `get_store_pix_reconciliation_summary_filtered` aplica `p_search` sanitizado, separa receita confirmada de cobranças não pagas (`unpaidGrossCents`), reporta cobertura de tarifas (`gatewayFeeKnownCount`) e foi validado com **10.200 cobranças** no PostgreSQL 17.11.
+4. **Evidências desta rodada:**
+   - `pnpm.cmd test`: **exit 0** (`apps/api` **336/336**, `packages/utils` **5/5**, `migration-gate` **7/7**, `check-env-docs` **3/3**).
+   - `node scripts/mvp13bc-consolidated-db-audit.cjs`: **exit 0** (`MVP13BC_DB_AUDIT_PASS_46`, validando saldos efetivos `5000 -> 50 -> 20 -> 4930 -> 0` e 10.200 cobranças).
+   - `node scripts/mvp13bc-real-api-e2e.cjs`: **exit 0** (`MVP13BC_FULLSTACK_E2E_PASS`, API NestJS real + PG 17.11 + PostgREST + Simulador Mercado Pago + Playwright em 1280/768/390px).

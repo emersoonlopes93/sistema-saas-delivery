@@ -1,4 +1,4 @@
-// Disposable PostgreSQL 17.11 full audit for MVP-13B/C (46 migrations from zero)
+// Disposable PostgreSQL 17.11 full audit for MVP-13B/C (all migrations from zero + real ledger balances + 10k charges)
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -43,6 +43,7 @@ const sqlScalar = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const files = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
+    if (files.length < 46) throw Error(`Expected >= 46 migrations, got ${files.length}`);
     for (const f of files) {
       sql(fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8'));
       sql(`INSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`);
@@ -54,9 +55,9 @@ const sqlScalar = (input) =>
            OR has_function_privilege('authenticated','public.admin_set_payment_provider_emergency_block(uuid,boolean,text,uuid)','EXECUTE') THEN
           RAISE EXCEPTION 'Unsafe RPC grants on admin_set_payment_provider_emergency_block';
         END IF;
-        IF has_function_privilege('anon','public.get_store_pix_reconciliation_summary_filtered(uuid,uuid,text,timestamptz,timestamptz)','EXECUTE')
-           OR has_function_privilege('authenticated','public.get_store_pix_reconciliation_summary_filtered(uuid,uuid,text,timestamptz,timestamptz)','EXECUTE') THEN
-          RAISE EXCEPTION 'Unsafe RPC grants on get_store_pix_reconciliation_summary_filtered';
+        IF has_function_privilege('anon','public.apply_online_pix_event_with_outbox(uuid,text,text,jsonb)','EXECUTE')
+           OR has_function_privilege('authenticated','public.apply_online_pix_event_with_outbox(uuid,text,text,jsonb)','EXECUTE') THEN
+          RAISE EXCEPTION 'Unsafe RPC grants on apply_online_pix_event_with_outbox';
         END IF;
       END $$;
 
@@ -64,21 +65,105 @@ const sqlScalar = (input) =>
         ('11111111-1111-4111-8111-111111111111','T1','t1');
       INSERT INTO public.stores(id,tenant_id,name,slug) VALUES
         ('11111111-aaaa-4111-8111-000000000001','11111111-1111-4111-8111-111111111111','S1','s1');
-      INSERT INTO public.payment_provider_accounts(id,tenant_id,store_id,provider_code,environment,auth_status,provider_enabled,tenant_enabled,pix_enabled)
-      VALUES ('99990001-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','mercado_pago','sandbox','authorized',true,true,true);
 
-      SELECT public.admin_set_payment_provider_emergency_block('99990001-0000-4000-8000-000000000001', true, 'Auditoria emergencial', NULL);
+      -- Contas canônicas: gateway_receivable, digital_wallet (MP), bank_account
+      INSERT INTO public.finance_bank_accounts(id,tenant_id,store_id,name,account_type,canonical_type,account_subtype,account_masked,provider_code,active) VALUES
+        ('aaaa1111-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','MP Recebíveis','other','gateway_receivable','gateway','MP-REC','mercado_pago',true),
+        ('aaaa2222-0000-4000-8000-000000000002','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','MP Carteira','payment','digital_wallet','payment','MP-WAL','mercado_pago',true),
+        ('aaaa3333-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','Banco Principal','checking','bank_account','checking','0001-9',NULL,true);
+
+      INSERT INTO public.finance_ledger_rollout_policies(tenant_id,store_id,ledger_posting_enabled)
+      VALUES ('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',true);
+
+      -- Cenário obrigatório: venda 5000, comissão 20, tarifa 50, líquido 4930 -> liberação carteira +4930 / recebível 0 -> banco +4930 / carteira 0
+      SELECT public.post_finance_ledger_transaction(
+        '11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',
+        'receivable_recognition','pix_charge_confirmation','c1',NULL,'aaaa1111-0000-4000-8000-000000000001',
+        5000,'2026-11-26','2026-11-26','Venda Pix 5000','c1',gen_random_uuid(),repeat('1',64),NULL,
+        '[
+          {"accountId":"aaaa1111-0000-4000-8000-000000000001","entrySide":"debit","amountCents":4980,"balanceBucket":"projected","isRevenueImpact":false,"isExpenseImpact":false},
+          {"nominalCode":"EXPENSE_OPERATIONAL","entrySide":"debit","amountCents":20,"balanceBucket":"projected","isRevenueImpact":false,"isExpenseImpact":true},
+          {"nominalCode":"REVENUE_SALES","entrySide":"credit","amountCents":5000,"balanceBucket":"projected","isRevenueImpact":true,"isExpenseImpact":false}
+        ]'::jsonb,
+        NULL,'mp_pix_confirm:c1',false
+      );
+
+      SELECT public.post_finance_ledger_transaction(
+        '11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',
+        'expense_payment','pix_charge_fee','c1',
+        'aaaa1111-0000-4000-8000-000000000001',NULL,
+        50,'2026-11-26','2026-11-26','Tarifa MP 50','stl-1',gen_random_uuid(),repeat('2',64),NULL,
+        '[
+          {"nominalCode":"EXPENSE_OPERATIONAL","entrySide":"debit","amountCents":50,"balanceBucket":"projected","isRevenueImpact":false,"isExpenseImpact":true},
+          {"accountId":"aaaa1111-0000-4000-8000-000000000001","entrySide":"credit","amountCents":50,"balanceBucket":"projected","isRevenueImpact":false,"isExpenseImpact":false}
+        ]'::jsonb,
+        NULL,'mp_pix_fee:c1:stl-1',false
+      );
+
+      SELECT public.post_finance_ledger_transaction(
+        '11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',
+        'settlement_liquidation','pix_charge_release','c1',
+        'aaaa1111-0000-4000-8000-000000000001','aaaa2222-0000-4000-8000-000000000002',
+        4930,'2026-11-26','2026-11-26','Liberação MP 4930','stl-1',gen_random_uuid(),repeat('3',64),NULL,
+        '[
+          {"accountId":"aaaa1111-0000-4000-8000-000000000001","entrySide":"credit","amountCents":4930,"balanceBucket":"projected","isRevenueImpact":false,"isExpenseImpact":false},
+          {"accountId":"aaaa2222-0000-4000-8000-000000000002","entrySide":"debit","amountCents":4930,"balanceBucket":"available","isRevenueImpact":false,"isExpenseImpact":false}
+        ]'::jsonb,
+        NULL,'mp_pix_release:c1:stl-1',false
+      );
+
+      SELECT public.post_finance_ledger_transaction(
+        '11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',
+        'internal_transfer','bank_transfer','tr-1',
+        'aaaa2222-0000-4000-8000-000000000002','aaaa3333-0000-4000-8000-000000000003',
+        4930,'2026-11-26','2026-11-26','Saque MP para Banco','tr-1',gen_random_uuid(),repeat('4',64),NULL,
+        '[
+          {"accountId":"aaaa2222-0000-4000-8000-000000000002","entrySide":"credit","amountCents":4930,"balanceBucket":"available","isRevenueImpact":false,"isExpenseImpact":false},
+          {"accountId":"aaaa3333-0000-4000-8000-000000000003","entrySide":"debit","amountCents":4930,"balanceBucket":"available","isRevenueImpact":false,"isExpenseImpact":false}
+        ]'::jsonb,
+        NULL,'mp_bank_transfer:tr-1',false
+      );
 
       DO $$
       DECLARE
-        v_blocked boolean;
-        v_pix boolean;
+        v_rec_proj bigint;
+        v_wal_avail bigint;
+        v_bnk_avail bigint;
       BEGIN
-        SELECT emergency_blocked, pix_enabled INTO v_blocked, v_pix
-        FROM public.payment_provider_accounts
-        WHERE id = '99990001-0000-4000-8000-000000000001';
-        IF NOT v_blocked OR v_pix THEN
-          RAISE EXCEPTION 'Emergency block did not disable pix_enabled';
+        SELECT projected_cents INTO v_rec_proj FROM public.compute_finance_account_balances('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001') WHERE account_id = 'aaaa1111-0000-4000-8000-000000000001';
+        SELECT available_cents INTO v_wal_avail FROM public.compute_finance_account_balances('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001') WHERE account_id = 'aaaa2222-0000-4000-8000-000000000002';
+        SELECT available_cents INTO v_bnk_avail FROM public.compute_finance_account_balances('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001') WHERE account_id = 'aaaa3333-0000-4000-8000-000000000003';
+        IF v_rec_proj <> 0 OR v_wal_avail <> 0 OR v_bnk_avail <> 4930 THEN
+          RAISE EXCEPTION 'Unexpected balances: rec=%, wal=%, bnk=%', v_rec_proj, v_wal_avail, v_bnk_avail;
+        END IF;
+      END $$;
+
+      -- Teste > 10.000 cobranças para validar agregação SQL sem limite de 1.000 do PostgREST
+      INSERT INTO public.orders(id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status)
+      SELECT gen_random_uuid(),'11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',g,gen_random_uuid(),repeat('a',64),'storefront','pickup','Cli','11999990000',1000,1000,'pix',CASE WHEN g <= 10000 THEN 'paid' ELSE 'pending' END
+      FROM generate_series(1, 10200) g;
+
+      INSERT INTO public.payment_records(id,tenant_id,order_id,method,status,amount_cents)
+      SELECT gen_random_uuid(),tenant_id,id,'pix',CASE WHEN order_number <= 10000 THEN 'paid' ELSE 'pending' END,1000
+      FROM public.orders WHERE tenant_id = '11111111-1111-4111-8111-111111111111';
+
+      INSERT INTO public.payment_charges(id,tenant_id,store_id,order_id,payment_record_id,provider_code,provider_charge_id,idempotency_key,gross_cents,status,split_strategy,commission_cents,merchant_net_cents,commission_snapshot)
+      SELECT gen_random_uuid(),o.tenant_id,o.store_id,o.id,pr.id,'mercado_pago','mp-bulk-' || o.order_number::text,'idem-bulk-' || o.order_number::text,1000,
+        CASE WHEN o.order_number <= 10000 THEN 'confirmed' ELSE 'pending' END,'none',0,1000,'{}'::jsonb
+      FROM public.orders o
+      JOIN public.payment_records pr ON pr.order_id = o.id
+      WHERE o.tenant_id = '11111111-1111-4111-8111-111111111111';
+
+      DO $$
+      DECLARE
+        v_sum jsonb;
+      BEGIN
+        v_sum := public.get_store_pix_reconciliation_summary_filtered('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','all',NULL,NULL,NULL);
+        IF (v_sum->>'totalMatchingCharges')::int <> 10200
+           OR (v_sum->>'confirmedCount')::int <> 10000
+           OR (v_sum->>'totalGrossCents')::bigint <> 10000000
+           OR (v_sum->>'unpaidGrossCents')::bigint <> 200000 THEN
+          RAISE EXCEPTION '10k aggregation mismatch: %', v_sum;
         END IF;
       END $$;
 
