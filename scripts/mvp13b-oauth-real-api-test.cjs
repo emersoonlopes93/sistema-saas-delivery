@@ -116,10 +116,12 @@ async function waitReady(fn, label) {
       `SELECT (SELECT relrowsecurity FROM pg_class WHERE oid='public.payment_oauth_attempts'::regclass)::text || '|' ||
               has_table_privilege('anon','public.payment_oauth_attempts','SELECT')::text || '|' ||
               has_table_privilege('authenticated','public.payment_oauth_attempts','SELECT')::text || '|' ||
-              has_function_privilege('anon','public.complete_mercado_pago_oauth_attempt(uuid,text,boolean,text,text,text,text,timestamptz,timestamptz,text[])','EXECUTE')::text || '|' ||
+              has_function_privilege('anon','public.start_mercado_pago_oauth_attempt(uuid,uuid,uuid,text,text,text,text,text,timestamptz)','EXECUTE')::text || '|' ||
+              has_function_privilege('authenticated','public.fail_mercado_pago_oauth_attempt(uuid,text,text,text)','EXECUTE')::text || '|' ||
+              has_function_privilege('anon','public.expire_mercado_pago_oauth_attempt(uuid)','EXECUTE')::text || '|' ||
               has_function_privilege('authenticated','public.complete_mercado_pago_oauth_attempt(uuid,text,boolean,text,text,text,text,timestamptz,timestamptz,text[])','EXECUTE')::text;`,
     );
-    assert.equal(mig48Check, 'true|false|false|false|false', `Unexpected migration #48 security check: ${mig48Check}`);
+    assert.equal(mig48Check, 'true|false|false|false|false|false|false', `Unexpected migration #48 security check: ${mig48Check}`);
 
     // Seed tenants, stores, users, memberships (real schema!), plans & subscriptions
     psql(
@@ -337,15 +339,16 @@ async function waitReady(fn, label) {
     });
     assert.equal(suspDenied.status, 403);
 
-    // 5) Fencing: start attempt A, then start attempt B while A is in-flight -> A is superseded and cannot overwrite B
+    // 5) Fencing: start attempt A, then start attempt B while A is in-flight -> A is superseded and cannot overwrite B, and B still succeeds
     const a1 = await callApi('/api/payments/online/providers/mercado_pago/oauth/start', {
       jwt: ownerJwt,
       tenantId: TENANT_1,
       storeId: STORE_1,
       body: { environment: 'production' },
     });
+    let b1 = null;
     mpHook.onTokenRequest = async () => {
-      await callApi('/api/payments/online/providers/mercado_pago/oauth/start', {
+      b1 = await callApi('/api/payments/online/providers/mercado_pago/oauth/start', {
         jwt: ownerJwt,
         tenantId: TENANT_1,
         storeId: STORE_1,
@@ -359,6 +362,21 @@ async function waitReady(fn, label) {
     });
     assert.equal(a1Res.status, 400);
     assert.equal(a1Res.json.errorCategory, 'superseded');
+    assert.ok(b1 && b1.status === 201);
+    const b1Res = await callApi('/api/payments/online/providers/mercado_pago/oauth/complete', {
+      jwt: ownerJwt,
+      body: { code: 'MP-CODE-NEW', state: b1.json.state },
+    });
+    assert.equal(b1Res.status, 201);
+    assert.equal(b1Res.json.ok, true);
+
+    // 5b) Late fail_mercado_pago_oauth_attempt on succeeded attempt cannot overwrite terminal state
+    const lateFailRes = sqlScalar(
+      'oauth_test',
+      `SELECT public.fail_mercado_pago_oauth_attempt('${b1Res.json.diagnosticId}'::uuid, 'token_exchange', 'late_err', 'late')::text;`,
+    );
+    assert.equal(JSON.parse(lateFailRes).updated, false);
+    assert.equal(JSON.parse(lateFailRes).status, 'succeeded');
 
     // 6) Revocation during processing: revoke account while OAuth exchange is in-flight -> must fail with 'revoked' and keep account revoked
     const a2 = await callApi('/api/payments/online/providers/mercado_pago/oauth/start', {

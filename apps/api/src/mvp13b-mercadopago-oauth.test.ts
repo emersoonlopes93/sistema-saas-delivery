@@ -186,25 +186,146 @@ function createOAuthFakeDb(options?: {
     db: {
       from: (table: string) => makeTableQuery(table),
       rpc: async (fn: string, params: Record<string, any>) => {
+        if (fn === 'start_mercado_pago_oauth_attempt') {
+          let acc = accounts.find(
+            (a) =>
+              a.tenant_id === params.p_tenant_id &&
+              a.store_id === params.p_store_id &&
+              a.provider_code === params.p_provider_code &&
+              a.environment === params.p_environment,
+          );
+          if (acc?.emergency_blocked) {
+            return { data: null, error: { message: 'emergency_blocked' } };
+          }
+          const gen = (acc?.oauth_generation ?? 0) + 1;
+          if (acc) {
+            Object.assign(acc, {
+              auth_status: acc.auth_status === 'authorized' ? 'authorized' : 'pending',
+              oauth_state_hash: params.p_state_hash,
+              oauth_code_verifier_enc: params.p_code_verifier_enc,
+              oauth_state_expires_at: params.p_expires_at,
+              oauth_generation: gen,
+            });
+          } else {
+            acc = {
+              id: `acc-${seq++}`,
+              tenant_id: params.p_tenant_id,
+              store_id: params.p_store_id,
+              provider_code: params.p_provider_code,
+              environment: params.p_environment,
+              auth_status: 'pending',
+              oauth_state_hash: params.p_state_hash,
+              oauth_code_verifier_enc: params.p_code_verifier_enc,
+              oauth_state_expires_at: params.p_expires_at,
+              oauth_generation: gen,
+              pix_enabled: false,
+              split_enabled: false,
+              tenant_enabled: false,
+              provider_enabled: false,
+              emergency_blocked: false,
+              verified_capabilities: {},
+              revoked_at: null,
+            };
+            accounts.push(acc);
+          }
+          for (const prev of attempts) {
+            if (
+              prev.tenant_id === params.p_tenant_id &&
+              prev.store_id === params.p_store_id &&
+              prev.provider_code === params.p_provider_code &&
+              prev.environment === params.p_environment &&
+              prev.status === 'pending'
+            ) {
+              prev.status = 'superseded';
+              prev.code_verifier_enc = null;
+            }
+          }
+          const att = {
+            id: `att-${seq++}`,
+            tenant_id: params.p_tenant_id,
+            store_id: params.p_store_id,
+            actor_user_id: params.p_actor_user_id,
+            provider_code: params.p_provider_code,
+            environment: params.p_environment,
+            attempt_generation: gen,
+            state_hash: params.p_state_hash,
+            code_verifier_enc: params.p_code_verifier_enc,
+            status: 'pending',
+            expires_at: params.p_expires_at,
+            created_at: new Date().toISOString(),
+          };
+          attempts.push(att);
+          return { data: { attemptId: att.id, generation: gen }, error: null };
+        }
+        if (fn === 'fail_mercado_pago_oauth_attempt') {
+          const attempt = attempts.find((a) => a.id === params.p_attempt_id);
+          if (!attempt) return { data: null, error: { message: 'oauth_attempt_not_found' } };
+          if (['succeeded', 'failed', 'expired', 'superseded'].includes(attempt.status)) {
+            attempt.code_verifier_enc = null;
+            return { data: { updated: false, status: attempt.status }, error: null };
+          }
+          attempt.status = 'failed';
+          attempt.code_verifier_enc = null;
+          attempt.error_category = params.p_error_category;
+          attempt.error_code = params.p_error_code;
+          attempt.error_message = params.p_error_message;
+          const newerExists = attempts.some(
+            (a) =>
+              a.tenant_id === attempt.tenant_id &&
+              a.store_id === attempt.store_id &&
+              a.provider_code === attempt.provider_code &&
+              a.environment === attempt.environment &&
+              a.attempt_generation > attempt.attempt_generation,
+          );
+          const acc = accounts.find(
+            (a) =>
+              a.tenant_id === attempt.tenant_id &&
+              a.store_id === attempt.store_id &&
+              a.provider_code === attempt.provider_code &&
+              a.environment === attempt.environment,
+          );
+          if (acc) {
+            if (acc.oauth_state_hash === attempt.state_hash) {
+              acc.oauth_state_hash = null;
+              acc.oauth_code_verifier_enc = null;
+              acc.oauth_state_expires_at = null;
+            }
+            if (!newerExists && acc.oauth_generation <= attempt.attempt_generation && acc.auth_status !== 'revoked') {
+              acc.auth_status = acc.auth_status === 'authorized' ? 'authorized' : 'error';
+              acc.last_error_code = params.p_error_code;
+              acc.last_error_message = params.p_error_message;
+            }
+          }
+          return { data: { updated: true, status: 'failed' }, error: null };
+        }
+        if (fn === 'expire_mercado_pago_oauth_attempt') {
+          const attempt = attempts.find((a) => a.id === params.p_attempt_id);
+          if (!attempt) return { data: null, error: { message: 'oauth_attempt_not_found' } };
+          if (attempt.status !== 'pending') return { data: { expired: false, status: attempt.status }, error: null };
+          attempt.status = 'expired';
+          attempt.code_verifier_enc = null;
+          const acc = accounts.find(
+            (a) =>
+              a.tenant_id === attempt.tenant_id &&
+              a.store_id === attempt.store_id &&
+              a.provider_code === attempt.provider_code &&
+              a.environment === attempt.environment &&
+              a.oauth_state_hash === attempt.state_hash,
+          );
+          if (acc) {
+            acc.oauth_state_hash = null;
+            acc.oauth_code_verifier_enc = null;
+            acc.oauth_state_expires_at = null;
+          }
+          return { data: { expired: true, status: 'expired' }, error: null };
+        }
         if (fn !== 'complete_mercado_pago_oauth_attempt') {
           return { data: null, error: { message: `Unexpected RPC ${fn}` } };
         }
         const attempt = attempts.find((a) => a.id === params.p_attempt_id);
         if (!attempt) return { data: null, error: { message: 'oauth_attempt_not_found' } };
-        const newer = attempts.find(
-          (a) =>
-            a.tenant_id === attempt.tenant_id &&
-            a.store_id === attempt.store_id &&
-            a.provider_code === attempt.provider_code &&
-            a.environment === attempt.environment &&
-            a.id !== attempt.id &&
-            a.created_at >= attempt.created_at &&
-            attempts.indexOf(a) > attempts.indexOf(attempt),
-        );
-        if (newer) {
-          attempt.status = 'superseded';
-          attempt.code_verifier_enc = null;
-          return { data: { ok: false, reason: 'superseded' }, error: null };
+        if (attempt.status !== 'processing') {
+          return { data: { ok: false, reason: attempt.status }, error: null };
         }
         const acc = accounts.find(
           (a) =>
@@ -213,6 +334,25 @@ function createOAuthFakeDb(options?: {
             a.provider_code === attempt.provider_code &&
             a.environment === attempt.environment,
         );
+        const newer = attempts.find(
+          (a) =>
+            a.tenant_id === attempt.tenant_id &&
+            a.store_id === attempt.store_id &&
+            a.provider_code === attempt.provider_code &&
+            a.environment === attempt.environment &&
+            a.id !== attempt.id &&
+            a.attempt_generation > attempt.attempt_generation,
+        );
+        if (newer || (acc && acc.oauth_generation > attempt.attempt_generation)) {
+          attempt.status = 'superseded';
+          attempt.code_verifier_enc = null;
+          if (acc && acc.oauth_state_hash === attempt.state_hash) {
+            acc.oauth_state_hash = null;
+            acc.oauth_code_verifier_enc = null;
+            acc.oauth_state_expires_at = null;
+          }
+          return { data: { ok: false, reason: 'superseded' }, error: null };
+        }
         if (acc?.emergency_blocked) {
           attempt.status = 'failed';
           attempt.code_verifier_enc = null;
@@ -565,5 +705,46 @@ test('MVP-13B H1: isolamento entre tenants, lojas, usuários e tentativa expirad
       () => svcSuspended.completeMercadoPagoAuthorizationFromCallback('u-susp', { code: 'CODE', state: suspAttempt.state }),
       (err: unknown) => err instanceof ForbiddenException,
     );
+
+    // Fencing de falha tardia: erro da tentativa antiga não sobrescreve tentativa mais recente nem conta revogada
+    let failAttemptId = '';
+    const fakeFence = createOAuthFakeDb();
+    const svcFence = new PixPaymentsService(
+      { getAdminClient: () => fakeFence.db } as any,
+      {
+        getMercadoPagoProvider: () =>
+          new MercadoPagoPixProvider({
+            fetchImpl: (async (url: string) => {
+              if (String(url).includes('/oauth/token')) {
+                // Enquanto tentativa 1 falha no provedor, tentativa 2 já foi iniciada
+                await svcFence.startMercadoPagoAuthorization('t1', 's1', {
+                  environment: 'production',
+                  actorUserId: 'u1',
+                });
+                return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+              }
+              return new Response(JSON.stringify({ id: 1 }), { status: 200 });
+            }) as typeof fetch,
+          }),
+      } as any,
+    );
+    const oldAtt = await svcFence.startMercadoPagoAuthorization('t1', 's1', {
+      environment: 'production',
+      actorUserId: 'u1',
+    });
+    failAttemptId = String(oldAtt.diagnosticId);
+    await assert.rejects(
+      () => svcFence.completeMercadoPagoAuthorizationFromCallback('u1', { code: 'OLD', state: oldAtt.state }),
+      (err: unknown) => err instanceof BadRequestException,
+    );
+    // Conta continua 'pending' com o state/PKCE da tentativa 2 (não foi apagado nem marcado 'error')
+    assert.equal(fakeFence.accounts[0]?.auth_status, 'pending');
+    assert.ok(fakeFence.accounts[0]?.oauth_state_hash);
+    assert.ok(fakeFence.accounts[0]?.oauth_code_verifier_enc);
+    assert.equal(fakeFence.accounts[0]?.last_error_code, undefined);
+    // Tentativa antiga foi marcada 'failed' e não pode ser sobrescrita posteriormente
+    const oldRow = fakeFence.attempts.find((a) => a.id === failAttemptId);
+    assert.equal(oldRow?.status, 'failed');
+    assert.equal(oldRow?.code_verifier_enc, null);
   });
 });
