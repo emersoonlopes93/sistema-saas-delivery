@@ -76,3 +76,10 @@ A vitrine resolve o par de slugs no backend e só apresenta categorias ativas e 
 # Atualização 03A
 
 O carrinho só é limpo após confirmação de pedido bem-sucedida. Valores são recalculados no servidor, reenvios usam idempotência por loja e o pedido preserva snapshots de itens, variações e complementos.
+
+## Central Financeira e Rentabilidade Multicanal (MVP-10.6)
+
+- **Separação de Saldos e Receita × Liquidação:** Saldos disponíveis (`cash_register`, `bank_account`, `digital_wallet`), recebíveis previstos (`marketplace_receivable`, `gateway_receivable`, `acquirer_receivable`), em trânsito (`in_transit`, `courier_cash`) e bloqueados são mantidos estritamente separados. A liquidação de um recebível de marketplace/gateway movimenta saldo previsto para disponível sem gerar nova receita. Transferências internas não contam como receita nem despesa.
+- **CMV Histórico Imutável e Conhecimento Explícito:** Rentabilidade utiliza snapshots imutáveis em `order_inventory_consumptions` (nunca preço atual de catálogo) e recebível líquido efetivo (nunca preço anunciado de marketplace). Valores ausentes permanecem `unavailable` (nunca tratados como `0`), marcando relatórios como parciais quando a cobertura for inferior a 100%.
+- **Cancelamentos e Pagamentos Antecipados:** Insumos consumidos em cancelamentos pós-preparo permanecem contabilizados para análise de perda; pagamentos antecipados reconhecem entrada sem duplicar na entrega; pendências sem regra de roteamento geram `finance_routing_issues` sem inventar contas.
+- **Auto-Autorização 99Food:** Lojas operacionais ativas e com entitlements válidos podem habilitar conciliação financeira self-service, sujeita a bloqueio de emergência e auditoria pelo Control Plane Super Admin.

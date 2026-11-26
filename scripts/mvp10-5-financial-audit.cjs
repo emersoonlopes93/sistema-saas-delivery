@@ -56,7 +56,7 @@ const sqlAsync = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const files = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    if (files.length !== 44) throw new Error(`Expected 44 migrations, got ${files.length}`);
+    if (files.length < 44) throw new Error(`Expected at least 44 migrations, got ${files.length}`);
     for (const f of files) {
       sql(fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8'));
       sql(`INSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`);
@@ -114,7 +114,7 @@ const sqlAsync = (input) =>
           'public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text, text)',
           'public.admin_revoke_99food_financial_connection(uuid, text, uuid, uuid, text)',
           'public.confirm_99food_settlement_bank_receipt(uuid, uuid, uuid, uuid, bigint, date, text, text, uuid, uuid, text)',
-          'public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean)',
+          '${files.length >= 45 ? 'public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean, text)' : 'public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamptz, timestamptz, integer, text, date, date, boolean)'}',
           'public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamptz, timestamptz, date, date, integer, integer)'
         ] LOOP
           IF to_regprocedure(fn) IS NULL THEN

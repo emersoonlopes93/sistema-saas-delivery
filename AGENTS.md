@@ -58,3 +58,5 @@ Existem **quatro gates independentes** que nunca devem ser misturados em uma mes
   - [docs/OPERATIONAL_MIGRATIONS_GATE.md](docs/OPERATIONAL_MIGRATIONS_GATE.md)
   - [docs/AMBIENTE_E_VARIAVEIS.md](docs/AMBIENTE_E_VARIAVEIS.md)
   - [docs/MVP10_5_99FOOD_FINANCIAL_API.md](docs/MVP10_5_99FOOD_FINANCIAL_API.md)
+  - [docs/MVP10_6_CENTRAL_FINANCEIRA.md](docs/MVP10_6_CENTRAL_FINANCEIRA.md)
+  - Flag padrão do novo ledger centralizado (`FINANCE_LEDGER_POSTING_ENABLED=false`) também deve permanecer desligada em ambientes remotos até aprovação explícita de promoção.

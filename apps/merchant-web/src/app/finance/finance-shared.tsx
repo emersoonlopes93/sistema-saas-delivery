@@ -111,29 +111,36 @@ export function FinancePeriodBar({
 
 export function FinanceNavTabs({ active }: { active: string }) {
   const tabs = [
-    { href: '/finance', label: 'Resumo' },
+    { href: '/finance', label: 'Visão geral' },
+    { href: '/finance/accounts', label: 'Contas e caixas' },
+    { href: '/finance/cash-flow', label: 'Fluxo de caixa' },
     { href: '/finance/payables', label: 'Contas a pagar' },
     { href: '/finance/receivables', label: 'Contas a receber' },
+    { href: '/finance/dre', label: 'DRE gerencial' },
+    { href: '/finance/profitability', label: 'Rentabilidade' },
     { href: '/finance/reconciliation', label: 'Conciliação' },
-    { href: '/finance/cash-flow', label: 'Fluxo de caixa' },
-    { href: '/finance/dre', label: 'DRE operacional' },
   ];
 
   return (
     <div className="flex flex-wrap gap-2 border-b border-border pb-3">
-      {tabs.map((tab) => (
-        <Link
-          key={tab.href}
-          href={tab.href}
-          className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-            active === tab.href
-              ? 'bg-primary text-primary-foreground'
-              : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-          }`}
-        >
-          {tab.label}
-        </Link>
-      ))}
+      {tabs.map((tab) => {
+        const isActive =
+          active === tab.href ||
+          (tab.href === '/finance/reconciliation' && active.startsWith('/finance/reconciliation'));
+        return (
+          <Link
+            key={tab.href}
+            href={tab.href}
+            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+              isActive
+                ? 'bg-primary text-primary-foreground'
+                : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+            }`}
+          >
+            {tab.label}
+          </Link>
+        );
+      })}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import {
   adminAuthorizeNine9FoodFinancialSchema,
+  adminBlockNine9FoodFinancialSchema,
   adminRevokeNine9FoodFinancialSchema,
   type PlatformNine9FoodFinancialAuthorizationAuditDto,
   type PlatformNine9FoodFinancialConnectionDto,
@@ -290,6 +291,36 @@ export class PlatformFood99FinancialService {
 
     const { data, error } = await this.db.rpc('admin_revoke_99food_financial_connection', {
       p_connection_id: connectionId,
+      p_reason: parsed.data.reason,
+      p_actor_platform_user_id: actor.platformUserId,
+      p_actor_auth_user_id: actor.userId,
+      p_correlation_id: correlationId ?? null,
+    });
+
+    if (error) {
+      mapAdminFinancialRpcError(error);
+    }
+
+    return data;
+  }
+
+  async setEmergencyBlock(
+    actor: PlatformAuthenticatedUser,
+    connectionId: string,
+    body: unknown,
+    correlationId?: string,
+  ) {
+    const parsed = adminBlockNine9FoodFinancialSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: 'Motivo de bloqueio/desbloqueio de emergência inválido.',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+
+    const { data, error } = await this.db.rpc('admin_set_99food_financial_block', {
+      p_connection_id: connectionId,
+      p_block: parsed.data.block,
       p_reason: parsed.data.reason,
       p_actor_platform_user_id: actor.platformUserId,
       p_actor_auth_user_id: actor.userId,

@@ -95,3 +95,8 @@ A troca de loja invalida a visualização anterior até a nova consulta terminar
 ## Storefront 02B
 
 A vitrine de consumo possui navegação por categoria, personalização em modal responsivo e carrinho separado por loja. Temas claro e escuro são independentes do layout administrativo; imagens e preços reais substituem dados demonstrativos. Não há checkout nesta fase.
+
+## Workspaces Financeiros e Separação por Padrão Visual (MVP-10.6)
+
+- **Central resumida + subpáginas especializadas:** módulos financeiros extensos não devem ser empilhados verticalmente numa única tela (`reconciliation`); cards de navegação levam a workspaces dedicados com abas (`Visão geral`, `Pedidos e lançamentos`, `Repasses`, `Extratos e comparação`, `Divergências`, `Histórico`), carregando apenas a aba ativa.
+- **Modais vs Drawers vs Páginas:** ações rápidas (criar conta, transferência, movimentação, conciliação de saldo, regra de roteamento) usam `ModalForm`; auditorias extensas (extrato individual de conta, composição do repasse, 15 fatos econômicos por pedido) usam drawers laterais; tabelas paginadas e filtros persistentes ficam diretamente na página com suporte nativo a Light/Dark e viewports `390px`/`768px`/`1280px`.

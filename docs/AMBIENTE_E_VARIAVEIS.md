@@ -132,6 +132,7 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 | `NINE9FOOD_FINANCIAL_RECON_LOOKBACK_DAYS` | Não | `31` | Janela em dias para reconciliação periódica (`1–31`) |
 | `NINE9FOOD_FINANCIAL_RECON_CADENCE_MS` | Não | `21600000` | Janela de coalescing para `scheduled` (6 h padrão) |
 | `NINE9FOOD_FINANCIAL_SYNC_LEASE_SECONDS` | Não | `120` | Duração do lease durável na fila `marketplace_financial_sync_runs` (`30–600` s) |
+| `FINANCE_LEDGER_POSTING_ENABLED` | Não | `false` | Quando `'true'`, habilita gravação automática de lançamentos no ledger centralizado (mantida desligada em modo sombra até homologação) |
 
 ---
 

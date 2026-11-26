@@ -145,8 +145,45 @@ function DreContent() {
                   {formatCentsBRL(dre.grossProfitCents)} ({dre.grossMarginPercent.toFixed(2)}%)
                 </span>
               </div>
+              {(dre.marketplaceSubsidiesCents ?? 0) > 0 && (
+                <div className="flex justify-between py-1.5 pl-4 text-emerald-600 dark:text-emerald-400">
+                  <span>(+) Subsídios de marketplaces</span>
+                  <span>+{formatCentsBRL(dre.marketplaceSubsidiesCents ?? 0)}</span>
+                </div>
+              )}
+              {(dre.marketplaceFeesCents ?? 0) > 0 && (
+                <div className="flex justify-between py-1.5 pl-4 text-destructive">
+                  <span>(-) Comissões e taxas de marketplaces</span>
+                  <span>-{formatCentsBRL(dre.marketplaceFeesCents ?? 0)}</span>
+                </div>
+              )}
+              {(dre.gatewayFeesCents ?? 0) > 0 && (
+                <div className="flex justify-between py-1.5 pl-4 text-destructive">
+                  <span>(-) Tarifas de gateways / pagamento</span>
+                  <span>-{formatCentsBRL(dre.gatewayFeesCents ?? 0)}</span>
+                </div>
+              )}
+              {(dre.logisticsCostsCents ?? 0) > 0 && (
+                <div className="flex justify-between py-1.5 pl-4 text-destructive">
+                  <span>(-) Custos logísticos de canais</span>
+                  <span>-{formatCentsBRL(dre.logisticsCostsCents ?? 0)}</span>
+                </div>
+              )}
+              {(dre.unrecoverableCancelledCmvCents ?? 0) > 0 && (
+                <div className="flex justify-between py-1.5 pl-4 text-destructive">
+                  <span>(-) Insumos consumidos em cancelamentos pós-preparo</span>
+                  <span>-{formatCentsBRL(dre.unrecoverableCancelledCmvCents ?? 0)}</span>
+                </div>
+              )}
+              <div className="flex justify-between py-2 border-b border-border font-semibold">
+                <span>5. Margem de Contribuição (antes de despesas fixas)</span>
+                <span>
+                  {formatCentsBRL(dre.contributionMarginCents ?? dre.grossProfitCents)} (
+                  {(dre.contributionMarginPercent ?? dre.grossMarginPercent).toFixed(2)}%)
+                </span>
+              </div>
               <div className="flex justify-between py-2 border-b border-border text-destructive">
-                <span>5. (-) Despesas Operacionais</span>
+                <span>6. (-) Despesas Operacionais Fixas</span>
                 <span>-{formatCentsBRL(dre.operatingExpensesCents)}</span>
               </div>
               {data.operatingExpensesByCategory.map((cat) => (
@@ -159,7 +196,7 @@ function DreContent() {
                 </div>
               ))}
               <div className="flex justify-between pt-3 text-base font-bold border-t border-border">
-                <span>6. Resultado Operacional Estimado</span>
+                <span>7. Resultado Operacional Estimado</span>
                 <span
                   className={
                     dre.operatingResultCents >= 0
@@ -205,6 +242,12 @@ function DreContent() {
                   <span className="text-muted-foreground">Cobertura de CMV</span>
                   <Badge variant={cov?.isPartial ? 'secondary' : 'outline'}>
                     {cov?.coveragePercent.toFixed(1) ?? '100.0'}%
+                  </Badge>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Cobertura Financeira</span>
+                  <Badge variant={dre.financialIsPartial ? 'secondary' : 'outline'}>
+                    {(dre.financialCoveragePercent ?? 100).toFixed(1)}%
                   </Badge>
                 </div>
               </CardContent>

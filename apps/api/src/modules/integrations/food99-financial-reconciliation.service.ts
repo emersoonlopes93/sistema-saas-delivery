@@ -29,6 +29,8 @@ import {
   Nine9FoodFinancialStatusResponse,
   Nine9FoodFinancialSyncRequest,
   Nine9FoodFinancialSyncRunDto,
+  type SelfAuthorizeNine9FoodFinancialInput,
+  type UpdateNine9FoodAutoSyncConfigInput,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { resolveStoreTimezone } from '../../core/utils/timezone.js';
@@ -146,6 +148,7 @@ function toBillEntryDto(row: any): Nine9FoodFinancialBillEntryDto {
     shopPreTipsCents: optionalNum(row.shop_pre_tips_cents),
     freeDeliveryOutcomeCents: optionalNum(row.free_delivery_outcome_cents),
     freeDeliverySubsidyCents: optionalNum(row.free_delivery_subsidy_cents),
+    commissionBaseAmountCents: optionalNum(row.commission_base_amount_cents),
     commissionSubsidyAmountCents: optionalNum(row.commission_subsidy_amount_cents),
     b2pDeliveryAmountCents: optionalNum(row.b2p_delivery_amount_cents),
     payCommissionAmountCents: optionalNum(row.pay_commission_amount_cents),
@@ -289,10 +292,12 @@ function mapRpcError(error: { message?: string; code?: string }): never {
   }
   if (
     msg.includes('financial_entitlement_denied') ||
-    msg.includes('financial_tenant_or_store_inactive')
+    msg.includes('financial_tenant_or_store_inactive') ||
+    msg.includes('financial_connection_emergency_blocked') ||
+    msg.includes('merchant_financial_self_auth_forbidden')
   ) {
     throw new ForbiddenException(
-      'Assinatura/entitlement financeiro ou vínculo ativo da loja indisponível.',
+      'Assinatura/entitlement financeiro, bloqueio de emergência ou permissão insuficiente para ativar/sincronizar.',
     );
   }
   if (msg.includes('integration_connection_not_found')) {
@@ -347,7 +352,7 @@ export class Food99FinancialReconciliationService {
     let query = this.db
       .from('integration_connections')
       .select(
-        'id,tenant_id,store_id,provider,environment,status,enabled,external_store_id,client_id,financial_provider_shop_id,financial_authorized_environment,financial_authorized_external_store_id,financial_authorized_app_id,financial_authorized_app_shop_id,financial_api_enabled,financial_api_authorized,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
+        'id,tenant_id,store_id,provider,environment,mode,status,enabled,external_store_id,client_id,financial_provider_shop_id,financial_authorized_environment,financial_authorized_external_store_id,financial_authorized_app_id,financial_authorized_app_shop_id,financial_api_enabled,financial_api_authorized,financial_auth_state,merchant_self_enabled,financial_emergency_blocked,financial_contract_version,financial_api_authorized_at,financial_api_authorization_evidence_ref,financial_api_revoked_at,financial_api_revocation_reason,financial_last_sync_at,financial_last_success_at,financial_last_error,financial_last_error_at',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -440,6 +445,9 @@ export class Food99FinancialReconciliationService {
             operationalEnabled: Boolean(conn.enabled),
             financialApiEnabled: Boolean(conn.financial_api_enabled),
             financialApiAuthorized: Boolean(conn.financial_api_authorized),
+            financialAuthState: (conn.financial_auth_state ?? (conn.financial_api_authorized ? 'authorized' : 'not_enabled')) as any,
+            merchantSelfEnabled: Boolean(conn.merchant_self_enabled),
+            financialEmergencyBlocked: Boolean(conn.financial_emergency_blocked),
             financialContractVersion: conn.financial_contract_version
               ? String(conn.financial_contract_version)
               : null,
@@ -529,6 +537,205 @@ export class Food99FinancialReconciliationService {
       financialContractVersion: updated.financial_contract_version
         ? String(updated.financial_contract_version)
         : null,
+    };
+  }
+
+  async selfAuthorizeConnection(
+    tenantId: string,
+    storeId: string,
+    connectionId: string,
+    actorUserId: string,
+    _input: SelfAuthorizeNine9FoodFinancialInput,
+  ) {
+    const runtime = getNine9FoodFinancialRuntimeConfig();
+    if (!runtime.featureEnabled) {
+      throw new ConflictException(
+        'Financial API automática da 99Food está desabilitada por configuração (NINE9FOOD_FINANCIAL_API_ENABLED=false).',
+      );
+    }
+
+    const conn = await this.resolveConnection(tenantId, storeId, connectionId);
+    if (!conn) {
+      throw new NotFoundException('Conexão 99Food não encontrada para esta loja.');
+    }
+    if (conn.financial_emergency_blocked) {
+      throw new ForbiddenException(
+        'A sincronização financeira desta conexão está temporariamente bloqueada pela governança da plataforma.',
+      );
+    }
+
+    const { appId, appSecret } = this.nine9Food.getPlatformCredentials();
+    if (!appId || !appSecret) {
+      throw new ConflictException(
+        'Credenciais da plataforma 99Food (NINE9FOOD_APP_ID/NINE9FOOD_CLIENT_SECRET) não configuradas no backend.',
+      );
+    }
+
+    // 1. Transição transacional para 'verifying' com validação de vínculo e entitlements
+    const { data: beginData, error: beginErr } = await this.db.rpc(
+      'begin_99food_financial_self_verification',
+      {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_connection_id: connectionId,
+        p_actor_user_id: actorUserId,
+      },
+    );
+    if (beginErr) mapRpcError(beginErr);
+
+    const beginRes = (beginData ?? {}) as {
+      environment: 'sandbox' | 'production';
+      externalStoreId: string;
+      effectiveAppShopId: string;
+      attemptId?: string;
+    };
+    const env = beginRes.environment === 'production' ? 'production' : 'sandbox';
+    const baseUrl = this.getFinancialBaseUrl(env);
+
+    // 2. Verificação financeira externa controlada em janela mínima [ontem..hoje], pageSize=1
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const yesterdayStr = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+
+    let verified = false;
+    let failureCode: string | null = null;
+    let failureMessage: string | null = null;
+    let checkedItemsCount = 0;
+
+    try {
+      const probe = await this.client.fetchBillDetailPage({
+        credentials: {
+          appId,
+          appSecret,
+          baseUrl,
+          environment: env,
+        },
+        acceptorCode: beginRes.effectiveAppShopId,
+        startDate: yesterdayStr,
+        endDate: todayStr,
+        pageNo: 1,
+        pageSize: 1,
+        timeoutMs: 10_000,
+      });
+      // Resposta HTTP 200 estruturada e sem erro de protocolo (mesmo vazia) comprova acesso financeiro
+      verified = true;
+      checkedItemsCount = probe.items.length;
+    } catch (err: any) {
+      verified = false;
+      failureCode = err?.code ? String(err.code) : 'EXTERNAL_VERIFICATION_FAILED';
+      failureMessage = err?.message
+        ? String(err.message).slice(0, 300)
+        : 'Falha ao validar acesso na Financial API 99Food.';
+    }
+
+    const evidence = {
+      method: 'merchant_self_service_external_verified',
+      mode: conn.mode,
+      environment: env,
+      externalStoreId: beginRes.externalStoreId,
+      effectiveAppShopId: beginRes.effectiveAppShopId,
+      appId,
+      contractVersion: 'v3',
+      externalVerified: verified,
+      checkedWindow: `${yesterdayStr}..${todayStr}`,
+      checkedItemsCount,
+      failureCode,
+      verifiedAt: new Date().toISOString(),
+    };
+
+    // 3. Revalidação pós-chamada externa + commit atômico ('authorized' ou 'rejected')
+    const { data: completeData, error: completeErr } = await this.db.rpc(
+      'complete_99food_financial_self_verification',
+      {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_connection_id: connectionId,
+        p_actor_user_id: actorUserId,
+        p_expected_environment: beginRes.environment,
+        p_expected_external_store_id: beginRes.externalStoreId,
+        p_expected_app_shop_id: beginRes.effectiveAppShopId,
+        p_app_id: appId,
+        p_verified: verified,
+        p_failure_code: failureCode,
+        p_failure_message: failureMessage,
+        p_verified_evidence: { ...evidence, attemptId: beginRes.attemptId ?? null },
+        p_correlation_id: null,
+        p_attempt_id: beginRes.attemptId ?? null,
+      },
+    );
+
+    if (completeErr) {
+      mapRpcError(completeErr);
+    }
+
+    const completeRes = (completeData ?? {}) as Record<string, any>;
+    if (completeRes.financialAuthState === 'blocked') {
+      throw new ForbiddenException(
+        'A sincronização financeira desta conexão está temporariamente bloqueada pela governança da plataforma.',
+      );
+    }
+    if (
+      completeRes.failureCode === 'verification_attempt_superseded' ||
+      completeRes.failureCode === 'verification_attempt_expired' ||
+      completeRes.failureCode === 'identity_changed_during_verification'
+    ) {
+      throw new ConflictException(
+        completeRes.failureMessage ||
+          'A tentativa de verificação externa expirou ou foi substituída. Refaça a verificação.',
+      );
+    }
+
+    if (!verified) {
+      throw new ConflictException(
+        failureMessage ||
+          'A 99Food não confirmou autorização financeira para esta loja. A conexão permanece rejeitada/não autorizada.',
+      );
+    }
+
+    return completeData;
+  }
+
+  async updateAutoSyncConfig(
+    tenantId: string,
+    storeId: string,
+    connectionId: string,
+    actorUserId: string,
+    input: UpdateNine9FoodAutoSyncConfigInput,
+  ) {
+    const conn = await this.resolveConnection(tenantId, storeId, connectionId);
+    if (!conn) {
+      throw new NotFoundException('Conexão 99Food não encontrada para esta loja.');
+    }
+
+    const { data, error } = await this.db
+      .from('integration_connections')
+      .update({
+        financial_auto_sync_interval_minutes: input.periodicIntervalMinutes,
+        financial_auto_sync_lookback_days: input.lookbackDays,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', connectionId)
+      .select('id,financial_auto_sync_interval_minutes,financial_auto_sync_lookback_days')
+      .single();
+
+    if (error || !data) {
+      throw new ServiceUnavailableException('Falha ao atualizar configuração de sincronização automática.');
+    }
+
+    await this.db.from('integration_audit_logs').insert({
+      tenant_id: tenantId,
+      store_id: storeId,
+      provider: '99food',
+      actor_user_id: actorUserId,
+      action: 'financial_autosync_config_updated',
+      details: input,
+    });
+
+    return {
+      connectionId: String(data.id),
+      periodicIntervalMinutes: Number(data.financial_auto_sync_interval_minutes),
+      lookbackDays: Number(data.financial_auto_sync_lookback_days),
     };
   }
 
@@ -1410,11 +1617,29 @@ export class Food99FinancialReconciliationService {
         'has_composition_discrepancy.eq.true,provider_status.eq.reconciliation_discrepancy',
       );
     }
-    if (query.startDate) {
-      settleQuery = settleQuery.gte('withdraw_date', query.startDate);
-    }
-    if (query.endDate) {
-      settleQuery = settleQuery.lte('withdraw_date', query.endDate);
+    const settlementScope = query.settlementDateScope ?? 'either';
+    if (query.startDate || query.endDate) {
+      if (settlementScope === 'withdraw_date') {
+        if (query.startDate) settleQuery = settleQuery.gte('withdraw_date', query.startDate);
+        if (query.endDate) settleQuery = settleQuery.lte('withdraw_date', query.endDate);
+      } else if (settlementScope === 'settlement_window') {
+        if (query.startDate) settleQuery = settleQuery.gte('settle_end_date', query.startDate);
+        if (query.endDate) settleQuery = settleQuery.lte('settle_start_date', query.endDate);
+      } else {
+        const wParts: string[] = [];
+        const sParts: string[] = [];
+        if (query.startDate) {
+          wParts.push(`withdraw_date.gte.${query.startDate}`);
+          sParts.push(`settle_end_date.gte.${query.startDate}`);
+        }
+        if (query.endDate) {
+          wParts.push(`withdraw_date.lte.${query.endDate}`);
+          sParts.push(`settle_start_date.lte.${query.endDate}`);
+        }
+        const wExpr = wParts.length > 1 ? `and(${wParts.join(',')})` : wParts[0];
+        const sExpr = sParts.length > 1 ? `and(${sParts.join(',')})` : sParts[0];
+        settleQuery = settleQuery.or(`${wExpr},${sExpr}`);
+      }
     }
 
     const { data: settleRows, count: settleTotalCount, error: settleErr } = await settleQuery;
@@ -1540,6 +1765,7 @@ export class Food99FinancialReconciliationService {
           p_start_date: query.startDate ?? null,
           p_end_date: query.endDate ?? null,
           p_discrepancy_only: Boolean(query.discrepancyOnly),
+          p_settlement_date_scope: settlementScope,
         },
       );
       if (!sumErr && sumData && typeof sumData === 'object') {
@@ -1961,6 +2187,224 @@ export class Food99FinancialReconciliationService {
         throw new BadRequestException('Dados obrigatórios de confirmação bancária inválidos.');
       }
       throw new ServiceUnavailableException(`Erro ao confirmar repasse no banco: ${msg}`);
+    }
+
+    // Fail-closed: liquida recebível apenas se flag global E política da loja estiverem explicitamente habilitadas
+    if (process.env.FINANCE_LEDGER_POSTING_ENABLED === 'true' && input.confirmedAmountCents > 0) {
+      const { data: policyRow, error: policyErr } = await this.db
+        .from('finance_ledger_rollout_policies')
+        .select('ledger_posting_enabled')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .maybeSingle();
+
+      if (policyErr) {
+        throw new ServiceUnavailableException(
+          `Falha ao verificar política de rollout do ledger: ${policyErr.message}`,
+        );
+      }
+
+      if (policyRow?.ledger_posting_enabled === true) {
+        const { data: settlementRow } = await this.db
+          .from('marketplace_financial_settlements')
+          .select('id, connection_id, provider')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('id', settlementId)
+          .maybeSingle();
+
+        const { data: rules } = await this.db
+          .from('finance_receipt_routing_rules')
+          .select('*, finance_bank_accounts!inner(id, canonical_type, provider_code, active)')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('active', true)
+          .order('priority', { ascending: true });
+
+        const matchedRule = (rules ?? []).find((r: any) => {
+          const acc = Array.isArray(r.finance_bank_accounts)
+            ? r.finance_bank_accounts[0]
+            : r.finance_bank_accounts;
+          if (!acc || acc.active !== true || acc.canonical_type !== 'marketplace_receivable') {
+            return false;
+          }
+          if (acc.provider_code && acc.provider_code !== '99food') {
+            return false;
+          }
+          const chOk = r.sales_channel === '99food' || r.sales_channel === 'all';
+          const provOk = !r.provider_code || r.provider_code === '99food';
+          const connOk =
+            !r.connection_id ||
+            (settlementRow?.connection_id && r.connection_id === settlementRow.connection_id);
+          const respOk = r.collection_responsibility === 'marketplace' || r.collection_responsibility === 'all';
+          const modOk = r.receipt_modality === 'settlement' || r.receipt_modality === 'all';
+          return chOk && provOk && connOk && respOk && modOk;
+        });
+
+        const matchedAcc = matchedRule
+          ? Array.isArray(matchedRule.finance_bank_accounts)
+            ? matchedRule.finance_bank_accounts[0]
+            : matchedRule.finance_bank_accounts
+          : null;
+
+        const semanticKey = `mkt_confirm:${settlementId}`;
+        if (!matchedAcc?.id) {
+          const { error: issueErr } = await this.db.from('finance_routing_issues').upsert(
+            {
+              tenant_id: tenantId,
+              store_id: storeId,
+              origin_domain: 'marketplace_settlement_confirmation',
+              origin_entity_id: settlementId,
+              sales_channel: '99food',
+              payment_method: 'bank_transfer',
+              provider_code: '99food',
+              amount_cents: input.confirmedAmountCents,
+              reason_code: 'NO_ROUTING_RULE',
+              reason_message:
+                'Nenhuma regra ativa de roteamento aponta para uma conta de recebíveis 99Food válida para liquidar este repasse.',
+              status: 'open',
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'tenant_id,store_id,origin_domain,origin_entity_id' },
+          );
+          if (issueErr) {
+            throw new ServiceUnavailableException(
+              `Falha ao registrar pendência de roteamento da outbox: ${issueErr.message}`,
+            );
+          }
+          const { error: outboxBlockedErr } = await this.db.from('finance_ledger_outbox').upsert(
+            {
+              tenant_id: tenantId,
+              store_id: storeId,
+              semantic_key: semanticKey,
+              idempotency_key: idempotencyKey,
+              entry_kind: 'settlement_liquidation',
+              origin_domain: 'marketplace_settlement_confirmation',
+              origin_entity_id: settlementId,
+              status: 'failed_blocked',
+              last_error: 'NO_ROUTING_RULE: conta de recebíveis 99Food não roteada.',
+              payload_json: {
+                settlementId,
+                bankAccountId: input.bankAccountId,
+                confirmedAmountCents: input.confirmedAmountCents,
+                confirmedDate: input.confirmedDate,
+              },
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'tenant_id,store_id,semantic_key' },
+          );
+          if (outboxBlockedErr) {
+            throw new ServiceUnavailableException(
+              `Falha ao registrar bloqueio na outbox durável: ${outboxBlockedErr.message}`,
+            );
+          }
+        } else {
+          const outboxPayload = {
+            p_tenant_id: tenantId,
+            p_store_id: storeId,
+            p_entry_kind: 'settlement_liquidation',
+            p_origin_domain: 'marketplace_settlement_confirmation',
+            p_origin_entity_id: settlementId,
+            p_from_account_id: matchedAcc.id,
+            p_to_account_id: input.bankAccountId,
+            p_amount_cents: input.confirmedAmountCents,
+            p_competence_date: input.confirmedDate,
+            p_effective_date: input.confirmedDate,
+            p_reason: `Liquidação bancária repasse 99Food (${input.bankReference.trim()})`,
+            p_reference: input.bankReference.trim(),
+            p_idempotency_key: idempotencyKey,
+            p_request_hash: requestHash,
+            p_actor_user_id: actorId,
+            p_entries: [
+              {
+                accountId: matchedAcc.id,
+                entrySide: 'credit',
+                amountCents: input.confirmedAmountCents,
+                balanceBucket: 'projected',
+                isRevenueImpact: false,
+                isExpenseImpact: false,
+              },
+              {
+                accountId: input.bankAccountId,
+                entrySide: 'debit',
+                amountCents: input.confirmedAmountCents,
+                balanceBucket: 'available',
+                isRevenueImpact: false,
+                isExpenseImpact: false,
+              },
+            ],
+            p_reversal_of_id: null,
+            p_semantic_key: semanticKey,
+            p_allow_negative_balance: false,
+          };
+
+          const { error: outboxUpsertErr } = await this.db.from('finance_ledger_outbox').upsert(
+            {
+              tenant_id: tenantId,
+              store_id: storeId,
+              semantic_key: semanticKey,
+              idempotency_key: idempotencyKey,
+              entry_kind: 'settlement_liquidation',
+              origin_domain: 'marketplace_settlement_confirmation',
+              origin_entity_id: settlementId,
+              status: 'pending',
+              payload_json: outboxPayload,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'tenant_id,store_id,semantic_key' },
+          );
+          if (outboxUpsertErr) {
+            throw new ServiceUnavailableException(
+              `Falha ao persistir outbox durável de liquidação: ${outboxUpsertErr.message}`,
+            );
+          }
+
+          const { data: ledRes, error: ledErr } = await this.db.rpc(
+            'post_finance_ledger_transaction',
+            outboxPayload,
+          );
+          if (ledErr) {
+            const { error: outboxFailUpdErr } = await this.db
+              .from('finance_ledger_outbox')
+              .update({
+                status: 'pending',
+                attempts: 1,
+                last_error: String(ledErr.message ?? '').slice(0, 500),
+                updated_at: new Date().toISOString(),
+              })
+              .eq('tenant_id', tenantId)
+              .eq('store_id', storeId)
+              .eq('semantic_key', semanticKey);
+
+            if (outboxFailUpdErr) {
+              throw new ServiceUnavailableException(
+                `Falha ao liquidar recebível e atualizar erro na outbox: ${ledErr.message} / ${outboxFailUpdErr.message}`,
+              );
+            }
+
+            throw new ServiceUnavailableException(
+              `Confirmação bancária registrada na outbox durável, mas falha ao liquidar recebível no ledger: ${ledErr.message}`,
+            );
+          }
+
+          const { error: outboxPostedErr } = await this.db
+            .from('finance_ledger_outbox')
+            .update({
+              status: 'posted',
+              ledger_transaction_id: (ledRes as any)?.transactionId ?? null,
+              last_error: null,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .eq('semantic_key', semanticKey);
+          if (outboxPostedErr) {
+            throw new ServiceUnavailableException(
+              `Liquidação postada no ledger, mas falha ao marcar outbox como posted: ${outboxPostedErr.message}`,
+            );
+          }
+        }
+      }
     }
 
     return data;

@@ -69,4 +69,14 @@ export class PlatformFood99FinancialController {
   ) {
     return this.service.revokeConnection(this.actor(req), connectionId, body, req.correlationId);
   }
+
+  @Post('connections/:connectionId/emergency-block')
+  @RequirePlatformPermissions(PlatformPermissions.INTEGRATIONS_FINANCIAL_MANAGE)
+  emergencyBlockConnection(
+    @Req() req: any,
+    @Param('connectionId', ParseUUIDPipe) connectionId: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.setEmergencyBlock(this.actor(req), connectionId, body, req.correlationId);
+  }
 }

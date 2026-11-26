@@ -187,3 +187,13 @@ Nas fases subsequentes, as seguintes entidades se acoplam ao modelo de dados:
 ## 4. Onboarding transacional
 
 A migration `00004_secure_onboarding.sql` introduz a RPC `complete_onboarding(payload jsonb)`. Ela cria, numa única transação do PostgreSQL, `profiles`, `tenants`, `tenant_memberships` (papel owner), `stores`, `store_memberships`, `subscriptions` (starter) e `audit_logs`. O retorno contém o contexto inicial de tenant e loja. Reenvios para um slug já criado pelo mesmo usuário retornam o contexto persistido, evitando duplicação.
+
+---
+
+## 5. Central Financeira, Ledger e Rentabilidade Multicanal (MVP-10.6 — Migration #45)
+
+- `finance_bank_accounts` (evolução aditiva): adiciona `canonical_type`, `account_subtype`, `provider_code`, `opening_balance_cents`, `opening_balance_audited_at`, `archived_at` e `last_reconciled_at` mantendo FKs existentes sem colunas concorrentes de saldo.
+- `finance_ledger_transactions` e `finance_ledger_entries`: registro balanceado por partida dobrada (`CONSTRAINT TRIGGER DEFERRABLE INITIALLY DEFERRED`), centavos `bigint`, imutabilidade por trigger e estorno vinculado via `reversal_of_transaction_id`.
+- `finance_receipt_routing_rules` e `finance_routing_issues`: regras multi-dimensão e pendências explícitas quando não há destino configurado.
+- `order_payment_allocations`, `courier_settlement_batches`, `courier_cash_holdings` e `driver_delivery_payouts`: pagamentos divididos/antecipados e prestação de contas de entregas próprias.
+- `order_financial_projections`, `order_financial_projection_revisions` e `finance_backfill_runs`: projeção econômica canônica por pedido com 15 fatos, estados (`known`, `estimated`, `partial`, `unavailable`, `not_applicable`) e histórico imutável de revisões.
