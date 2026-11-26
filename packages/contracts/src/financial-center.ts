@@ -257,6 +257,26 @@ export interface FinanceAccountStatementResponse {
 export interface FinanceBackfillPreviewDto {
   ledgerPostingEnabled: boolean;
   generatedAt: string;
+  cutoff?: {
+    cutoffAt: string | null;
+    cutoffTimezone: string;
+    cutoffDate: string | null;
+    openingConfirmedAt: string | null;
+    openingEvidenceRef: string | null;
+  };
+  coverage?: {
+    knownOrdersCount: number;
+    estimatedOrdersCount: number;
+    unavailableOrdersCount: number;
+  };
+  routingDiagnostics?: {
+    liquidAccountsCount: number;
+    routingRulesCount: number;
+    ambiguousRulesCount: number;
+    incompatibleRulesCount: number;
+    missingDestinationOrdersCount: number;
+    openIssuesCount: number;
+  };
   counts: {
     eligiblePaidOrders: number;
     eligiblePayables: number;
@@ -264,12 +284,48 @@ export interface FinanceBackfillPreviewDto {
     alreadyPostedOrigins: number;
     pendingBackfillOrigins: number;
     missingRoutingDestinations: number;
+    ordersBeforeCutoff?: number;
+    ordersTotalPaid?: number;
+    partiallyPostedOrders?: number;
+    reversedOrders?: number;
+    eligibleCourierBatches?: number;
+    eligibleDriverPayouts?: number;
+    accountsCount?: number;
+    routingRulesCount?: number;
   };
   totalsCents: {
     ordersNetRecognizedCents: number;
     payablesOutflowCents: number;
     confirmedSettlementsCents: number;
+    ordersBeforeCutoffNetCents?: number;
+    ordersTotalKnownNetCents?: number;
+    courierBatchesCents?: number;
+    driverPayoutsCents?: number;
   };
+  byMovementType?: Array<{
+    movementType: string;
+    originDomain: string;
+    eligibleCount: number;
+    postedCount: number;
+    reversedCount?: number;
+    partialCount?: number;
+    pendingCount: number;
+    totalCents: number;
+  }>;
+  byAccount?: Array<{
+    accountId: string;
+    name: string;
+    canonicalType: FinancialAccountType;
+    providerCode: string | null;
+    active: boolean;
+    openingBalanceCents: number;
+    availableCents: number;
+    projectedCents: number;
+    inTransitCents: number;
+    blockedCents: number;
+    simulatedDeltaCents?: number;
+    projectedAfterBackfillCents?: number;
+  }>;
   warnings: string[];
 }
 

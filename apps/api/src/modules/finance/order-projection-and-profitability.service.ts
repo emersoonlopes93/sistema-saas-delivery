@@ -60,7 +60,7 @@ function channelDisplayLabel(channel: string): string {
 
 @Injectable()
 export class OrderProjectionAndProfitabilityService {
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(private readonly supabase: SupabaseService) { }
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -332,7 +332,11 @@ export class OrderProjectionAndProfitabilityService {
         const adjBills = apiBills.filter((b) => [2, 3, 4, 8, 9].includes(Number(b.order_type)));
 
         const apiGmv = saleBills.length > 0
-          ? saleBills.reduce((s, b) => s + Number(b.gmv_cents ?? b.meal_original_amount_cents ?? b.order_amount_cents ?? 0), 0)
+          ? saleBills.reduce((s, b) => {
+              const gmv = Number(b.gmv_cents ?? 0);
+              const meal = Number(b.meal_original_amount_cents ?? 0);
+              return s + (gmv !== 0 ? gmv : meal !== 0 ? meal : 0);
+            }, 0)
           : null;
         const apiNet = apiBills.length > 0
           ? apiBills.reduce((s, b) => s + Number(b.settlement_amount_cents ?? 0), 0)
@@ -359,8 +363,8 @@ export class OrderProjectionAndProfitabilityService {
         const xlsxGross = xlsxMap?.get('gross_sale') ?? null;
         const xlsxNet = xlsxMap
           ? (xlsxMap.get('confirmed_payout') ?? xlsxMap.get('demonstrated_payout') ?? 0) +
-            (xlsxMap.get('refund') ?? 0) +
-            (xlsxMap.get('adjustment') ?? 0)
+          (xlsxMap.get('refund') ?? 0) +
+          (xlsxMap.get('adjustment') ?? 0)
           : null;
 
         const announcedPriceCents = apiGmv ?? xlsxGross ?? Number(order.subtotal_cents ?? order.total_cents ?? 0);
@@ -384,13 +388,13 @@ export class OrderProjectionAndProfitabilityService {
           : null;
         const commissionCents = isMarketplace
           ? apiCommission ??
-            (xlsxMap?.get('commission') !== undefined
-              ? Math.abs(xlsxMap.get('commission')!)
-              : order.platform_commission_cents !== null && order.platform_commission_cents !== undefined
-                ? Math.abs(Number(order.platform_commission_cents))
-                : order.platform_fee_cents !== null
-                  ? Number(order.platform_fee_cents)
-                  : null)
+          (xlsxMap?.get('commission') !== undefined
+            ? Math.abs(xlsxMap.get('commission')!)
+            : order.platform_commission_cents !== null && order.platform_commission_cents !== undefined
+              ? Math.abs(Number(order.platform_commission_cents))
+              : order.platform_fee_cents !== null
+                ? Number(order.platform_fee_cents)
+                : null)
           : 0;
         const paymentFeesCents = isMarketplace
           ? apiPayFee ?? (xlsxMap?.get('payment_processing_fee') !== undefined ? Math.abs(xlsxMap.get('payment_processing_fee')!) : Number(order.payment_processing_fee_cents ?? 0))
@@ -410,12 +414,12 @@ export class OrderProjectionAndProfitabilityService {
 
         const calculatedReceivableCents = isMarketplace
           ? apiNet ??
-            xlsxNet ??
-            (order.platform_net_cents !== null && order.platform_net_cents !== undefined
-              ? Number(order.platform_net_cents)
-              : order.demonstrated_payout_cents !== null && order.demonstrated_payout_cents !== undefined
-                ? Number(order.demonstrated_payout_cents)
-                : null)
+          xlsxNet ??
+          (order.platform_net_cents !== null && order.platform_net_cents !== undefined
+            ? Number(order.platform_net_cents)
+            : order.demonstrated_payout_cents !== null && order.demonstrated_payout_cents !== undefined
+              ? Number(order.demonstrated_payout_cents)
+              : null)
           : mpCharge
             ? Number(mpCharge.settled_merchant_net_cents ?? mpCharge.merchant_net_cents ?? effectiveGrossSaleCents)
             : order.operational_status === 'canceled'
