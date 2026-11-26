@@ -6,16 +6,24 @@ import { PaymentProviderRegistry } from './modules/payments/payment-provider.reg
 import { PixPaymentsService } from './modules/payments/pix-payments.service.js';
 
 function createOAuthFakeDb(options?: {
-  memberships?: Array<{ tenant_id: string; user_id: string; store_id: string | null; status: string; roleCode: string }>;
+  memberships?: Array<{
+    tenant_id: string;
+    user_id: string;
+    status: string;
+    roleCode: string;
+    tenantStatus?: string;
+  }>;
+  storeMemberships?: Array<{ store_id: string; user_id: string; status: string }>;
 }) {
   const attempts: Array<Record<string, any>> = [];
   const accounts: Array<Record<string, any>> = [];
   let seq = 1;
 
   const memberships = options?.memberships ?? [
-    { tenant_id: 't1', user_id: 'u1', store_id: null, status: 'active', roleCode: 'owner' },
-    { tenant_id: 't2', user_id: 'u2', store_id: null, status: 'active', roleCode: 'owner' },
+    { tenant_id: 't1', user_id: 'u1', status: 'active', roleCode: 'owner', tenantStatus: 'active' },
+    { tenant_id: 't2', user_id: 'u2', status: 'active', roleCode: 'owner', tenantStatus: 'active' },
   ];
+  const storeMemberships = options?.storeMemberships ?? [];
 
   const matchFilters = (row: Record<string, any>, filters: Array<{ op: string; col: string; val: any }>) =>
     filters.every((f) => {
@@ -46,7 +54,52 @@ function createOAuthFakeDb(options?: {
           (m) => m.tenant_id === tenantId && m.user_id === userId && m.status === status,
         );
         return {
-          data: found ? { status: found.status, store_id: found.store_id, roles: { code: found.roleCode } } : null,
+          data: found
+            ? {
+                tenant_id: found.tenant_id,
+                status: found.status,
+                roles: { code: found.roleCode },
+                tenants: {
+                  id: found.tenant_id,
+                  name: `Tenant ${found.tenant_id}`,
+                  slug: found.tenant_id,
+                  status: found.tenantStatus ?? 'active',
+                },
+              }
+            : null,
+          error: null,
+        };
+      }
+
+      if (table === 'stores') {
+        const storeId = filters.find((f) => f.col === 'id')?.val;
+        const tenantId = filters.find((f) => f.col === 'tenant_id')?.val;
+        return {
+          data: { id: storeId, tenant_id: tenantId, name: `Store ${storeId}`, slug: storeId, status: 'active' },
+          error: null,
+        };
+      }
+
+      if (table === 'store_memberships') {
+        const storeId = filters.find((f) => f.col === 'store_id')?.val;
+        const userId = filters.find((f) => f.col === 'user_id')?.val;
+        const status = filters.find((f) => f.col === 'status')?.val;
+        const found = storeMemberships.find(
+          (m) => m.store_id === storeId && m.user_id === userId && m.status === status,
+        );
+        return { data: found ? { id: 'sm-1' } : null, error: null };
+      }
+
+      if (table === 'subscriptions') {
+        return {
+          data: {
+            id: 'sub-1',
+            status: 'active',
+            trial_ends_at: null,
+            grace_ends_at: null,
+            plans: { code: 'pro', plan_entitlements: [{ modules: { key: 'catalog' } }] },
+            plan_versions: { module_keys: ['catalog', 'orders', 'integrations', 'finance'] },
+          },
           error: null,
         };
       }
@@ -62,6 +115,7 @@ function createOAuthFakeDb(options?: {
           provider_enabled: false,
           emergency_blocked: false,
           verified_capabilities: {},
+          revoked_at: null,
           ...pendingInsert,
         };
         col.push(row);
@@ -90,6 +144,7 @@ function createOAuthFakeDb(options?: {
         filters.push({ op: 'eq', col, val });
         return q;
       },
+      neq: () => q,
       is: (col: string, val: any) => {
         filters.push({ op: 'is', col, val });
         return q;
@@ -130,6 +185,64 @@ function createOAuthFakeDb(options?: {
     accounts,
     db: {
       from: (table: string) => makeTableQuery(table),
+      rpc: async (fn: string, params: Record<string, any>) => {
+        if (fn !== 'complete_mercado_pago_oauth_attempt') {
+          return { data: null, error: { message: `Unexpected RPC ${fn}` } };
+        }
+        const attempt = attempts.find((a) => a.id === params.p_attempt_id);
+        if (!attempt) return { data: null, error: { message: 'oauth_attempt_not_found' } };
+        const newer = attempts.find(
+          (a) =>
+            a.tenant_id === attempt.tenant_id &&
+            a.store_id === attempt.store_id &&
+            a.provider_code === attempt.provider_code &&
+            a.environment === attempt.environment &&
+            a.id !== attempt.id &&
+            a.created_at >= attempt.created_at &&
+            attempts.indexOf(a) > attempts.indexOf(attempt),
+        );
+        if (newer) {
+          attempt.status = 'superseded';
+          attempt.code_verifier_enc = null;
+          return { data: { ok: false, reason: 'superseded' }, error: null };
+        }
+        const acc = accounts.find(
+          (a) =>
+            a.tenant_id === attempt.tenant_id &&
+            a.store_id === attempt.store_id &&
+            a.provider_code === attempt.provider_code &&
+            a.environment === attempt.environment,
+        );
+        if (acc?.emergency_blocked) {
+          attempt.status = 'failed';
+          attempt.code_verifier_enc = null;
+          return { data: { ok: false, reason: 'blocked' }, error: null };
+        }
+        if (acc && acc.auth_status === 'revoked') {
+          attempt.status = 'failed';
+          attempt.code_verifier_enc = null;
+          return { data: { ok: false, reason: 'revoked' }, error: null };
+        }
+        if (acc) {
+          Object.assign(acc, {
+            auth_status: 'authorized',
+            external_account_id: params.p_external_account_id,
+            verified_live_mode: params.p_verified_live_mode,
+            oauth_access_token_enc: params.p_oauth_access_token_enc,
+            oauth_refresh_token_enc: params.p_oauth_refresh_token_enc,
+            oauth_state_hash: null,
+            oauth_code_verifier_enc: null,
+            oauth_state_expires_at: null,
+            revoked_at: null,
+            last_error_code: null,
+            last_error_message: null,
+          });
+        }
+        attempt.status = 'succeeded';
+        attempt.code_verifier_enc = null;
+        attempt.external_account_id = params.p_external_account_id;
+        return { data: { ok: true, attemptId: attempt.id }, error: null };
+      },
     },
   };
 }
@@ -411,12 +524,46 @@ test('MVP-13B H1: isolamento entre tenants, lojas, usuários e tentativa expirad
       (err: unknown) => err instanceof ForbiddenException,
     );
 
-    // Expirar tentativa
+    // Expirar tentativa e limpar PKCE
     fake.attempts[0].expires_at = new Date(Date.now() - 60_000).toISOString();
     await assert.rejects(
       () => svc.completeMercadoPagoAuthorizationFromCallback('u1', { code: 'CODE', state: started.state }),
       (err: unknown) => err instanceof BadRequestException,
     );
     assert.equal(fake.attempts[0].status, 'expired');
+    assert.equal(fake.attempts[0].code_verifier_enc, null);
+
+    // Usuário não-owner/admin sem store_memberships é bloqueado pelo StoreGuard
+    const fakeStoreRestricted = createOAuthFakeDb({
+      memberships: [
+        { tenant_id: 't1', user_id: 'u-mgr', status: 'active', roleCode: 'manager', tenantStatus: 'active' },
+      ],
+      storeMemberships: [],
+    });
+    const svcRestricted = new PixPaymentsService({ getAdminClient: () => fakeStoreRestricted.db } as any, registry);
+    const mgrAttempt = await svcRestricted.startMercadoPagoAuthorization('t1', 's1', {
+      environment: 'production',
+      actorUserId: 'u-mgr',
+    });
+    await assert.rejects(
+      () => svcRestricted.completeMercadoPagoAuthorizationFromCallback('u-mgr', { code: 'CODE', state: mgrAttempt.state }),
+      (err: unknown) => err instanceof ForbiddenException,
+    );
+
+    // Tenant suspenso é bloqueado pelo TenantGuard
+    const fakeSuspended = createOAuthFakeDb({
+      memberships: [
+        { tenant_id: 't1', user_id: 'u-susp', status: 'active', roleCode: 'owner', tenantStatus: 'suspended' },
+      ],
+    });
+    const svcSuspended = new PixPaymentsService({ getAdminClient: () => fakeSuspended.db } as any, registry);
+    const suspAttempt = await svcSuspended.startMercadoPagoAuthorization('t1', 's1', {
+      environment: 'production',
+      actorUserId: 'u-susp',
+    });
+    await assert.rejects(
+      () => svcSuspended.completeMercadoPagoAuthorizationFromCallback('u-susp', { code: 'CODE', state: suspAttempt.state }),
+      (err: unknown) => err instanceof ForbiddenException,
+    );
   });
 });

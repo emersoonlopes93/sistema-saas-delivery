@@ -72,7 +72,10 @@ function MercadoPagoOAuthCallbackContent() {
       })
       .catch((err: unknown) => {
         setStatus('error');
-        const payload = (err && typeof err === 'object' && 'payload' in err ? (err as { payload?: OAuthErrorPayload }).payload : undefined) ?? undefined;
+        const payload =
+          (err && typeof err === 'object' && 'data' in err
+            ? (err as { data?: OAuthErrorPayload }).data
+            : undefined) ?? undefined;
         if (payload?.diagnosticId) setDiagnosticId(payload.diagnosticId);
         if (payload?.errorCategory) setErrorCategory(payload.errorCategory);
         if (payload?.environment) setResolvedEnv(payload.environment);
