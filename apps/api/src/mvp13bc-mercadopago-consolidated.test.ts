@@ -664,3 +664,147 @@ test('MVP-13B/C: syncChargeWithProvider valida autoritativamente e confirma via 
   assert.equal(rpcCalls[0]?.params?.p_paid_cents, 5000);
   assert.deepEqual(bridgeCalls[0], { tenantId: 'tenant-1', storeId: 'store-1', chargeId: 'charge-1' });
 });
+
+test('MVP-13B/C + D0: confirmação Pix anterior ao corte D0 não duplica na outbox, mas liquidação posterior ao corte liquida contra saldo inicial', async () => {
+  const insertedOutbox: any[] = [];
+  const taskStatuses: Array<{ semanticKey: string; status: string; lastError: string | null }> = [];
+  let chargeRow: Record<string, any> = {
+    id: 'c-pre-d0',
+    receivable_account_id: null,
+    wallet_account_id: null,
+    gross_cents: 5000,
+    commission_cents: 20,
+    settled_at: null,
+  };
+
+  const fakeDb: any = {
+    from: (table: string) => {
+      if (table === 'payment_charges') {
+        let nullGuardCol: string | null = null;
+        let pendingUpdate: any = null;
+        const applyUpdate = () => {
+          if (pendingUpdate) {
+            if (!nullGuardCol || chargeRow[nullGuardCol] === null) {
+              chargeRow = { ...chargeRow, ...pendingUpdate };
+            }
+            pendingUpdate = null;
+          }
+          return { data: chargeRow, error: null };
+        };
+        const q: any = {
+          select: () => {
+            applyUpdate();
+            return q;
+          },
+          eq: () => q,
+          is: (col: string, val: any) => {
+            if (val === null) nullGuardCol = col;
+            return q;
+          },
+          maybeSingle: async () => applyUpdate(),
+          update: (vals: any) => {
+            pendingUpdate = vals;
+            return q;
+          },
+          then: (resolve: any, reject: any) => Promise.resolve(applyUpdate()).then(resolve, reject),
+        };
+        return q;
+      }
+      if (table === 'payment_financial_sync_tasks') {
+        let pendingUpdate: any = null;
+        let eqKey = '';
+        const q: any = {
+          update: (vals: any) => {
+            pendingUpdate = vals;
+            return q;
+          },
+          eq: (col: string, val: any) => {
+            if (col === 'semantic_key') eqKey = String(val);
+            return q;
+          },
+          select: async () => {
+            if (pendingUpdate) {
+              taskStatuses.push({
+                semanticKey: eqKey,
+                status: pendingUpdate.status,
+                lastError: pendingUpdate.last_error ?? null,
+              });
+              pendingUpdate = null;
+            }
+            return { data: [{ id: 'task-d0' }], error: null };
+          },
+          upsert: async () => ({ error: null }),
+        };
+        return q;
+      }
+      if (table === 'finance_ledger_outbox') {
+        const q: any = {
+          select: () => q,
+          eq: () => q,
+          like: async () => ({ data: [], error: null }),
+          upsert: async (row: any) => {
+            insertedOutbox.push(row);
+            return { error: null };
+          },
+        };
+        return q;
+      }
+      return {};
+    },
+  };
+
+  const bridge = new MercadoPagoFinanceBridgeService(
+    { getAdminClient: () => fakeDb } as any,
+    {
+      isStorePostingEnabled: async () => true,
+      getRolloutPolicy: async () => ({
+        cutoffAt: '2026-11-26T00:00:00-03:00',
+        cutoffTimezone: 'America/Sao_Paulo',
+      }),
+    } as any,
+    {
+      resolveDestinationForContext: async (params: any) => ({
+        matched: true,
+        rule: {
+          destinationAccountId:
+            params.receiptModality === 'settlement' ? 'acc-wallet-mp' : 'acc-gateway-rec',
+          destinationAccountType:
+            params.receiptModality === 'settlement' ? 'digital_wallet' : 'gateway_receivable',
+        },
+        issueId: null,
+      }),
+    } as any,
+  );
+
+  // Confirmação em 25/11 (antes de D0 = 26/11): não entra na outbox
+  const confirmPreD0 = await bridge.onPixChargeConfirmed({
+    tenantId: 't1',
+    storeId: 's1',
+    chargeId: 'c-pre-d0',
+    orderId: 'o-pre-d0',
+    grossCents: 5000,
+    commissionCents: 20,
+    providerCode: 'mercado_pago',
+    confirmedAt: '2026-11-25T23:30:00-03:00',
+  });
+  assert.equal(confirmPreD0.enqueued, false);
+  assert.equal(confirmPreD0.reason, 'before_cutoff_opening_balance');
+  assert.equal(insertedOutbox.length, 0);
+  assert.equal(taskStatuses[0]?.status, 'completed');
+  assert.equal(taskStatuses[0]?.lastError, 'skipped_before_cutoff_included_in_opening_balance');
+
+  // Liquidação em 26/11 (após D0): liquida contra o saldo inicial em acc-gateway-rec
+  const releasePostD0 = await bridge.onPixChargeReleased({
+    tenantId: 't1',
+    storeId: 's1',
+    chargeId: 'c-pre-d0',
+    settledMerchantNetCents: 4930,
+    gatewayFeeCents: 50,
+    settledPlatformCommissionCents: 20,
+    settlementReference: 'stl-post-d0',
+    settledAt: '2026-11-26T10:00:00-03:00',
+    providerCode: 'mercado_pago',
+  });
+  assert.equal(releasePostD0.enqueued, true);
+  assert.equal(insertedOutbox.some((r) => r.semantic_key === 'mp_pix_release:c-pre-d0:stl-post-d0'), true);
+});

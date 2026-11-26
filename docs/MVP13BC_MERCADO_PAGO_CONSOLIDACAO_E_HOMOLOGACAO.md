@@ -69,7 +69,7 @@ Para executar a homologação externa **H1–H6**, o proprietário deverá confi
 - **Riscos residuais:**
   1. `nativeSplit` permanece `'unknown'` até validação empírica com Seller/Payer de teste no Gate H5.
   2. Layout oficial do Release Report CSV (`/v1/account/release_report`) e comportamento de `fee_details` / `money_release_status` em Pix real dependem dos Gates H5/H6.
-  3. Migrations #45 (MVP-10.6) e a nova migration aditiva (`20261126120000`) aguardam coordenação de ordem e gate de aplicação no Supabase Cloud DEV.
+  3. Migrations #45 e #46 (MVP-10.6) já aplicadas no Supabase Cloud DEV (`46/46`); a migration aditiva **#47 (`20261126120000_mvp13bc_mercadopago_integration.sql`, SHA-256 `153AED6A5EB98CD61061D4CAF0BAE429BBA6E7CFC5765A24AB811FC0B299D1E0`)** aguarda gate de aplicação após merge da PR #51.
 - **Parecer Gate H0 + Entrega Local:** **APTO** para revisão técnica na PR #51. **BLOQUEADO** para ativação comercial, merge na `main`, migration remota, deploy ou chamadas reais ao Mercado Pago até autorização explícita dos gates independentes.
 
 ---

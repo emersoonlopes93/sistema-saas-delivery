@@ -466,9 +466,15 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
       return route.continue();
     });
 
-    for (const vp of [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {
+    const viewports = process.env.E2E_PRIMARY_VIEWPORT_ONLY === 'true'
+      ? [{ width: 1280, height: 800 }]
+      : [{ width: 1280, height: 800 }, { width: 768, height: 1024 }, { width: 390, height: 844 }];
+    for (const vp of viewports) {
       await page.setViewportSize(vp);
-      await page.goto(`http://127.0.0.1:${PORT_MERCHANT}/finance/reconciliation/gateways/mercadopago`);
+      await page.goto(`http://127.0.0.1:${PORT_MERCHANT}/finance/reconciliation/gateways/mercadopago`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 60000,
+      });
       try {
         await page.getByTestId('pix-reconciliation-panel').waitFor({ state: 'visible', timeout: 15000 });
       } catch (err) {

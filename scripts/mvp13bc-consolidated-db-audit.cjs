@@ -43,7 +43,7 @@ const sqlScalar = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const files = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    if (files.length < 46) throw Error(`Expected >= 46 migrations, got ${files.length}`);
+    if (files.length !== 47) throw Error(`Expected 47 migrations, got ${files.length}`);
     for (const f of files) {
       sql(fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8'));
       sql(`INSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`);
@@ -59,6 +59,10 @@ const sqlScalar = (input) =>
            OR has_function_privilege('authenticated','public.apply_online_pix_event_with_outbox(uuid,text,text,jsonb)','EXECUTE') THEN
           RAISE EXCEPTION 'Unsafe RPC grants on apply_online_pix_event_with_outbox';
         END IF;
+        IF has_function_privilege('anon','public.confirm_online_pix_charge_with_outbox(uuid,uuid,uuid,text,integer,text,timestamptz,boolean)','EXECUTE')
+           OR has_function_privilege('authenticated','public.confirm_online_pix_charge_with_outbox(uuid,uuid,uuid,text,integer,text,timestamptz,boolean)','EXECUTE') THEN
+          RAISE EXCEPTION 'Unsafe RPC grants on confirm_online_pix_charge_with_outbox';
+        END IF;
       END $$;
 
       INSERT INTO public.tenants(id,name,slug) VALUES
@@ -72,8 +76,41 @@ const sqlScalar = (input) =>
         ('aaaa2222-0000-4000-8000-000000000002','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','MP Carteira','payment','digital_wallet','payment','MP-WAL','mercado_pago',true),
         ('aaaa3333-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','Banco Principal','checking','bank_account','checking','0001-9',NULL,true);
 
-      INSERT INTO public.finance_ledger_rollout_policies(tenant_id,store_id,ledger_posting_enabled)
-      VALUES ('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',true);
+      INSERT INTO public.finance_receipt_routing_rules(
+        tenant_id, store_id, name, sales_channel, payment_method, provider_code,
+        destination_account_id, destination_bucket, priority, active
+      ) VALUES (
+        '11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',
+        'MP Pix Recebíveis', 'storefront', 'pix', 'mercado_pago',
+        'aaaa1111-0000-4000-8000-000000000001', 'projected', 10, true
+      );
+
+      INSERT INTO public.finance_opening_balances(
+        tenant_id, store_id, account_id, balance_bucket, opening_balance_cents, cutoff_at, evidence_ref, confirmed_at
+      )
+      SELECT
+        a.tenant_id, a.store_id, a.id,
+        CASE
+          WHEN a.canonical_type IN ('marketplace_receivable', 'gateway_receivable', 'acquirer_receivable') THEN 'projected'
+          WHEN a.canonical_type IN ('in_transit', 'courier_cash') THEN 'in_transit'
+          ELSE 'available'
+        END,
+        0,
+        '2026-11-26T00:00:00-03:00'::timestamptz,
+        'AUDIT-MP-OPENING-01',
+        now()
+      FROM public.finance_bank_accounts a
+      WHERE a.tenant_id = '11111111-1111-4111-8111-111111111111'
+        AND a.store_id = '11111111-aaaa-4111-8111-000000000001'
+        AND a.active = true;
+
+      INSERT INTO public.finance_ledger_rollout_policies(
+        tenant_id, store_id, ledger_posting_enabled,
+        cutoff_at, cutoff_timezone, opening_confirmed_at, opening_evidence_ref
+      ) VALUES (
+        '11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001', true,
+        '2026-11-26T00:00:00-03:00'::timestamptz, 'America/Sao_Paulo', now(), 'AUDIT-MP-OPENING-01'
+      );
 
       -- Cenário obrigatório: venda 5000, comissão 20, tarifa 50, líquido 4930 -> liberação carteira +4930 / recebível 0 -> banco +4930 / carteira 0
       SELECT public.post_finance_ledger_transaction(

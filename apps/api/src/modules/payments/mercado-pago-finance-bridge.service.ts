@@ -46,6 +46,37 @@ export class MercadoPagoFinanceBridgeService {
     return this.supabase.getAdminClient();
   }
 
+  private async isBeforeStoreCutoff(tenantId: string, storeId: string, eventIso: string): Promise<boolean> {
+    let cutoffAt: string | null = null;
+    let cutoffTimezone = 'America/Sao_Paulo';
+    if (typeof (this.financeLedger as any).getRolloutPolicy === 'function') {
+      const policy = await (this.financeLedger as any).getRolloutPolicy(tenantId, storeId);
+      cutoffAt = policy?.cutoffAt ? String(policy.cutoffAt) : null;
+      if (policy?.cutoffTimezone) cutoffTimezone = String(policy.cutoffTimezone);
+    } else if (typeof (this.db as any)?.from === 'function') {
+      const tableQuery = this.db.from('finance_ledger_rollout_policies');
+      if (tableQuery && typeof tableQuery.select === 'function') {
+        const { data } = await tableQuery
+          .select('cutoff_at, cutoff_timezone')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .maybeSingle();
+        cutoffAt = data?.cutoff_at ? String(data.cutoff_at) : null;
+        if (data?.cutoff_timezone) cutoffTimezone = String(data.cutoff_timezone);
+      }
+    }
+    if (!cutoffAt) return false;
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: cutoffTimezone || 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const cutoffDate = fmt.format(new Date(cutoffAt));
+    const eventDate = fmt.format(new Date(eventIso));
+    return eventDate < cutoffDate;
+  }
+
   /**
    * Garante a existência durável da tarefa (idempotente por `semantic_key`).
    * As RPCs atômicas já a criam na mesma transação do fato financeiro; aqui é apenas rede de segurança.
@@ -250,6 +281,17 @@ export class MercadoPagoFinanceBridgeService {
         await this.setTaskStatus(input.tenantId, input.storeId, taskKey, 'skipped_shadow', null, true);
         return { enqueued: false, reason: 'ledger_posting_disabled' };
       }
+      if (await this.isBeforeStoreCutoff(input.tenantId, input.storeId, input.confirmedAt)) {
+        await this.setTaskStatus(
+          input.tenantId,
+          input.storeId,
+          taskKey,
+          'completed',
+          'skipped_before_cutoff_included_in_opening_balance',
+          true,
+        );
+        return { enqueued: false, reason: 'before_cutoff_opening_balance' };
+      }
       if (!Number.isInteger(input.grossCents) || input.grossCents <= 0) {
         return { enqueued: false, reason: 'invalid_amount' };
       }
@@ -402,6 +444,17 @@ export class MercadoPagoFinanceBridgeService {
       if (!enabled) {
         await this.setTaskStatus(input.tenantId, input.storeId, taskKey, 'skipped_shadow', null, true);
         return { enqueued: false, reason: 'ledger_posting_disabled' };
+      }
+      if (await this.isBeforeStoreCutoff(input.tenantId, input.storeId, input.settledAt)) {
+        await this.setTaskStatus(
+          input.tenantId,
+          input.storeId,
+          taskKey,
+          'completed',
+          'skipped_before_cutoff_included_in_opening_balance',
+          true,
+        );
+        return { enqueued: false, reason: 'before_cutoff_opening_balance' };
       }
       if (!Number.isInteger(input.settledMerchantNetCents) || input.settledMerchantNetCents <= 0) {
         return { enqueued: false, reason: 'invalid_amount' };
@@ -608,6 +661,17 @@ export class MercadoPagoFinanceBridgeService {
       if (!enabled) {
         await this.setTaskStatus(input.tenantId, input.storeId, taskKey, 'skipped_shadow', null, true);
         return { enqueued: false, reason: 'ledger_posting_disabled' };
+      }
+      if (await this.isBeforeStoreCutoff(input.tenantId, input.storeId, input.refundedAt)) {
+        await this.setTaskStatus(
+          input.tenantId,
+          input.storeId,
+          taskKey,
+          'completed',
+          'skipped_before_cutoff_included_in_opening_balance',
+          true,
+        );
+        return { enqueued: false, reason: 'before_cutoff_opening_balance' };
       }
       if (!Number.isInteger(input.refundDeltaCents) || input.refundDeltaCents <= 0) {
         return { enqueued: false, reason: 'invalid_amount' };
