@@ -199,7 +199,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
           const execute = async () => {
             const col = tables[table] ?? [];
             if (insertion) {
-              const row = { id: 'chg-kigula-1', ...insertion };
+              const row = { id: `${table}-${col.length + 1}`, ...insertion };
               col.push(row);
               insertion = null;
               return { data: row, error: null };
@@ -279,7 +279,10 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
                 status: params.p_status,
                 provider_charge_id: params.p_payload.providerChargeId,
                 qr_code: params.p_payload.qrCode,
+                qr_code_base64: params.p_payload.qrCodeBase64,
+                ticket_url: params.p_payload.ticketUrl,
                 expires_at: params.p_payload.expiresAt,
+                last_provider_status: params.p_payload.rawStatus,
               });
             }
             return { data: chg, error: null };
@@ -297,19 +300,20 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
         }
         if (String(url).includes('/v1/payments')) {
           const payload = JSON.parse(String(init?.body));
+          const isRejected = payload.external_reference === 'ord-kigula-rejected';
           assert.equal(payload.payer.email, 'buyer@example.com');
           assert.ok(Date.parse(payload.date_of_expiration) > Date.now() + 30 * 60_000);
           assert.match(new Headers(init?.headers).get('x-idempotency-key') ?? '', /^[\da-f-]{36}$/i);
           mpCalls += 1;
           return new Response(
             JSON.stringify({
-              id: 9001001,
-              status: 'pending',
-              status_detail: 'pending_waiting_transfer',
+              id: isRejected ? 9001002 : 9001001,
+              status: isRejected ? 'rejected' : 'pending',
+              status_detail: isRejected ? 'rejected_by_biz_rule' : 'pending_waiting_transfer',
               transaction_amount: 50,
               currency_id: 'BRL',
               payment_method_id: 'pix',
-              external_reference: 'ord-kigula-1',
+              external_reference: isRejected ? 'ord-kigula-rejected' : 'ord-kigula-1',
               collector_id: 'seller-kigula-prod',
               live_mode: true,
               point_of_interaction: {
@@ -455,6 +459,49 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       pauseDuringIdentityCheck = true;
       await assert.rejects(retry, ForbiddenException);
       assert.equal(mpCalls, 1);
+
+      // A successful provider HTTP response can still contain a rejected payment and QR fields.
+      pauseDuringIdentityCheck = false;
+      await svc.configureSelfServicePix(KIGULA_TENANT, KIGULA_STORE, 'mercado_pago', { pixEnabled: true });
+      const rejectedOrder = { ...kigulaOrder, id: 'ord-kigula-rejected', public_token: 'public-kigula-rejected' };
+      tables.orders.push(rejectedOrder);
+      const createRejectedPix = () => svc.createPublicOnlinePixCharge(rejectedOrder.public_token, { payerEmail: 'buyer@example.com' });
+      await assert.rejects(createRejectedPix, BadRequestException);
+      const rejectedCharge = tables.payment_charges.find((charge) => charge.order_id === rejectedOrder.id)!;
+      assert.equal(rejectedCharge.provider_charge_id, '9001002');
+      assert.equal(rejectedCharge.status, 'failed');
+      assert.equal(rejectedCharge.last_provider_status, 'rejected');
+      assert.equal(rejectedCharge.last_provider_status_detail, 'rejected_by_biz_rule');
+      assert.equal(rejectedCharge.qr_code, null);
+      assert.equal(rejectedOrder.payment_status, 'pending');
+      assert.equal(tables.payment_records.find((payment) => payment.order_id === rejectedOrder.id)?.status, 'pending');
+
+      const publicRejection = await svc.getPublicOnlinePixCharge(rejectedOrder.public_token);
+      assert.equal(publicRejection.charge?.status, 'failed');
+      assert.equal(publicRejection.charge?.qrCodePayload, null);
+      assert.equal(publicRejection.charge?.qrCodeBase64, null);
+      assert.equal(publicRejection.charge?.ticketUrl, null);
+      assert.ok(!JSON.stringify(publicRejection).includes('rejected_by_biz_rule'));
+      await assert.rejects(createRejectedPix, ConflictException);
+
+      // Hide a QR previously saved alongside a rejected response.
+      Object.assign(rejectedCharge, {
+        status: 'pending',
+        qr_code: 'legacy-qr',
+        qr_code_base64: 'legacy-base64',
+        ticket_url: 'https://mp.test/legacy-ticket',
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+      });
+      assert.deepEqual(
+        (await svc.getPublicOnlinePixCharge(rejectedOrder.public_token)).charge,
+        { ...publicRejection.charge, expiresAt: rejectedCharge.expires_at },
+      );
+      await assert.rejects(createRejectedPix, ConflictException);
+      await assert.rejects(
+        () => svc.refundOnlinePixCharge(KIGULA_TENANT, KIGULA_STORE, rejectedCharge.id, 'actor', {}),
+        /cobrança Pix recusada não pode ser estornada/,
+      );
+      assert.equal(mpCalls, 2);
     },
   );
 });

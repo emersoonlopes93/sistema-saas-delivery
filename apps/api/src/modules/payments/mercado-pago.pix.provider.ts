@@ -421,6 +421,10 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     );
     if (!result.ok) return result;
 
+    if (String(result.value.status).toLowerCase() === 'rejected') {
+      return { ok: true, value: this.normalizePaymentResponse(result.value) };
+    }
+
     const refunds = await this.requestJson<any[]>('GET', `/v1/payments/${encodeURIComponent(providerChargeId)}/refunds`, { token });
     if (!refunds.ok) return refunds;
     if (!Array.isArray(refunds.value)) return { ok: false, error: { code: 'provider_unavailable', message: 'Lista de estornos inválida', retryable: true } };
@@ -821,6 +825,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
 
     const providerChargeId = String(data.id);
     const rawStatus = String(data.status || 'pending');
+    const statusDetail = typeof data.status_detail === 'string' ? data.status_detail.trim() : '';
     const mappedEventType = mapMercadoPagoStatusToChargeEventType(rawStatus);
     const events: ChargeEvent[] = mappedEventType
       ? [
@@ -859,7 +864,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       liveMode: typeof data.live_mode === 'boolean' ? data.live_mode : null,
       charge,
       rawStatus,
-      rawStatusDetail: typeof data.status_detail === 'string' ? data.status_detail : null,
+      rawStatusDetail: /^[a-zA-Z0-9_]{1,128}$/.test(statusDetail) ? statusDetail : null,
       receivingAccountId:
         data?.collector_id !== undefined && data?.collector_id !== null
           ? String(data.collector_id)

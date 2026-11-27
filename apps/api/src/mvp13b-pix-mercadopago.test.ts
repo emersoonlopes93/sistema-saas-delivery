@@ -386,19 +386,23 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     const rpcCalls: Array<{ fn: string; args: Record<string, any> }> = [];
     let mockProviderLookupAmount = 25.0; // 2500 cents
     let mockProviderLookupStatus = 'approved';
+    let refundsLookups = 0;
 
     const mpProvider = new MercadoPagoPixProvider({
       webhookSecret: secret,
       webhookMaxAgeSeconds: 0,
       fetchImpl: async (url) => {
         if (String(url).endsWith('/users/me')) return new Response(JSON.stringify({ id: 'seller-1', tags: ['test_user'] }));
-        if (String(url).endsWith('/refunds')) return new Response('[]');
+        if (String(url).endsWith('/refunds')) {
+          refundsLookups++;
+          return new Response('[]');
+        }
         if (String(url).includes('/v1/payments/777001')) {
           return new Response(
             JSON.stringify({
               id: 777001,
               status: mockProviderLookupStatus,
-              status_detail: 'accredited',
+              status_detail: mockProviderLookupStatus === 'rejected' ? 'rejected_by_bank' : 'accredited',
               transaction_amount: mockProviderLookupAmount,
               currency_id: 'BRL', payment_method_id: 'pix', external_reference: 'order-1',
               collector_id: 'seller-1', live_mode: false,
@@ -426,6 +430,8 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
       gross_cents: 2500,
       receiving_account_id: 'seller-1',
       status: 'pending',
+      qr_code: 'original-qr',
+      last_provider_status_detail: null as string | null,
       split_strategy: 'ledger_receivable',
     };
 
@@ -485,9 +491,24 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
         }
         if (table === 'payment_charges') {
           const filters: Record<string, any> = {};
+          let patch: Record<string, unknown>;
+          let states: string[];
           const chain: any = {
             select: () => chain,
+            update: (values: Record<string, unknown>) => { patch = values; return chain; },
             eq: (key: string, value: any) => { filters[key] = value; return chain; },
+            in: (key: string, values: string[]) => {
+              assert.equal(key, 'status');
+              states = values;
+              return chain;
+            },
+            then: (resolve: (result: { error: null }) => void) => {
+              if (states.includes(chargeRow.status) &&
+                Object.entries(filters).every(([key, value]) => (chargeRow as any)[key] === value)) {
+                Object.assign(chargeRow, patch);
+              }
+              resolve({ error: null });
+            },
             single: async () => ({ data: Object.entries(filters).every(([key, value]) => (chargeRow as any)[key] === value) ? chargeRow : null }),
             maybeSingle: async () => ({ data: filters.provider_charge_id === '777001' ? chargeRow : null }),
           };
@@ -655,6 +676,31 @@ test('PixPaymentsService.ingestMercadoPagoWebhook: quarentena por duplicidade co
     eventsStore.set(recoveredKey, { ...eventsStore.get(recoveredKey), processing_status: 'processing',
       lease_until: new Date(Date.now() + 60000).toISOString() });
     await assert.rejects(() => service.ingestMercadoPagoWebhook({ rawBody: bodyValid, headers: validHeaders }));
+
+    // A provider lookup overrides the untrusted status in the notification.
+    mockProviderLookupStatus = 'rejected';
+    const refundsBeforeRejection = refundsLookups;
+    const rejectNotice = (id: string) => service.ingestMercadoPagoWebhook({
+      rawBody: JSON.stringify({ id, action: 'payment.updated', data: { id: '777001', status: 'approved' } }),
+      headers: {
+        'x-signature': signMpWebhook({ secret, dataId: '777001', requestId: id, ts: '1763500000' }),
+        'x-request-id': id,
+      },
+    });
+    const rejection = await rejectNotice('evt-rejected');
+    assert.equal(rejection.status, 'processed');
+    assert.equal(rejection.providerStatus, 'rejected');
+    assert.equal(chargeRow.status, 'failed');
+    assert.equal(chargeRow.qr_code, null);
+    assert.equal(chargeRow.last_provider_status_detail, 'rejected_by_bank');
+    assert.equal(refundsLookups, refundsBeforeRejection);
+    const lastAppliedEvent = rpcCalls.filter(isApplyPixEvent).at(-1)!;
+    assert.equal(lastAppliedEvent.args.p_payload.status, 'rejected');
+    assert.deepEqual(lastAppliedEvent.args.p_payload.refunds, []);
+
+    chargeRow.status = 'confirmed';
+    await rejectNotice('evt-rejected-after-confirmation');
+    assert.equal(chargeRow.status, 'confirmed');
   } finally {
     if (prevSecret === undefined) delete process.env.MERCADO_PAGO_WEBHOOK_SECRET;
     else process.env.MERCADO_PAGO_WEBHOOK_SECRET = prevSecret;

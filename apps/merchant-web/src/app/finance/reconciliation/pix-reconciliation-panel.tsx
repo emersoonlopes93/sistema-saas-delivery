@@ -102,6 +102,8 @@ type ChargeDetailResponse = {
   providerCode: string;
   providerChargeId: string | null;
   chargeStatus: string;
+  rejectedByProvider?: boolean;
+  rejectionDetail?: string | null;
   splitStrategy: string;
   grossCents: number;
   contractualCommissionCents: number;
@@ -860,6 +862,16 @@ function PixReconciliationPanelContent() {
 
               {chargeDetail && (
                 <div className="space-y-4 text-xs">
+                  {chargeDetail.rejectedByProvider && (
+                    <div className="rounded-lg border p-2.5">
+                      <p className="font-semibold">Cobrança recusada pelo Mercado Pago</p>
+                      <p className="text-muted-foreground">
+                        {chargeDetail.rejectionDetail
+                          ? <>Motivo informado pelo provedor <code>{chargeDetail.rejectionDetail}</code></>
+                          : 'O motivo da recusa ainda está indisponível.'}
+                      </p>
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 gap-2">
                     <div className="rounded-lg border p-2.5">
                       <span className="text-muted-foreground">Bruto</span>

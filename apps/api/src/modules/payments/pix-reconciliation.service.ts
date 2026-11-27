@@ -234,7 +234,7 @@ export class PixReconciliationService {
     const { data: charge, error: chargeErr } = await this.db
       .from('payment_charges')
       .select(
-        'id, order_id, provider_code, provider_charge_id, status, gross_cents, commission_cents, merchant_net_cents, gateway_fee_cents, settled_platform_commission_cents, settled_merchant_net_cents, refunded_cents, reconciliation_status, reconciliation_divergence_cents, settled_at, split_strategy',
+        'id, order_id, provider_code, provider_charge_id, status, gross_cents, commission_cents, merchant_net_cents, gateway_fee_cents, settled_platform_commission_cents, settled_merchant_net_cents, refunded_cents, reconciliation_status, reconciliation_divergence_cents, settled_at, split_strategy, last_provider_status, last_provider_status_detail',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -263,12 +263,15 @@ export class PixReconciliationService {
       .eq('charge_id', chargeId)
       .order('created_at', { ascending: true });
 
+    const rejectedByProvider = charge.last_provider_status?.toLowerCase() === 'rejected';
     return {
       chargeId: charge.id,
       orderId: charge.order_id,
       providerCode: charge.provider_code,
       providerChargeId: charge.provider_charge_id,
       chargeStatus: charge.status,
+      rejectedByProvider,
+      rejectionDetail: rejectedByProvider ? charge.last_provider_status_detail : null,
       splitStrategy: charge.split_strategy,
       // Separação rigorosa dos 6 componentes financeiros (NULL preservado quando desconhecido)
       grossCents: Number(charge.gross_cents),

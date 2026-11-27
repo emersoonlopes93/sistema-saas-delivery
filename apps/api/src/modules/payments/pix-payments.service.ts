@@ -108,6 +108,14 @@ export interface CreateOnlinePixChargeInput {
   environment?: 'sandbox' | 'production';
 }
 
+const PIX_REJECTION_MESSAGE = 'O Mercado Pago recusou a cobrança Pix. O pedido continua com pagamento pendente.';
+
+function isRejectedPixCharge(charge: { status: string; last_provider_status?: string | null }): boolean {
+  return charge.status === 'failed' || (
+    ['pending', 'expired'].includes(charge.status) && charge.last_provider_status?.toLowerCase() === 'rejected'
+  );
+}
+
 const pixPayerEmailSchema = z.string().trim().max(254).email()
   .refine((email) => !email.toLowerCase().endsWith('@clientes.pedehub.local'));
 
@@ -1196,7 +1204,7 @@ export class PixPaymentsService {
     }
     if (existingCharge) {
       if (existingCharge.order_id !== order.id) throw new ConflictException('Chave vinculada a outro pedido');
-      if (existingCharge.status === 'failed') throw new ConflictException('Cobrança recusada pelo provedor');
+      if (isRejectedPixCharge(existingCharge)) throw new ConflictException('Cobrança recusada pelo provedor');
       if (!['created', 'unknown'].includes(existingCharge.status)) return existingCharge;
       if (existingCharge.provider_account_id !== account.id
         || existingCharge.receiving_account_id !== account.external_account_id) {
@@ -1315,7 +1323,7 @@ export class PixPaymentsService {
       if (canRetry) {
         throw new ServiceUnavailableException('Não foi possível concluir a geração do Pix. Tente novamente neste pedido.');
       }
-      throw new BadRequestException('O Mercado Pago recusou a cobrança Pix. O pedido continua com pagamento pendente.');
+      throw new BadRequestException(PIX_REJECTION_MESSAGE);
     }
 
     if (!this.isExpectedLiveMode(account, providerResult.value.liveMode)
@@ -1324,18 +1332,30 @@ export class PixPaymentsService {
       || providerResult.value.externalReference !== order.id || providerResult.value.charge.amountCents !== grossCents) {
       throw new ServiceUnavailableException('Resposta de cobrança incompatível; tentativa permanece desconhecida');
     }
+    const rawStatus = providerResult.value.rawStatus.toLowerCase();
+    const rejected = rawStatus === 'rejected';
+    // Bind the provider ID and any early webhook under the creation lease.
     const { data: updatedCharge, error: updErr } = await this.db.rpc('finish_online_pix_creation', {
       p_charge_id: insertedCharge.id, p_tenant_id: tenantId, p_token: creationLease, p_status: 'pending',
-      p_payload: { providerChargeId: providerResult.value.charge.providerChargeId,
-        qrCode: providerResult.value.charge.qrCodePayload, qrCodeBase64: providerResult.value.qrCodeBase64,
-        ticketUrl: providerResult.value.ticketUrl, expiresAt: providerResult.value.charge.expiresAt, rawStatus: providerResult.value.rawStatus },
+      p_payload: {
+        providerChargeId: providerResult.value.charge.providerChargeId,
+        qrCode: rejected ? null : providerResult.value.charge.qrCodePayload,
+        qrCodeBase64: rejected ? null : providerResult.value.qrCodeBase64,
+        ticketUrl: rejected ? null : providerResult.value.ticketUrl,
+        expiresAt: providerResult.value.charge.expiresAt,
+        rawStatus,
+      },
     });
 
-    if (updErr) {
-      throw new InternalServerErrorException('Falha ao atualizar cobrança Pix: ' + updErr.message);
+    if (updErr || !updatedCharge) {
+      throw new InternalServerErrorException('Falha ao atualizar cobrança Pix.');
+    }
+    if (rejected) {
+      await this.recordPixProviderRejection(updatedCharge, providerResult.value.rawStatusDetail);
+      throw new BadRequestException(PIX_REJECTION_MESSAGE);
     }
 
-    if (providerResult.value.rawStatus.toLowerCase() === 'approved') {
+    if (rawStatus === 'approved') {
       const confirmedAt = new Date().toISOString();
       const { error: confirmErr } = await this.db.rpc('confirm_online_pix_charge_with_outbox', {
         p_tenant_id: tenantId,
@@ -1356,6 +1376,32 @@ export class PixPaymentsService {
     }
 
     return updatedCharge;
+  }
+
+  private async recordPixProviderRejection(
+    charge: { id: string; tenant_id: string; store_id: string; provider_charge_id: string },
+    statusDetail: string | null,
+  ): Promise<void> {
+    const { error } = await this.db.from('payment_charges')
+      .update({
+        status: 'failed',
+        last_provider_status: 'rejected',
+        last_provider_status_detail: statusDetail,
+        qr_code: null,
+        qr_code_base64: null,
+        ticket_url: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', charge.id)
+      .eq('tenant_id', charge.tenant_id)
+      .eq('store_id', charge.store_id)
+      .eq('provider_code', 'mercado_pago')
+      .eq('provider_charge_id', charge.provider_charge_id)
+      .in('status', ['pending', 'failed', 'expired']);
+
+    if (error) {
+      throw new ServiceUnavailableException('Não foi possível registrar a recusa da cobrança Pix.');
+    }
   }
 
   async ingestMercadoPagoWebhook(input: MercadoPagoWebhookInput) {
@@ -1497,6 +1543,9 @@ export class PixPaymentsService {
     }
 
     const rawStatus = lookup.value.rawStatus.toLowerCase();
+    if (rawStatus === 'rejected') {
+      await this.recordPixProviderRejection(charge, lookup.value.rawStatusDetail);
+    }
 
     const { error: finishError } = await this.db.rpc('apply_online_pix_event_with_outbox', {
       p_event_id: eventRow.id, p_token: leaseToken, p_action: 'processed',
@@ -1578,6 +1627,9 @@ export class PixPaymentsService {
         }
         await pixRecoveryTestBarrier('before-financial-rpc');
         const recStatus = lookup.value.rawStatus.toLowerCase();
+        if (recStatus === 'rejected') {
+          await this.recordPixProviderRejection(charge, lookup.value.rawStatusDetail);
+        }
         const { error: finishError } = await this.db.rpc('apply_online_pix_event_with_outbox', { p_event_id: claim.eventId, p_token: claim.leaseToken, p_action: 'processed',
           p_payload: { status: recStatus, amountCents: lookup.value.charge.amountCents, refunds: lookup.value.refunds } });
         if (finishError) throw new Error('recovery_financial_persist_failed');
@@ -1645,6 +1697,10 @@ export class PixPaymentsService {
 
     if (!charge.provider_charge_id) {
       throw new ConflictException('Cobrança ainda não possui identificador no provedor');
+    }
+
+    if (isRejectedPixCharge(charge)) {
+      throw new ConflictException('Uma cobrança Pix recusada não pode ser estornada.');
     }
 
     // Provider operation amount is a delta; the financial RPC accepts a cumulative total.
@@ -1866,7 +1922,7 @@ export class PixPaymentsService {
 
     const { data: charges } = await this.db
       .from('payment_charges')
-      .select('id, status, gross_cents, qr_code, qr_code_base64, ticket_url, expires_at, created_at')
+      .select('id, status, last_provider_status, gross_cents, qr_code, qr_code_base64, ticket_url, expires_at, created_at')
       .eq('tenant_id', order.tenant_id)
       .eq('store_id', order.store_id)
       .eq('order_id', order.id)
@@ -1889,6 +1945,8 @@ export class PixPaymentsService {
       latest.status === 'pending' &&
       latest.expires_at &&
       new Date(latest.expires_at).getTime() <= Date.now();
+    const status = isRejectedPixCharge(latest) ? 'failed' : isExpired ? 'expired' : latest.status;
+    const payable = status === 'pending';
 
     return {
       hasCharge: true,
@@ -1898,11 +1956,11 @@ export class PixPaymentsService {
       amountCents: Number(order.total_cents),
       charge: {
         chargeId: latest.id,
-        status: isExpired ? 'expired' : latest.status,
+        status,
         amountCents: Number(latest.gross_cents),
-        qrCodePayload: latest.qr_code ?? null,
-        qrCodeBase64: latest.qr_code_base64 ?? null,
-        ticketUrl: latest.ticket_url ?? null,
+        qrCodePayload: payable ? latest.qr_code ?? null : null,
+        qrCodeBase64: payable ? latest.qr_code_base64 ?? null : null,
+        ticketUrl: payable ? latest.ticket_url ?? null : null,
         expiresAt: latest.expires_at ?? null,
       },
     };
@@ -1929,6 +1987,9 @@ export class PixPaymentsService {
       throw new BadRequestException('Pedido não utiliza forma de pagamento Pix.');
     }
     const existing = await this.getPublicOnlinePixCharge(publicToken);
+    if (existing.charge?.status === 'failed') {
+      throw new ConflictException(PIX_REJECTION_MESSAGE);
+    }
     if (existing.charge && ['pending', 'confirmed'].includes(existing.charge.status)) {
       return existing;
     }
@@ -2014,7 +2075,9 @@ export class PixPaymentsService {
         throw new ServiceUnavailableException('Falha ao confirmar cobrança na sincronização: ' + confErr.message);
       }
     }
-    if (this.financeBridge) {
+    if (rawStatus === 'rejected') {
+      await this.recordPixProviderRejection(charge, lookup.value.rawStatusDetail);
+    } else if (this.financeBridge) {
       await this.financeBridge.processPendingSyncTasks(tenantId, storeId, charge.id);
     }
 
