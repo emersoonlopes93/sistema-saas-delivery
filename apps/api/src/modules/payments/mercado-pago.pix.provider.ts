@@ -19,10 +19,16 @@ import type {
   WebhookInput,
 } from '@saas/contracts';
 import { MERCADO_PAGO_DEFAULT_CAPABILITIES } from '@saas/contracts';
-import { z } from 'zod';
 
-export const mercadoPagoDeviceSessionIdSchema = z.string().trim().min(1).max(256)
-  .regex(/^[a-zA-Z0-9_-]+$/);
+export function normalizeMercadoPagoDeviceSessionId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const deviceSessionId = value.trim();
+  // The SDK identifier is opaque. Only enforce HTTP header safety and size.
+  if (!deviceSessionId || deviceSessionId.length > 8192 || !/^[\x20-\x7e]+$/.test(deviceSessionId)) {
+    return undefined;
+  }
+  return deviceSessionId;
+}
 
 export interface MercadoPagoProviderConfig {
   apiBaseUrl?: string;
@@ -62,7 +68,7 @@ export interface MercadoPagoExecutionContext {
   nativeSplitVerified?: boolean;
   notificationUrl?: string;
   payerEmail?: string;
-  deviceSessionId?: string;
+  deviceSessionId?: unknown;
   orderItems?: MercadoPagoPixOrderItem[];
 }
 
@@ -336,10 +342,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     if (!context?.payerEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(context.payerEmail)) {
       return { ok: false, error: { code: 'invalid_request', message: 'E-mail real do pagador obrigatório', retryable: false } };
     }
-    const deviceSessionId = mercadoPagoDeviceSessionIdSchema.optional().safeParse(context.deviceSessionId);
-    if (!deviceSessionId.success) {
-      return { ok: false, error: { code: 'invalid_request', message: 'Identificador do dispositivo inválido', retryable: false } };
-    }
+    const deviceSessionId = normalizeMercadoPagoDeviceSessionId(context.deviceSessionId);
     const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
     if (!token) {
       return {
@@ -401,7 +404,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     const result = await this.requestJson<Record<string, any>>('POST', '/v1/payments', {
       token,
       idempotencyKey: request.idempotencyKey,
-      extraHeaders: deviceSessionId.data ? { 'X-meli-session-id': deviceSessionId.data } : undefined,
+      extraHeaders: deviceSessionId ? { 'X-meli-session-id': deviceSessionId } : undefined,
       body: payload,
     });
     if (!result.ok) return result;

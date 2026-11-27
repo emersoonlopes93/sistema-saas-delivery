@@ -37,7 +37,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
   generatePkcePair,
   mercadoPagoPixExpiresAt,
-  mercadoPagoDeviceSessionIdSchema,
+  normalizeMercadoPagoDeviceSessionId,
   MercadoPagoPixProvider,
   MercadoPagoWebhookInput,
 } from './mercado-pago.pix.provider.js';
@@ -105,7 +105,7 @@ export interface CreateOnlinePixChargeInput {
   idempotencyKey?: string;
   description?: string;
   payerEmail?: string;
-  deviceSessionId?: string;
+  deviceSessionId?: unknown;
   expiresInSeconds?: number;
   environment?: 'sandbox' | 'production';
 }
@@ -1160,8 +1160,7 @@ export class PixPaymentsService {
     const parsedEmail = pixPayerEmailSchema.safeParse(input.payerEmail);
     const payerEmail = parsedEmail.success ? parsedEmail.data : null;
     const invalidEmailMessage = 'Informe um e-mail válido do pagador para gerar o Pix.';
-    const deviceSessionId = mercadoPagoDeviceSessionIdSchema.optional().safeParse(input.deviceSessionId);
-    if (!deviceSessionId.success) throw new BadRequestException('Identificador do dispositivo inválido.');
+    const deviceSessionId = normalizeMercadoPagoDeviceSessionId(input.deviceSessionId);
     let { data: payrec, error: paymentRecordError } = await this.db
       .from('payment_records')
       .select('id, amount_cents, status, method')
@@ -1255,7 +1254,7 @@ export class PixPaymentsService {
         receiving_account_id: account.external_account_id,
         provider_request: {
           payerEmail,
-          ...(deviceSessionId.data ? { deviceSessionId: deviceSessionId.data } : {}),
+          ...(deviceSessionId ? { deviceSessionId } : {}),
           description: input.description || `Pedido #${order.order_number}`,
           expiresAt: mercadoPagoPixExpiresAt(input.expiresInSeconds),
           idempotencyKey: randomUUID(),
@@ -1982,7 +1981,7 @@ export class PixPaymentsService {
 
   async createPublicOnlinePixCharge(
     publicToken: string,
-    input: { payerEmail?: string; deviceSessionId?: string } = {},
+    input: { payerEmail?: string; deviceSessionId?: unknown } = {},
   ) {
     if (!resolveOnlinePixCheckoutEnvironment()) {
       throw new ForbiddenException('Checkout Pix online indisponível no ambiente atual.');

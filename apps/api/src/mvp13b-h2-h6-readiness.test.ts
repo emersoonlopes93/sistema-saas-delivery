@@ -300,6 +300,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       };
 
       let mpCalls = 0;
+      const browserDeviceId = 'sdk:' + 'a'.repeat(512) + '.+/=';
       const providerRequests: Array<{ body: string; idempotencyKey: string; deviceSessionId: string | null }> = [];
       let pauseDuringIdentityCheck = false;
       const mockFetch = (async (url: string, init?: RequestInit) => {
@@ -317,7 +318,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
           assert.match(idempotencyKey, /^[\da-f-]{36}$/i);
           assert.equal(payload.application_fee, undefined);
           const deviceSessionId = new Headers(init?.headers).get('x-meli-session-id');
-          assert.equal(deviceSessionId, isRejected ? null : 'browser-device-original');
+          assert.equal(deviceSessionId, isRejected ? null : browserDeviceId);
           providerRequests.push({ body, idempotencyKey, deviceSessionId });
           mpCalls += 1;
           return new Response(
@@ -394,13 +395,8 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       assert.equal(tables.payment_charges.length, 0);
       assert.equal(mpCalls, 0);
 
-      await assert.rejects(
-        () => svc.createPublicOnlinePixCharge('public-kigula', { payerEmail: 'buyer@example.com', deviceSessionId: 'bad\r\nheader' }),
-        BadRequestException,
-      );
-      assert.equal(tables.payment_charges.length, 0);
       const checkoutPix = await svc.createPublicOnlinePixCharge('public-kigula', {
-        payerEmail: ' buyer@example.com ', deviceSessionId: 'browser-device-original',
+        payerEmail: ' buyer@example.com ', deviceSessionId: browserDeviceId,
       });
       assert.equal(checkoutPix.charge?.qrCodePayload, '000201010212...');
       const created = tables.payment_charges[0];
@@ -409,7 +405,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       assert.equal(created.split_strategy, 'none');
       assert.equal(created.commission_cents, 0);
       assert.equal(created.merchant_net_cents, 5000);
-      assert.equal(created.provider_request.deviceSessionId, 'browser-device-original');
+      assert.equal(created.provider_request.deviceSessionId, browserDeviceId);
       assert.equal(mpCalls, 1);
       assert.deepEqual(JSON.parse(providerRequests[0].body).additional_info.items, [
         { id: 'product-1', title: 'Açaí com complemento', quantity: 2, unit_price: 25 },
@@ -497,7 +493,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       // A successful provider HTTP response can still contain a rejected payment and QR fields.
       const rejectedOrder = { ...kigulaOrder, id: 'ord-kigula-rejected', public_token: 'public-kigula-rejected' };
       tables.orders.push(rejectedOrder);
-      const createRejectedPix = () => svc.createPublicOnlinePixCharge(rejectedOrder.public_token, { payerEmail: 'buyer@example.com' });
+      const createRejectedPix = () => svc.createPublicOnlinePixCharge(rejectedOrder.public_token, { payerEmail: 'buyer@example.com', deviceSessionId: { unavailable: true } });
       await assert.rejects(createRejectedPix, BadRequestException);
       const rejectedCharge = tables.payment_charges.find((charge) => charge.order_id === rejectedOrder.id)!;
       assert.equal(rejectedCharge.provider_charge_id, '9001002');

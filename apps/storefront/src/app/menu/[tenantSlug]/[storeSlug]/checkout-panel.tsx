@@ -469,12 +469,12 @@ export function CheckoutPanel({
     setPixError(null);
     try {
       const publicOrdersBase = path.replace(/\/public\/menu\/.*$/, "/public/orders");
-      const deviceSessionId = (window as Window & { MP_DEVICE_SESSION_ID?: string }).MP_DEVICE_SESSION_ID;
+      const deviceSessionId = (window as Window & { MP_DEVICE_SESSION_ID?: unknown }).MP_DEVICE_SESSION_ID;
       const response = await fetch(`${publicOrdersBase}/${encodeURIComponent(token)}/pix-charge`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         referrerPolicy: "no-referrer",
-        body: JSON.stringify({ payerEmail, ...(deviceSessionId ? { deviceSessionId } : {}) }),
+        body: JSON.stringify({ payerEmail, ...(typeof deviceSessionId === "string" && deviceSessionId.trim() ? { deviceSessionId } : {}) }),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) {

@@ -138,15 +138,28 @@ test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pi
   assert.equal(capturedBody.additional_info, undefined);
 });
 
-test('MercadoPagoPixProvider: rejeita Device ID inválido antes de enviar a cobrança', async () => {
-  const provider = new MercadoPagoPixProvider({ fetchImpl: async () => assert.fail('Device ID inválido enviou HTTP') });
-  for (const deviceSessionId of ['bad\r\nX-header: injected', '', 'a'.repeat(257)]) {
-    const result = await provider.createPixChargeDetailed({} as any, {
+test('MercadoPagoPixProvider: Device ID opaco longo segue intacto e valor inutilizável permite gerar Pix', async () => {
+  let receivedDevice: string | null = null;
+  let calls = 0;
+  const provider = new MercadoPagoPixProvider({ fetchImpl: async (_url, init) => {
+    calls++;
+    receivedDevice = new Headers(init?.headers).get('x-meli-session-id');
+    return new Response(JSON.stringify({
+      id: 1001, status: 'pending', transaction_amount: 5,
+      point_of_interaction: { transaction_data: { qr_code: 'fixture-qr' } },
+    }), { status: 201 });
+  } });
+  const opaqueDevice = 'sdk:' + 'a'.repeat(512) + '.+/=';
+  const request = { amountCents: 500, orderId: 'order-fixture', idempotencyKey: 'fixture' } as any;
+  for (const deviceSessionId of [opaqueDevice, undefined, null, { id: 'sdk-loading' }, 123, '', 'bad\r\nX-header: injected', 'a'.repeat(8193)]) {
+    const result = await provider.createPixChargeDetailed(request, {
       sellerAccessToken: 'fixture', payerEmail: 'buyer@example.com', deviceSessionId,
     });
-    assert.equal(result.ok, false);
-    if (!result.ok) assert.equal(result.error.code, 'invalid_request');
+    assert.equal(result.ok, true);
+    if (result.ok) assert.equal(result.value.charge.qrCodePayload, 'fixture-qr');
+    assert.equal(receivedDevice, deviceSessionId === opaqueDevice ? opaqueDevice : null);
   }
+  assert.equal(calls, 8);
 });
 
 test('MercadoPagoPixProvider: normaliza 429 rate-limit, timeout e estorno com X-Render-In-Process-Refunds', async () => {

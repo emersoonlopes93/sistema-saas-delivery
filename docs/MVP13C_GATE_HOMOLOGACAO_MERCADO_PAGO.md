@@ -86,3 +86,12 @@ A revisão `9c2793c` foi publicada na API DEV em 27/11/2026. As cobranças #161 
 A revisão seguinte inclui o script oficial `security.js` ao abrir o checkout com Pix online disponível e encaminha `MP_DEVICE_SESSION_ID` ao backend. A criação pública e a autenticada validam o valor, persistem o Device ID na tentativa original e o adaptador o envia em `X-meli-session-id`. Reexecuções usam o valor original. Cobranças anteriores e navegadores que bloqueiam o script seguem aceitando requisições sem Device ID. Esse envio enriquece a avaliação de risco. A causa específica da recusa e a aprovação real continuam pendentes de confirmação externa. [Recomendações de aprovação da Payments API](https://www.mercadopago.com.br/developers/pt/docs/checkout-api-payments/how-tos/improve-payment-approval)
 
 A publicação desta revisão requer API e storefront atualizados para a mesma revisão. Em H2/H3, validar Device ID presente na criação, assinatura do webhook, consulta autoritativa do pagamento e transição para pago. Registrar só presença do Device ID nas evidências.
+
+
+### Regressão da validação do Device ID no pedido #163
+
+O pedido #163 recebeu HTTP 400 com a mensagem de identificador inválido na revisão `a797b81`. A consulta do Cloud DEV confirmou zero tentativas de cobrança para esse pedido. O limite de 256 caracteres e a restrição a caracteres alfanuméricos, hífen e sublinhado foram introduzidos na revisão anterior.
+
+O hotfix trata o Device ID como valor opaco. Strings utilizáveis em cabeçalho HTTP são preservadas, com limite de segurança de 8 KiB para o valor. Dados ausentes, vazios, temporários do SDK, maiores que esse limite ou que contenham caracteres de controle são omitidos. A cobrança continua usando a conta OAuth e a chave de idempotência original. A normalização atende a rota pública, a autenticada e as requisições anteriores já persistidas. O navegador encaminha apenas valores de tipo string.
+
+O teste de regressão exige gerar QR com identificador longo e pontuação, com objeto temporário do SDK e sem identificador. Também cobre omissão de CR/LF e reenvio com o valor original. Após a publicação, o pedido #163 pode receber sua primeira tentativa pela rota pública existente. A confirmação de pagamento continua condicionada à consulta autoritativa e ao webhook.

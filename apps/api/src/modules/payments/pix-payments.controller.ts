@@ -34,7 +34,7 @@ const createChargeSchema = z.object({
   idempotencyKey: z.string().min(1).max(200).optional(),
   description: z.string().min(1).max(255).optional(),
   payerEmail: z.string().email().optional(),
-  deviceSessionId: z.string().max(256).optional(),
+  deviceSessionId: z.unknown().optional(),
   expiresInSeconds: z.number().int().min(300).max(2592000).optional(),
 });
 
