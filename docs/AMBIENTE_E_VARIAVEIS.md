@@ -75,6 +75,8 @@
 
 Para Pix no cardápio, configure a integração Mercado Pago com **Checkout API (Checkout Transparente)** e **Payments API**. Para a homologação de split 1:1 com OAuth dos lojistas, selecione o modelo **Marketplace**. Em caso de troca de aplicação, configure a URL de retorno e o webhook na nova aplicação e vincule novamente a conta da loja via OAuth com as credenciais correspondentes. [Configuração do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/split-payments/split-1-1/integration-configuration/create-configuration) · [Dados da integração](https://www.mercadopago.com.br/developers/pt/docs/your-integrations/application-details)
 
+O endpoint de notificação do Pix é `https://api2.kigula.dpdns.org/api/public/payments/webhooks/mercado-pago`. Para o fluxo via Payments API, configurar e simular o tópico **Pagamentos (`payment`)**. O endpoint valida a assinatura e responde explicitamente `ignored` a tópicos de outras integrações. Uma simulação `order.processed` com `data.type=point` e cartão valida apenas a entrega desse evento.
+
 ### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)
 
 - `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH` (`false` obrigatório em produção)

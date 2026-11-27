@@ -42,6 +42,46 @@ function signMpWebhook(params: {
   return `ts=${params.ts},v1=${v1}`;
 }
 
+test('Pix webhook: Orders, Point e tópicos conflitantes são ignorados sem acessar cobranças', async () => {
+  const secret = 'webhook-test-secret';
+  const provider = new MercadoPagoPixProvider({
+    webhookSecret: secret,
+    fetchImpl: async () => assert.fail('Notificação de outro tópico consultou a Payments API'),
+  });
+  const registry = new PaymentProviderRegistry();
+  registry.register(provider);
+  const db = {
+    from: () => assert.fail('Notificação de outro tópico acessou cobranças'),
+    rpc: () => assert.fail('Notificação de outro tópico alterou a trilha Pix'),
+  };
+  const service = new PixPaymentsService({ getAdminClient: () => db } as any, registry);
+  const ts = String(Math.floor(Date.now() / 1000));
+  for (const sample of [
+    { type: 'order', action: 'order.processed', data: { id: 'teste-123', type: 'point', status: 'processed' } },
+    { type: 'order', action: 'order.processed', data: { id: '777001', status: 'approved' } },
+    { type: 'mp-connect', action: 'application.authorized', data: { id: '777001' } },
+    { type: 'payment', action: 'payment.updated', data: { id: '777001' }, queryTopic: 'order' },
+  ]) {
+    const { queryTopic, ...payload } = sample as typeof sample & { queryTopic?: string };
+    const input = {
+      rawBody: JSON.stringify(payload),
+      headers: {
+        'x-request-id': 'req-topic-fixture',
+        'x-signature': signMpWebhook({ secret, dataId: payload.data.id, requestId: 'req-topic-fixture', ts }),
+      },
+      query: queryTopic ? { type: queryTopic } : undefined,
+    };
+    assert.deepEqual(provider.parseWebhook(input), { ok: true, value: [] });
+    assert.deepEqual(await service.ingestMercadoPagoWebhook(input), {
+      ok: true, status: 'ignored', reason: 'unsupported_notification_topic',
+    });
+    await assert.rejects(
+      () => service.ingestMercadoPagoWebhook({ ...input, headers: { ...input.headers, 'x-signature': 'invalid' } }),
+      UnauthorizedException,
+    );
+  }
+});
+
 test('Commission snapshot fails closed on database error, absence, expiry and unsupported fees', async () => {
   const registry = new PaymentProviderRegistry();
   let response: any = { data: null, error: { message: 'offline' } };

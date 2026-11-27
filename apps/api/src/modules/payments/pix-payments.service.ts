@@ -38,6 +38,7 @@ import {
   generatePkcePair,
   mercadoPagoPixExpiresAt,
   normalizeMercadoPagoDeviceSessionId,
+  isMercadoPagoPaymentNotification,
   MercadoPagoPixProvider,
   MercadoPagoWebhookInput,
 } from './mercado-pago.pix.provider.js';
@@ -1434,6 +1435,10 @@ export class PixPaymentsService {
       rawJson = input.rawBody ? JSON.parse(input.rawBody) : {};
     } catch {
       rawJson = {};
+    }
+
+    if (!isMercadoPagoPaymentNotification(rawJson, input.query)) {
+      return { ok: true, status: 'ignored', reason: 'unsupported_notification_topic' };
     }
 
     const contentHash = createHash('sha256').update(input.rawBody || '').digest('hex');

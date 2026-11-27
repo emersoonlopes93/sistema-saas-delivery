@@ -95,3 +95,14 @@ O pedido #163 recebeu HTTP 400 com a mensagem de identificador inválido na revi
 O hotfix trata o Device ID como valor opaco. Strings utilizáveis em cabeçalho HTTP são preservadas, com limite de segurança de 8 KiB para o valor. Dados ausentes, vazios, temporários do SDK, maiores que esse limite ou que contenham caracteres de controle são omitidos. A cobrança continua usando a conta OAuth e a chave de idempotência original. A normalização atende a rota pública, a autenticada e as requisições anteriores já persistidas. O navegador encaminha apenas valores de tipo string.
 
 O teste de regressão exige gerar QR com identificador longo e pontuação, com objeto temporário do SDK e sem identificador. Também cobre omissão de CR/LF e reenvio com o valor original. Após a publicação, o pedido #163 pode receber sua primeira tentativa pela rota pública existente. A confirmação de pagamento continua condicionada à consulta autoritativa e ao webhook.
+
+
+### Auditoria da branch de comparação e dos tópicos de webhook
+
+A API publicada foi apontada para `test/mercadopago-qr-36a2499`, enquanto o storefront permaneceu em `876a691`. O pedido #166 criou a operação `191889674848` e exibiu o QR devolvido pelo provedor. O banco guardou `last_provider_status=rejected` e status local `pending`. O webhook assinado foi processado e a consulta autoritativa registrou `status=rejected`. Essa divergência explica o QR voltar a aparecer na versão antiga. A revisão principal já trata a recusa e oculta o QR dessa cobrança.
+
+A simulação `teste-123` usou `type=order`, `action=order.processed`, `data.type=point` e cartão Visa. A assinatura foi validada, mas o recurso ficou em quarentena por ausência de cobrança correspondente. O evento pertence à Orders API. O Pix implementado usa `POST /v1/payments` e o tópico `payment`. [Tópicos e APIs de notificações](https://www.mercadopago.com.br/developers/pt/docs/checkout-api-payments/additional-content/your-integrations/notifications/webhooks)
+
+A revisão seguinte valida o tópico declarado no corpo e na query antes de consultar cobranças ou registrar um evento Pix. Notificações assinadas de Orders, Point, mp-connect ou com tópico conflitante recebem HTTP 200 com `status=ignored` e `reason=unsupported_notification_topic`. Assinaturas inválidas continuam recebendo HTTP 401. Notificações Payments sem o campo type preservam a compatibilidade pelo prefixo de ação e pelo fluxo existente.
+
+A simulação adequada para H3 usa `payment` com um ID de pagamento existente. O retorno HTTP 200 deve ser confrontado com `processing_status`, resultado da consulta ao pagamento e estado do pedido. H2 continua pendente de uma transferência aprovada. O critério específico da recusa da #166 requer consulta ao Mercado Pago pela conta original.

@@ -76,6 +76,19 @@ export interface MercadoPagoWebhookInput extends WebhookInput {
   query?: Record<string, string | undefined>;
 }
 
+export function isMercadoPagoPaymentNotification(
+  payload: Record<string, unknown>,
+  query?: Record<string, string | undefined>,
+): boolean {
+  const topics = [payload.type, payload.topic, query?.type, query?.topic]
+    .filter((topic) => topic !== undefined && topic !== null);
+  const action = payload.action;
+  return topics.every((topic) => topic === 'payment') && (
+    action === undefined || action === null || action === 'payment' ||
+    (typeof action === 'string' && action.startsWith('payment.'))
+  );
+}
+
 export interface MercadoPagoNormalizedChargeDetails {
   refunds: Array<{ id: string; paymentId: string; amountCents: number; status: string }>;
   currency: string | null;
@@ -773,6 +786,10 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
           retryable: false,
         },
       };
+    }
+
+    if (!isMercadoPagoPaymentNotification(parsedBody, input.query)) {
+      return { ok: true, value: [] };
     }
 
     const providerChargeId = this.extractWebhookDataId(input);
