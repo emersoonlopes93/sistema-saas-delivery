@@ -808,8 +808,8 @@ export default function PaymentsPage() {
               <div className="rounded-lg bg-destructive/10 p-3 text-xs text-destructive space-y-1">
                 <p className="font-semibold">Atenção: Ação Irreversível e Auditada</p>
                 <p>
-                  O estorno reverterá o status do pedido #{refundingPayment.orderNumber} e do pagamento para{' '}
-                  <strong>estornado (refunded)</strong>.
+                  Para Pix online, o valor será solicitado ao provedor e só será exibido como estornado após confirmação.
+                  Para pagamentos manuais, registre aqui apenas uma devolução efetivamente realizada. Pedido #{refundingPayment.orderNumber}.
                 </p>
               </div>
 

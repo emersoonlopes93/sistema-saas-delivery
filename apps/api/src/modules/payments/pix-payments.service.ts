@@ -1731,6 +1731,9 @@ export class PixPaymentsService {
     if (priorRefund && input.amountCents === undefined) refundCents = Number(priorRefund.amount_cents);
     if (priorRefund && priorRefund.amount_cents !== refundCents) throw new ConflictException('Chave de estorno reutilizada com outro valor');
     if (priorRefund?.status === 'confirmed') return { ok: true, idempotentReplay: true, providerRefundId: priorRefund.provider_refund_id };
+    if (!['confirmed', 'partially_refunded'].includes(charge.status)) {
+      throw new ConflictException('Somente cobranças Pix confirmadas podem ser estornadas.');
+    }
     if (!Number.isInteger(refundCents) || refundCents <= 0
       || (!priorRefund && refundCents + Number(charge.refunded_cents) > Number(charge.gross_cents))) {
       throw new ConflictException('Valor de estorno inválido');

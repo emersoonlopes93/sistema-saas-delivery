@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
+  ServiceUnavailableException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -19,12 +21,14 @@ import {
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { MarketingService } from '../marketing/marketing.service.js';
+import { PixPaymentsService } from './pix-payments.service.js';
 
 @Injectable()
 export class PaymentsService {
   constructor(
     private readonly supabase: SupabaseService,
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
+    @Optional() @Inject(PixPaymentsService) private readonly pixPayments?: PixPaymentsService,
   ) {}
 
   private get db() {
@@ -418,7 +422,47 @@ export class PaymentsService {
     orderId: string,
     actorId: string,
     input: RefundPaymentInput,
+    canRefundOnline = false,
   ) {
+    // Never treat a gateway charge as a manual cash-register refund. The
+    // charge identity (not the payment method or the UI) determines routing.
+    const { data: charges, error: chargeError } = await this.db.from('payment_charges')
+      .select('id,status,last_provider_status,gross_cents,refunded_cents,provider_code')
+      .eq('tenant_id', tenantId).eq('store_id', storeId).eq('order_id', orderId);
+    if (chargeError || !Array.isArray(charges)) {
+      throw new ServiceUnavailableException('Não foi possível verificar a origem do pagamento. Nenhum estorno foi registrado.');
+    }
+    const online = charges.filter((charge) => ['confirmed', 'partially_refunded', 'refunded'].includes(charge.status));
+    const uncertain = charges.some((charge) => !['confirmed', 'partially_refunded', 'refunded', 'failed', 'canceled'].includes(charge.status)
+      && charge.last_provider_status !== 'rejected');
+    if (online.length > 1 || uncertain) {
+      throw new ConflictException('Há cobrança Pix online pendente ou divergente. Consulte o provedor antes de estornar.');
+    }
+    if (online.length === 1) {
+      const charge = online[0];
+      if (!canRefundOnline) throw new ForbiddenException('Estorno Pix online requer permissão de gestão financeira.');
+      if (charge.provider_code !== 'mercado_pago' || !this.pixPayments) {
+        throw new ServiceUnavailableException('Estorno pelo provedor indisponível. Nenhum estorno manual foi registrado.');
+      }
+      if (charge.status === 'refunded') {
+        if (Number(charge.refunded_cents) !== Number(charge.gross_cents)) throw new ConflictException('Cobrança com total de estorno divergente.');
+        return { orderId, paymentStatus: 'refunded', replayed: true, refundedCents: Number(charge.refunded_cents), gateway: 'mercado_pago' };
+      }
+      // Stable for the remaining full refund, even if the modal is reopened.
+      const result = await this.pixPayments.refundOnlinePixCharge(tenantId, storeId, charge.id, actorId, {
+        reason: input.reason, idempotencyKey: `refund:${charge.id}:default`,
+      });
+      if (result?.ok !== true) throw new ServiceUnavailableException('Estorno sem confirmação local. Consulte a cobrança no Mercado Pago antes de repetir.');
+      // A provider operation can be replayed or have been partially refunded previously.
+      // Confirm the authoritative persisted total before reporting a full refund.
+      const { data: finalCharge, error: finalError } = await this.db.from('payment_charges')
+        .select('status,gross_cents,refunded_cents').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', charge.id).maybeSingle();
+      if (finalError || !finalCharge || finalCharge.status !== 'refunded' || Number(finalCharge.refunded_cents) !== Number(finalCharge.gross_cents)) {
+        throw new ServiceUnavailableException('Estorno total ainda não confirmado. Consulte a cobrança no Mercado Pago antes de repetir.');
+      }
+      if (this.marketing) await this.marketing.reverseOrderLoyalty(tenantId, storeId, orderId, actorId, input.reason).catch(() => null);
+      return { ...result, orderId, paymentStatus: 'refunded', amountCents: Number(finalCharge.refunded_cents), gateway: 'mercado_pago' };
+    }
     const idempotencyKey = input.idempotencyKey || crypto.randomUUID();
     const { data, error } = await this.db.rpc('refund_order_payment', {
       p_tenant_id: tenantId,

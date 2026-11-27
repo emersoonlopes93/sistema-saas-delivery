@@ -106,3 +106,9 @@ A simulação `teste-123` usou `type=order`, `action=order.processed`, `data.typ
 A revisão seguinte valida o tópico declarado no corpo e na query antes de consultar cobranças ou registrar um evento Pix. Notificações assinadas de Orders, Point, mp-connect ou com tópico conflitante recebem HTTP 200 com `status=ignored` e `reason=unsupported_notification_topic`. Assinaturas inválidas continuam recebendo HTTP 401. Notificações Payments sem o campo type preservam a compatibilidade pelo prefixo de ação e pelo fluxo existente.
 
 A simulação adequada para H3 usa `payment` com um ID de pagamento existente. O retorno HTTP 200 deve ser confrontado com `processing_status`, resultado da consulta ao pagamento e estado do pedido. H2 continua pendente de uma transferência aprovada. O critério específico da recusa da #166 requer consulta ao Mercado Pago pela conta original.
+
+### H4 — Divergência de estorno na Central de Pagamentos (27/11/2026)
+
+- Pedido #171: pagamento real de R$ 5,00 aprovado, eventos assinados e processados; storefront e gestor confirmados pelo proprietário. H2/H3 validados no piloto. Após cancelamento e estorno na Central, pedido marcado localmente como refunded, cobrança confirmada/approved, refunded_cents=0 e nenhum recibo/operação externa. A Central chamou a rotina manual legada.
+- Correção proposta: resolver cobranças por tenant, loja e pedido na API; impedir fallback manual em estado incerto; delegar Pix confirmado ao gateway somente com FINANCE_MANAGE (além de CASH_MANAGE); usar chave estável de estorno total e exigir evidência persistida antes de retornar sucesso. Não modificar o pedido #171 nem disparar devolução durante a implantação.
+- Gate H4 segue bloqueado até CI, proteção transacional da RPC legada, auditoria/reconciliação do evento manual indevido e estorno total/parcial real autorizado. H5/H6 não homologados.
