@@ -1132,7 +1132,7 @@ export class PixPaymentsService {
 
     const { data: order, error: orderErr } = await this.db
       .from('orders')
-      .select('id, order_number, total_cents, payment_method, payment_status, operational_status, source, external_provider')
+      .select('id, order_number, total_cents, payment_method, payment_status, operational_status, source, external_provider, order_items(id, product_id, product_name, quantity, unit_price_cents, extras_cents)')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', input.orderId)
@@ -1254,6 +1254,13 @@ export class PixPaymentsService {
           description: input.description || `Pedido #${order.order_number}`,
           expiresAt: mercadoPagoPixExpiresAt(input.expiresInSeconds),
           idempotencyKey: randomUUID(),
+          // Reenvios usam os mesmos itens e preços associados à chave do provedor.
+          orderItems: (order.order_items ?? []).map((item) => ({
+            id: item.product_id ?? item.id,
+            title: item.product_name,
+            quantity: item.quantity,
+            unitPriceCents: item.unit_price_cents + item.extras_cents,
+          })),
         },
       })
       .select('*')
@@ -1307,6 +1314,7 @@ export class PixPaymentsService {
         nativeSplitVerified: capabilities.nativeSplit === 'verified',
         payerEmail: insertedCharge.provider_request.payerEmail,
         expiresAt: insertedCharge.provider_request.expiresAt,
+        orderItems: insertedCharge.provider_request.orderItems,
       },
     );
 

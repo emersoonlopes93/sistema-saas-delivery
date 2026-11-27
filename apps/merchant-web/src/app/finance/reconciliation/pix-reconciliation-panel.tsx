@@ -866,9 +866,10 @@ function PixReconciliationPanelContent() {
                     <div className="rounded-lg border p-2.5">
                       <p className="font-semibold">Cobrança recusada pelo Mercado Pago</p>
                       <p className="text-muted-foreground">
-                        {chargeDetail.rejectionDetail
-                          ? <>Motivo informado pelo provedor <code>{chargeDetail.rejectionDetail}</code></>
-                          : 'O motivo da recusa ainda está indisponível.'}
+                        {chargeDetail.rejectionDetail === 'rejected_high_risk' && 'A operação foi recusada na avaliação de risco. '}
+                        {chargeDetail.rejectionDetail ? (
+                          <>Código do Mercado Pago <code>{chargeDetail.rejectionDetail}</code></>
+                        ) : 'O motivo da recusa ainda está indisponível.'}
                       </p>
                     </div>
                   )}

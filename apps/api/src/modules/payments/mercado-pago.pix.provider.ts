@@ -45,12 +45,20 @@ export interface MercadoPagoOAuthTokenResponse {
   liveMode: boolean;
 }
 
+interface MercadoPagoPixOrderItem {
+  id: string;
+  title: string;
+  quantity: number;
+  unitPriceCents: number;
+}
+
 export interface MercadoPagoExecutionContext {
   expiresAt?: string;
   sellerAccessToken: string;
   nativeSplitVerified?: boolean;
   notificationUrl?: string;
   payerEmail?: string;
+  orderItems?: MercadoPagoPixOrderItem[];
 }
 
 export interface MercadoPagoWebhookInput extends WebhookInput {
@@ -353,6 +361,17 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         payment_record_id: request.paymentRecordId,
       },
     };
+
+    if (context.orderItems?.length) {
+      payload.additional_info = {
+        items: context.orderItems.map((item) => ({
+          id: item.id,
+          title: item.title,
+          quantity: item.quantity,
+          unit_price: item.unitPriceCents / 100,
+        })),
+      };
+    }
 
     const notificationUrl = context?.notificationUrl ?? this.config.notificationUrl;
     if (notificationUrl) {

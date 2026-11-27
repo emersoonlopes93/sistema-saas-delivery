@@ -73,6 +73,8 @@
 | `ONLINE_PIX_ENVIRONMENT` | Sim para habilitar o Pix online | Config | Seleciona o ambiente da conta Mercado Pago, `production` ou `sandbox`. Ausente ou inválido, o Pix online fica indisponível |
 | `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED` | Não (`false` padrão) | Feature flag | Habilita solicitação/download assíncrono do Release Report oficial do Mercado Pago |
 
+Para Pix no cardápio, configure a integração Mercado Pago com **Checkout API (Checkout Transparente)** e **Payments API**. Para a homologação de split 1:1 com OAuth dos lojistas, selecione o modelo **Marketplace**. Em caso de troca de aplicação, configure a URL de retorno e o webhook na nova aplicação e vincule novamente a conta da loja via OAuth com as credenciais correspondentes. [Configuração do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/split-payments/split-1-1/integration-configuration/create-configuration) · [Dados da integração](https://www.mercadopago.com.br/developers/pt/docs/your-integrations/application-details)
+
 ### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)
 
 - `ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH` (`false` obrigatório em produção)

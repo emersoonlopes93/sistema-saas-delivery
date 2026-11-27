@@ -134,6 +134,7 @@ test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pi
   assert.ok(Date.parse(capturedBody.date_of_expiration) > Date.now() + 30 * 60_000);
   // Nunca envia application_fee quando nativeSplit não foi verificado!
   assert.equal(capturedBody.application_fee, undefined);
+  assert.equal(capturedBody.additional_info, undefined);
 });
 
 test('MercadoPagoPixProvider: normaliza 429 rate-limit, timeout e estorno com X-Render-In-Process-Refunds', async () => {
