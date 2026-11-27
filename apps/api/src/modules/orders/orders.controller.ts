@@ -30,7 +30,7 @@ export class PublicOrderTrackingController {
     if (!this.pixPayments) throw new BadRequestException('Pix online indisponível.');
     return this.pixPayments.getPublicOnlinePixCharge(token);
   }
-  @Post(':token/pix-charge') createPixCharge(@Param('token', ParseUUIDPipe) token: string, @Body() body?: { payerEmail?: string }) {
+  @Post(':token/pix-charge') createPixCharge(@Param('token', ParseUUIDPipe) token: string, @Body() body?: { payerEmail?: string; deviceSessionId?: string }) {
     if (!this.pixPayments) throw new BadRequestException('Pix online indisponível.');
     return this.pixPayments.createPublicOnlinePixCharge(token, body);
   }

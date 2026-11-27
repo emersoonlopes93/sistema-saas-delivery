@@ -37,6 +37,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
   generatePkcePair,
   mercadoPagoPixExpiresAt,
+  mercadoPagoDeviceSessionIdSchema,
   MercadoPagoPixProvider,
   MercadoPagoWebhookInput,
 } from './mercado-pago.pix.provider.js';
@@ -104,6 +105,7 @@ export interface CreateOnlinePixChargeInput {
   idempotencyKey?: string;
   description?: string;
   payerEmail?: string;
+  deviceSessionId?: string;
   expiresInSeconds?: number;
   environment?: 'sandbox' | 'production';
 }
@@ -1158,6 +1160,8 @@ export class PixPaymentsService {
     const parsedEmail = pixPayerEmailSchema.safeParse(input.payerEmail);
     const payerEmail = parsedEmail.success ? parsedEmail.data : null;
     const invalidEmailMessage = 'Informe um e-mail válido do pagador para gerar o Pix.';
+    const deviceSessionId = mercadoPagoDeviceSessionIdSchema.optional().safeParse(input.deviceSessionId);
+    if (!deviceSessionId.success) throw new BadRequestException('Identificador do dispositivo inválido.');
     let { data: payrec, error: paymentRecordError } = await this.db
       .from('payment_records')
       .select('id, amount_cents, status, method')
@@ -1251,6 +1255,7 @@ export class PixPaymentsService {
         receiving_account_id: account.external_account_id,
         provider_request: {
           payerEmail,
+          ...(deviceSessionId.data ? { deviceSessionId: deviceSessionId.data } : {}),
           description: input.description || `Pedido #${order.order_number}`,
           expiresAt: mercadoPagoPixExpiresAt(input.expiresInSeconds),
           idempotencyKey: randomUUID(),
@@ -1313,6 +1318,7 @@ export class PixPaymentsService {
         sellerAccessToken: sellerToken,
         nativeSplitVerified: capabilities.nativeSplit === 'verified',
         payerEmail: insertedCharge.provider_request.payerEmail,
+        deviceSessionId: insertedCharge.provider_request.deviceSessionId,
         expiresAt: insertedCharge.provider_request.expiresAt,
         orderItems: insertedCharge.provider_request.orderItems,
       },
@@ -1976,7 +1982,7 @@ export class PixPaymentsService {
 
   async createPublicOnlinePixCharge(
     publicToken: string,
-    input: { payerEmail?: string } = {},
+    input: { payerEmail?: string; deviceSessionId?: string } = {},
   ) {
     if (!resolveOnlinePixCheckoutEnvironment()) {
       throw new ForbiddenException('Checkout Pix online indisponível no ambiente atual.');
@@ -2005,6 +2011,7 @@ export class PixPaymentsService {
     await this.createOnlinePixCharge(order.tenant_id, order.store_id, {
       orderId: order.id,
       payerEmail: input?.payerEmail,
+      deviceSessionId: input?.deviceSessionId,
       description: `Pedido #${order.order_number}`,
     });
 

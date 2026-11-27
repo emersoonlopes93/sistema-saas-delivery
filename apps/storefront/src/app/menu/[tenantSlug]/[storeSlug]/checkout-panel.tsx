@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import Script from "next/script";
 import {
   evaluateStorefrontCheckoutAvailability,
   type PublicStoreOperatingState,
@@ -468,11 +469,12 @@ export function CheckoutPanel({
     setPixError(null);
     try {
       const publicOrdersBase = path.replace(/\/public\/menu\/.*$/, "/public/orders");
+      const deviceSessionId = (window as Window & { MP_DEVICE_SESSION_ID?: string }).MP_DEVICE_SESSION_ID;
       const response = await fetch(`${publicOrdersBase}/${encodeURIComponent(token)}/pix-charge`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         referrerPolicy: "no-referrer",
-        body: JSON.stringify({ payerEmail }),
+        body: JSON.stringify({ payerEmail, ...(deviceSessionId ? { deviceSessionId } : {}) }),
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) {
@@ -599,6 +601,14 @@ export function CheckoutPanel({
 
   return (
     <dialog ref={dialog} onClose={onClose} className="sheet checkout-sheet">
+      {open && config?.onlinePixEnabled && (
+        <Script
+          id="mercado-pago-security"
+          src="https://www.mercadopago.com/v2/security.js"
+          strategy="afterInteractive"
+          {...{ view: "checkout" }}
+        />
+      )}
       <form
         ref={formRef}
         className="sheet-inner checkout-form"

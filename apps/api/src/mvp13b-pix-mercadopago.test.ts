@@ -119,7 +119,7 @@ test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pi
       description: 'Pedido #101',
       nativeSplit: { platformCommissionCents: 20 },
     },
-    { sellerAccessToken: 'APP_USR_MOCK_SELLER', nativeSplitVerified: false, payerEmail: 'buyer@example.invalid' },
+    { sellerAccessToken: 'APP_USR_MOCK_SELLER', nativeSplitVerified: false, payerEmail: 'buyer@example.invalid', deviceSessionId: 'device-original-123' },
   );
 
   assert.equal(res.ok, true);
@@ -129,12 +129,24 @@ test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pi
   assert.equal(res.value.qrCodePayload, '00020126580014br.gov.bcb.pix0136mock-qr');
   assert.equal(capturedHeaders['X-Idempotency-Key'], 'idem-pix-1');
   assert.equal(capturedHeaders.authorization, 'Bearer APP_USR_MOCK_SELLER');
+  assert.equal(capturedHeaders['X-meli-session-id'], 'device-original-123');
   assert.equal(capturedBody.transaction_amount, 15.9);
   assert.equal(capturedBody.payment_method_id, 'pix');
   assert.ok(Date.parse(capturedBody.date_of_expiration) > Date.now() + 30 * 60_000);
   // Nunca envia application_fee quando nativeSplit não foi verificado!
   assert.equal(capturedBody.application_fee, undefined);
   assert.equal(capturedBody.additional_info, undefined);
+});
+
+test('MercadoPagoPixProvider: rejeita Device ID inválido antes de enviar a cobrança', async () => {
+  const provider = new MercadoPagoPixProvider({ fetchImpl: async () => assert.fail('Device ID inválido enviou HTTP') });
+  for (const deviceSessionId of ['bad\r\nX-header: injected', '', 'a'.repeat(257)]) {
+    const result = await provider.createPixChargeDetailed({} as any, {
+      sellerAccessToken: 'fixture', payerEmail: 'buyer@example.com', deviceSessionId,
+    });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.error.code, 'invalid_request');
+  }
 });
 
 test('MercadoPagoPixProvider: normaliza 429 rate-limit, timeout e estorno com X-Render-In-Process-Refunds', async () => {

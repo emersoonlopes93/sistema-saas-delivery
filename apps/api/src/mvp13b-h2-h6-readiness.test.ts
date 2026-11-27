@@ -300,7 +300,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       };
 
       let mpCalls = 0;
-      const providerRequests: Array<{ body: string; idempotencyKey: string }> = [];
+      const providerRequests: Array<{ body: string; idempotencyKey: string; deviceSessionId: string | null }> = [];
       let pauseDuringIdentityCheck = false;
       const mockFetch = (async (url: string, init?: RequestInit) => {
         if (String(url).includes('/users/me')) {
@@ -316,7 +316,9 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
           assert.ok(Date.parse(payload.date_of_expiration) > Date.now() + 30 * 60_000);
           assert.match(idempotencyKey, /^[\da-f-]{36}$/i);
           assert.equal(payload.application_fee, undefined);
-          providerRequests.push({ body, idempotencyKey });
+          const deviceSessionId = new Headers(init?.headers).get('x-meli-session-id');
+          assert.equal(deviceSessionId, isRejected ? null : 'browser-device-original');
+          providerRequests.push({ body, idempotencyKey, deviceSessionId });
           mpCalls += 1;
           return new Response(
             JSON.stringify({
@@ -392,7 +394,14 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       assert.equal(tables.payment_charges.length, 0);
       assert.equal(mpCalls, 0);
 
-      const checkoutPix = await svc.createPublicOnlinePixCharge('public-kigula', { payerEmail: ' buyer@example.com ' });
+      await assert.rejects(
+        () => svc.createPublicOnlinePixCharge('public-kigula', { payerEmail: 'buyer@example.com', deviceSessionId: 'bad\r\nheader' }),
+        BadRequestException,
+      );
+      assert.equal(tables.payment_charges.length, 0);
+      const checkoutPix = await svc.createPublicOnlinePixCharge('public-kigula', {
+        payerEmail: ' buyer@example.com ', deviceSessionId: 'browser-device-original',
+      });
       assert.equal(checkoutPix.charge?.qrCodePayload, '000201010212...');
       const created = tables.payment_charges[0];
       assert.equal(checkoutPix.charge?.chargeId, created.id);
@@ -400,6 +409,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       assert.equal(created.split_strategy, 'none');
       assert.equal(created.commission_cents, 0);
       assert.equal(created.merchant_net_cents, 5000);
+      assert.equal(created.provider_request.deviceSessionId, 'browser-device-original');
       assert.equal(mpCalls, 1);
       assert.deepEqual(JSON.parse(providerRequests[0].body).additional_info.items, [
         { id: 'product-1', title: 'Açaí com complemento', quantity: 2, unit_price: 25 },
@@ -468,6 +478,7 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
       const retry = () => svc.createOnlinePixCharge(KIGULA_TENANT, KIGULA_STORE, {
         orderId: 'ord-kigula-1',
         idempotencyKey: persistedCharge.idempotency_key,
+        deviceSessionId: 'browser-device-changed',
       });
       await assert.rejects(retry, ConflictException);
       productionAccount.external_account_id = 'seller-kigula-prod';
