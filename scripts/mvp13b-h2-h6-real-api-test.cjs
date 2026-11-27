@@ -229,6 +229,11 @@ async function waitReady(fn, label) {
       if (req.method === 'POST' && reqPath === '/v1/payments') {
         mpPaymentCreateCount++;
         const parsed = JSON.parse(raw || '{}');
+        const expiresAt = Date.parse(parsed.date_of_expiration);
+        if (parsed.payer?.email !== 'cliente@kigula.com.br' || !(expiresAt > Date.now() + 30 * 60_000)) {
+          res.statusCode = 400;
+          return res.end(JSON.stringify({ message: 'Invalid Pix payer or expiration' }));
+        }
         lastExternalRef = parsed.external_reference || KIGULA_ORDER_1;
         res.statusCode = 201;
         return res.end(
@@ -242,7 +247,7 @@ async function waitReady(fn, label) {
             external_reference: lastExternalRef,
             collector_id: 777001,
             live_mode: true,
-            date_of_expiration: new Date(Date.now() + 1800_000).toISOString(),
+            date_of_expiration: parsed.date_of_expiration,
             point_of_interaction: {
               transaction_data: {
                 qr_code: '00020126580014br.gov.bcb.pix0136h2h6-test',
@@ -459,17 +464,24 @@ async function waitReady(fn, label) {
     const otherEnabled = await callApi('/api/public/menu/outra-empresa/loja-2/checkout', { method: 'GET' });
     assert.equal(otherEnabled.json.onlinePixEnabled, true);
 
-    // 4) Create Pix without split and retain idempotency and order ownership.
-    const chg1 = await callApi('/api/payments/online/pix/charges', {
-      jwt: kigulaOwnerJwt,
-      tenantId: KIGULA_TENANT,
-      storeId: KIGULA_STORE,
-      body: { orderId: KIGULA_ORDER_1, payerEmail: 'cliente@kigula.com.br' },
-    });
+    // 4) Generate and recover the same Pix used by the public menu.
+    const publicToken = sqlScalar(
+      'h2h6_test',
+      `SELECT public_token FROM public.orders WHERE id='${KIGULA_ORDER_1}';`,
+    );
+    const pixPath = `/api/public/orders/${publicToken}/pix-charge`;
+    const withoutEmail = await callApi(pixPath, { body: {} });
+    assert.equal(withoutEmail.status, 400);
+    assert.equal(mpPaymentCreateCount, 0);
+    const chg1 = await callApi(pixPath, { body: { payerEmail: 'cliente@kigula.com.br' } });
     assert.equal(chg1.status, 201, `Expected 201 for charge, got ${chg1.status}: ${JSON.stringify(chg1.json)}`);
-    assert.equal(chg1.json.provider_account_id, kigulaProdAccountId);
-    assert.equal(chg1.json.split_strategy, 'none');
-    assert.equal(chg1.json.commission_cents, 0);
+    assert.ok(chg1.json.charge?.qrCodePayload);
+    assert.ok(chg1.json.charge?.qrCodeBase64);
+    const chargeId = chg1.json.charge.chargeId;
+    assert.equal(sqlScalar('h2h6_test', `
+      SELECT provider_account_id::text || '|' || split_strategy || '|' || commission_cents::text
+      FROM public.payment_charges WHERE id='${chargeId}';
+    `), `${kigulaProdAccountId}|none|0`);
     assert.equal(mpPaymentCreateCount, 1);
 
     const chgReplay = await callApi('/api/payments/online/pix/charges', {
@@ -479,7 +491,7 @@ async function waitReady(fn, label) {
       body: { orderId: KIGULA_ORDER_1, payerEmail: 'cliente@kigula.com.br' },
     });
     assert.equal(chgReplay.status, 201);
-    assert.equal(chgReplay.json.id, chg1.json.id);
+    assert.equal(chgReplay.json.id, chargeId);
     assert.equal(mpPaymentCreateCount, 1);
 
     const crossTenantCharge = await callApi('/api/payments/online/pix/charges', {
@@ -514,13 +526,9 @@ async function waitReady(fn, label) {
     });
     assert.equal(chgAfterOff.status, 403);
 
-    const publicToken = sqlScalar(
-      'h2h6_test',
-      `SELECT public_token FROM public.orders WHERE id='${KIGULA_ORDER_1}';`,
-    );
-    const existing = await callApi(`/api/public/orders/${publicToken}/pix-charge`, { method: 'GET' });
+    const existing = await callApi(pixPath, { method: 'GET' });
     assert.equal(existing.status, 200);
-    assert.equal(existing.json.charge?.chargeId, chg1.json.id);
+    assert.equal(existing.json.charge?.chargeId, chargeId);
     const nextPublicToken = sqlScalar(
       'h2h6_test',
       `SELECT public_token FROM public.orders WHERE id='${KIGULA_ORDER_2}';`,
@@ -543,14 +551,14 @@ async function waitReady(fn, label) {
 
     const confirmedCheck = sqlScalar(
       'h2h6_test',
-      `SELECT (SELECT status FROM public.payment_charges WHERE id='${chg1.json.id}') || '|' ||
+      `SELECT (SELECT status FROM public.payment_charges WHERE id='${chargeId}') || '|' ||
               (SELECT payment_status FROM public.orders WHERE id='${KIGULA_ORDER_1}') || '|' ||
               (SELECT count(*)::text FROM public.finance_ledger_entries);`,
     );
     assert.equal(confirmedCheck, 'confirmed|paid|0');
 
     // 7) Partial (2000) + Total remaining (3000) refund on original production account
-    const ref1 = await callApi(`/api/payments/online/pix/charges/${chg1.json.id}/refund`, {
+    const ref1 = await callApi(`/api/payments/online/pix/charges/${chargeId}/refund`, {
       jwt: kigulaOwnerJwt,
       tenantId: KIGULA_TENANT,
       storeId: KIGULA_STORE,
@@ -558,7 +566,7 @@ async function waitReady(fn, label) {
     });
     assert.equal(ref1.status, 201, `Expected 201 for partial refund, got ${ref1.status}: ${JSON.stringify(ref1.json)}`);
 
-    const ref2 = await callApi(`/api/payments/online/pix/charges/${chg1.json.id}/refund`, {
+    const ref2 = await callApi(`/api/payments/online/pix/charges/${chargeId}/refund`, {
       jwt: kigulaOwnerJwt,
       tenantId: KIGULA_TENANT,
       storeId: KIGULA_STORE,
@@ -569,8 +577,8 @@ async function waitReady(fn, label) {
 
     const refundCheck = sqlScalar(
       'h2h6_test',
-      `SELECT (SELECT status FROM public.payment_charges WHERE id='${chg1.json.id}') || '|' ||
-              (SELECT count(*)::text FROM public.payment_refund_receipts WHERE charge_id='${chg1.json.id}');`,
+      `SELECT (SELECT status FROM public.payment_charges WHERE id='${chargeId}') || '|' ||
+              (SELECT count(*)::text FROM public.payment_refund_receipts WHERE charge_id='${chargeId}');`,
     );
     assert.equal(refundCheck, 'refunded|2');
 

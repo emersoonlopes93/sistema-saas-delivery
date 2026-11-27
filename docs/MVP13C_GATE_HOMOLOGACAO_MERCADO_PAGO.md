@@ -62,3 +62,9 @@ O lançamento comercial tem validação e autorização próprias. MVP-13D (plan
 2. No painel da loja, abrir **Integrações → Mercado Pago**, selecionar o ambiente, conectar a conta via OAuth e clicar em **Ativar Pix**. A mesma ação serve para todas as lojas de homologação que tenham a própria conta verificada. A modalidade Pix nas configurações de pedidos controla a oferta dessa forma de pagamento no checkout.
 3. Em H2/H3, conferir `nativeSplit=unknown`, `split_enabled=false`, `allow_ledger_receivable=false` e `FINANCE_LEDGER_POSTING_ENABLED=false`. Usar pedidos de teste do cardápio. As cobranças de teste devem registrar `split_strategy = 'none'` e `commission_cents = 0`.
 4. Para suspender novas cobranças em uma loja, clicar em **Pausar Pix** no mesmo painel. Para suspender na API inteira, usar `ONLINE_PIX_CHECKOUT_ENABLED=false`. As cobranças existentes continuam consultáveis.
+
+### Validação do QR Code no cardápio
+
+- Ao escolher **Pix online**, o checkout pede o e-mail do pagador. Ao confirmar o pedido, o checkout envia o e-mail na requisição que gera a cobrança e mostra o QR Code e o código Pix Copia e Cola devolvidos pelo Mercado Pago.
+- A API reserva 35 minutos para cobranças novas no fluxo padrão. O prazo inclui margem sobre os 30 minutos mínimos do provedor. Cada tentativa mantém a chave e os dados enviados originalmente durante reenvios.
+- Em falhas de conexão ou indisponibilidade, o checkout permite tentar gerar o Pix no mesmo pedido. Uma cobrança já recusada, como a do pedido de homologação #154 da Kigula, deve permanecer no histórico. Para validar a correção após a publicação, usar um novo pedido de teste do cardápio.

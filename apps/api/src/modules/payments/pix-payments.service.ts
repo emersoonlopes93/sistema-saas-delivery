@@ -11,7 +11,8 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { hasPermission, Permissions } from '@saas/permissions';
 import { EntitlementsGuard } from '../../core/guards/entitlements.guard.js';
 import { StoreGuard } from '../../core/guards/store.guard.js';
@@ -35,6 +36,7 @@ import {
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
   generatePkcePair,
+  mercadoPagoPixExpiresAt,
   MercadoPagoPixProvider,
   MercadoPagoWebhookInput,
 } from './mercado-pago.pix.provider.js';
@@ -105,6 +107,9 @@ export interface CreateOnlinePixChargeInput {
   expiresInSeconds?: number;
   environment?: 'sandbox' | 'production';
 }
+
+const pixPayerEmailSchema = z.string().trim().max(254).email()
+  .refine((email) => !email.toLowerCase().endsWith('@clientes.pedehub.local'));
 
 export interface RefundOnlinePixChargeInput {
   amountCents?: number;
@@ -1142,14 +1147,21 @@ export class PixPaymentsService {
       throw new ConflictException('Pedido já possui pagamento finalizado');
     }
 
-    let { data: payrec } = await this.db
+    const parsedEmail = pixPayerEmailSchema.safeParse(input.payerEmail);
+    const payerEmail = parsedEmail.success ? parsedEmail.data : null;
+    const invalidEmailMessage = 'Informe um e-mail válido do pagador para gerar o Pix.';
+    let { data: payrec, error: paymentRecordError } = await this.db
       .from('payment_records')
       .select('id, amount_cents, status, method')
       .eq('tenant_id', tenantId)
       .eq('order_id', order.id)
       .maybeSingle();
 
+    if (paymentRecordError) {
+      throw new ServiceUnavailableException('Não foi possível consultar o registro de pagamento.');
+    }
     if (!payrec) {
+      if (!payerEmail) throw new BadRequestException(invalidEmailMessage);
       const { data: createdPayrec, error: createPayrecErr } = await this.db
         .from('payment_records')
         .insert({
@@ -1171,7 +1183,7 @@ export class PixPaymentsService {
       input.idempotencyKey?.trim() || `pix:${tenantId}:${order.id}:${payrec.id}`;
 
     // Replay idempotente se a chave já existe
-    const { data: existingCharge } = await this.db
+    const { data: existingCharge, error: chargeLookupError } = await this.db
       .from('payment_charges')
       .select('*')
       .eq('tenant_id', tenantId)
@@ -1179,6 +1191,9 @@ export class PixPaymentsService {
       .eq('idempotency_key', idempotencyKey)
       .maybeSingle();
 
+    if (chargeLookupError) {
+      throw new ServiceUnavailableException('Não foi possível consultar a tentativa de cobrança Pix.');
+    }
     if (existingCharge) {
       if (existingCharge.order_id !== order.id) throw new ConflictException('Chave vinculada a outro pedido');
       if (existingCharge.status === 'failed') throw new ConflictException('Cobrança recusada pelo provedor');
@@ -1187,6 +1202,8 @@ export class PixPaymentsService {
         || existingCharge.receiving_account_id !== account.external_account_id) {
         throw new ConflictException('A cobrança em processamento está vinculada à conta original do provedor.');
       }
+    } else if (!payerEmail) {
+      throw new BadRequestException(invalidEmailMessage);
     }
 
     const grossCents = Number(existingCharge?.gross_cents ?? payrec.amount_cents);
@@ -1224,8 +1241,12 @@ export class PixPaymentsService {
         merchant_net_cents: splitBreakdown.restaurantNetCents,
         commission_snapshot: fullSnapshot,
         receiving_account_id: account.external_account_id,
-        provider_request: { payerEmail: input.payerEmail, description: input.description || `Pedido #${order.order_number}`,
-          expiresAt: new Date(Date.now() + (input.expiresInSeconds ?? 1800) * 1000).toISOString() },
+        provider_request: {
+          payerEmail,
+          description: input.description || `Pedido #${order.order_number}`,
+          expiresAt: mercadoPagoPixExpiresAt(input.expiresInSeconds),
+          idempotencyKey: randomUUID(),
+        },
       })
       .select('*')
       .single();
@@ -1266,7 +1287,7 @@ export class PixPaymentsService {
         paymentRecordId: payrec.id,
         amountCents: grossCents,
         expiresInSeconds: input.expiresInSeconds ?? 1800,
-        idempotencyKey,
+        idempotencyKey: insertedCharge.provider_request.idempotencyKey ?? idempotencyKey,
         description: insertedCharge.provider_request.description,
         commissionSnapshot: fullSnapshot,
         ...(insertedCharge.split_strategy === 'native_split' && insertedCharge.commission_cents > 0
@@ -1282,13 +1303,19 @@ export class PixPaymentsService {
     );
 
     if (!providerResult.ok) {
+      const { code, httpStatus, causeCodes = [], retryable } = providerResult.error;
+      const canRetry = retryable || httpStatus === 408 || httpStatus === 409;
+      const reason = [code, ...(httpStatus ? [httpStatus] : []), ...causeCodes].join(':');
       const { data: failedCharge, error: failureError } = await this.db.rpc('finish_online_pix_creation', {
         p_charge_id: insertedCharge.id, p_tenant_id: tenantId, p_token: creationLease,
-        p_status: providerResult.error.retryable ? 'unknown' : 'failed', p_payload: { reason: providerResult.error.code },
+        p_status: canRetry ? 'unknown' : 'failed', p_payload: { reason },
       });
       if (failureError || !failedCharge) throw new ServiceUnavailableException('Falha de criação não persistida ou tentativa obsoleta');
 
-      throw new BadRequestException(providerResult.error.message);
+      if (canRetry) {
+        throw new ServiceUnavailableException('Não foi possível concluir a geração do Pix. Tente novamente neste pedido.');
+      }
+      throw new BadRequestException('O Mercado Pago recusou a cobrança Pix. O pedido continua com pagamento pendente.');
     }
 
     if (!this.isExpectedLiveMode(account, providerResult.value.liveMode)
@@ -1906,13 +1933,9 @@ export class PixPaymentsService {
       return existing;
     }
 
-    const payerEmail =
-      input.payerEmail?.trim() ||
-      `pedido.${String(order.order_number)}@clientes.pedehub.local`;
-
     await this.createOnlinePixCharge(order.tenant_id, order.store_id, {
       orderId: order.id,
-      payerEmail,
+      payerEmail: input?.payerEmail,
       description: `Pedido #${order.order_number}`,
     });
 

@@ -72,6 +72,16 @@ export interface MercadoPagoNormalizedChargeDetails {
   events: ChargeEvent[];
 }
 
+type MercadoPagoApiResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: ProviderError & { httpStatus?: number; causeCodes?: string[] } };
+
+export function mercadoPagoPixExpiresAt(expiresInSeconds = 35 * 60): string {
+  // Keep a buffer above the provider's 30-minute minimum for validation and transport.
+  const duration = Math.min(30 * 24 * 60 * 60, Math.max(35 * 60, expiresInSeconds));
+  return new Date(Date.now() + duration * 1000).toISOString().replace(/Z$/, '+00:00');
+}
+
 export function centsToDecimalBrl(cents: number): number {
   if (!Number.isInteger(cents) || cents <= 0) {
     throw new RangeError(`Valor em centavos inválido para Mercado Pago: ${cents}`);
@@ -309,7 +319,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
   async createPixChargeDetailed(
     request: PixChargeRequest,
     context?: MercadoPagoExecutionContext,
-  ): Promise<ProviderResult<MercadoPagoNormalizedChargeDetails>> {
+  ): Promise<MercadoPagoApiResult<MercadoPagoNormalizedChargeDetails>> {
     if (!context?.payerEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(context.payerEmail)) {
       return { ok: false, error: { code: 'invalid_request', message: 'E-mail real do pagador obrigatório', retryable: false } };
     }
@@ -325,7 +335,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       };
     }
 
-    const expiresAtIso = context?.expiresAt ?? new Date(Date.now() + request.expiresInSeconds * 1000).toISOString();
+    const expiresAtIso = context?.expiresAt ?? mercadoPagoPixExpiresAt(request.expiresInSeconds);
 
     const payload: Record<string, unknown> = {
       transaction_amount: centsToDecimalBrl(request.amountCents),
@@ -930,7 +940,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       extraHeaders?: Record<string, string>;
       body?: Record<string, unknown>;
     },
-  ): Promise<ProviderResult<T>> {
+  ): Promise<MercadoPagoApiResult<T>> {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer ${opts.token}`,
@@ -964,6 +974,10 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
 
     const json = ((await response.json().catch(() => ({}))) ?? {}) as Record<string, any>;
     if (!response.ok) {
+      const causeCodes = (Array.isArray(json.cause) ? json.cause : [])
+        .slice(0, 5)
+        .map((cause: { code?: string | number } | null) => String(cause?.code ?? ''))
+        .filter((code: string) => /^\d{1,6}$/.test(code));
       const detail =
         typeof json.message === 'string'
           ? json.message
@@ -976,6 +990,8 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
           code: mapHttpStatusToProviderErrorCode(response.status),
           message: `Mercado Pago API erro (${response.status}): ${detail}`,
           retryable: response.status === 429 || response.status >= 500,
+          httpStatus: response.status,
+          causeCodes,
         },
       };
     }

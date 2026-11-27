@@ -7,7 +7,7 @@ import { encryptPaymentSecret } from './modules/payments/payment-secrets.crypto.
 import { createChargeCommissionSnapshot, INITIAL_GLOBAL_PIX_COMMISSION_RULE } from '@saas/contracts';
 
 // An HTTP-boundary fault harness; database fencing is tested separately in real PostgreSQL.
-for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_account', 'wrong_seller', 'identity_unavailable', 'other_tenant', 'live_mode']) {
+for (const fault of ['before_accept', 'after_accept', 'persist_response', 'provider_conflict', 'invalid_expiration', 'real_account', 'wrong_seller', 'identity_unavailable', 'other_tenant', 'live_mode']) {
  test(`Pix charge recovery preserves original operation after ${fault}`, async () => {
   const env = {
     PAYMENTS_ENCRYPTION_KEY: `hex:${'ab'.repeat(32)}`,
@@ -58,19 +58,28 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
     if(!row || row.creation_lease!==args.p_token || row.status!=='unknown') return {error:{message:'stale'}};
     if(args.p_status==='pending' && failPersist){failPersist=false;return {error:{message:'persistence lost'}};}
     Object.assign(row,{status:args.p_status,creation_lease_until:args.p_status==='pending'?row.creation_lease_until:null,
-      ...(args.p_status==='pending'?{provider_charge_id:args.p_payload.providerChargeId}:{})});
+      ...(args.p_status==='pending'?{provider_charge_id:args.p_payload.providerChargeId}:{last_provider_status_detail:args.p_payload.reason})});
     return {data:row,error:null};
    };
-   const accepted=new Map<string,string>(); let first=true; let creates=0; const bodies:string[]=[];
+   const accepted=new Map<string,string>(); let first=true; let creates=0; const bodies:string[]=[]; const keys:string[]=[];
    const provider=new MercadoPagoPixProvider({fetchImpl:async(url,init)=>{
     if(String(url).endsWith('/users/me'))return new Response(JSON.stringify({id:fault==='wrong_seller'?'other-seller':'seller',
       tags:fault==='real_account'?[]:['test_user']}),{status:fault==='identity_unavailable'?503:200});
     assert.equal(String(url).endsWith('/v1/payments'),true);
     const key=(init?.headers as Record<string,string>)['X-Idempotency-Key']!;
+    keys.push(key);
     bodies.push(String(init?.body));
     if(first && fault==='before_accept'){first=false;throw Error('timeout before acceptance');}
+    if (fault === 'invalid_expiration') return new Response(JSON.stringify({
+      message: 'Provider details including test@example.invalid',
+      cause: [{ code: 7523, description: 'invalid expiration' }, { code: 'test@example.invalid' }],
+    }), { status: 400 });
     if(!accepted.has(key)){accepted.set(key,'provider-charge');creates++;}
     if(first && fault==='after_accept'){first=false;throw Error('response lost after acceptance');}
+    if (first && fault === 'provider_conflict') {
+      first = false;
+      return new Response(JSON.stringify({ message: 'idempotency key conflict' }), { status: 409 });
+    }
     first=false;
     return new Response(JSON.stringify({id:accepted.get(key),transaction_amount:10,status:'pending',currency_id:'BRL',
      payment_method_id:'pix',external_reference:'order',collector_id:'seller',live_mode:false}));
@@ -83,6 +92,15 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
     await assert.rejects(()=>service.createOnlinePixCharge('tenant','store',input));
     assert.equal(creates,0);assert.equal(bodies.length,0);return;
    }
+   if (fault === 'invalid_expiration') {
+    await assert.rejects(() => service.createOnlinePixCharge('tenant', 'store', input),
+      { message: 'O Mercado Pago recusou a cobrança Pix. O pedido continua com pagamento pendente.' });
+    assert.equal(tables.payment_charges[0].status, 'failed');
+    assert.equal(tables.payment_charges[0].last_provider_status_detail, 'invalid_request:400:7523');
+    await assert.rejects(() => service.createOnlinePixCharge('tenant', 'store', input), /Cobrança recusada/);
+    assert.equal(keys.length, 1);
+    return;
+   }
    await assert.rejects(()=>service.createOnlinePixCharge('tenant','store',input));
    assert.equal(tables.payment_charges[0].status,'unknown');
    await assert.rejects(()=>service.createOnlinePixCharge('tenant','store',{...input,idempotencyKey:'new-key'}));
@@ -90,6 +108,8 @@ for (const fault of ['before_accept', 'after_accept', 'persist_response', 'real_
    const recovered=await service.createOnlinePixCharge('tenant','store',input);
    assert.equal(recovered.provider_charge_id,'provider-charge');assert.equal(creates,1);
    assert.equal(new Set(bodies).size,1);
+   assert.equal(new Set(keys).size,1);
+   assert.equal(keys[0], tables.payment_charges[0].provider_request.idempotencyKey);
   } finally {
    for (const [key, value] of Object.entries(previous)) {
      if (value === undefined) delete process.env[key];

@@ -131,6 +131,7 @@ test('MercadoPagoPixProvider: conversão de centavos e criação de cobrança Pi
   assert.equal(capturedHeaders.authorization, 'Bearer APP_USR_MOCK_SELLER');
   assert.equal(capturedBody.transaction_amount, 15.9);
   assert.equal(capturedBody.payment_method_id, 'pix');
+  assert.ok(Date.parse(capturedBody.date_of_expiration) > Date.now() + 30 * 60_000);
   // Nunca envia application_fee quando nativeSplit não foi verificado!
   assert.equal(capturedBody.application_fee, undefined);
 });

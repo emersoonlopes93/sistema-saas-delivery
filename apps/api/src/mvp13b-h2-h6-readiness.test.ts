@@ -290,12 +290,16 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
 
       let mpCalls = 0;
       let pauseDuringIdentityCheck = false;
-      const mockFetch = (async (url: string) => {
+      const mockFetch = (async (url: string, init?: RequestInit) => {
         if (String(url).includes('/users/me')) {
           if (pauseDuringIdentityCheck) productionAccount.pix_enabled = false;
           return new Response(JSON.stringify({ id: 'seller-kigula-prod', tags: [] }), { status: 200 });
         }
         if (String(url).includes('/v1/payments')) {
+          const payload = JSON.parse(String(init?.body));
+          assert.equal(payload.payer.email, 'buyer@example.com');
+          assert.ok(Date.parse(payload.date_of_expiration) > Date.now() + 30 * 60_000);
+          assert.match(new Headers(init?.headers).get('x-idempotency-key') ?? '', /^[\da-f-]{36}$/i);
           mpCalls += 1;
           return new Response(
             JSON.stringify({
@@ -362,14 +366,19 @@ test('H2: lojas autorizadas habilitam Pix no próprio painel e preservam marketp
         BadRequestException,
       );
       await assert.rejects(() => svc.createPublicOnlinePixCharge('public-99food'), BadRequestException);
+      for (const payerEmail of [undefined, 'invalid', 'pedido.101@clientes.pedehub.local']) {
+        await assert.rejects(
+          () => svc.createPublicOnlinePixCharge('public-kigula', { payerEmail }),
+          /Informe um e-mail válido/,
+        );
+      }
       assert.equal(tables.payment_charges.length, 0);
       assert.equal(mpCalls, 0);
 
-      // 1) Cria cobrança Pix em produção sem split usando conta 'acc-prod-kigula'
-      const created = await svc.createOnlinePixCharge(KIGULA_TENANT, KIGULA_STORE, {
-        orderId: 'ord-kigula-1',
-        payerEmail: 'cliente.piloto@kigula.com.br',
-      });
+      const checkoutPix = await svc.createPublicOnlinePixCharge('public-kigula', { payerEmail: ' buyer@example.com ' });
+      assert.equal(checkoutPix.charge?.qrCodePayload, '000201010212...');
+      const created = tables.payment_charges[0];
+      assert.equal(checkoutPix.charge?.chargeId, created.id);
       assert.equal(created.provider_account_id, 'acc-prod-kigula');
       assert.equal(created.split_strategy, 'none');
       assert.equal(created.commission_cents, 0);
