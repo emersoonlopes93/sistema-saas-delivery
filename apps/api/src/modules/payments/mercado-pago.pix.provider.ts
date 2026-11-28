@@ -72,6 +72,7 @@ export interface MercadoPagoExecutionContext {
   payerEmail?: string;
   deviceSessionId?: unknown;
   orderItems?: MercadoPagoPixOrderItem[];
+  reportIdentity?: { accountId:string; beginDate:string; endDate:string; test:boolean };
 }
 
 export interface MercadoPagoWebhookInput extends WebhookInput {
@@ -104,6 +105,8 @@ export interface MercadoPagoNormalizedChargeDetails {
   ticketUrl: string | null;
   qrCodeBase64: string | null;
   events: ChargeEvent[];
+  /** Allowlisted financial fields only; excludes payer, tokens and bank details. */
+  financialEvidence?: Record<string, unknown>;
 }
 
 type MercadoPagoApiResult<T> =
@@ -629,8 +632,14 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     );
     if (!res.ok) return res;
     const rawStatus = String(res.value.status ?? 'pending').toLowerCase();
+    const identity = context?.reportIdentity;
+    if (identity && (String(res.value.account_id)!==identity.accountId || res.value.currency_id!=='BRL'
+      || res.value.is_test!==identity.test || String(res.value.format).toUpperCase()!=='CSV'
+      || Date.parse(res.value.begin_date)!==Date.parse(identity.beginDate) || Date.parse(res.value.end_date)!==Date.parse(identity.endDate))) {
+      return { ok:false,error:{code:'invalid_request',message:'Identidade do relatório incompatível.',retryable:false} };
+    }
     const status: SettlementReportTask['status'] =
-      rawStatus === 'ready' || rawStatus === 'generated' || rawStatus === 'completed'
+      rawStatus === 'ready' || rawStatus === 'generated' || rawStatus === 'completed' || rawStatus === 'processed'
         ? 'ready'
         : rawStatus === 'failed' || rawStatus === 'error'
           ? 'failed'
@@ -651,6 +660,9 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     fileName: string,
     context?: MercadoPagoExecutionContext,
   ): Promise<ProviderResult<{ rawContent: string; format: 'csv' | 'xlsx' }>> {
+    if (!/^[a-zA-Z0-9_.-]{1,200}\.csv$/i.test(fileName) || fileName.includes('..')) {
+      return { ok: false, error: { code: 'invalid_request', message: 'Nome de relatório inválido.', retryable: false } };
+    }
     const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
     if (!token) {
       return {
@@ -668,6 +680,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         `${this.apiBaseUrl}/v1/account/release_report/${encodeURIComponent(fileName)}`,
         {
           method: 'GET',
+          redirect: 'error',
           headers: {
             accept: 'text/csv, application/json',
             authorization: `Bearer ${token}`,
@@ -695,8 +708,26 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         },
       };
     }
-    const rawContent = await response.text();
+    const reader = response.body?.getReader();
+    if (!reader) return { ok: false, error: { code: 'invalid_request', message: 'Relatório vazio.', retryable: false } };
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 5_000_000) {
+        await reader.cancel();
+        return { ok: false, error: { code: 'invalid_request', message: 'Relatório excede 5 MB.', retryable: false } };
+      }
+      parts.push(chunk.value);
+    }
+    const rawContent = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts));
     return { ok: true, value: { rawContent, format: 'csv' } };
+  }
+
+  async searchReleaseReports(beginDate: string, endDate: string, token: string) {
+    return this.requestJson<any>('GET', `/v1/account/release_report/search?${new URLSearchParams({ begin_date: beginDate, end_date: endDate, limit: '50' })}`, { token });
   }
 
   async listSettlements(_input: {
@@ -909,6 +940,25 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
 
     return {
       refunds: [],
+      financialEvidence: {
+        id: providerChargeId,
+        status: rawStatus,
+        transaction_amount: data.transaction_amount,
+        transaction_amount_refunded: data.transaction_amount_refunded,
+        application_fee: typeof data.application_fee==='number' ? data.application_fee : undefined,
+        date_last_updated: data.date_last_updated,
+        date_approved: data.date_approved,
+        charges_details: Array.isArray(data.charges_details) ? data.charges_details.slice(0,100).map((charge:any)=>({
+          name:charge?.name,type:charge?.type,amounts:{original:charge?.amounts?.original,refunded:charge?.amounts?.refunded},
+          accounts:{from:charge?.accounts?.from,to:charge?.accounts?.to},
+        })) : undefined,
+        money_release_status: data.money_release_status,
+        money_release_date: data.money_release_date,
+        transaction_details: { net_received_amount: data.transaction_details?.net_received_amount },
+        fee_details: Array.isArray(data.fee_details) ? data.fee_details.slice(0, 100).map((fee: any) => ({
+          type: fee?.type, amount: fee?.amount, fee_payer: fee?.fee_payer,
+        })) : undefined,
+      },
       currency: typeof data.currency_id === 'string' ? data.currency_id : null,
       paymentMethod: typeof data.payment_method_id === 'string' ? data.payment_method_id : null,
       externalReference: typeof data.external_reference === 'string' ? data.external_reference : null,

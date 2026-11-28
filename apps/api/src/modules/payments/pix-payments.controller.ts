@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Optional,
   Query,
   Req,
   UseGuards,
@@ -20,6 +21,7 @@ import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { PixPaymentsService } from './pix-payments.service.js';
 import { PixReconciliationService } from './pix-reconciliation.service.js';
+import { ReleaseReportService } from './release-report.service.js';
 
 const environmentSchema = z.enum(['sandbox', 'production']).default('production');
 
@@ -65,6 +67,7 @@ export class PixPaymentsController {
   constructor(
     private readonly pixPayments: PixPaymentsService,
     private readonly pixReconciliation: PixReconciliationService,
+    @Optional() private readonly releaseReports?: ReleaseReportService,
   ) { }
 
   @Get('providers/:providerCode/account')
@@ -259,6 +262,30 @@ export class PixPaymentsController {
       rawCsv: parsed.data.rawCsv,
     });
   }
+
+  @Get('pix/reconciliation/reports/jobs')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  listReportJobs(@Req() req:any) { return this.releaseReports!.list(req.tenant.id,req.store.id); }
+
+  @Post('pix/reconciliation/reports/jobs')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  requestReport(@Req() req:any,@Body() body:unknown) {
+    const input=z.object({from:z.string().datetime({offset:true}),to:z.string().datetime({offset:true})}).strict().safeParse(body);
+    if(!input.success) throw new BadRequestException('Período inválido.');
+    return this.releaseReports!.request(req.tenant.id,req.store.id,input.data.from,input.data.to);
+  }
+
+  @Post('pix/reconciliation/reports/jobs/:id/retry')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  retryReport(@Req() req:any,@Param('id',ParseUUIDPipe) id:string) { return this.releaseReports!.retry(req.tenant.id,req.store.id,id); }
+
+  @Get('pix/reconciliation/reports/:id')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  reportDetails(@Req() req:any,@Param('id',ParseUUIDPipe) id:string) {return this.pixReconciliation.getReportDetails(req.tenant.id,req.store.id,id);}
 
   @Get('pix/charges/:chargeId/reconciliation')
   @RequirePermissions(Permissions.FINANCE_VIEW)

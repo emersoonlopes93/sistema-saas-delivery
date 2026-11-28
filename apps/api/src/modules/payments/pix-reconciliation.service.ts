@@ -30,6 +30,8 @@ export interface ReconcilePixSettlementInput {
 }
 
 export interface NormalizedMercadoPagoSettlementEvidence {
+  allocatedPlatformCommissionCents?:number|null;
+  merchantGatewayFeeCents?: number | null;
   providerChargeId: string;
   grossCents: number;
   gatewayFeeCents: number | null;
@@ -69,6 +71,9 @@ export function extractMercadoPagoSettlementEvidence(
 
   const feeDetails = Array.isArray(rawPayment.fee_details) ? rawPayment.fee_details : [];
   let gatewayFeeCents: number | null = null;
+  let merchantGatewayFeeCents: number | null = null;
+  let allocatedPlatformCommissionCents:number|null=null;
+  let knownBearer=true;
   let settledPlatformCommissionCents: number | null = null;
 
   for (const item of feeDetails) {
@@ -80,9 +85,11 @@ export function extractMercadoPagoSettlementEvidence(
     const feeCents = decimalBrlToCents(item.amount);
     if (type === 'mercadopago_fee') {
       gatewayFeeCents = (gatewayFeeCents ?? 0) + feeCents;
-    } else if (type === 'application_fee') {
-      settledPlatformCommissionCents = (settledPlatformCommissionCents ?? 0) + feeCents;
+      if (item.fee_payer === 'collector' || feeCents===0) merchantGatewayFeeCents = (merchantGatewayFeeCents ?? 0) + feeCents;
+      else if (item.fee_payer === 'payer') merchantGatewayFeeCents = merchantGatewayFeeCents ?? 0;
+      else knownBearer=false;
     }
+    if(type==='application_fee') allocatedPlatformCommissionCents=(allocatedPlatformCommissionCents??0)+feeCents;
   }
 
   // `transaction_details.net_received_amount` isolado NÃO prova liquidação financeira:
@@ -91,7 +98,7 @@ export function extractMercadoPagoSettlementEvidence(
   const rawReleaseDate =
     typeof rawPayment.money_release_date === 'string' ? rawPayment.money_release_date.trim() : '';
   const hasValidReleaseDate =
-    rawReleaseDate.length > 0 && Number.isFinite(Date.parse(rawReleaseDate));
+    rawReleaseDate.length > 0 && Number.isFinite(Date.parse(rawReleaseDate)) && Date.parse(rawReleaseDate)<=Date.now();
   const netReceivedRaw = rawPayment.transaction_details?.net_received_amount;
   const hasValidNetReceived =
     typeof netReceivedRaw === 'number' && Number.isFinite(netReceivedRaw) && netReceivedRaw >= 0;
@@ -104,6 +111,8 @@ export function extractMercadoPagoSettlementEvidence(
     providerChargeId,
     grossCents,
     gatewayFeeCents,
+    merchantGatewayFeeCents:knownBearer?merchantGatewayFeeCents:null,
+    allocatedPlatformCommissionCents,
     settledPlatformCommissionCents,
     settledMerchantNetCents,
     settledAt,
@@ -212,7 +221,7 @@ export class PixReconciliationService {
       throw new InternalServerErrorException('Falha ao conciliar cobrança Pix: ' + msg);
     }
 
-    if (this.financeBridge && input.settledMerchantNetCents !== null && input.settledAt) {
+    if (this.financeBridge && input.settledMerchantNetCents !== null && input.settledAt && data?.reconciliationStatus !== 'pending_settlement') {
       await this.financeBridge.onPixChargeReleased({
         tenantId,
         storeId,
@@ -234,7 +243,7 @@ export class PixReconciliationService {
     const { data: charge, error: chargeErr } = await this.db
       .from('payment_charges')
       .select(
-        'id, order_id, provider_code, provider_charge_id, status, gross_cents, commission_cents, merchant_net_cents, gateway_fee_cents, settled_platform_commission_cents, settled_merchant_net_cents, refunded_cents, reconciliation_status, reconciliation_divergence_cents, settled_at, split_strategy, last_provider_status, last_provider_status_detail',
+        'id, order_id, provider_code, provider_charge_id, status, gross_cents, commission_cents, merchant_net_cents, gateway_fee_cents, settled_platform_commission_cents, settled_merchant_net_cents, refunded_cents, reconciliation_status, reconciliation_divergence_cents, settled_at, financial_sync_status, allocated_platform_commission_cents, split_strategy, last_provider_status, last_provider_status_detail',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -273,6 +282,8 @@ export class PixReconciliationService {
       rejectedByProvider,
       rejectionDetail: rejectedByProvider ? charge.last_provider_status_detail : null,
       splitStrategy: charge.split_strategy,
+      allocatedPlatformCommissionCents: charge.allocated_platform_commission_cents ?? null,
+      financialSyncStatus:charge.financial_sync_status ?? 'pending',
       // Separação rigorosa dos 6 componentes financeiros (NULL preservado quando desconhecido)
       grossCents: Number(charge.gross_cents),
       contractualCommissionCents: Number(charge.commission_cents),
@@ -464,6 +475,7 @@ export class PixReconciliationService {
 
     return {
       summary: {
+        settledKnownCount: Number(summaryData.settledKnownCount ?? 0),
         pendingCount: Number(summaryData.pendingCount ?? 0),
         confirmedCount: Number(summaryData.confirmedCount ?? 0),
         expiredCount: Number(summaryData.expiredCount ?? 0),
@@ -506,6 +518,8 @@ export class PixReconciliationService {
       periodStart?: string | null;
       periodEnd?: string | null;
       rawCsv?: string;
+      jobLease?: { id: string; token: string };
+      sourceChecksum?: string;
       lines?: Array<{
         lineKey: string;
         recordType: string;
@@ -537,7 +551,8 @@ export class PixReconciliationService {
       ? parseMercadoPagoReleaseReportCsv(input.rawCsv)
       : (input.lines || []);
 
-    const reportChecksum = createHash('sha256')
+    if(input.sourceChecksum && !/^[a-f0-9]{64}$/.test(input.sourceChecksum)) throw new BadRequestException('Checksum inválido');
+    const reportChecksum = input.sourceChecksum ?? createHash('sha256')
       .update(input.rawCsv ?? JSON.stringify(parsedLines), 'utf8')
       .digest('hex');
 
@@ -578,9 +593,15 @@ export class PixReconciliationService {
 
     const reportId = beginRes.reportId as string;
     try {
+      let heartbeatAt=Date.now()+30000;
       for (const line of parsedLines) {
+        if(input.jobLease && Date.now()>=heartbeatAt) {
+          const {error}=await this.db.rpc('renew_release_report_job',{p_job:input.jobLease.id,p_token:input.jobLease.token});
+          if(error)throw new Error('stale_report_lease');
+          heartbeatAt=Date.now()+30000;
+        }
         const lineHash = createHash('sha256').update(JSON.stringify(line), 'utf8').digest('hex');
-        const { error: lineErr } = await this.db.rpc('ingest_pix_settlement_report_line', {
+        const lineArgs = {
           p_report_id: reportId,
           p_tenant_id: tenantId,
           p_store_id: storeId,
@@ -597,7 +618,10 @@ export class PixReconciliationService {
           p_refunded_cents: line.refundedCents,
           p_settled_at: line.settledAt,
           p_raw_line: line.rawLine ?? line,
-        });
+        };
+        const { error: lineErr } = input.jobLease
+          ? await this.db.rpc('ingest_pix_settlement_report_line_leased', { p_job: input.jobLease.id, p_token: input.jobLease.token, p_args: lineArgs })
+          : await this.db.rpc('ingest_pix_settlement_report_line', lineArgs);
         if (lineErr) {
           throw new Error(lineErr.message);
         }
@@ -626,13 +650,25 @@ export class PixReconciliationService {
       );
     }
   }
+
+  async getReportDetails(tenantId:string,storeId:string,id:string) {
+    const {data:report,error}=await this.db.from('payment_settlement_reports').select('id,status,total_rows,reconciled_rows,quarantined_rows,duplicate_rows')
+      .eq('tenant_id',tenantId).eq('store_id',storeId).eq('id',id).maybeSingle();
+    if(error || !report) throw new NotFoundException('Relatório não encontrado nesta loja.');
+    const {data:lines,error:lineError}=await this.db.from('payment_settlement_report_lines')
+      .select('id,record_type,provider_charge_id,charge_id,processing_status,quarantine_reason,gross_cents,gateway_fee_cents,settled_merchant_net_cents')
+      .eq('tenant_id',tenantId).eq('store_id',storeId).eq('report_id',id).order('created_at').limit(200);
+    if(lineError)throw new InternalServerErrorException('Linhas do relatório indisponíveis.');
+    return {report,lines:lines??[],limit:200};
+  }
 }
 
 function parseOptionalDecimalCents(raw: string | undefined): number | null {
   if (!raw || !raw.trim()) return null;
   const normalized = raw.trim().replace(',', '.');
+  if(!/^-?\d+(?:\.\d{1,2})?$/.test(normalized)) throw new BadRequestException('Valor monetário inválido no CSV');
   const n = Number(normalized);
-  if (!Number.isFinite(n) || n < 0) {
+  if (!Number.isFinite(n) || !Number.isSafeInteger(Math.round(n*100))) {
     throw new BadRequestException(`Valor decimal inválido em relatório de liquidação: "${raw}"`);
   }
   return Math.round(n * 100);
@@ -675,10 +711,12 @@ function splitCsvRow(line: string, delimiter: string, rowNumber: number): string
  * datas inválidas e valores conflitantes.
  */
 export function parseMercadoPagoReleaseReportCsv(csvText: string) {
+  if (Buffer.byteLength(csvText, 'utf8') > 5_000_000 || csvText.includes('\u0000')) throw new BadRequestException('CSV inválido ou excede 5 MB');
   const rows = csvText
     .split(/\r?\n/)
     .map(r => r.trim())
     .filter(Boolean);
+  if (rows.length > 10001) throw new BadRequestException('CSV excede 10000 linhas');
   if (rows.length < 2) {
     throw new BadRequestException('Relatório CSV vazio ou sem linhas de dados');
   }
@@ -724,7 +762,7 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
 
     const dateVal = get('DATE') || '';
     const sourceId = get('SOURCE_ID') || null;
-    const recordType = (get('RECORD_TYPE') || '').toLowerCase();
+    let recordType = (get('RECORD_TYPE') || '').toLowerCase();
     if (!recordType) {
       throw new BadRequestException(`RECORD_TYPE ausente na linha ${rowNum}`);
     }
@@ -738,10 +776,11 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
 
     const extRef = get('EXTERNAL_REFERENCE') || null;
     const grossCents = parseOptionalDecimalCents(get('GROSS_AMOUNT'));
-    const gatewayFeeCents = parseOptionalDecimalCents(get('MP_FEE_AMOUNT'));
+    const gatewayFeeCents = parseOptionalDecimalCents(get('MP_FEE_AMOUNT')?.replace(/^-/, ''));
     const settledPlatformCommissionCents = parseOptionalDecimalCents(get('APPLICATION_FEE_AMOUNT'));
     const settledMerchantNetCents = parseOptionalDecimalCents(get('NET_CREDIT_AMOUNT'));
     const refundedCents = parseOptionalDecimalCents(get('NET_DEBIT_AMOUNT'));
+    if((grossCents??0)<0 || (settledMerchantNetCents??0)<0 || ((refundedCents??0)>0 && !nonChargeTypes.has(recordType))) recordType='financial_adjustment';
 
     if (
       settledMerchantNetCents !== null &&
@@ -778,13 +817,14 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
       recordType,
       providerChargeId: sourceId,
       externalReference: extRef,
-      grossCents,
+      grossCents:grossCents===null?null:Math.abs(grossCents),
       gatewayFeeCents,
       settledPlatformCommissionCents,
-      settledMerchantNetCents,
-      refundedCents,
+      settledMerchantNetCents:settledMerchantNetCents===null?null:Math.abs(settledMerchantNetCents),
+      refundedCents:refundedCents===null?null:Math.abs(refundedCents),
       settledAt: dateVal || null,
-      rawLine: Object.fromEntries(headers.map((h, colIdx) => [h, cols[colIdx] ?? ''])),
+      rawLine: Object.fromEntries(headers.map((h, colIdx) => [h, cols[colIdx] ?? '']).filter(([h]) =>
+        ['DATE','SOURCE_ID','EXTERNAL_REFERENCE','RECORD_TYPE','GROSS_AMOUNT','MP_FEE_AMOUNT','APPLICATION_FEE_AMOUNT','NET_CREDIT_AMOUNT','NET_DEBIT_AMOUNT','CURRENCY','CURRENCY_ID'].includes(h))),
     };
   });
 }

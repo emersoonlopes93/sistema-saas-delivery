@@ -49,3 +49,6 @@ jobs:
           pnpm --filter @saas/contracts test
           pnpm --filter @saas/permissions test
           pnpm --filter api test
+
+      - name: Validate H6 on disposable PostgreSQL 17.11
+        run: node scripts/h6-db-audit.cjs

@@ -232,6 +232,11 @@ export class MercadoPagoFinanceBridgeService {
     originEntityId: string;
     payload: Record<string, unknown>;
   }): Promise<void> {
+    if (['pix_charge_fee','pix_charge_release'].includes(row.originDomain) && typeof this.db.rpc==='function') {
+      const target=Number(row.semanticKey.split(':').at(-1));
+      must(await this.db.rpc('enqueue_pix_economic_outbox',{p_row:row,p_target:target}), 'Serialização do fato econômico Pix');
+      return;
+    }
     must(
       await this.db.from('finance_ledger_outbox').upsert(
         {
@@ -463,14 +468,15 @@ export class MercadoPagoFinanceBridgeService {
       const charge = must(
         await this.db
           .from('payment_charges')
-          .select('receivable_account_id, wallet_account_id, commission_cents')
+          .select('receivable_account_id, wallet_account_id, commission_cents, merchant_gateway_fee_cents, settled_merchant_net_cents')
           .eq('tenant_id', input.tenantId)
           .eq('store_id', input.storeId)
           .eq('id', input.chargeId)
           .maybeSingle(),
         'Leitura da cobrança',
-      ) as { receivable_account_id: string | null; wallet_account_id: string | null; commission_cents: number | null } | null;
+      ) as { receivable_account_id: string | null; wallet_account_id: string | null; commission_cents: number | null; merchant_gateway_fee_cents?:number|null;settled_merchant_net_cents?:number|null } | null;
       if (!charge) throw new Error(`Cobrança ${input.chargeId} não encontrada`);
+      if(charge.settled_merchant_net_cents!=null) input={...input,settledMerchantNetCents:charge.settled_merchant_net_cents};
 
       let receivableAccountId = charge.receivable_account_id;
       if (!receivableAccountId) {
@@ -522,12 +528,10 @@ export class MercadoPagoFinanceBridgeService {
 
       // --- Tarifa: delta frente ao total já lançado em revisões anteriores (nunca o total de novo) ---
       if (input.gatewayFeeCents !== null && input.gatewayFeeCents !== undefined) {
-        const gatewayFeeCents = Math.max(0, Math.trunc(input.gatewayFeeCents));
-        const initialComm = Math.max(0, Math.trunc(Number(charge.commission_cents ?? 0)));
-        const settledComm = input.settledPlatformCommissionCents ?? initialComm;
-        const targetTotalFee = gatewayFeeCents + Math.trunc(settledComm - initialComm);
+        const gatewayFeeCents = Math.max(0, Math.trunc(charge.merchant_gateway_fee_cents ?? input.gatewayFeeCents));
+        const targetTotalFee = gatewayFeeCents;
 
-        const feeSemKey = `mp_pix_fee:${input.chargeId}:${input.evidenceHash || settlementRef}`;
+        const feeSemKey = `mp_pix_fee:${input.chargeId}:total:${targetTotalFee}`;
         const priorRows = (must(
           await this.db
             .from('finance_ledger_outbox')
@@ -540,7 +544,7 @@ export class MercadoPagoFinanceBridgeService {
         ) ?? []) as Array<{ semantic_key: string; entry_kind: string; payload_json: Record<string, unknown> }>;
 
         // Esta mesma evidência (replay) mantém o delta originalmente calculado: nunca recalcula.
-        const alreadyHasThisEvidence = priorRows.some((r) => r.semantic_key === feeSemKey);
+        const alreadyHasThisEvidence = typeof this.db.rpc!=='function' && priorRows.some((r) => r.semantic_key === feeSemKey);
         if (!alreadyHasThisEvidence) {
           const postedTotal = priorRows.reduce((sum, r) => {
             const amount = Number(r.payload_json?.p_amount_cents ?? 0);
@@ -593,7 +597,18 @@ export class MercadoPagoFinanceBridgeService {
         }
       }
 
-      const semanticKey = `mp_pix_release:${input.chargeId}:${settlementRef}`;
+      const semanticKey = `mp_pix_release:${input.chargeId}:net:${input.settledMerchantNetCents}`;
+      const previousReleases = (must(await this.db.from('finance_ledger_outbox').select('semantic_key,payload_json')
+        .eq('tenant_id',input.tenantId).eq('store_id',input.storeId).eq('origin_domain','pix_charge_release')
+        .like('origin_entity_id',`${input.chargeId}:%`),'Consulta de liberações anteriores') ?? []) as Array<{semantic_key:string;payload_json:Record<string,any>}>;
+      const releasedBefore=previousReleases.reduce((sum,row)=>sum+(row.payload_json.p_from_account_id===walletAccountId?-1:1)*Number(row.payload_json.p_amount_cents??0),0);
+      const releaseDelta=input.settledMerchantNetCents-releasedBefore;
+      if(releaseDelta===0 || (typeof this.db.rpc!=='function' && previousReleases.some(row=>row.semantic_key===semanticKey))) {
+        await this.markOutboxQueued(taskKey,input.tenantId,input.storeId,input.chargeId,false);
+        return {enqueued:true};
+      }
+      const fromAccount=releaseDelta>0?receivableAccountId:walletAccountId;
+      const toAccount=releaseDelta>0?walletAccountId:receivableAccountId;
       const idempotencyKey = deterministicUuid(semanticKey);
       await this.enqueueOutbox({
         tenantId: input.tenantId,
@@ -609,9 +624,9 @@ export class MercadoPagoFinanceBridgeService {
           p_entry_kind: 'settlement_liquidation',
           p_origin_domain: 'pix_charge_release',
           p_origin_entity_id: `${input.chargeId}:${settlementRef}`,
-          p_from_account_id: receivableAccountId,
-          p_to_account_id: walletAccountId,
-          p_amount_cents: input.settledMerchantNetCents,
+          p_from_account_id: fromAccount,
+          p_to_account_id: toAccount,
+          p_amount_cents: Math.abs(releaseDelta),
           p_competence_date: effectiveDate,
           p_effective_date: effectiveDate,
           p_reason: `Liberação na carteira ${input.providerCode} (${input.chargeId.slice(0, 8)})`,
@@ -620,8 +635,8 @@ export class MercadoPagoFinanceBridgeService {
           p_request_hash: sha256(semanticKey),
           p_actor_user_id: null,
           p_entries: [
-            { accountId: receivableAccountId, entrySide: 'credit', amountCents: input.settledMerchantNetCents, balanceBucket: 'projected', isRevenueImpact: false, isExpenseImpact: false },
-            { accountId: walletAccountId, entrySide: 'debit', amountCents: input.settledMerchantNetCents, balanceBucket: 'available', isRevenueImpact: false, isExpenseImpact: false },
+            { accountId: fromAccount, entrySide: 'credit', amountCents: Math.abs(releaseDelta), balanceBucket: releaseDelta>0?'projected':'available', isRevenueImpact: false, isExpenseImpact: false },
+            { accountId: toAccount, entrySide: 'debit', amountCents: Math.abs(releaseDelta), balanceBucket: releaseDelta>0?'available':'projected', isRevenueImpact: false, isExpenseImpact: false },
           ],
           p_reversal_of_id: null,
           p_semantic_key: semanticKey,
@@ -810,6 +825,10 @@ export class MercadoPagoFinanceBridgeService {
       if (res.failed) failed += 1;
     }
 
+    if(typeof this.financeLedger.retryPendingOutbox==='function') {
+      const posted=await this.financeLedger.retryPendingOutbox(tenantId,storeId);
+      failed+=posted.failedCount;
+    }
     return { processed, enqueued, failed };
   }
 
@@ -825,9 +844,11 @@ export class MercadoPagoFinanceBridgeService {
       'Consulta global de tarefas financeiras pendentes',
     ) ?? []) as Array<{ tenant_id: string; store_id: string }>;
 
+    const outboxRows=(must(await this.db.from('finance_ledger_outbox').select('tenant_id,store_id')
+      .eq('status','pending').order('created_at',{ascending:true}).limit(500),'Consulta de outbox pendente')??[]) as Array<{tenant_id:string;store_id:string}>;
     const seen = new Set<string>();
     const total = { stores: 0, processed: 0, enqueued: 0, failed: 0 };
-    for (const row of rows) {
+    for (const row of [...rows,...outboxRows]) {
       const key = `${row.tenant_id}:${row.store_id}`;
       if (seen.has(key)) continue;
       seen.add(key);

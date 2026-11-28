@@ -125,3 +125,6 @@ Toda mudança deve atualizar este roadmap, o status do projeto e documentação 
 - Gates obrigatórios distintos para merge, migration DEV, alteração de segredos/flags, deploy, external API e liberação comercial. Não publicar valores de segredo nem contas de cliente.
 
 **Leitura complementar:** [Gate financeiro de 24/11](FINANCIAL_ENABLEMENT_GATE_20261124.md).
+# H6 — implementação técnica em 28/11/2026
+
+Fila de relatórios, recuperação com fencing, conciliação por responsável financeiro, integração com outbox canônica, deduplicação econômica e painel operacional implementados na branch da PR #53. Migration #49 preparada e validada em PostgreSQL 17.11 descartável; DEV mantém 48 migrations. Homologação externa H6 continua pendente, com gates separados para migration, publicação e posting. A aplicação não inventa taxa, liberação ou reversão da comissão da plataforma. Procedimento: [H6_CONCILIACAO_OPERACAO.md](H6_CONCILIACAO_OPERACAO.md).

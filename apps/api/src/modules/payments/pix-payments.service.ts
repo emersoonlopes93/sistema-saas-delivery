@@ -48,6 +48,7 @@ import {
   encryptPaymentSecret,
 } from './payment-secrets.crypto.js';
 import { pixRecoveryTestBarrier } from './pix-recovery-test-hook.js';
+import { extractMercadoPagoSettlementEvidence, PixReconciliationService } from './pix-reconciliation.service.js';
 import { resolvePixHomologationSplit } from './pix-split-homologation.policy.js';
 import {
   activeOnlinePixAccountQuery,
@@ -1843,7 +1844,7 @@ export class PixPaymentsService {
     if (error) throw new ServiceUnavailableException('Quarentena não persistida');
   }
 
-  private async getValidAccessToken(account: Record<string, any>): Promise<string> {
+  async getValidAccessToken(account: Record<string, any>): Promise<string> {
     if (account.refresh_state === 'reauthorization_required') throw new UnauthorizedException('Nova autorização OAuth necessária');
     if (!account.oauth_access_token_enc) {
       throw new UnauthorizedException('Token OAuth ausente na conta de pagamento');
@@ -2097,7 +2098,7 @@ export class PixPaymentsService {
     }
 
     const rawStatus = lookup.value.rawStatus.toLowerCase();
-    if (rawStatus === 'approved' && ['created', 'pending', 'unknown', 'expired'].includes(charge.status)) {
+    if (['approved','refunded'].includes(rawStatus) && ['created', 'pending', 'unknown', 'expired'].includes(charge.status)) {
       const confirmedAt = new Date().toISOString();
       const { error: confErr } = await this.db.rpc('confirm_online_pix_charge_with_outbox', {
         p_tenant_id: tenantId,
@@ -2113,18 +2114,49 @@ export class PixPaymentsService {
         throw new ServiceUnavailableException('Falha ao confirmar cobrança na sincronização: ' + confErr.message);
       }
     }
+    if (['approved','refunded'].includes(rawStatus) && typeof this.financeBridge?.onPixChargeConfirmed==='function') {
+      await this.financeBridge.onPixChargeConfirmed({tenantId,storeId,chargeId:charge.id,orderId:charge.order_id,
+        grossCents:Number(charge.gross_cents),commissionCents:Number(charge.commission_cents??0),providerCode:charge.provider_code,
+        confirmedAt:charge.confirmed_at ?? String(lookup.value.financialEvidence?.date_approved ?? new Date().toISOString())});
+    }
+
+    let financialEvidenceRecorded = false;
+    let settlementStatus='pending_settlement';
+    if (['approved','refunded'].includes(rawStatus) && lookup.value.financialEvidence) {
+      const evidence = extractMercadoPagoSettlementEvidence(lookup.value.financialEvidence);
+      const payload = {...evidence,observedAt:lookup.value.financialEvidence.date_last_updated??null};
+      const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+      const reconciled=await new PixReconciliationService(this.supabase, this.financeBridge).reconcileChargeWithEvidence(tenantId, storeId, {
+        chargeId: charge.id,
+        settlementReference: `payment-api:${charge.provider_charge_id}:${digest}`,
+        evidenceSource: 'provider_api_fee_details',
+        grossCents: evidence.grossCents,
+        gatewayFeeCents: evidence.gatewayFeeCents,
+        settledPlatformCommissionCents: null,
+        settledMerchantNetCents: evidence.settledMerchantNetCents,
+        settledAt: evidence.settledAt,
+        rawEvidence: { ...lookup.value.financialEvidence, merchantGatewayFeeCents: evidence.merchantGatewayFeeCents, allocatedPlatformCommissionCents:evidence.allocatedPlatformCommissionCents },
+      });
+      settlementStatus=reconciled?.reconciliationStatus ?? 'pending_settlement';
+      financialEvidenceRecorded = true;
+    }
+    if (lookup.value.refunds.length>0 && ['approved','refunded'].includes(rawStatus)) {
+      const {error}=await this.db.rpc('sync_online_pix_refunds',{p_tenant:tenantId,p_store:storeId,p_charge:charge.id,p_refunds:lookup.value.refunds});
+      if(error) throw new ServiceUnavailableException('Não foi possível persistir as evidências de reembolso.');
+    }
     if (rawStatus === 'rejected') {
       await this.recordPixProviderRejection(charge, lookup.value.rawStatusDetail);
     } else if (this.financeBridge) {
       await this.financeBridge.processPendingSyncTasks(tenantId, storeId, charge.id);
     }
-
     return {
       ok: true,
       chargeId: charge.id,
       providerChargeId: charge.provider_charge_id,
       providerStatus: lookup.value.rawStatus,
       refundsCount: lookup.value.refunds.length,
+      financialEvidenceRecorded,
+      settlementStatus,
     };
   }
 

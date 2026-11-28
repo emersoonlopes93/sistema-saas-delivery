@@ -47,3 +47,6 @@
 | **Expansão Read-Only de Outros Módulos (MVP-15B.4)** | Planejada | **1** | Estoque, marketing, financeiro etc. requerem read models e revisão LGPD própria |
 | **Infraestrutura, Segurança, PWA/Push, Redesign Storefront, Piloto (MVP-16A / 16B / 16D / 16C)** | Planejada | **1** | Hardening de produção, observabilidade, LGPD, PWA/Web Push, **MVP-16D** (redesign storefront e correção de `.detail-image` antes do piloto), **Hub de Integrações** dinâmico (Pix MP e Impressoras via `/settings/printing`) e piloto comercial |
 | **Expansão de Produto e Ecossistema (MVP-17 a MVP-26)** | Planejada | **1** | Catálogo/conversão, receitas/precificação por canal, mesas/garçom, logística, apps mobile, CRM, WhatsApp/IA, fiscal e franquias |
+# Nota de auditoria H6 (28/11/2026)
+
+Implementados na branch: evidência financeira da Payments API, fila durável de Release Report, conciliação de tarifa/liberação, deltas idempotentes da outbox, proteção de estorno legado e painel de demonstrativos. Migration #49 preparada e testada localmente; banco DEV intacto com 48 migrations. `application_fee` não representa comissão efetivamente liquidada. Homologação real e promoção remota permanecem gates independentes. Ver [operação H6](H6_CONCILIACAO_OPERACAO.md).
