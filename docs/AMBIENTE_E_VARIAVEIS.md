@@ -72,6 +72,7 @@
 | `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Libera a ativação no painel da loja e novas cobranças nas rotas pública e autenticada. A loja precisa ter conta verificada e Pix online ativo |
 | `ONLINE_PIX_ENVIRONMENT` | Sim para habilitar o Pix online | Config | Seleciona o ambiente da conta Mercado Pago, `production` ou `sandbox`. Ausente ou inválido, o Pix online fica indisponível |
 | `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED` | Não (`false` padrão) | Feature flag | Habilita solicitação/download assíncrono do Release Report oficial do Mercado Pago |
+| `MERCADO_PAGO_SPLIT_PILOT_JSON` | Não (vazia por padrão) | Config restrita ao backend | Autorização temporária e específica de uma cobrança H5 de R$ 5,00 com comissão de R$ 0,20; não declara capacidade nativa verificada. |
 
 Para Pix no cardápio, configure a integração Mercado Pago com **Checkout API (Checkout Transparente)** e **Payments API**. Para a homologação de split 1:1 com OAuth dos lojistas, selecione o modelo **Marketplace**. Em caso de troca de aplicação, configure a URL de retorno e o webhook na nova aplicação e vincule novamente a conta da loja via OAuth com as credenciais correspondentes. [Configuração do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/split-payments/split-1-1/integration-configuration/create-configuration) · [Dados da integração](https://www.mercadopago.com.br/developers/pt/docs/your-integrations/application-details)
 
@@ -164,3 +165,8 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 
 **Implantação:** configure os segredos antes de habilitar o fluxo. O backend atualizado deve ser publicado com o frontend em rollout coordenado; nenhum frontend pode gerar autenticação de lojista fictícia. O sistema usa sessão da plataforma de até 15 minutos, handoff único em até 60s, cookie HttpOnly/Secure/SameSite Lax e leitura auditada. Ações de escrita são proibidas; dados pessoais de pedidos ficam mascarados. Não habilitar integração sem aprovação de CI, testes conectados e E2E.
 
+
+
+### Autorização experimental H5
+
+`MERCADO_PAGO_SPLIT_PILOT_JSON` deve permanecer vazia ou ausente por padrão. Somente no DEV controlado, após revisão técnica e autorização operacional, definir JSON com `tenantId`, `storeId`, `accountId`, `oauthGeneration`, `applicationClientId`, `pilotId` (UUID novo), `payerEmailSha256` (SHA-256 de e-mail real normalizado com trim/minúsculas) e `expiresAt` (ISO UTC, no máximo duas horas no futuro). Não expor a configuração no frontend ou commitar valores reais. O identificador do comprador é filtro, não autenticação. Remover a variável após o teste; não trocar `pilotId` para contornar recusa ou resultado desconhecido. Split normal e capacidade verificada continuam inalterados. Consulte [gate H5](MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md).
