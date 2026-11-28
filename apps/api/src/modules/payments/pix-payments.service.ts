@@ -31,7 +31,6 @@ import {
   PREFERRED_PAYMENT_PROVIDER_CODE,
   resolveChargeProviderCode,
   resolveEffectiveCommissionRule,
-  resolveSplitStrategy,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
@@ -49,7 +48,7 @@ import {
   encryptPaymentSecret,
 } from './payment-secrets.crypto.js';
 import { pixRecoveryTestBarrier } from './pix-recovery-test-hook.js';
-import { resolvePixSplitPilot, PIX_SPLIT_PILOT_FEE_CENTS, PIX_SPLIT_PILOT_GROSS_CENTS } from './pix-split-pilot.policy.js';
+import { resolvePixHomologationSplit } from './pix-split-homologation.policy.js';
 import {
   activeOnlinePixAccountQuery,
   resolveOnlinePixCheckoutEnvironment,
@@ -1116,12 +1115,14 @@ export class PixPaymentsService {
     const activation = this.extractActivation(account);
     const capabilities = this.extractCapabilities(account);
 
-    let splitStrategy = resolveSplitStrategy({ activation, capabilities });
+    const { strategy: splitStrategy, experimental: splitHomologation } = resolvePixHomologationSplit(
+      activation, capabilities, process.env.MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED,
+    );
     if (splitStrategy === 'disabled') {
       throw new ForbiddenException('Estratégia de split/pagamento bloqueada para o provedor.');
     }
 
-    let eligibility = evaluateCommissionEligibility({
+    const eligibility = evaluateCommissionEligibility({
       method: 'pix',
       collection: 'gateway',
       origin: 'storefront',
@@ -1192,25 +1193,11 @@ export class PixPaymentsService {
       payrec = createdPayrec;
     }
 
-    const pilotContext = {
-      tenantId, storeId, accountId: account.id, oauthGeneration: Number(account.oauth_generation),
-      clientId: process.env.MERCADO_PAGO_CLIENT_ID, environment: configuredEnv,
-      source: order.source, payerEmail, grossCents: Number(payrec.amount_cents),
-      normalSplitDisabled: splitStrategy === 'pix_no_commission' && !activation.splitEnabled,
-      nativeSplitUnknown: capabilities.nativeSplit === 'unknown',
-    };
-    const pilot = Number(order.total_cents) === PIX_SPLIT_PILOT_GROSS_CENTS && payrec.status === 'pending'
-      ? resolvePixSplitPilot(process.env.MERCADO_PAGO_SPLIT_PILOT_JSON, pilotContext) : null;
-    if (pilot) {
-      splitStrategy = 'native_split';
-      eligibility = evaluateCommissionEligibility({ method: 'pix', collection: 'gateway', origin: 'storefront', activation, strategy: splitStrategy });
-    }
-    const idempotencyKey = pilot?.idempotencyKey
-      ?? (input.idempotencyKey?.trim() || `pix:${tenantId}:${order.id}:${payrec.id}`);
-    // A caller must not reserve or reuse the server's pilot key namespace.
-    if (!pilot && idempotencyKey.startsWith('split-pilot:')) {
-      throw new ForbiddenException('Chave de homologação reservada.');
-    }
+    const idempotencyKey =
+      input.idempotencyKey?.trim() || `pix:${tenantId}:${order.id}:${payrec.id}`;
+
+    // Preserve the historical namespace: it must never be supplied by a client.
+    if (idempotencyKey.startsWith('split-pilot:')) throw new ForbiddenException('Chave de homologação reservada.');
 
     // Replay idempotente se a chave já existe
     const { data: existingCharge, error: chargeLookupError } = await this.db
@@ -1225,8 +1212,7 @@ export class PixPaymentsService {
       throw new ServiceUnavailableException('Não foi possível consultar a tentativa de cobrança Pix.');
     }
     if (existingCharge) {
-      if (existingCharge.order_id !== order.id || (pilot && existingCharge.store_id !== storeId)) throw new ConflictException('Chave vinculada a outro pedido');
-      if (pilot && existingCharge.provider_request?.splitPilotId !== pilot.pilotId) throw new ConflictException('Identidade da homologação divergente.');
+      if (existingCharge.order_id !== order.id) throw new ConflictException('Chave vinculada a outro pedido');
       if (isRejectedPixCharge(existingCharge)) throw new ConflictException('Cobrança recusada pelo provedor');
       if (!['created', 'unknown'].includes(existingCharge.status)) return existingCharge;
       if (existingCharge.provider_account_id !== account.id
@@ -1248,10 +1234,6 @@ export class PixPaymentsService {
       commissionSnapshot: fullSnapshot,
     });
 
-    if (pilot && (grossCents !== PIX_SPLIT_PILOT_GROSS_CENTS || splitBreakdown.platformCommissionCents !== PIX_SPLIT_PILOT_FEE_CENTS
-      || (existingCharge && Number(existingCharge.commission_cents) !== PIX_SPLIT_PILOT_FEE_CENTS))) {
-      throw new ConflictException('A regra de comissão diverge do valor autorizado para homologação.');
-    }
     const dbSplitStrategy = existingCharge?.split_strategy
       ?? (splitStrategy === 'pix_no_commission' ? 'none' : splitStrategy);
     if (dbSplitStrategy === 'native_split' && splitStrategy !== 'native_split') {
@@ -1278,7 +1260,7 @@ export class PixPaymentsService {
         receiving_account_id: account.external_account_id,
         provider_request: {
           payerEmail,
-          ...(pilot ? { splitPilotId: pilot.pilotId } : {}),
+          ...(splitHomologation && dbSplitStrategy === 'native_split' ? { splitHomologation: true } : {}),
           ...(deviceSessionId ? { deviceSessionId } : {}),
           description: input.description || `Pedido #${order.order_number}`,
           expiresAt: mercadoPagoPixExpiresAt(input.expiresInSeconds),
@@ -1312,23 +1294,25 @@ export class PixPaymentsService {
     const sellerToken = await this.getValidAccessToken(account);
     const mp = this.registry.getMercadoPagoProvider();
     await this.assertSandboxIdentity(account, sellerToken);
-    let currentAccountQuery = activeOnlinePixAccountQuery(this.db, tenantId, storeId, configuredEnv, 'id')
+    const needsNativeSplit = insertedCharge.split_strategy === 'native_split' && Number(insertedCharge.commission_cents) > 0;
+    const currentAccount = await activeOnlinePixAccountQuery(this.db, tenantId, storeId, configuredEnv, needsNativeSplit ? '*' : 'id')
       .eq('id', account.id)
-      .eq('external_account_id', account.external_account_id);
-    if (pilot) currentAccountQuery = currentAccountQuery.eq('oauth_generation', account.oauth_generation)
-      .eq('split_enabled', false).eq('verified_capabilities->>nativeSplit', 'unknown');
-    const currentAccount = await currentAccountQuery.maybeSingle();
+      .eq('external_account_id', account.external_account_id)
+      .maybeSingle();
     if (currentAccount.error) {
       throw new ServiceUnavailableException('Não foi possível revalidar a disponibilidade do Pix online.');
     }
     if (!currentAccount.data || resolveOnlinePixCheckoutEnvironment() !== configuredEnv) {
       throw new ForbiddenException('Pagamento Pix online foi desativado antes do envio da cobrança.');
     }
-    // Revalidate the short-lived authorization before the only external write.
-    const persistedPilotId = insertedCharge.provider_request?.splitPilotId;
-    const authorizedPilot = pilot && persistedPilotId === pilot.pilotId
-      && resolvePixSplitPilot(process.env.MERCADO_PAGO_SPLIT_PILOT_JSON, pilotContext)?.pilotId === pilot.pilotId;
-    if (persistedPilotId && !authorizedPilot) throw new ForbiddenException('Autorização de homologação expirada ou divergente.');
+    // Revalidate native split before the external write; never silently omit a stored fee.
+    const currentCapabilities = needsNativeSplit ? this.extractCapabilities(currentAccount.data) : capabilities;
+    const currentSplit = needsNativeSplit ? resolvePixHomologationSplit(
+      this.extractActivation(currentAccount.data), currentCapabilities, process.env.MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED,
+    ) : null;
+    if (needsNativeSplit && currentSplit?.strategy !== 'native_split') {
+      throw new ForbiddenException('Split da cobrança original não está disponível.');
+    }
     const providerResult = await mp.createPixChargeDetailed(
       {
         providerCode,
@@ -1347,8 +1331,8 @@ export class PixPaymentsService {
       },
       {
         sellerAccessToken: sellerToken,
-        nativeSplitVerified: capabilities.nativeSplit === 'verified',
-        splitPilotAuthorized: Boolean(authorizedPilot),
+        nativeSplitVerified: currentCapabilities.nativeSplit === 'verified',
+        splitHomologationAuthorized: currentSplit?.experimental === true,
         payerEmail: insertedCharge.provider_request.payerEmail,
         deviceSessionId: insertedCharge.provider_request.deviceSessionId,
         expiresAt: insertedCharge.provider_request.expiresAt,

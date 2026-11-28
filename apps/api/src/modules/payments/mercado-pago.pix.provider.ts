@@ -66,8 +66,8 @@ export interface MercadoPagoExecutionContext {
   expiresAt?: string;
   sellerAccessToken: string;
   nativeSplitVerified?: boolean;
-  /** Internal short-lived H5 authorization, never a provider capability claim. */
-  splitPilotAuthorized?: boolean;
+  /** Internal H5 opt-in; does not certify provider capability. */
+  splitHomologationAuthorized?: boolean;
   notificationUrl?: string;
   payerEmail?: string;
   deviceSessionId?: unknown;
@@ -405,15 +405,13 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       payload.notification_url = notificationUrl;
     }
 
-    // Normal split requires verified capability. The H5 exception is scoped in the service
-    // and additionally constrained to the fixed pilot amount here.
+    // Verified native split or explicit backend H5 opt-in. Provider capability remains unchanged.
     const nativeSplitVerified =
       context?.nativeSplitVerified ?? this.config.nativeSplitVerified ?? false;
     if (
       request.nativeSplit &&
       request.nativeSplit.platformCommissionCents > 0 &&
-      (nativeSplitVerified || (context?.splitPilotAuthorized === true
-        && request.amountCents === 500 && request.nativeSplit.platformCommissionCents === 20))
+      (nativeSplitVerified || context?.splitHomologationAuthorized === true)
     ) {
       payload.application_fee = centsToDecimalBrl(request.nativeSplit.platformCommissionCents);
     }
