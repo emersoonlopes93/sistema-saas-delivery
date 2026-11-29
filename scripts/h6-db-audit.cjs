@@ -39,6 +39,21 @@ const sql=text=>run(['exec','-i',name,'psql','-X','-q','-v','ON_ERROR_STOP=1','-
     EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'stale_report_lease' THEN RAISE; END IF; END;
    END $$;
   `);
+  sql(`DO $$ DECLARE j jsonb; token uuid; BEGIN
+   IF has_function_privilege('authenticated','public.finish_release_report_job_v2(uuid,uuid,text,text,text,text,uuid,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'unsafe_report_v2_grant'; END IF;
+   UPDATE public.payment_release_report_jobs SET next_attempt_at=now(),lease_token=NULL,lease_until=NULL WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+   j:=public.claim_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');token:=(j->>'lease_token')::uuid;
+   PERFORM public.finish_release_report_job_v2('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',token,'ready',NULL,'safe.csv',NULL,NULL,'{"reportId":"900","reportStatus":"enabled","diagnostic":{"stage":"search","httpStatus":200,"category":"success"}}');
+   IF (SELECT provider_task_id IS NOT NULL OR provider_report_id<>'900' FROM public.payment_release_report_jobs WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') THEN RAISE EXCEPTION 'report_id_used_as_task'; END IF;
+   BEGIN PERFORM public.finish_release_report_job_v2('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',token,'completed',NULL,NULL,NULL,NULL,'{"reportId":"901"}');RAISE EXCEPTION 'stale_v2_accepted'; EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'stale_report_lease' THEN RAISE; END IF; END;
+   BEGIN PERFORM public.finish_release_report_job_v2('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',NULL,'completed');RAISE EXCEPTION 'null_lease_accepted'; EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'stale_report_lease' THEN RAISE; END IF; END;
+   BEGIN PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');RAISE EXCEPTION 'unknown_creation_repeated'; EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'creation_not_proven_rejected' THEN RAISE; END IF; END;
+   INSERT INTO public.payment_release_report_jobs(id,tenant_id,store_id,provider_account_id,receiving_account_id,period_start,period_end,status,creation_outcome)
+   VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','seller','2026-11-03','2026-11-04','failed','rejected');
+   PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');
+   IF (SELECT status<>'queued' OR creation_outcome<>'not_submitted' FROM public.payment_release_report_jobs WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc') THEN RAISE EXCEPTION 'explicit_rejected_retry_failed'; END IF;
+   IF NOT EXISTS(SELECT 1 FROM public.payment_release_report_job_events WHERE diagnostic->>'stage'='search') THEN RAISE EXCEPTION 'diagnostic_history_missing'; END IF;
+  END $$;`);
   sql(`
    INSERT INTO public.orders(id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status)
    VALUES('cccccccc-cccc-4ccc-8ccc-cccccccccccc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001',94,gen_random_uuid(),repeat('a',64),'storefront','pickup','Synthetic','11999990000',399,399,'pix','paid');
@@ -87,6 +102,6 @@ const sql=text=>run(['exec','-i',name,'psql','-X','-q','-v','ON_ERROR_STOP=1','-
   `);
   const claims=await Promise.all(Array.from({length:6},()=>execAsync('docker',['exec',name,'psql','-X','-Atq','-U','supabase_admin','-d','audit','-c',"select public.claim_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');"])));
   if(claims.filter(c=>c.stdout.trim()).length!==1)throw Error('Concurrent report claims were not exclusive');
-  console.log('H6_DB_AUDIT_PASS PostgreSQL 17.11, 49 migrations, RLS, RBAC, fencing, six concurrent claims, expired creation recovery, known fees, pending/released, economic deltas, legacy refund protection');
+  console.log('H6_DB_AUDIT_PASS PostgreSQL 17.11, 50 migrations, RLS, RBAC, V2 fencing, six concurrent claims, separate task/report IDs, guarded rejected retry, diagnostic history, known fees, economic deltas, legacy refund protection');
  }finally{if(created)run(['rm','-f',name]);}
 })().catch(e=>{console.error(e.stderr?.toString()||e.message);process.exitCode=1;});

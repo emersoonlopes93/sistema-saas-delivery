@@ -106,18 +106,24 @@ function startSimulatedMercadoPago() {
         const raw = Buffer.concat(chunks).toString('utf8');
         const urlPath = (req.url || '/').split('?')[0];
         res.setHeader('content-type', 'application/json');
+        if(req.method==='GET' && urlPath==='/v1/account/release_report/config') {
+          return res.end(JSON.stringify({columns:['DATE','SOURCE_ID','EXTERNAL_REFERENCE','RECORD_TYPE','DESCRIPTION','CURRENCY','GROSS_AMOUNT','NET_CREDIT_AMOUNT','NET_DEBIT_AMOUNT','MP_FEE_AMOUNT'].map(key=>({key})),separator:';',display_timezone:'GMT-03',report_translation:'en',frequency:{hour:0,type:'daily',value:1},file_name_prefix:'release-h6'}));
+        }
         if(req.method==='POST' && urlPath==='/v1/account/release_report') {
           simMpState.reportCreates++;
           simMpState.reportPeriod=JSON.parse(raw);
           res.statusCode=202;return res.end(JSON.stringify({id:123,account_id:778899}));
         }
         if(req.method==='GET' && urlPath==='/v1/account/release_report/task/123') {
-          return res.end(JSON.stringify({id:123,account_id:778899,currency_id:'BRL',is_test:true,format:'CSV',...simMpState.reportPeriod,status:'processed',file_name:'release-h6.csv'}));
+          return res.end(JSON.stringify({id:123,report_id:98765,sub_type:'release',account_id:778899,currency_id:'BRL',is_test:true,format:'CSV',...simMpState.reportPeriod,status:'processed',file_name:null}));
+        }
+        if(req.method==='GET' && urlPath==='/v1/account/release_report/search') {
+          return res.end(JSON.stringify({paging:{total:1,limit:100,offset:0},results:[{id:98765,sub_type:'release',model:'release',account_id:778899,currency_id:'BRL',format:'CSV',...simMpState.reportPeriod,status:'enabled',file_name:'release-h6.csv'}]}));
         }
         if(req.method==='GET' && urlPath==='/v1/account/release_report/release-h6.csv') {
           const payment=[...simMpState.paymentById.values()][0].payload;
           res.setHeader('content-type','text/csv');
-          return res.end(`DATE,SOURCE_ID,EXTERNAL_REFERENCE,RECORD_TYPE,GROSS_AMOUNT,MP_FEE_AMOUNT,NET_CREDIT_AMOUNT,NET_DEBIT_AMOUNT\n2026-11-27T12:00:00Z,${payment.id},${payment.external_reference},release,50.00,-0.50,49.50,0.00\n`);
+          return res.end(`DATE;TRANSACTION_DATE;SOURCE_ID;EXTERNAL_REFERENCE;RECORD_TYPE;DESCRIPTION;CURRENCY;GROSS_AMOUNT;SELLER_AMOUNT;MP_FEE_AMOUNT;NET_CREDIT_AMOUNT;NET_DEBIT_AMOUNT;USER_ID\n2026-11-27T12:00:00Z;2026-11-27T11:00:00Z;${payment.id};${payment.external_reference};release;payment;BRL;50.00;50.00;-0.50;49.50;0.00;778899\n`);
         }
 
         if (req.method === 'POST' && urlPath === '/oauth/token') {

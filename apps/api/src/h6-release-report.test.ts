@@ -5,7 +5,7 @@ import { ReleaseReportService } from './modules/payments/release-report.service.
 import { parseMercadoPagoReleaseReportCsv } from './modules/payments/pix-reconciliation.service.js';
 
 test('H6 report task validates seller, period, currency, format and test mode before accepting processed',async()=>{
- const raw:any={status:'processed',account_id:12,currency_id:'BRL',format:'CSV',is_test:true,begin_date:'2026-11-01T00:00:00Z',end_date:'2026-11-02T00:00:00Z',file_name:'release.csv'};
+ const raw:any={id:1,report_id:900,status:'processed',sub_type:'release',account_id:12,currency_id:'BRL',format:'CSV',is_test:true,begin_date:'2026-11-01T00:00:00Z',end_date:'2026-11-02T00:00:00Z',file_name:'release.csv'};
  const p=new MercadoPagoPixProvider({fetchImpl:async()=>new Response(JSON.stringify(raw))});
  const context={sellerAccessToken:'isolated-token',reportIdentity:{accountId:'12',beginDate:raw.begin_date,endDate:raw.end_date,test:true}};
  const success=await p.getSettlementReportTask('1',context);

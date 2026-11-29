@@ -165,7 +165,7 @@ test('MVP-13C.2: parseMercadoPagoReleaseReportCsv converte linhas válidas e rej
   assert.throws(
     () =>
       parseMercadoPagoReleaseReportCsv(
-        'DATE;SOURCE_ID;RECORD_TYPE;GROSS_AMOUNT;MP_FEE_AMOUNT;NET_CREDIT_AMOUNT\n2026-11-20T18:00:00Z;mp-1;release;50.00;0.49;40.00',
+        'DATE;SOURCE_ID;RECORD_TYPE;GROSS_AMOUNT;MP_FEE_AMOUNT;APPLICATION_FEE_AMOUNT;NET_CREDIT_AMOUNT\n2026-11-20T18:00:00Z;mp-1;release;50.00;0.49;0.00;40.00',
       ),
     BadRequestException,
   );

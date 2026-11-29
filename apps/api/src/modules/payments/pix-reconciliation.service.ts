@@ -710,7 +710,7 @@ function splitCsvRow(line: string, delimiter: string, rowNumber: number): string
  * Rejeita layout de Dinheiro em Conta, cabeçalhos malformados, moedas incompatíveis,
  * datas inválidas e valores conflitantes.
  */
-export function parseMercadoPagoReleaseReportCsv(csvText: string) {
+export function parseMercadoPagoReleaseReportCsv(csvText: string, displayTimezone?: string) {
   if (Buffer.byteLength(csvText, 'utf8') > 5_000_000 || csvText.includes('\u0000')) throw new BadRequestException('CSV inválido ou excede 5 MB');
   const rows = csvText
     .split(/\r?\n/)
@@ -728,7 +728,7 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
   }
   const idx = (name: string) => headers.indexOf(name);
 
-  if (idx('TRANSACTION_TYPE') >= 0 || idx('TRANSACTION_AMOUNT') >= 0 || idx('TRANSACTION_DATE') >= 0) {
+  if (idx('RECORD_TYPE') < 0 && idx('TRANSACTION_TYPE') >= 0 && idx('TRANSACTION_AMOUNT') >= 0) {
     throw new BadRequestException(
       'Layout incompatível: arquivo aparenta ser Relatório de Dinheiro em Conta e não Relatório de Liberações',
     );
@@ -760,12 +760,18 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
       throw new BadRequestException(`Moeda incompatível na linha ${rowNum}: "${currency}"`);
     }
 
-    const dateVal = get('DATE') || '';
+    let dateVal = get('DATE') || '';
+    if (dateVal && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(dateVal)) {
+      if (!/^GMT[+-]\d{2}$/.test(displayTimezone??'')) throw new BadRequestException(`Fuso ausente na data da linha ${rowNum}`);
+      dateVal=dateVal.replace(' ','T')+displayTimezone!.replace('GMT','')+':00';
+    }
     const sourceId = get('SOURCE_ID') || null;
     let recordType = (get('RECORD_TYPE') || '').toLowerCase();
     if (!recordType) {
       throw new BadRequestException(`RECORD_TYPE ausente na linha ${rowNum}`);
     }
+    const description=(get('DESCRIPTION')||'').toLowerCase();
+    if(recordType==='release' && description && description!=='payment') recordType='financial_adjustment';
 
     if (dateVal && !Number.isFinite(Date.parse(dateVal))) {
       throw new BadRequestException(`Data inválida na linha ${rowNum}: "${dateVal}"`);
@@ -780,7 +786,8 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
     const settledPlatformCommissionCents = parseOptionalDecimalCents(get('APPLICATION_FEE_AMOUNT'));
     const settledMerchantNetCents = parseOptionalDecimalCents(get('NET_CREDIT_AMOUNT'));
     const refundedCents = parseOptionalDecimalCents(get('NET_DEBIT_AMOUNT'));
-    if((grossCents??0)<0 || (settledMerchantNetCents??0)<0 || ((refundedCents??0)>0 && !nonChargeTypes.has(recordType))) recordType='financial_adjustment';
+    const sellerAmountCents=parseOptionalDecimalCents(get('SELLER_AMOUNT'));
+    if((grossCents??0)<0 || (sellerAmountCents??0)<0 || (settledMerchantNetCents??0)<0 || ((refundedCents??0)!==0 && !nonChargeTypes.has(recordType))) recordType='financial_adjustment';
 
     if (
       settledMerchantNetCents !== null &&
@@ -797,6 +804,7 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
       (recordType === 'release' || recordType === 'payment') &&
       grossCents !== null &&
       gatewayFeeCents !== null &&
+      settledPlatformCommissionCents !== null &&
       settledMerchantNetCents !== null
     ) {
       const expectedNet =
@@ -822,9 +830,13 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string) {
       settledPlatformCommissionCents,
       settledMerchantNetCents:settledMerchantNetCents===null?null:Math.abs(settledMerchantNetCents),
       refundedCents:refundedCents===null?null:Math.abs(refundedCents),
+      sellerAmountCents,
       settledAt: dateVal || null,
-      rawLine: Object.fromEntries(headers.map((h, colIdx) => [h, cols[colIdx] ?? '']).filter(([h]) =>
-        ['DATE','SOURCE_ID','EXTERNAL_REFERENCE','RECORD_TYPE','GROSS_AMOUNT','MP_FEE_AMOUNT','APPLICATION_FEE_AMOUNT','NET_CREDIT_AMOUNT','NET_DEBIT_AMOUNT','CURRENCY','CURRENCY_ID'].includes(h))),
+      rawLine: { ...Object.fromEntries(headers.map((h, colIdx) => [h, cols[colIdx] ?? '']).filter(([h]) =>
+        ['DATE','TRANSACTION_APPROVAL_DATE','TRANSACTION_DATE','SOURCE_ID','EXTERNAL_REFERENCE','RECORD_TYPE','GROSS_AMOUNT','MP_FEE_AMOUNT','APPLICATION_FEE_AMOUNT','SELLER_AMOUNT','NET_CREDIT_AMOUNT','NET_DEBIT_AMOUNT','CURRENCY','CURRENCY_ID','PAYMENT_METHOD','PAYMENT_METHOD_TYPE','APPLICATION_ID','USER_ID'].includes(h))),
+        ...(description && /^[a-z_]+$/.test(description)?{DESCRIPTION:description}:{}),
+        ...(gatewayFeeCents===null?{}:{merchantGatewayFeeCents:gatewayFeeCents}),
+      },
     };
   });
 }

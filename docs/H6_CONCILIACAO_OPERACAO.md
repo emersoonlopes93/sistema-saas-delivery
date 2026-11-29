@@ -24,7 +24,7 @@ Correção visual de 29/11/2026: o navegador revalida silenciosamente a cada dez
 Rotas autenticadas em `/payments/online/pix/reconciliation/reports`:
 
 - GET `/jobs`: tarefas e histórico, com FINANCE_VIEW.
-- POST `/jobs`: `{from,to}`, com FINANCE_MANAGE.
+- POST `/jobs`: `{fromDate,toDate}` (dias civis no fuso da loja), com FINANCE_MANAGE; `{from,to}` ISO permanece compatível.
 - POST `/jobs/:id/retry`: retoma a consulta de tarefa conhecida ou busca um resultado desconhecido.
 - GET `/:id`: resultado e primeiras 200 linhas sanitizadas desta loja.
 - POST `/ingest`: importação manual existente, exclusivamente em quarentena.
@@ -79,3 +79,7 @@ Rollback operacional: pausar a flag de relatórios e o posting do ledger; restau
 `scripts/mvp13bc-real-api-e2e.cjs`: PostgreSQL + PostgREST + API real + Mercado Pago simulado, relatório oficial, idempotência, modo sombra, reembolsos e interface em três larguras. O subprocesso `h6-ledger-runtime.cjs` ativa exclusivamente a política da fixture local: confirma cinco transações (venda, tarifa, liberação e dois estornos), recebível zerado, carteira em -50 centavos pela tarifa não revertida e replay sem duplicação. Testes offline incluem identidade da tarefa, SSRF, tamanho de arquivo, flag false e remoção de dados pessoais.
 
 Validação local em 28/11/2026: 481 testes offline aprovados (359 API); auditoria H6 PostgreSQL 17.11 aprovada com 49 migrations, seis claims concorrentes e referências longas compatíveis com o ledger; auditoria consolidada com 10.200 cobranças aprovada; E2E integral aprovado (`H6_REAL_LEDGER_RUNTIME_PASS` e `MVP13BC_FULLSTACK_E2E_PASS`), incluindo a interface em 1280, 768 e 390 px, solicitação idempotente e consulta das linhas. Validação de variáveis e `git diff --check` aprovados. Publicação e CI são conferidas na PR #53. Teste simulado não representa homologação real ou liquidação externa.
+
+## Revisão do contrato real em 29/11/2026
+
+[Diagnóstico real, configuração assistida, IDs separados, datas e gates da migration #50](H6_RELEASE_REPORT_INTEGRACAO_REAL.md). A configuração atual e a ausência de tarefas foram comprovadas por GET; não há evidência para atribuir HTTP ao POST histórico. Nenhuma geração ou aplicação remota foi realizada.

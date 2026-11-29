@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **H6 — integração real, 29/11/2026:** OAuth confirmou conta production e GET config/search/list HTTP 200; nenhuma tarefa ou relatório encontrado. Contrato corrigido: IDs separados, configuração assistida, technical_en/header_language, CSV com split e fuso da loja, preservando SWR. Migration #50 preparada e validada apenas em PostgreSQL 17.11 descartável; DEV segue com 49 migrations. Geração real, aplicação #50, deploy e homologação externa dependem de gates específicos. [Diagnóstico e procedimento](H6_RELEASE_REPORT_INTEGRACAO_REAL.md).
+
 > **Data de consolidação:** 26/11/2026 | **Base `main`:** `ff5ceba231f287d93ff0b4e368f89156cf105eda` (PRs #50, #51 e #52 integradas; CI `45871390370` SUCCESS) | **Cloud DEV (`zuysaglsyixtxszmrlex`):** `48/48` migrations sincronizadas (até #48 `20261126180000`).
 >
 > **Regra de leitura:** os estágios são cumulativos/independentes por coluna. **Código implementado ou publicado não significa homologação externa nem ativação comercial.**

@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { Permissions } from '@saas/permissions';
+import { releaseReportDateLabel } from '@saas/contracts';
 import {
   Badge,
   Button,
@@ -177,7 +178,9 @@ const RECON_TABS: Array<{ key: ReconTab; label: string }> = [
 ];
 
 const PAGE_LIMIT = 25;
-type ReportJobs = { enabled: boolean; jobs: Array<{id:string;status:string;attempts?:number;period_start:string;period_end:string;last_error:string|null}>; events?:Array<{id:string;status:string;attempt:number;error_code:string|null;created_at:string}> };
+type ReportDiagnostic = {providerPeriod?:{from:string;to:string};periodNormalized?:boolean;stage:string;httpStatus:number|null;officialCode:string|null;category:string;recoverable:boolean;attemptedAt:string;creationOutcome:string};
+type ReportJobs = { enabled: boolean; timezone?:string; jobs: Array<{id:string;status:string;attempts?:number;period_start:string;period_end:string;period_timezone?:string|null;last_error:string|null;provider_task_id?:string|null;provider_report_id?:string|null;creation_outcome?:string;diagnostic?:ReportDiagnostic|null}>; events?:Array<{id:string;status:string;attempt:number;error_code:string|null;created_at:string;diagnostic?:ReportDiagnostic|null}> };
+type ReportConfiguration = {status:string;enabled:boolean;timezone:string;version?:string;canPrepare?:boolean;sharedSettings?:boolean;missingColumns?:string[];issues?:string[]};
 const EMPTY_REPORT_JOBS: ReportJobs = { enabled: false, jobs: [] };
 
 const PIX_RECONCILIATION_PANEL_ENABLED =
@@ -218,18 +221,28 @@ function ScopedPixReconciliationPanel() {
   const [reportDetail,setReportDetail]=React.useState<{lines:Array<{id:string;processing_status:string;quarantine_reason:string|null;provider_charge_id:string|null}>}|null>(null);
   const reportDetailRequest = React.useRef(0);
   const [reportTo,setReportTo]=React.useState('');
-  async function reportAction(id?:string) {
+  async function reportAction(id?:string,authorizeGeneration=false) {
     if(!tenantId || !storeId) return;
     setSubmitting(true);setError(null);
     try {
       await apiClient(`/payments/online/pix/reconciliation/reports/jobs${id?`/${id}/retry`:''}`,{
-        tenantId,storeId,method:'POST',...(!id?{body:JSON.stringify({from:new Date(`${reportFrom}T00:00:00Z`).toISOString(),to:new Date(`${reportTo}T23:59:59Z`).toISOString()})}:{}),
+        tenantId,storeId,method:'POST',...(!id?{body:JSON.stringify({fromDate:reportFrom,toDate:reportTo})}:authorizeGeneration?{body:JSON.stringify({authorizeGeneration:true})}:{}),
       });
       void refreshJobs(true);
       void refreshOverview(true);
-      setImportMessage('Relatório agendado. O processamento continua automaticamente.');
+      setImportMessage(id&&!authorizeGeneration?'Consulta agendada. Nenhuma nova geração será enviada.':'Relatório agendado. O processamento continua automaticamente.');
     } catch(err) {setError(err instanceof Error?err.message:'Falha ao agendar relatório.');}
     finally{setSubmitting(false);}
+  }
+  async function prepareReports() {
+    if(!tenantId||!storeId||!configuration.data?.version)return;
+    if(!window.confirm('Autorizar a preparação das colunas, idioma e fuso do relatório desta conta Mercado Pago? As notificações e preferências existentes serão preservadas. A configuração pode ser compartilhada com outros sistemas.'))return;
+    setSubmitting(true);setError(null);
+    try{
+      await apiClient('/payments/online/pix/reconciliation/reports/config/prepare',{tenantId,storeId,method:'POST',body:JSON.stringify({confirm:true,expectedVersion:configuration.data.version})});
+      setImportMessage('Configuração enviada. Confira o resultado da verificação antes de solicitar o relatório.');
+    }catch(err){setError(err instanceof Error?err.message:'Falha ao preparar configuração.');}
+    finally{setSubmitting(false);void refreshConfiguration(true);}
   }
   async function showReport(id:string) {
     if(!tenantId || !storeId) return;
@@ -281,6 +294,9 @@ function ScopedPixReconciliationPanel() {
   ), [tenantId, storeId]);
   const jobs = useReconciliationResource(scope, loadJobs, reportTab);
   const { refresh: refreshJobs } = jobs;
+  const loadConfiguration=React.useCallback((signal:AbortSignal)=>apiClient<ReportConfiguration>('/payments/online/pix/reconciliation/reports/config',{tenantId:tenantId!,storeId:storeId!,signal}),[tenantId,storeId]);
+  const configuration=useReconciliationResource(scope,loadConfiguration,reportTab);
+  const {refresh:refreshConfiguration}=configuration;
   const reportJobs = jobs.data ?? EMPTY_REPORT_JOBS;
   const hasActiveJobs = reportJobs.enabled && reportJobs.jobs.some(job => ['queued','submitting','unknown','processing','ready'].includes(job.status) && (job.attempts ?? 0) < 12);
   const [visible, setVisible] = React.useState(true);
@@ -289,7 +305,7 @@ function ScopedPixReconciliationPanel() {
     const resume = () => {
       const isVisible = document.visibilityState === 'visible';
       setVisible(isVisible);
-      if (isVisible) { void refreshOverview(); if (reportTab) void refreshJobs(); }
+      if (isVisible) { void refreshOverview(); if (reportTab) {void refreshJobs();void refreshConfiguration();} }
     };
     setVisible(document.visibilityState === 'visible');
     window.addEventListener('focus', resume);
@@ -300,7 +316,7 @@ function ScopedPixReconciliationPanel() {
       window.removeEventListener('online', resume);
       document.removeEventListener('visibilitychange', resume);
     };
-  }, [reportTab, refreshOverview, refreshJobs]);
+  }, [reportTab, refreshOverview, refreshJobs, refreshConfiguration]);
 
   React.useEffect(() => {
     if (!reportTab || !visible || !hasActiveJobs) return;
@@ -824,17 +840,31 @@ function ScopedPixReconciliationPanel() {
 
         {activeTab==='statements' && <section className="space-y-3 rounded-lg border p-4">
           <h3 className="text-sm font-semibold">Relatório oficial Mercado Pago</h3>
+          <div className="space-y-2 text-sm" data-testid="pix-report-configuration">
+            <p>{({configured:'Relatórios configurados',missing:'Configuração inicial necessária',incompatible:'Configuração incompatível',permission_denied:'Permissão insuficiente para relatórios',unavailable:'Não foi possível verificar a configuração'} as Record<string,string>)[configuration.data?.status??'']??'Verificando configuração do relatório…'}</p>
+            <p className="text-xs text-muted-foreground">Os dias selecionados usam o fuso {configuration.data?.timezone??reportJobs.timezone??'da loja'}. Configurações compartilhadas exigem revisão antes de qualquer mudança.</p>
+            {configuration.data?.sharedSettings && <p className="text-xs">Há integração externa ou cabeçalhos personalizados. Revise a configuração no Mercado Pago para preservá-los.</p>}
+            {canManage&&configuration.data?.canPrepare&&configuration.data.status!=='configured'&&<Button variant="outline" disabled={submitting||!configuration.data.enabled} onClick={()=>void prepareReports()}>Preparar integração</Button>}
+            {configuration.data?.missingColumns?.length ? <details className="text-xs"><summary>Ver colunas necessárias</summary>{configuration.data.missingColumns.join(', ')}</details>:null}
+            {(configuration.error||['unavailable','permission_denied'].includes(configuration.data?.status??''))&&<Button size="sm" variant="outline" onClick={()=>void refreshConfiguration(true)}>Verificar configuração</Button>}
+          </div>
           {!reportJobs.enabled && <p className="text-sm text-muted-foreground">Sincronização oficial desativada. Importações manuais permanecem em quarentena.</p>}
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-sm">De <input aria-label="Início do relatório" type="date" value={reportFrom} onChange={e=>setReportFrom(e.target.value)} className="rounded border p-2" /></label>
             <label className="text-sm">Até <input aria-label="Fim do relatório" type="date" value={reportTo} onChange={e=>setReportTo(e.target.value)} className="rounded border p-2" /></label>
-            {canManage && <Button disabled={!reportJobs.enabled || submitting || !reportFrom || !reportTo} onClick={()=>void reportAction()}>Solicitar relatório oficial</Button>}
+            {canManage && <Button disabled={!reportJobs.enabled || submitting || !reportFrom || !reportTo || configuration.data?.status!=='configured'} onClick={()=>void reportAction()}>Solicitar relatório oficial</Button>}
           </div>
           <p className="text-xs text-muted-foreground">Período passado de até 31 dias. O andamento é atualizado automaticamente.</p>
           {reportJobs.jobs.map(job=><div key={job.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2 text-sm">
-            <span>{new Date(job.period_start).toLocaleDateString('pt-BR')} – {new Date(job.period_end).toLocaleDateString('pt-BR')}</span>
+            <span>{releaseReportDateLabel(job.period_start,job.period_timezone||'UTC')} – {releaseReportDateLabel(job.period_end,job.period_timezone||'UTC')}{!job.period_timezone&&<small className="block text-muted-foreground">UTC · período legado preservado</small>}</span>
             <span>{({queued:'Agendado',submitting:'Solicitando',processing:'Gerando / sincronizando',ready:'Disponível',completed:'Processado',unknown:'Aguardando confirmação do provedor',failed:'Falha na sincronização'} as Record<string,string>)[job.status] ?? job.status}</span>
             {canManage && ['failed','unknown'].includes(job.status) && <Button variant="outline" disabled={!reportJobs.enabled || submitting} onClick={()=>void reportAction(job.id)}>Retomar consulta</Button>}
+            {(job.provider_task_id||job.provider_report_id)&&<small className="w-full break-all text-muted-foreground">Task ID: {job.provider_task_id??'não confirmado'} · Report ID: {job.provider_report_id??'não confirmado'}</small>}
+            {job.diagnostic?.periodNormalized&&job.diagnostic.providerPeriod&&<small className="w-full text-muted-foreground">Período confirmado pelo provedor: {releaseReportDateLabel(job.diagnostic.providerPeriod.from,reportJobs.timezone)} – {releaseReportDateLabel(job.diagnostic.providerPeriod.to,reportJobs.timezone)}</small>}
+            {job.diagnostic&&job.diagnostic.category!=='success'&&<div className="w-full text-xs text-muted-foreground">
+              Etapa: {job.diagnostic.stage} · {job.diagnostic.category}{job.diagnostic.httpStatus?` · HTTP ${job.diagnostic.httpStatus}`:''}{job.diagnostic.officialCode?` · ${job.diagnostic.officialCode}`:''}. {job.creation_outcome==='unknown'?'Criação não confirmada; uma nova geração automática está bloqueada.':''}
+            </div>}
+            {canManage&&job.status==='failed'&&['not_submitted','rejected'].includes(job.creation_outcome??'')&&<Button variant="outline" disabled={submitting||!reportJobs.enabled||configuration.data?.status!=='configured'} onClick={()=>{if(window.confirm('A tentativa anterior foi rejeitada ou não foi enviada. Autorizar uma nova geração para o mesmo período?'))void reportAction(job.id,true);}}>Autorizar nova geração</Button>}
           </div>)}
         </section>}
         {(activeTab === 'overview' || activeTab === 'statements') && reports.length > 0 && (

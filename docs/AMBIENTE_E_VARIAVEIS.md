@@ -170,3 +170,7 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 ### Homologação H5 simplificada (DEV)
 
 No backend do ambiente DEV, `MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED=true` ativa o split experimental para todas as lojas com Pix online ativo e autorização OAuth válida, respeitando a regra de comissão vigente, isolamento tenant/loja, valor real do pedido e idempotência normal. Não depende de JSON, e-mail específico, UUID de piloto, limite fixo de valor ou janela de tempo. Conta explicitamente marcada como unsupported permanece bloqueada neste modo; nenhum fallback de recebível é criado. O e-mail válido de checkout continua obrigatório para novas cobranças. Pix manual e marketplace continuam fora. A flag não altera `nativeSplit` nem `split_enabled` no banco. Deixe ausente/false no lançamento comercial; não use em ambiente comercial. Ao desligar, cobranças não iniciadas seguem fluxo normal, reenvios de split sem autorização permanecem bloqueados, consultas e estornos existentes não dependem da flag. A variável antiga MERCADO_PAGO_SPLIT_PILOT_JSON foi removida. Consulte [gate H5](MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md).
+
+### H6 — contrato real do Release Report (29/11/2026)
+
+Nenhuma variável ou segredo novo. As flags existentes de relatórios e ledger preservam os gates atuais; nenhuma alteração remota nesta entrega. API corrigida depende da migration #50, preparada somente localmente. [Diagnóstico e procedimento](H6_RELEASE_REPORT_INTEGRACAO_REAL.md).

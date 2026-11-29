@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **H6 — integração real, 29/11/2026:** OAuth confirmou conta production e GET config/search/list HTTP 200; nenhuma tarefa ou relatório encontrado. Contrato corrigido: IDs separados, configuração assistida, technical_en/header_language, CSV com split e fuso da loja, preservando SWR. Migration #50 preparada e validada apenas em PostgreSQL 17.11 descartável; DEV segue com 49 migrations. Geração real, aplicação #50, deploy e homologação externa dependem de gates específicos. [Diagnóstico e procedimento](docs/H6_RELEASE_REPORT_INTEGRACAO_REAL.md).
+
 ## Atualização vigente — 28/11/2026: H5 funcional homologado
 
 O responsável confirmou pagamento real com split e homologou H5. Evidência no Supabase Cloud DEV: pedido #94, Xeque Mate, cobrança b26eb577-6de3-4a07-881d-bcb3160dd617, pagamento Mercado Pago 192108323474, confirmado às 06:19:13 BRT; status confirmed/approved, pedido paid, split_strategy=native_split, gross_cents=399, commission_cents=20, merchant_net_cents=379 (previsto antes da tarifa), snapshot pix_default_fixed v1, dois eventos com assinatura verificada e processamento concluído. Captura do calendário Mercado Pago da conta principal enviada pelo responsável indica R$ 0,20 a receber, liberação programada sábado 12, entre 06h e 07h; não equivale a saldo liberado. CI 46128735395 SUCCESS, implementação 7a2c285. Modo DEV simplificado MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED=true foi exercitado (provider_request.splitHomologation=true); não constitui ativação comercial.

@@ -106,7 +106,7 @@ function makeOverview(storeId, status = 'all') {
 
 async function setupMockSession(page, { role = 'owner', failPixOverview = false, delayMs = 0, twoTenants = false } = {}) {
   const requestedHeaders = [];
-  const controls = { overview: null, jobs: null, overviewCalls: 0, jobsCalls: 0 };
+  const controls = { overview: null, jobs: null, configuration: null, overviewCalls: 0, jobsCalls: 0 };
   const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const mockToken = `${b64({alg:'HS256',typ:'JWT'})}.${b64({sub:'user-1',aud:'authenticated',role:'authenticated',exp:Math.floor(Date.now()/1000)+3600})}.local-only-signature`;
 
@@ -281,6 +281,10 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
       controls.jobsCalls++;
       if (controls.jobs) return controls.jobs(route);
       return route.fulfill({json:{enabled:true,jobs:[],events:[]}});
+    }
+    if (parsed.pathname.startsWith('/api/payments/online/pix/reconciliation/reports/config')) {
+      if(controls.configuration)return controls.configuration(route);
+      return route.fulfill({json:{status:'configured',enabled:true,timezone:'America/Sao_Paulo',version:'a'.repeat(64),canPrepare:true}});
     }
 
     if (parsed.pathname === '/api/payments/online/pix/reconciliation/reports/ingest') {
@@ -540,4 +544,31 @@ for(const context of ['store','tenant'])test(`H6: ${context} switch immediately 
   next.resolve();
   await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
   await expect(page.getByTestId('pix-six-metrics-grid')).not.toContainText('150,00');
+});
+
+
+test('H6 real report setup requires merchant confirmation; unknown jobs never offer generation',async({page})=>{
+ const {controls}=await setupMockSession(page);let ready=false,writes=0,requested=null;
+ controls.configuration=route=>{
+  if(route.request().method()==='POST'){writes++;expect(route.request().postDataJSON()).toEqual({confirm:true,expectedVersion:'a'.repeat(64)});ready=true;return route.fulfill({json:{status:'configured'}});}
+  return route.fulfill({json:{status:ready?'configured':'missing',enabled:true,timezone:'America/Sao_Paulo',version:'a'.repeat(64),canPrepare:true}});
+ };
+ controls.jobs=route=>{
+  if(route.request().method()==='POST'){requested=route.request().postDataJSON();return route.fulfill({status:201,json:{queued:true}});}
+  return route.fulfill({json:{enabled:true,timezone:'America/Sao_Paulo',jobs:[{id:'legacy',status:'unknown',period_start:'2026-11-28T00:00:00Z',period_end:'2026-11-28T23:59:59Z',last_error:'old',creation_outcome:'unknown',diagnostic:{stage:'search',category:'not_found',httpStatus:null}}],events:[]}});
+ };
+ await page.goto('/finance/reconciliation/gateways/mercadopago');
+ await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+ await page.getByRole('button',{name:'Demonstrativos',exact:true}).click();
+ await expect(page.getByText('Configuração inicial necessária',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Solicitar relatório oficial',exact:true})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Autorizar nova geração',exact:true})).toHaveCount(0);
+ await expect(page.getByText('UTC · período legado preservado',{exact:true})).toBeVisible();expect(writes).toBe(0);
+ page.once('dialog',dialog=>dialog.accept());
+ await page.getByRole('button',{name:'Preparar integração',exact:true}).click();
+ await expect(page.getByText('Relatórios configurados',{exact:true})).toBeVisible();expect(writes).toBe(1);
+ await page.getByLabel('Início do relatório').fill('2026-11-28');await page.getByLabel('Fim do relatório').fill('2026-11-28');
+ await page.getByRole('button',{name:'Solicitar relatório oficial',exact:true}).click();
+ await expect.poll(()=>requested).toEqual({fromDate:'2026-11-28',toDate:'2026-11-28'});
+ await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
 });
