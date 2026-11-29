@@ -15,6 +15,7 @@ import {
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 import { formatCentsBRL } from '../finance-shared';
+import { useReconciliationResource } from './use-reconciliation-resource';
 
 type PixChargeReconciliationRow = {
   chargeId: string;
@@ -176,6 +177,8 @@ const RECON_TABS: Array<{ key: ReconTab; label: string }> = [
 ];
 
 const PAGE_LIMIT = 25;
+type ReportJobs = { enabled: boolean; jobs: Array<{id:string;status:string;attempts?:number;period_start:string;period_end:string;last_error:string|null}>; events?:Array<{id:string;status:string;attempt:number;error_code:string|null;created_at:string}> };
+const EMPTY_REPORT_JOBS: ReportJobs = { enabled: false, jobs: [] };
 
 const PIX_RECONCILIATION_PANEL_ENABLED =
   process.env.NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED === 'true';
@@ -188,6 +191,12 @@ export function PixReconciliationPanel() {
 }
 
 function PixReconciliationPanelContent() {
+  const { tenantId, storeId } = useMerchantAdmin();
+  // A scope switch clears all data, forms and dialogs in the same render.
+  return <ScopedPixReconciliationPanel key={JSON.stringify([tenantId, storeId])} />;
+}
+
+function ScopedPixReconciliationPanel() {
   const { tenantId, storeId, can } = useMerchantAdmin();
   const canManage = can(Permissions.FINANCE_MANAGE);
 
@@ -198,29 +207,17 @@ function PixReconciliationPanelContent() {
   const [toDate, setToDate] = React.useState('');
   const [offset, setOffset] = React.useState(0);
 
-  const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [data, setData] = React.useState<PixOverviewResponse | null>(null);
 
   const [showImport, setShowImport] = React.useState(false);
   const [externalReportId, setExternalReportId] = React.useState('');
   const [rawCsv, setRawCsv] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const [importMessage, setImportMessage] = React.useState<string | null>(null);
-  const [reloadSeq, setReloadSeq] = React.useState(0);
-  const [reportJobs,setReportJobs]=React.useState<{enabled:boolean;jobs:Array<{id:string;status:string;period_start:string;period_end:string;last_error:string|null}>;events?:Array<{id:string;status:string;attempt:number;error_code:string|null;created_at:string}>}>({enabled:false,jobs:[]});
   const [reportFrom,setReportFrom]=React.useState('');
   const [reportDetail,setReportDetail]=React.useState<{lines:Array<{id:string;processing_status:string;quarantine_reason:string|null;provider_charge_id:string|null}>}|null>(null);
+  const reportDetailRequest = React.useRef(0);
   const [reportTo,setReportTo]=React.useState('');
-  React.useEffect(()=>{
-    if(!tenantId || !storeId || !['statements','syncs'].includes(activeTab)) return;
-    let cancelled=false;
-    const refresh=()=>apiClient<typeof reportJobs>('/payments/online/pix/reconciliation/reports/jobs',{tenantId,storeId})
-      .then(value=>{if(!cancelled) setReportJobs(value);}).catch(()=>{if(!cancelled) setError('Não foi possível atualizar os relatórios.');});
-    void refresh();
-    const timer=setInterval(()=>{void refresh();setReloadSeq(s=>s+1);},10000);
-    return ()=>{cancelled=true;clearInterval(timer);};
-  },[tenantId,storeId,activeTab]);
   async function reportAction(id?:string) {
     if(!tenantId || !storeId) return;
     setSubmitting(true);setError(null);
@@ -228,21 +225,26 @@ function PixReconciliationPanelContent() {
       await apiClient(`/payments/online/pix/reconciliation/reports/jobs${id?`/${id}/retry`:''}`,{
         tenantId,storeId,method:'POST',...(!id?{body:JSON.stringify({from:new Date(`${reportFrom}T00:00:00Z`).toISOString(),to:new Date(`${reportTo}T23:59:59Z`).toISOString()})}:{}),
       });
-      setReportJobs(await apiClient<typeof reportJobs>('/payments/online/pix/reconciliation/reports/jobs',{tenantId,storeId}));
+      void refreshJobs(true);
+      void refreshOverview(true);
       setImportMessage('Relatório agendado. O processamento continua automaticamente.');
     } catch(err) {setError(err instanceof Error?err.message:'Falha ao agendar relatório.');}
     finally{setSubmitting(false);}
   }
   async function showReport(id:string) {
     if(!tenantId || !storeId) return;
-    try {setReportDetail(await apiClient<typeof reportDetail>(`/payments/online/pix/reconciliation/reports/${id}`,{tenantId,storeId}));}
-    catch{setError('Não foi possível consultar as linhas do relatório.');}
+    const request = ++reportDetailRequest.current;
+    try {
+      const detail = await apiClient<typeof reportDetail>(`/payments/online/pix/reconciliation/reports/${id}`,{tenantId,storeId});
+      if (request === reportDetailRequest.current) setReportDetail(detail);
+    } catch { if (request === reportDetailRequest.current) setError('Não foi possível consultar as linhas do relatório.'); }
   }
 
   const [selectedChargeId, setSelectedChargeId] = React.useState<string | null>(null);
   const [chargeDetail, setChargeDetail] = React.useState<ChargeDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [syncingChargeId, setSyncingChargeId] = React.useState<string | null>(null);
+  const detailRequest = React.useRef(0);
 
   const [refundTarget, setRefundTarget] = React.useState<PixChargeReconciliationRow | null>(null);
   const [refundAmountReais, setRefundAmountReais] = React.useState('');
@@ -255,13 +257,7 @@ function PixReconciliationPanelContent() {
     return statusFilter;
   }, [activeTab, statusFilter]);
 
-  React.useEffect(() => {
-    setData(null);
-    if (!tenantId || !storeId) return;
-    let active = true;
-    setLoading(true);
-    setError(null);
-
+  const query = React.useMemo(() => {
     const qs = new URLSearchParams({
       status: effectiveStatus,
       limit: String(PAGE_LIMIT),
@@ -271,41 +267,80 @@ function PixReconciliationPanelContent() {
     if (fromDate) qs.set('from', `${fromDate}T00:00:00.000Z`);
     if (toDate) qs.set('to', `${toDate}T23:59:59.999Z`);
 
-    apiClient<PixOverviewResponse>(
-      `/payments/online/pix/reconciliation/overview?${qs.toString()}`,
-      { tenantId, storeId },
-    )
-      .then((res) => {
-        if (active) setData(res);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Erro ao carregar conciliação Pix');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    return qs.toString();
+  }, [effectiveStatus, offset, searchQ, fromDate, toDate]);
+  const scope = tenantId && storeId ? JSON.stringify([tenantId, storeId]) : null;
+  const loadOverview = React.useCallback((signal: AbortSignal) => apiClient<PixOverviewResponse>(
+    `/payments/online/pix/reconciliation/overview?${query}`, { tenantId: tenantId!, storeId: storeId!, signal },
+  ), [tenantId, storeId, query]);
+  const overview = useReconciliationResource(scope ? `${scope}:${query}` : null, loadOverview);
+  const { data, loading, refresh: refreshOverview } = overview;
+  const reportTab = activeTab === 'statements' || activeTab === 'syncs';
+  const loadJobs = React.useCallback((signal: AbortSignal) => apiClient<ReportJobs>(
+    '/payments/online/pix/reconciliation/reports/jobs', { tenantId: tenantId!, storeId: storeId!, signal },
+  ), [tenantId, storeId]);
+  const jobs = useReconciliationResource(scope, loadJobs, reportTab);
+  const { refresh: refreshJobs } = jobs;
+  const reportJobs = jobs.data ?? EMPTY_REPORT_JOBS;
+  const hasActiveJobs = reportJobs.enabled && reportJobs.jobs.some(job => ['queued','submitting','unknown','processing','ready'].includes(job.status) && (job.attempts ?? 0) < 12);
+  const [visible, setVisible] = React.useState(true);
 
-    return () => {
-      active = false;
+  React.useEffect(() => {
+    const resume = () => {
+      const isVisible = document.visibilityState === 'visible';
+      setVisible(isVisible);
+      if (isVisible) { void refreshOverview(); if (reportTab) void refreshJobs(); }
     };
-  }, [tenantId, storeId, effectiveStatus, offset, searchQ, fromDate, toDate, reloadSeq]);
+    setVisible(document.visibilityState === 'visible');
+    window.addEventListener('focus', resume);
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [reportTab, refreshOverview, refreshJobs]);
+
+  React.useEffect(() => {
+    if (!reportTab || !visible || !hasActiveJobs) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = () => { timer = setTimeout(async () => {
+      if (!active || document.visibilityState !== 'visible') return;
+      await Promise.all([refreshOverview(), refreshJobs()]);
+      if (active) schedule();
+    }, 10000); };
+    schedule();
+    return () => { active = false; clearTimeout(timer); };
+  }, [reportTab, visible, hasActiveJobs, refreshOverview, refreshJobs]);
 
   async function openChargeDetail(chargeId: string) {
     if (!tenantId || !storeId) return;
+    const request = ++detailRequest.current;
     setSelectedChargeId(chargeId);
-    setDetailLoading(true);
-    setChargeDetail(null);
+    if (selectedChargeId !== chargeId) {
+      setDetailLoading(true);
+      setChargeDetail(null);
+    }
     try {
       const detail = await apiClient<ChargeDetailResponse>(
         `/payments/online/pix/charges/${chargeId}/reconciliation`,
         { tenantId, storeId },
       );
-      setChargeDetail(detail);
+      if (request === detailRequest.current) setChargeDetail(detail);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao carregar detalhes da cobrança');
+      if (request === detailRequest.current) setError(err instanceof Error ? err.message : 'Erro ao carregar detalhes da cobrança');
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
+  }
+
+  function closeChargeDetail() {
+    detailRequest.current++;
+    setSelectedChargeId(null);
+    setChargeDetail(null);
+    setDetailLoading(false);
   }
 
   async function handleSyncCharge(chargeId: string) {
@@ -320,7 +355,8 @@ function PixReconciliationPanelContent() {
       setImportMessage(`Cobrança consultada: ${res.providerStatus}. ${res.financialEvidenceRecorded
         ? res.settlementStatus==='reconciled'?'Liquidação conciliada com evidência do provedor.':'Evidências atualizadas; consulte o estado e eventuais pendências nos detalhes.'
         : 'Sem nova evidência financeira persistida.'}`);
-      setReloadSeq((s) => s + 1);
+      void refreshOverview(true);
+      void refreshJobs(true);
       if (selectedChargeId === chargeId) {
         await openChargeDetail(chargeId);
       }
@@ -354,7 +390,7 @@ function PixReconciliationPanelContent() {
       setRefundTarget(null);
       setRefundAmountReais('');
       setRefundReason('');
-      setReloadSeq((s) => s + 1);
+      void refreshOverview(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao solicitar estorno');
     } finally {
@@ -386,7 +422,7 @@ function PixReconciliationPanelContent() {
       );
       setExternalReportId('');
       setRawCsv('');
-      setReloadSeq((s) => s + 1);
+      void refreshOverview(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao importar CSV para auditoria');
     } finally {
@@ -407,7 +443,7 @@ function PixReconciliationPanelContent() {
           <CardTitle>Conciliação Pix Online (Gateway e Liquidações)</CardTitle>
           <CardDescription>
             Separação auditável entre venda reconhecida, comissão contratual, tarifa efetiva do
-            gateway, recebível líquido estimado, carteira liberada e estornos.
+            gateway, recebível antes das tarifas, carteira liberada e estornos.
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -443,12 +479,18 @@ function PixReconciliationPanelContent() {
           ))}
         </div>
 
-        {error && (
+        {(error || (!data && overview.error)) && (
           <div
             data-testid="pix-reconciliation-error"
             className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
           >
-            {error}
+            {error || overview.error}
+          </div>
+        )}
+        {((data && overview.error) || jobs.error) && (
+          <div role="status" data-testid="pix-refresh-warning" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span>Não foi possível atualizar agora. Os últimos dados disponíveis foram mantidos.</span>
+            <Button size="sm" variant="outline" onClick={() => { void refreshOverview(true); void refreshJobs(true); }}>Tentar atualizar</Button>
           </div>
         )}
         {importMessage && (
@@ -547,7 +589,7 @@ function PixReconciliationPanelContent() {
                 )}
               </div>
               <div className="rounded-lg border p-3">
-                <p className="text-xs text-muted-foreground">Recebível Estimado</p>
+                <p className="text-xs text-muted-foreground">Recebível antes das tarifas</p>
                 <p className="mt-1 text-lg font-semibold">
                   {formatCentsBRL(summary.totalEstimatedNetCents)}
                 </p>
@@ -642,7 +684,7 @@ function PixReconciliationPanelContent() {
                     <th className="px-3 py-2">Bruto</th>
                     <th className="px-3 py-2">Comissão</th>
                     <th className="px-3 py-2">Tarifa Gateway</th>
-                    <th className="px-3 py-2">Recebível Estimado</th>
+                    <th className="px-3 py-2">Recebível antes das tarifas</th>
                     <th className="px-3 py-2">Liberado MP</th>
                     <th className="px-3 py-2">Divergência</th>
                     <th className="px-3 py-2">Estornos</th>
@@ -832,7 +874,7 @@ function PixReconciliationPanelContent() {
         )}
 
         {activeTab==='statements' && reportDetail && <div className="space-y-2 rounded border p-3 text-sm">
-          <div className="flex justify-between"><h3>Linhas do demonstrativo (até 200)</h3><Button variant="outline" onClick={()=>setReportDetail(null)}>Fechar</Button></div>
+          <div className="flex justify-between"><h3>Linhas do demonstrativo (até 200)</h3><Button variant="outline" onClick={()=>{reportDetailRequest.current++;setReportDetail(null);}}>Fechar</Button></div>
           {reportDetail.lines.map(line=><p key={line.id}>{line.provider_charge_id ? `Pagamento ${line.provider_charge_id}`:'Linha sem vínculo nesta loja'} — {line.processing_status}{line.quarantine_reason?` (${line.quarantine_reason})`:''}</p>)}
         </div>}
         {activeTab === 'syncs' && (
@@ -897,7 +939,7 @@ function PixReconciliationPanelContent() {
             role="dialog"
             aria-label="Detalhes da cobrança Pix"
             className="fixed inset-0 z-50 flex justify-end bg-black/40"
-            onClick={() => setSelectedChargeId(null)}
+            onClick={closeChargeDetail}
           >
             <div
               className="h-full w-full max-w-lg overflow-y-auto bg-background p-6 shadow-xl space-y-5"
@@ -912,7 +954,7 @@ function PixReconciliationPanelContent() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => setSelectedChargeId(null)}
+                  onClick={closeChargeDetail}
                 >
                   Fechar
                 </Button>
@@ -957,7 +999,7 @@ function PixReconciliationPanelContent() {
                       </p>
                     </div>
                     <div className="rounded-lg border p-2.5">
-                      <span className="text-muted-foreground">Recebível Estimado</span>
+                      <span className="text-muted-foreground">Recebível antes das tarifas</span>
                       <p className="text-sm font-semibold">
                         {formatCentsBRL(chargeDetail.estimatedMerchantNetCents)}
                       </p>

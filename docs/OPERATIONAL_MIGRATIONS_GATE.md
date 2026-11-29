@@ -40,12 +40,12 @@ pnpm db:check-migrations -- --target=local
 
 ## 3. Estado Atual das Migrations no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`)
 
-Auditoria confirmada em 12/11/2026:
-- **Total de migrations no repositório:** 22
-- **Total de migrations aplicadas no DEV:** 22 (histórico de migrations sincronizado)
+Auditoria confirmada em 28/11/2026 após aplicação exclusiva e autorizada da #49:
+- **Total de migrations no repositório:** 49
+- **Total de migrations aplicadas no DEV:** 49 (histórico de migrations sincronizado)
 - **Total de migrations pendentes no DEV:** 0
 - **Drift / Migrations não rastreadas:** 0
-- **Status do Gate:** `[OK] STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (22/22).` (exit code `0`)
+- **Status do Gate:** histórico sincronizado **49/49**, exit code `0`. [Backup restaurado, teste na cópia e pós-validação](H6_MIGRATION49_DEV_20261128.md). Deploy e ativação financeira não executados.
 
 ### Histórico das últimas migrations promovidas ao DEV:
 1. `20261112010000_team_invitations_and_management.sql` (P3A — Gestão de Equipe, Convites e Proteção de Último Proprietário)

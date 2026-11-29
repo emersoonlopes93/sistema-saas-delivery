@@ -19,6 +19,8 @@ Referências oficiais consultadas em 28/11/2026:
 
 No painel Financeiro → Conciliação → Mercado Pago → Demonstrativos, selecionar período passado de até 31 dias e solicitar relatório oficial. A tarefa é gravada antes de qualquer chamada externa. O worker da API acorda a cada 15 segundos; seu estado reside no PostgreSQL. O navegador apenas acompanha o progresso. Reiniciar a API preserva a tarefa.
 
+Correção visual de 29/11/2026: o navegador revalida silenciosamente a cada dez segundos somente enquanto há tarefas ativas e a página está visível. Sem tarefas, atualiza após ações, retorno ao foco ou reconexão. Indicadores e formulários permanecem montados, com dados anteriores em falhas temporárias. [Comportamento e testes](H6_ATUALIZACAO_SILENCIOSA.md).
+
 Rotas autenticadas em `/payments/online/pix/reconciliation/reports`:
 
 - GET `/jobs`: tarefas e histórico, com FINANCE_VIEW.
@@ -49,7 +51,7 @@ A RPC legada de estorno manual recusa pedidos com cobranças online, inclusive a
 
 ## Migration, promoção e rollback
 
-Migration aditiva: `20261128194924_h6_release_report_and_settlement.sql` (#49). Não altera arquivos históricos. Cria fila, trilha, funções restritas ao service_role e campos financeiros adicionais. RLS permanece ativo e RPCs novas não ficam acessíveis a anon/authenticated. O DEV permanece com 48 migrations até autorização específica.
+Migration aditiva: `20261128194924_h6_release_report_and_settlement.sql` (#49). Não altera arquivos históricos. Cria fila, trilha, funções restritas ao service_role e campos financeiros adicionais. RLS permanece ativo e RPCs novas não ficam acessíveis a anon/authenticated. **Aplicada exclusivamente no Cloud DEV sob autorização específica em 28/11/2026: gate 49/49, backup restaurado e dados preservados.** [Evidências da aplicação](H6_MIGRATION49_DEV_20261128.md). Deploy e ativação financeira permanecem separados.
 
 SHA-256: `ff3ecba5ee68dd70590da49924169deb204d413ba384ec779892356fa3058c6c`.
 

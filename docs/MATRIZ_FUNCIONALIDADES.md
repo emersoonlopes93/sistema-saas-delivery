@@ -50,3 +50,7 @@
 # Nota de auditoria H6 (28/11/2026)
 
 Implementados na branch: evidência financeira da Payments API, fila durável de Release Report, conciliação de tarifa/liberação, deltas idempotentes da outbox, proteção de estorno legado e painel de demonstrativos. Migration #49 preparada e testada localmente; banco DEV intacto com 48 migrations. `application_fee` não representa comissão efetivamente liquidada. Homologação real e promoção remota permanecem gates independentes. Ver [operação H6](H6_CONCILIACAO_OPERACAO.md).
+
+Promoção de banco posterior, autorizada em 28/11/2026: **#49 aplicada no DEV, gate 49/49**, backup restaurado, RLS/grants/RPCs conferidos e dados financeiros preservados. Aplicação ainda sujeita ao gate de deploy; ledger e homologação real permanecem pendentes. [Registro](H6_MIGRATION49_DEV_20261128.md).
+
+Correção visual em 29/11/2026: conciliação com dados preservados em segundo plano, polling condicionado a tarefas/visibilidade, tratamento discreto de falhas e isolamento imediato de contexto. **Recebível antes das tarifas** substitui o rótulo estimado, com os mesmos cálculos. Oito testes de navegador aprovados. [Detalhes](H6_ATUALIZACAO_SILENCIOSA.md).

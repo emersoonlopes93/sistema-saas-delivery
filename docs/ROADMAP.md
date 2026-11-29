@@ -128,3 +128,7 @@ Toda mudança deve atualizar este roadmap, o status do projeto e documentação 
 # H6 — implementação técnica em 28/11/2026
 
 Fila de relatórios, recuperação com fencing, conciliação por responsável financeiro, integração com outbox canônica, deduplicação econômica e painel operacional implementados na branch da PR #53. Migration #49 preparada e validada em PostgreSQL 17.11 descartável; DEV mantém 48 migrations. Homologação externa H6 continua pendente, com gates separados para migration, publicação e posting. A aplicação não inventa taxa, liberação ou reversão da comissão da plataforma. Procedimento: [H6_CONCILIACAO_OPERACAO.md](H6_CONCILIACAO_OPERACAO.md).
+
+Atualização operacional em 28/11/2026: #49 aplicada exclusivamente no DEV após autorização, backup restaurado e teste na cópia. Gate **49/49**, sem alteração dos dados existentes. Deploy, ledger e homologação externa continuam separados. [Evidências](H6_MIGRATION49_DEV_20261128.md).
+
+29/11/2026: atualização silenciosa do painel, sem desmontar indicadores durante polling; tarefas ativas e visibilidade controlam o intervalo, respostas antigas são descartadas e o escopo de tenant/loja é isolado. Oito cenários de navegador aprovados. Sem mudança financeira, backend ou schema. [Correção visual H6](H6_ATUALIZACAO_SILENCIOSA.md).
