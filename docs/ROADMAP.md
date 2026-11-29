@@ -1,5 +1,9 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **H6 invalid_begin_date:** correção de datas e recuperação de rejeição implementadas e validadas localmente; migration #51 somente local, DEV permanece com 50 migrations. Aceitação real e deploy pendentes. [Detalhes](H6_INVALID_BEGIN_DATE_20261129.md).
+
+> **29/11/2026 — #50 implantada no banco DEV:** backup atualizado restaurado/testado, aplicação exclusiva e gate 50/50 aprovados. Sem deploy ou alteração financeira. [Evidências](H6_MIGRATION50_DEV_20261129.md). Esta atualização prevalece sobre registros históricos anteriores.
+
 > **H6 — integração real, 29/11/2026:** OAuth confirmou conta production e GET config/search/list HTTP 200; nenhuma tarefa ou relatório encontrado. Contrato corrigido: IDs separados, configuração assistida, technical_en/header_language, CSV com split e fuso da loja, preservando SWR. Migration #50 preparada e validada apenas em PostgreSQL 17.11 descartável; DEV segue com 49 migrations. Geração real, aplicação #50, deploy e homologação externa dependem de gates específicos. [Diagnóstico e procedimento](H6_RELEASE_REPORT_INTEGRACAO_REAL.md).
 
 ## Atualização vigente — 28/11/2026: H5 funcional homologado

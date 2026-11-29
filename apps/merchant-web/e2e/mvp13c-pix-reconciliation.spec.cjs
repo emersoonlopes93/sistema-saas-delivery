@@ -277,7 +277,7 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
       });
     }
 
-    if (parsed.pathname === '/api/payments/online/pix/reconciliation/reports/jobs') {
+    if (parsed.pathname === '/api/payments/online/pix/reconciliation/reports/jobs' || parsed.pathname.endsWith('/reports/jobs/rejected/retry')) {
       controls.jobsCalls++;
       if (controls.jobs) return controls.jobs(route);
       return route.fulfill({json:{enabled:true,jobs:[],events:[]}});
@@ -571,4 +571,17 @@ test('H6 real report setup requires merchant confirmation; unknown jobs never of
  await page.getByRole('button',{name:'Solicitar relatório oficial',exact:true}).click();
  await expect.poll(()=>requested).toEqual({fromDate:'2026-11-28',toDate:'2026-11-28'});
  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+});
+
+test('H6 rejeição comprovada permite autorização e preserva indicadores',async({page})=>{
+ const {controls}=await setupMockSession(page);let retryBody=null;
+ controls.jobs=route=>{
+  if(route.request().method()==='POST'){retryBody=route.request().postDataJSON();return route.fulfill({json:{queued:true}});}
+  return route.fulfill({json:{enabled:true,timezone:'America/Sao_Paulo',jobs:[{id:'rejected',status:'unknown',creation_outcome:'rejected',period_start:'2026-11-28T03:00:00Z',period_end:'2026-11-29T02:59:59Z',last_error:'report_create_failed',diagnostic:{stage:'create',officialCode:'invalid_begin_date',category:'validation',httpStatus:400}}],events:[]}});
+ };
+ await page.goto('/finance/reconciliation/gateways/mercadopago');await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+ await page.getByRole('button',{name:'Demonstrativos',exact:true}).click();
+ await expect(page.getByText('Geração rejeitada',{exact:true})).toBeVisible();await expect(page.getByText('Data inicial rejeitada pelo Mercado Pago. A solicitação não foi criada.')).toBeVisible();
+ page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Autorizar nova geração',exact:true}).click();
+ await expect.poll(()=>retryBody).toEqual({authorizeGeneration:true});await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
 });

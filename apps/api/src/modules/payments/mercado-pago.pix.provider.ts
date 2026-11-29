@@ -31,6 +31,20 @@ export function normalizeMercadoPagoDeviceSessionId(value: unknown): string | un
   return deviceSessionId;
 }
 
+/** Mercado Pago Release Report accepts UTC timestamps at second precision. */
+export function serializeReleaseReportInstant(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(value)) {
+    throw new Error('invalid_release_report_timestamp');
+  }
+  const day = value.slice(0, 10);
+  const calendar = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(calendar) || new Date(calendar).toISOString().slice(0, 10) !== day) throw new Error('invalid_release_report_timestamp');
+  const normalized = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+  const instant = Date.parse(normalized);
+  if (!Number.isFinite(instant)) throw new Error('invalid_release_report_timestamp');
+  return new Date(instant).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 export interface MercadoPagoProviderConfig {
   apiBaseUrl?: string;
   authBaseUrl?: string;
@@ -585,14 +599,22 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         },
       };
     }
+    let beginDate:string,endDate:string;
+    try {
+      beginDate=serializeReleaseReportInstant(request.beginDate);
+      endDate=serializeReleaseReportInstant(request.endDate);
+      if(Date.parse(endDate)<=Date.parse(beginDate)) throw new Error('invalid_range');
+    } catch {
+      return {ok:false,error:{code:'invalid_request',message:'Período do relatório inválido.',retryable:false}};
+    }
     const res = await this.requestJson<Record<string, any>>(
       'POST',
       '/v1/account/release_report',
       {
         token,
         body: {
-          begin_date: request.beginDate,
-          end_date: request.endDate,
+          begin_date: beginDate,
+          end_date: endDate,
         },
       },
     );

@@ -1,5 +1,9 @@
 # H6 — Contrato real do Release Report (29/11/2026)
 
+> **H6 invalid_begin_date:** correção de datas e recuperação de rejeição implementadas e validadas localmente; migration #51 somente local, DEV permanece com 50 migrations. Aceitação real e deploy pendentes. [Detalhes](H6_INVALID_BEGIN_DATE_20261129.md).
+
+> **Migration #50 aplicada no DEV em 29/11/2026:** backup novo restaurado em PostgreSQL 17.11, testes locais aprovados, aplicação exclusiva com exit 0 e gate final 50/50. Pedidos #94/#171 e job unknown preservados. [Relatório operacional](H6_MIGRATION50_DEV_20261129.md). Deploy não realizado. Esta atualização prevalece sobre os estados históricos abaixo.
+
 ## Diagnóstico real somente de leitura
 
 O proprietário executou scripts/h6-release-report-diagnose.cjs no container da API. A primeira tentativa falhou por caminho de módulos; as versões corrigidas suportam /app achatado e monorepo. Não houve refresh de token, geração, configuração ou escrita no banco.

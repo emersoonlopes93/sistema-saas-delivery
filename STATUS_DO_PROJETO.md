@@ -1,5 +1,9 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **H6 invalid_begin_date:** correção de datas e recuperação de rejeição implementadas e validadas localmente; migration #51 somente local, DEV permanece com 50 migrations. Aceitação real e deploy pendentes. [Detalhes](docs/H6_INVALID_BEGIN_DATE_20261129.md).
+
+> **Migration #50 aplicada no DEV em 29/11/2026:** backup novo restaurado em PostgreSQL 17.11, testes locais aprovados, aplicação exclusiva com exit 0 e gate final 50/50. Pedidos #94/#171 e job unknown preservados. [Relatório operacional](docs/H6_MIGRATION50_DEV_20261129.md). Deploy não realizado. Esta atualização prevalece sobre os estados históricos abaixo.
+
 > **H6 — integração real, 29/11/2026:** OAuth confirmou conta production e GET config/search/list HTTP 200; nenhuma tarefa ou relatório encontrado. Contrato corrigido: IDs separados, configuração assistida, technical_en/header_language, CSV com split e fuso da loja, preservando SWR. Migration #50 preparada e validada apenas em PostgreSQL 17.11 descartável; DEV segue com 49 migrations. Geração real, aplicação #50, deploy e homologação externa dependem de gates específicos. [Diagnóstico e procedimento](docs/H6_RELEASE_REPORT_INTEGRACAO_REAL.md).
 
 ## Atualização vigente — 28/11/2026: H5 funcional homologado

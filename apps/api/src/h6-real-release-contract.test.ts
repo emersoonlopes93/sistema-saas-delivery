@@ -144,3 +144,19 @@ test('H6 configuration writes require a matching version and preserve current ac
  await h.service.process('job','tenant','store');assert.equal(h.finishes.at(-1).p_status,'completed');
  assert.equal(h.ingestions[0].periodEnd,period.to);assert.equal(h.ingestions[0].lines[0].providerChargeId,null);
  }));
+
+ test('H6 envia datas UTC sem milissegundos no POST do Mercado Pago',async()=>{
+ const bodies:any[]=[];const p=new MercadoPagoPixProvider({fetchImpl:async(_url,init)=>{bodies.push(JSON.parse(String(init?.body)));return new Response(JSON.stringify({id:123,status:'pending'}),{status:202});}});
+ for(const [beginDate,endDate] of [['2026-11-28 03:00:00+00','2026-11-29 02:59:59.999+00'],['2026-11-28T00:00:00-03:00','2026-11-28T23:59:59.999-03:00'],[period.from,period.to]]){
+  const r=await p.createSettlementReport({reportType:'release_report',beginDate,endDate},{sellerAccessToken:'fixture'});assert.equal(r.ok,true);
+ }
+ for(const body of bodies)assert.deepEqual(body,{begin_date:'2026-11-28T03:00:00Z',end_date:'2026-11-29T02:59:59Z'});
+ const bad=await p.createSettlementReport({reportType:'release_report',beginDate:'2026-11-28',endDate:period.to},{sellerAccessToken:'fixture'});assert.equal(bad.ok,false);assert.equal(bodies.length,3);
+ });
+
+test('H6 rejeição conhecida não vira desconhecida em nova consulta do worker',()=>enabled(async()=>{
+ const h=harness({reports:[]});Object.assign(h.job,{status:'unknown',creation_outcome:'rejected',last_error:'report_create_failed',diagnostic:{stage:'create',httpStatus:400,officialCode:'invalid_begin_date',category:'validation',creationOutcome:'rejected'}});
+ await h.service.process('job','tenant','store');const finish=h.finishes.at(-1);
+ assert.equal(finish.p_status,'failed');assert.equal(finish.p_details.creationOutcome,'rejected');assert.equal(finish.p_details.diagnostic.officialCode,'invalid_begin_date');
+ assert.ok(h.requests.every(r=>r.method==='GET'&&!r.path.endsWith('/search')&&!r.path.endsWith('/list')));
+}));

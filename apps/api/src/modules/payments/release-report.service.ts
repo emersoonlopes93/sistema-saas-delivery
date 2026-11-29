@@ -91,7 +91,7 @@ export class ReleaseReportService implements OnModuleInit, OnModuleDestroy {
     const {data:job,error}=await this.db.from('payment_release_report_jobs').upsert({tenant_id:tenant,store_id:store,provider_account_id:a.id,receiving_account_id:a.external_account_id,
       period_start:new Date(start).toISOString(),period_end:new Date(end).toISOString(),period_timezone:timezone,creation_outcome:'not_submitted'},
       {onConflict:'tenant_id,store_id,provider_account_id,period_start,period_end',ignoreDuplicates:true}).select('id').maybeSingle();
-    if(error)throw new ServiceUnavailableException('Não foi possível agendar o relatório.');return {queued:true,jobId:job?.id??null};
+    if(error)throw new ServiceUnavailableException('Não foi possível agendar o relatório.');return {queued:Boolean(job),jobId:job?.id??null};
   }
   async retry(tenant:string,store:string,id:string,authorizeGeneration=false){
     if(!this.enabled())throw new ForbiddenException('Sincronização oficial desativada.');
@@ -101,9 +101,10 @@ export class ReleaseReportService implements OnModuleInit, OnModuleDestroy {
       const {error:retryError}=await this.db.rpc('retry_rejected_release_report_job',{p_id:id,p_tenant:tenant,p_store:store});
       if(retryError)throw new BadRequestException('Não há prova de rejeição anterior. Nova geração bloqueada.');return {queued:true};
     }
+    if(data.creation_outcome==='rejected' && !data.provider_task_id && !data.provider_report_id)return {queued:false,rejected:true};
     const status=data.status==='failed'?(data.provider_task_id?'processing':data.provider_report_id?'ready':'unknown'):data.status;
-    const {error:updateError}=await this.db.from('payment_release_report_jobs').update({next_attempt_at:new Date().toISOString(),attempts:0,status}).eq('id',id).eq('tenant_id',tenant).eq('store_id',store).is('lease_token',null);
-    if(updateError)throw new ServiceUnavailableException('Falha ao retomar consulta.');return {queued:true};
+    const {data:updated,error:updateError}=await this.db.from('payment_release_report_jobs').update({next_attempt_at:new Date().toISOString(),attempts:0,status}).eq('id',id).eq('tenant_id',tenant).eq('store_id',store).eq('status',data.status).eq('creation_outcome',data.creation_outcome).is('lease_token',null).select('id').maybeSingle();
+    if(updateError)throw new ServiceUnavailableException('Falha ao retomar consulta.');if(!updated)throw new ConflictException('O relatório está sendo processado ou mudou. Atualize e tente novamente.');return {queued:true};
   }
   async recover(){
     if(!this.enabled()||this.running)return;this.running=true;
@@ -143,6 +144,7 @@ export class ReleaseReportService implements OnModuleInit, OnModuleDestroy {
       const identity={accountId:j.receiving_account_id,beginDate:j.period_start,endDate:j.period_end,test:a.environment==='sandbox',...(!j.period_timezone?{legacyTimezone:timezone}:{})};
       stage='configuration';const config=await this.configuration(token);
       if(!this.enabled()){await finish(j.status);return;}
+      if(j.status!=='queued' && outcome==='rejected' && !j.provider_task_id && !j.provider_report_id){await finish('failed',{p_error:j.last_error??'report_create_failed'},j.diagnostic??reportFailure('create',{code:'integrity'},outcome));return;}
       if(j.status==='queued'){
         if(releaseConfigAssessment(config,timezone).status!=='configured')throw new ReportError({code:'configuration_required'});
         stage='create';outcome='unknown';await finish('submitting');

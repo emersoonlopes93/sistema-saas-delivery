@@ -50,8 +50,19 @@ const sql=text=>run(['exec','-i',name,'psql','-X','-q','-v','ON_ERROR_STOP=1','-
    BEGIN PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');RAISE EXCEPTION 'unknown_creation_repeated'; EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'creation_not_proven_rejected' THEN RAISE; END IF; END;
    INSERT INTO public.payment_release_report_jobs(id,tenant_id,store_id,provider_account_id,receiving_account_id,period_start,period_end,status,creation_outcome)
    VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','seller','2026-11-03','2026-11-04','failed','rejected');
+   UPDATE public.payment_release_report_jobs SET last_error='report_create_failed',diagnostic='{"stage":"create","creationOutcome":"rejected","httpStatus":400,"officialCode":"invalid_begin_date"}' WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
    PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');
+   BEGIN PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');RAISE EXCEPTION 'retry_not_idempotent'; EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'creation_not_proven_rejected' THEN RAISE; END IF; END;
    IF (SELECT status<>'queued' OR creation_outcome<>'not_submitted' FROM public.payment_release_report_jobs WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc') THEN RAISE EXCEPTION 'explicit_rejected_retry_failed'; END IF;
+   UPDATE public.payment_release_report_jobs SET status='submitting',creation_outcome='unknown',diagnostic=NULL WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+   UPDATE public.payment_release_report_jobs SET status='failed',creation_outcome='rejected',last_error='report_create_failed',diagnostic='{"stage":"create","creationOutcome":"rejected","httpStatus":400,"officialCode":"invalid_begin_date"}' WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+   UPDATE public.payment_release_report_jobs SET status='unknown',diagnostic='{"stage":"task_list","creationOutcome":"rejected"}' WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+   BEGIN PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','22222222-2222-4222-8222-222222222222','11111111-aaaa-4111-8111-000000000001');RAISE EXCEPTION 'cross_tenant_retry'; EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'creation_not_proven_rejected' THEN RAISE; END IF; END;
+   UPDATE public.payment_release_report_jobs SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '5 minutes' WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+   BEGIN PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');RAISE EXCEPTION 'active_lease_retry'; EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'creation_not_proven_rejected' THEN RAISE; END IF; END;
+   UPDATE public.payment_release_report_jobs SET lease_token=NULL,lease_until=NULL WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+   PERFORM public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');
+   IF NOT EXISTS(SELECT 1 FROM public.payment_release_report_job_events WHERE job_id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc' AND diagnostic->>'officialCode'='invalid_begin_date') THEN RAISE EXCEPTION 'rejection_history_lost'; END IF;
    IF NOT EXISTS(SELECT 1 FROM public.payment_release_report_job_events WHERE diagnostic->>'stage'='search') THEN RAISE EXCEPTION 'diagnostic_history_missing'; END IF;
   END $$;`);
   sql(`
@@ -102,6 +113,9 @@ const sql=text=>run(['exec','-i',name,'psql','-X','-q','-v','ON_ERROR_STOP=1','-
   `);
   const claims=await Promise.all(Array.from({length:6},()=>execAsync('docker',['exec',name,'psql','-X','-Atq','-U','supabase_admin','-d','audit','-c',"select public.claim_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');"])));
   if(claims.filter(c=>c.stdout.trim()).length!==1)throw Error('Concurrent report claims were not exclusive');
-  console.log('H6_DB_AUDIT_PASS PostgreSQL 17.11, 50 migrations, RLS, RBAC, V2 fencing, six concurrent claims, separate task/report IDs, guarded rejected retry, diagnostic history, known fees, economic deltas, legacy refund protection');
+  sql(`UPDATE public.payment_release_report_jobs SET status='failed',provider_task_id=NULL,provider_report_id=NULL,lease_token=NULL,lease_until=NULL,creation_outcome='rejected',last_error='report_create_failed',diagnostic='{"stage":"create","creationOutcome":"rejected","httpStatus":400}' WHERE id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';`);
+  const retries=await Promise.allSettled(Array.from({length:6},()=>execAsync('docker',['exec',name,'psql','-X','-Atq','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','audit','-c',"select public.retry_rejected_release_report_job('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001');"])));
+  if(retries.filter(r=>r.status==='fulfilled').length!==1)throw Error('Concurrent retries did not serialize');
+  console.log('H6_DB_AUDIT_PASS PostgreSQL 17.11, 51 migrations, RLS, RBAC, V2 fencing, six concurrent claims, separate task/report IDs, guarded rejected retry, diagnostic history, known fees, economic deltas, legacy refund protection');
  }finally{if(created)run(['rm','-f',name]);}
 })().catch(e=>{console.error(e.stderr?.toString()||e.message);process.exitCode=1;});

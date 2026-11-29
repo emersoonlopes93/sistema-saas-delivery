@@ -179,7 +179,7 @@ const RECON_TABS: Array<{ key: ReconTab; label: string }> = [
 
 const PAGE_LIMIT = 25;
 type ReportDiagnostic = {providerPeriod?:{from:string;to:string};periodNormalized?:boolean;stage:string;httpStatus:number|null;officialCode:string|null;category:string;recoverable:boolean;attemptedAt:string;creationOutcome:string};
-type ReportJobs = { enabled: boolean; timezone?:string; jobs: Array<{id:string;status:string;attempts?:number;period_start:string;period_end:string;period_timezone?:string|null;last_error:string|null;provider_task_id?:string|null;provider_report_id?:string|null;creation_outcome?:string;diagnostic?:ReportDiagnostic|null}>; events?:Array<{id:string;status:string;attempt:number;error_code:string|null;created_at:string;diagnostic?:ReportDiagnostic|null}> };
+type ReportJobs = { enabled: boolean; timezone?:string; jobs: Array<{id:string;status:string;attempts?:number;period_start:string;period_end:string;period_timezone?:string|null;last_error:string|null;provider_task_id?:string|null;provider_report_id?:string|null;creation_outcome?:string;diagnostic?:ReportDiagnostic|null}>; events?:Array<{id:string;job_id:string;status:string;attempt:number;error_code:string|null;created_at:string;diagnostic?:ReportDiagnostic|null}> };
 type ReportConfiguration = {status:string;enabled:boolean;timezone:string;version?:string;canPrepare?:boolean;sharedSettings?:boolean;missingColumns?:string[];issues?:string[]};
 const EMPTY_REPORT_JOBS: ReportJobs = { enabled: false, jobs: [] };
 
@@ -225,12 +225,12 @@ function ScopedPixReconciliationPanel() {
     if(!tenantId || !storeId) return;
     setSubmitting(true);setError(null);
     try {
-      await apiClient(`/payments/online/pix/reconciliation/reports/jobs${id?`/${id}/retry`:''}`,{
+      const result=await apiClient<{queued:boolean;rejected?:boolean}>(`/payments/online/pix/reconciliation/reports/jobs${id?`/${id}/retry`:''}`,{
         tenantId,storeId,method:'POST',...(!id?{body:JSON.stringify({fromDate:reportFrom,toDate:reportTo})}:authorizeGeneration?{body:JSON.stringify({authorizeGeneration:true})}:{}),
       });
       void refreshJobs(true);
       void refreshOverview(true);
-      setImportMessage(id&&!authorizeGeneration?'Consulta agendada. Nenhuma nova geração será enviada.':'Relatório agendado. O processamento continua automaticamente.');
+      setImportMessage(result.rejected?'Geração rejeitada. Autorize uma nova geração se desejar.':!result.queued?'Já existe uma solicitação para este período.':id&&!authorizeGeneration?'Consulta agendada. Nenhuma nova geração será enviada.':'Solicitação agendada para processamento.');
     } catch(err) {setError(err instanceof Error?err.message:'Falha ao agendar relatório.');}
     finally{setSubmitting(false);}
   }
@@ -857,14 +857,15 @@ function ScopedPixReconciliationPanel() {
           <p className="text-xs text-muted-foreground">Período passado de até 31 dias. O andamento é atualizado automaticamente.</p>
           {reportJobs.jobs.map(job=><div key={job.id} className="flex flex-wrap items-center justify-between gap-2 border-t py-2 text-sm">
             <span>{releaseReportDateLabel(job.period_start,job.period_timezone||'UTC')} – {releaseReportDateLabel(job.period_end,job.period_timezone||'UTC')}{!job.period_timezone&&<small className="block text-muted-foreground">UTC · período legado preservado</small>}</span>
-            <span>{({queued:'Agendado',submitting:'Solicitando',processing:'Gerando / sincronizando',ready:'Disponível',completed:'Processado',unknown:'Aguardando confirmação do provedor',failed:'Falha na sincronização'} as Record<string,string>)[job.status] ?? job.status}</span>
+            <span>{job.creation_outcome==='rejected'&&['failed','unknown'].includes(job.status)?'Geração rejeitada':(({queued:'Agendado',submitting:'Solicitando',processing:'Gerando / sincronizando',ready:'Disponível',completed:'Processado',unknown:'Aguardando confirmação do provedor',failed:'Falha na sincronização'} as Record<string,string>)[job.status] ?? job.status)}</span>
             {canManage && ['failed','unknown'].includes(job.status) && <Button variant="outline" disabled={!reportJobs.enabled || submitting} onClick={()=>void reportAction(job.id)}>Retomar consulta</Button>}
             {(job.provider_task_id||job.provider_report_id)&&<small className="w-full break-all text-muted-foreground">Task ID: {job.provider_task_id??'não confirmado'} · Report ID: {job.provider_report_id??'não confirmado'}</small>}
             {job.diagnostic?.periodNormalized&&job.diagnostic.providerPeriod&&<small className="w-full text-muted-foreground">Período confirmado pelo provedor: {releaseReportDateLabel(job.diagnostic.providerPeriod.from,reportJobs.timezone)} – {releaseReportDateLabel(job.diagnostic.providerPeriod.to,reportJobs.timezone)}</small>}
-            {job.diagnostic&&job.diagnostic.category!=='success'&&<div className="w-full text-xs text-muted-foreground">
+            {job.creation_outcome==='rejected'&&<p className="w-full text-xs">{(job.diagnostic?.officialCode==='invalid_begin_date'||(reportJobs.events??[]).some(e=>e.job_id===job.id&&e.diagnostic?.officialCode==='invalid_begin_date'))?'Data inicial rejeitada pelo Mercado Pago. A solicitação não foi criada.':'A geração foi rejeitada pelo Mercado Pago.'}</p>}
+            {job.diagnostic&&job.diagnostic.category!=='success'&&<details className="w-full text-xs text-muted-foreground"><summary>Detalhes técnicos</summary>
               Etapa: {job.diagnostic.stage} · {job.diagnostic.category}{job.diagnostic.httpStatus?` · HTTP ${job.diagnostic.httpStatus}`:''}{job.diagnostic.officialCode?` · ${job.diagnostic.officialCode}`:''}. {job.creation_outcome==='unknown'?'Criação não confirmada; uma nova geração automática está bloqueada.':''}
-            </div>}
-            {canManage&&job.status==='failed'&&['not_submitted','rejected'].includes(job.creation_outcome??'')&&<Button variant="outline" disabled={submitting||!reportJobs.enabled||configuration.data?.status!=='configured'} onClick={()=>{if(window.confirm('A tentativa anterior foi rejeitada ou não foi enviada. Autorizar uma nova geração para o mesmo período?'))void reportAction(job.id,true);}}>Autorizar nova geração</Button>}
+            </details>}
+            {canManage&&['failed','unknown'].includes(job.status)&&['not_submitted','rejected'].includes(job.creation_outcome??'')&&!job.provider_task_id&&!job.provider_report_id&&<Button variant="outline" disabled={submitting||!reportJobs.enabled||configuration.data?.status!=='configured'} onClick={()=>{if(window.confirm('A tentativa anterior foi rejeitada ou não foi enviada. Autorizar uma nova geração para o mesmo período?'))void reportAction(job.id,true);}}>Autorizar nova geração</Button>}
           </div>)}
         </section>}
         {(activeTab === 'overview' || activeTab === 'statements') && reports.length > 0 && (
