@@ -59,7 +59,7 @@ test('H6 provider paginates the official report search without treating report I
  assert.equal(seen.length,2);assert.ok(seen[1].includes('offset=100'));assert.ok(seen.every(url=>!url.includes('/task/')));
 });
 
-function harness(options:{csv?:string;reports?:any[];tasks?:any[];config?:any;configHttp?:number;identityHttp?:number;createHttp?:number;olderConflict?:boolean}={}){
+function harness(options:{task?:any;csv?:string;reports?:any[];tasks?:any[];config?:any;configHttp?:number;identityHttp?:number;createHttp?:number;olderConflict?:boolean}={}){
  const finishes:any[]=[],ingestions:any[]=[],requests:{path:string;method:string;body?:any}[]=[];
  let configuration=options.config===undefined?configured:options.config;
  const job={id:'job',tenant_id:'tenant',store_id:'store',provider_account_id:'account',receiving_account_id:'12',status:'unknown',creation_outcome:'unknown',period_start:period.from,period_end:period.to,period_timezone:'America/Sao_Paulo',attempts:1,lease_token:'lease'};
@@ -71,6 +71,7 @@ function harness(options:{csv?:string;reports?:any[];tasks?:any[];config?:any;co
    if(method!=='GET'){configuration=JSON.parse(String(init!.body));return new Response(JSON.stringify(configuration));}
    return new Response(JSON.stringify(configuration??{}),{status:options.configHttp??(configuration===null?404:200)});
   }
+  if(url.pathname.endsWith('/task/7'))return new Response(JSON.stringify(options.task??{}));
   if(url.pathname.endsWith('/search'))return new Response(JSON.stringify({paging:{total:(options.reports??[report]).length,limit:100,offset:0},results:options.reports??[report]}));
   if(url.pathname.endsWith('/list'))return new Response(JSON.stringify(options.tasks??[]));
   if(url.pathname.endsWith('/release.csv'))return new Response(options.csv??csv);
@@ -160,3 +161,25 @@ test('H6 rejeição conhecida não vira desconhecida em nova consulta do worker'
  assert.equal(finish.p_status,'failed');assert.equal(finish.p_details.creationOutcome,'rejected');assert.equal(finish.p_details.diagnostic.officialCode,'invalid_begin_date');
  assert.ok(h.requests.every(r=>r.method==='GET'&&!r.path.endsWith('/search')&&!r.path.endsWith('/list')));
 }));
+
+test('H6 resposta real reserva correlaciona usuário, conta interna, tarefa e arquivo sem alterar liquidação',()=>enabled(async()=>{
+ const task={id:7,user_id:12,account_id:55,sub_type:'release',report_type:'bank',is_reserve:true,is_test:false,currency_id:'BRL',format:'CSV',begin_date:period.from,end_date:'2026-11-29T02:59:59Z',status:'processed',report_id:900,file_name:'release.csv'};
+ const reserveReport={...report,user_id:12,account_id:55,model:'reserve'};
+ const h=harness({task,reports:[reserveReport],csv:csv.replace(';-0.04;3.75;', ';-0.24;3.75;')});Object.assign(h.job,{status:'processing',creation_outcome:'accepted',provider_task_id:'7'});
+ await h.service.process('job','tenant','store');assert.equal(h.finishes.at(-1).p_status,'completed');
+ assert.equal(h.finishes.at(-1).p_details.reportId,'900');assert.equal(h.ingestions[0].lines[0].recordType,'financial_adjustment');assert.equal(h.ingestions[0].lines[0].rawLine.reason,'reserve_report_requires_review');
+ assert.ok(h.requests.some(r=>r.path.endsWith('/task/7')));assert.ok(h.requests.some(r=>r.path.endsWith('/search')));assert.ok(h.requests.every(r=>r.method==='GET'));
+ for(const bad of [{...reserveReport,account_id:56},{...reserveReport,user_id:13},{...reserveReport,model:'release'},{...reserveReport,subtype:'account_money'},{...reserveReport,report_type:'other'},{...reserveReport,file_name:'other.csv'},{...reserveReport,currency_id:'USD'}]){
+  const mismatch=harness({task,reports:[bad]});Object.assign(mismatch.job,{status:'processing',creation_outcome:'accepted',provider_task_id:'7'});await mismatch.service.process('job','tenant','store');assert.equal(mismatch.ingestions.length,0);assert.ok(!mismatch.requests.some(r=>r.path.endsWith('/release.csv')));
+ }
+ const badModel=harness({task:{...task,model:'account_money'},reports:[reserveReport]});Object.assign(badModel.job,{status:'processing',provider_task_id:'7'});await badModel.service.process('job','tenant','store');assert.equal(badModel.ingestions.length,0);
+ const badTask=harness({task:{...task,user_id:13},reports:[reserveReport]});Object.assign(badTask.job,{status:'processing',provider_task_id:'7'});await badTask.service.process('job','tenant','store');assert.equal(badTask.ingestions.length,0);
+}));
+
+test('H6 CSV sanitizado de reserva reproduz cabeçalhos e valores observados da cobrança',()=>{
+ const fixture=[
+ 'DATE;TRANSACTION_APPROVAL_DATE;SOURCE_ID;RECORD_TYPE;EXTERNAL_REFERENCE;DESCRIPTION;CURRENCY;NET_CREDIT_AMOUNT;NET_DEBIT_AMOUNT;GROSS_AMOUNT;MP_FEE_AMOUNT;SELLER_AMOUNT;PAYMENT_METHOD;PAYMENT_METHOD_TYPE;APPLICATION_ID;USER_ID',
+ '2026-11-28T06:19:14.000-03:00;2026-11-28T06:19:13.000-03:00;p94;release;order94;payment;BRL;3.75;0.00;3.99;-0.24;0.00;pix;bank_transfer;app;12'
+ ].join('\n');
+ const [line]=parseMercadoPagoReleaseReportCsv(fixture,'GMT-03');assert.equal(line.grossCents,399);assert.equal(line.gatewayFeeCents,24);assert.equal(line.settledMerchantNetCents,375);assert.equal(line.sellerAmountCents,0);assert.equal(line.settledPlatformCommissionCents,null);
+});

@@ -1,5 +1,9 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **30/11/2026 — Release Report real:** tarefa e arquivo correlacionados; CSV de reserva contém a cobrança #94, com MP_FEE_AMOUNT 24 centavos versus tarifa 4 comprovada pela Payments API. Correção encaminha reserva à quarentena; conciliação automática e semântica financeira ainda dependem de homologação. [Diagnóstico](docs/H6_RELEASE_REPORT_RESERVA_REAL_20261130.md).
+
+> **Migration #51 aplicada no DEV em 29/11/2026:** backup novo restaurado e testado; aplicação exclusiva e gate final 51/51 aprovados. Pedidos #94 e #171 e ambos os jobs preservados. [Relatório operacional](docs/H6_MIGRATION51_DEV_20261129.md). Deploy não realizado; este registro prevalece sobre estados anteriores.
+
 > **H6 invalid_begin_date:** correção de datas e recuperação de rejeição implementadas e validadas localmente; migration #51 somente local, DEV permanece com 50 migrations. Aceitação real e deploy pendentes. [Detalhes](docs/H6_INVALID_BEGIN_DATE_20261129.md).
 
 > **Migration #50 aplicada no DEV em 29/11/2026:** backup novo restaurado em PostgreSQL 17.11, testes locais aprovados, aplicação exclusiva com exit 0 e gate final 50/50. Pedidos #94/#171 e job unknown preservados. [Relatório operacional](docs/H6_MIGRATION50_DEV_20261129.md). Deploy não realizado. Esta atualização prevalece sobre os estados históricos abaixo.

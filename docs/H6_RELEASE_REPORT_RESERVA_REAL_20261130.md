@@ -1,0 +1,19 @@
+# H6 — Consulta e CSV real de relatório de reserva
+
+Diagnóstico de leitura realizado no container da API com OAuth da conta associada ao job e7e837db-8694-4a80-8d41-ce67c79a545b. Não houve POST de geração, importação manual ou alteração financeira durante o diagnóstico.
+
+GET /users/me confirmou o proprietário e ambiente production. GET task/893560875 retornou 200, processed, Report ID 69420430, subtype release, report_type bank, is_reserve true, BRL, CSV, is_test false, início 2026-11-28T03:00:00Z e fim 2026-11-29T02:59:59Z (999 ms antes do fim persistido). O user_id corresponde à identidade OAuth; account_id é outro identificador. O validador anterior exigia account_id igual ao user_id e exigia report_type release, causando task_integrity.
+
+GET list e search retornaram 200. O relatório associado ao Report ID apresentou o mesmo user_id, account_id interno, período e nome de arquivo da tarefa; search informou sub_type release e model reserve, com metadata generation_model reserve. A documentação oficial distingue user_id proprietário e account_id associado. Os filtros anteriores por account_id com o ID do usuário poderiam ocultar este relatório.
+
+GET autenticado do arquivo correlacionado retornou 200, 1.396 bytes UTF-8, separador ponto e vírgula, 16 cabeçalhos e sete linhas. O parser atual aceitou o CSV; contagens: um initial_available_balance, dois release, três financial_adjustment e um total. A cobrança #94 aparece uma vez: bruto 399, MP_FEE_AMOUNT 24, NET_CREDIT_AMOUNT 375 e SELLER_AMOUNT 0 centavos. Payments API já havia comprovado tarifa de 4 centavos. A diferença não foi explicada: não interpretar SELLER_AMOUNT como comissão da plataforma ou os 24 centavos como tarifa efetiva da cobrança.
+
+O adapter passou a validar o proprietário pelo user_id autenticado e exige account_id interno presente; o worker correlaciona a tarefa ao relatório por Report ID, conta interna, usuário, período, ambiente e arquivo, rejeitando divergências ou múltiplos candidatos. Sem evidência suficiente, permanece bloqueado. Para a combinação real is_reserve=true/report_type=bank/model=reserve, as linhas vinculadas são classificadas como financial_adjustment e seguem à quarentena, com chave separada e motivo reserve_report_requires_review. Não atualizam tarifa, comissão ou líquido definitivos. A confirmação da semântica financeira desse modelo ainda é necessária. Não é uma homologação financeira completa do Release Report.
+
+O teste usa fixture sintética sanitizada baseada nos campos e valores da cobrança autorizada; o CSV real não foi salvo nem publicado. As migrations remotas permanecem 51/51. Deploy e retomada do job real permanecem etapas separadas, não executadas nesta entrega. O worker ainda publicado mantém o bloqueio task_integrity até publicação autorizada. O job histórico não foi alterado manualmente.
+
+Fontes: https://www.mercadopago.com.br/developers/pt/reference/releases-report/search-task/get ; https://www.mercadopago.com.br/developers/pt/reference/releases-report/search-report/get ; https://www.mercadopago.com.br/developers/pt/docs/reports/released-money/report-fields.
+
+Na leitura posterior, o worker publicado atingiu 12 tentativas e o job passou a failed/accepted com o mesmo Task ID. Nenhuma atualização manual foi feita. Após deploy autorizado, usar Retomar consulta para processar a tarefa existente; não gerar novo relatório. Linhas de reserva permanecerão em quarentena.
+
+Validação local: instalação com lockfile congelado, build do monorepo, suíte de testes e teste focalizado do contrato passaram. A auditoria em PostgreSQL 17.11 descartável aplicou 51 migrations e verificou que a quarentena é idempotente e preserva a cobrança sintética. O E2E completo com API, banco, simulador e navegador passou. Estes resultados não comprovam a ingestão do arquivo real no ambiente remoto.

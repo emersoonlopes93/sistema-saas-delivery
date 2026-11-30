@@ -126,7 +126,7 @@ export interface MercadoPagoNormalizedChargeDetails {
 
 type MercadoPagoApiResult<T> =
   | { ok: true; value: T }
-  | { ok: false; error: ProviderError & { httpStatus?: number; causeCodes?: string[]; officialCode?: string; transportKind?: string } };
+  | { ok: false; error: ProviderError & { httpStatus?: number; causeCodes?: string[]; officialCode?: string; transportKind?: string; integrityChecks?: string[] } };
 
 export function mercadoPagoPixExpiresAt(expiresInSeconds = 35 * 60): string {
   // Keep a buffer above the provider's 30-minute minimum for validation and transport.
@@ -665,8 +665,18 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     if (!res.ok) return res;
     const rawStatus = String(res.value.status ?? 'pending').toLowerCase();
     const identity = context?.reportIdentity;
-    if (identity && (String(res.value.id)!==taskId || !matchesReleaseIdentity(res.value,identity,'task'))) {
-      return { ok:false,error:{code:'invalid_request',message:'Identidade do relatório incompatível.',retryable:false} };
+    if (identity && (String(res.value.id)!==taskId || !matchesReleaseIdentity(res.value,identity,'task',undefined,res.value.is_reserve===true))) {
+      const row=res.value, issues:string[]=[];
+      if(String(row.id)!==taskId)issues.push('task_id');
+      if(row.user_id!=null ? String(row.user_id)!==identity.accountId : String(row.account_id)!==identity.accountId)issues.push('owner');
+      if(row.account_id==null)issues.push('account_missing');
+      if(row.currency_id!=='BRL')issues.push('currency');
+      if(String(row.format).toUpperCase()!=='CSV')issues.push('format');
+      if(row.is_test!==identity.test)issues.push('environment');
+      if(Math.abs(Date.parse(row.begin_date)-Date.parse(identity.beginDate))>=1000 || !Number.isFinite(Date.parse(row.begin_date)))issues.push('begin_date');
+      if(Math.abs(Date.parse(row.end_date)-Date.parse(identity.endDate))>1000 || !Number.isFinite(Date.parse(row.end_date)))issues.push('end_date');
+      if(!issues.length)issues.push('report_type_or_period');
+      return { ok:false,error:{code:'invalid_request',message:'Identidade do relatório incompatível.',retryable:false,integrityChecks:issues} };
     }
     const status: SettlementReportTask['status'] =
       rawStatus === 'ready' || rawStatus === 'generated' || rawStatus === 'completed' || rawStatus === 'processed'
@@ -683,6 +693,8 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         status,
         reportId: res.value.report_id == null ? null : String(res.value.report_id),
         providerStatus: rawStatus,
+        reportAccountId: res.value.account_id == null ? undefined : String(res.value.account_id),
+        isReserve: res.value.is_reserve === true,
         beginDate: res.value.begin_date,
         endDate: res.value.end_date,
         fileName: typeof res.value.file_name === 'string' ? res.value.file_name : null,

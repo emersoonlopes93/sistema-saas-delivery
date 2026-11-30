@@ -1,5 +1,7 @@
 # H6 — Conciliação e Release Report
 
+> **30/11/2026 — Release Report real:** tarefa e arquivo correlacionados; CSV de reserva contém a cobrança #94, com MP_FEE_AMOUNT 24 centavos versus tarifa 4 comprovada pela Payments API. Correção encaminha reserva à quarentena; conciliação automática e semântica financeira ainda dependem de homologação. [Diagnóstico](H6_RELEASE_REPORT_RESERVA_REAL_20261130.md).
+
 Implementação na branch `fix/mercadopago-production-payment-readiness`, sobre `e5843c0c`. Homologação real continua independente. Pedido #94 e pedido #171 não foram alterados por esta entrega.
 
 ## Fluxos e evidências

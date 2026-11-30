@@ -154,22 +154,25 @@ export class ReleaseReportService implements OnModuleInit, OnModuleDestroy {
         outcome='accepted';if(created.value.reportId)details.reportId=created.value.reportId;
         await finish('processing',{p_task:created.value.taskId},reportFailure(stage,{code:'accepted'},outcome));return;
       }
-      let fileName:string|null=null,reportId:string|null=j.provider_report_id??null;
+      let fileName:string|null=null,reportId:string|null=j.provider_report_id??null,linkedAccount:string|undefined,taskFile:string|null=null,isReserve=false;
       if(j.provider_task_id){
         stage='task';const task=resultValue(await mp.getSettlementReportTask(j.provider_task_id,{sellerAccessToken:token,reportIdentity:identity}));
         outcome='accepted';
         if(reportId&&task.reportId&&reportId!==task.reportId)throw new ReportError({code:'identity_mismatch'});
         if(task.beginDate&&task.endDate)rememberPeriod(task.beginDate,task.endDate);
+        linkedAccount=task.reportAccountId;isReserve=task.isReserve===true;taskFile=task.fileName??null;
         if(task.reportId)reportId=task.reportId;details.reportStatus=task.providerStatus??task.status;if(reportId)details.reportId=reportId;
         if(task.status==='failed'){await finish('failed',{p_error:'provider_generation_failed'},reportFailure(stage,{code:'generation_failed'},outcome));return;}
-        if(task.status!=='ready'){await finish('processing');return;}fileName=task.fileName??null;
+        if(task.status!=='ready'){await finish('processing');return;}
+        if(!linkedAccount || !reportId)throw new ReportError({code:'task_metadata_incomplete'});
       }
       if(!fileName){
-        stage='search';const rows=resultValue(await mp.searchReleaseReports(j.period_start,j.period_end,token,j.receiving_account_id));
-        const matches=[...new Map(rows.filter((r:any)=>matchesReleaseIdentity(r,identity,'report')&&r.status==='enabled'&&r.file_name&&(!reportId||String(r.id)===reportId)).map((r:any)=>[`${r.id}:${r.file_name}`,r])).values()] as any[];
+        stage='search';const rows=resultValue(await mp.searchReleaseReports(j.period_start,j.period_end,token));
+        const matches=[...new Map(rows.filter((r:any)=>matchesReleaseIdentity(r,identity,'report',linkedAccount,isReserve)&&r.status==='enabled'&&r.file_name&&(!reportId||String(r.id)===reportId)&&(!taskFile||r.file_name===taskFile)).map((r:any)=>[`${r.id}:${r.file_name}`,r])).values()] as any[];
         if(matches.length>1)throw new ReportError({code:'ambiguous_report'});
         if(matches.length===1){outcome='accepted';rememberPeriod(matches[0].begin_date,matches[0].end_date);fileName=String(matches[0].file_name);details.reportId=String(matches[0].id);details.reportStatus=matches[0].status;}
         else{
+          if(j.provider_task_id)throw new ReportError({code:'linked_report_not_found'});
           stage='task_list';const tasks=resultValue(await mp.listReleaseReportTasks(token));
           if(!Array.isArray(tasks)||tasks.length>10000)throw new ReportError({code:'invalid_task_list'});
           const candidates=tasks.filter(r=>matchesReleaseIdentity(r,identity,'task'));
@@ -193,7 +196,7 @@ export class ReleaseReportService implements OnModuleInit, OnModuleDestroy {
         if(!owned)return {...line,lineKey:`unlinked:${createHash('sha256').update(line.lineKey).digest('hex')}`,providerChargeId:null,externalReference:null,grossCents:null,gatewayFeeCents:null,settledPlatformCommissionCents:null,settledMerchantNetCents:null,refundedCents:null,rawLine:{reason:'not_linked_to_this_store_or_period'}};
         const older=charge.financial_observed_at&&instant<=Date.parse(charge.financial_observed_at);
         const conflict=older&&((charge.gateway_fee_cents!=null&&line.gatewayFeeCents!=null&&charge.gateway_fee_cents!==line.gatewayFeeCents)||(charge.settled_merchant_net_cents!=null&&line.settledMerchantNetCents!=null&&charge.settled_merchant_net_cents!==line.settledMerchantNetCents));
-        return {...line,settledPlatformCommissionCents:null,...(conflict?{recordType:'financial_adjustment',rawLine:{...line.rawLine,reason:'conflicts_with_newer_payment_api'}}:{})};
+        return {...line,...(isReserve?{lineKey:`reserve:${createHash('sha256').update(line.lineKey).digest('hex')}`}:{ }),settledPlatformCommissionCents:null,...(isReserve?{recordType:'financial_adjustment',rawLine:{...line.rawLine,reason:'reserve_report_requires_review'}}:conflict?{recordType:'financial_adjustment',rawLine:{...line.rawLine,reason:'conflicts_with_newer_payment_api'}}:{})};
       });
       stage='ingest';
       const result=await this.reconciliation.ingestSettlementReport(tenant,store,{providerCode:'mercado_pago',reportType:'release_report',sourceOrigin:'provider_api_async_task',

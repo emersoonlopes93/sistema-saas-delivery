@@ -21,8 +21,8 @@ const sql=text=>run(['exec','-i',name,'psql','-X','-q','-v','ON_ERROR_STOP=1','-
   sql(`
    INSERT INTO public.tenants(id,name,slug) VALUES('11111111-1111-4111-8111-111111111111','H6','h6');
    INSERT INTO public.stores(id,tenant_id,name,slug) VALUES('11111111-aaaa-4111-8111-000000000001','11111111-1111-4111-8111-111111111111','H6','h6');
-   INSERT INTO public.payment_provider_accounts(id,tenant_id,store_id,provider_code,environment,external_account_id)
-   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','mercado_pago','production','seller');
+   INSERT INTO public.payment_provider_accounts(id,tenant_id,store_id,provider_code,environment,external_account_id,auth_status)
+   VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','mercado_pago','production','seller','authorized');
    INSERT INTO public.payment_release_report_jobs(id,tenant_id,store_id,provider_account_id,receiving_account_id,period_start,period_end)
    VALUES('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','seller','2026-11-01','2026-11-02');
    DO $$ DECLARE j jsonb; t uuid; BEGIN
@@ -108,6 +108,15 @@ const sql=text=>run(['exec','-i',name,'psql','-X','-q','-v','ON_ERROR_STOP=1','-
     IF EXISTS(SELECT 1 FROM public.finance_ledger_outbox WHERE char_length(origin_entity_id)>160 OR char_length(payload_json->>'p_origin_entity_id')>160 OR char_length(payload_json->>'p_reference')>160) THEN RAISE EXCEPTION 'ledger_reference_contract_exceeded'; END IF;
     IF (SELECT sum((payload_json->>'p_amount_cents')::int * CASE WHEN entry_kind='expense_payment' THEN 1 ELSE -1 END) FROM public.finance_ledger_outbox WHERE origin_domain='pix_charge_fee')<>50 THEN RAISE EXCEPTION 'fee_delta_duplicate'; END IF;
     IF (SELECT sum((payload_json->>'p_amount_cents')::int * CASE WHEN payload_json->>'p_from_account_id'='aaaaaaaa-0000-4000-8000-000000000002' THEN -1 ELSE 1 END) FROM public.finance_ledger_outbox WHERE origin_domain='pix_charge_release')<>369 THEN RAISE EXCEPTION 'release_delta_duplicate'; END IF;
+   END $$;
+   DO $$ DECLARE r jsonb; rid uuid; first_result jsonb; second_result jsonb; before_hash text; after_hash text; BEGIN
+    SELECT md5(to_jsonb(c)::text) INTO before_hash FROM public.payment_charges c WHERE id='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    r:=public.begin_pix_settlement_report_ingestion('11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','mercado_pago','reserve-fixture',repeat('f',64),'release_report','provider_api_async_task','seller','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','2026-11-28T03:00:00Z','2026-11-29T02:59:59Z',1);
+    rid:=(r->>'reportId')::uuid;
+    first_result:=public.ingest_pix_settlement_report_line(rid,'11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','mercado_pago','reserve:synthetic',repeat('e',64),'financial_adjustment','synthetic-h6',NULL,399,24,NULL,375,0,'2026-11-28T09:19:14Z','{"reason":"reserve_report_requires_review"}');
+    second_result:=public.ingest_pix_settlement_report_line(rid,'11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','mercado_pago','reserve:synthetic',repeat('e',64),'financial_adjustment','synthetic-h6',NULL,399,24,NULL,375,0,'2026-11-28T09:19:14Z','{"reason":"reserve_report_requires_review"}');
+    SELECT md5(to_jsonb(c)::text) INTO after_hash FROM public.payment_charges c WHERE id='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    IF first_result->>'status'<>'quarantined' OR second_result->>'status'<>'ignored_duplicate' OR before_hash<>after_hash THEN RAISE EXCEPTION 'reserve_quarantine_failed'; END IF;
    END $$;
    UPDATE public.payment_release_report_jobs SET status='processing',provider_task_id='123',next_attempt_at=now(),lease_token=NULL,lease_until=NULL;
   `);
