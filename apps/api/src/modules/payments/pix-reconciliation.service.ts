@@ -474,32 +474,20 @@ export class PixReconciliationService {
     }
 
     const reportIds = (reports || []).map((r: any) => r.id).filter(Boolean);
-    const linesByReport = new Map<string, { persisted: number; reconciled: number; quarantined: number; skipped: number; conflicting: number; duplicate: number }>();
+    const linesByReport = await this.aggregateReportLineCounts(tenantId, storeId, reportIds);
     const jobByReport = new Map<string, { providerReportId: string | null; providerTaskId: string | null }>();
 
     if (reportIds.length > 0) {
-      const linesChain: any = this.db
-        .from('payment_settlement_report_lines')
-        .select('report_id, processing_status');
-      if (typeof linesChain?.in === 'function') {
-        const { data: repLines } = await linesChain.in('report_id', reportIds);
-        for (const l of repLines || []) {
-          const acc = linesByReport.get(l.report_id) ?? { persisted: 0, reconciled: 0, quarantined: 0, skipped: 0, conflicting: 0, duplicate: 0 };
-          acc.persisted++;
-          if (l.processing_status === 'reconciled') acc.reconciled++;
-          else if (l.processing_status === 'quarantined') acc.quarantined++;
-          else if (l.processing_status === 'skipped_non_charge') acc.skipped++;
-          else if (l.processing_status === 'conflicting_duplicate') acc.conflicting++;
-          else if (l.processing_status === 'ignored_duplicate') acc.duplicate++;
-          linesByReport.set(l.report_id, acc);
-        }
-      }
-
       const jobsChain: any = this.db
         .from('payment_release_report_jobs')
-        .select('report_id, provider_report_id, provider_task_id');
+        .select('report_id, provider_report_id, provider_task_id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId);
       if (typeof jobsChain?.in === 'function') {
-        const { data: repJobs } = await jobsChain.in('report_id', reportIds);
+        const { data: repJobs, error: jobsErr } = await jobsChain.in('report_id', reportIds);
+        if (jobsErr) {
+          throw new InternalServerErrorException('Falha ao consultar metadados dos demonstrativos: ' + jobsErr.message);
+        }
         for (const j of repJobs || []) {
           if (j.report_id && !jobByReport.has(j.report_id)) {
             jobByReport.set(j.report_id, {
@@ -514,31 +502,7 @@ export class PixReconciliationService {
     const enrichedReports = (reports || []).map((rep: any) => {
       const counts = linesByReport.get(rep.id);
       const jobMeta = jobByReport.get(rep.id);
-      const totalRows = Number(rep.total_rows ?? 0);
-      if (!counts) {
-        return {
-          ...rep,
-          provider_report_id: jobMeta?.providerReportId ?? null,
-          provider_task_id: jobMeta?.providerTaskId ?? null,
-          skipped_rows: 0,
-          conflicting_rows: 0,
-          rejected_rows: 0,
-        };
-      }
-      const unpersistedDuplicates = Math.max(0, totalRows - counts.persisted);
-      const duplicateRows = Math.max(Number(rep.duplicate_rows ?? 0), counts.duplicate, unpersistedDuplicates);
-      return {
-        ...rep,
-        provider_report_id: jobMeta?.providerReportId ?? null,
-        provider_task_id: jobMeta?.providerTaskId ?? null,
-        total_rows: totalRows,
-        reconciled_rows: counts.reconciled,
-        quarantined_rows: counts.quarantined,
-        skipped_rows: counts.skipped,
-        conflicting_rows: counts.conflicting,
-        duplicate_rows: duplicateRows,
-        rejected_rows: 0,
-      };
+      return this.formatReportSummary(rep, counts, jobMeta);
     });
 
     return {
@@ -718,14 +682,6 @@ export class PixReconciliationService {
       if (finErr) {
         throw new Error(finErr.message);
       }
-      if (lineCounts.duplicateRows > 0) {
-        await this.db
-          .from('payment_settlement_reports')
-          .update({ duplicate_rows: lineCounts.duplicateRows })
-          .eq('id', reportId)
-          .eq('tenant_id', tenantId)
-          .eq('store_id', storeId);
-      }
       return {
         ...finRes,
         totalRows: parsedLines.length,
@@ -735,6 +691,7 @@ export class PixReconciliationService {
         duplicateRows: Math.max(Number((finRes as any)?.duplicateRows ?? 0), lineCounts.duplicateRows),
         conflictingRows: lineCounts.conflictingRows,
         rejectedRows: lineCounts.rejectedRows,
+        unclassifiedRows: 0,
       };
     } catch (err) {
       await this.db.rpc('finalize_pix_settlement_report', {
@@ -750,35 +707,152 @@ export class PixReconciliationService {
     }
   }
 
+  private async aggregateReportLineCounts(
+    tenantId: string,
+    storeId: string,
+    reportIds: string[],
+  ) {
+    const linesByReport = new Map<
+      string,
+      { persisted: number; reconciled: number; quarantined: number; skipped: number; conflicting: number; duplicate: number }
+    >();
+    if (reportIds.length === 0) {
+      return linesByReport;
+    }
+
+    const pageSize = 1000;
+    let offset = 0;
+
+    while (true) {
+      const baseChain: any = this.db
+        .from('payment_settlement_report_lines')
+        .select('report_id, processing_status')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId);
+
+      if (typeof baseChain?.in !== 'function') {
+        break;
+      }
+
+      let query = baseChain.in('report_id', reportIds);
+      const supportsPagination = typeof query?.range === 'function';
+      if (typeof query?.order === 'function') {
+        query = query.order('id', { ascending: true });
+      }
+      if (supportsPagination) {
+        query = query.range(offset, offset + pageSize - 1);
+      }
+
+      const { data: repLines, error: linesErr } = await query;
+      if (linesErr) {
+        throw new InternalServerErrorException('Falha ao agregar linhas dos demonstrativos: ' + linesErr.message);
+      }
+
+      const batch = repLines || [];
+      for (const l of batch) {
+        const acc = linesByReport.get(l.report_id) ?? {
+          persisted: 0,
+          reconciled: 0,
+          quarantined: 0,
+          skipped: 0,
+          conflicting: 0,
+          duplicate: 0,
+        };
+        acc.persisted++;
+        if (l.processing_status === 'reconciled') acc.reconciled++;
+        else if (l.processing_status === 'quarantined') acc.quarantined++;
+        else if (l.processing_status === 'skipped_non_charge') acc.skipped++;
+        else if (l.processing_status === 'conflicting_duplicate') acc.conflicting++;
+        else if (l.processing_status === 'ignored_duplicate') acc.duplicate++;
+        linesByReport.set(l.report_id, acc);
+      }
+
+      if (!supportsPagination || batch.length < pageSize) {
+        break;
+      }
+      offset += pageSize;
+    }
+
+    return linesByReport;
+  }
+
+  private formatReportSummary(
+    rep: any,
+    counts: { persisted: number; reconciled: number; quarantined: number; skipped: number; conflicting: number; duplicate: number } | undefined,
+    jobMeta?: { providerReportId: string | null; providerTaskId: string | null },
+  ) {
+    const totalRows = Number(rep.total_rows ?? 0);
+    const storedDuplicates = Number(rep.duplicate_rows ?? 0);
+    if (!counts) {
+      return {
+        ...rep,
+        provider_report_id: jobMeta?.providerReportId ?? null,
+        provider_task_id: jobMeta?.providerTaskId ?? null,
+        skipped_rows: 0,
+        conflicting_rows: 0,
+        rejected_rows: 0,
+        unclassified_rows: Math.max(0, totalRows - Number(rep.reconciled_rows ?? 0) - Number(rep.quarantined_rows ?? 0) - storedDuplicates),
+      };
+    }
+
+    const provenDuplicates = Math.max(storedDuplicates, counts.duplicate);
+    const unpersistedStoredDuplicates = Math.max(0, storedDuplicates - counts.duplicate);
+    const unclassifiedRows = Math.max(0, totalRows - counts.persisted - unpersistedStoredDuplicates);
+
+    return {
+      ...rep,
+      provider_report_id: jobMeta?.providerReportId ?? null,
+      provider_task_id: jobMeta?.providerTaskId ?? null,
+      total_rows: totalRows,
+      persisted_rows: counts.persisted,
+      reconciled_rows: counts.reconciled,
+      quarantined_rows: counts.quarantined,
+      skipped_rows: counts.skipped,
+      conflicting_rows: counts.conflicting,
+      duplicate_rows: provenDuplicates,
+      rejected_rows: 0,
+      unclassified_rows: unclassifiedRows,
+    };
+  }
+
   async getReportDetails(tenantId:string,storeId:string,id:string) {
     const {data:report,error}=await this.db.from('payment_settlement_reports').select('id,external_report_id,source_origin,status,period_start,period_end,total_rows,reconciled_rows,quarantined_rows,duplicate_rows,created_at,completed_at')
       .eq('tenant_id',tenantId).eq('store_id',storeId).eq('id',id).maybeSingle();
     if(error || !report) throw new NotFoundException('Relatório não encontrado nesta loja.');
+    const countsByReport = await this.aggregateReportLineCounts(tenantId, storeId, [id]);
     const {data:lines,error:lineError}=await this.db.from('payment_settlement_report_lines')
       .select('id,line_key,record_type,provider_charge_id,external_reference,charge_id,processing_status,quarantine_reason,gross_cents,gateway_fee_cents,settled_platform_commission_cents,settled_merchant_net_cents,settled_at,raw_line')
       .eq('tenant_id',tenantId).eq('store_id',storeId).eq('report_id',id).order('created_at').limit(200);
     if(lineError)throw new InternalServerErrorException('Linhas do relatório indisponíveis.');
-    const rows = lines ?? [];
-    const reconciledCount = rows.filter((l: any) => l.processing_status === 'reconciled').length;
-    const quarantinedCount = rows.filter((l: any) => l.processing_status === 'quarantined').length;
-    const skippedCount = rows.filter((l: any) => l.processing_status === 'skipped_non_charge').length;
-    const conflictingCount = rows.filter((l: any) => l.processing_status === 'conflicting_duplicate').length;
-    const duplicateCount = Math.max(
-      Number((report as any).duplicate_rows ?? 0),
-      rows.filter((l: any) => l.processing_status === 'ignored_duplicate').length,
-      Math.max(0, Number((report as any).total_rows ?? 0) - rows.length),
-    );
+    const allowedReasons = new Set([
+      'reserve_report_requires_review',
+      'not_linked_to_this_store_or_period',
+      'conflicts_with_newer_payment_api',
+    ]);
+    const sanitizedLines = (lines ?? []).map((l: any) => {
+      const rawReason = typeof l.raw_line?.reason === 'string' && allowedReasons.has(l.raw_line.reason)
+        ? l.raw_line.reason
+        : null;
+      return {
+        id: l.id,
+        line_key: l.line_key,
+        record_type: l.record_type,
+        provider_charge_id: l.provider_charge_id,
+        external_reference: l.external_reference,
+        charge_id: l.charge_id,
+        processing_status: l.processing_status,
+        quarantine_reason: l.quarantine_reason,
+        diagnosticReason: rawReason,
+        gross_cents: l.gross_cents,
+        gateway_fee_cents: l.gateway_fee_cents,
+        settled_platform_commission_cents: l.settled_platform_commission_cents,
+        settled_merchant_net_cents: l.settled_merchant_net_cents,
+        settled_at: l.settled_at,
+      };
+    });
     return {
-      report: {
-        ...report,
-        reconciled_rows: reconciledCount,
-        quarantined_rows: quarantinedCount,
-        skipped_rows: skippedCount,
-        conflicting_rows: conflictingCount,
-        duplicate_rows: duplicateCount,
-        rejected_rows: 0,
-      },
-      lines: rows,
+      report: this.formatReportSummary(report, countsByReport.get(id)),
+      lines: sanitizedLines,
       limit: 200,
     };
   }
@@ -864,7 +938,6 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string, displayTimezon
   }
 
   const nonChargeTypes = new Set(['initial_available_balance', 'available_balance', 'total']);
-  const seenLineKeys = new Map<string, number>();
 
   return rows.slice(1).map((line, i) => {
     const rowNum = i + 2;
@@ -938,12 +1011,9 @@ export function parseMercadoPagoReleaseReportCsv(csvText: string, displayTimezon
       }
     }
 
-    const baseLineKey = nonChargeTypes.has(recordType)
+    const lineKey = nonChargeTypes.has(recordType)
       ? `${recordType}:${dateVal || i + 1}`
       : `${sourceId || 'missing'}:${recordType}:${dateVal}`;
-    const seenCount = seenLineKeys.get(baseLineKey) ?? 0;
-    seenLineKeys.set(baseLineKey, seenCount + 1);
-    const lineKey = seenCount === 0 ? baseLineKey : `${baseLineKey}#${seenCount + 1}`;
 
     return {
       lineKey,

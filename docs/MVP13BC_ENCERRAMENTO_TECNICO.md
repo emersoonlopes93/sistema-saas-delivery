@@ -16,7 +16,7 @@
   - Cobrança Pix idempotente (`X-Idempotency-Key`), webhook com validação HMAC `x-signature` + consulta autoritativa na Payments API, estorno total e parcial limitado ao saldo restante, e compatibilidade PostgREST v12 (`claimLeaseWithOrNull`).
 - **MVP-13C / H6 (Conciliação e Release Reports):**
   - `ReleaseReportService` e `PixReconciliationService`: inspeção/preparo de configuração, solicitação assíncrona, recuperação transacional com lease/fencing, consulta de tarefa, download automático, parser CSV oficial, correlação estrita por `(tenant_id, store_id, provider_account_id, receiving_account_id)` e quarentena automática de registros não conclusivos.
-  - Contabilização exata de linhas no demonstrativo (`total_rows`, `reconciled_rows`, `quarantined_rows`, `skipped_rows`, `duplicate_rows`, `conflicting_rows`, `rejected_rows`), tratando retornos `ignored_duplicate` da RPC sem enfraquecer a idempotência financeira e evitando colisões de `lineKey` dentro do mesmo CSV.
+  - Contabilização agregada independente da paginação (`aggregateReportLineCounts` em lotes de 1.000 linhas, sem truncar em 200 ou 1.000), distinguindo contagens comprovadas (`reconciled_rows`, `quarantined_rows`, `skipped_rows`, `conflicting_rows`, `duplicate_rows`) de eventual **diferença de contagem histórica não classificada (`unclassified_rows`)**, preservando `lineKey` canônica e sem `UPDATE` pós-finalização sem fencing. Detalhamento retorna apenas campos sanitizados (`diagnosticReason`, sem `raw_line` integral).
   - Interface comercial de **Demonstrativos importados** (`pix-reconciliation-panel.tsx`) com período, data de importação, origem, status distinto entre processamento técnico e revisão financeira, totais por categoria, valores relevantes e área expandível para identificadores técnicos.
   - Ponte financeira (`MercadoPagoFinanceBridgeService`) integrada à outbox e ao ledger do **MVP-10.6** (em modo sombra).
 
@@ -29,7 +29,9 @@
 - Configuração, geração assíncrona, recuperação transacional, consulta de tarefa, download automático, parser CSV real, importação automática e quarentena de evidências não conclusivas do **Release Report**:
   - **Job:** `e7e837db-8694-4a80-8d41-ce67c79a545b` (`completed` / `accepted`, 1 tentativa, `last_error = NULL`, concluído em 30/11/2026 às 04:31 UTC).
   - **Task ID:** `893560875` | **Report ID:** `69420430` | **Relatório interno:** `56e19a9c-3b73-448d-a624-4aaa7116795f`.
-  - **Resultado real observado:** `7` linhas recebidas (`total_rows = 7`), `5` linhas persistidas (`2 skipped_non_charge` + `3 quarantined`), `2` linhas retornadas como `ignored_duplicate` (`duplicate_rows = 2`), `0` conciliadas (`status = quarantined`).
+  - **Contabilização comprovada vs. diferença histórica não classificada:**
+    - `total_rows = 7` (linhas recebidas do CSV), `persisted_rows = 5` (`2 skipped_non_charge` + `3 quarantined`), `reconciled_rows = 0`, `conflicting_rows = 0`.
+    - `duplicate_rows` reflete apenas duplicatas comprovadas (`0` persistido no histórico anterior); a diferença de `2` linhas ausentes no relatório histórico `56e19a9c` é exibida explicitamente como **diferença histórica não classificada (`unclassified_rows = 2`)**, sem inferir nem inventar classificação como duplicata.
 
 ---
 

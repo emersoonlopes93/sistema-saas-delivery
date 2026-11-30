@@ -56,6 +56,7 @@ type PixSettlementReportRow = {
   conflicting_rows?: number;
   duplicate_rows: number;
   rejected_rows?: number;
+  unclassified_rows?: number;
   created_at: string;
   completed_at: string | null;
 };
@@ -187,6 +188,7 @@ function formatReportTitle(rep: Pick<PixSettlementReportRow, 'external_report_id
 function formatReportLineStatus(line: {
   processing_status: string;
   quarantine_reason?: string | null;
+  diagnosticReason?: string | null;
   raw_line?: Record<string, unknown> | null;
 }): { label: string; detail: string | null } {
   const statusMap: Record<string, string> = {
@@ -204,7 +206,7 @@ function formatReportLineStatus(line: {
     return { label, detail: 'Sem vínculo com pagamento desta loja' };
   }
   if (line.quarantine_reason === 'unsupported_record_type') {
-    const rawReason = String(line.raw_line?.reason ?? '');
+    const rawReason = String(line.diagnosticReason ?? line.raw_line?.reason ?? '');
     if (rawReason === 'reserve_report_requires_review') {
       return { label, detail: 'Modelo de relatório requer validação financeira' };
     }
@@ -281,7 +283,7 @@ function ScopedPixReconciliationPanel() {
   const [submitting, setSubmitting] = React.useState(false);
   const [importMessage, setImportMessage] = React.useState<string | null>(null);
   const [reportFrom,setReportFrom]=React.useState('');
-  const [reportDetail,setReportDetail]=React.useState<{report?:Partial<PixSettlementReportRow>;lines:Array<{id:string;line_key?:string;record_type?:string;processing_status:string;quarantine_reason:string|null;provider_charge_id:string|null;gross_cents?:number|null;gateway_fee_cents?:number|null;settled_merchant_net_cents?:number|null;raw_line?:Record<string,unknown>|null}>}|null>(null);
+  const [reportDetail,setReportDetail]=React.useState<{report?:Partial<PixSettlementReportRow>;lines:Array<{id:string;line_key?:string;record_type?:string;processing_status:string;quarantine_reason:string|null;diagnosticReason?:string|null;provider_charge_id:string|null;gross_cents?:number|null;gateway_fee_cents?:number|null;settled_merchant_net_cents?:number|null}>}|null>(null);
   const reportDetailRequest = React.useRef(0);
   const [reportTo,setReportTo]=React.useState('');
   async function reportAction(id?:string,authorizeGeneration=false) {
@@ -987,7 +989,7 @@ function ScopedPixReconciliationPanel() {
                         <div className="space-y-0.5">
                           <div>Recebidas: <strong>{rep.total_rows}</strong></div>
                           <div className="text-[11px] text-muted-foreground">
-                            Conciliadas: {rep.reconciled_rows} · Revisão: {rep.quarantined_rows} · Informativas: {rep.skipped_rows ?? 0} · Duplicadas: {rep.duplicate_rows}{(rep.conflicting_rows ?? 0) > 0 ? ` · Conflitantes: ${rep.conflicting_rows}` : ''}
+                            Conciliadas: {rep.reconciled_rows} · Revisão: {rep.quarantined_rows} · Informativas: {rep.skipped_rows ?? 0} · Duplicadas: {rep.duplicate_rows}{(rep.conflicting_rows ?? 0) > 0 ? ` · Conflitantes: ${rep.conflicting_rows}` : ''}{(rep.unclassified_rows ?? 0) > 0 ? ` · Não classificadas (histórico): ${rep.unclassified_rows}` : ''}
                           </div>
                         </div>
                       </td>
@@ -1005,7 +1007,7 @@ function ScopedPixReconciliationPanel() {
             <div>
               <h3 className="font-semibold">Detalhamento das linhas do demonstrativo (até 200)</h3>
               <p className="text-xs text-muted-foreground">
-                Recebidas: {reportDetail.report?.total_rows ?? 0} · Conciliadas: {reportDetail.report?.reconciled_rows ?? 0} · Aguardando revisão: {reportDetail.report?.quarantined_rows ?? 0} · Informativos: {reportDetail.report?.skipped_rows ?? 0} · Duplicadas: {reportDetail.report?.duplicate_rows ?? 0}
+                Recebidas: {reportDetail.report?.total_rows ?? 0} · Conciliadas: {reportDetail.report?.reconciled_rows ?? 0} · Aguardando revisão: {reportDetail.report?.quarantined_rows ?? 0} · Informativos: {reportDetail.report?.skipped_rows ?? 0} · Duplicadas: {reportDetail.report?.duplicate_rows ?? 0}{(reportDetail.report?.unclassified_rows ?? 0) > 0 ? ` · Não classificadas (histórico): ${reportDetail.report?.unclassified_rows}` : ''}
               </p>
             </div>
             <Button variant="outline" size="sm" onClick={()=>{reportDetailRequest.current++;setReportDetail(null);}}>Fechar</Button>
