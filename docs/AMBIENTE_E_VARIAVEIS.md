@@ -174,3 +174,35 @@ No backend do ambiente DEV, `MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED=true` ativa
 ### H6 — contrato real do Release Report (29/11/2026)
 
 Nenhuma variável ou segredo novo. As flags existentes de relatórios e ledger preservam os gates atuais; nenhuma alteração remota nesta entrega. API corrigida depende da migration #50, preparada somente localmente. [Diagnóstico e procedimento](H6_RELEASE_REPORT_INTEGRACAO_REAL.md).
+
+
+---
+
+## 9. MVP-16A — Observabilidade, Hardening HTTP e Segregação de Ambientes
+
+Todas as variáveis abaixo são opcionais (possuem padrão seguro e compatível com a operação atual em DEV). Nenhuma delas deve ser prefixada com `NEXT_PUBLIC_`.
+
+| Variável | Serviço | Obrigatória | Padrão | Tipo | Finalidade |
+| --- | --- | --- | --- | --- | --- |
+| `SERVICE_NAME` | `apps/api` | Não | `pedehub-api` | Config | Identificação do serviço nos logs JSON estruturados |
+| `APP_VERSION` | `apps/api` | Não | `GIT_SHA` / `SOURCE_COMMIT` | Config | Versão/commit emitido nos logs e `/api/health/diagnostics` |
+| `LOG_FORMAT` | `apps/api` | Não | `json` em prod | Config | Força formato `json` ou `text` no logger centralizado |
+| `LOG_LEVEL` | `apps/api` | Não | `log` | Config | Nível mínimo de log (`debug`, `log`, `warn`, `error`, `fatal`) |
+| `OBSERVABILITY_TOKEN` | `apps/api` | Não | vazio (404) | **Segredo** | Bearer token que habilita `GET /api/metrics` e `GET /api/health/diagnostics` |
+| `TRUST_PROXY_HOPS` | `apps/api` | Não | `1` em prod / `0` fora | Config | Saltos confiáveis de proxy reverso (`0..5`, nunca `true`) |
+| `BODY_LIMIT_JSON` | `apps/api` | Não | `256kb` | Config | Limite máximo de payload JSON aceito pelo parser |
+| `RATE_LIMIT_ENABLED` | `apps/api` | Não | `true` | Config | Liga/desliga o rate limiter em memória (`false` apenas para load test local) |
+| `RATE_LIMIT_WEBHOOK_PER_MIN` | `apps/api` | Não | `600` | Config | Limite req/min por IP para webhooks externos |
+| `RATE_LIMIT_ONBOARDING_PER_MIN` | `apps/api` | Não | `20` | Config | Limite req/min por IP para `/api/onboarding` |
+| `RATE_LIMIT_PUBLIC_ORDER_PER_MIN` | `apps/api` | Não | `30` | Config | Limite req/min por IP para criação de pedidos públicos |
+| `RATE_LIMIT_PAYMENT_WRITE_PER_MIN` | `apps/api` | Não | `60` | Config | Limite req/min por IP para criação de pagamentos |
+| `RATE_LIMIT_PUBLIC_PER_MIN` | `apps/api` | Não | `300` | Config | Limite req/min por IP para leitura pública (cardápio/rastreio) |
+| `RATE_LIMIT_CSP_REPORT_PER_MIN` | `apps/api` | Não | `60` | Config | Limite req/min por IP para coletor `/api/public/security/csp-report` |
+| `RATE_LIMIT_EXPORT_PER_MIN` | `apps/api` | Não | `30` | Config | Limite req/min por IP para exportações e relatórios |
+| `RATE_LIMIT_UPLOAD_PER_MIN` | `apps/api` | Não | `30` | Config | Limite req/min por IP para uploads e importações |
+| `RATE_LIMIT_PLATFORM_PER_MIN` | `apps/api` | Não | `240` | Config | Limite req/min por IP para rotas `/api/platform` |
+| `RATE_LIMIT_PRINT_AGENT_PER_MIN` | `apps/api` | Não | `600` | Config | Limite req/min por IP para polling do agente de impressão |
+| `RATE_LIMIT_AUTHENTICATED_PER_MIN` | `apps/api` | Não | `1200` | Config | Limite req/min por IP para APIs autenticadas (acomoda NAT de loja em pico) |
+| `EXPECTED_SUPABASE_PROJECT_REF` | `apps/api` | Não (rec. prod) | vazio | Config | Impede boot se `SUPABASE_URL` apontar para outro projeto Supabase |
+| `ENV_GUARD_STRICT` | `apps/api` | Não | `false` | Config | Quando `true`, bloqueia boot se `APP_ENV=production` apontar para o projeto DEV |
+| `CSP_MODE` | Frontends Next.js | Não | `report-only` | Config | `report-only` (padrão) ou `enforce` para promover a CSP completa após validação |

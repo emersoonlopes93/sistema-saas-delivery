@@ -16,4 +16,12 @@ if (gateTest.status !== 0) {
   process.exit(gateTest.status ?? 1);
 }
 const envDocsTest = spawnSync(process.execPath, ['--test', resolve(__dirname, 'check-env-docs.test.cjs')], { stdio: 'inherit' });
-process.exit(envDocsTest.status ?? 0);
+if (envDocsTest.status !== 0) {
+  process.exit(envDocsTest.status ?? 1);
+}
+const mvp16aScriptsTest = spawnSync(
+  process.execPath,
+  ['--test', resolve(__dirname, 'backup-manifest.test.cjs'), resolve(__dirname, 'security-headers-sync.test.cjs')],
+  { stdio: 'inherit' },
+);
+process.exit(mvp16aScriptsTest.status ?? 0);

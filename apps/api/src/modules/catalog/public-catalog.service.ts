@@ -27,12 +27,25 @@ export class PublicCatalogService {
     const rows = products.data ?? []; const productIds = rows.map(p => p.id);
     const availability = productIds.length ? await this.db.from('catalog_store_variants').select('product_id,variant_id,price_override_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('available', true).in('product_id', productIds) : { data: [], error: null }; this.check(availability.error);
     const variants = (availability.data ?? []).length ? await this.db.from('catalog_variants').select('id,product_id,price_cents').eq('tenant_id', tenant.id).eq('active', true).in('id', (availability.data ?? []).map(v => v.variant_id)) : { data: [], error: null }; this.check(variants.error);
-    const result = await Promise.all(rows.map(async p => {
-      const prices = (availability.data ?? []).filter(a => a.product_id === p.id).flatMap(a => { const v = (variants.data ?? []).find(x => x.id === a.variant_id && x.product_id === p.id); return v ? [a.price_override_cents ?? v.price_cents] : []; });
-      let imageUrl: string | null = null;
-      if (p.image_path?.startsWith(`${tenant.id}/${p.id}/`) && prices.length) { const image = await this.db.storage.from('catalog-images').createSignedUrl(p.image_path, 600); if (!image.error) imageUrl = image.data?.signedUrl ?? null; }
+    const pricesByProduct = new Map<string, number[]>();
+    const variantById = new Map((variants.data ?? []).map(v => [v.id, v] as const));
+    for (const a of availability.data ?? []) {
+      const v = variantById.get(a.variant_id);
+      if (!v || v.product_id !== a.product_id) continue;
+      const list = pricesByProduct.get(a.product_id) ?? []; list.push(a.price_override_cents ?? v.price_cents); pricesByProduct.set(a.product_id, list);
+    }
+    // One Storage round-trip per page (was one per product: up to 50 concurrent calls per menu request).
+    const imagePaths = rows.filter(p => p.image_path?.startsWith(`${tenant.id}/${p.id}/`) && (pricesByProduct.get(p.id)?.length ?? 0) > 0).map(p => p.image_path as string);
+    const signed = new Map<string, string>();
+    if (imagePaths.length) {
+      const batch = await this.db.storage.from('catalog-images').createSignedUrls(imagePaths, 600);
+      if (!batch.error) for (const item of batch.data ?? []) if (!item.error && item.path && item.signedUrl) signed.set(item.path, item.signedUrl);
+    }
+    const result = rows.map(p => {
+      const prices = pricesByProduct.get(p.id) ?? [];
+      const imageUrl = p.image_path ? signed.get(p.image_path) ?? null : null;
       return { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, available: prices.length > 0, minPriceCents: prices.length ? Math.min(...prices) : null, imageUrl };
-    }));
+    });
     return { store: { name: store.name, businessName: tenant.name }, categories: categories.data ?? [], products: result, nextOffset: rows.length === 50 ? offset + 50 : null };
   }
   async product(tenantSlug: string, storeSlug: string, productId: string) {

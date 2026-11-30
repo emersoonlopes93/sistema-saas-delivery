@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { collectRouteGuards } from './route-guard-inventory.js';
+
+/**
+ * Authorization regression net (MVP-16A). Every HTTP route must be guarded, except an explicit allowlist of
+ * routes whose authentication is NOT a bearer session. Adding a new public route fails this test until it is
+ * reviewed and listed here with its alternative control.
+ */
+const PUBLIC_BY_DESIGN: Record<string, string> = {
+  'POST /public/integrations/99food/webhook': 'provider signature (didi-header-sign) + idempotency',
+  'POST /public/integrations/99food/webhook/:connectionId': 'provider signature + connection secret + idempotency',
+  'POST /public/payments/webhooks/mercado-pago': 'x-signature HMAC + replay window + idempotency',
+  'GET /platform/assistance/gateway/read': 'assisted-session token validated by SECURITY DEFINER RPC (MVP-15B.2)',
+  'POST /platform/assistance/gateway/exchange': 'one-time handoff token validated by RPC',
+  'POST /platform/assistance/gateway/context': 'assisted-session token validated by RPC',
+  'POST /platform/assistance/gateway/exit': 'assisted-session token validated by RPC',
+  'POST /platform/assistance/edit-gateway/exchange': 'one-time handoff token + consent validated by RPC (MVP-15B.3)',
+  'POST /platform/assistance/edit-gateway/context': 'edit-session token validated by RPC',
+  'POST /platform/assistance/edit-gateway/exit': 'edit-session token validated by RPC',
+  'GET /platform/assistance/edit-gateway/read': 'edit-session token validated by RPC',
+  'POST /platform/assistance/edit-gateway/mutate': 'edit-session token + consent scope validated by RPC',
+  'POST /platform/assistance/edit-gateway/image/:productId': 'edit-session token + consent scope validated by RPC',
+  'DELETE /platform/assistance/edit-gateway/image/:productId': 'edit-session token + consent scope validated by RPC',
+  'GET /team/invitations/preview': 'single-use invitation token; returns minimal preview',
+};
+
+const key = (r: { method: string; basePath: string; path: string }) => `${r.method} /${r.basePath}/${r.path}`.replace(/\/+/g, '/').replace(/\/$/, '');
+
+test('every route is guarded or is in the reviewed allowlist', () => {
+  const routes = collectRouteGuards();
+  assert.ok(routes.length > 200, 'route discovery must find the whole API surface');
+  const unguarded = routes.filter((r) => r.guards.length === 0).map(key).sort();
+  assert.deepEqual(unguarded, Object.keys(PUBLIC_BY_DESIGN).sort());
+});
+
+const USER_ONLY_AUTH_ALLOWLIST = new Set([
+  'POST /onboarding',
+  'GET /onboarding/user-tenants',
+  'POST /payments/online/providers/mercado_pago/oauth/complete',
+  'POST /platform/invites/accept',
+  'POST /team/invitations/accept',
+]);
+
+test('platform routes require platform auth; tenant routes require tenant context; neither crosses over', () => {
+  const routes = collectRouteGuards();
+  const problems: string[] = [];
+  for (const r of routes) {
+    if (r.guards.length === 0) continue;
+    const id = key(r);
+    const isPlatform = r.basePath.startsWith('platform');
+    if (isPlatform && !r.guards.includes('PlatformAuthGuard') && id !== 'POST /platform/invites/accept') {
+      problems.push(`platform route without PlatformAuthGuard: ${id}`);
+    }
+    if (!isPlatform && r.guards.includes('PlatformAuthGuard')) {
+      problems.push(`platform guard on tenant route: ${id}`);
+    }
+    if (r.guards.includes('AuthGuard') && !r.guards.includes('TenantGuard') && !USER_ONLY_AUTH_ALLOWLIST.has(id)) {
+      problems.push(`AuthGuard without TenantGuard: ${id}`);
+    }
+    if (r.guards.includes('StoreGuard') && !r.guards.includes('TenantGuard')) {
+      problems.push(`StoreGuard without TenantGuard: ${id}`);
+    }
+    if (r.guards.includes('PermissionsGuard') && !r.guards.includes('TenantGuard')) {
+      problems.push(`PermissionsGuard without TenantGuard: ${id}`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
