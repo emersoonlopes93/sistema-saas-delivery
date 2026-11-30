@@ -57,7 +57,7 @@ jobs:
         run: node scripts/db-security-audit.cjs
 
       - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
-        run: node scripts/run-offline-tests.cjs
+        run: pnpm test
 
       - name: Install browser for reconciliation regression
         run: pnpm exec playwright install --with-deps chromium

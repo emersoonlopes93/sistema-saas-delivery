@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BadRequestException, Body, Controller, Get, InternalServerErrorException, Module, Post, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, InternalServerErrorException, Module, Post, Req, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { configureApp, resolveBodyLimit } from './core/configure-app.js';
@@ -11,6 +12,7 @@ import { normalizeRoute, renderMetrics } from './core/observability/metrics.js';
 import { requestContextMiddleware } from './core/observability/request-context.js';
 import { MemoryRateLimitStore, createRateLimitMiddleware, defaultRatePolicies, resolveTrustProxy } from './core/security/rate-limit.js';
 import { SUPABASE_DEV_PROJECT_REF, assertEnvironmentSafety, evaluateEnvironmentSafety, missingRequiredConfig, supabaseProjectRef } from './core/security/environment-guard.js';
+import { PayloadComplexityError, assertPayloadWithinLimits } from './core/security/payload-complexity.js';
 
 @Controller()
 class ProbeController {
@@ -18,12 +20,17 @@ class ProbeController {
   @Get('http-500') http500() { throw new InternalServerErrorException('PostgREST error: password=secret postgres://u:hunter2@db/db'); }
   @Get('http-400') http400() { throw new BadRequestException('Campo inválido'); }
   @Post('echo') echo(@Req() req: { rawBody?: Buffer }, @Body() body: unknown) { return { raw: req.rawBody?.length ?? 0, body }; }
+  @Post('upload-probe')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 1024 * 1024, files: 1 } }))
+  upload(@UploadedFile() file?: { originalname: string; size: number; mimetype: string }) {
+    return { name: file?.originalname ?? null, size: file?.size ?? 0, type: file?.mimetype ?? null };
+  }
   @Get('who') who(@Req() req: { ip: string }) { return { ip: req.ip }; }
   @Post('public/orders/x') order() { return { ok: true }; }
   @Post('public/payments/webhooks/mercadopago') hook() { return { ok: true }; }
 }
 @Module({ imports: [HealthModule], controllers: [ProbeController] })
-class ProbeModule {}
+class ProbeModule { }
 
 async function boot(env: NodeJS.ProcessEnv) {
   const moduleRef = await Test.createTestingModule({ imports: [ProbeModule] }).compile();
@@ -283,4 +290,39 @@ test('structured logger redacts even in text mode and never leaks stack frames',
   assert.equal(lines[0]!.includes('abcdefghijklmnop'), false);
   assert.equal(lines[0]!.includes('a@b.com'), false);
   assert.equal(lines[0]!.includes('secretFrame'), false);
+});
+
+test('payload complexity guard rejects oversized collections, deep nesting and excess keys before Zod runs', async () => {
+  assert.doesNotThrow(() => assertPayloadWithinLimits({ items: Array.from({ length: 30 }, (_, i) => ({ id: i, selections: [1, 2] })) }));
+  assert.throws(() => assertPayloadWithinLimits({ arr: new Array(2001).fill(0) }), (e: unknown) => e instanceof PayloadComplexityError && e.reason === 'maxArrayLength');
+  const wide: Record<string, number> = {};
+  for (let i = 0; i < 501; i++) wide[`k${i}`] = 1;
+  assert.throws(() => assertPayloadWithinLimits(wide), (e: unknown) => e instanceof PayloadComplexityError && e.reason === 'maxObjectKeys');
+  let deep: unknown = 1;
+  for (let i = 0; i < 21; i++) deep = { next: deep };
+  assert.throws(() => assertPayloadWithinLimits(deep), (e: unknown) => e instanceof PayloadComplexityError && e.reason === 'maxDepth');
+
+  const { app, base } = await boot({ NODE_ENV: 'production', APP_ENV: 'staging', CORS_ORIGINS: 'https://m.example', BODY_LIMIT_JSON: '256kb', LOG_FORMAT: 'text' });
+  try {
+    // 2500 integers is ~5 KB (well below 256 KB) yet exceeds maxArrayLength=2000 -> rejected 400 before controller/Zod.
+    const res = await fetch(`${base}/echo`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ arr: new Array(2500).fill(1) }),
+    });
+    assert.equal(res.status, 400);
+    assert.match(await res.text(), /limites permitidos/);
+
+    // Verify multer@2.5.0 FileInterceptor multipart upload still works alongside body-parser@1.20.9 + rawBody.
+    const form = new FormData();
+    form.append('file', new Blob(['hello-webp'], { type: 'image/webp' }), 'test.webp');
+    const up = await fetch(`${base}/upload-probe`, { method: 'POST', body: form });
+    assert.equal(up.status, 201);
+    const upJson = (await up.json()) as { name: string; size: number; type: string };
+    assert.equal(upJson.name, 'test.webp');
+    assert.equal(upJson.size, 10);
+    assert.equal(upJson.type, 'image/webp');
+  } finally {
+    await app.close();
+  }
 });

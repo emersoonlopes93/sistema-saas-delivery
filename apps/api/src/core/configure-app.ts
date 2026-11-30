@@ -6,6 +6,7 @@ import { assertEnvironmentSafety } from './security/environment-guard.js';
 import { createSecurityHeadersMiddleware } from './security/security-headers.js';
 import { createRateLimitMiddleware, defaultRatePolicies, resolveTrustProxy } from './security/rate-limit.js';
 import { SafeExceptionFilter, parserErrorHandler } from './security/safe-exception.filter.js';
+import { createPayloadComplexityMiddleware } from './security/payload-complexity.js';
 import { requestContextMiddleware } from './observability/request-context.js';
 import { httpObservabilityMiddleware } from './observability/http-observability.js';
 import { StructuredLogger, shouldUseJsonLogs } from './observability/structured-logger.js';
@@ -43,6 +44,8 @@ export async function configureApp(app: INestApplication, env: NodeJS.ProcessEnv
     type: ['application/json', 'application/*+json', 'application/csp-report', 'application/reports+json'],
   });
   express.useBodyParser('urlencoded', { limit: '100kb', extended: true });
+  // Bound collection length, object keys, nesting depth and total nodes before Zod/controllers run.
+  express.use(createPayloadComplexityMiddleware());
 
   app.enableShutdownHooks();
   app.setGlobalPrefix('api');

@@ -18,7 +18,7 @@ Detalhado em [MVP16A_INFRAESTRUTURA_SEGURANCA.md](MVP16A_INFRAESTRUTURA_SEGURANC
 ## 3. Riscos Identificados por Criticidade
 - **Críticos (3):** R1 (exposição de stack/PII em erros e logs), R4 (risco de `APP_ENV=production` apontar para banco DEV), R5 (regressão de rota sem guard). Todos mitigados/corrigidos no código.
 - **Altos (4):** R2 (headers/CSP ausentes nos frontends/API — corrigido), R3 (spoofing de `X-Forwarded-For` — corrigido), R7 (DEV compartilhado com operação real Kigula — mitigado por política), R9 (backup externo automatizado — scripts prontos, agendamento pendente de autorização).
-- **Médios/Baixos (3):** R6 (N+1 `createSignedUrl` no cardápio público — corrigido), R8 (`pnpm audit --prod`: reduzido de 29 para **11** vulnerabilidades — **0** críticas, **1** alta `zod` 3.x->4.x mitigada por `BODY_LIMIT_JSON=256kb`, 10 moderadas, 0 baixas), R10 (SMTP sem domínio remetente dedicado SPF/DKIM/DMARC — documentado).
+- **Médios/Baixos (3):** R6 (N+1 `createSignedUrl` no cardápio público — corrigido), R8 (`pnpm audit --prod`: reduzido de 29 para **12** vulnerabilidades — **1** crítica `maplibre-gl@5.24.0` mantida porque `6.20.0` quebrou o Web Worker no Next.js 15, sem uso de `DOM.sanitize`/`Popup`/`setHTML`; **1** alta `zod@3.25.76` mitigada antes da validação por `payload-complexity.ts` + `BODY_LIMIT_JSON=256kb`; 10 moderadas; 0 baixas), R10 (SMTP sem domínio remetente dedicado SPF/DKIM/DMARC — documentado).
 
 ## 4. Problemas Corrigidos
 1. Hardening HTTP centralizado (`configureApp`): headers de segurança, `trust proxy` por saltos (exige bloqueio da porta direta do container atrás do Traefik), limites de payload (`256kb`), `SafeExceptionFilter` + `parserErrorHandler` sanitizando **todas** as respostas `5xx` (inclusive `HttpException` 5xx) sem vazamento de stack/credenciais, preservação de `rawBody`.
@@ -30,7 +30,7 @@ Detalhado em [MVP16A_INFRAESTRUTURA_SEGURANCA.md](MVP16A_INFRAESTRUTURA_SEGURANC
 7. Regressão automatizada de autorização em 345 rotas (`mvp16a-route-authorization.test.ts`).
 8. Auditoria SQL automatizada em PG 17.11 (`scripts/db-security-audit.cjs` + `scripts/db-security-baseline.json`).
 9. Otimização do cardápio público (`PublicCatalogService.menu`: `createSignedUrls` em lote único).
-10. Atualização de dependências compatíveis (`maplibre-gl@^6.4.1` -> `6.20.0`, `overrides` em `pnpm-workspace.yaml` para `multer >=2.5.0`, `body-parser >=1.20.9`, `lodash >=4.18.1`, `postcss >=8.5.18`).
+10. Atualização de dependências compatíveis (`overrides` em `pnpm-workspace.yaml` para `multer >=2.5.0`, `body-parser >=1.20.9`, `lodash >=4.18.1`, `postcss >=8.5.18`); `maplibre-gl@5.24.0` e `zod@3.25.76` preservados por compatibilidade com mitigação comprovada.
 11. Ferramental de integridade/retenção de backup (`scripts/backup-manifest.cjs`), drill isolado (`scripts/restore-drill-isolated.cjs`), suíte de benchmark de middleware (`scripts/load-test-local.cjs`) e carga real em banco descartável (`scripts/load-test-disposable-api.cjs`).
 
 ## 5. Arquitetura Final
@@ -55,7 +55,8 @@ Todas documentadas na Seção 9 de [AMBIENTE_E_VARIAVEIS.md](AMBIENTE_E_VARIAVEI
 - `node scripts/check-env-docs.cjs`: **PASS** (`ENV_DOCS_CHECK_PASS files=5 dynamic_accesses=0`)
 - `node scripts/db-security-audit.cjs` (PostgreSQL `17.11` descartável, 51 migrations): **PASS** (`newFindings: []`)
 - `node scripts/mvp13b-h2-h6-real-api-test.cjs` (API real + PG 17.11 + PostgREST + MP simulado): **PASS** (`MVP13B_H2_H6_REAL_API_TEST_PASS`)
-- `node scripts/mvp16a-browser-headers.cjs` (Chromium em `merchant-web`, `platform-admin`, `storefront` em `390/768/1280px`): **PASS**
+- `node scripts/mvp16a-browser-headers.cjs` (Chromium em `merchant-web`, `platform-admin`, `storefront` em `390/768/1280px` + regressão MapLibre `5.24.0` em `/settings/delivery-areas` com desenho de polígono, seleção de ponto e geolocalização simulada): **PASS**
+- `.github/workflows/ci.yml`: corrigido `node scripts/run-offline-tests.cjs` -> `pnpm test` para fornecer `npm_execpath` preservando o bloqueio de rede remota.
 - `git diff --check`: **PASS**
 
 ## 10. Métricas de Desempenho
