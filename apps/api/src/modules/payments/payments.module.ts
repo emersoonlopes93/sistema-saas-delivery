@@ -9,11 +9,13 @@ import { PaymentsService } from './payments.service.js';
 import { PixOAuthCallbackController, PixPaymentsController } from './pix-payments.controller.js';
 import { PixPaymentsService } from './pix-payments.service.js';
 import { PixReconciliationService } from './pix-reconciliation.service.js';
+import { ReleaseReportService } from './release-report.service.js';
 
 @Module({
   imports: [MarketingModule, FinanceModule],
   controllers: [PaymentsController, PixPaymentsController, PixOAuthCallbackController, PaymentWebhooksController],
   providers: [
+    ReleaseReportService,
     PaymentsService,
     PaymentProviderRegistry,
     MercadoPagoFinanceBridgeService,

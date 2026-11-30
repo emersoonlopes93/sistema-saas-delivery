@@ -334,10 +334,10 @@ test('MVP-13B/C: MercadoPagoFinanceBridgeService respeita shadow mode e enfileir
     providerCode: 'mercado_pago',
   });
   assert.equal(resRelease.enqueued, true);
-  assert.equal(insertedOutbox[1]?.semantic_key, 'mp_pix_fee:c1:stl-1');
+  assert.equal(insertedOutbox[1]?.semantic_key, 'mp_pix_fee:c1:total:50');
   assert.equal(insertedOutbox[1]?.payload_json?.p_entries[0]?.nominalCode, 'EXPENSE_OPERATIONAL');
   assert.equal(insertedOutbox[1]?.payload_json?.p_entries[0]?.amountCents, 50);
-  assert.equal(insertedOutbox[2]?.semantic_key, 'mp_pix_release:c1:stl-1');
+  assert.equal(insertedOutbox[2]?.semantic_key, 'mp_pix_release:c1:net:4930');
   assert.equal(insertedOutbox[2]?.payload_json?.p_entries[0]?.accountId, 'acc-gateway-rec');
   assert.equal(insertedOutbox[2]?.payload_json?.p_entries[0]?.isRevenueImpact, false);
   assert.equal(insertedOutbox[2]?.payload_json?.p_entries[1]?.accountId, 'acc-wallet-mp');
@@ -535,7 +535,7 @@ test('MVP-13B/C: MercadoPagoFinanceBridgeService preserva destino histórico, ap
     settledAt: '2026-11-26T12:00:00.000Z',
     providerCode: 'mercado_pago',
   });
-  const releaseEntry = insertedOutbox.find((r) => r.semantic_key === 'mp_pix_release:c1:stl-1');
+  const releaseEntry = insertedOutbox.find((r) => r.semantic_key === 'mp_pix_release:c1:net:4930');
   assert.equal(releaseEntry?.payload_json?.p_entries[0]?.accountId, 'acc-rec-v1');
 
   // 4) Replay com mesma taxa (50c) não duplica taxa; revisão para 65c lança apenas delta (+15c)
@@ -563,7 +563,7 @@ test('MVP-13B/C: MercadoPagoFinanceBridgeService preserva destino histórico, ap
     settledAt: '2026-11-26T12:10:00.000Z',
     providerCode: 'mercado_pago',
   });
-  const feeDeltaEntry = insertedOutbox.find((r) => r.semantic_key === 'mp_pix_fee:c1:stl-3');
+  const feeDeltaEntry = insertedOutbox.find((r) => r.semantic_key === 'mp_pix_fee:c1:total:65');
   assert.equal(feeDeltaEntry?.payload_json?.p_entries[0]?.amountCents, 15);
 });
 
@@ -806,5 +806,5 @@ test('MVP-13B/C + D0: confirmação Pix anterior ao corte D0 não duplica na out
     providerCode: 'mercado_pago',
   });
   assert.equal(releasePostD0.enqueued, true);
-  assert.equal(insertedOutbox.some((r) => r.semantic_key === 'mp_pix_release:c-pre-d0:stl-post-d0'), true);
+  assert.equal(insertedOutbox.some((r) => r.semantic_key === 'mp_pix_release:c-pre-d0:net:4930'), true);
 });

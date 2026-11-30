@@ -19,6 +19,31 @@ import type {
   WebhookInput,
 } from '@saas/contracts';
 import { MERCADO_PAGO_DEFAULT_CAPABILITIES } from '@saas/contracts';
+import { matchesReleaseIdentity } from './mercado-pago-report.policy.js';
+
+export function normalizeMercadoPagoDeviceSessionId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const deviceSessionId = value.trim();
+  // The SDK identifier is opaque. Only enforce HTTP header safety and size.
+  if (!deviceSessionId || deviceSessionId.length > 8192 || !/^[\x20-\x7e]+$/.test(deviceSessionId)) {
+    return undefined;
+  }
+  return deviceSessionId;
+}
+
+/** Mercado Pago Release Report accepts UTC timestamps at second precision. */
+export function serializeReleaseReportInstant(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(value)) {
+    throw new Error('invalid_release_report_timestamp');
+  }
+  const day = value.slice(0, 10);
+  const calendar = Date.parse(`${day}T00:00:00Z`);
+  if (!Number.isFinite(calendar) || new Date(calendar).toISOString().slice(0, 10) !== day) throw new Error('invalid_release_report_timestamp');
+  const normalized = value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+  const instant = Date.parse(normalized);
+  if (!Number.isFinite(instant)) throw new Error('invalid_release_report_timestamp');
+  return new Date(instant).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
 
 export interface MercadoPagoProviderConfig {
   apiBaseUrl?: string;
@@ -45,16 +70,41 @@ export interface MercadoPagoOAuthTokenResponse {
   liveMode: boolean;
 }
 
+interface MercadoPagoPixOrderItem {
+  id: string;
+  title: string;
+  quantity: number;
+  unitPriceCents: number;
+}
+
 export interface MercadoPagoExecutionContext {
   expiresAt?: string;
   sellerAccessToken: string;
   nativeSplitVerified?: boolean;
+  /** Internal H5 opt-in; does not certify provider capability. */
+  splitHomologationAuthorized?: boolean;
   notificationUrl?: string;
   payerEmail?: string;
+  deviceSessionId?: unknown;
+  orderItems?: MercadoPagoPixOrderItem[];
+  reportIdentity?: { accountId:string; beginDate:string; endDate:string; test:boolean; legacyTimezone?:string };
 }
 
 export interface MercadoPagoWebhookInput extends WebhookInput {
   query?: Record<string, string | undefined>;
+}
+
+export function isMercadoPagoPaymentNotification(
+  payload: Record<string, unknown>,
+  query?: Record<string, string | undefined>,
+): boolean {
+  const topics = [payload.type, payload.topic, query?.type, query?.topic]
+    .filter((topic) => topic !== undefined && topic !== null);
+  const action = payload.action;
+  return topics.every((topic) => topic === 'payment') && (
+    action === undefined || action === null || action === 'payment' ||
+    (typeof action === 'string' && action.startsWith('payment.'))
+  );
 }
 
 export interface MercadoPagoNormalizedChargeDetails {
@@ -70,6 +120,18 @@ export interface MercadoPagoNormalizedChargeDetails {
   ticketUrl: string | null;
   qrCodeBase64: string | null;
   events: ChargeEvent[];
+  /** Allowlisted financial fields only; excludes payer, tokens and bank details. */
+  financialEvidence?: Record<string, unknown>;
+}
+
+type MercadoPagoApiResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: ProviderError & { httpStatus?: number; causeCodes?: string[]; officialCode?: string; transportKind?: string; integrityChecks?: string[] } };
+
+export function mercadoPagoPixExpiresAt(expiresInSeconds = 35 * 60): string {
+  // Keep a buffer above the provider's 30-minute minimum for validation and transport.
+  const duration = Math.min(30 * 24 * 60 * 60, Math.max(35 * 60, expiresInSeconds));
+  return new Date(Date.now() + duration * 1000).toISOString().replace(/Z$/, '+00:00');
 }
 
 export function centsToDecimalBrl(cents: number): number {
@@ -309,10 +371,11 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
   async createPixChargeDetailed(
     request: PixChargeRequest,
     context?: MercadoPagoExecutionContext,
-  ): Promise<ProviderResult<MercadoPagoNormalizedChargeDetails>> {
+  ): Promise<MercadoPagoApiResult<MercadoPagoNormalizedChargeDetails>> {
     if (!context?.payerEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(context.payerEmail)) {
       return { ok: false, error: { code: 'invalid_request', message: 'E-mail real do pagador obrigatório', retryable: false } };
     }
+    const deviceSessionId = normalizeMercadoPagoDeviceSessionId(context.deviceSessionId);
     const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
     if (!token) {
       return {
@@ -325,7 +388,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       };
     }
 
-    const expiresAtIso = context?.expiresAt ?? new Date(Date.now() + request.expiresInSeconds * 1000).toISOString();
+    const expiresAtIso = context?.expiresAt ?? mercadoPagoPixExpiresAt(request.expiresInSeconds);
 
     const payload: Record<string, unknown> = {
       transaction_amount: centsToDecimalBrl(request.amountCents),
@@ -344,18 +407,29 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       },
     };
 
+    if (context.orderItems?.length) {
+      payload.additional_info = {
+        items: context.orderItems.map((item) => ({
+          id: item.id,
+          title: item.title,
+          quantity: item.quantity,
+          unit_price: item.unitPriceCents / 100,
+        })),
+      };
+    }
+
     const notificationUrl = context?.notificationUrl ?? this.config.notificationUrl;
     if (notificationUrl) {
       payload.notification_url = notificationUrl;
     }
 
-    // application_fee (split nativo 1:1) só é enviado se nativeSplit estiver verificado
+    // Verified native split or explicit backend H5 opt-in. Provider capability remains unchanged.
     const nativeSplitVerified =
       context?.nativeSplitVerified ?? this.config.nativeSplitVerified ?? false;
     if (
       request.nativeSplit &&
       request.nativeSplit.platformCommissionCents > 0 &&
-      nativeSplitVerified
+      (nativeSplitVerified || context?.splitHomologationAuthorized === true)
     ) {
       payload.application_fee = centsToDecimalBrl(request.nativeSplit.platformCommissionCents);
     }
@@ -363,6 +437,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     const result = await this.requestJson<Record<string, any>>('POST', '/v1/payments', {
       token,
       idempotencyKey: request.idempotencyKey,
+      extraHeaders: deviceSessionId ? { 'X-meli-session-id': deviceSessionId } : undefined,
       body: payload,
     });
     if (!result.ok) return result;
@@ -411,6 +486,10 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     );
     if (!result.ok) return result;
 
+    if (String(result.value.status).toLowerCase() === 'rejected') {
+      return { ok: true, value: this.normalizePaymentResponse(result.value) };
+    }
+
     const refunds = await this.requestJson<any[]>('GET', `/v1/payments/${encodeURIComponent(providerChargeId)}/refunds`, { token });
     if (!refunds.ok) return refunds;
     if (!Array.isArray(refunds.value)) return { ok: false, error: { code: 'provider_unavailable', message: 'Lista de estornos inválida', retryable: true } };
@@ -446,6 +525,13 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       return isTestUser;
     }
     return !isTestUser;
+  }
+
+  async verifyReleaseReportAccount(token:string, expectedSellerId:string, environment:'sandbox'|'production'):Promise<MercadoPagoApiResult<boolean>> {
+    const result=await this.requestJson<Record<string,any>>('GET','/users/me',{token});
+    if(!result.ok)return result;
+    const testUser=Array.isArray(result.value.tags)&&result.value.tags.includes('test_user');
+    return {ok:true,value:String(result.value.id)===expectedSellerId&&testUser===(environment==='sandbox')};
   }
 
   async refundPixCharge(
@@ -501,7 +587,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
   async createSettlementReport(
     request: SettlementReportRequest,
     context?: MercadoPagoExecutionContext,
-  ): Promise<ProviderResult<SettlementReportTask>> {
+  ): Promise<MercadoPagoApiResult<SettlementReportTask>> {
     const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
     if (!token) {
       return {
@@ -513,14 +599,22 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         },
       };
     }
+    let beginDate:string,endDate:string;
+    try {
+      beginDate=serializeReleaseReportInstant(request.beginDate);
+      endDate=serializeReleaseReportInstant(request.endDate);
+      if(Date.parse(endDate)<=Date.parse(beginDate)) throw new Error('invalid_range');
+    } catch {
+      return {ok:false,error:{code:'invalid_request',message:'Período do relatório inválido.',retryable:false}};
+    }
     const res = await this.requestJson<Record<string, any>>(
       'POST',
       '/v1/account/release_report',
       {
         token,
         body: {
-          begin_date: request.beginDate,
-          end_date: request.endDate,
+          begin_date: beginDate,
+          end_date: endDate,
         },
       },
     );
@@ -541,6 +635,8 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       value: {
         taskId,
         status: 'pending',
+        reportId: res.value.report_id == null ? null : String(res.value.report_id),
+        providerStatus: String(res.value.status ?? 'pending'),
         fileName: typeof res.value.file_name === 'string' ? res.value.file_name : null,
       },
     };
@@ -549,7 +645,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
   async getSettlementReportTask(
     taskId: string,
     context?: MercadoPagoExecutionContext,
-  ): Promise<ProviderResult<SettlementReportTask>> {
+  ): Promise<MercadoPagoApiResult<SettlementReportTask>> {
     const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
     if (!token) {
       return {
@@ -568,8 +664,22 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     );
     if (!res.ok) return res;
     const rawStatus = String(res.value.status ?? 'pending').toLowerCase();
+    const identity = context?.reportIdentity;
+    if (identity && (String(res.value.id)!==taskId || !matchesReleaseIdentity(res.value,identity,'task',undefined,res.value.is_reserve===true))) {
+      const row=res.value, issues:string[]=[];
+      if(String(row.id)!==taskId)issues.push('task_id');
+      if(row.user_id!=null ? String(row.user_id)!==identity.accountId : String(row.account_id)!==identity.accountId)issues.push('owner');
+      if(row.account_id==null)issues.push('account_missing');
+      if(row.currency_id!=='BRL')issues.push('currency');
+      if(String(row.format).toUpperCase()!=='CSV')issues.push('format');
+      if(row.is_test!==identity.test)issues.push('environment');
+      if(Math.abs(Date.parse(row.begin_date)-Date.parse(identity.beginDate))>=1000 || !Number.isFinite(Date.parse(row.begin_date)))issues.push('begin_date');
+      if(Math.abs(Date.parse(row.end_date)-Date.parse(identity.endDate))>1000 || !Number.isFinite(Date.parse(row.end_date)))issues.push('end_date');
+      if(!issues.length)issues.push('report_type_or_period');
+      return { ok:false,error:{code:'invalid_request',message:'Identidade do relatório incompatível.',retryable:false,integrityChecks:issues} };
+    }
     const status: SettlementReportTask['status'] =
-      rawStatus === 'ready' || rawStatus === 'generated' || rawStatus === 'completed'
+      rawStatus === 'ready' || rawStatus === 'generated' || rawStatus === 'completed' || rawStatus === 'processed'
         ? 'ready'
         : rawStatus === 'failed' || rawStatus === 'error'
           ? 'failed'
@@ -581,6 +691,12 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       value: {
         taskId,
         status,
+        reportId: res.value.report_id == null ? null : String(res.value.report_id),
+        providerStatus: rawStatus,
+        reportAccountId: res.value.account_id == null ? undefined : String(res.value.account_id),
+        isReserve: res.value.is_reserve === true,
+        beginDate: res.value.begin_date,
+        endDate: res.value.end_date,
         fileName: typeof res.value.file_name === 'string' ? res.value.file_name : null,
       },
     };
@@ -589,7 +705,10 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
   async downloadSettlementReport(
     fileName: string,
     context?: MercadoPagoExecutionContext,
-  ): Promise<ProviderResult<{ rawContent: string; format: 'csv' | 'xlsx' }>> {
+  ): Promise<MercadoPagoApiResult<{ rawContent: string; format: 'csv' | 'xlsx' }>> {
+    if (!/^[a-zA-Z0-9_.-]{1,200}\.csv$/i.test(fileName) || fileName.includes('..')) {
+      return { ok: false, error: { code: 'invalid_request', message: 'Nome de relatório inválido.', retryable: false } };
+    }
     const token = context?.sellerAccessToken ?? this.config.sellerAccessToken;
     if (!token) {
       return {
@@ -607,6 +726,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         `${this.apiBaseUrl}/v1/account/release_report/${encodeURIComponent(fileName)}`,
         {
           method: 'GET',
+          redirect: 'error',
           headers: {
             accept: 'text/csv, application/json',
             authorization: `Bearer ${token}`,
@@ -619,6 +739,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
         ok: false,
         error: {
           code: 'provider_unavailable',
+          transportKind: error instanceof Error && ['TimeoutError','AbortError'].includes(error.name)?'timeout':'network',
           message: `Erro ao baixar Release Report Mercado Pago: ${error instanceof Error ? error.message : 'erro desconhecido'}`,
           retryable: true,
         },
@@ -631,11 +752,54 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
           code: mapHttpStatusToProviderErrorCode(response.status),
           message: `Mercado Pago Release Report erro (${response.status})`,
           retryable: response.status === 429 || response.status >= 500,
+          httpStatus: response.status,
         },
       };
     }
-    const rawContent = await response.text();
+    const reader = response.body?.getReader();
+    if (!reader) return { ok: false, error: { code: 'invalid_request', message: 'Relatório vazio.', retryable: false } };
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 5_000_000) {
+        await reader.cancel();
+        return { ok: false, error: { code: 'invalid_request', message: 'Relatório excede 5 MB.', retryable: false } };
+      }
+      parts.push(chunk.value);
+    }
+    const rawContent = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts));
     return { ok: true, value: { rawContent, format: 'csv' } };
+  }
+
+  async getReleaseReportConfig(token:string) {
+    return this.requestJson<Record<string,any>>('GET','/v1/account/release_report/config',{token});
+  }
+
+  async saveReleaseReportConfig(token:string, body:Record<string,unknown>, exists:boolean) {
+    return this.requestJson<Record<string,any>>(exists?'PUT':'POST','/v1/account/release_report/config',{token,body});
+  }
+
+  async listReleaseReportTasks(token:string) {
+    return this.requestJson<any[]>('GET','/v1/account/release_report/list',{token});
+  }
+
+  async searchReleaseReports(_beginDate: string, _endDate: string, token: string, accountId?:string) {
+    const rows:any[]=[];
+    for(let offset=0;offset<10000;offset+=100) {
+      const result=await this.requestJson<any>('GET', `/v1/account/release_report/search?${new URLSearchParams({limit:'100',offset:String(offset),...(accountId?{account_id:accountId,currency_id:'BRL',format:'CSV'}:{})})}`, {token});
+      if(!result.ok)return result;
+      const page=Array.isArray(result.value)?result.value:result.value.results;
+      if(!Array.isArray(page))return {ok:false as const,error:{code:'invalid_request' as const,message:'Pesquisa de relatórios inválida',retryable:false}};
+      if(page.length>100 || (result.value.paging?.offset!=null && result.value.paging.offset!==offset))return {ok:false as const,error:{code:'invalid_request' as const,message:'Página de relatórios incompatível',retryable:false}};
+      rows.push(...page);
+      const total=result.value.paging?.total;
+      if((Number.isInteger(total) && rows.length>=total) || (!Number.isInteger(total)&&page.length<100))return {ok:true as const,value:rows};
+      if(page.length===0)break;
+    }
+    return {ok:false as const,error:{code:'invalid_request' as const,message:'Pesquisa incompleta: limite de paginação',retryable:false}};
   }
 
   async listSettlements(_input: {
@@ -729,6 +893,10 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       };
     }
 
+    if (!isMercadoPagoPaymentNotification(parsedBody, input.query)) {
+      return { ok: true, value: [] };
+    }
+
     const providerChargeId = this.extractWebhookDataId(input);
     if (!providerChargeId) {
       return {
@@ -811,6 +979,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
 
     const providerChargeId = String(data.id);
     const rawStatus = String(data.status || 'pending');
+    const statusDetail = typeof data.status_detail === 'string' ? data.status_detail.trim() : '';
     const mappedEventType = mapMercadoPagoStatusToChargeEventType(rawStatus);
     const events: ChargeEvent[] = mappedEventType
       ? [
@@ -843,13 +1012,32 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
 
     return {
       refunds: [],
+      financialEvidence: {
+        id: providerChargeId,
+        status: rawStatus,
+        transaction_amount: data.transaction_amount,
+        transaction_amount_refunded: data.transaction_amount_refunded,
+        application_fee: typeof data.application_fee==='number' ? data.application_fee : undefined,
+        date_last_updated: data.date_last_updated,
+        date_approved: data.date_approved,
+        charges_details: Array.isArray(data.charges_details) ? data.charges_details.slice(0,100).map((charge:any)=>({
+          name:charge?.name,type:charge?.type,amounts:{original:charge?.amounts?.original,refunded:charge?.amounts?.refunded},
+          accounts:{from:charge?.accounts?.from,to:charge?.accounts?.to},
+        })) : undefined,
+        money_release_status: data.money_release_status,
+        money_release_date: data.money_release_date,
+        transaction_details: { net_received_amount: data.transaction_details?.net_received_amount },
+        fee_details: Array.isArray(data.fee_details) ? data.fee_details.slice(0, 100).map((fee: any) => ({
+          type: fee?.type, amount: fee?.amount, fee_payer: fee?.fee_payer,
+        })) : undefined,
+      },
       currency: typeof data.currency_id === 'string' ? data.currency_id : null,
       paymentMethod: typeof data.payment_method_id === 'string' ? data.payment_method_id : null,
       externalReference: typeof data.external_reference === 'string' ? data.external_reference : null,
       liveMode: typeof data.live_mode === 'boolean' ? data.live_mode : null,
       charge,
       rawStatus,
-      rawStatusDetail: typeof data.status_detail === 'string' ? data.status_detail : null,
+      rawStatusDetail: /^[a-zA-Z0-9_]{1,128}$/.test(statusDetail) ? statusDetail : null,
       receivingAccountId:
         data?.collector_id !== undefined && data?.collector_id !== null
           ? String(data.collector_id)
@@ -922,7 +1110,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
   }
 
   private async requestJson<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT',
     path: string,
     opts: {
       token: string;
@@ -930,7 +1118,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
       extraHeaders?: Record<string, string>;
       body?: Record<string, unknown>;
     },
-  ): Promise<ProviderResult<T>> {
+  ): Promise<MercadoPagoApiResult<T>> {
     const headers: Record<string, string> = {
       accept: 'application/json',
       authorization: `Bearer ${opts.token}`,
@@ -949,12 +1137,14 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
     try {
       response = await this.fetchFn(`${this.apiBaseUrl}${path}`, {
         method,
+        redirect: 'error',
         headers,
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
-      const errorObj: ProviderError = {
+      const errorObj: ProviderError & {transportKind?:string} = {
+        transportKind: error instanceof Error && ['TimeoutError','AbortError'].includes(error.name)?'timeout':'network',
         code: 'provider_unavailable',
         message: `Erro de transporte/timeout Mercado Pago: ${error instanceof Error ? error.message : 'erro desconhecido'}`,
         retryable: true,
@@ -964,6 +1154,10 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
 
     const json = ((await response.json().catch(() => ({}))) ?? {}) as Record<string, any>;
     if (!response.ok) {
+      const causeCodes = (Array.isArray(json.cause) ? json.cause : [])
+        .slice(0, 5)
+        .map((cause: { code?: string | number } | null) => String(cause?.code ?? ''))
+        .filter((code: string) => /^\d{1,6}$/.test(code));
       const detail =
         typeof json.message === 'string'
           ? json.message
@@ -976,6 +1170,9 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
           code: mapHttpStatusToProviderErrorCode(response.status),
           message: `Mercado Pago API erro (${response.status}): ${detail}`,
           retryable: response.status === 429 || response.status >= 500,
+          httpStatus: response.status,
+          causeCodes,
+          officialCode: [json.error,json.message].find(value=>typeof value==='string' && /^[a-z][a-z0-9_]{1,80}$/.test(value)),
         },
       };
     }

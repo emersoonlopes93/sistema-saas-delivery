@@ -104,34 +104,35 @@ function makeOverview(storeId, status = 'all') {
   };
 }
 
-async function setupMockSession(page, { role = 'owner', failPixOverview = false, delayMs = 0 } = {}) {
+async function setupMockSession(page, { role = 'owner', failPixOverview = false, delayMs = 0, twoTenants = false } = {}) {
   const requestedHeaders = [];
+  const controls = { overview: null, jobs: null, configuration: null, overviewCalls: 0, jobsCalls: 0 };
+  const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const mockToken = `${b64({alg:'HS256',typ:'JWT'})}.${b64({sub:'user-1',aud:'authenticated',role:'authenticated',exp:Math.floor(Date.now()/1000)+3600})}.local-only-signature`;
 
   await page.context().addCookies([
     {
       name: 'sb-127-auth-token',
-      value: encodeURIComponent(
-        JSON.stringify({
-          access_token: 'mock-access-token',
+      value: 'base64-' + Buffer.from(JSON.stringify({
+          access_token: mockToken,
           refresh_token: 'mock-refresh-token',
           expires_at: Math.floor(Date.now() / 1000) + 3600,
           expires_in: 3600,
           token_type: 'bearer',
           user: { id: 'user-1', email: 'gestor@pedehub.local' },
-        }),
-      ),
+        })).toString('base64url'),
       domain: '127.0.0.1',
       path: '/',
     },
   ]);
 
-  await page.addInitScript(({ tenantId, storeId }) => {
-    localStorage.setItem('saas_tenant_id', tenantId);
-    localStorage.setItem('saas_store_id', storeId);
+  await page.addInitScript(({ tenantId, storeId, mockToken }) => {
+    if (!localStorage.getItem('saas_tenant_id')) localStorage.setItem('saas_tenant_id', tenantId);
+    if (!localStorage.getItem('saas_store_id')) localStorage.setItem('saas_store_id', storeId);
     localStorage.setItem(
       'sb-127-auth-token',
       JSON.stringify({
-        access_token: 'mock-access-token',
+        access_token: mockToken,
         refresh_token: 'mock-refresh-token',
         expires_at: Math.floor(Date.now() / 1000) + 3600,
         expires_in: 3600,
@@ -139,7 +140,7 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
         user: { id: 'user-1', email: 'gestor@pedehub.local' },
       }),
     );
-  }, { tenantId: TENANT_A, storeId: STORE_A1 });
+  }, { tenantId: TENANT_A, storeId: STORE_A1, mockToken });
 
   await page.route('**/*', async route => {
     const url = route.request().url();
@@ -189,6 +190,7 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
               { storeId: STORE_A2, storeName: 'Filial Norte', storeSlug: 'filial-norte' },
             ],
           },
+          ...(twoTenants ? [{tenantId:'22222222-2222-4222-8222-222222222222',tenantName:'Outra Empresa',tenantSlug:'outra-empresa',tenantStatus:'active',role,stores:[{storeId:'22222222-aaaa-4222-8222-000000000001',storeName:'Outra Loja',storeSlug:'outra-loja'}]}] : []),
         ]),
       });
     }
@@ -215,6 +217,12 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
         contentType: 'application/json',
         body: JSON.stringify({ items: [], unreadCount: 0 }),
       });
+    }
+
+    // Tenant switching intentionally navigates to the dashboard. Keep its
+    // independent read model unavailable rather than returning an invalid {}.
+    if (parsed.pathname === '/api/orders/dashboard') {
+      return route.fulfill({status:503,json:{message:'Dashboard fora do escopo desta fixture'}});
     }
 
     if (parsed.pathname === '/api/finance/reconciliation') {
@@ -245,6 +253,8 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
     }
 
     if (parsed.pathname === '/api/payments/online/pix/reconciliation/overview') {
+      controls.overviewCalls++;
+      if (controls.overview) return controls.overview(route, reqHeaders, parsed);
       if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
       requestedHeaders.push({
         tenantId: reqHeaders['x-tenant-id'],
@@ -265,6 +275,16 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
         contentType: 'application/json',
         body: JSON.stringify(makeOverview(storeId, status)),
       });
+    }
+
+    if (parsed.pathname === '/api/payments/online/pix/reconciliation/reports/jobs' || parsed.pathname.endsWith('/reports/jobs/rejected/retry')) {
+      controls.jobsCalls++;
+      if (controls.jobs) return controls.jobs(route);
+      return route.fulfill({json:{enabled:true,jobs:[],events:[]}});
+    }
+    if (parsed.pathname.startsWith('/api/payments/online/pix/reconciliation/reports/config')) {
+      if(controls.configuration)return controls.configuration(route);
+      return route.fulfill({json:{status:'configured',enabled:true,timezone:'America/Sao_Paulo',version:'a'.repeat(64),canPrepare:true}});
     }
 
     if (parsed.pathname === '/api/payments/online/pix/reconciliation/reports/ingest') {
@@ -288,7 +308,7 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
     return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
 
-  return { requestedHeaders };
+  return { requestedHeaders, controls };
 }
 
 test('MVP-13C E2E: métricas, filtros, troca de loja isolada, estados e responsividade', async ({ page }) => {
@@ -305,7 +325,7 @@ test('MVP-13C E2E: métricas, filtros, troca de loja isolada, estados e responsi
   await expect(metricsGrid).toContainText('Bruto Total');
   await expect(metricsGrid).toContainText('Comissão PedeHub');
   await expect(metricsGrid).toContainText('Tarifas Gateway');
-  await expect(metricsGrid).toContainText('Recebível Estimado');
+  await expect(metricsGrid).toContainText('Recebível antes das tarifas');
   await expect(metricsGrid).toContainText('Liberado Carteira MP');
   await expect(metricsGrid).toContainText('Estornos');
 
@@ -364,4 +384,205 @@ test('MVP-13C E2E: estado de erro na API e bloqueio sem FINANCE_MANAGE', async (
   await page.goto('/finance/reconciliation/gateways/mercadopago');
   await expect(page.getByTestId('pix-reconciliation-panel')).toHaveCount(0);
   await expect(page.getByTestId('pix-import-csv-toggle')).toHaveCount(0);
+});
+
+const jobPayload = status => ({enabled:true,jobs:[{id:'job-1',status,attempts:1,period_start:'2026-11-20T00:00:00Z',period_end:'2026-11-21T00:00:00Z',last_error:null}],events:[]});
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve=r; }); return {promise,resolve}; };
+
+test('H6: delayed polling keeps metrics mounted, applies changes, stops when complete and recovers quietly', async ({page}) => {
+  const {controls}=await setupMockSession(page);
+  let status='processing', gross=15000, fail=false, hold=null;
+  controls.jobs=route=>route.fulfill({json:jobPayload(status)});
+  controls.overview=async route=>{
+    const pending=hold;if(pending)await pending.promise;
+    if(fail)return route.fulfill({status:503,json:{message:'Conexão temporariamente indisponível'}});
+    const json=makeOverview(STORE_A1);json.summary.totalGrossCents=gross;
+    return route.fulfill({json});
+  };
+  await page.clock.install();
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  const metrics=page.getByTestId('pix-six-metrics-grid');
+  await expect(metrics).toContainText('150,00');
+  await page.getByRole('button',{name:'Demonstrativos',exact:true}).click();
+  await expect(page.getByText('Gerando / sincronizando',{exact:true})).toBeVisible();
+  await page.getByLabel('Início do relatório').fill('2026-11-20');
+  await page.getByTestId('pix-import-csv-toggle').click();
+  await page.getByTestId('pix-manual-import-form').locator('input').fill('keep-this-draft');
+  await page.evaluate(()=>{
+    window.__metrics=document.querySelector('[data-testid="pix-six-metrics-grid"]');window.__metricsRemoved=0;
+    new MutationObserver(records=>{for(const r of records)for(const n of r.removedNodes)if(n===window.__metrics||n.contains?.(window.__metrics))window.__metricsRemoved++;}).observe(document.body,{childList:true,subtree:true});
+  });
+  const before=controls.overviewCalls;
+  hold=deferred();
+  await page.clock.runFor(10001);
+  await expect.poll(()=>controls.overviewCalls).toBe(before+1);
+  await page.evaluate(()=>{for(let i=0;i<3;i++)window.dispatchEvent(new Event('focus'));});
+  await page.clock.runFor(30000);
+  expect(controls.overviewCalls).toBe(before+1); // single flight despite focus and slow network
+  await expect(metrics).toContainText('150,00');
+  expect(await page.evaluate(()=>window.__metrics.isConnected&&window.__metricsRemoved===0)).toBe(true);
+  const refreshed=page.waitForResponse(response=>response.url().includes('/pix/reconciliation/overview?'));
+  hold.resolve();hold=null;
+  await refreshed;
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await expect.poll(()=>controls.jobsCalls).toBeGreaterThan(1);
+  // A subsequent cycle changes financial data and completes the job.
+  gross=40000;status='completed';
+  await page.clock.runFor(10001);
+  await expect(metrics).toContainText('400,00');
+  await expect(page.getByText('Processado',{exact:true}).first()).toBeVisible();
+  await expect(page.getByText('Demonstrativos importados',{exact:true})).toBeVisible();
+  await expect(page.getByLabel('Início do relatório')).toHaveValue('2026-11-20');
+  await expect(page.getByTestId('pix-manual-import-form').locator('input')).toHaveValue('keep-this-draft');
+  const completedCalls=controls.overviewCalls;
+  await page.clock.runFor(30000);
+  expect(controls.overviewCalls).toBe(completedCalls);
+  fail=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByTestId('pix-refresh-warning')).toBeVisible();
+  await expect(metrics).toContainText('400,00');
+  fail=false;gross=45000;
+  await page.getByRole('button',{name:'Tentar atualizar',exact:true}).click();
+  await expect(metrics).toContainText('450,00');
+  await expect(page.getByTestId('pix-refresh-warning')).toHaveCount(0);
+  expect(await page.evaluate(()=>window.__metrics.isConnected&&window.__metricsRemoved===0)).toBe(true);
+});
+
+test('H6: initial load is distinct and stale filter responses cannot overwrite the current query',async({page})=>{
+  const {controls}=await setupMockSession(page);
+  const initial=deferred(),first=deferred(),last=deferred();let firstStarted=false,lastStarted=false;
+  controls.overview=async(route,headers,url)=>{
+    const q=url.searchParams.get('q');
+    if(q==='first'){firstStarted=true;await first.promise;}
+    else if(q==='last'){lastStarted=true;await last.promise;}
+    else await initial.promise;
+    const json=makeOverview(STORE_A1);json.summary.totalGrossCents=q==='last'?30000:15000;
+    await route.fulfill({json}).catch(()=>{});
+  };
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByText('Carregando conciliação Pix...',{exact:true})).toBeVisible();
+  await expect(page.getByTestId('pix-six-metrics-grid')).toHaveCount(0);
+  initial.resolve();
+  await expect(page.getByTestId('pix-six-metrics-grid')).toContainText('150,00');
+  const search=page.getByPlaceholder('Buscar ID cobrança MP ou UUID...');
+  await search.fill('first');await expect.poll(()=>firstStarted).toBe(true);
+  await search.fill('last');await expect.poll(()=>lastStarted).toBe(true);
+  last.resolve();
+  await expect(page.getByTestId('pix-six-metrics-grid')).toContainText('300,00');
+  first.resolve();
+  await expect(search).toHaveValue('last');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toContainText('300,00');
+});
+
+test('H6: history pauses in a hidden page and refreshes when visible again',async({page})=>{
+  const {controls}=await setupMockSession(page);
+  controls.jobs=route=>route.fulfill({json:jobPayload('processing')});
+  await page.clock.install();
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  await page.getByRole('button',{name:'Histórico de sincronizações',exact:true}).click();
+  await expect.poll(()=>controls.jobsCalls).toBe(1);
+  await page.evaluate(()=>{window.__hidden=true;Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>window.__hidden?'hidden':'visible'});document.dispatchEvent(new Event('visibilitychange'));});
+  const before=controls.overviewCalls;
+  await page.clock.runFor(30000);
+  expect(controls.overviewCalls).toBe(before);
+  expect(controls.jobsCalls).toBe(1);
+  await page.evaluate(()=>{window.__hidden=false;document.dispatchEvent(new Event('visibilitychange'));});
+  await expect.poll(()=>controls.overviewCalls).toBe(before+1);
+  await expect.poll(()=>controls.jobsCalls).toBe(2);
+  await expect(page.getByText('Nenhum evento de webhook registrado para as cobranças exibidas.')).toBeVisible();
+});
+
+test('H6: idle reports do not poll; requesting a report starts background updates',async({page})=>{
+  const {controls}=await setupMockSession(page);let requested=false;
+  controls.jobs=route=>{
+    if(route.request().method()==='POST'){requested=true;return route.fulfill({status:201,json:{queued:true,jobId:'job-1'}});}
+    return route.fulfill({json:requested?jobPayload('processing'):{enabled:true,jobs:[],events:[]}});
+  };
+  await page.clock.install();
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  await page.getByRole('button',{name:'Demonstrativos',exact:true}).click();
+  await expect.poll(()=>controls.jobsCalls).toBe(1);
+  const before=controls.overviewCalls;
+  await page.clock.runFor(30000);
+  expect(controls.jobsCalls).toBe(1);expect(controls.overviewCalls).toBe(before);
+  await page.getByLabel('Início do relatório').fill('2026-11-20');
+  await page.getByLabel('Fim do relatório').fill('2026-11-21');
+  await page.getByRole('button',{name:'Solicitar relatório oficial',exact:true}).click();
+  await expect(page.getByText('Gerando / sincronizando',{exact:true})).toBeVisible();
+  const afterAction=controls.overviewCalls;
+  await page.clock.runFor(10001);
+  await expect.poll(()=>controls.overviewCalls).toBeGreaterThan(afterAction);
+});
+
+for(const context of ['store','tenant'])test(`H6: ${context} switch immediately hides old data and ignores late responses`,async({page})=>{
+  const {controls}=await setupMockSession(page,{twoTenants:context==='tenant'});
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toContainText('150,00');
+  await page.getByTestId('pix-import-csv-toggle').click();
+  await page.getByTestId('pix-manual-import-form').locator('input').fill('context-private-draft');
+  const old=deferred(),next=deferred();let oldStarted=false,newStarted=false;
+  controls.overview=async(route,headers)=>{
+    const previous=headers['x-store-id']===STORE_A1;
+    if(previous){oldStarted=true;await old.promise;}else{newStarted=true;await next.promise;}
+    await route.fulfill({json:makeOverview(previous?STORE_A1:STORE_A2)}).catch(()=>{});
+  };
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect.poll(()=>oldStarted).toBe(true);
+  await page.locator(context==='store'?'#shell-store':'#shell-tenant').selectOption(context==='store'?STORE_A2:'22222222-2222-4222-8222-222222222222');
+  if (context === 'tenant') {
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByTestId('pix-reconciliation-panel')).toHaveCount(0);
+    old.resolve();
+    await page.goto('/finance/reconciliation/gateways/mercadopago');
+  }
+  await expect.poll(()=>newStarted).toBe(true);
+  await expect(page.getByTestId('pix-six-metrics-grid')).toHaveCount(0);
+  await expect(page.getByTestId('pix-manual-import-form')).toHaveCount(0);
+  old.resolve();
+  await expect(page.getByTestId('pix-six-metrics-grid')).toHaveCount(0);
+  next.resolve();
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  await expect(page.getByTestId('pix-six-metrics-grid')).not.toContainText('150,00');
+});
+
+
+test('H6 real report setup requires merchant confirmation; unknown jobs never offer generation',async({page})=>{
+ const {controls}=await setupMockSession(page);let ready=false,writes=0,requested=null;
+ controls.configuration=route=>{
+  if(route.request().method()==='POST'){writes++;expect(route.request().postDataJSON()).toEqual({confirm:true,expectedVersion:'a'.repeat(64)});ready=true;return route.fulfill({json:{status:'configured'}});}
+  return route.fulfill({json:{status:ready?'configured':'missing',enabled:true,timezone:'America/Sao_Paulo',version:'a'.repeat(64),canPrepare:true}});
+ };
+ controls.jobs=route=>{
+  if(route.request().method()==='POST'){requested=route.request().postDataJSON();return route.fulfill({status:201,json:{queued:true}});}
+  return route.fulfill({json:{enabled:true,timezone:'America/Sao_Paulo',jobs:[{id:'legacy',status:'unknown',period_start:'2026-11-28T00:00:00Z',period_end:'2026-11-28T23:59:59Z',last_error:'old',creation_outcome:'unknown',diagnostic:{stage:'search',category:'not_found',httpStatus:null}}],events:[]}});
+ };
+ await page.goto('/finance/reconciliation/gateways/mercadopago');
+ await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+ await page.getByRole('button',{name:'Demonstrativos',exact:true}).click();
+ await expect(page.getByText('Configuração inicial necessária',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Solicitar relatório oficial',exact:true})).toBeDisabled();
+ await expect(page.getByRole('button',{name:'Autorizar nova geração',exact:true})).toHaveCount(0);
+ await expect(page.getByText('UTC · período legado preservado',{exact:true})).toBeVisible();expect(writes).toBe(0);
+ page.once('dialog',dialog=>dialog.accept());
+ await page.getByRole('button',{name:'Preparar integração',exact:true}).click();
+ await expect(page.getByText('Relatórios configurados',{exact:true})).toBeVisible();expect(writes).toBe(1);
+ await page.getByLabel('Início do relatório').fill('2026-11-28');await page.getByLabel('Fim do relatório').fill('2026-11-28');
+ await page.getByRole('button',{name:'Solicitar relatório oficial',exact:true}).click();
+ await expect.poll(()=>requested).toEqual({fromDate:'2026-11-28',toDate:'2026-11-28'});
+ await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+});
+
+test('H6 rejeição comprovada permite autorização e preserva indicadores',async({page})=>{
+ const {controls}=await setupMockSession(page);let retryBody=null;
+ controls.jobs=route=>{
+  if(route.request().method()==='POST'){retryBody=route.request().postDataJSON();return route.fulfill({json:{queued:true}});}
+  return route.fulfill({json:{enabled:true,timezone:'America/Sao_Paulo',jobs:[{id:'rejected',status:'unknown',creation_outcome:'rejected',period_start:'2026-11-28T03:00:00Z',period_end:'2026-11-29T02:59:59Z',last_error:'report_create_failed',diagnostic:{stage:'create',officialCode:'invalid_begin_date',category:'validation',httpStatus:400}}],events:[]}});
+ };
+ await page.goto('/finance/reconciliation/gateways/mercadopago');await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+ await page.getByRole('button',{name:'Demonstrativos',exact:true}).click();
+ await expect(page.getByText('Geração rejeitada',{exact:true})).toBeVisible();await expect(page.getByText('Data inicial rejeitada pelo Mercado Pago. A solicitação não foi criada.')).toBeVisible();
+ page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Autorizar nova geração',exact:true}).click();
+ await expect.poll(()=>retryBody).toEqual({authorizeGeneration:true});await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
 });

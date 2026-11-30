@@ -413,7 +413,18 @@ export default function Tracking({ token }: { token: string }) {
                 ) : null}
               </div>
 
-              {pixCharge && data.paymentStatus === 'pending' && (
+              {pixCharge?.status === 'failed' && data.paymentStatus === 'pending' && (
+                <p className="state" role="alert">
+                  A cobrança Pix deste pedido foi recusada. Entre em contato com a loja sobre o pagamento.
+                </p>
+              )}
+
+              {pixCharge?.status === 'expired' && data.paymentStatus === 'pending' && (
+                <p className="state">O código Pix deste pedido expirou.</p>
+              )}
+
+              {pixCharge?.status === 'pending' && (pixCharge.qrCodeBase64 || pixCharge.qrCodePayload)
+                && data.paymentStatus === 'pending' && (
                 <div
                   className="tracking-section"
                   data-testid="tracking-online-pix-box"

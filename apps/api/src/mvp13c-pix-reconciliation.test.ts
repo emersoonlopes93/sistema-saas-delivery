@@ -52,7 +52,8 @@ test('MVP-13C: extractMercadoPagoSettlementEvidence preserva NULL para pagamento
   // Sem money_release_status='released', líquido liquidado e settledAt permanecem NULL
   assert.equal(approvedWithNetButNotReleased.grossCents, 10000);
   assert.equal(approvedWithNetButNotReleased.gatewayFeeCents, 99);
-  assert.equal(approvedWithNetButNotReleased.settledPlatformCommissionCents, 20);
+  // A fee charged to the seller does not prove release to the platform wallet.
+  assert.equal(approvedWithNetButNotReleased.settledPlatformCommissionCents, null);
   assert.equal(approvedWithNetButNotReleased.settledMerchantNetCents, null);
   assert.equal(approvedWithNetButNotReleased.settledAt, null);
 
@@ -91,6 +92,18 @@ test('MVP-13C: extractMercadoPagoSettlementEvidence preserva NULL para pagamento
   });
   assert.equal(released.settledMerchantNetCents, 9881);
   assert.equal(released.settledAt, '2026-11-21T10:00:00.000Z');
+});
+
+test('H6 distinguishes an explicit zero fee from missing fee evidence and never settles application_fee', () => {
+  const base = { id: '192108323474', status: 'approved', transaction_amount: 3.99 };
+  assert.equal(extractMercadoPagoSettlementEvidence(base).gatewayFeeCents, null);
+  const evidence = extractMercadoPagoSettlementEvidence({ ...base,
+    fee_details: [{ type: 'mercadopago_fee', amount: 0 }, { type: 'application_fee', amount: 0.2 }],
+  });
+  assert.equal(evidence.gatewayFeeCents, 0);
+  assert.equal(evidence.merchantGatewayFeeCents,0);
+  assert.equal(evidence.settledPlatformCommissionCents, null);
+  assert.equal(evidence.settledMerchantNetCents, null);
 });
 
 test('MVP-13C.2: parseMercadoPagoReleaseReportCsv converte linhas válidas e rejeita CSV malformado', () => {
@@ -152,7 +165,7 @@ test('MVP-13C.2: parseMercadoPagoReleaseReportCsv converte linhas válidas e rej
   assert.throws(
     () =>
       parseMercadoPagoReleaseReportCsv(
-        'DATE;SOURCE_ID;RECORD_TYPE;GROSS_AMOUNT;MP_FEE_AMOUNT;NET_CREDIT_AMOUNT\n2026-11-20T18:00:00Z;mp-1;release;50.00;0.49;40.00',
+        'DATE;SOURCE_ID;RECORD_TYPE;GROSS_AMOUNT;MP_FEE_AMOUNT;APPLICATION_FEE_AMOUNT;NET_CREDIT_AMOUNT\n2026-11-20T18:00:00Z;mp-1;release;50.00;0.49;0.00;40.00',
       ),
     BadRequestException,
   );

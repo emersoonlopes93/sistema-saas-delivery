@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Optional,
   Query,
   Req,
   UseGuards,
@@ -20,6 +21,7 @@ import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { PixPaymentsService } from './pix-payments.service.js';
 import { PixReconciliationService } from './pix-reconciliation.service.js';
+import { ReleaseReportService } from './release-report.service.js';
 
 const environmentSchema = z.enum(['sandbox', 'production']).default('production');
 
@@ -34,6 +36,7 @@ const createChargeSchema = z.object({
   idempotencyKey: z.string().min(1).max(200).optional(),
   description: z.string().min(1).max(255).optional(),
   payerEmail: z.string().email().optional(),
+  deviceSessionId: z.unknown().optional(),
   expiresInSeconds: z.number().int().min(300).max(2592000).optional(),
 });
 
@@ -64,6 +67,7 @@ export class PixPaymentsController {
   constructor(
     private readonly pixPayments: PixPaymentsService,
     private readonly pixReconciliation: PixReconciliationService,
+    @Optional() private readonly releaseReports?: ReleaseReportService,
   ) { }
 
   @Get('providers/:providerCode/account')
@@ -258,6 +262,50 @@ export class PixPaymentsController {
       rawCsv: parsed.data.rawCsv,
     });
   }
+
+  @Get('pix/reconciliation/reports/jobs')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  listReportJobs(@Req() req:any) { return this.releaseReports!.list(req.tenant.id,req.store.id); }
+
+  @Post('pix/reconciliation/reports/jobs')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  requestReport(@Req() req:any,@Body() body:unknown) {
+    const input=z.union([z.object({from:z.string().datetime({offset:true}),to:z.string().datetime({offset:true})}).strict(),z.object({fromDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),toDate:z.string().regex(/^\d{4}-\d{2}-\d{2}$/)}).strict()]).safeParse(body);
+    if(!input.success) throw new BadRequestException('Período inválido.');
+    return 'fromDate' in input.data
+      ? this.releaseReports!.request(req.tenant.id,req.store.id,input.data.fromDate,input.data.toDate,true)
+      : this.releaseReports!.request(req.tenant.id,req.store.id,input.data.from,input.data.to);
+  }
+
+  @Post('pix/reconciliation/reports/jobs/:id/retry')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  retryReport(@Req() req:any,@Param('id',ParseUUIDPipe) id:string,@Body() body:unknown) {
+    const input=z.object({authorizeGeneration:z.literal(true).optional()}).strict().safeParse(body??{});
+    if(!input.success)throw new BadRequestException('Autorização inválida.');
+    return this.releaseReports!.retry(req.tenant.id,req.store.id,id,input.data.authorizeGeneration===true);
+  }
+
+  @Get('pix/reconciliation/reports/config')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  reportConfiguration(@Req() req:any){return this.releaseReports!.inspectConfiguration(req.tenant.id,req.store.id);}
+
+  @Post('pix/reconciliation/reports/config/prepare')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_MANAGE)
+  prepareReportConfiguration(@Req() req:any,@Body() body:unknown){
+    const input=z.object({confirm:z.literal(true),expectedVersion:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(body);
+    if(!input.success)throw new BadRequestException('Confirmação explícita e versão da configuração obrigatórias.');
+    return this.releaseReports!.prepareConfiguration(req.tenant.id,req.store.id,input.data.expectedVersion);
+  }
+
+  @Get('pix/reconciliation/reports/:id')
+  @RequireModule('finance')
+  @RequirePermissions(Permissions.FINANCE_VIEW)
+  reportDetails(@Req() req:any,@Param('id',ParseUUIDPipe) id:string) {return this.pixReconciliation.getReportDetails(req.tenant.id,req.store.id,id);}
 
   @Get('pix/charges/:chargeId/reconciliation')
   @RequirePermissions(Permissions.FINANCE_VIEW)

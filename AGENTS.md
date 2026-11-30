@@ -60,3 +60,4 @@ Existem **quatro gates independentes** que nunca devem ser misturados em uma mes
   - [docs/MVP10_5_99FOOD_FINANCIAL_API.md](docs/MVP10_5_99FOOD_FINANCIAL_API.md)
   - [docs/MVP10_6_CENTRAL_FINANCEIRA.md](docs/MVP10_6_CENTRAL_FINANCEIRA.md)
   - Flag padrão do novo ledger centralizado (`FINANCE_LEDGER_POSTING_ENABLED=false`) também deve permanecer desligada em ambientes remotos até aprovação explícita de promoção.
+  - **Trello (guia operacional complementar à documentação oficial):** https://trello.com/b/ZFza4VJC/novo-sistema-roadmap-do-saas-de-delivery-e-gestao-de-restaurantes — manter sincronização entre roadmap, status técnico e evidências de entrega; nunca registrar segredos, tokens ou credenciais no Trello ou na documentação.

@@ -43,7 +43,7 @@ const sqlScalar = (input) =>
     sql('CREATE SCHEMA storage; CREATE TABLE storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA extensions; CREATE SCHEMA supabase_migrations; CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);');
 
     const files = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    if (files.length !== 47) throw Error(`Expected 47 migrations, got ${files.length}`);
+    if (files.length !== 51) throw Error(`Expected 51 migrations, got ${files.length}`);
     for (const f of files) {
       sql(fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8'));
       sql(`INSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`);

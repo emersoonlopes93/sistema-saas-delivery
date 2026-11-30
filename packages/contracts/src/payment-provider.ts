@@ -178,6 +178,12 @@ export type SettlementReportRequest = {
 
 export type SettlementReportTask = {
   taskId: string;
+  reportId?: string | null;
+  providerStatus?: string;
+  reportAccountId?: string;
+  isReserve?: boolean;
+  beginDate?: string;
+  endDate?: string;
   status: 'pending' | 'processing' | 'ready' | 'failed';
   fileName?: string | null;
 };

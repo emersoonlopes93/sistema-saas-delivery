@@ -6,6 +6,7 @@ import { CashService } from './modules/cash/cash.service.js';
 function createMockSupabase(options: {
   orders?: any[];
   paymentRecords?: any[];
+  paymentCharges?: any[];
   cashSessions?: any[];
   cashMovements?: any[];
   paymentEvents?: any[];
@@ -73,6 +74,7 @@ function createMockSupabase(options: {
         const getSource = () => {
           if (table === 'orders') return orders;
           if (table === 'payment_records') return paymentRecords;
+          if (table === 'payment_charges') return options.paymentCharges || [];
           if (table === 'cash_sessions') return cashSessions;
           if (table === 'cash_movements') return cashMovements;
           if (table === 'payment_events') return paymentEvents;
@@ -1056,3 +1058,41 @@ test('PaymentsService.recordRefund: blocks marketplace online refund in store dr
   assert.equal(realRefund.amountCents, 4200);
 });
 
+
+test('PaymentsService.recordRefund: routes online Pix only with financial permission and confirmed provider evidence', async () => {
+  const charge = { id: 'charge-1', tenant_id: 't', store_id: 's', order_id: 'o', status: 'confirmed', provider_code: 'mercado_pago', gross_cents: 500, refunded_cents: 0 };
+  let providerCalls = 0;
+  const mock = createMockSupabase({ paymentCharges: [charge], rpcResponses: {
+    refund_order_payment: async () => { assert.fail('online refund must not enter manual RPC'); },
+  } });
+  const pix = { refundOnlinePixCharge: async (...args: any[]) => {
+    providerCalls++;
+    assert.deepEqual(args.slice(0, 4), ['t', 's', 'charge-1', 'actor']);
+    assert.equal(args[4].idempotencyKey, 'refund:charge-1:default');
+    charge.status = 'refunded'; charge.refunded_cents = 500;
+    return { ok: true, refundedCents: 500 };
+  } };
+  const service = new PaymentsService(mock, undefined, pix as any);
+  await assert.rejects(() => service.recordRefund('t', 's', 'o', 'actor', { reason: 'Devolução' }), { name: 'ForbiddenException' });
+  assert.equal(providerCalls, 0);
+  const result = await service.recordRefund('t', 's', 'o', 'actor', { reason: 'Devolução' }, true);
+  assert.equal(result.paymentStatus, 'refunded');
+  assert.equal(providerCalls, 1);
+  await service.recordRefund('t', 's', 'o', 'actor', { reason: 'Devolução' }, true);
+  assert.equal(providerCalls, 1);
+});
+
+test('PaymentsService.recordRefund: ambiguous gateway state and provider failure never fall back to manual refund', async () => {
+  const charge = { id: 'charge-2', tenant_id: 't', store_id: 's', order_id: 'o', status: 'unknown', provider_code: 'mercado_pago', gross_cents: 500, refunded_cents: 0 };
+  const mock = createMockSupabase({ paymentCharges: [charge], rpcResponses: {
+    refund_order_payment: async () => { assert.fail('must not fall back to manual RPC'); },
+  } });
+  let calls = 0;
+  const service = new PaymentsService(mock, undefined, { refundOnlinePixCharge: async () => { calls++; throw new Error('provider unavailable'); } } as any);
+  await assert.rejects(() => service.recordRefund('t', 's', 'o', 'actor', { reason: 'Devolução' }, true), { name: 'ConflictException' });
+  assert.equal(calls, 0);
+  charge.status = 'confirmed';
+  await assert.rejects(() => service.recordRefund('t', 's', 'o', 'actor', { reason: 'Devolução' }, true), /provider unavailable/);
+  assert.equal(calls, 1);
+  assert.equal(charge.refunded_cents, 0);
+});

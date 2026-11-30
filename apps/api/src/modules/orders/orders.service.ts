@@ -10,6 +10,10 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import {
+  activeOnlinePixAccountQuery,
+  resolveOnlinePixCheckoutEnvironment,
+} from '../payments/online-pix-checkout.policy.js';
+import {
   ACTIVE_ORDER_STATUSES,
   CheckoutInput,
   CommercialDashboardResponse,
@@ -203,33 +207,22 @@ export class OrdersService {
 
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const configuredPixEnv = resolveOnlinePixCheckoutEnvironment();
     const [settings, zones, operating, mpAccount] = await Promise.all([
       this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
       this.db.from('delivery_zones').select('id,name,fee_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).order('position').order('name'),
       this.db.rpc('evaluate_store_operating_state', { p_tenant_id: tenant.id, p_store_id: store.id }),
-      process.env.ONLINE_PIX_CHECKOUT_ENABLED === 'true'
-        ? this.db
-            .from('payment_provider_accounts')
-            .select('id')
-            .eq('tenant_id', tenant.id)
-            .eq('store_id', store.id)
-            .eq('provider_code', 'mercado_pago')
-            .eq('auth_status', 'authorized')
-            .eq('provider_enabled', true)
-            .eq('tenant_enabled', true)
-            .eq('pix_enabled', true)
-            .eq('emergency_blocked', false)
-            .limit(1)
-            .maybeSingle()
+      configuredPixEnv
+        ? activeOnlinePixAccountQuery(this.db, tenant.id, store.id, configuredPixEnv, 'id').maybeSingle()
         : Promise.resolve({ data: null, error: null }),
     ]);
-    if (settings.error || zones.error || operating.error || !settings.data || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
+    if (settings.error || zones.error || operating.error || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
     const { localDateTime: _volatileLocalDateTime, ...publicOperating } = operating.data as Record<string, unknown>;
     return {
       deliveryEnabled: settings.data.delivery_enabled,
       pickupEnabled: settings.data.pickup_enabled,
       payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled },
-      onlinePixEnabled: Boolean(settings.data.pix_enabled && mpAccount?.data?.id && process.env.ONLINE_PIX_CHECKOUT_ENABLED === 'true'),
+      onlinePixEnabled: settings.data.pix_enabled === true && !mpAccount.error && Boolean(mpAccount.data?.id),
       zones: zones.data ?? [],
       operating: publicOperating,
     };

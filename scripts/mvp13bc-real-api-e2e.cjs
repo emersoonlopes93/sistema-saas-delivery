@@ -88,6 +88,9 @@ function envFile(name, vars) {
 }
 
 const simMpState = {
+  oauthExchanges:0,
+  reportPeriod:null,
+  reportCreates:0,
   paymentsCreated: 0,
   paymentById: new Map(),
   refundsByPaymentId: new Map(),
@@ -103,8 +106,28 @@ function startSimulatedMercadoPago() {
         const raw = Buffer.concat(chunks).toString('utf8');
         const urlPath = (req.url || '/').split('?')[0];
         res.setHeader('content-type', 'application/json');
+        if(req.method==='GET' && urlPath==='/v1/account/release_report/config') {
+          return res.end(JSON.stringify({columns:['DATE','SOURCE_ID','EXTERNAL_REFERENCE','RECORD_TYPE','DESCRIPTION','CURRENCY','GROSS_AMOUNT','NET_CREDIT_AMOUNT','NET_DEBIT_AMOUNT','MP_FEE_AMOUNT'].map(key=>({key})),separator:';',display_timezone:'GMT-03',report_translation:'en',frequency:{hour:0,type:'daily',value:1},file_name_prefix:'release-h6'}));
+        }
+        if(req.method==='POST' && urlPath==='/v1/account/release_report') {
+          simMpState.reportCreates++;
+          simMpState.reportPeriod=JSON.parse(raw);
+          res.statusCode=202;return res.end(JSON.stringify({id:123,account_id:778899}));
+        }
+        if(req.method==='GET' && urlPath==='/v1/account/release_report/task/123') {
+          return res.end(JSON.stringify({id:123,report_id:98765,sub_type:'release',account_id:778899,currency_id:'BRL',is_test:true,format:'CSV',...simMpState.reportPeriod,status:'processed',file_name:null}));
+        }
+        if(req.method==='GET' && urlPath==='/v1/account/release_report/search') {
+          return res.end(JSON.stringify({paging:{total:1,limit:100,offset:0},results:[{id:98765,sub_type:'release',model:'release',account_id:778899,currency_id:'BRL',format:'CSV',...simMpState.reportPeriod,status:'enabled',file_name:'release-h6.csv'}]}));
+        }
+        if(req.method==='GET' && urlPath==='/v1/account/release_report/release-h6.csv') {
+          const payment=[...simMpState.paymentById.values()][0].payload;
+          res.setHeader('content-type','text/csv');
+          return res.end(`DATE;TRANSACTION_DATE;SOURCE_ID;EXTERNAL_REFERENCE;RECORD_TYPE;DESCRIPTION;CURRENCY;GROSS_AMOUNT;SELLER_AMOUNT;MP_FEE_AMOUNT;NET_CREDIT_AMOUNT;NET_DEBIT_AMOUNT;USER_ID\n2026-11-27T12:00:00Z;2026-11-27T11:00:00Z;${payment.id};${payment.external_reference};release;payment;BRL;50.00;50.00;-0.50;49.50;0.00;778899\n`);
+        }
 
         if (req.method === 'POST' && urlPath === '/oauth/token') {
+          simMpState.oauthExchanges++;
           return res.end(JSON.stringify({
             access_token: 'APP_USR-sandbox-seller-token',
             refresh_token: 'TG-sandbox-refresh-token',
@@ -204,6 +227,10 @@ function startSimulatedMercadoPago() {
 function startSupabaseProxy() {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
+      res.setHeader('access-control-allow-origin',`http://127.0.0.1:${PORT_MERCHANT}`);
+      res.setHeader('access-control-allow-headers','authorization,apikey,content-type,x-client-info');
+      res.setHeader('access-control-allow-methods','GET,POST,OPTIONS');
+      if(req.method==='OPTIONS'){res.statusCode=204;return res.end();}
       const url = req.url || '/';
       if (url.startsWith('/auth/v1/user')) {
         res.setHeader('content-type', 'application/json');
@@ -347,12 +374,16 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
         MERCADO_PAGO_API_BASE_URL: `http://127.0.0.1:${PORT_SIM_MP}`,
         MERCADO_PAGO_AUTH_BASE_URL: `http://127.0.0.1:${PORT_SIM_MP}`,
         ONLINE_PIX_CHECKOUT_ENABLED: 'true',
+        ONLINE_PIX_ENVIRONMENT: 'sandbox',
+        MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED:'true',
         FINANCE_LEDGER_POSTING_ENABLED: 'false',
       }),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
     procs.push(apiProc);
+    apiProc.stdout.on('data',()=>{});
+    apiProc.stderr.on('data',chunk=>{ if(String(chunk).includes('Error:')) console.error('[API E2E]',String(chunk).slice(-1200)); });
     await waitReady(async () => (await fetch(`http://127.0.0.1:${PORT_API}/api/health`)).ok, 'NestJS API');
 
     // 1. OAuth self-service + replay check + enable Pix
@@ -361,7 +392,7 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
     const oauthDone = await apiReq('/api/payments/online/providers/mercado_pago/oauth/complete', { method: 'POST', body: { code: 'e2e-code-1', state: oauthStart.json.state, environment: 'sandbox' } });
     if (!oauthDone.json.ok) throw new Error(`OAuth complete failed: ${JSON.stringify(oauthDone)}`);
     const oauthReplay = await apiReq('/api/payments/online/providers/mercado_pago/oauth/complete', { method: 'POST', body: { code: 'e2e-code-1', state: oauthStart.json.state, environment: 'sandbox' } });
-    if (oauthReplay.status !== 400 && oauthReplay.status !== 409) throw new Error(`OAuth replay should fail: ${oauthReplay.status}`);
+    if (!oauthReplay.json.ok || simMpState.oauthExchanges!==1) throw new Error('OAuth callback replay must reuse completed authorization without another exchange');
 
     // Plataforma libera provedor (não split!) e lojista ativa Pix
     sql('e2e', `UPDATE public.payment_provider_accounts SET provider_enabled = true WHERE tenant_id = '${TENANT_1}' AND store_id = '${STORE_1}';`);
@@ -389,8 +420,8 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
     if (orderRes.status !== 201 && orderRes.status !== 200) throw new Error(`Order create failed: ${JSON.stringify(orderRes)}`);
     const publicToken = orderRes.json.publicToken;
 
-    const pixCreate1 = await apiReq(`/api/public/orders/${publicToken}/pix-charge`, { method: 'POST', token: null, tenantId: null, storeId: null, body: {} });
-    const pixCreate2 = await apiReq(`/api/public/orders/${publicToken}/pix-charge`, { method: 'POST', token: null, tenantId: null, storeId: null, body: {} });
+    const pixCreate1 = await apiReq(`/api/public/orders/${publicToken}/pix-charge`, { method: 'POST', token: null, tenantId: null, storeId: null, body: {payerEmail:'buyer@example.com'} });
+    const pixCreate2 = await apiReq(`/api/public/orders/${publicToken}/pix-charge`, { method: 'POST', token: null, tenantId: null, storeId: null, body: {payerEmail:'buyer@example.com'} });
     const pixGet = await apiReq(`/api/public/orders/${publicToken}/pix-charge`, { token: null, tenantId: null, storeId: null });
     if (simMpState.paymentsCreated !== 1 || !pixGet.json?.charge?.qrCodePayload || pixCreate1.json.charge.chargeId !== pixCreate2.json.charge.chargeId) {
       throw new Error('Pix creation idempotency or QR recovery failed');
@@ -418,6 +449,22 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
     const syncTasksCount = Number(sqlScalar('e2e', `SELECT count(*) FROM public.payment_financial_sync_tasks WHERE charge_id = '${chargeId}';`));
     if (ledgerCountShadow !== 0 || syncTasksCount !== 1) throw new Error(`Shadow mode violated: ledger=${ledgerCountShadow}, tasks=${syncTasksCount}`);
 
+    // H6: real HTTP -> durable worker -> authenticated simulated report -> PostgreSQL.
+    const reportPath='/api/payments/online/pix/reconciliation/reports/jobs';
+    const requested=await apiReq(reportPath,{method:'POST',body:{from:'2026-11-26T00:00:00Z',to:'2026-11-27T23:59:59Z'}});
+    if(requested.status!==201)throw Error(`Report request failed: ${JSON.stringify(requested)}`);
+    const requestedAgain=await apiReq(reportPath,{method:'POST',body:{from:'2026-11-26T00:00:00Z',to:'2026-11-27T23:59:59Z'}});
+    if(requestedAgain.status!==201)throw Error('Report request replay failed');
+    await waitReady(async()=>{
+      sql('e2e',"UPDATE public.payment_release_report_jobs SET next_attempt_at=clock_timestamp() WHERE status IN ('queued','processing');");
+      const jobs=await apiReq(reportPath);
+      return jobs.json.jobs?.some(j=>j.status==='completed');
+    },'official release report',180);
+    if(simMpState.reportCreates!==1)throw Error('Duplicate report generation');
+    const financial=sqlScalar('e2e',`SELECT gateway_fee_cents::text||'|'||settled_merchant_net_cents::text||'|'||reconciliation_status FROM public.payment_charges WHERE id='${chargeId}';`);
+    if(financial!=='50|4950|reconciled')throw Error(`Report financial persistence failed: ${financial}`);
+    if(sqlScalar('e2e',`SELECT count(*) FROM public.finance_ledger_transactions WHERE tenant_id='${TENANT_1}';`)!=='0')throw Error('Report bypassed shadow mode');
+
     // 4. Isolamento multi-tenant / loja
     const crossTenant = await apiReq(`/api/payments/online/pix/charges/${chargeId}/reconciliation`, { tenantId: TENANT_2, storeId: STORE_2 });
     if (crossTenant.status !== 403 && crossTenant.status !== 404) throw new Error(`Cross-tenant should fail: ${crossTenant.status}`);
@@ -430,24 +477,53 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
     const finalRefunded = Number(sqlScalar('e2e', `SELECT refunded_cents FROM public.payment_charges WHERE id = '${chargeId}';`));
     if (finalRefunded !== 5000) throw new Error(`Expected 5000 refunded, got ${finalRefunded}`);
 
+    // Authorized isolated posting: real Nest bridge + canonical ledger, after proving shadow mode.
+    sql('e2e',`INSERT INTO public.finance_opening_balances(tenant_id,store_id,account_id,balance_bucket,opening_balance_cents,cutoff_at,evidence_ref,confirmed_at)
+      SELECT tenant_id,store_id,id,CASE WHEN canonical_type='gateway_receivable' THEN 'projected' ELSE 'available' END,0,'2026-11-20T00:00:00-03:00','H6-ISOLATED',now()
+      FROM public.finance_bank_accounts WHERE tenant_id='${TENANT_1}' AND store_id='${STORE_1}';
+      INSERT INTO public.finance_ledger_rollout_policies(tenant_id,store_id,ledger_posting_enabled,cutoff_at,cutoff_timezone,opening_confirmed_at,opening_evidence_ref)
+      VALUES('${TENANT_1}','${STORE_1}',true,'2026-11-20T00:00:00-03:00','America/Sao_Paulo',now(),'H6-ISOLATED');`);
+    const ledgerRuntime=spawn(process.execPath,['scripts/h6-ledger-runtime.cjs',TENANT_1,STORE_1,chargeId],{
+      cwd:root,env:cleanEnv({NODE_ENV:'test',APP_ENV:'test',SUPABASE_URL:`http://127.0.0.1:${PORT_SUPA_PROXY}`,SUPABASE_PUBLISHABLE_KEY:anonJwt,SUPABASE_SECRET_KEY:serviceJwt,PAYMENTS_ENCRYPTION_KEY:paymentEncKey,FINANCE_LEDGER_POSTING_ENABLED:'true'}),
+      stdio:['ignore','pipe','pipe'],windowsHide:true,
+    });
+    procs.push(ledgerRuntime);
+    let ledgerOutput='';ledgerRuntime.stdout.on('data',chunk=>{ledgerOutput+=String(chunk);});ledgerRuntime.stderr.on('data',chunk=>{ledgerOutput+=String(chunk);});
+    await new Promise((resolve,reject)=>ledgerRuntime.on('exit',code=>code===0?resolve():reject(Error(`Ledger runtime verification failed: ${ledgerOutput}`))));
+    if(!ledgerOutput.includes('H6_REAL_LEDGER_RUNTIME_PASS'))throw Error('Missing real ledger proof');
+    console.log('H6_REAL_LEDGER_RUNTIME_PASS');
+
     // 6. Playwright UI conectado ao merchant-web real + API real (1280, 768, 390px)
     const diagSql = sqlScalar('e2e', `BEGIN; SET LOCAL role = 'authenticated'; SET LOCAL request.jwt.claims = '{"sub":"${OWNER_ID}","role":"authenticated"}'; SELECT COALESCE(auth.uid()::text, 'NULL') || '|tm=' || (SELECT count(*) FROM public.tenant_memberships)::text || '|roles=' || (SELECT count(*) FROM public.roles)::text || '|tenants=' || (SELECT count(*) FROM public.tenants)::text; COMMIT;`);
     const utCheck = await apiReq('/api/onboarding/user-tenants', { tenantId: null, storeId: null });
     console.log('[E2E] diagSql =', diagSql, 'user-tenants =', JSON.stringify(utCheck.json));
-    const merchantProc = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '-p', String(PORT_MERCHANT), '-H', '127.0.0.1'], {
-      cwd: path.join(root, 'apps/merchant-web'),
-      env: cleanEnv({
+    const merchantEnv=cleanEnv({
         NEXT_PUBLIC_API_URL: `http://127.0.0.1:${PORT_API}/api`,
+        NEXT_PUBLIC_SUPABASE_URL:`http://127.0.0.1:${PORT_SUPA_PROXY}`,
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:anonJwt,
         NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED: 'true',
-      }),
+      });
+    const merchantBuild=spawn(process.execPath,['node_modules/next/dist/bin/next','build'],{
+      cwd:path.join(root,'apps/merchant-web'),env:merchantEnv,stdio:['ignore','pipe','pipe'],windowsHide:true,
+    });
+    procs.push(merchantBuild);
+    merchantBuild.stdout.on('data',()=>{});
+    let buildErrors='';merchantBuild.stderr.on('data',chunk=>{buildErrors=(buildErrors+String(chunk)).slice(-4000);});
+    await new Promise((resolve,reject)=>merchantBuild.on('exit',code=>code===0?resolve():reject(Error(`Merchant production build failed: ${buildErrors}`))));
+    const merchantProc = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT_MERCHANT), '-H', '127.0.0.1'], {
+      cwd: path.join(root, 'apps/merchant-web'),env:merchantEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
     procs.push(merchantProc);
+    merchantProc.stdout.on('data',()=>{});
+    merchantProc.stderr.on('data',chunk=>{ if(String(chunk).includes('Error:')) console.error('[Merchant E2E]',String(chunk).slice(-1200)); });
     await waitReady(async () => (await fetch(`http://127.0.0.1:${PORT_MERCHANT}/login`)).ok, 'merchant-web');
 
     const browser = await chromium.launch({ headless: true, channel: 'msedge' });
     const page = await browser.newPage();
+    const session={access_token:ownerJwt,refresh_token:'isolated-refresh',token_type:'bearer',expires_at:Math.floor(Date.now()/1000)+3600,user:{id:OWNER_ID,email:'owner@t1.local'}};
+    await page.context().addCookies([{name:'sb-127-auth-token',value:'base64-'+Buffer.from(JSON.stringify(session)).toString('base64url'),url:`http://127.0.0.1:${PORT_MERCHANT}`}]);
     page.on('response', (res) => {
       if (res.url().includes(`127.0.0.1:${PORT_API}`)) {
         console.log(`[Browser API ${res.status()}] ${res.url()}`);
@@ -476,7 +552,8 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
         timeout: 60000,
       });
       try {
-        await page.getByTestId('pix-reconciliation-panel').waitFor({ state: 'visible', timeout: 15000 });
+        await page.getByTestId('pix-reconciliation-panel').waitFor({ state: 'visible', timeout: 60000 });
+        await page.getByTestId('pix-six-metrics-grid').waitFor({state:'visible',timeout:60000});
       } catch (err) {
         console.error('[E2E Browser URL]', page.url());
         console.error('[E2E Browser Text]', (await page.locator('body').innerText().catch(() => '')).slice(0, 500));
@@ -485,6 +562,11 @@ async function apiReq(pathname, { method = 'GET', token = ownerJwt, tenantId = T
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 2);
       if (overflow) throw new Error(`Horizontal overflow at ${vp.width}px`);
     }
+    await page.getByRole('button',{name:'Demonstrativos',exact:true}).click();
+    await page.getByRole('heading',{name:'Relatório oficial Mercado Pago',exact:true}).waitFor({state:'visible'});
+    await page.getByText('Processado',{exact:true}).waitFor({state:'visible',timeout:30000});
+    await page.getByRole('button',{name:'Ver linhas',exact:true}).first().click();
+    await page.getByText('Linhas do demonstrativo (até 200)',{exact:true}).waitFor({state:'visible',timeout:30000});
     await browser.close();
 
     console.log('MVP13BC_FULLSTACK_E2E_PASS');

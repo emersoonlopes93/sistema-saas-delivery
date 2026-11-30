@@ -16,6 +16,7 @@ export type MercadoPagoAccountStatus = {
   providerCode: string;
   environment: 'sandbox' | 'production';
   authStatus: string;
+  canEnablePix?: boolean;
   refreshState?: string;
   emergencyBlocked?: boolean;
   emergencyBlockedAt?: string | null;
@@ -147,7 +148,10 @@ export function MercadoPagoConnectModal({
     }
   }
 
-  const isAuthorized = account?.authStatus === 'authorized' && !account?.emergencyBlocked;
+  const isAuthorized = account?.environment === environment
+    && account.authStatus === 'authorized' && !account.emergencyBlocked;
+  const pixEnabled = account?.activation.pixEnabled ?? false;
+  const canEnablePix = account?.canEnablePix ?? account?.activation.providerEnabled ?? false;
   const needsReauth =
     account?.refreshState === 'reauthorization_required' ||
     account?.authStatus === 'revoked' ||
@@ -302,20 +306,20 @@ export function MercadoPagoConnectModal({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3">
             <div>
               <p className="text-xs font-medium">Pix Online no Cardápio</p>
-              <p className="text-[11px] text-muted-foreground">
-                {account?.activation.providerEnabled
-                  ? 'Pronto para habilitar ou pausar recebimentos Pix.'
-                  : 'Aguardando liberação comercial do provedor na plataforma.'}
-              </p>
+              {!pixEnabled && !canEnablePix && (
+                <p className="text-[11px] text-muted-foreground">
+                  Ativação indisponível para esta conta no ambiente selecionado.
+                </p>
+              )}
             </div>
             <Button
               type="button"
               size="sm"
-              variant={account?.activation.pixEnabled ? 'outline' : 'primary'}
-              disabled={busy || (!account?.activation.providerEnabled && !account?.activation.pixEnabled)}
-              onClick={() => void handleTogglePix(!account?.activation.pixEnabled)}
+              variant={pixEnabled ? 'outline' : 'primary'}
+              disabled={busy || (!pixEnabled && !canEnablePix)}
+              onClick={() => void handleTogglePix(!pixEnabled)}
             >
-              {account?.activation.pixEnabled ? 'Pausar Pix' : 'Ativar Pix'}
+              {pixEnabled ? 'Pausar Pix' : 'Ativar Pix'}
             </Button>
           </div>
         )}

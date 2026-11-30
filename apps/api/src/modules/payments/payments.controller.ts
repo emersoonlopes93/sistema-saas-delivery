@@ -15,7 +15,7 @@ import {
   paymentsQuerySchema,
   refundPaymentInputSchema,
 } from '@saas/contracts';
-import { Permissions } from '@saas/permissions';
+import { hasPermission, Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
 import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
@@ -104,6 +104,7 @@ export class PaymentsController {
       orderId,
       req.user.id,
       parsed.data,
+      hasPermission(req.tenant.role, Permissions.FINANCE_MANAGE),
     );
   }
 }

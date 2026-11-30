@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import Script from "next/script";
 import {
   evaluateStorefrontCheckoutAvailability,
   type PublicStoreOperatingState,
@@ -84,6 +85,10 @@ export function CheckoutPanel({
     expiresAt: string | null;
   } | null>(null);
   const [pixCopied, setPixCopied] = useState(false);
+  const [pixPayerEmail, setPixPayerEmail] = useState("");
+  const [generatingPix, setGeneratingPix] = useState(false);
+  const [pixError, setPixError] = useState<{ message: string; retryable: boolean } | null>(null);
+  const pixRequestInFlight = useRef(false);
   const [fulfillment, setFulfillment] = useState<"delivery" | "pickup">(
     "pickup",
   );
@@ -457,11 +462,52 @@ export function CheckoutPanel({
     }
   }
 
+  async function generatePix(token: string, payerEmail: string) {
+    if (pixRequestInFlight.current) return;
+    pixRequestInFlight.current = true;
+    setGeneratingPix(true);
+    setPixError(null);
+    try {
+      const publicOrdersBase = path.replace(/\/public\/menu\/.*$/, "/public/orders");
+      const deviceSessionId = (window as Window & { MP_DEVICE_SESSION_ID?: unknown }).MP_DEVICE_SESSION_ID;
+      const response = await fetch(`${publicOrdersBase}/${encodeURIComponent(token)}/pix-charge`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        referrerPolicy: "no-referrer",
+        body: JSON.stringify({ payerEmail, ...(typeof deviceSessionId === "string" && deviceSessionId.trim() ? { deviceSessionId } : {}) }),
+      });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        setPixError({
+          message: data?.message && typeof data.message === "string"
+            ? data.message
+            : "Não foi possível gerar o Pix para este pedido.",
+          retryable: response.status === 429 || response.status >= 500,
+        });
+        return;
+      }
+      const charge = data?.charge;
+      if (charge?.status === "confirmed" ||
+        (charge?.status === "pending" && (charge.qrCodePayload || charge.qrCodeBase64))) {
+        setPixCharge(charge);
+        return;
+      }
+      setPixError({ message: "O código Pix ainda está indisponível. Confira pelo acompanhamento do pedido.", retryable: false });
+    } catch {
+      setPixError({ message: "Falha de conexão ao gerar o Pix. Tente novamente neste pedido.", retryable: true });
+    } finally {
+      pixRequestInFlight.current = false;
+      setGeneratingPix(false);
+    }
+  }
+
   async function submit(form: HTMLFormElement) {
-    if (!config || saving) return;
+    if (!config || saving || confirmed) return;
     setSaving(true);
     setError("");
     const values = new FormData(form);
+    const onlinePix = payment === "pix" && config?.onlinePixEnabled === true;
+    const payerEmail = String(values.get("payerEmail") || "").trim();
     const payload: any = {
       idempotencyKey: key.current,
       expectedSubtotalCents: subtotal,
@@ -533,25 +579,13 @@ export function CheckoutPanel({
           "Não foi possível confirmar o pedido. Revise os dados e tente novamente.",
         );
       }
-      setConfirmed(data);
+      setConfirmed({ ...data, onlinePix });
       setPixCharge(null);
-      if (payment === "pix" && config?.onlinePixEnabled && data?.publicToken) {
-        const publicOrdersBase = path.replace(/\/public\/menu\/.*$/, "/public/orders");
-        try {
-          const pixRes = await fetch(`${publicOrdersBase}/${data.publicToken}/pix-charge`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-          });
-          if (pixRes.ok) {
-            const pixData = await pixRes.json();
-            if (pixData?.charge) {
-              setPixCharge(pixData.charge);
-            }
-          }
-        } catch {
-          // O consumidor ainda pode recuperar o QR Code na página de acompanhamento /order/:token
-        }
+      setPixCopied(false);
+      setPixError(null);
+      if (onlinePix && data?.publicToken) {
+        setPixPayerEmail(payerEmail);
+        await generatePix(data.publicToken, payerEmail);
       }
       onConfirmed();
     } catch (reason) {
@@ -567,6 +601,14 @@ export function CheckoutPanel({
 
   return (
     <dialog ref={dialog} onClose={onClose} className="sheet checkout-sheet">
+      {open && config?.onlinePixEnabled && (
+        <Script
+          id="mercado-pago-security"
+          src="https://www.mercadopago.com/v2/security.js"
+          strategy="afterInteractive"
+          {...{ view: "checkout" }}
+        />
+      )}
       <form
         ref={formRef}
         className="sheet-inner checkout-form"
@@ -596,7 +638,22 @@ export function CheckoutPanel({
             <p>
               Pedido #{confirmed.orderNumber} · {money(confirmed.totalCents)}
             </p>
-            {pixCharge && (
+            {confirmed.onlinePix && generatingPix && <p role="status">Gerando QR Code Pix…</p>}
+            {confirmed.onlinePix && pixError && (
+              <div>
+                <p role="alert" className="state">{pixError.message}</p>
+                {pixError.retryable && (
+                  <button
+                    type="button"
+                    className="secondary full"
+                    onClick={() => void generatePix(confirmed.publicToken, pixPayerEmail)}
+                  >
+                    Tentar gerar Pix novamente
+                  </button>
+                )}
+              </div>
+            )}
+            {pixCharge?.status === "pending" && (
               <div
                 data-testid="storefront-online-pix-box"
                 style={{
@@ -1002,6 +1059,18 @@ export function CheckoutPanel({
                             </label>
                           )}
                         </div>
+                        {payment === "pix" && config.onlinePixEnabled && (
+                          <label>
+                            E-mail do pagador
+                            <input
+                              name="payerEmail"
+                              type="email"
+                              autoComplete="email"
+                              maxLength={254}
+                              required
+                            />
+                          </label>
+                        )}
                         {payment === "cash" && (
                           <label>
                             Troco para (em centavos, opcional)

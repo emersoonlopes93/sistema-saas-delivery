@@ -49,3 +49,12 @@ jobs:
           pnpm --filter @saas/contracts test
           pnpm --filter @saas/permissions test
           pnpm --filter api test
+
+      - name: Validate H6 on disposable PostgreSQL 17.11
+        run: node scripts/h6-db-audit.cjs
+
+      - name: Install browser for reconciliation regression
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Verify reconciliation background refresh in browser
+        run: node scripts/h6-ui-test.cjs

@@ -69,8 +69,14 @@
 | `MERCADO_PAGO_WEBHOOK_SECRET` | Somente com webhooks ativos | **Segredo** | Assinatura HMAC-SHA256 `x-signature` |
 | `MERCADO_PAGO_API_BASE_URL` / `MERCADO_PAGO_AUTH_BASE_URL` | Não (padrões oficiais) | Config | Endpoints API/Auth Mercado Pago |
 | `PIX_WEBHOOK_RECOVERY_LIMIT` | Não (`50` padrão) | Config | Lote do runner de recuperação `pix-webhook-recovery.runner.ts` |
-| `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Habilita criação pública de cobranças Pix online no checkout do cardápio (fail-closed) |
-| `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED` | Não (`false` padrão) | Feature flag | Habilita solicitação/download assíncrono do Release Report oficial do Mercado Pago |
+| `ONLINE_PIX_CHECKOUT_ENABLED` | Não (`false` padrão) | Feature flag | Libera a ativação no painel da loja e novas cobranças nas rotas pública e autenticada. A loja precisa ter conta verificada e Pix online ativo |
+| `ONLINE_PIX_ENVIRONMENT` | Sim para habilitar o Pix online | Config | Seleciona o ambiente da conta Mercado Pago, `production` ou `sandbox`. Ausente ou inválido, o Pix online fica indisponível |
+| `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED` | Não (`false` padrão) | Feature flag | Habilita solicitação oficial e worker durável de geração, consulta, download e conciliação. Desligada, preserva tarefas e bloqueia chamadas externas novas. Exige migration #49; até 31 dias, 5 MB, 10.000 linhas e 12 tentativas automáticas. Importação manual permanece em quarentena. Ver `H6_CONCILIACAO_OPERACAO.md` |
+| `MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED` | Não (`false` padrão) | Feature flag backend DEV/H5 | `true` habilita split experimental nas lojas com Pix online ativo e conta autorizada, sem limitar comprador, loja, valor ou quantidade. Não verifica a capacidade nativa nem autoriza recebível. |
+
+Para Pix no cardápio, configure a integração Mercado Pago com **Checkout API (Checkout Transparente)** e **Payments API**. Para a homologação de split 1:1 com OAuth dos lojistas, selecione o modelo **Marketplace**. Em caso de troca de aplicação, configure a URL de retorno e o webhook na nova aplicação e vincule novamente a conta da loja via OAuth com as credenciais correspondentes. [Configuração do Mercado Pago](https://www.mercadopago.com.br/developers/pt/docs/split-payments/split-1-1/integration-configuration/create-configuration) · [Dados da integração](https://www.mercadopago.com.br/developers/pt/docs/your-integrations/application-details)
+
+O endpoint de notificação do Pix é `https://api2.kigula.dpdns.org/api/public/payments/webhooks/mercado-pago`. Para o fluxo via Payments API, configurar e simular o tópico **Pagamentos (`payment`)**. O endpoint valida a assinatura e responde explicitamente `ignored` a tópicos de outras integrações. Uma simulação `order.processed` com `data.type=point` e cartão valida apenas a entrega desse evento.
 
 ### 1.5 Guardas de Teste / Harness (nunca habilitar em produção)
 
@@ -159,3 +165,12 @@ Todas as variáveis abaixo rodam exclusivamente no backend (`apps/api`) e perman
 
 **Implantação:** configure os segredos antes de habilitar o fluxo. O backend atualizado deve ser publicado com o frontend em rollout coordenado; nenhum frontend pode gerar autenticação de lojista fictícia. O sistema usa sessão da plataforma de até 15 minutos, handoff único em até 60s, cookie HttpOnly/Secure/SameSite Lax e leitura auditada. Ações de escrita são proibidas; dados pessoais de pedidos ficam mascarados. Não habilitar integração sem aprovação de CI, testes conectados e E2E.
 
+
+
+### Homologação H5 simplificada (DEV)
+
+No backend do ambiente DEV, `MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED=true` ativa o split experimental para todas as lojas com Pix online ativo e autorização OAuth válida, respeitando a regra de comissão vigente, isolamento tenant/loja, valor real do pedido e idempotência normal. Não depende de JSON, e-mail específico, UUID de piloto, limite fixo de valor ou janela de tempo. Conta explicitamente marcada como unsupported permanece bloqueada neste modo; nenhum fallback de recebível é criado. O e-mail válido de checkout continua obrigatório para novas cobranças. Pix manual e marketplace continuam fora. A flag não altera `nativeSplit` nem `split_enabled` no banco. Deixe ausente/false no lançamento comercial; não use em ambiente comercial. Ao desligar, cobranças não iniciadas seguem fluxo normal, reenvios de split sem autorização permanecem bloqueados, consultas e estornos existentes não dependem da flag. A variável antiga MERCADO_PAGO_SPLIT_PILOT_JSON foi removida. Consulte [gate H5](MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md).
+
+### H6 — contrato real do Release Report (29/11/2026)
+
+Nenhuma variável ou segredo novo. As flags existentes de relatórios e ledger preservam os gates atuais; nenhuma alteração remota nesta entrega. API corrigida depende da migration #50, preparada somente localmente. [Diagnóstico e procedimento](H6_RELEASE_REPORT_INTEGRACAO_REAL.md).
