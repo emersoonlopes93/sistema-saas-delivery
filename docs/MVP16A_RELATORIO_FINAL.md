@@ -51,7 +51,7 @@ Todas documentadas na Seção 9 de [AMBIENTE_E_VARIAVEIS.md](AMBIENTE_E_VARIAVEI
 ## 9. Testes Executados e Resultados
 - `pnpm.cmd install --frozen-lockfile`: **PASS**
 - `pnpm.cmd -r run build` (13 projetos do monorepo): **PASS**
-- `pnpm.cmd test`: **PASS** (`apps/api`: **398/398**; `packages/contracts`: **91/91**; `packages/permissions`: **12/12**; `packages/utils`: **5/5**; `apps/print-agent`: **4/4**; `migration-gate.test.cjs`: **7/7**; `check-env-docs.test.cjs`: **3/3**; `backup-manifest.test.cjs` + `security-headers-sync.test.cjs`: **7/7**)
+- `pnpm.cmd test`: **PASS** (`apps/api`: **399/399**; `packages/contracts`: **91/91**; `packages/permissions`: **12/12**; `packages/utils`: **5/5**; `apps/print-agent`: **4/4**; `migration-gate.test.cjs`: **7/7**; `check-env-docs.test.cjs`: **3/3**; `backup-manifest.test.cjs` + `security-headers-sync.test.cjs` + `run-offline-tests.test.cjs`: **8/8**) — executor `scripts/run-offline-tests.cjs` corrigido para Windows/Linux/JS multiplataforma.
 - `node scripts/check-env-docs.cjs`: **PASS** (`ENV_DOCS_CHECK_PASS files=5 dynamic_accesses=0`)
 - `node scripts/db-security-audit.cjs` (PostgreSQL `17.11` descartável, 51 migrations): **PASS** (`newFindings: []`)
 - `node scripts/mvp13b-h2-h6-real-api-test.cjs` (API real + PG 17.11 + PostgREST + MP simulado): **PASS** (`MVP13B_H2_H6_REAL_API_TEST_PASS`)
@@ -103,6 +103,7 @@ Drill isolado (`scripts/restore-drill-isolated.cjs`) em Docker `supabase/postgre
 - [ ] Backups diários automatizados (DB + Storage) com destino externo e alerta de falha
 - [ ] Revisão jurídica LGPD (DPA, Política de Privacidade, Termos, DPO)
 - [ ] Gates financeiros/comerciais do MVP-13B/C e MVP-10.6 aprovados
+- [ ] Resolver em PR dedicada antes do piloto comercial os riscos residuais de `maplibre-gl` (`>=6.4.1` com ajuste de worker no Next.js 15) e `zod` (`>=4.6.6` com migração de contratos)
 - [ ] MVP-16B (PWA/Push) e MVP-16D (Redesign Storefront) concluídos antes do piloto comercial amplo
 
 ## 17–20. SHA, PR, CI e Próximo MVP
