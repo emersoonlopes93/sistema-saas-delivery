@@ -1,4 +1,4 @@
-import { Controller, Get, Module } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { SupabaseModule } from './core/supabase/supabase.module.js';
 import { OnboardingModule } from './modules/onboarding/onboarding.module.js';
@@ -24,23 +24,18 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { PrintingModule } from './modules/printing/printing.module.js';
 import { PlatformAdminModule } from './modules/platform-admin/platform-admin.module.js';
 import { SupportModule } from './modules/support/support.module.js';
-
-@Controller('health')
-class HealthController {
-  @Get()
-  check() {
-    return { status: 'ok' };
-  }
-}
+import { HealthModule } from './core/health/health.module.js';
+import { SecurityModule } from './core/security/csp-report.controller.js';
 
 @Module({
-  controllers: [HealthController],
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: ['.env.local', '.env'],
     }),
     SupabaseModule,
+    HealthModule,
+    SecurityModule,
     OnboardingModule,
     TenantsModule,
     StoresModule,

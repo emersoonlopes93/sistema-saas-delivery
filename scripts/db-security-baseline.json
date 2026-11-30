@@ -1,0 +1,19 @@
+{
+  "note": "Reviewed and accepted findings. Add entries only with a written justification in docs/SEGURANCA_E_PRIVACIDADE.md.",
+  "accepted": {
+    "security_definer_executable_by_anon": [
+      "public.bind_active_plan_version_on_subscription()",
+      "public.enforce_finance_opening_balances_immutability()",
+      "public.enforce_finance_rollout_policy_guards()"
+    ],
+    "security_definer_executable_by_authenticated": [
+      "private.is_store_member(target_store_id uuid)",
+      "private.is_tenant_member(target_tenant_id uuid)",
+      "private.is_tenant_owner_or_admin(target_tenant_id uuid)",
+      "public.bind_active_plan_version_on_subscription()",
+      "public.complete_onboarding(payload jsonb)",
+      "public.enforce_finance_opening_balances_immutability()",
+      "public.enforce_finance_rollout_policy_guards()"
+    ]
+  }
+}

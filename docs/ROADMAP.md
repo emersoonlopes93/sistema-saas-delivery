@@ -1,5 +1,10 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **30/11/2026 — Decisão de Roadmap & MVP-16A:**
+> - **MVP-13B/C** encerrado tecnicamente na `main` (`f87ef194`, PR #53) e publicado; gates comerciais e financeiros pendentes seguem independentes sem bloquear novos MVPs.
+> - **MVP-14 (Impressão Térmica)** temporariamente pausado por falta de bobina de papel térmico para homologação física (retomada prevista quando houver insumos).
+> - **MVP-16A (Infraestrutura, Segurança, Confiabilidade e Preparação Comercial)** priorizado e implementado na branch `feat/mvp16a-infrastructure-security-reliability`. Próximos passos: revisão/CI/merge da PR do MVP-16A e sequência para **MVP-16B (PWA e Web Push)** / **MVP-16D (Redesign do Storefront)**. Ver [MVP16A_RELATORIO_FINAL.md](MVP16A_RELATORIO_FINAL.md).
+>
 > **30/11/2026 — H6 Final (Encerramento Técnico do MVP-13B/C, PR #53):** OAuth, Pix, webhook, estorno total real, split real, Payments API, tarifa efetiva, liquidação do lojista e Release Report `69420430` homologados em produção; contabilização de linhas e UI de **Demonstrativos importados** concluídas sem nova migration; pendências externas (`reserve`, `settled_platform_commission_cents` e `D0` do ledger MVP-10.6) registradas como gates comerciais em [MVP13BC_ENCERRAMENTO_TECNICO.md](MVP13BC_ENCERRAMENTO_TECNICO.md).
 >
 > **30/11/2026 — Release Report real:** tarefa e arquivo correlacionados; CSV de reserva contém a cobrança #94, com MP_FEE_AMOUNT 24 centavos versus tarifa 4 comprovada pela Payments API. Correção encaminha reserva à quarentena; conciliação automática e semântica financeira ainda dependem de homologação. [Diagnóstico](H6_RELEASE_REPORT_RESERVA_REAL_20261130.md).

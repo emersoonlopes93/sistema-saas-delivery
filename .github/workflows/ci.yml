@@ -53,6 +53,12 @@ jobs:
       - name: Validate H6 on disposable PostgreSQL 17.11
         run: node scripts/h6-db-audit.cjs
 
+      - name: Audit DB security baseline on disposable PostgreSQL 17.11
+        run: node scripts/db-security-audit.cjs
+
+      - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
+        run: pnpm test
+
       - name: Install browser for reconciliation regression
         run: pnpm exec playwright install --with-deps chromium
 
