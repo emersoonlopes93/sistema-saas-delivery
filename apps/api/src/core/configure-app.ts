@@ -55,5 +55,6 @@ export async function configureApp(app: INestApplication, env: NodeJS.ProcessEnv
 }
 
 export function selectLogger(env: NodeJS.ProcessEnv = process.env) {
-  return shouldUseJsonLogs(env) ? new StructuredLogger(env) : undefined;
+  // Always use StructuredLogger so centralized redaction applies in both JSON and text modes.
+  return new StructuredLogger(env);
 }

@@ -18,7 +18,18 @@ export class SafeExceptionFilter implements ExceptionFilter {
     if (res.headersSent) return;
 
     if (exception instanceof HttpException) {
-      res.status(exception.getStatus()).json(exception.getResponse());
+      const status = exception.getStatus();
+      if (status >= 500) {
+        unhandledErrorsTotal.inc();
+        this.logger.error(`${req.method} http_${status}: ${exception.name}: ${exception.message}`);
+        res.status(status).json({
+          statusCode: status,
+          message: 'Erro interno do servidor.',
+          requestId: getRequestContext()?.requestId,
+        });
+        return;
+      }
+      res.status(status).json(exception.getResponse());
       return;
     }
 
@@ -30,7 +41,7 @@ export class SafeExceptionFilter implements ExceptionFilter {
 
     unhandledErrorsTotal.inc();
     const error = exception instanceof Error ? exception : new Error('non-error thrown');
-    this.logger.error(`${req.method} unhandled: ${error.name}: ${error.message}`, error.stack);
+    this.logger.error(`${req.method} unhandled: ${error.name}: ${error.message}`);
     res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       statusCode: 500,
       message: 'Erro interno do servidor.',

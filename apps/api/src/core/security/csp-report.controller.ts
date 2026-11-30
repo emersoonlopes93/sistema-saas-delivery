@@ -16,25 +16,36 @@ function originOnly(value: unknown): string | undefined {
   if (['inline', 'eval', 'data', 'blob', 'self'].includes(value)) return value;
   try {
     const url = new URL(value);
-    // Path, query and fragment are dropped: order-tracking tokens live in URLs.
-    return `${url.protocol}//${url.host}${url.pathname.split('/').slice(0, 2).join('/')}`;
+    if (!['http:', 'https:'].includes(url.protocol)) return 'invalid';
+    // Drop path, query and fragment completely: order-tracking and invite tokens live in URLs.
+    return url.origin;
   } catch {
     return 'invalid';
   }
 }
 
-/** Reduces both legacy `csp-report` and Reporting API payloads to a tiny, non-sensitive record. */
-export function summarizeCspReport(body: unknown): Record<string, unknown> | null {
+/** Reduces both legacy `csp-report` and Reporting API payloads to a tiny, non-sensitive scalar record. */
+export function summarizeCspReport(body: unknown): Record<string, string | number | boolean> | null {
   const first = Array.isArray(body) ? body[0] : body;
-  if (!first || typeof first !== 'object') return null;
-  const raw = (first as Record<string, any>)['csp-report'] ?? (first as Record<string, any>).body ?? first;
-  if (!raw || typeof raw !== 'object') return null;
-  const out: Record<string, unknown> = {};
+  if (!first || typeof first !== 'object' || Array.isArray(first)) return null;
+  const raw = (first as Record<string, unknown>)['csp-report'] ?? (first as Record<string, unknown>).body ?? first;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const out: Record<string, string | number | boolean> = {};
   for (const [key, name, isUri] of FIELDS) {
     const camel = key.replace(/-([a-z])/g, (_m: string, c: string) => c.toUpperCase());
-    const value = raw[key] ?? raw[camel] ?? raw[camel.replace(/Uri$/, 'URL')];
-    if (value === undefined) continue;
-    out[name] = isUri ? originOnly(value) : typeof value === 'string' ? value.slice(0, 80) : value;
+    const value = record[key] ?? record[camel] ?? record[camel.replace(/Uri$/, 'URL')];
+    if (value === undefined || value === null || typeof value === 'object' || typeof value === 'function') continue;
+    if (isUri) {
+      const sanitized = originOnly(value);
+      if (sanitized !== undefined) out[name] = sanitized;
+    } else if (name === 'line') {
+      if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000) out[name] = value;
+    } else if (typeof value === 'string') {
+      out[name] = value.slice(0, 80);
+    } else if (typeof value === 'boolean') {
+      out[name] = value;
+    }
   }
   return Object.keys(out).length ? out : null;
 }

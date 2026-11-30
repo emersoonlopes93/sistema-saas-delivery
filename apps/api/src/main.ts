@@ -3,14 +3,19 @@ import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 import { configureApp, selectLogger } from './core/configure-app.js';
+import { assertEnvironmentSafety } from './core/security/environment-guard.js';
 
 async function bootstrap() {
-  const logger = new Logger('Bootstrap');
   const structured = selectLogger();
+  const logger = new Logger('Bootstrap');
+  // Verify environment segregation before Nest instantiates modules or starts workers/timers.
+  for (const finding of assertEnvironmentSafety(process.env)) {
+    logger.warn(`[${finding.code}] ${finding.message}`);
+  }
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     rawBody: true,
     bodyParser: false,
-    ...(structured ? { logger: structured } : {}),
+    logger: structured,
   });
 
   try {

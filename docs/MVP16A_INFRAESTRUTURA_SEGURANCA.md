@@ -47,7 +47,7 @@
 | R5 | Rota nova criada sem `TenantGuard` ou `PlatformAuthGuard` | **Crítica** | Média | Crítico | **Corrigido no código:** `mvp16a-route-authorization.test.ts` falha a CI se qualquer rota sair do inventário revisado |
 | R6 | N+1 de chamadas ao Supabase Storage (`createSignedUrl` em loop) no cardápio público | **Média** | Alta | Médio | **Corrigido no código:** `PublicCatalogService.menu` agora usa `createSignedUrls` em lote único por página |
 | R7 | Ambiente único (`zuysaglsyixtxszmrlex`) atendendo DEV e operações reais da Kigula | **Alta** | Alta | Alto | **Mitigado operacionalmente:** política de segregação documentada em `AMBIENTES_E_DEPLOY.md`; provisionamento de Staging/Prod aguarda autorização |
-| R8 | Dependências com vulnerabilidades conhecidas (`pnpm audit --prod`: 29 — 1 crítica `maplibre-gl`, 12 altas `multer`/`body-parser`/`zod`) | **Média** | Média | Médio | **Documentado:** `body-parser` mitigado via `BODY_LIMIT_JSON=256kb` e `SafeExceptionFilter`; upgrades de `maplibre-gl` e `@nestjs/platform-express` requerem ciclo de regressão próprio |
+| R8 | Dependências com vulnerabilidades conhecidas (`pnpm audit --prod`) | **Baixa/Média** | Média | Médio | **Parcialmente corrigido:** reduzido de 29 (`1` crítica, `12` altas) para **11** (`0` críticas, **`1` alta** `zod` 3.x->4.x mitigada por `BODY_LIMIT_JSON=256kb`, `10` moderadas, `0` baixas) via `maplibre-gl@^6.4.1` (`6.20.0`) e `overrides` em `pnpm-workspace.yaml` |
 | R9 | Ausência de backup externo automatizado agendado para DB + Storage | **Alta** | Baixa | Crítico | **Parcialmente mitigado:** `backup-manifest.cjs` e `restore-drill-isolated.cjs` prontos e validados; agendamento remoto aguarda autorização |
 | R10 | Falta de domínio remetente SMTP dedicado (SPF/DKIM/DMARC) | **Média** | Média | Médio | **Pendente externo:** arquitetura e requisitos documentados; DNS/SMTP aguarda autorização do proprietário |
 
@@ -57,14 +57,16 @@
 
 ### 3.1 Backend (`apps/api`)
 - **Bootstrap centralizado (`src/core/configure-app.ts`):**
-  - `trust proxy` limitado a `TRUST_PROXY_HOPS` (padrão `1` em produção, `false` fora).
+  - `trust proxy` limitado a `TRUST_PROXY_HOPS` (padrão `1` em produção, `false` fora). **Requisito de topologia:** a porta interna `3001` do container `apps/api` no Dokploy **não deve** ser exposta diretamente à internet; todo tráfego público deve passar exclusivamente pelo proxy reverso (Traefik/Cloudflare), caso contrário um cliente direto poderia enviar `X-Forwarded-For` forjado.
   - `requestContextMiddleware` (`X-Request-Id` UUID + `X-Correlation-Id` sanitizado via `AsyncLocalStorage`).
   - `httpObservabilityMiddleware` (logs HTTP normalizados sem PII + métricas RED).
   - `createSecurityHeadersMiddleware` (`nosniff`, `DENY`, `no-referrer`, `CSP default-src 'none'`, `HSTS` em produção, `Cache-Control: no-store` padrão).
-  - `createRateLimitMiddleware`: 11 políticas diferenciadas (`webhook` 600/min, `onboarding` 20/min, `public-order-write` 30/min, `payment-write` 60/min, `csp-report` 60/min, `public-read` 300/min, `export-report` 30/min, `upload` 30/min, `platform-admin` 240/min, `print-agent` 600/min, `authenticated` 1200/min para não prejudicar NAT de restaurantes em pico).
+  - `createRateLimitMiddleware`: 11 políticas diferenciadas com normalização de caixa e barras repetidas (`toLowerCase().replace(/\/+/g, '/')`) (`webhook` 600/min, `onboarding` 20/min, `public-order-write` 30/min, `payment-write` 60/min, `csp-report` 60/min, `public-read` 300/min, `export-report` 30/min, `upload` 30/min, `platform-admin` 240/min, `print-agent` 600/min, `authenticated` 1200/min para não prejudicar NAT de restaurantes em pico).
     - *Limite de memória:* `MemoryRateLimitStore` tem teto de `50.000` chaves com varredura automática. Para múltiplas réplicas, aplicar limite equivalente no Traefik/Cloudflare ou implementar `RateLimitStore` compartilhado.
+    - *Escopo Auth:* o login e a recuperação de senha via Supabase Auth (`/auth/v1/token`, `/auth/v1/recover`) comunicam-se diretamente com o GoTrue no Supabase Cloud, **não** passando pelo rate limiter da API NestJS; dependem dos limites nativos do Supabase Auth.
   - `useBodyParser('json', { limit: '256kb', ... })` preservando `req.rawBody` para validação de assinaturas de webhooks (Mercado Pago / 99Food).
-  - `SafeExceptionFilter` + `parserErrorHandler` impedem vazamento de stack traces e mensagens internas de driver/SQL.
+  - `SafeExceptionFilter` + `parserErrorHandler` sanitizam todas as respostas `5xx` (inclusive `HttpException` 5xx) preservando `statusCode` e `requestId`, sem vazar stack traces ou erros internos.
+  - `StructuredLogger` ativo em **todos** os modos (`json` e `text`), garantindo redação centralizada mesmo quando `LOG_FORMAT=text`.
 
 ### 3.2 Frontends (`merchant-web`, `platform-admin`, `storefront`)
 - Módulo compartilhado `security-headers.mjs` (idêntico nos 3 apps, verificado por `scripts/security-headers-sync.test.cjs`):
@@ -81,4 +83,12 @@
 
 ### 3.4 CI/CD e Cadeia de Dependências
 - `.github/workflows/ci.yml` atualizado para executar também `node scripts/db-security-audit.cjs` (em PostgreSQL 17.11 descartável) e `node scripts/run-offline-tests.cjs` (incluindo `backup-manifest.test.cjs` e `security-headers-sync.test.cjs`).
-- Auditoria `pnpm audit --prod` executada (somente leitura): 29 vulnerabilidades transitivas identificadas (`1` crítica em `maplibre-gl <6.4.1`, `12` altas em `multer`/`body-parser`/`zod`, `14` moderadas, `2` baixas). Nenhuma atualização major automática foi aplicada para preservar compatibilidade dos MVPs homologados; upgrades devem ocorrer em PR dedicada com testes visuais/upload.
+- Auditoria `pnpm audit --prod` executada após correções compatíveis:
+  - **Inicial:** 29 vulnerabilidades (`1` crítica, `12` altas, `14` moderadas, `2` baixas).
+  - **Corrigidas nesta revisão:**
+    - `maplibre-gl` `5.24.0` -> `6.20.0` (`^6.4.1` em `apps/merchant-web`, compatível com `terra-draw-maplibre-gl-adapter` `peerDependencies: >=4` e `area-map.tsx`): eliminou **1 crítica** (`GHSA-jrc7-96c5-q579`).
+    - `multer` `2.0.2` -> `>=2.5.0` via `pnpm-workspace.yaml` `overrides` (`apps/api`): eliminou **6 altas** (`GHSA-xf7r-hgr6-v32p`, `GHSA-v52c-386h-88mc`, `GHSA-5528-5vmv-3xc2`, `GHSA-72gw-mp4g-v24j`, `GHSA-wc9g-mqfw-jrwm`, `GHSA-535w-7cp7-47q4`, `GHSA-q7qp-rjg7-q26m`) e 1 baixa.
+    - `body-parser` `1.20.4` -> `>=1.20.9` via `overrides` (`apps/api`): eliminou **1 alta** (`GHSA-27r3-jxmh-p828`) e 1 baixa.
+    - `lodash` `4.17.21` -> `>=4.18.1` via `overrides` (`apps/api`): eliminou **1 alta** (`GHSA-r5fr-rjxr-66jc`).
+    - `postcss` `8.4.31` -> `>=8.5.18` via `overrides` (`merchant-web`, `platform-admin`, `storefront`): eliminou **2 altas** (`GHSA-6g55-p6wh-862q`, `GHSA-r28c-9q8g-f849`).
+  - **Restante (não suprimida):** **11** vulnerabilidades (`0` críticas, **`1` alta** `zod` `3.25.76` `GHSA-mrhx-c7xc-m3w5` — exige major breaking `>=4.6.6` em `packages/contracts`, mitigada em runtime por `BODY_LIMIT_JSON=256kb`, `10` moderadas, `0` baixas).

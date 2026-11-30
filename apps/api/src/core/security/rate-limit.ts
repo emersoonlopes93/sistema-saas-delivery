@@ -91,7 +91,8 @@ export function createRateLimitMiddleware(options: RateLimitMiddlewareOptions) {
   const now = options.now ?? Date.now;
   return function rateLimit(req: Request, res: Response, next: NextFunction): void {
     if (options.enabled === false || req.method === 'OPTIONS') return next();
-    const path = (req.originalUrl || req.url || '').split('?')[0] ?? '';
+    const rawPath = (req.originalUrl || req.url || '').split('?')[0] ?? '';
+    const path = rawPath.toLowerCase().replace(/\/+/g, '/');
     const policy = options.policies.find((candidate) => candidate.match(req.method, path));
     if (!policy) return next();
     const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');

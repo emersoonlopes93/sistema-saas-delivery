@@ -18,19 +18,20 @@ Detalhado em [MVP16A_INFRAESTRUTURA_SEGURANCA.md](MVP16A_INFRAESTRUTURA_SEGURANC
 ## 3. Riscos Identificados por Criticidade
 - **Críticos (3):** R1 (exposição de stack/PII em erros e logs), R4 (risco de `APP_ENV=production` apontar para banco DEV), R5 (regressão de rota sem guard). Todos mitigados/corrigidos no código.
 - **Altos (4):** R2 (headers/CSP ausentes nos frontends/API — corrigido), R3 (spoofing de `X-Forwarded-For` — corrigido), R7 (DEV compartilhado com operação real Kigula — mitigado por política), R9 (backup externo automatizado — scripts prontos, agendamento pendente de autorização).
-- **Médios (3):** R6 (N+1 `createSignedUrl` — corrigido), R8 (`pnpm audit --prod`: 29 vulnerabilidades transitivas — documentado), R10 (SMTP sem domínio dedicado SPF/DKIM/DMARC — documentado).
+- **Médios/Baixos (3):** R6 (N+1 `createSignedUrl` no cardápio público — corrigido), R8 (`pnpm audit --prod`: reduzido de 29 para **11** vulnerabilidades — **0** críticas, **1** alta `zod` 3.x->4.x mitigada por `BODY_LIMIT_JSON=256kb`, 10 moderadas, 0 baixas), R10 (SMTP sem domínio remetente dedicado SPF/DKIM/DMARC — documentado).
 
 ## 4. Problemas Corrigidos
-1. Hardening HTTP centralizado (`configureApp`): headers de segurança, `trust proxy` por saltos, limites de payload (`256kb`), `SafeExceptionFilter` + `parserErrorHandler` sem vazamento de stack/credenciais, preservação de `rawBody`.
-2. Rate limiting por classe de rota (`webhook`, `onboarding`, `public-order-write`, `payment-write`, `csp-report`, `public-read`, `export-report`, `upload`, `platform-admin`, `print-agent`, `authenticated` com folga para NAT de lojas).
-3. Observabilidade (`StructuredLogger`, `redaction.ts`, `requestContextMiddleware`, `httpObservabilityMiddleware`, `/api/metrics` e `/api/health/diagnostics` protegidos por `OBSERVABILITY_TOKEN`).
+1. Hardening HTTP centralizado (`configureApp`): headers de segurança, `trust proxy` por saltos (exige bloqueio da porta direta do container atrás do Traefik), limites de payload (`256kb`), `SafeExceptionFilter` + `parserErrorHandler` sanitizando **todas** as respostas `5xx` (inclusive `HttpException` 5xx) sem vazamento de stack/credenciais, preservação de `rawBody`.
+2. Rate limiting por classe de rota (`webhook`, `onboarding`, `public-order-write`, `payment-write`, `csp-report`, `public-read`, `export-report`, `upload`, `platform-admin`, `print-agent`, `authenticated` com folga para NAT de lojas) e normalização de caixa/barras repetidas. *(Nota: login/recuperação no Supabase Auth comunicam-se diretamente com o GoTrue, fora do rate limiter NestJS).*
+3. Observabilidade (`StructuredLogger` ativo em JSON e texto com redação centralizada de PII/segredos sem stack frames completos, `requestContextMiddleware`, `httpObservabilityMiddleware`, `/api/metrics` e `/api/health/diagnostics` protegidos por `OBSERVABILITY_TOKEN`).
 4. Healthchecks distintos: `/api/health` e `/api/health/live` (liveness), `/api/health/ready` (readiness com config + banco + drenagem no shutdown, sem depender de provedores opcionais).
-5. Segregação de ambiente (`environment-guard.ts`: `EXPECTED_SUPABASE_PROJECT_REF` + `ENV_GUARD_STRICT`).
-6. Segurança nos 3 frontends Next.js (`security-headers.mjs` + `CspReportController` sem vazamento de tokens de URL).
+5. Segregação de ambiente (`environment-guard.ts` executado antes de `NestFactory.create` em `main.ts`): validação estrita de `EXPECTED_SUPABASE_PROJECT_REF` (bloqueando inclusive URL não reconhecida) e `ENV_GUARD_STRICT`, com exceção explícita e restrita para homologação real no Cloud DEV (`zuysaglsyixtxszmrlex` + `APP_ENV=dev|development` + `ONLINE_PIX_ENVIRONMENT=production`), mantendo Staging/local/test bloqueados.
+6. Segurança nos 3 frontends Next.js (`security-headers.mjs` + `CspReportController` descartando caminhos/queries/fragments via `url.origin` e descartando objetos não escalares).
 7. Regressão automatizada de autorização em 345 rotas (`mvp16a-route-authorization.test.ts`).
 8. Auditoria SQL automatizada em PG 17.11 (`scripts/db-security-audit.cjs` + `scripts/db-security-baseline.json`).
 9. Otimização do cardápio público (`PublicCatalogService.menu`: `createSignedUrls` em lote único).
-10. Ferramental de integridade/retenção de backup (`scripts/backup-manifest.cjs`), drill isolado (`scripts/restore-drill-isolated.cjs`) e suíte de carga local (`scripts/load-test-local.cjs`).
+10. Atualização de dependências compatíveis (`maplibre-gl@^6.4.1` -> `6.20.0`, `overrides` em `pnpm-workspace.yaml` para `multer >=2.5.0`, `body-parser >=1.20.9`, `lodash >=4.18.1`, `postcss >=8.5.18`).
+11. Ferramental de integridade/retenção de backup (`scripts/backup-manifest.cjs`), drill isolado (`scripts/restore-drill-isolated.cjs`), suíte de benchmark de middleware (`scripts/load-test-local.cjs`) e carga real em banco descartável (`scripts/load-test-disposable-api.cjs`).
 
 ## 5. Arquitetura Final
 Modular monorepo preservado (`apps/api`, `merchant-web`, `storefront`, `platform-admin`, `print-agent`, `packages/*`). Camada transversal `apps/api/src/core/{configure-app.ts,health,observability,security}` e `apps/*/security-headers.mjs` sem microserviços ou dependências pagas obrigatórias.
@@ -48,14 +49,27 @@ Todas documentadas na Seção 9 de [AMBIENTE_E_VARIAVEIS.md](AMBIENTE_E_VARIAVEI
 **Nenhuma migration nova foi necessária.** Todas as 51 migrations históricas permanecem intactas.
 
 ## 9. Testes Executados e Resultados
-*(Atualizado com a execução final pós-edição na sessão — ver resumo na resposta final.)*
+- `pnpm.cmd install --frozen-lockfile`: **PASS**
+- `pnpm.cmd -r run build` (13 projetos do monorepo): **PASS**
+- `pnpm.cmd test`: **PASS** (`apps/api`: **398/398**; `packages/contracts`: **91/91**; `packages/permissions`: **12/12**; `packages/utils`: **5/5**; `apps/print-agent`: **4/4**; `migration-gate.test.cjs`: **7/7**; `check-env-docs.test.cjs`: **3/3**; `backup-manifest.test.cjs` + `security-headers-sync.test.cjs`: **7/7**)
+- `node scripts/check-env-docs.cjs`: **PASS** (`ENV_DOCS_CHECK_PASS files=5 dynamic_accesses=0`)
+- `node scripts/db-security-audit.cjs` (PostgreSQL `17.11` descartável, 51 migrations): **PASS** (`newFindings: []`)
+- `node scripts/mvp13b-h2-h6-real-api-test.cjs` (API real + PG 17.11 + PostgREST + MP simulado): **PASS** (`MVP13B_H2_H6_REAL_API_TEST_PASS`)
+- `node scripts/mvp16a-browser-headers.cjs` (Chromium em `merchant-web`, `platform-admin`, `storefront` em `390/768/1280px`): **PASS**
+- `git diff --check`: **PASS**
 
-## 10. Métricas de Desempenho (Ambiente Local Isolado — `scripts/load-test-local.cjs`, 200 req, concorrência 20)
+## 10. Métricas de Desempenho
+### 10.1 Benchmark sintético de middleware e pipeline HTTP (`scripts/load-test-local.cjs`, 200 req, conc. 20)
 - `health_live`: `477,8 req/s` | `p50=25,43ms` | `p95=115,72ms` | `p99=141,92ms` | `0` erros
 - `public_menu_multi_tenant`: `653,2 req/s` | `p50=16,93ms` | `p95=151,38ms` | `p99=152,11ms` | `0` erros
 - `public_order_create`: `518,8 req/s` | `p50=26,97ms` | `p95=102,26ms` | `p99=110,87ms` | `0` erros
 - `webhook_ingest`: `757,8 req/s` | `p50=22,23ms` | `p95=40,99ms` | `p99=44,31ms` | `0` erros
-- Delta memória processo: `+58,39 MB` RSS / `+13,91 MB` heapUsed. *(Medição local/sintética sobre pipeline HTTP; não representa capacidade comprovada de produção.)*
+
+### 10.2 Carga contra API NestJS real + PostgreSQL 17.11/PostgREST descartáveis (`scripts/load-test-disposable-api.cjs`)
+- `real_public_menu_multi_tenant` (60 req, conc. 10): `28,6 req/s` | `p50=306,62ms` | `p95=473,60ms` | `p99=547,37ms` | `0` 4xx / `0` 5xx
+- `real_public_order_create` (40 req, conc. 8): `19,2 req/s` | `p50=399,96ms` | `p95=524,27ms` | `p99=622,84ms` | `0` 4xx / `0` 5xx
+- `real_authenticated_orders_multi_tenant` (60 req, conc. 10): `62,2 req/s` | `p50=149,68ms` | `p95=198,26ms` | `p99=218,65ms` | `0` 4xx / `0` 5xx
+*(Medições em ambiente local/descartável; não representam capacidade comprovada de produção.)*
 
 ## 11. Evidências de Backup e Restauração
 Drill isolado (`scripts/restore-drill-isolated.cjs`) em Docker `supabase/postgres:17.11.0.011` (`--network none`): `51` migrations, dump `1.797.186` bytes em `1,44 s`, manifesto SHA-256 verificado, restore em `2,20 s`, total `20,42 s`, `0` divergências em tabelas/RLS/policies/funções/triggers/constraints/grants/dados sintéticos (`PASS`).

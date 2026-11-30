@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Body, Controller, Get, Module, Post, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, InternalServerErrorException, Module, Post, Req } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { configureApp, resolveBodyLimit } from './core/configure-app.js';
@@ -15,6 +15,8 @@ import { SUPABASE_DEV_PROJECT_REF, assertEnvironmentSafety, evaluateEnvironmentS
 @Controller()
 class ProbeController {
   @Get('boom') boom() { throw new Error('connect ECONNREFUSED postgres://admin:hunter2@db.internal:5432/postgres'); }
+  @Get('http-500') http500() { throw new InternalServerErrorException('PostgREST error: password=secret postgres://u:hunter2@db/db'); }
+  @Get('http-400') http400() { throw new BadRequestException('Campo inválido'); }
   @Post('echo') echo(@Req() req: { rawBody?: Buffer }, @Body() body: unknown) { return { raw: req.rawBody?.length ?? 0, body }; }
   @Get('who') who(@Req() req: { ip: string }) { return { ip: req.ip }; }
   @Post('public/orders/x') order() { return { ok: true }; }
@@ -50,7 +52,7 @@ test('redaction removes credentials, personal and financial data from strings an
 
 test('structured logger emits single-line JSON with service metadata and redacted content', () => {
   const lines: string[] = [];
-  const logger = new StructuredLogger({ SERVICE_NAME: 'svc', APP_ENV: 'staging', GIT_SHA: 'abc123' }, (l) => lines.push(l));
+  const logger = new StructuredLogger({ SERVICE_NAME: 'svc', APP_ENV: 'staging', GIT_SHA: 'abc123', LOG_FORMAT: 'json' }, (l) => lines.push(l));
   logger.log('token Bearer abcdefghijklmnop failed', { password: 'x', durationMs: 5 }, 'Ctx');
   logger.debug('hidden by default level?');
   const entry = JSON.parse(lines[0]!);
@@ -117,15 +119,25 @@ test('trust proxy resolution is explicit, bounded and never "true"', () => {
   assert.equal(resolveBodyLimit({}), '256kb'); assert.equal(resolveBodyLimit({ BODY_LIMIT_JSON: '1mb' }), '1mb'); assert.equal(resolveBodyLimit({ BODY_LIMIT_JSON: 'abc' }), '256kb');
 });
 
-test('environment guard blocks wrong-environment execution without leaking values', () => {
+test('environment guard blocks wrong-environment execution without leaking values and preserves authorized DEV Pix homologation', () => {
   const devUrl = `https://${SUPABASE_DEV_PROJECT_REF}.supabase.co`;
+  const otherUrl = 'https://bbbbbbbbbbbbbbbbbbbb.supabase.co';
   assert.equal(supabaseProjectRef(devUrl), SUPABASE_DEV_PROJECT_REF);
   assert.equal(supabaseProjectRef('http://127.0.0.1:54321'), null);
   assert.throws(() => assertEnvironmentSafety({ APP_ENV: 'production', ENV_GUARD_STRICT: 'true', SUPABASE_URL: devUrl }), /PRODUCTION_USES_DEV_DATABASE/);
+  assert.throws(() => assertEnvironmentSafety({ APP_ENV: 'production', ENV_GUARD_STRICT: 'true', SUPABASE_URL: 'http://127.0.0.1:54321' }), /SUPABASE_PROJECT_UNVERIFIABLE/);
   assert.equal(assertEnvironmentSafety({ APP_ENV: 'production', SUPABASE_URL: devUrl }).some((f) => f.code === 'PRODUCTION_USES_DEV_DATABASE' && f.level === 'warn'), true, 'non-strict mode must not take the live API down');
   assert.throws(() => assertEnvironmentSafety({ EXPECTED_SUPABASE_PROJECT_REF: 'aaaaaaaaaaaaaaaaaaaa', SUPABASE_URL: devUrl }), /SUPABASE_PROJECT_MISMATCH/);
-  assert.throws(() => assertEnvironmentSafety({ APP_ENV: 'staging', ONLINE_PIX_ENVIRONMENT: 'production' }), /NON_PROD_WITH_PROD_PIX/);
-  assert.throws(() => assertEnvironmentSafety({ APP_ENV: 'prod-ish' }), /APP_ENV_INVALID/);
+  assert.throws(() => assertEnvironmentSafety({ EXPECTED_SUPABASE_PROJECT_REF: SUPABASE_DEV_PROJECT_REF, SUPABASE_URL: 'http://127.0.0.1:54321' }), /SUPABASE_PROJECT_MISMATCH/);
+  // Cloud DEV controlled real homologation (Kigula / Xeque Mate) is explicitly allowed:
+  assert.deepEqual(assertEnvironmentSafety({ NODE_ENV: 'production', APP_ENV: 'dev', ONLINE_PIX_ENVIRONMENT: 'production', SUPABASE_URL: devUrl }), []);
+  assert.deepEqual(assertEnvironmentSafety({ NODE_ENV: 'production', APP_ENV: 'development', ONLINE_PIX_ENVIRONMENT: 'production', SUPABASE_URL: devUrl }), []);
+  // Staging, local, test and non-DEV refs must STILL be blocked from using production Pix:
+  assert.throws(() => assertEnvironmentSafety({ APP_ENV: 'staging', ONLINE_PIX_ENVIRONMENT: 'production', SUPABASE_URL: devUrl }), /NON_PROD_WITH_PROD_PIX/);
+  assert.throws(() => assertEnvironmentSafety({ APP_ENV: 'dev', ONLINE_PIX_ENVIRONMENT: 'production', SUPABASE_URL: otherUrl }), /NON_PROD_WITH_PROD_PIX/);
+  assert.throws(() => assertEnvironmentSafety({ APP_ENV: 'local', ONLINE_PIX_ENVIRONMENT: 'production', SUPABASE_URL: devUrl }), /NON_PROD_WITH_PROD_PIX/);
+  const invalidFindings = evaluateEnvironmentSafety({ APP_ENV: 'prod-ish' });
+  assert.match(invalidFindings[0]!.message, /local, development, dev, test, staging, production/);
   assert.deepEqual(evaluateEnvironmentSafety({ APP_ENV: 'development' }), [], 'template value APP_ENV=development stays valid');
   assert.deepEqual(missingRequiredConfig({}).sort(), ['SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_SECRET_KEY', 'SUPABASE_URL']);
   assert.equal(missingRequiredConfig({ NODE_ENV: 'production', SUPABASE_URL: 'u', SUPABASE_SECRET_KEY: 's', SUPABASE_PUBLISHABLE_KEY: 'p' }).join(), 'CORS_ORIGINS');
@@ -174,6 +186,16 @@ test('HTTP runtime: security headers, request ids, sanitized errors, body limit,
     assert.equal(boom.status, 500);
     for (const leaked of ['hunter2', 'ECONNREFUSED', 'postgres://', 'at Object', 'stack']) assert.equal(boomText.includes(leaked), false, leaked);
     assert.equal(JSON.parse(boomText).requestId, boom.headers.get('x-request-id'));
+
+    const http500 = await fetch(`${base}/http-500`);
+    const http500Text = await http500.text();
+    assert.equal(http500.status, 500);
+    for (const leaked of ['PostgREST', 'password=secret', 'hunter2', 'postgres://']) assert.equal(http500Text.includes(leaked), false, leaked);
+    assert.equal(JSON.parse(http500Text).message, 'Erro interno do servidor.');
+
+    const http400 = await fetch(`${base}/http-400`);
+    assert.equal(http400.status, 400);
+    assert.equal((await http400.json() as { message: string }).message, 'Campo inválido');
 
     const bad = await fetch(`${base}/echo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"a":' });
     assert.equal(bad.status, 400); assert.equal((await bad.text()).includes('SyntaxError'), false);
@@ -226,21 +248,39 @@ test('request context middleware is exported for reuse by workers and tests', ()
   assert.equal(typeof requestContextMiddleware, 'function');
 });
 
-test('CSP report collector keeps only non-sensitive fields and strips URL paths/queries (order tokens live in URLs)', async () => {
+test('CSP report collector keeps only non-sensitive scalar fields and drops paths/queries/objects', async () => {
   const { summarizeCspReport } = await import('./core/security/csp-report.controller.js');
   const summary = summarizeCspReport({
     'csp-report': {
       'document-uri': 'https://store.example/order/SECRETTOKEN123456789?x=1#frag',
       'violated-directive': 'script-src-elem',
       'blocked-uri': 'https://cdn.evil.example/a/b/c.js?k=1',
+      'effective-directive': { nested: 'object-should-be-dropped' },
+      'line-number': 'not-a-number',
       'original-policy': 'default-src …',
       cookie: 'sid=1',
     },
-  }) as Record<string, string>;
+  }) as Record<string, unknown>;
   assert.equal(summary.directive, 'script-src-elem');
+  assert.equal(summary.page, 'https://store.example');
+  assert.equal(summary.blocked, 'https://cdn.evil.example');
+  assert.equal(summary.effective, undefined);
+  assert.equal(summary.line, undefined);
   assert.equal(JSON.stringify(summary).includes('SECRETTOKEN'), false);
+  assert.equal(JSON.stringify(summary).includes('/order'), false);
   assert.equal(JSON.stringify(summary).includes('k=1'), false);
   assert.equal(summary.cookie, undefined);
   assert.equal(summarizeCspReport('nope'), null);
   assert.equal(summarizeCspReport([{ body: { blockedURL: 'inline', effectiveDirective: 'script-src' } }])?.blocked, 'inline');
+});
+
+test('structured logger redacts even in text mode and never leaks stack frames', () => {
+  const lines: string[] = [];
+  const logger = new StructuredLogger({ LOG_FORMAT: 'text' }, (l) => lines.push(l));
+  logger.error('fail Bearer abcdefghijklmnop mail a@b.com', 'Error: boom\n  at secretFrame (file.ts:1:1)', 'Ctx');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]!.startsWith('{'), false, 'text mode is not JSON');
+  assert.equal(lines[0]!.includes('abcdefghijklmnop'), false);
+  assert.equal(lines[0]!.includes('a@b.com'), false);
+  assert.equal(lines[0]!.includes('secretFrame'), false);
 });

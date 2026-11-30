@@ -47,3 +47,7 @@ Executado em **30/11/2026** exclusivamente entre dois containers Docker `supabas
   - `tables: 153`, `rls_enabled: 148`, `policies: 46` (`md5` idêntico), `functions: 403` (`md5` idêntico), `triggers: 83`, `constraints: 1373`, `foreign_keys: 377`, `indexes: 496`, `table_grants_md5` e `routine_grants_md5` idênticos, `tenants_rows: 2`, `auth_users: 1`.
 - **Checks comportamentais pós-restore:** `anon_blocked_on_tenants: true`, `rls_on_tenants: true`, `fk_enforced: true`, `fk_rejects_orphans: true`.
 - **Resultado:** `PASS`.
+
+### Limites do Drill Isolado (O que foi e o que NÃO foi comprovado)
+- **Comprovado:** integridade de `pg_dump -Fc` + `MANIFEST.sha256.json` + `pg_restore` das **51 migrations**, RLS, policies, funções, triggers, constraints, grants e registros sintéticos de `public.tenants`, `public.stores` e `auth.users` em PostgreSQL 17.11 descartável.
+- **NÃO exercitado pelo drill sintético:** volume real de dados do Cloud DEV, tokens/identidades ativas do Supabase Auth (GoTrue), sincronização/restauração física de objetos do **Supabase Storage**, agendamento automático externo e **PITR** (disponível apenas após contratação do Supabase Cloud Pro).
