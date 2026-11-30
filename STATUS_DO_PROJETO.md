@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **30/11/2026 — H6 Final (Encerramento Técnico do MVP-13B/C, PR #53):** corrigida a contabilização de linhas dos demonstrativos (`ignored_duplicate`, `skipped_non_charge`, `quarantined`, `conflicting_duplicate` e prevenção de colisão intra-CSV sem nova migration), finalizada a UI comercial de **Demonstrativos importados**, preservada a quarentena do modelo `reserve` (Pedido `#94`), preservado `settled_platform_commission_cents = NULL` sem evidência independente da conta PedeHub, e concluída auditoria read-only do ledger MVP-10.6 (`FINANCE_LEDGER_POSTING_ENABLED=false`). Relatório completo em [MVP13BC_ENCERRAMENTO_TECNICO.md](docs/MVP13BC_ENCERRAMENTO_TECNICO.md).
+>
 > **30/11/2026 — Release Report real:** tarefa e arquivo correlacionados; CSV de reserva contém a cobrança #94, com MP_FEE_AMOUNT 24 centavos versus tarifa 4 comprovada pela Payments API. Correção encaminha reserva à quarentena; conciliação automática e semântica financeira ainda dependem de homologação. [Diagnóstico](docs/H6_RELEASE_REPORT_RESERVA_REAL_20261130.md).
 
 > **Migration #51 aplicada no DEV em 29/11/2026:** backup novo restaurado e testado; aplicação exclusiva e gate final 51/51 aprovados. Pedidos #94 e #171 e ambos os jobs preservados. [Relatório operacional](docs/H6_MIGRATION51_DEV_20261129.md). Deploy não realizado; este registro prevalece sobre estados anteriores.

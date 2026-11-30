@@ -43,6 +43,8 @@ type PixSettlementReportRow = {
   provider_code: string;
   report_type: string;
   external_report_id: string;
+  provider_report_id?: string | null;
+  provider_task_id?: string | null;
   source_origin: string;
   status: string;
   period_start: string | null;
@@ -50,7 +52,10 @@ type PixSettlementReportRow = {
   total_rows: number;
   reconciled_rows: number;
   quarantined_rows: number;
+  skipped_rows?: number;
+  conflicting_rows?: number;
   duplicate_rows: number;
+  rejected_rows?: number;
   created_at: string;
   completed_at: string | null;
 };
@@ -156,6 +161,64 @@ const EVIDENCE_SOURCE_LABELS: Record<string, string> = {
   sandbox_synthetic_fixture: 'Fixture Sandbox',
 };
 
+const REPORT_ORIGIN_LABELS: Record<string, string> = {
+  provider_api_async_task: 'Importação automática',
+  manual_upload_fixture: 'Upload manual (quarentena)',
+  sandbox_synthetic_fixture: 'Simulação sandbox',
+};
+
+const REPORT_STATUS_LABELS: Record<string, string> = {
+  completed: 'Processado',
+  partially_quarantined: 'Parcialmente conciliado',
+  quarantined: 'Aguardando revisão',
+  failed: 'Falha no processamento',
+  processing: 'Em processamento',
+};
+
+function formatReportTitle(rep: Pick<PixSettlementReportRow, 'external_report_id' | 'provider_report_id'>): string {
+  if (rep.provider_report_id) {
+    return `Relatório nº ${rep.provider_report_id}`;
+  }
+  return rep.external_report_id.length > 28
+    ? `${rep.external_report_id.slice(0, 24)}…`
+    : rep.external_report_id;
+}
+
+function formatReportLineStatus(line: {
+  processing_status: string;
+  quarantine_reason?: string | null;
+  raw_line?: Record<string, unknown> | null;
+}): { label: string; detail: string | null } {
+  const statusMap: Record<string, string> = {
+    reconciled: 'Conciliado',
+    quarantined: 'Aguardando revisão',
+    skipped_non_charge: 'Registro informativo',
+    ignored_duplicate: 'Duplicado ignorado',
+    conflicting_duplicate: 'Duplicidade conflitante',
+  };
+  const label = statusMap[line.processing_status] ?? line.processing_status;
+  if (!line.quarantine_reason) {
+    return { label, detail: null };
+  }
+  if (line.quarantine_reason === 'missing_provider_charge_id') {
+    return { label, detail: 'Sem vínculo com pagamento desta loja' };
+  }
+  if (line.quarantine_reason === 'unsupported_record_type') {
+    const rawReason = String(line.raw_line?.reason ?? '');
+    if (rawReason === 'reserve_report_requires_review') {
+      return { label, detail: 'Modelo de relatório requer validação financeira' };
+    }
+    if (rawReason === 'conflicts_with_newer_payment_api') {
+      return { label, detail: 'Conflito com evidência mais recente da API' };
+    }
+    return { label, detail: 'Tipo de registro não suportado para conciliação automática' };
+  }
+  if (line.quarantine_reason === 'conflicting_line_payload') {
+    return { label, detail: 'Payload divergente para mesma chave de linha' };
+  }
+  return { label, detail: line.quarantine_reason };
+}
+
 type ReconTab =
   | 'overview'
   | 'charges'
@@ -218,7 +281,7 @@ function ScopedPixReconciliationPanel() {
   const [submitting, setSubmitting] = React.useState(false);
   const [importMessage, setImportMessage] = React.useState<string | null>(null);
   const [reportFrom,setReportFrom]=React.useState('');
-  const [reportDetail,setReportDetail]=React.useState<{lines:Array<{id:string;processing_status:string;quarantine_reason:string|null;provider_charge_id:string|null}>}|null>(null);
+  const [reportDetail,setReportDetail]=React.useState<{report?:Partial<PixSettlementReportRow>;lines:Array<{id:string;line_key?:string;record_type?:string;processing_status:string;quarantine_reason:string|null;provider_charge_id:string|null;gross_cents?:number|null;gateway_fee_cents?:number|null;settled_merchant_net_cents?:number|null;raw_line?:Record<string,unknown>|null}>}|null>(null);
   const reportDetailRequest = React.useRef(0);
   const [reportTo,setReportTo]=React.useState('');
   async function reportAction(id?:string,authorizeGeneration=false) {
@@ -870,31 +933,64 @@ function ScopedPixReconciliationPanel() {
         </section>}
         {(activeTab === 'overview' || activeTab === 'statements') && reports.length > 0 && (
           <div className="space-y-2">
-            <h3 className="text-sm font-semibold">Relatórios de Liberação Ingeridos</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">Demonstrativos importados</h3>
+              <span className="text-xs text-muted-foreground">
+                Processamento técnico concluído não libera automaticamente itens em revisão financeira.
+              </span>
+            </div>
             <div className="overflow-x-auto rounded-lg border">
               <table className="w-full text-left text-xs">
                 <thead className="border-b bg-muted/40 uppercase text-muted-foreground">
                   <tr>
-                    <th className="px-3 py-2">Relatório</th>
+                    <th className="px-3 py-2">Demonstrativo</th>
+                    <th className="px-3 py-2">Período</th>
+                    <th className="px-3 py-2">Importado em</th>
                     <th className="px-3 py-2">Origem</th>
                     <th className="px-3 py-2">Status</th>
-                    <th className="px-3 py-2">Linhas</th>
-                    <th className="px-3 py-2">Conciliadas</th>
-                    <th className="px-3 py-2">Quarentena</th>
-                    <th className="px-3 py-2">Duplicadas</th>
+                    <th className="px-3 py-2">Registros</th>
                     <th className="px-3 py-2">Detalhes</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
                   {reports.map((rep) => (
                     <tr key={rep.id}>
-                      <td className="px-3 py-2 font-mono">{rep.external_report_id}</td>
-                      <td className="px-3 py-2">{rep.source_origin}</td>
-                      <td className="px-3 py-2">{rep.status}</td>
-                      <td className="px-3 py-2">{rep.total_rows}</td>
-                      <td className="px-3 py-2">{rep.reconciled_rows}</td>
-                      <td className="px-3 py-2">{rep.quarantined_rows}</td>
-                      <td className="px-3 py-2">{rep.duplicate_rows}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-medium">{formatReportTitle(rep)}</div>
+                        <details className="text-[11px] text-muted-foreground">
+                          <summary className="cursor-pointer">Identificadores técnicos</summary>
+                          <div className="mt-1 space-y-0.5 font-mono break-all">
+                            <div>ID interno: {rep.id}</div>
+                            <div>Chave externa: {rep.external_report_id}</div>
+                            {rep.provider_task_id && <div>Task ID: {rep.provider_task_id}</div>}
+                            {rep.provider_report_id && <div>Report ID: {rep.provider_report_id}</div>}
+                            <div>Origem original: {rep.source_origin}</div>
+                            <div>Status original: {rep.status}</div>
+                          </div>
+                        </details>
+                      </td>
+                      <td className="px-3 py-2">
+                        {rep.period_start && rep.period_end
+                          ? `${releaseReportDateLabel(rep.period_start, reportJobs.timezone || 'UTC')} – ${releaseReportDateLabel(rep.period_end, reportJobs.timezone || 'UTC')}`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2">
+                        {new Date(rep.completed_at ?? rep.created_at).toLocaleString('pt-BR')}
+                      </td>
+                      <td className="px-3 py-2">{REPORT_ORIGIN_LABELS[rep.source_origin] ?? rep.source_origin}</td>
+                      <td className="px-3 py-2">
+                        <Badge variant={rep.status === 'quarantined' || rep.status === 'failed' ? 'destructive' : 'secondary'}>
+                          {REPORT_STATUS_LABELS[rep.status] ?? rep.status}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="space-y-0.5">
+                          <div>Recebidas: <strong>{rep.total_rows}</strong></div>
+                          <div className="text-[11px] text-muted-foreground">
+                            Conciliadas: {rep.reconciled_rows} · Revisão: {rep.quarantined_rows} · Informativas: {rep.skipped_rows ?? 0} · Duplicadas: {rep.duplicate_rows}{(rep.conflicting_rows ?? 0) > 0 ? ` · Conflitantes: ${rep.conflicting_rows}` : ''}
+                          </div>
+                        </div>
+                      </td>
                       <td className="px-3 py-2"><Button variant="outline" size="sm" onClick={()=>void showReport(rep.id)}>Ver linhas</Button></td>
                     </tr>
                   ))}
@@ -904,9 +1000,46 @@ function ScopedPixReconciliationPanel() {
           </div>
         )}
 
-        {activeTab==='statements' && reportDetail && <div className="space-y-2 rounded border p-3 text-sm">
-          <div className="flex justify-between"><h3>Linhas do demonstrativo (até 200)</h3><Button variant="outline" onClick={()=>{reportDetailRequest.current++;setReportDetail(null);}}>Fechar</Button></div>
-          {reportDetail.lines.map(line=><p key={line.id}>{line.provider_charge_id ? `Pagamento ${line.provider_charge_id}`:'Linha sem vínculo nesta loja'} — {line.processing_status}{line.quarantine_reason?` (${line.quarantine_reason})`:''}</p>)}
+        {(activeTab==='statements' || activeTab==='overview') && reportDetail && <div className="space-y-3 rounded-lg border p-4 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-semibold">Detalhamento das linhas do demonstrativo (até 200)</h3>
+              <p className="text-xs text-muted-foreground">
+                Recebidas: {reportDetail.report?.total_rows ?? 0} · Conciliadas: {reportDetail.report?.reconciled_rows ?? 0} · Aguardando revisão: {reportDetail.report?.quarantined_rows ?? 0} · Informativos: {reportDetail.report?.skipped_rows ?? 0} · Duplicadas: {reportDetail.report?.duplicate_rows ?? 0}
+              </p>
+            </div>
+            <Button variant="outline" size="sm" onClick={()=>{reportDetailRequest.current++;setReportDetail(null);}}>Fechar</Button>
+          </div>
+          <div className="space-y-2">
+            {reportDetail.lines.map((line) => {
+              const info = formatReportLineStatus(line);
+              return (
+                <div key={line.id} className="rounded border p-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">
+                      {line.provider_charge_id ? `Pagamento ${line.provider_charge_id}` : 'Registro sem pagamento vinculado'}
+                      {' — '}
+                      {info.label}
+                      {info.detail ? ` (${info.detail})` : ''}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {line.gross_cents != null ? `Bruto: ${formatCentsBRL(line.gross_cents)}` : 'Sem valor bruto'}
+                      {line.gateway_fee_cents != null ? ` · Tarifa: ${formatCentsBRL(line.gateway_fee_cents)}` : ''}
+                      {line.settled_merchant_net_cents != null ? ` · Líquido lojista: ${formatCentsBRL(line.settled_merchant_net_cents)}` : ''}
+                    </span>
+                  </div>
+                  <details className="mt-1 text-[11px] text-muted-foreground">
+                    <summary className="cursor-pointer">Detalhes técnicos da linha</summary>
+                    <div className="mt-1 font-mono break-all">
+                      ID: {line.id}{line.record_type ? ` · record_type: ${line.record_type}` : ''} · processing_status: {line.processing_status}
+                      {line.quarantine_reason ? ` · quarantine_reason: ${line.quarantine_reason}` : ''}
+                      {line.line_key ? ` · line_key: ${line.line_key}` : ''}
+                    </div>
+                  </details>
+                </div>
+              );
+            })}
+          </div>
         </div>}
         {activeTab === 'syncs' && (
           <div className="space-y-2">

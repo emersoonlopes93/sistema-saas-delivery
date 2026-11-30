@@ -430,7 +430,8 @@ test('H6: delayed polling keeps metrics mounted, applies changes, stops when com
   gross=40000;status='completed';
   await page.clock.runFor(10001);
   await expect(metrics).toContainText('400,00');
-  await expect(page.getByText('Processado',{exact:true})).toBeVisible();
+  await expect(page.getByText('Processado',{exact:true}).first()).toBeVisible();
+  await expect(page.getByText('Demonstrativos importados',{exact:true})).toBeVisible();
   await expect(page.getByLabel('Início do relatório')).toHaveValue('2026-11-20');
   await expect(page.getByTestId('pix-manual-import-form').locator('input')).toHaveValue('keep-this-draft');
   const completedCalls=controls.overviewCalls;

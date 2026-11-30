@@ -112,7 +112,7 @@ async function waitReady(fn, label) {
     );
 
     const migFiles = fs.readdirSync(path.join(root, 'supabase/migrations')).filter((x) => x.endsWith('.sql')).sort();
-    assert.equal(migFiles.length, 48, `Expected 48 migrations, got ${migFiles.length}`);
+    assert.equal(migFiles.length, 51, `Expected 51 migrations, got ${migFiles.length}`);
     const batched = migFiles
       .map((f) => `${fs.readFileSync(path.join(root, 'supabase/migrations', f), 'utf8').replace(/^\uFEFF/, '')}\nINSERT INTO supabase_migrations.schema_migrations(version) VALUES('${f.slice(0, f.indexOf('_'))}');`)
       .join('\n');

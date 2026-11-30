@@ -1,5 +1,7 @@
 # Gate de homologação Mercado Pago — após o MVP-13C
 
+> **30/11/2026 — Encerramento Técnico H6 Final (PR #53, `51/51` migrations no DEV):** OAuth, Pix, webhook, estorno total real, split real, Payments API, tarifa efetiva, liquidação do lojista e Release Report `69420430` homologados em produção. Contabilização de linhas e UI de **Demonstrativos importados** concluídas sem nova migration. Consolidação completa e checklist de ativação comercial em [MVP13BC_ENCERRAMENTO_TECNICO.md](MVP13BC_ENCERRAMENTO_TECNICO.md).
+
 ## Atualização vigente — 28/11/2026: H5 funcional homologado
 
 O responsável confirmou pagamento real com split e homologou H5. Evidência no Supabase Cloud DEV: pedido #94, Xeque Mate, cobrança b26eb577-6de3-4a07-881d-bcb3160dd617, pagamento Mercado Pago 192108323474, confirmado às 06:19:13 BRT; status confirmed/approved, pedido paid, split_strategy=native_split, gross_cents=399, commission_cents=20, merchant_net_cents=379 (previsto antes da tarifa), snapshot pix_default_fixed v1, dois eventos com assinatura verificada e processamento concluído. Captura do calendário Mercado Pago da conta principal enviada pelo responsável indica R$ 0,20 a receber, liberação programada sábado 12, entre 06h e 07h; não equivale a saldo liberado. CI 46128735395 SUCCESS, implementação 7a2c285. Modo DEV simplificado MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED=true foi exercitado (provider_request.splitHomologation=true); não constitui ativação comercial.
