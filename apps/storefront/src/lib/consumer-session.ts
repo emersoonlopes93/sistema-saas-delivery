@@ -14,127 +14,232 @@ export interface ConsumerProfile {
   createdAt: string;
 }
 
+/**
+ * Representação em memória apenas da identidade do consumidor autenticado.
+ * Tokens de acesso e refresh residem exclusivamente em cookies HttpOnly no BFF same-origin.
+ */
 export interface ConsumerSession {
-  accessToken: string;
-  refreshToken: string | null;
-  expiresAt: number | null;
+  authenticated: true;
   consumer: ConsumerProfile;
 }
 
-const STORAGE_KEY = 'pedehub_consumer_session_v1';
+let inMemorySession: ConsumerSession | null = null;
+let inMemoryCsrfToken = '';
+let sessionEpoch = 0;
+let hydrateInFlight: Promise<ConsumerSession | null> | null = null;
+
+const BROADCAST_CHANNEL_NAME = 'pedehub_consumer_sync_v1';
+
+function readCsrfFromCookie(): string {
+  if (typeof document === 'undefined') return '';
+  const match = document.cookie
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith('pedehub_consumer_csrf='));
+  return match ? decodeURIComponent(match.slice('pedehub_consumer_csrf='.length)) : '';
+}
+
+function getCsrfToken(): string {
+  return readCsrfFromCookie() || inMemoryCsrfToken;
+}
+
+function broadcastSessionSync(reason: 'login' | 'logout' | 'updated'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+      ch.postMessage({ reason, at: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // Ignore BroadcastChannel restriction
+  }
+}
+
+export function subscribeConsumerCrossTabSync(onSyncNeeded: () => void): () => void {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+    return () => {};
+  }
+  try {
+    const ch = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+    ch.onmessage = () => {
+      onSyncNeeded();
+    };
+    return () => ch.close();
+  } catch {
+    return () => {};
+  }
+}
 
 export function resolveApiBase(): string {
   return (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api').replace(/\/$/, '');
 }
 
 export function loadConsumerSession(): ConsumerSession | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as ConsumerSession;
-    if (!parsed?.accessToken || !parsed?.consumer?.id) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+  return inMemorySession;
 }
 
-export function saveConsumerSession(session: ConsumerSession | null): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!session) {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-    }
+export function saveConsumerSession(
+  session: ConsumerSession | null,
+  options?: { bumpEpoch?: boolean; broadcast?: boolean; csrfToken?: string },
+): void {
+  if (options?.csrfToken) {
+    inMemoryCsrfToken = options.csrfToken;
+  }
+  const changed = inMemorySession?.consumer?.id !== session?.consumer?.id || Boolean(inMemorySession) !== Boolean(session);
+  inMemorySession = session;
+  if (options?.bumpEpoch ?? changed) {
+    sessionEpoch += 1;
+  }
+  if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('pedehub:consumer-session-changed'));
-  } catch {
-    // Ignore storage quota issues
+  }
+  if (options?.broadcast) {
+    broadcastSessionSync(session ? 'login' : 'logout');
   }
 }
 
-async function tryRefreshSession(current: ConsumerSession): Promise<ConsumerSession | null> {
-  if (!current.refreshToken) return null;
-  try {
-    const res = await fetch(`${resolveApiBase()}/public/customer-auth/refresh`, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: current.refreshToken }),
-    });
-    if (!res.ok) {
-      saveConsumerSession(null);
+export async function hydrateConsumerSession(): Promise<ConsumerSession | null> {
+  if (hydrateInFlight) return hydrateInFlight;
+  const startEpoch = sessionEpoch;
+  hydrateInFlight = (async () => {
+    try {
+      const res = await fetch('/api/consumer/session', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => null);
+      if (data?.csrfToken) {
+        inMemoryCsrfToken = String(data.csrfToken);
+      }
+      if (sessionEpoch !== startEpoch) {
+        return inMemorySession;
+      }
+      if (res.ok && data?.authenticated && data?.consumer?.id) {
+        const next: ConsumerSession = { authenticated: true, consumer: data.consumer };
+        saveConsumerSession(next, { bumpEpoch: false, csrfToken: data.csrfToken });
+        return next;
+      }
+      saveConsumerSession(null, { bumpEpoch: false });
       return null;
+    } catch {
+      return inMemorySession;
+    } finally {
+      hydrateInFlight = null;
     }
-    const next = (await res.json()) as ConsumerSession;
-    if (!next?.accessToken || !next?.consumer?.id) {
-      saveConsumerSession(null);
-      return null;
-    }
-    saveConsumerSession(next);
-    return next;
-  } catch {
-    return null;
+  })();
+  return hydrateInFlight;
+}
+
+async function ensureCsrfTokenReady(): Promise<string> {
+  const existing = getCsrfToken();
+  if (existing) return existing;
+  await hydrateConsumerSession();
+  return getCsrfToken();
+}
+
+export async function consumerBffAuth<T = any>(
+  endpoint: 'login' | 'register' | 'forgot-password' | 'confirm' | 'update-password' | 'logout',
+  body?: Record<string, unknown>,
+): Promise<T> {
+  const csrf = await ensureCsrfTokenReady();
+  const startEpoch = sessionEpoch;
+
+  const res = await fetch(`/api/consumer/auth/${endpoint}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(csrf ? { 'x-consumer-csrf': csrf } : {}),
+    },
+    body: JSON.stringify(body ?? {}),
+  });
+
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message = data?.message || 'Não foi possível concluir a autenticação.';
+    throw new Error(Array.isArray(message) ? message.join(', ') : message);
   }
+
+  if (data?.csrfToken) {
+    inMemoryCsrfToken = String(data.csrfToken);
+  }
+
+  if (endpoint === 'logout') {
+    saveConsumerSession(null, { bumpEpoch: true, broadcast: true });
+    return data as T;
+  }
+
+  if (startEpoch === sessionEpoch && data?.authenticated && data?.consumer?.id) {
+    saveConsumerSession(
+      { authenticated: true, consumer: data.consumer },
+      { bumpEpoch: true, broadcast: true, csrfToken: data.csrfToken },
+    );
+  }
+
+  return data as T;
 }
 
 export async function consumerApiFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  let session = loadConsumerSession();
-  if (!session?.accessToken) {
+  if (!inMemorySession?.consumer?.id) {
     throw new Error('Faça login para continuar.');
   }
 
-  const exec = (token: string) =>
-    fetch(`${resolveApiBase()}${path.startsWith('/') ? path : `/${path}`}`, {
-      ...init,
-      cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        ...init?.headers,
-        Authorization: `Bearer ${token}`,
-      },
-    });
+  const startEpoch = sessionEpoch;
+  const startConsumerId = inMemorySession.consumer.id;
+  const normalizedPath = path.startsWith('/customer-portal')
+    ? path.slice('/customer-portal'.length)
+    : path.startsWith('/')
+      ? path
+      : `/${path}`;
 
-  let res = await exec(session.accessToken);
-  if (res.status === 401 && session.refreshToken) {
-    const refreshed = await tryRefreshSession(session);
-    if (refreshed) {
-      session = refreshed;
-      res = await exec(refreshed.accessToken);
-    }
+  const method = (init?.method || 'GET').toUpperCase();
+  const csrf = method !== 'GET' && method !== 'HEAD' ? await ensureCsrfTokenReady() : getCsrfToken();
+
+  const res = await fetch(`/api/consumer/portal${normalizedPath}`, {
+    ...init,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: {
+      ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+      ...(csrf ? { 'x-consumer-csrf': csrf } : {}),
+    },
+  });
+
+  const data = await res.json().catch(() => null);
+
+  // Fencing contra resposta tardia após logout ou troca de conta
+  if (startEpoch !== sessionEpoch || inMemorySession?.consumer?.id !== startConsumerId) {
+    throw new Error('Sessão alterada durante a solicitação.');
   }
 
   if (res.status === 401) {
-    saveConsumerSession(null);
+    saveConsumerSession(null, { bumpEpoch: true, broadcast: true });
   }
 
-  const data = await res.json().catch(() => null);
+  if (normalizedPath === '/me/deactivate' && res.ok) {
+    saveConsumerSession(null, { bumpEpoch: true, broadcast: true });
+  }
+
   if (!res.ok) {
     const message = data?.message || 'Não foi possível concluir a solicitação.';
-    throw new Error(Array.isArray(message) ? message.join(', ') : message);
+    const err = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }
 
-export async function logoutConsumerSession(): Promise<void> {
-  const session = loadConsumerSession();
-  if (session?.accessToken) {
-    try {
-      await fetch(`${resolveApiBase()}/public/customer-auth/logout`, {
-        method: 'POST',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.accessToken}`,
-        },
-      });
-    } catch {
-      // Best-effort remote logout
-    }
+export async function logoutConsumerSession(scope: 'local' | 'global' = 'local'): Promise<void> {
+  try {
+    await consumerBffAuth('logout', { scope });
+  } catch {
+    saveConsumerSession(null, { bumpEpoch: true, broadcast: true });
   }
-  saveConsumerSession(null);
 }

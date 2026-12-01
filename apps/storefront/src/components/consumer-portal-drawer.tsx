@@ -4,9 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   consumerApiFetch,
+  consumerBffAuth,
   loadConsumerSession,
   logoutConsumerSession,
-  resolveApiBase,
   saveConsumerSession,
   type ConsumerProfile,
   type ConsumerSession,
@@ -136,6 +136,9 @@ export function ConsumerPortalDrawer({
   const [profWhatsapp, setProfWhatsapp] = useState(false);
   const [profPush, setProfPush] = useState(false);
   const [afterSalesList, setAfterSalesList] = useState<any[]>([]);
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmDeactivate, setConfirmDeactivate] = useState(false);
 
   useEffect(() => {
     setTab(initialTab);
@@ -148,8 +151,58 @@ export function ConsumerPortalDrawer({
     if (!open && el.open) el.close();
   }, [open]);
 
+  // Processa callbacks de confirmação de e-mail ou recuperação de senha na URL sem manter tokens no histórico
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+    const code = url.searchParams.get('code');
+    const tokenHash = url.searchParams.get('token_hash');
+    const qType = url.searchParams.get('type');
+    const hAccess = hashParams.get('access_token');
+    const hRefresh = hashParams.get('refresh_token');
+    const hType = hashParams.get('type');
+
+    if (!code && !tokenHash && !hAccess) return;
+
+    const cleanUrl = `${url.pathname}`;
+    window.history.replaceState(null, '', cleanUrl);
+
+    const callbackType = (hType || qType || 'email') as 'signup' | 'recovery' | 'email' | 'magiclink';
+    setAuthBusy(true);
+    setAuthError('');
+    setAuthMessage('');
+    void consumerBffAuth('confirm', {
+      ...(code ? { code } : {}),
+      ...(tokenHash ? { tokenHash } : {}),
+      ...(hAccess ? { accessToken: hAccess } : {}),
+      ...(hRefresh ? { refreshToken: hRefresh } : {}),
+      type: callbackType,
+    })
+      .then((res) => {
+        if (res?.consumer) {
+          const nextSession: ConsumerSession = { authenticated: true, consumer: res.consumer };
+          onSessionChange(nextSession);
+          if (callbackType === 'recovery') {
+            setRecoveryMode(true);
+            setTab('profile');
+            setPortalNotice('Link verificado. Defina sua nova senha abaixo.');
+          } else {
+            setAuthMessage('E-mail confirmado com sucesso!');
+            setTab('orders');
+          }
+        }
+      })
+      .catch((err) => {
+        setAuthError(err instanceof Error ? err.message : 'Link de confirmação inválido ou expirado.');
+      })
+      .finally(() => {
+        setAuthBusy(false);
+      });
+  }, [onSessionChange]);
+
   const loadTabContent = useCallback(async () => {
-    if (!open || !session?.accessToken) return;
+    if (!open || !session?.authenticated) return;
     setLoadingTab(true);
     setPortalError('');
     try {
@@ -188,7 +241,7 @@ export function ConsumerPortalDrawer({
     } finally {
       setLoadingTab(false);
     }
-  }, [open, session?.accessToken, tab, storePrefix, onFavoritesChanged, onSessionChange]);
+  }, [open, session?.authenticated, tab, storePrefix, onFavoritesChanged, onSessionChange]);
 
   useEffect(() => {
     void loadTabContent();
@@ -200,56 +253,35 @@ export function ConsumerPortalDrawer({
     setAuthError('');
     setAuthMessage('');
     try {
-      const apiBase = resolveApiBase();
       if (authMode === 'login') {
-        const res = await fetch(`${apiBase}/public/customer-auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, password }),
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok) throw new Error(data?.message || 'E-mail ou senha inválidos.');
-        saveConsumerSession(data);
-        onSessionChange(data);
+        const data = await consumerBffAuth('login', { email, password });
+        onSessionChange({ authenticated: true, consumer: data.consumer });
         setPassword('');
       } else if (authMode === 'register') {
         const redirectTo = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
-        const res = await fetch(`${apiBase}/public/customer-auth/register`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fullName,
-            email,
-            password,
-            phone: phone.trim() || null,
-            acceptPrivacy,
-            marketingOptIn,
-            whatsappOptIn,
-            redirectTo,
-          }),
+        const data = await consumerBffAuth('register', {
+          fullName,
+          email,
+          password,
+          phone: phone.trim() || null,
+          acceptPrivacy,
+          marketingOptIn,
+          whatsappOptIn,
+          redirectTo,
         });
-        const data = await res.json().catch(() => null);
-        if (!res.ok) {
-          const msg = Array.isArray(data?.message) ? data.message.join(', ') : data?.message;
-          throw new Error(msg || 'Não foi possível criar a conta.');
-        }
-        if (data?.accessToken) {
-          saveConsumerSession(data);
-          onSessionChange(data);
+        if (data?.authenticated && data?.consumer) {
+          onSessionChange({ authenticated: true, consumer: data.consumer });
           setPassword('');
         } else {
-          setAuthMessage('Conta criada! Verifique seu e-mail para confirmar o cadastro e fazer login.');
+          setAuthMessage(
+            data?.message ||
+              'Se o e-mail for elegível, enviamos as instruções para confirmar o cadastro.',
+          );
           setAuthMode('login');
         }
       } else {
         const redirectTo = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
-        const res = await fetch(`${apiBase}/public/customer-auth/forgot-password`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, redirectTo }),
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok) throw new Error(data?.message || 'Erro ao solicitar recuperação.');
+        const data = await consumerBffAuth('forgot-password', { email, redirectTo });
         setAuthMessage(data?.message || 'Se o e-mail estiver cadastrado, enviaremos instruções.');
       }
     } catch (err) {
@@ -259,14 +291,52 @@ export function ConsumerPortalDrawer({
     }
   };
 
-  const handleLogout = async () => {
-    await logoutConsumerSession();
+  const handleLogout = async (scope: 'local' | 'global' = 'local') => {
+    await logoutConsumerSession(scope);
     onSessionChange(null);
+    setRecoveryMode(false);
+    setConfirmDeactivate(false);
     setSelectedOrderDetail(null);
     setOrdersData(null);
     setBenefitsData(null);
     setFavoritesData([]);
+    setAddresses([]);
+    setAfterSalesList([]);
+    setProfile(null);
     onFavoritesChanged?.([]);
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoadingTab(true);
+    setPortalError('');
+    setPortalNotice('');
+    try {
+      await consumerBffAuth('update-password', { password: newPassword });
+      setNewPassword('');
+      setRecoveryMode(false);
+      setPortalNotice('Senha atualizada com sucesso.');
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível atualizar a senha.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  const handleDeactivateAccount = async () => {
+    setLoadingTab(true);
+    setPortalError('');
+    try {
+      await consumerApiFetch('/customer-portal/me/deactivate', {
+        method: 'POST',
+        body: JSON.stringify({ anonymize: true }),
+      });
+      await handleLogout('global');
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível encerrar a conta.');
+    } finally {
+      setLoadingTab(false);
+    }
   };
 
   const openOrderDetail = async (orderId: string) => {
@@ -1028,9 +1098,46 @@ export function ConsumerPortalDrawer({
                   </div>
                 )}
 
-                <button type="button" className="secondary full" onClick={() => void handleLogout()}>
-                  Sair da conta
+                <form className="portal-subform" onSubmit={(e) => void handleUpdatePassword(e)}>
+                  <h4>{recoveryMode ? 'Definir nova senha (recuperação)' : 'Alterar senha'}</h4>
+                  <input
+                    type="password"
+                    minLength={8}
+                    maxLength={128}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Nova senha (mínimo 8 caracteres)"
+                    required
+                  />
+                  <button type="submit" className="secondary">Atualizar senha</button>
+                </form>
+
+                <button type="button" className="secondary full" onClick={() => void handleLogout('local')}>
+                  Sair deste dispositivo
                 </button>
+                <button type="button" className="secondary full" onClick={() => void handleLogout('global')}>
+                  Encerrar todas as sessões
+                </button>
+
+                {!confirmDeactivate ? (
+                  <button type="button" className="secondary full" onClick={() => setConfirmDeactivate(true)}>
+                    Excluir e anonimizar minha conta
+                  </button>
+                ) : (
+                  <div className="portal-card">
+                    <p className="hint">
+                      Seus endereços e favoritos serão removidos e seus dados pessoais serão anonimizados, preservando apenas registros legais/fiscais de pedidos já realizados.
+                    </p>
+                    <div className="choice-row">
+                      <button type="button" className="primary" onClick={() => void handleDeactivateAccount()}>
+                        Confirmar exclusão definitiva
+                      </button>
+                      <button type="button" className="secondary" onClick={() => setConfirmDeactivate(false)}>
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

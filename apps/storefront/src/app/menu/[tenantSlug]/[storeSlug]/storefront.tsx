@@ -18,7 +18,9 @@ import {
 } from "@/components/consumer-portal-drawer";
 import {
   consumerApiFetch,
+  hydrateConsumerSession,
   loadConsumerSession,
+  subscribeConsumerCrossTabSync,
   type ConsumerSession,
 } from "@/lib/consumer-session";
 
@@ -232,14 +234,33 @@ export default function Menu({
       setConsumerSession(loadConsumerSession());
     };
     syncSession();
+    void hydrateConsumerSession();
+    const unsubCrossTab = subscribeConsumerCrossTabSync(() => {
+      void hydrateConsumerSession();
+    });
     window.addEventListener("pedehub:consumer-session-changed", syncSession);
     return () => {
+      unsubCrossTab();
       window.removeEventListener("pedehub:consumer-session-changed", syncSession);
     };
   }, []);
 
   useEffect(() => {
-    if (!consumerSession?.accessToken) {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    const hash = new URLSearchParams(url.hash.replace(/^#/, ""));
+    const hasCallback =
+      url.searchParams.has("code") ||
+      url.searchParams.has("token_hash") ||
+      hash.has("access_token");
+    if (hasCallback) {
+      setPortalTab("profile");
+      setPortalOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!consumerSession?.authenticated) {
       setFavoriteIds(new Set());
       setOnlyFavorites(false);
       return;
@@ -250,7 +271,7 @@ export default function Menu({
         setFavoriteIds(new Set((res.items ?? []).map((i) => i.productId)));
       })
       .catch(() => undefined);
-  }, [consumerSession?.accessToken, tenantSlug, storeSlug]);
+  }, [consumerSession?.authenticated, tenantSlug, storeSlug]);
 
   useEffect(() => {
     void refreshOperatingState();
@@ -370,7 +391,7 @@ export default function Menu({
   }
 
   async function toggleFavorite(productId: string) {
-    if (!consumerSession?.accessToken) {
+    if (!consumerSession?.authenticated) {
       setPortalTab("favorites");
       setPortalOpen(true);
       return;

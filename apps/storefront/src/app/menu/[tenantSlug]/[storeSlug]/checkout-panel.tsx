@@ -234,7 +234,7 @@ export function CheckoutPanel({
   }, [open, refreshAvailability, preselectedCoupon]);
 
   useEffect(() => {
-    if (!open || !consumerSession?.accessToken || !tenantSlug || !storeSlug) return;
+    if (!open || !consumerSession?.authenticated || !tenantSlug || !storeSlug) return;
     let active = true;
     const prefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
     Promise.all([
@@ -248,7 +248,7 @@ export function CheckoutPanel({
     return () => {
       active = false;
     };
-  }, [open, consumerSession?.accessToken, tenantSlug, storeSlug]);
+  }, [open, consumerSession?.authenticated, tenantSlug, storeSlug]);
 
   useEffect(() => {
     if (!open || !config || !consumerSession?.consumer || !formRef.current) return;
@@ -324,27 +324,40 @@ export function CheckoutPanel({
       ? String(new FormData(formRef.current).get("phone") || "").trim()
       : "";
     try {
-      const res = await fetch(`${path}/coupons/validate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          code,
-          fulfillmentType: fulfillment,
-          customerPhone: phoneVal || undefined,
-          items: cart.map((line) => ({
-            productId: line.productId,
-            lineTotalCents: line.price * line.quantity,
-          })),
-        }),
-      });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        setAppliedCoupon(null);
-        setCouponFeedback({
-          valid: false,
-          message: data?.message || "Não foi possível validar o cupom.",
+      const couponPayload = {
+        code,
+        fulfillmentType: fulfillment,
+        customerPhone: phoneVal || undefined,
+        items: cart.map((line) => ({
+          productId: line.productId,
+          lineTotalCents: line.price * line.quantity,
+        })),
+      };
+
+      let data: any = null;
+      if (consumerSession?.authenticated && tenantSlug && storeSlug) {
+        data = await consumerApiFetch<any>(
+          `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}/coupons/validate`,
+          {
+            method: "POST",
+            body: JSON.stringify(couponPayload),
+          },
+        );
+      } else {
+        const res = await fetch(`${path}/coupons/validate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(couponPayload),
         });
-        return;
+        data = await res.json().catch(() => null);
+        if (!res.ok) {
+          setAppliedCoupon(null);
+          setCouponFeedback({
+            valid: false,
+            message: data?.message || "Não foi possível validar o cupom.",
+          });
+          return;
+        }
       }
       if (!data?.valid) {
         setAppliedCoupon(null);
@@ -609,10 +622,10 @@ export function CheckoutPanel({
       fulfillmentType: fulfillment,
       paymentMethod: payment,
       couponCode: appliedCoupon?.code || undefined,
-      ...(consumerSession?.accessToken && cashbackAppliedCents > 0
+      ...(consumerSession?.authenticated && cashbackAppliedCents > 0
         ? { cashbackRedeemedCents: cashbackAppliedCents }
         : {}),
-      ...(consumerSession?.accessToken && selectedReward
+      ...(consumerSession?.authenticated && selectedReward
         ? { pointsRewardId: selectedReward.id }
         : {}),
       notes: String(values.get("notes") || "").trim() || undefined,
@@ -654,37 +667,55 @@ export function CheckoutPanel({
     }
     try {
       const useAuthenticatedEndpoint =
-        Boolean(consumerSession?.accessToken) && Boolean(tenantSlug) && Boolean(storeSlug);
-      const orderEndpoint = useAuthenticatedEndpoint
-        ? `${path.replace(/\/public\/menu\/.*$/, "")}/customer-portal/menu/${encodeURIComponent(tenantSlug!)}/${encodeURIComponent(storeSlug!)}/orders`
-        : `${path}/orders`;
-      const response = await fetch(orderEndpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(useAuthenticatedEndpoint && consumerSession?.accessToken
-            ? { Authorization: `Bearer ${consumerSession.accessToken}` }
-            : {}),
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = await response.json().catch(() => null);
-      if (!response.ok) {
-        if (response.status === 409) {
-          const msg = String(data?.message || "");
-          const isOperatingConflict = msg.includes("não está aceitando pedidos");
-          const isCouponConflict = msg.toLowerCase().includes("cupom");
-          void refreshAvailability(true, false);
-          if (isGeoQuoteFlow && !isOperatingConflict && !isCouponConflict) {
-            setGeoQuote(null);
-            setQuoteNotice("");
-            key.current = crypto.randomUUID();
+        Boolean(consumerSession?.authenticated) && Boolean(tenantSlug) && Boolean(storeSlug);
+      let data: any;
+      if (useAuthenticatedEndpoint) {
+        try {
+          data = await consumerApiFetch<any>(
+            `/customer-portal/menu/${encodeURIComponent(tenantSlug!)}/${encodeURIComponent(storeSlug!)}/orders`,
+            {
+              method: "POST",
+              body: JSON.stringify(payload),
+            },
+          );
+        } catch (err: any) {
+          if (err?.status === 409) {
+            const msg = String(err?.message || "");
+            const isOperatingConflict = msg.includes("não está aceitando pedidos");
+            const isCouponConflict = msg.toLowerCase().includes("cupom");
+            void refreshAvailability(true, false);
+            if (isGeoQuoteFlow && !isOperatingConflict && !isCouponConflict) {
+              setGeoQuote(null);
+              setQuoteNotice("");
+              key.current = crypto.randomUUID();
+            }
           }
+          throw err;
         }
-        throw Error(
-          data?.message ||
-          "Não foi possível confirmar o pedido. Revise os dados e tente novamente.",
-        );
+      } else {
+        const response = await fetch(`${path}/orders`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        data = await response.json().catch(() => null);
+        if (!response.ok) {
+          if (response.status === 409) {
+            const msg = String(data?.message || "");
+            const isOperatingConflict = msg.includes("não está aceitando pedidos");
+            const isCouponConflict = msg.toLowerCase().includes("cupom");
+            void refreshAvailability(true, false);
+            if (isGeoQuoteFlow && !isOperatingConflict && !isCouponConflict) {
+              setGeoQuote(null);
+              setQuoteNotice("");
+              key.current = crypto.randomUUID();
+            }
+          }
+          throw Error(
+            data?.message ||
+            "Não foi possível confirmar o pedido. Revise os dados e tente novamente.",
+          );
+        }
       }
       setConfirmed({ ...data, onlinePix });
       setPixCharge(null);

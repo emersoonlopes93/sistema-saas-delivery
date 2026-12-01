@@ -23,7 +23,7 @@ export async function GET(
 
   const startUrl = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
   const versionParam = branding.updatedAt ? `?v=${encodeURIComponent(branding.updatedAt)}` : '';
-  const iconType = branding.appIconMime || 'image/png';
+  const iconType = 'image/png';
 
   const manifest = {
     id: startUrl,

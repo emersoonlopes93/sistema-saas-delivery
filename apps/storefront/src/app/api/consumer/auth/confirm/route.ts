@@ -1,0 +1,51 @@
+import {
+  attachConsumerCookies,
+  bffJson,
+  ensureCsrfTokenValue,
+  readCookieStore,
+  resolveBffApiBase,
+  verifySameOriginAndCsrf,
+} from '@/lib/consumer-bff';
+
+export const dynamic = 'force-dynamic';
+
+export async function POST(req: Request) {
+  const cookieStore = await readCookieStore();
+  const guard = verifySameOriginAndCsrf(req, cookieStore);
+  if (!guard.ok) {
+    return bffJson({ message: guard.message }, 403);
+  }
+
+  const body = await req.json().catch(() => null);
+  const apiBase = resolveBffApiBase();
+  const upstream = await fetch(`${apiBase}/public/customer-auth/verify-callback`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(7000),
+  });
+
+  const payload = await upstream.json().catch(() => null);
+  if (!upstream.ok || !payload?.accessToken || !payload?.consumer) {
+    return bffJson(
+      { message: payload?.message || 'Link de verificação inválido ou expirado.' },
+      upstream.status >= 400 ? upstream.status : 401,
+    );
+  }
+
+  const csrfToken = ensureCsrfTokenValue(cookieStore);
+  const res = bffJson({
+    ok: true,
+    type: payload.type || 'email',
+    authenticated: true,
+    consumer: payload.consumer,
+    csrfToken,
+  });
+  attachConsumerCookies(res, req, {
+    accessToken: payload.accessToken,
+    refreshToken: payload.refreshToken ?? null,
+    csrfToken,
+  });
+  return res;
+}
