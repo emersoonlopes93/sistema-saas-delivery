@@ -66,10 +66,11 @@ async function startNextApp(appDir, port, extraEnv = {}) {
     cwd: path.join(root, 'apps', appDir),
     env: {
       ...process.env,
-      NODE_ENV: 'production',
+      NODE_ENV: 'test',
       NEXT_PUBLIC_API_URL: 'http://127.0.0.1:4199/api',
+      STOREFRONT_INTERNAL_API_URL: 'http://127.0.0.1:4199/api',
       NEXT_PUBLIC_STOREFRONT_URL: `http://127.0.0.1:${port}`,
-      NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:4198',
+      NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:4199',
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'browser-test-key',
       NEXT_PUBLIC_SUPABASE_ANON_KEY: '',
       ...extraEnv,
@@ -124,11 +125,11 @@ async function main() {
         backgroundColor: '#faf7f2',
         surfaceColor: '#ffffff',
         textColor: '#171411',
-        logoUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/logo.png',
-        coverUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/cover.png',
-        appIconUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/icon.png',
+        logoUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/11111111-1111-4111-8111-111111111111/aaaa1111-0000-4000-8000-000000000001/logo/portrait.png',
+        coverUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/11111111-1111-4111-8111-111111111111/aaaa1111-0000-4000-8000-000000000001/cover/cover.png',
+        appIconUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/11111111-1111-4111-8111-111111111111/aaaa1111-0000-4000-8000-000000000001/app_icon/icon.png',
         appIconMime: 'image/png',
-        shareImageUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/cover.png',
+        shareImageUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/11111111-1111-4111-8111-111111111111/aaaa1111-0000-4000-8000-000000000001/cover/cover.png',
         hasCustomBranding: true,
         updatedAt: '2026-12-01T12:00:00.000Z',
       },
@@ -550,13 +551,30 @@ async function main() {
     assert.equal(mC.name, 'Unidade Padrão');
     assert.equal(mC.theme_color, '#c84b31');
 
+    const expectedIconSizes = { '192': [192, 192], '512': [512, 512], maskable: [512, 512], apple: [180, 180] };
     for (const kind of ['192', '512', 'maskable', 'apple']) {
       const iconRes = await fetch(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery/pwa-icon/${kind}`);
       assert.equal(iconRes.status, 200);
       assert.match(iconRes.headers.get('content-type') || '', /^image\/png/);
+      const iconBuf = Buffer.from(await iconRes.arrayBuffer());
+      assert.equal(iconBuf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `pwa-icon/${kind} must return real PNG`);
+      assert.equal(iconBuf.readUInt32BE(16), expectedIconSizes[kind][0], `pwa-icon/${kind} width mismatch`);
+      assert.equal(iconBuf.readUInt32BE(20), expectedIconSizes[kind][1], `pwa-icon/${kind} height mismatch`);
+
       const fbIconRes = await fetch(`${storefrontSrv.baseUrl}/menu/sem-marca/unidade-1/pwa-icon/${kind}`);
       assert.equal(fbIconRes.status, 200);
+      const fbBuf = Buffer.from(await fbIconRes.arrayBuffer());
+      assert.equal(fbBuf.readUInt32BE(16), expectedIconSizes[kind][0], `fallback pwa-icon/${kind} width mismatch`);
+      assert.equal(fbBuf.readUInt32BE(20), expectedIconSizes[kind][1], `fallback pwa-icon/${kind} height mismatch`);
     }
+
+    // Verify BFF rejects mutating requests without CSRF token
+    const noCsrfRes = await fetch(`${storefrontSrv.baseUrl}/api/consumer/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: storefrontSrv.baseUrl },
+      body: JSON.stringify({ email: 'ana@cliente.test', password: 'SenhaSegura123' }),
+    });
+    assert.equal(noCsrfRes.status, 403, 'BFF must block POST without CSRF token');
 
     const orderHeadersRes = await fetch(`${storefrontSrv.baseUrl}/order/${ORDER_TOKEN}`);
     assert.equal(orderHeadersRes.status, 200);
@@ -633,6 +651,13 @@ async function main() {
     await page.getByRole('button', { name: 'Pedir novamente' }).click();
     await page.getByText(/Preços revalidados/).waitFor();
     await page.getByRole('button', { name: 'Fechar carrinho' }).click();
+
+    // Verify zero accessToken / refreshToken persisted in localStorage (BFF HttpOnly cookies only)
+    const lsSnapshot = await page.evaluate(() => JSON.stringify(window.localStorage));
+    assert.doesNotMatch(lsSnapshot, /consumer\.jwt\.e2e|consumer\.refresh\.e2e|pedehub_consumer_session_v1/);
+    const browserCookies = await context390.cookies();
+    const atCookie = browserCookies.find((c) => c.name === 'pedehub_consumer_at');
+    assert.ok(atCookie && atCookie.httpOnly === true, 'Consumer access token must be HttpOnly cookie');
 
     // Strict Cache Storage check: never store /api/*, /customer-portal/*, /order/*
     const cachedKeys = await page.evaluate(async () => {
