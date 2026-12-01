@@ -3,11 +3,11 @@ import {
   createECDH,
   createHash,
   createPrivateKey,
-  createPublicKey,
   createSign,
   generateKeyPairSync,
   hkdfSync,
   randomBytes,
+  timingSafeEqual,
 } from 'node:crypto';
 import dns from 'node:dns/promises';
 import https from 'node:https';
@@ -169,17 +169,18 @@ export function validateVapidKeyPair(publicKeyBase64Url: string, privateKeyBase6
   if (pub.length !== 65 || pub[0] !== 0x04) {
     throw new Error('WEB_PUSH_VAPID_PUBLIC_KEY inválida.');
   }
-  if (privBytes.length !== 32) {
+  if (privBytes.length !== 32 || privBytes.every((b) => b === 0)) {
     throw new Error('WEB_PUSH_VAPID_PRIVATE_KEY inválida.');
   }
-  const x = pub.subarray(1, 33).toString('base64url');
-  const y = pub.subarray(33, 65).toString('base64url');
-  const privKey = createPrivateKey({
-    key: { kty: 'EC', crv: 'P-256', x, y, d: privateKeyBase64Url },
-    format: 'jwk',
-  });
-  const derivedPub = createPublicKey(privKey).export({ format: 'jwk' }) as { x?: string; y?: string };
-  if (derivedPub.x !== x || derivedPub.y !== y) {
+  let derivedPub: Buffer;
+  try {
+    const ecdh = createECDH('prime256v1');
+    ecdh.setPrivateKey(privBytes);
+    derivedPub = ecdh.getPublicKey();
+  } catch {
+    throw new Error('WEB_PUSH_VAPID_PRIVATE_KEY inválida para curva P-256.');
+  }
+  if (derivedPub.length !== pub.length || !timingSafeEqual(derivedPub, pub)) {
     throw new Error('Par de chaves VAPID inconsistente.');
   }
 }
@@ -272,6 +273,11 @@ export function parseRetryAfterSeconds(headerValue: string | null | undefined, n
   return undefined;
 }
 
+function normalizeIpAddress(ip: string): string {
+  const lower = ip.trim().toLowerCase();
+  return lower.startsWith('::ffff:') ? lower.slice(7) : lower;
+}
+
 export async function sendSafeWebPushRequest(params: {
   endpoint: string;
   body: Buffer;
@@ -291,7 +297,12 @@ export async function sendSafeWebPushRequest(params: {
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    const overallTimer = setTimeout(() => {
+      req.destroy(new Error('Timeout total ao enviar Web Push.'));
+    }, params.timeoutMs);
+    const cleanup = () => clearTimeout(overallTimer);
     const fail = (err: Error) => {
+      cleanup();
       if (settled) return;
       settled = true;
       reject(err);
@@ -301,7 +312,9 @@ export async function sendSafeWebPushRequest(params: {
       {
         protocol: 'https:',
         hostname: url.hostname,
+        servername: url.hostname,
         port: 443,
+        family,
         path: `${url.pathname}${url.search}`,
         method: 'POST',
         headers: {
@@ -310,9 +323,13 @@ export async function sendSafeWebPushRequest(params: {
         },
         rejectUnauthorized: true,
         timeout: params.timeoutMs,
-        lookup: ((_hostname: string, _opts: unknown, cb: any) => {
-          if (typeof _opts === 'function') {
-            _opts(null, pinnedAddress, family);
+        lookup: ((_hostname: string, opts: any, cb?: any) => {
+          if (typeof opts === 'function') {
+            opts(null, pinnedAddress, family);
+            return;
+          }
+          if (opts && opts.all) {
+            cb(null, [{ address: pinnedAddress, family }]);
             return;
           }
           cb(null, pinnedAddress, family);
@@ -330,6 +347,7 @@ export async function sendSafeWebPushRequest(params: {
           ? res.headers['retry-after'][0]
           : res.headers['retry-after'];
         res.resume();
+        cleanup();
         if (!settled) {
           settled = true;
           resolve({
@@ -346,8 +364,12 @@ export async function sendSafeWebPushRequest(params: {
       });
       socket.on('connect', () => {
         const remoteIp = socket.remoteAddress;
-        if (!remoteIp || isPrivateOrReservedIp(remoteIp)) {
-          req.destroy(new Error('Conexão bloqueada para IP privado ou reservado.'));
+        if (
+          !remoteIp ||
+          isPrivateOrReservedIp(remoteIp) ||
+          normalizeIpAddress(remoteIp) !== normalizeIpAddress(pinnedAddress)
+        ) {
+          req.destroy(new Error('Conexão bloqueada: IP conectado diverge do IP autorizado.'));
         }
       });
     });

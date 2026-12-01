@@ -57,6 +57,11 @@ test('MVP-16B crypto: VAPID ES256 JWT verifies independently and rejects mismatc
   const otherKeys = generateVapidKeys();
   assert.throws(() => validateVapidKeyPair(keys.publicKey, otherKeys.privateKey));
   assert.throws(() => validateVapidKeyPair('bad-key', keys.privateKey));
+  assert.throws(() => validateVapidKeyPair(keys.publicKey, Buffer.alloc(32, 0).toString('base64url')));
+  assert.throws(() => validateVapidKeyPair(keys.publicKey, Buffer.alloc(32, 0xff).toString('base64url')));
+  const flippedPub = Buffer.from(keys.publicKey, 'base64url');
+  flippedPub[10] ^= 0xff;
+  assert.throws(() => validateVapidKeyPair(flippedPub.toString('base64url'), keys.privateKey));
 
   const nowSeconds = 1_760_000_000;
   const header = buildVapidAuthorizationHeader({
@@ -172,10 +177,14 @@ test('MVP-16B SSRF & transport: enforces provider allowlist, IP pinning, redirec
     /Redirecionamento HTTP/,
   );
   assert.equal(capturedOpts.rejectUnauthorized, true);
+  assert.equal(capturedOpts.servername, 'fcm.googleapis.com');
   assert.equal(typeof capturedOpts.lookup, 'function');
   capturedOpts.lookup('fcm.googleapis.com', {}, (_err: any, addr: string, fam: number) => {
     assert.equal(addr, '142.250.79.10');
     assert.equal(fam, 4);
+  });
+  capturedOpts.lookup('fcm.googleapis.com', { all: true }, (_err: any, list: Array<{ address: string; family: number }>) => {
+    assert.deepEqual(list, [{ address: '142.250.79.10', family: 4 }]);
   });
 });
 
@@ -214,6 +223,7 @@ function makeSupabaseMock(state: {
     let updatePatch: any = null;
     let op: 'select' | 'update' | 'upsert' = 'select';
     let upsertRows: any[] = [];
+    let rangeWindow: [number, number] | null = null;
 
     const api: any = {
       select: () => api,
@@ -239,10 +249,16 @@ function makeSupabaseMock(state: {
         filters.push((r) => Date.parse(String(r[k])) > Date.parse(String(v)));
         return api;
       },
-      gte: () => api,
+      gte: (k: string, v: any) => {
+        filters.push((r) => String(r[k]) >= String(v));
+        return api;
+      },
       order: () => api,
       limit: () => api,
-      range: () => api,
+      range: (from: number, to: number) => {
+        rangeWindow = [from, to];
+        return api;
+      },
       maybeSingle: async () => {
         if (table === 'platform_users') return { data: state.platformUser ?? null, error: null };
         if (table === 'tenant_memberships') {
@@ -290,12 +306,20 @@ function makeSupabaseMock(state: {
             return Promise.resolve({ data: matched, error: null }).then(resolve);
           }
           if (op === 'upsert') {
-            deliveries.push(...upsertRows);
-            return Promise.resolve({ data: upsertRows, error: null }).then(resolve);
+            const inserted: any[] = [];
+            for (const row of upsertRows) {
+              if (!deliveries.some((d) => d.notification_id === row.notification_id && d.subscription_id === row.subscription_id)) {
+                deliveries.push({ id: `del-${deliveries.length + 1}`, ...row });
+                inserted.push(row);
+              }
+            }
+            return Promise.resolve({ data: inserted, error: null }).then(resolve);
           }
         }
         if (table === 'operational_notifications') {
-          return Promise.resolve({ data: [], error: null }).then(resolve);
+          const matched = notifs.filter((r) => filters.every((f) => f(r)));
+          const sliced = rangeWindow ? matched.slice(rangeWindow[0], rangeWindow[1] + 1) : matched;
+          return Promise.resolve({ data: sliced, error: null }).then(resolve);
         }
         return Promise.resolve({ data: [], error: null }).then(resolve);
       },
@@ -455,4 +479,76 @@ test('MVP-16B service: blocks assisted sessions, handles transient DB errors wit
   }, env);
   assert.equal(transportCalled, false);
   assert.equal(delivDriver.status, 'skipped');
+});
+
+test('MVP-16B recovery: paginates beyond 50 eligible notifications across cycles without starving later items', async () => {
+  const vapid = generateVapidKeys();
+  const uaEcdh = createECDH('prime256v1');
+  uaEcdh.generateKeys();
+  const auth = randomBytes(16).toString('base64url');
+  const p256dh = uaEcdh.getPublicKey().toString('base64url');
+  const env = {
+    WEB_PUSH_ENABLED: 'true',
+    WEB_PUSH_WORKER_ENABLED: 'true',
+    WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
+    WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
+  } as NodeJS.ProcessEnv;
+
+  const baseMs = Date.now();
+  const notifs = Array.from({ length: 65 }, (_, idx) => ({
+    id: `notif-${idx + 1}`,
+    tenant_id: 't1',
+    store_id: 's1',
+    event_type: 'order.created',
+    origin: 'storefront',
+    priority: 'high',
+    title: 'Novo',
+    message: 'Msg',
+    target_path: '/orders',
+    idempotency_key: `k-${idx + 1}`,
+    operational_state: 'active',
+    occurred_at: new Date(baseMs - (65 - idx) * 1000).toISOString(),
+    created_at: new Date(baseMs - (65 - idx) * 1000).toISOString(),
+  }));
+  const sub = {
+    id: 'sub-1',
+    user_id: 'u1',
+    tenant_id: 't1',
+    store_id: 's1',
+    endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+    p256dh,
+    auth,
+    status: 'active',
+    generation: 1,
+    categories: ['order.created'],
+    failure_count: 0,
+  };
+  const deliveries: any[] = [];
+  const svc = new WebPushService(
+    makeSupabaseMock({ subs: [sub], notifs, deliveries }) as any,
+  );
+
+  const count1 = await svc.recoverMissedNotifications(baseMs, env);
+  assert.equal(count1, 65, 'Must recover all 65 notifications across pages (> 50)');
+  assert.equal(deliveries.length, 65);
+
+  // Add a 66th notification and run a second cycle -> recovers only the new one
+  notifs.push({
+    id: 'notif-66',
+    tenant_id: 't1',
+    store_id: 's1',
+    event_type: 'order.created',
+    origin: 'storefront',
+    priority: 'high',
+    title: 'Novo',
+    message: 'Msg',
+    target_path: '/orders',
+    idempotency_key: 'k-66',
+    operational_state: 'active',
+    occurred_at: new Date(baseMs + 1000).toISOString(),
+    created_at: new Date(baseMs + 1000).toISOString(),
+  });
+  const count2 = await svc.recoverMissedNotifications(baseMs + 2000, env);
+  assert.equal(count2, 1);
+  assert.equal(deliveries.length, 66);
 });

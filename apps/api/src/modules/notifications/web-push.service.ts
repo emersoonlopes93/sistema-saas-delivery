@@ -125,6 +125,8 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   private processing = false;
   private shuttingDown = false;
   private activeBatchPromise: Promise<{ processed: number }> | null = null;
+  private recoveryCursorIso: string | null = null;
+  private readonly recoveredNotifIds = new Map<string, number>();
   private readonly transport: PushTransportFn;
 
   constructor(private readonly supabase: SupabaseService) {
@@ -366,8 +368,11 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Enqueues push deliveries across all pages of active subscriptions for a notification. */
-  async enqueueForNotification(notification: OperationalNotificationRecord): Promise<number> {
-    if (!this.isEnabled() || !ALLOWED_PUSH_EVENTS.has(notification.eventType)) return 0;
+  async enqueueForNotification(
+    notification: OperationalNotificationRecord,
+    env: NodeJS.ProcessEnv = process.env,
+  ): Promise<number> {
+    if (!this.isEnabled(env) || !ALLOWED_PUSH_EVENTS.has(notification.eventType)) return 0;
     if (notification.operationalState === 'resolved') return 0;
     if (notification.expiresAt && Date.parse(notification.expiresAt) <= Date.now()) return 0;
 
@@ -428,57 +433,89 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Idempotent recovery of recent active notifications whose enqueue was interrupted.
-   * Strictly bounded by RECOVERY_WINDOW_MS so historical notifications are never flooded.
+   * Idempotent paginated recovery of recent active notifications whose enqueue was interrupted.
+   * Advances a bounded cursor within RECOVERY_WINDOW_MS so bursts > 50 never starve later notifications.
    */
-  async recoverMissedNotifications(nowMs = Date.now()): Promise<number> {
-    if (!this.isEnabled()) return 0;
+  async recoverMissedNotifications(
+    nowMs = Date.now(),
+    env: NodeJS.ProcessEnv = process.env,
+  ): Promise<number> {
+    if (!this.isEnabled(env)) return 0;
     const db = this.supabase.getAdminClient();
-    const cutoffIso = new Date(nowMs - RECOVERY_WINDOW_MS).toISOString();
-    const { data: recentNotifs, error } = await db
-      .from('operational_notifications')
-      .select('*')
-      .eq('operational_state', 'active')
-      .gte('created_at', cutoffIso)
-      .order('created_at', { ascending: true })
-      .limit(50);
+    const minWindowIso = new Date(nowMs - RECOVERY_WINDOW_MS).toISOString();
+    const sinceIso =
+      this.recoveryCursorIso && this.recoveryCursorIso > minWindowIso
+        ? this.recoveryCursorIso
+        : minWindowIso;
 
-    if (error || !recentNotifs?.length) return 0;
-    let recovered = 0;
-    for (const row of recentNotifs) {
-      if (row.expires_at && Date.parse(String(row.expires_at)) <= nowMs) continue;
-      const mapped: OperationalNotificationRecord = {
-        id: String(row.id),
-        tenantId: String(row.tenant_id),
-        storeId: String(row.store_id),
-        eventType: row.event_type,
-        origin: row.origin,
-        priority: row.priority,
-        orderId: row.order_id ?? null,
-        orderNumber: row.order_number ?? null,
-        connectionId: row.connection_id ?? null,
-        provider: row.provider ?? null,
-        title: String(row.title ?? ''),
-        message: String(row.message ?? ''),
-        targetPath: String(row.target_path ?? '/orders'),
-        idempotencyKey: String(row.idempotency_key ?? ''),
-        dedupeScopeKey: row.dedupe_scope_key ?? null,
-        operationalState: row.operational_state ?? 'active',
-        requiresAcknowledgment: Boolean(row.requires_acknowledgment),
-        acknowledgedAt: row.acknowledged_at ?? null,
-        acknowledgedByUserId: row.acknowledged_by_user_id ?? null,
-        resolvedAt: row.resolved_at ?? null,
-        resolvedReason: row.resolved_reason ?? null,
-        isRead: false,
-        readAt: null,
-        metadataSanitized: row.metadata_sanitized ?? null,
-        occurredAt: String(row.occurred_at ?? row.created_at),
-        expiresAt: row.expires_at ?? null,
-        createdAt: String(row.created_at),
-        updatedAt: String(row.updated_at ?? row.created_at),
-      };
-      recovered += await this.enqueueForNotification(mapped);
+    // Prune expired entries from in-memory dedupe map
+    for (const [id, exp] of this.recoveredNotifIds.entries()) {
+      if (exp <= nowMs) this.recoveredNotifIds.delete(id);
     }
+
+    const PAGE_SIZE = 50;
+    const MAX_PAGES = 5; // up to 250 notifications per cycle
+    let recovered = 0;
+    let latestCreatedAt = sinceIso;
+
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const from = page * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
+      const { data: recentNotifs, error } = await db
+        .from('operational_notifications')
+        .select('*')
+        .eq('operational_state', 'active')
+        .gte('created_at', sinceIso)
+        .order('created_at', { ascending: true })
+        .range(from, to);
+
+      if (error || !recentNotifs?.length) break;
+
+      for (const row of recentNotifs) {
+        const createdAt = String(row.created_at ?? '');
+        if (createdAt > latestCreatedAt) latestCreatedAt = createdAt;
+        const notifId = String(row.id);
+        if (this.recoveredNotifIds.has(notifId)) continue;
+        if (row.expires_at && Date.parse(String(row.expires_at)) <= nowMs) continue;
+
+        const mapped: OperationalNotificationRecord = {
+          id: notifId,
+          tenantId: String(row.tenant_id),
+          storeId: String(row.store_id),
+          eventType: row.event_type,
+          origin: row.origin,
+          priority: row.priority,
+          orderId: row.order_id ?? null,
+          orderNumber: row.order_number ?? null,
+          connectionId: row.connection_id ?? null,
+          provider: row.provider ?? null,
+          title: String(row.title ?? ''),
+          message: String(row.message ?? ''),
+          targetPath: String(row.target_path ?? '/orders'),
+          idempotencyKey: String(row.idempotency_key ?? ''),
+          dedupeScopeKey: row.dedupe_scope_key ?? null,
+          operationalState: row.operational_state ?? 'active',
+          requiresAcknowledgment: Boolean(row.requires_acknowledgment),
+          acknowledgedAt: row.acknowledged_at ?? null,
+          acknowledgedByUserId: row.acknowledged_by_user_id ?? null,
+          resolvedAt: row.resolved_at ?? null,
+          resolvedReason: row.resolved_reason ?? null,
+          isRead: false,
+          readAt: null,
+          metadataSanitized: row.metadata_sanitized ?? null,
+          occurredAt: String(row.occurred_at ?? row.created_at),
+          expiresAt: row.expires_at ?? null,
+          createdAt,
+          updatedAt: String(row.updated_at ?? row.created_at),
+        };
+        recovered += await this.enqueueForNotification(mapped, env);
+        this.recoveredNotifIds.set(notifId, nowMs + RECOVERY_WINDOW_MS);
+      }
+
+      if (recentNotifs.length < PAGE_SIZE) break;
+    }
+
+    this.recoveryCursorIso = latestCreatedAt;
     return recovered;
   }
 
@@ -621,7 +658,7 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
 
     this.processing = true;
     const run = async (): Promise<{ processed: number }> => {
-      await this.recoverMissedNotifications().catch(() => 0);
+      await this.recoverMissedNotifications(Date.now(), env).catch(() => 0);
 
       const db = this.supabase.getAdminClient();
       const { data: claimed, error } = await db.rpc('claim_web_push_deliveries', {
