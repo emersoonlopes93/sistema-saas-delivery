@@ -588,14 +588,16 @@ export class ConsumerPortalService {
       p_confirm_phone: input.confirmPhone,
     });
 
-    if (error?.message?.includes('order_not_found')) {
-      throw new NotFoundException('Pedido não encontrado nesta loja.');
+    if (
+      error?.message?.includes('order_claim_rejected') ||
+      error?.message?.includes('order_not_found') ||
+      error?.message?.includes('order_already_claimed') ||
+      error?.message?.includes('order_claim_verification_failed')
+    ) {
+      throw new BadRequestException('Não foi possível confirmar a titularidade deste pedido nesta loja.');
     }
-    if (error?.message?.includes('order_already_claimed')) {
-      throw new ConflictException('Este pedido já está vinculado a outra conta.');
-    }
-    if (error?.message?.includes('order_claim_verification_failed')) {
-      throw new BadRequestException('O telefone informado não confere com o pedido.');
+    if (error?.message?.includes('consumer_email_not_verified')) {
+      throw new BadRequestException('Confirme seu e-mail antes de vincular um pedido à sua conta.');
     }
     if (error) {
       throw new InternalServerErrorException('Não foi possível vincular o pedido à sua conta.');
@@ -1020,6 +1022,48 @@ export class ConsumerPortalService {
         history: wallet?.pointsHistory ?? [],
       },
     };
+  }
+
+  async deactivateAccount(
+    consumerId: string,
+    authUserId: string,
+    accessToken: string,
+    anonymize = true,
+  ) {
+    const { data, error } = await this.db.rpc('deactivate_or_delete_consumer_account', {
+      p_consumer_account_id: consumerId,
+      p_anonymize: anonymize,
+    });
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível encerrar a conta do consumidor.');
+    }
+
+    try {
+      await this.db.auth.admin.signOut(accessToken, 'global');
+    } catch {
+      // session_revoked_after already revokes existing sessions in SQL
+    }
+
+    if (anonymize && authUserId) {
+      try {
+        await this.db.auth.admin.deleteUser(authUserId);
+      } catch {
+        // Ignora erro caso usuário Auth já tenha sido desativado/removido
+      }
+    }
+
+    return data;
+  }
+
+  async validateCoupon(
+    consumerId: string,
+    tenantSlug: string,
+    storeSlug: string,
+    input: { code: string; fulfillmentType: 'delivery' | 'pickup'; customerPhone?: string; customerId?: string | null; items: any[] },
+  ) {
+    return this.ordersService.validatePublicCoupon(tenantSlug, storeSlug, input, {
+      consumerAccountId: consumerId,
+    });
   }
 
   async createAuthenticatedOrder(

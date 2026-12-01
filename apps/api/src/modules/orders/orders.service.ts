@@ -445,12 +445,17 @@ export class OrdersService {
         productId: s.productId,
         lineTotalCents: s.totalCents,
       }));
-      const couponCheck = await this.marketing!.validateCouponForStore(tenant.id, store.id, {
-        code: input.couponCode,
-        fulfillmentType: input.fulfillmentType,
-        customerPhone: input.customer.phone,
-        items: couponItems,
-      });
+      const couponCheck = await this.marketing!.validateCouponForStore(
+        tenant.id,
+        store.id,
+        {
+          code: input.couponCode,
+          fulfillmentType: input.fulfillmentType,
+          customerPhone: input.customer.phone,
+          items: couponItems,
+        },
+        { consumerAccountId: authenticatedConsumer?.consumerAccountId ?? null },
+      );
       if (!couponCheck.valid || !couponCheck.couponId) {
         throw new BadRequestException(couponCheck.reason || 'Cupom inválido ou não aplicável.');
       }
@@ -481,11 +486,17 @@ export class OrdersService {
       items: snapshots,
     };
 
+    const requestHash = fingerprint({
+      authMode: authenticatedConsumer ? 'consumer' : 'guest',
+      consumerAccountId: authenticatedConsumer?.consumerAccountId ?? null,
+      input,
+    });
+
     const { data, error } = await this.db.rpc('create_public_order', {
       p_tenant_id: tenant.id,
       p_store_id: store.id,
       p_idempotency_key: input.idempotencyKey,
-      p_request_hash: fingerprint(input),
+      p_request_hash: requestHash,
       p_payload: payload,
     });
     if (error?.message?.includes('idempotency_key_reused')) {
@@ -516,6 +527,17 @@ export class OrdersService {
     ) {
       throw new BadRequestException(
         'A cotação informada é inválida ou não corresponde ao endereço preenchido.',
+      );
+    }
+    if (
+      error?.message?.includes('coupon_policy_changed') ||
+      error?.message?.includes('coupon_fulfillment_mismatch') ||
+      error?.message?.includes('coupon_min_order_not_met') ||
+      error?.message?.includes('coupon_first_order_only') ||
+      error?.message?.includes('coupon_no_eligible_items')
+    ) {
+      throw new ConflictException(
+        'As regras do cupom mudaram ou não se aplicam a este pedido. Revalide o cupom antes de confirmar.',
       );
     }
     if (error?.message?.includes('coupon_')) {
@@ -565,7 +587,12 @@ export class OrdersService {
     return data;
   }
 
-  async validatePublicCoupon(tenantSlug: string, storeSlug: string, input: ValidateCouponInput) {
+  async validatePublicCoupon(
+    tenantSlug: string,
+    storeSlug: string,
+    input: ValidateCouponInput,
+    authenticatedConsumer?: { consumerAccountId: string },
+  ) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     if (!this.marketing) {
       throw new BadRequestException('Cupons promocionais não estão disponíveis.');
@@ -576,7 +603,9 @@ export class OrdersService {
         throw new BadRequestException('Cupons promocionais não estão habilitados para esta loja.');
       }
     }
-    return this.marketing.validateCouponForStore(tenant.id, store.id, input);
+    return this.marketing.validateCouponForStore(tenant.id, store.id, input, {
+      consumerAccountId: authenticatedConsumer?.consumerAccountId ?? null,
+    });
   }
 
   async publicTracking(token: string): Promise<PublicOrderTrackingResponse> {

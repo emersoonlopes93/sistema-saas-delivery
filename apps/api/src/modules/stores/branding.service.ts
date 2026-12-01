@@ -5,6 +5,8 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
@@ -15,10 +17,13 @@ import {
   type StorePublicIdentityResponse,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import { validateBrandingImageUpload } from '../../core/security/image-upload.validator.js';
-import { versionMatches } from '../settings-audit.js';
+import {
+  decodeAndSanitizeBrandingImage,
+  generatePwaIconVariants,
+} from '../../core/security/image-upload.validator.js';
 
 const BRANDING_BUCKET = 'store-branding';
+const CLEANUP_INTERVAL_MS = 120_000;
 const SLOT_COLUMN_MAP: Record<BrandingAssetSlot, 'logo_path' | 'cover_path' | 'app_icon_path' | 'share_image_path'> = {
   logo: 'logo_path',
   cover: 'cover_path',
@@ -40,10 +45,32 @@ function formatAddressSummary(address: unknown): string | null {
 }
 
 @Injectable()
-export class BrandingService {
+export class BrandingService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(BrandingService.name);
+  private cleanupTimer: ReturnType<typeof setInterval> | null = null;
+  private cleanupInFlight = false;
 
   constructor(private readonly supabase: SupabaseService) {}
+
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    if (this.cleanupTimer) return;
+    this.cleanupTimer = setInterval(() => {
+      void this.runCleanupBatch().catch((err) => {
+        this.logger.warn(`Branding cleanup batch error: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }, CLEANUP_INTERVAL_MS);
+    if (typeof (this.cleanupTimer as any).unref === 'function') {
+      (this.cleanupTimer as any).unref();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+  }
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -67,6 +94,12 @@ export class BrandingService {
     const coverUrl = this.resolvePublicAssetUrl(tenantId, storeId, row?.cover_path);
     const appIconUrl = this.resolvePublicAssetUrl(tenantId, storeId, row?.app_icon_path);
     const shareImageUrl = this.resolvePublicAssetUrl(tenantId, storeId, row?.share_image_path);
+    const pwaIconUrls = {
+      '192': this.resolvePublicAssetUrl(tenantId, storeId, row?.pwa_icon_192_path),
+      '512': this.resolvePublicAssetUrl(tenantId, storeId, row?.pwa_icon_512_path),
+      maskable: this.resolvePublicAssetUrl(tenantId, storeId, row?.pwa_icon_maskable_path),
+      apple: this.resolvePublicAssetUrl(tenantId, storeId, row?.pwa_icon_apple_path),
+    };
 
     const hasCustomBranding = Boolean(
       row &&
@@ -101,6 +134,7 @@ export class BrandingService {
           row?.app_icon_mime === 'image/webp')
           ? row.app_icon_mime
           : null,
+      pwaIconUrls,
       shareImageUrl,
       hasCustomBranding,
       updatedAt: row?.updated_at ? String(row.updated_at) : null,
@@ -162,46 +196,30 @@ export class BrandingService {
     actorUserId: string,
     input: StoreBrandingUpdateInput,
   ) {
-    const { data: current, error: currentErr } = await this.db
-      .from('store_branding')
-      .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .maybeSingle();
+    const patch: Record<string, unknown> = {};
+    if (input.displayName !== undefined) patch.display_name = input.displayName;
+    if (input.description !== undefined) patch.description = input.description;
+    if (input.primaryColor !== undefined) patch.primary_color = input.primaryColor;
+    if (input.accentColor !== undefined) patch.accent_color = input.accentColor;
+    if (input.backgroundColor !== undefined) patch.background_color = input.backgroundColor;
+    if (input.surfaceColor !== undefined) patch.surface_color = input.surfaceColor;
+    if (input.textColor !== undefined) patch.text_color = input.textColor;
 
-    if (currentErr) {
-      throw new InternalServerErrorException('Erro ao consultar identidade visual atual.');
+    const { error: rpcErr } = await this.db.rpc('update_store_branding_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_actor_user_id: actorUserId,
+      p_patch: patch,
+      p_expected_updated_at: input.expectedUpdatedAt ?? null,
+      p_expect_uncreated: input.expectedUpdatedAt === null,
+    });
+
+    if (rpcErr?.message?.includes('branding_version_conflict')) {
+      throw new ConflictException(
+        'A identidade visual foi alterada por outro operador. Recarregue antes de salvar.',
+      );
     }
-
-    if (current && input.expectedUpdatedAt === null) {
-      throw new ConflictException('A identidade visual já foi cadastrada por outro operador. Recarregue antes de salvar.');
-    }
-    if (current && input.expectedUpdatedAt && !versionMatches(current.updated_at, input.expectedUpdatedAt)) {
-      throw new ConflictException('A identidade visual foi alterada por outro operador. Recarregue antes de salvar.');
-    }
-    if (!current && input.expectedUpdatedAt) {
-      throw new ConflictException('A identidade visual foi alterada. Recarregue antes de salvar.');
-    }
-
-    const nextPayload = {
-      tenant_id: tenantId,
-      store_id: storeId,
-      display_name: input.displayName !== undefined ? input.displayName : (current?.display_name ?? null),
-      description: input.description !== undefined ? input.description : (current?.description ?? null),
-      primary_color: input.primaryColor !== undefined ? input.primaryColor : (current?.primary_color ?? null),
-      accent_color: input.accentColor !== undefined ? input.accentColor : (current?.accent_color ?? null),
-      background_color:
-        input.backgroundColor !== undefined ? input.backgroundColor : (current?.background_color ?? null),
-      surface_color: input.surfaceColor !== undefined ? input.surfaceColor : (current?.surface_color ?? null),
-      text_color: input.textColor !== undefined ? input.textColor : (current?.text_color ?? null),
-      updated_by_user_id: actorUserId,
-    };
-
-    const { error: upsertErr } = await this.db
-      .from('store_branding')
-      .upsert(nextPayload, { onConflict: 'tenant_id,store_id' });
-
-    if (upsertErr) {
+    if (rpcErr) {
       throw new InternalServerErrorException('Não foi possível salvar a identidade visual.');
     }
 
@@ -214,9 +232,9 @@ export class BrandingService {
         entity_type: 'store_branding',
         entity_id: storeId,
         new_values: {
-          displayName: nextPayload.display_name,
-          primaryColor: nextPayload.primary_color,
-          accentColor: nextPayload.accent_color,
+          displayName: input.displayName,
+          primaryColor: input.primaryColor,
+          accentColor: input.accentColor,
         },
       })
       .then(({ error }) => {
@@ -226,22 +244,65 @@ export class BrandingService {
     return this.getStoreIdentityAndBrandingByIds(tenantId, storeId);
   }
 
+  private async enqueuePendingCleanup(tenantId: string, storeId: string, paths: string[], delayMs = 0) {
+    if (!paths.length) return;
+    const nextAttempt = new Date(Date.now() + delayMs).toISOString();
+    const rows = paths.map((objectPath) => ({
+      tenant_id: tenantId,
+      store_id: storeId,
+      object_path: objectPath,
+      state: 'pending',
+      attempts: 0,
+      next_attempt_at: nextAttempt,
+      last_error: null,
+    }));
+    const { error } = await this.db.from('store_branding_cleanup').upsert(rows, {
+      onConflict: 'object_path',
+    });
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível preparar a fila de controle de mídia.');
+    }
+  }
+
+  private async isPathStillReferenced(objectPath: string): Promise<boolean> {
+    const columns = [
+      'logo_path',
+      'cover_path',
+      'app_icon_path',
+      'share_image_path',
+      'pwa_icon_192_path',
+      'pwa_icon_512_path',
+      'pwa_icon_maskable_path',
+      'pwa_icon_apple_path',
+    ];
+    const filter = columns.map((c) => `${c}.eq.${objectPath}`).join(',');
+    const { data, error } = await this.db
+      .from('store_branding')
+      .select('store_id')
+      .or(filter)
+      .limit(1)
+      .maybeSingle();
+    if (error) return true; // Fail-closed: nunca remove se não puder confirmar desvinculação
+    return Boolean(data);
+  }
+
   private async tryCleanupObject(tenantId: string, storeId: string, objectPath: string): Promise<boolean> {
     try {
+      if (await this.isPathStillReferenced(objectPath)) {
+        return false;
+      }
       const { error } = await this.db.storage.from(BRANDING_BUCKET).remove([objectPath]);
       if (error) {
-        await this.db
-          .from('store_branding_cleanup')
-          .upsert(
-            {
-              tenant_id: tenantId,
-              store_id: storeId,
-              object_path: objectPath,
-              state: 'pending',
-              last_error: error.message?.slice(0, 300) || 'Erro ao excluir objeto de branding',
-            },
-            { onConflict: 'object_path' },
-          );
+        await this.db.from('store_branding_cleanup').upsert(
+          {
+            tenant_id: tenantId,
+            store_id: storeId,
+            object_path: objectPath,
+            state: 'pending',
+            last_error: error.message?.slice(0, 300) || 'Erro ao excluir objeto de branding',
+          },
+          { onConflict: 'object_path' },
+        );
         return false;
       }
       await this.db
@@ -254,6 +315,53 @@ export class BrandingService {
     }
   }
 
+  async runCleanupBatch(limit = 25): Promise<{ processed: number; deleted: number; failed: number }> {
+    if (this.cleanupInFlight) return { processed: 0, deleted: 0, failed: 0 };
+    this.cleanupInFlight = true;
+    let processed = 0;
+    let deleted = 0;
+    let failed = 0;
+    try {
+      const { data: batch, error } = await this.db.rpc('claim_store_branding_cleanup_batch', {
+        p_limit: limit,
+      });
+      if (error || !Array.isArray(batch)) {
+        return { processed: 0, deleted: 0, failed: 0 };
+      }
+
+      for (const item of batch as Array<{ id: string; object_path: string; attempts: number }>) {
+        processed += 1;
+        if (await this.isPathStillReferenced(item.object_path)) {
+          await this.db
+            .from('store_branding_cleanup')
+            .update({ state: 'completed', last_error: null })
+            .eq('id', item.id);
+          continue;
+        }
+        const { error: remErr } = await this.db.storage.from(BRANDING_BUCKET).remove([item.object_path]);
+        if (!remErr) {
+          deleted += 1;
+          await this.db
+            .from('store_branding_cleanup')
+            .update({ state: 'completed', last_error: null })
+            .eq('id', item.id);
+        } else {
+          failed += 1;
+          await this.db
+            .from('store_branding_cleanup')
+            .update({
+              state: item.attempts >= 5 ? 'failed' : 'pending',
+              last_error: remErr.message?.slice(0, 300) || 'Storage remove failed',
+            })
+            .eq('id', item.id);
+        }
+      }
+      return { processed, deleted, failed };
+    } finally {
+      this.cleanupInFlight = false;
+    }
+  }
+
   async uploadAsset(
     tenantId: string,
     storeId: string,
@@ -261,12 +369,11 @@ export class BrandingService {
     slot: BrandingAssetSlot,
     file?: { buffer?: Buffer; originalname?: string; mimetype?: string },
   ) {
-    const validated = validateBrandingImageUpload(slot, file);
-    const column = SLOT_COLUMN_MAP[slot];
+    const sanitized = await decodeAndSanitizeBrandingImage(slot, file);
 
     const { data: current, error: currentErr } = await this.db
       .from('store_branding')
-      .select('*')
+      .select('app_icon_path, background_color, surface_color, primary_color')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .maybeSingle();
@@ -275,63 +382,83 @@ export class BrandingService {
       throw new InternalServerErrorException('Erro ao consultar branding da loja.');
     }
 
-    const fileName = `${randomUUID()}.${validated.ext}`;
-    const objectPath = `${tenantId}/${storeId}/${slot}/${fileName}`;
+    const fileId = randomUUID();
+    const objectPath = `${tenantId}/${storeId}/${slot}/${fileId}.${sanitized.ext}`;
+    const shouldGeneratePwa = slot === 'app_icon' || (slot === 'logo' && !current?.app_icon_path);
 
-    const queued = await this.db.from('store_branding_cleanup').upsert(
-      {
-        tenant_id: tenantId,
-        store_id: storeId,
-        object_path: objectPath,
-        state: 'pending',
-        attempts: 0,
-        next_attempt_at: new Date(Date.now() + 60 * 60_000).toISOString(),
-        last_error: null,
-      },
-      { onConflict: 'object_path' },
-    );
-    if (queued.error) {
-      throw new InternalServerErrorException('Não foi possível preparar o envio da imagem.');
+    let pwaUploads: Array<{ key: '192' | '512' | 'maskable' | 'apple'; path: string; buffer: Buffer }> = [];
+    let pwaPathsMap: Record<'192' | '512' | 'maskable' | 'apple', string> | null = null;
+    if (shouldGeneratePwa) {
+      const generated = await generatePwaIconVariants(sanitized.buffer, {
+        backgroundColor: current?.surface_color || current?.background_color || DEFAULT_STORE_BRANDING_COLORS.surfaceColor,
+        primaryColor: current?.primary_color || DEFAULT_STORE_BRANDING_COLORS.primaryColor,
+      });
+      pwaPathsMap = {
+        '192': `${tenantId}/${storeId}/pwa/${fileId}-192.png`,
+        '512': `${tenantId}/${storeId}/pwa/${fileId}-512.png`,
+        maskable: `${tenantId}/${storeId}/pwa/${fileId}-maskable.png`,
+        apple: `${tenantId}/${storeId}/pwa/${fileId}-apple.png`,
+      };
+      pwaUploads = [
+        { key: '192', path: pwaPathsMap['192'], buffer: generated['192'] },
+        { key: '512', path: pwaPathsMap['512'], buffer: generated['512'] },
+        { key: 'maskable', path: pwaPathsMap.maskable, buffer: generated.maskable },
+        { key: 'apple', path: pwaPathsMap.apple, buffer: generated.apple },
+      ];
     }
+
+    const stagedPaths = [objectPath, ...pwaUploads.map((p) => p.path)];
+    await this.enqueuePendingCleanup(tenantId, storeId, stagedPaths, 10 * 60_000);
 
     const bucket = this.db.storage.from(BRANDING_BUCKET);
-    const { error: uploadError } = await bucket.upload(objectPath, file!.buffer!, {
-      contentType: validated.mimeType,
-      cacheControl: '31536000',
-      upsert: false,
-    });
-    if (uploadError) {
-      await this.tryCleanupObject(tenantId, storeId, objectPath);
-      throw new InternalServerErrorException('Não foi possível armazenar a imagem enviada.');
-    }
+    const uploadedPaths: string[] = [];
 
-    const upsertRow: Record<string, unknown> = {
-      tenant_id: tenantId,
-      store_id: storeId,
-      [column]: objectPath,
-      updated_by_user_id: actorUserId,
-    };
-    if (slot === 'app_icon') {
-      upsertRow.app_icon_mime = validated.mimeType;
-    }
+    try {
+      const { error: uploadError } = await bucket.upload(objectPath, sanitized.buffer, {
+        contentType: sanitized.mimeType,
+        cacheControl: '31536000',
+        upsert: false,
+      });
+      if (uploadError) {
+        throw new InternalServerErrorException('Não foi possível armazenar a imagem enviada.');
+      }
+      uploadedPaths.push(objectPath);
 
-    const { error: saveErr } = await this.db
-      .from('store_branding')
-      .upsert(upsertRow, { onConflict: 'tenant_id,store_id' });
+      for (const variant of pwaUploads) {
+        const { error: varErr } = await bucket.upload(variant.path, variant.buffer, {
+          contentType: 'image/png',
+          cacheControl: '31536000',
+          upsert: false,
+        });
+        if (varErr) {
+          throw new InternalServerErrorException('Não foi possível gerar e armazenar os ícones PWA da loja.');
+        }
+        uploadedPaths.push(variant.path);
+      }
 
-    if (saveErr) {
-      await this.tryCleanupObject(tenantId, storeId, objectPath);
-      throw new InternalServerErrorException('Não foi possível vincular a imagem ao estabelecimento.');
-    }
+      const { data: rpcRes, error: saveErr } = await this.db.rpc('set_store_branding_asset_atomic', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_actor_user_id: actorUserId,
+        p_slot: slot,
+        p_object_path: objectPath,
+        p_app_icon_mime: slot === 'app_icon' ? sanitized.mimeType : null,
+        p_pwa_paths: pwaPathsMap,
+      });
 
-    await this.db
-      .from('store_branding_cleanup')
-      .update({ state: 'completed', last_error: null })
-      .eq('object_path', objectPath);
+      if (saveErr) {
+        throw new InternalServerErrorException('Não foi possível vincular a imagem ao estabelecimento.');
+      }
 
-    const previousPath = current?.[column];
-    if (typeof previousPath === 'string' && previousPath && previousPath !== objectPath) {
-      await this.tryCleanupObject(tenantId, storeId, previousPath);
+      const obsoletePaths: string[] = Array.isArray(rpcRes?.obsoletePaths) ? rpcRes.obsoletePaths : [];
+      for (const oldPath of obsoletePaths) {
+        await this.tryCleanupObject(tenantId, storeId, oldPath);
+      }
+    } catch (err) {
+      for (const p of uploadedPaths) {
+        await this.tryCleanupObject(tenantId, storeId, p);
+      }
+      throw err;
     }
 
     await this.db
@@ -342,7 +469,7 @@ export class BrandingService {
         action: 'STORE_BRANDING_ASSET_UPLOADED',
         entity_type: 'store_branding',
         entity_id: storeId,
-        new_values: { slot, format: validated.format, width: validated.width, height: validated.height },
+        new_values: { slot, format: sanitized.format, width: sanitized.width, height: sanitized.height },
       })
       .then(() => undefined);
 
@@ -371,26 +498,30 @@ export class BrandingService {
       return this.getStoreIdentityAndBrandingByIds(tenantId, storeId);
     }
 
-    const previousPath = String(current[column]);
-    const patch: Record<string, unknown> = {
-      [column]: null,
-      updated_by_user_id: actorUserId,
-    };
-    if (slot === 'app_icon') {
-      patch.app_icon_mime = null;
-    }
+    const shouldClearPwa =
+      (slot === 'app_icon' && !current.logo_path) ||
+      (slot === 'logo' && !current.app_icon_path);
 
-    const { error: updateErr } = await this.db
-      .from('store_branding')
-      .update(patch)
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId);
+    const { data: rpcRes, error: rpcErr } = await this.db.rpc('set_store_branding_asset_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_actor_user_id: actorUserId,
+      p_slot: slot,
+      p_object_path: null,
+      p_app_icon_mime: null,
+      p_pwa_paths: shouldClearPwa
+        ? { '192': '', '512': '', maskable: '', apple: '' }
+        : null,
+    });
 
-    if (updateErr) {
+    if (rpcErr) {
       throw new InternalServerErrorException('Não foi possível remover a imagem.');
     }
 
-    await this.tryCleanupObject(tenantId, storeId, previousPath);
+    const obsoletePaths: string[] = Array.isArray(rpcRes?.obsoletePaths) ? rpcRes.obsoletePaths : [];
+    for (const oldPath of obsoletePaths) {
+      await this.tryCleanupObject(tenantId, storeId, oldPath);
+    }
 
     await this.db
       .from('audit_logs')

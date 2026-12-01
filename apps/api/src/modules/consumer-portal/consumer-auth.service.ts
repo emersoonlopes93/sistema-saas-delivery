@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ConflictException,
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
@@ -10,10 +9,20 @@ import { ConfigService } from '@nestjs/config';
 import type {
   ConsumerForgotPasswordInput,
   ConsumerLoginInput,
+  ConsumerLogoutInput,
   ConsumerRefreshInput,
   ConsumerRegisterInput,
+  ConsumerUpdatePasswordInput,
+  ConsumerVerifyCallbackInput,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+
+function normalizeSafePath(pathname: string): string | null {
+  if (!pathname || !pathname.startsWith('/') || pathname.startsWith('//')) return null;
+  if (pathname.includes('\\') || pathname.includes('@') || pathname.includes('..')) return null;
+  if (!pathname.startsWith('/menu/')) return null;
+  return pathname;
+}
 
 @Injectable()
 export class ConsumerAuthService {
@@ -26,29 +35,30 @@ export class ConsumerAuthService {
     return this.supabase.getAdminClient();
   }
 
-  private get anon() {
-    return this.supabase.getAnonClient();
+  private getStatelessAnon() {
+    return typeof (this.supabase as any).createStatelessAnonClient === 'function'
+      ? (this.supabase as any).createStatelessAnonClient()
+      : this.supabase.getAnonClient();
   }
 
-  private allowedOrigins(): Set<string> {
+  private isProductionEnv(): boolean {
+    return (
+      this.config.get<string>('NODE_ENV') === 'production' ||
+      this.config.get<string>('APP_ENV') === 'production'
+    );
+  }
+
+  private allowedStorefrontOrigins(): Set<string> {
     const origins = new Set<string>();
-    const candidates = [
-      this.config.get<string>('STOREFRONT_URL'),
-      ...(this.config.get<string>('CORS_ORIGINS') || '').split(','),
-    ];
-    for (const raw of candidates) {
-      const trimmed = raw?.trim();
-      if (!trimmed) continue;
+    const rawStorefront = this.config.get<string>('STOREFRONT_URL')?.trim();
+    if (rawStorefront) {
       try {
-        origins.add(new URL(trimmed).origin);
+        origins.add(new URL(rawStorefront).origin);
       } catch {
-        // ignore invalid configured origin
+        // Invalid STOREFRONT_URL is ignored and fails closed in production
       }
     }
-    const isProd =
-      this.config.get<string>('NODE_ENV') === 'production' ||
-      this.config.get<string>('APP_ENV') === 'production';
-    if (!isProd) {
+    if (!this.isProductionEnv()) {
       origins.add('http://localhost:3002');
       origins.add('http://127.0.0.1:3002');
     }
@@ -58,14 +68,26 @@ export class ConsumerAuthService {
   validateSafeRedirectTo(raw?: string): string | undefined {
     if (!raw || !raw.trim()) return undefined;
     const trimmed = raw.trim();
-    const allowed = this.allowedOrigins();
-    const baseStorefront = this.config.get<string>('STOREFRONT_URL')?.trim() || 'http://localhost:3002';
+    const allowed = this.allowedStorefrontOrigins();
+    const configuredBase = this.config.get<string>('STOREFRONT_URL')?.trim();
+    const isProd = this.isProductionEnv();
 
     if (trimmed.startsWith('/')) {
-      if (!trimmed.startsWith('/menu/')) {
+      const safePath = normalizeSafePath(trimmed);
+      if (!safePath) {
         throw new BadRequestException('Redirecionamento inválido para o portal do consumidor.');
       }
-      return `${baseStorefront.replace(/\/$/, '')}${trimmed}`;
+      if (isProd && !configuredBase) {
+        throw new BadRequestException('URL do storefront não configurada para redirecionamento.');
+      }
+      const base = configuredBase || 'http://localhost:3002';
+      let baseOrigin: string;
+      try {
+        baseOrigin = new URL(base).origin;
+      } catch {
+        throw new BadRequestException('URL do storefront configurada de forma inválida.');
+      }
+      return `${baseOrigin}${safePath}`;
     }
 
     let parsed: URL;
@@ -78,10 +100,41 @@ export class ConsumerAuthService {
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       throw new BadRequestException('Protocolo de redirecionamento inválido.');
     }
-    if (!allowed.has(parsed.origin) || !parsed.pathname.startsWith('/menu/')) {
+    const safePath = normalizeSafePath(parsed.pathname);
+    if (!allowed.has(parsed.origin) || !safePath) {
       throw new BadRequestException('Origem de redirecionamento não autorizada.');
     }
-    return parsed.toString();
+    return `${parsed.origin}${safePath}${parsed.search}`;
+  }
+
+  private async hasOperationalOrPlatformConflict(authUserId: string): Promise<boolean> {
+    const [platRes, tmRes, smRes] = await Promise.all([
+      this.admin
+        .from('platform_users')
+        .select('user_id')
+        .eq('user_id', authUserId)
+        .neq('status', 'revoked')
+        .maybeSingle(),
+      this.admin
+        .from('tenant_memberships')
+        .select('user_id')
+        .eq('user_id', authUserId)
+        .limit(1)
+        .maybeSingle(),
+      this.admin
+        .from('store_memberships')
+        .select('user_id')
+        .eq('user_id', authUserId)
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    if (platRes.error || tmRes.error || smRes.error) {
+      // Fail-closed em erro de verificação de fronteira operacional
+      return true;
+    }
+
+    return Boolean(platRes.data || tmRes.data || smRes.data);
   }
 
   private mapConsumerRow(row: Record<string, any>) {
@@ -100,15 +153,27 @@ export class ConsumerAuthService {
     };
   }
 
+  private neutralRegisterPendingResponse() {
+    return {
+      requiresEmailVerification: true,
+      accessToken: null,
+      refreshToken: null,
+      expiresAt: null,
+      consumer: null,
+      message:
+        'Se o e-mail for elegível e ainda não estiver ativo, enviamos as instruções para confirmar o cadastro.',
+    };
+  }
+
   async register(input: ConsumerRegisterInput) {
     const emailRedirectTo = this.validateSafeRedirectTo(input.redirectTo);
+    const anon = this.getStatelessAnon();
 
-    const { data, error } = await this.anon.auth.signUp({
+    const { data, error } = await anon.auth.signUp({
       email: input.email,
       password: input.password,
       options: {
         data: {
-          account_type: 'consumer',
           full_name: input.fullName,
         },
         ...(emailRedirectTo ? { emailRedirectTo } : {}),
@@ -117,23 +182,25 @@ export class ConsumerAuthService {
 
     if (
       error ||
-      !data.user ||
+      !data?.user ||
       (Array.isArray(data.user.identities) && data.user.identities.length === 0)
     ) {
-      throw new ConflictException(
-        'Não foi possível concluir o cadastro com este e-mail. Tente entrar ou recuperar sua senha.',
-      );
+      // Resposta neutra uniforme impede enumeração de e-mails existentes (consumidores, lojistas ou plataforma).
+      return this.neutralRegisterPendingResponse();
     }
 
-    const { data: platformUser } = await this.admin
-      .from('platform_users')
-      .select('user_id')
-      .eq('user_id', data.user.id)
-      .eq('status', 'active')
+    if (await this.hasOperationalOrPlatformConflict(data.user.id)) {
+      return this.neutralRegisterPendingResponse();
+    }
+
+    const { data: existingConsumer } = await this.admin
+      .from('consumer_accounts')
+      .select('id')
+      .eq('auth_user_id', data.user.id)
       .maybeSingle();
 
-    if (platformUser) {
-      throw new ForbiddenException('Conta administrativa não autorizada no portal do consumidor.');
+    if (existingConsumer) {
+      return this.neutralRegisterPendingResponse();
     }
 
     const nowIso = new Date().toISOString();
@@ -155,7 +222,13 @@ export class ConsumerAuthService {
       .single();
 
     if (insertErr || !consumer) {
-      throw new InternalServerErrorException('Não foi possível criar o perfil do consumidor.');
+      // Compensação de falha parcial entre auth.users e consumer_accounts para evitar conta órfã bloqueada.
+      try {
+        await this.admin.auth.admin.deleteUser(data.user.id);
+      } catch {
+        // Ignora erro de limpeza caso deleteUser não esteja disponível no stub
+      }
+      throw new InternalServerErrorException('Não foi possível concluir o cadastro no momento.');
     }
 
     return {
@@ -164,28 +237,25 @@ export class ConsumerAuthService {
       refreshToken: data.session?.refresh_token ?? null,
       expiresAt: data.session?.expires_at ?? null,
       consumer: this.mapConsumerRow(consumer),
+      message: data.session
+        ? 'Cadastro concluído com sucesso.'
+        : 'Se o e-mail for elegível e ainda não estiver ativo, enviamos as instruções para confirmar o cadastro.',
     };
   }
 
   async login(input: ConsumerLoginInput) {
-    const { data, error } = await this.anon.auth.signInWithPassword({
+    const anon = this.getStatelessAnon();
+    const { data, error } = await anon.auth.signInWithPassword({
       email: input.email,
       password: input.password,
     });
 
-    if (error || !data.user || !data.session) {
-      throw new UnauthorizedException('E-mail ou senha inválidos.');
+    if (error || !data?.user || !data?.session) {
+      throw new UnauthorizedException('E-mail ou senha inválidos, ou confirmação pendente.');
     }
 
-    const { data: platformUser } = await this.admin
-      .from('platform_users')
-      .select('user_id')
-      .eq('user_id', data.user.id)
-      .eq('status', 'active')
-      .maybeSingle();
-
-    if (platformUser) {
-      throw new ForbiddenException('Contas administrativas devem acessar o painel administrativo.');
+    if (await this.hasOperationalOrPlatformConflict(data.user.id)) {
+      throw new ForbiddenException('Conta não habilitada para o portal do consumidor.');
     }
 
     const { data: consumer, error: consumerErr } = await this.admin
@@ -193,6 +263,7 @@ export class ConsumerAuthService {
       .select('*')
       .eq('auth_user_id', data.user.id)
       .eq('status', 'active')
+      .is('anonymized_at', null)
       .maybeSingle();
 
     if (consumerErr || !consumer) {
@@ -216,23 +287,17 @@ export class ConsumerAuthService {
   }
 
   async refresh(input: ConsumerRefreshInput) {
-    const { data, error } = await this.anon.auth.refreshSession({
+    const anon = this.getStatelessAnon();
+    const { data, error } = await anon.auth.refreshSession({
       refresh_token: input.refreshToken,
     });
 
-    if (error || !data.user || !data.session) {
+    if (error || !data?.user || !data?.session) {
       throw new UnauthorizedException('Sessão expirada. Entre novamente.');
     }
 
-    const { data: platformUser } = await this.admin
-      .from('platform_users')
-      .select('user_id')
-      .eq('user_id', data.user.id)
-      .eq('status', 'active')
-      .maybeSingle();
-
-    if (platformUser) {
-      throw new ForbiddenException('Conta administrativa não autorizada.');
+    if (await this.hasOperationalOrPlatformConflict(data.user.id)) {
+      throw new ForbiddenException('Conta não autorizada para o portal do consumidor.');
     }
 
     const { data: consumer, error: consumerErr } = await this.admin
@@ -240,10 +305,19 @@ export class ConsumerAuthService {
       .select('*')
       .eq('auth_user_id', data.user.id)
       .eq('status', 'active')
+      .is('anonymized_at', null)
       .maybeSingle();
 
     if (consumerErr || !consumer) {
       throw new UnauthorizedException('Conta de consumidor inativa.');
+    }
+
+    if (data.user.email_confirmed_at && !consumer.email_verified) {
+      await this.admin
+        .from('consumer_accounts')
+        .update({ email_verified: true })
+        .eq('id', consumer.id);
+      consumer.email_verified = true;
     }
 
     return {
@@ -254,15 +328,99 @@ export class ConsumerAuthService {
     };
   }
 
+  async verifyCallback(input: ConsumerVerifyCallbackInput) {
+    const anon = this.getStatelessAnon();
+    let user: any = null;
+    let session: { access_token: string; refresh_token?: string; expires_at?: number } | null = null;
+
+    if (input.code) {
+      const { data, error } = await anon.auth.exchangeCodeForSession(input.code);
+      if (error || !data?.user || !data?.session) {
+        throw new UnauthorizedException('Link de confirmação ou recuperação inválido ou expirado.');
+      }
+      user = data.user;
+      session = data.session;
+    } else if (input.tokenHash) {
+      const otpType = input.type || 'email';
+      const { data, error } = await anon.auth.verifyOtp({
+        token_hash: input.tokenHash,
+        type: otpType,
+      });
+      if (error || !data?.user || !data?.session) {
+        throw new UnauthorizedException('Token de verificação inválido ou expirado.');
+      }
+      user = data.user;
+      session = data.session;
+    } else if (input.accessToken) {
+      const verifiedUser = await this.supabase.validateUserToken(input.accessToken);
+      if (!verifiedUser) {
+        throw new UnauthorizedException('Token de recuperação inválido ou expirado.');
+      }
+      user = verifiedUser;
+      session = {
+        access_token: input.accessToken,
+        refresh_token: input.refreshToken,
+      };
+    }
+
+    if (!user || !session) {
+      throw new UnauthorizedException('Não foi possível validar o link.');
+    }
+
+    if (await this.hasOperationalOrPlatformConflict(user.id)) {
+      throw new ForbiddenException('Conta não autorizada para o portal do consumidor.');
+    }
+
+    const { data: consumer, error: consumerErr } = await this.admin
+      .from('consumer_accounts')
+      .select('*')
+      .eq('auth_user_id', user.id)
+      .eq('status', 'active')
+      .is('anonymized_at', null)
+      .maybeSingle();
+
+    if (consumerErr || !consumer) {
+      throw new ForbiddenException('Conta de consumidor não encontrada ou inativa.');
+    }
+
+    if (!consumer.email_verified) {
+      await this.admin
+        .from('consumer_accounts')
+        .update({ email_verified: true })
+        .eq('id', consumer.id);
+      consumer.email_verified = true;
+    }
+
+    return {
+      ok: true,
+      type: input.type || 'email',
+      accessToken: session.access_token,
+      refreshToken: session.refresh_token ?? null,
+      expiresAt: session.expires_at ?? null,
+      consumer: this.mapConsumerRow(consumer),
+    };
+  }
+
+  async updatePassword(authUserId: string, input: ConsumerUpdatePasswordInput) {
+    const { data, error } = await this.admin.auth.admin.updateUserById(authUserId, {
+      password: input.password,
+    });
+    if (error || !data?.user) {
+      throw new InternalServerErrorException('Não foi possível atualizar a senha.');
+    }
+    return { ok: true };
+  }
+
   async forgotPassword(input: ConsumerForgotPasswordInput) {
     const redirectTo = this.validateSafeRedirectTo(input.redirectTo);
+    const anon = this.getStatelessAnon();
     try {
-      await this.anon.auth.resetPasswordForEmail(
+      await anon.auth.resetPasswordForEmail(
         input.email,
         redirectTo ? { redirectTo } : undefined,
       );
     } catch {
-      // Uniform neutral response prevents account enumeration
+      // Resposta neutra uniforme impede enumeração de contas
     }
     return {
       ok: true,
@@ -270,12 +428,23 @@ export class ConsumerAuthService {
     };
   }
 
-  async logout(accessToken: string) {
-    try {
-      await this.admin.auth.admin.signOut(accessToken, 'local');
-    } catch {
-      // Best-effort revocation; client also clears local session
+  async logout(
+    consumerId: string,
+    accessToken: string,
+    input?: ConsumerLogoutInput,
+  ) {
+    const scope = input?.scope === 'global' ? 'global' : 'local';
+    if (scope === 'global') {
+      await this.admin
+        .from('consumer_accounts')
+        .update({ session_revoked_after: new Date().toISOString() })
+        .eq('id', consumerId);
     }
-    return { ok: true };
+    try {
+      await this.admin.auth.admin.signOut(accessToken, scope);
+    } catch {
+      // Fallback via session_revoked_after e limpeza do cookie no BFF
+    }
+    return { ok: true, scope };
   }
 }

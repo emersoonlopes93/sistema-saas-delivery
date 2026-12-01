@@ -7,12 +7,27 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { storeBrandingUpdateSchema } from '@saas/contracts';
-import { validateBrandingImageUpload } from './core/security/image-upload.validator.js';
+import { consumerAddressInputSchema, storeBrandingUpdateSchema } from '@saas/contracts';
+import sharp from 'sharp';
+import {
+  decodeAndSanitizeBrandingImage,
+  generatePwaIconVariants,
+  validateBrandingImageUpload,
+} from './core/security/image-upload.validator.js';
+import { AuthGuard } from './core/guards/auth.guard.js';
+import { OnboardingService } from './modules/onboarding/onboarding.service.js';
 import { BrandingService } from './modules/stores/branding.service.js';
 import { ConsumerAuthGuard } from './modules/consumer-portal/consumer-auth.guard.js';
 import { ConsumerAuthService } from './modules/consumer-portal/consumer-auth.service.js';
 import { ConsumerPortalService } from './modules/consumer-portal/consumer-portal.service.js';
+import { UnconfiguredGeocodingProvider } from './modules/orders/geocoding.provider.js';
+import { OrdersService } from './modules/orders/orders.service.js';
+
+function makeJwtWithSession(sessionId?: string): string {
+  const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const p = Buffer.from(JSON.stringify(sessionId ? { session_id: sessionId } : { sub: 'u1' })).toString('base64url');
+  return `${h}.${p}.sig`;
+}
 
 function makePngBuffer(width: number, height: number): Buffer {
   const buf = Buffer.alloc(32);
@@ -185,6 +200,21 @@ test('ConsumerAuthGuard blocks missing token, platform users, revoked sessions a
     UnauthorizedException,
   );
 
+  const tokenWithSession = makeJwtWithSession('11111111-1111-4111-8111-111111111111');
+  const tokenWithoutSession = makeJwtWithSession(undefined);
+
+  // Token without session_id claim is rejected fail-closed before RPC
+  const guardMissingSid = new ConsumerAuthGuard({
+    validateUserToken: async () => ({ id: 'u1', email: 'c@test.local' }),
+    getAdminClient: () => {
+      throw new Error('should reject missing session_id before querying DB');
+    },
+  } as never);
+  await assert.rejects(
+    () => guardMissingSid.canActivate(makeContext({ authorization: `Bearer ${tokenWithoutSession}` }).ctx),
+    UnauthorizedException,
+  );
+
   // Revoked session via RPC returns false -> UnauthorizedException
   const revokedAdmin = {
     rpc: async () => ({ data: false, error: null }),
@@ -197,7 +227,21 @@ test('ConsumerAuthGuard blocks missing token, platform users, revoked sessions a
     getAdminClient: () => revokedAdmin,
   } as never);
   await assert.rejects(
-    () => guardRevoked.canActivate(makeContext({ authorization: 'Bearer tok.en.1' }).ctx),
+    () => guardRevoked.canActivate(makeContext({ authorization: `Bearer ${tokenWithSession}` }).ctx),
+    UnauthorizedException,
+  );
+
+  // RPC error also rejects fail-closed
+  const errorAdmin = {
+    rpc: async () => ({ data: null, error: { message: 'db unavailable' } }),
+    from: () => ({}),
+  };
+  const guardRpcErr = new ConsumerAuthGuard({
+    validateUserToken: async () => ({ id: 'u1', email: 'c@test.local' }),
+    getAdminClient: () => errorAdmin,
+  } as never);
+  await assert.rejects(
+    () => guardRpcErr.canActivate(makeContext({ authorization: `Bearer ${tokenWithSession}` }).ctx),
     UnauthorizedException,
   );
 
@@ -228,7 +272,7 @@ test('ConsumerAuthGuard blocks missing token, platform users, revoked sessions a
     validateUserToken: async () => ({ id: 'u1', email: 'maria@test.local' }),
     getAdminClient: () => validAdmin,
   } as never);
-  const { req, ctx } = makeContext({ authorization: 'Bearer tok.en.1' });
+  const { req, ctx } = makeContext({ authorization: `Bearer ${tokenWithSession}` });
   assert.equal(await guardOk.canActivate(ctx), true);
   assert.equal(req.consumer.id, 'ca-1');
   assert.equal(req.tenant, undefined);
@@ -236,10 +280,109 @@ test('ConsumerAuthGuard blocks missing token, platform users, revoked sessions a
   assert.equal(req.user, undefined);
 });
 
-test('ConsumerAuthService prevents open redirects and account enumeration on forgotPassword', async () => {
+test('AuthGuard and OnboardingService fail-closed against consumer identities and RPC errors', async () => {
+  const makeContext = (headers: Record<string, string>) => {
+    const req: any = { headers };
+    return { req, ctx: { switchToHttp: () => ({ getRequest: () => req }) } as any };
+  };
+
+  // Consumer token denied by operational AuthGuard (ForbiddenException)
+  const consumerBlockedGuard = new AuthGuard({
+    validateUserToken: async () => ({ id: 'consumer-auth-u1', email: 'c@test.local' }),
+    getAdminClient: () => ({
+      rpc: async () => ({ data: false, error: null }),
+    }),
+  } as never);
+  await assert.rejects(
+    () => consumerBlockedGuard.canActivate(makeContext({ authorization: 'Bearer tok' }).ctx),
+    ForbiddenException,
+  );
+
+  // RPC failure denied by operational AuthGuard (fail-closed)
+  const rpcErrorGuard = new AuthGuard({
+    validateUserToken: async () => ({ id: 'staff-u1', email: 's@test.local' }),
+    getAdminClient: () => ({
+      rpc: async () => ({ data: null, error: { message: 'rpc failed' } }),
+    }),
+  } as never);
+  await assert.rejects(
+    () => rpcErrorGuard.canActivate(makeContext({ authorization: 'Bearer tok' }).ctx),
+    ForbiddenException,
+  );
+
+  // OnboardingService blocks consumer HTTP onboarding BEFORE touching complete_onboarding RPC
+  const onboardingSvc = new OnboardingService({
+    getAdminClient: () => ({
+      rpc: async () => ({ data: false, error: null }),
+      from: () => ({
+        select: () => ({ eq: () => ({ neq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }),
+      }),
+    }),
+    getClientForUser: () => {
+      throw new Error('complete_onboarding must not execute for ineligible consumer');
+    },
+  } as never);
+  await assert.rejects(
+    () =>
+      onboardingSvc.executeOnboarding(
+        'tok',
+        { tenant: { name: 'A', slug: 'a-b' }, store: { name: 'S', slug: 's-b', phone: '11999999999' } } as any,
+        'consumer-auth-u1',
+      ),
+    ForbiddenException,
+  );
+});
+
+test('decodeAndSanitizeBrandingImage rejects truncated PNG, strips metadata, and generates real PWA sizes', async () => {
+  // Valid non-square logo 400x200 with fake EXIF metadata chunk
+  const realPng = await sharp({
+    create: { width: 400, height: 200, channels: 4, background: { r: 200, g: 75, b: 49, alpha: 1 } },
+  })
+    .withMetadata({ exif: { IFD0: { Software: 'SecretDevice123' } } })
+    .png()
+    .toBuffer();
+
+  const sanitized = await decodeAndSanitizeBrandingImage('logo', {
+    originalname: 'logo.png',
+    mimetype: 'image/png',
+    buffer: realPng,
+  });
+  assert.equal(sanitized.width, 400);
+  assert.equal(sanitized.height, 200);
+  const metaOut = await sharp(sanitized.buffer).metadata();
+  assert.equal(metaOut.exif, undefined);
+
+  // Truncated PNG (has valid IHDR header but missing IDAT/IEND) must fail full decode
+  await assert.rejects(
+    () =>
+      decodeAndSanitizeBrandingImage('logo', {
+        originalname: 'truncated.png',
+        mimetype: 'image/png',
+        buffer: makePngBuffer(256, 256),
+      }),
+    BadRequestException,
+  );
+
+  // Generated PWA icons match exact 192x192, 512x512, 512x512 maskable, 180x180 apple
+  const variants = await generatePwaIconVariants(sanitized.buffer, {
+    backgroundColor: '#ffffff',
+    primaryColor: '#c84b31',
+  });
+  const m192 = await sharp(variants['192']).metadata();
+  const m512 = await sharp(variants['512']).metadata();
+  const mMask = await sharp(variants.maskable).metadata();
+  const mApple = await sharp(variants.apple).metadata();
+  assert.equal(`${m192.width}x${m192.height}:${m192.format}`, '192x192:png');
+  assert.equal(`${m512.width}x${m512.height}:${m512.format}`, '512x512:png');
+  assert.equal(`${mMask.width}x${mMask.height}:${mMask.format}`, '512x512:png');
+  assert.equal(`${mApple.width}x${mApple.height}:${mApple.format}`, '180x180:png');
+});
+
+test('ConsumerAuthService prevents open redirects (including CORS_ORIGINS) and account enumeration on forgotPassword', async () => {
   const config = {
     get: (k: string) => {
       if (k === 'STOREFRONT_URL') return 'https://cardapio-pedehub.vercel.app';
+      if (k === 'CORS_ORIGINS') return 'https://pedehub.vercel.app,https://pedehub-admin.vercel.app';
       if (k === 'NODE_ENV') return 'production';
       if (k === 'APP_ENV') return 'production';
       return '';
@@ -252,10 +395,15 @@ test('ConsumerAuthService prevents open redirects and account enumeration on for
       },
     },
   };
-  const svc = new ConsumerAuthService({ getAnonClient: () => anon, getAdminClient: () => ({}) } as never, config as never);
+  const svc = new ConsumerAuthService({ createStatelessAnonClient: () => anon, getAdminClient: () => ({}) } as never, config as never);
 
   assert.throws(
     () => svc.validateSafeRedirectTo('https://evil.example.com/phish'),
+    BadRequestException,
+  );
+  // Merchant operational origin from CORS_ORIGINS MUST NOT be allowed for consumer recovery
+  assert.throws(
+    () => svc.validateSafeRedirectTo('https://pedehub.vercel.app/menu/kigula-delivery/kigula-delivery'),
     BadRequestException,
   );
   assert.throws(
@@ -265,6 +413,16 @@ test('ConsumerAuthService prevents open redirects and account enumeration on for
   assert.equal(
     svc.validateSafeRedirectTo('/menu/kigula-delivery/kigula-delivery'),
     'https://cardapio-pedehub.vercel.app/menu/kigula-delivery/kigula-delivery',
+  );
+
+  // Missing STOREFRONT_URL in production must fail-closed (never fall back to localhost)
+  const svcNoUrl = new ConsumerAuthService(
+    { createStatelessAnonClient: () => anon, getAdminClient: () => ({}) } as never,
+    { get: (k: string) => (k === 'NODE_ENV' ? 'production' : '') } as never,
+  );
+  assert.throws(
+    () => svcNoUrl.validateSafeRedirectTo('/menu/kigula-delivery/kigula-delivery'),
+    BadRequestException,
   );
 
   // Uniform neutral response even when resetPasswordForEmail errors
@@ -408,4 +566,184 @@ test('ConsumerPortalService enforces order ownership, live rebuy revalidation, r
   const benefits = await portalBenefits.getBenefits('consumer-a', 'biz', 's1');
   assert.equal(benefits.policy.sharedAcrossBranches, false);
   assert.equal(benefits.policy.sharedAcrossTenants, false);
+});
+
+test('MVP-16D OrdersService: public idempotency hash binds authenticated consumer identity separately from guest', async () => {
+  const capturedCalls: Array<{
+    consumerAccountId: string | null;
+    requestHash: string;
+  }> = [];
+
+  const queryResult = (result: any) => {
+    const chain: any = {
+      select: () => chain,
+      eq: () => chain,
+      is: () => chain,
+      in: () => chain,
+      order: () => chain,
+      limit: () => chain,
+      maybeSingle: async () => result,
+      single: async () => result,
+      then: (resolve: any, reject: any) => Promise.resolve(result).then(resolve, reject),
+    };
+    return chain;
+  };
+
+  const mockDb: any = {
+    from(table: string) {
+      if (table === 'catalog_product_groups') {
+        return queryResult({ data: [], error: null });
+      }
+      if (table === 'store_order_settings') {
+        return queryResult({ data: { pickup_enabled: true, delivery_enabled: true }, error: null });
+      }
+      if (table === 'delivery_zones') {
+        return queryResult({ data: null, error: null });
+      }
+      return queryResult({ data: null, error: null });
+    },
+    rpc: async (fn: string, args: Record<string, any>) => {
+      if (fn !== 'create_public_order') {
+        return { data: null, error: null };
+      }
+      const consumerAccountId = args.p_payload?.consumerAccountId ?? null;
+      const requestHash = String(args.p_request_hash ?? '');
+      capturedCalls.push({ consumerAccountId, requestHash });
+
+      if (consumerAccountId === '00000000-0000-4000-8000-000000000099') {
+        return { data: null, error: { message: 'idempotency_key_reused' } };
+      }
+
+      return {
+        data: {
+          id: '90000000-0000-4000-8000-000000000101',
+          publicToken: '90000000-0000-4000-8000-000000000102',
+          orderNumber: 777,
+          totalCents: 2500,
+          deliveryFeeCents: 0,
+          operationalStatus: 'pending',
+          paymentStatus: 'pending',
+          replayed: false,
+        },
+        error: null,
+      };
+    },
+  };
+
+  const mockCatalog: any = {
+    get: async () => ({ id: '33333333-3333-4333-8333-333333333333', name: 'Hambúrguer' }),
+    variantsForStore: async () => ({
+      items: [
+        {
+          id: '44444444-4444-4444-8444-444444444444',
+          name: 'Padrão',
+          active: true,
+          availability: { available: true },
+        },
+      ],
+    }),
+    price: async () => ({ baseCents: 2500, extrasCents: 0, totalCents: 2500 }),
+  };
+
+  const mockPublicCatalog: any = {
+    resolve: async () => ({
+      tenant: { id: '20000000-0000-4000-8000-000000000001', slug: 'biz' },
+      store: { id: '30000000-0000-4000-8000-000000000001', slug: 's1' },
+    }),
+  };
+
+  const ordersService = new OrdersService(
+    { getAdminClient: () => mockDb } as any,
+    mockCatalog,
+    mockPublicCatalog,
+    new UnconfiguredGeocodingProvider(),
+  );
+
+  const sharedInput = {
+    idempotencyKey: '11111111-1111-4111-8111-111111111111',
+    expectedSubtotalCents: 2500,
+    expectedDeliveryFeeCents: 0,
+    customer: { name: 'Ana Cliente', phone: '11999990000' },
+    fulfillmentType: 'pickup' as const,
+    paymentMethod: 'pix' as const,
+    items: [
+      {
+        productId: '33333333-3333-4333-8333-333333333333',
+        variantId: '44444444-4444-4444-8444-444444444444',
+        quantity: 1,
+        selections: [],
+      },
+    ],
+  };
+
+  const consumerAId = '00000000-0000-4000-8000-00000000000a';
+  const consumerBId = '00000000-0000-4000-8000-00000000000b';
+
+  // 1) Guest checkout
+  await ordersService.createPublicOrder('biz', 's1', sharedInput);
+  // 2) Consumer A checkout with identical payload & idempotency key
+  await ordersService.createPublicOrder('biz', 's1', sharedInput, {
+    consumerAccountId: consumerAId,
+  });
+  // 3) Consumer A exact retry produces the exact same hash (legitimate replay)
+  await ordersService.createPublicOrder('biz', 's1', sharedInput, {
+    consumerAccountId: consumerAId,
+  });
+  // 4) Consumer B checkout with identical payload & idempotency key
+  await ordersService.createPublicOrder('biz', 's1', sharedInput, {
+    consumerAccountId: consumerBId,
+  });
+
+  assert.equal(capturedCalls.length, 4);
+  const [guestCall, consumerACall1, consumerACall2, consumerBCall] = capturedCalls;
+  assert.equal(guestCall!.consumerAccountId, null);
+  assert.equal(consumerACall1!.consumerAccountId, consumerAId);
+  assert.equal(consumerACall1!.requestHash, consumerACall2!.requestHash);
+  assert.notEqual(guestCall!.requestHash, consumerACall1!.requestHash);
+  assert.notEqual(guestCall!.requestHash, consumerBCall!.requestHash);
+  assert.notEqual(consumerACall1!.requestHash, consumerBCall!.requestHash);
+
+  // 5) Divergent identity/payload conflict mapped safely to ConflictException
+  await assert.rejects(
+    () =>
+      ordersService.createPublicOrder('biz', 's1', sharedInput, {
+        consumerAccountId: '00000000-0000-4000-8000-000000000099',
+      }),
+    ConflictException,
+  );
+
+  // 6) Consumer saved address schema accepts formatted and unformatted 8-digit CEP and normalizes to digits
+  const parsedFormattedCep = consumerAddressInputSchema.parse({
+    label: 'Casa',
+    zipCode: '01310-100',
+    street: 'Av. Paulista',
+    number: '1000',
+    neighborhood: 'Bela Vista',
+    city: 'São Paulo',
+    state: 'sp',
+  });
+  assert.equal(parsedFormattedCep.zipCode, '01310100');
+  assert.equal(parsedFormattedCep.state, 'SP');
+  const parsedPlainCep = consumerAddressInputSchema.parse({
+    label: 'Casa',
+    zipCode: '01310100',
+    street: 'Av. Paulista',
+    number: '1000',
+    neighborhood: 'Bela Vista',
+    city: 'São Paulo',
+    state: 'SP',
+  });
+  assert.equal(parsedPlainCep.zipCode, '01310100');
+  assert.equal(
+    consumerAddressInputSchema.safeParse({
+      label: 'Casa',
+      zipCode: '123',
+      street: 'Av. Paulista',
+      number: '1000',
+      neighborhood: 'Bela Vista',
+      city: 'São Paulo',
+      state: 'SP',
+    }).success,
+    false,
+  );
 });

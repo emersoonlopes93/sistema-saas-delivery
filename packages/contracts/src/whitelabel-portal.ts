@@ -68,6 +68,12 @@ export interface StoreBrandingPublic {
   coverUrl: string | null;
   appIconUrl: string | null;
   appIconMime: 'image/png' | 'image/jpeg' | 'image/webp' | null;
+  pwaIconUrls?: {
+    '192': string | null;
+    '512': string | null;
+    maskable: string | null;
+    apple: string | null;
+  };
   shareImageUrl: string | null;
   hasCustomBranding: boolean;
   updatedAt: string | null;
@@ -149,6 +155,49 @@ export const consumerRefreshSchema = z
   .strict();
 export type ConsumerRefreshInput = z.infer<typeof consumerRefreshSchema>;
 
+export const consumerVerifyCallbackSchema = z
+  .object({
+    code: z.string().trim().min(6).max(512).optional(),
+    tokenHash: z.string().trim().min(16).max(512).optional(),
+    accessToken: z.string().trim().min(20).max(8192).optional(),
+    refreshToken: z.string().trim().min(10).max(4096).optional(),
+    type: z.enum(['signup', 'recovery', 'email', 'magiclink']).optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (!v.code && !v.tokenHash && !v.accessToken) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Parâmetros de confirmação ou recuperação ausentes',
+      });
+    }
+  });
+export type ConsumerVerifyCallbackInput = z.infer<typeof consumerVerifyCallbackSchema>;
+
+export const consumerUpdatePasswordSchema = z
+  .object({
+    password: z
+      .string()
+      .min(8, 'A senha deve ter pelo menos 8 caracteres')
+      .max(128, 'Senha muito longa'),
+  })
+  .strict();
+export type ConsumerUpdatePasswordInput = z.infer<typeof consumerUpdatePasswordSchema>;
+
+export const consumerLogoutSchema = z
+  .object({
+    scope: z.enum(['local', 'global']).optional().default('local'),
+  })
+  .strict();
+export type ConsumerLogoutInput = z.infer<typeof consumerLogoutSchema>;
+
+export const consumerDeactivateAccountSchema = z
+  .object({
+    anonymize: z.boolean().optional().default(true),
+  })
+  .strict();
+export type ConsumerDeactivateAccountInput = z.infer<typeof consumerDeactivateAccountSchema>;
+
 export const consumerProfileUpdateSchema = z
   .object({
     fullName: z.string().trim().min(2, 'Nome completo obrigatório').max(160).optional(),
@@ -166,7 +215,7 @@ export const consumerAddressInputSchema = z
     zipCode: z
       .string()
       .trim()
-      .transform((value) => normalizeCEP(value) ?? '')
+      .transform((value) => (normalizeCEP(value) ?? '').replace(/\D/g, ''))
       .refine((value) => /^\d{8}$/.test(value), 'CEP deve conter 8 dígitos'),
     street: z.string().trim().min(2, 'Rua obrigatória').max(160),
     number: z.string().trim().min(1, 'Número obrigatório').max(30),

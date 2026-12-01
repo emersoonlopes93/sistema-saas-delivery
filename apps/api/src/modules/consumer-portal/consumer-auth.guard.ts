@@ -88,29 +88,20 @@ export class ConsumerAuthGuard implements CanActivate {
     }
 
     const sessionId = extractValidatedSessionIdFromJwt(token);
-    const admin = this.supabaseService.getAdminClient();
+    if (!sessionId) {
+      throw new UnauthorizedException('Sessão de consumidor sem identificador de sessão válido.');
+    }
 
-    if (typeof (admin as any).rpc === 'function') {
-      const { data: active, error: rpcErr } = await admin.rpc('is_consumer_session_active', {
-        p_auth_user_id: user.id,
-        p_auth_session_id: sessionId,
-      });
-      if (rpcErr) {
-        throw new UnauthorizedException('Não foi possível validar a sessão do consumidor.');
-      }
-      if (active !== true) {
-        throw new UnauthorizedException('Sessão revogada ou conta não habilitada para o portal.');
-      }
-    } else {
-      const { data: platformUser } = await admin
-        .from('platform_users')
-        .select('user_id')
-        .eq('user_id', user.id)
-        .eq('status', 'active')
-        .maybeSingle();
-      if (platformUser) {
-        throw new ForbiddenException('Conta administrativa não autorizada no portal do consumidor.');
-      }
+    const admin = this.supabaseService.getAdminClient();
+    const { data: active, error: rpcErr } = await admin.rpc('is_consumer_session_active', {
+      p_auth_user_id: user.id,
+      p_auth_session_id: sessionId,
+    });
+    if (rpcErr) {
+      throw new UnauthorizedException('Não foi possível validar a sessão do consumidor.');
+    }
+    if (active !== true) {
+      throw new UnauthorizedException('Sessão revogada ou conta não habilitada para o portal.');
     }
 
     const { data: consumer, error: consumerErr } = await admin

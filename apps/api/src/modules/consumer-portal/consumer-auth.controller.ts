@@ -2,8 +2,11 @@ import { BadRequestException, Body, Controller, Header, Post, Req, UseGuards } f
 import {
   consumerForgotPasswordSchema,
   consumerLoginSchema,
+  consumerLogoutSchema,
   consumerRefreshSchema,
   consumerRegisterSchema,
+  consumerUpdatePasswordSchema,
+  consumerVerifyCallbackSchema,
 } from '@saas/contracts';
 import { ConsumerAuthGuard, ConsumerAuthRateGuard } from './consumer-auth.guard.js';
 import { ConsumerAuthService } from './consumer-auth.service.js';
@@ -53,10 +56,36 @@ export class ConsumerAuthController {
     return this.consumerAuth.forgotPassword(parsed.data);
   }
 
+  @Post('verify-callback')
+  @Header('Cache-Control', 'no-store')
+  verifyCallback(@Body() body: unknown) {
+    const parsed = consumerVerifyCallbackSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message || 'Parâmetros de verificação inválidos');
+    }
+    return this.consumerAuth.verifyCallback(parsed.data);
+  }
+
+  @Post('update-password')
+  @UseGuards(ConsumerAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  updatePassword(@Req() req: any, @Body() body: unknown) {
+    const parsed = consumerUpdatePasswordSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message || 'Nova senha inválida');
+    }
+    return this.consumerAuth.updatePassword(req.consumer.authUserId, parsed.data);
+  }
+
   @Post('logout')
   @UseGuards(ConsumerAuthGuard)
   @Header('Cache-Control', 'no-store')
-  logout(@Req() req: any) {
-    return this.consumerAuth.logout(req.consumer.accessToken);
+  logout(@Req() req: any, @Body() body?: unknown) {
+    const parsed = consumerLogoutSchema.safeParse(body ?? {});
+    return this.consumerAuth.logout(
+      req.consumer.id,
+      req.consumer.accessToken,
+      parsed.success ? parsed.data : { scope: 'local' },
+    );
   }
 }

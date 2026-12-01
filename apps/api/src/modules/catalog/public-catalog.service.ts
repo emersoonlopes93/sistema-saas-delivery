@@ -75,6 +75,7 @@ export class PublicCatalogService {
           coverUrl: null,
           appIconUrl: null,
           appIconMime: null,
+          pwaIconUrls: { '192': null, '512': null, maskable: null, apple: null },
           shareImageUrl: null,
           hasCustomBranding: false,
           updatedAt: null,

@@ -413,6 +413,10 @@ function createFakeDeliveriesDb() {
         };
       }
 
+      if (fnName === 'is_operational_user_eligible') {
+        return { data: true, error: null };
+      }
+
       return { data: null, error: { message: `unknown_rpc:${fnName}` } };
     },
   };

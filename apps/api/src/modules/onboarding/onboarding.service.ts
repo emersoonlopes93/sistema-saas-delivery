@@ -1,6 +1,7 @@
 import {
   Injectable,
   ConflictException,
+  ForbiddenException,
   InternalServerErrorException,
   Logger,
 } from '@nestjs/common';
@@ -13,22 +14,55 @@ export class OnboardingService {
 
   constructor(private readonly supabaseService: SupabaseService) {}
 
+  private async ensureOperationalOnboardingEligible(userId: string) {
+    const admin = this.supabaseService.getAdminClient();
+    const [eligRes, platRes] = await Promise.all([
+      admin.rpc('is_operational_user_eligible', { p_auth_user_id: userId }),
+      admin
+        .from('platform_users')
+        .select('user_id')
+        .eq('user_id', userId)
+        .neq('status', 'revoked')
+        .maybeSingle(),
+    ]);
+
+    if (eligRes.error || platRes.error) {
+      throw new InternalServerErrorException('Não foi possível validar elegibilidade para onboarding');
+    }
+    if (eligRes.data !== true || platRes.data) {
+      throw new ForbiddenException('Esta conta não está autorizada para onboarding operacional');
+    }
+  }
+
   async executeOnboarding(
     accessToken: string,
-    input: OnboardingInput
+    input: OnboardingInput,
+    userId?: string,
   ): Promise<OnboardingResponse> {
+    if (userId) {
+      await this.ensureOperationalOnboardingEligible(userId);
+    }
+
     const client = this.supabaseService.getClientForUser(accessToken);
 
     const { data, error } = await client.rpc('complete_onboarding', { payload: input });
     if (error || !data) {
       this.logger.error(`Onboarding RPC failed: ${error?.code ?? 'unknown'}`);
       if (error?.code === '23505') throw new ConflictException('Este identificador de empresa já está em uso');
+      if (
+        error?.code === '42501' ||
+        error?.message?.includes('consumer_cannot_onboard') ||
+        error?.message?.includes('platform_user_cannot_onboard')
+      ) {
+        throw new ForbiddenException('Esta conta não está autorizada para onboarding operacional');
+      }
       throw new InternalServerErrorException('Falha ao concluir a configuração inicial');
     }
     return data as OnboardingResponse;
   }
 
   async getUserTenants(userId: string, accessToken: string) {
+    await this.ensureOperationalOnboardingEligible(userId);
     const admin = this.supabaseService.getClientForUser(accessToken);
 
     const { data: memberships, error } = await admin

@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import type { BrandingAssetSlot } from '@saas/contracts';
+import sharp from 'sharp';
 
 export interface ValidatedImageUpload {
   format: 'png' | 'jpeg' | 'webp';
@@ -7,6 +8,17 @@ export interface ValidatedImageUpload {
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
   width: number;
   height: number;
+}
+
+export interface SanitizedImageUpload extends ValidatedImageUpload {
+  buffer: Buffer;
+}
+
+export interface GeneratedPwaIconBuffers {
+  '192': Buffer;
+  '512': Buffer;
+  maskable: Buffer;
+  apple: Buffer;
 }
 
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -178,16 +190,144 @@ export function validateBrandingImageUpload(
     const ratio = dimensions.width / dimensions.height;
     if (ratio < 0.8 || ratio > 1.25) {
       throw new BadRequestException(
-        `${rule.label}: utilize uma imagem quadrada (proporção próxima de 1:1).`,
+        `${rule.label}: utilize uma imagem aproximadamente quadrada (recebido ${dimensions.width}x${dimensions.height}px).`,
       );
     }
   }
 
-  if (isPng) {
-    return { format: 'png', ext: 'png', mimeType: 'image/png', ...dimensions };
+  return {
+    format: isPng ? 'png' : isJpeg ? 'jpeg' : 'webp',
+    ext: isPng ? 'png' : isJpeg ? 'jpg' : 'webp',
+    mimeType: isPng ? 'image/png' : isJpeg ? 'image/jpeg' : 'image/webp',
+    width: dimensions.width,
+    height: dimensions.height,
+  };
+}
+
+/**
+ * Decodifica integralmente a imagem via libvips (captura arquivos truncados/corrompidos/bombas)
+ * e re-codifica sem metadados pessoais EXIF/XMP/IPTC/GPS.
+ */
+export async function decodeAndSanitizeBrandingImage(
+  slot: BrandingAssetSlot,
+  file?: { buffer?: Buffer; originalname?: string; mimetype?: string },
+): Promise<SanitizedImageUpload> {
+  const precheck = validateBrandingImageUpload(slot, file);
+  const rule = SLOT_RULES[slot];
+
+  try {
+    const pipeline = sharp(file!.buffer!, {
+      limitInputPixels: MAX_PIXELS,
+      failOn: 'error',
+    });
+    const meta = await pipeline.metadata();
+    const width = Number(meta.width ?? 0);
+    const height = Number(meta.height ?? 0);
+
+    if (
+      width < rule.minWidth ||
+      height < rule.minHeight ||
+      width > MAX_DIMENSION ||
+      height > MAX_DIMENSION ||
+      width * height > MAX_PIXELS
+    ) {
+      throw new BadRequestException(`${rule.label}: dimensões fora dos limites permitidos.`);
+    }
+
+    const rotated = pipeline.rotate();
+    const cleanBuffer =
+      precheck.format === 'png'
+        ? await rotated.png({ compressionLevel: 9 }).toBuffer()
+        : precheck.format === 'jpeg'
+          ? await rotated.jpeg({ quality: 90, mozjpeg: true }).toBuffer()
+          : await rotated.webp({ quality: 90 }).toBuffer();
+
+    const cleanMeta = await sharp(cleanBuffer, { limitInputPixels: MAX_PIXELS, failOn: 'error' }).metadata();
+    return {
+      ...precheck,
+      width: Number(cleanMeta.width ?? width),
+      height: Number(cleanMeta.height ?? height),
+      buffer: cleanBuffer,
+    };
+  } catch (err) {
+    if (err instanceof BadRequestException) throw err;
+    throw new BadRequestException(
+      `${rule.label}: arquivo de imagem inválido, truncado ou corrompido.`,
+    );
   }
-  if (isJpeg) {
-    return { format: 'jpeg', ext: 'jpg', mimeType: 'image/jpeg', ...dimensions };
-  }
-  return { format: 'webp', ext: 'webp', mimeType: 'image/webp', ...dimensions };
+}
+
+function parseHexColorRgb(hex?: string | null, fallback = '#ffffff'): { r: number; g: number; b: number; alpha: number } {
+  const clean = /^#[0-9a-fA-F]{6}$/.test(String(hex || '')) ? String(hex) : fallback;
+  return {
+    r: Number.parseInt(clean.slice(1, 3), 16),
+    g: Number.parseInt(clean.slice(3, 5), 16),
+    b: Number.parseInt(clean.slice(5, 7), 16),
+    alpha: 1,
+  };
+}
+
+/**
+ * Gera os 4 ícones PNG reais (192x192, 512x512, 512x512 maskable com safe-zone 72%
+ * e 180x180 Apple Touch Icon) preservando integralmente a proporção sem distorção.
+ */
+export async function generatePwaIconVariants(
+  sourceBuffer: Buffer,
+  options?: { backgroundColor?: string | null; primaryColor?: string | null },
+): Promise<GeneratedPwaIconBuffers> {
+  const surfaceBg = parseHexColorRgb(options?.backgroundColor, '#ffffff');
+  const maskableBg = parseHexColorRgb(options?.primaryColor, '#c84b31');
+
+  const renderContain = (size: number, innerSize: number, background: { r: number; g: number; b: number; alpha: number }) =>
+    sharp(sourceBuffer, { limitInputPixels: MAX_PIXELS, failOn: 'error' })
+      .rotate()
+      .resize(innerSize, innerSize, {
+        fit: 'contain',
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .png()
+      .toBuffer()
+      .then((innerPng) =>
+        sharp({
+          create: {
+            width: size,
+            height: size,
+            channels: 4,
+            background,
+          },
+        })
+          .composite([{ input: innerPng, gravity: 'center' }])
+          .png({ compressionLevel: 9 })
+          .toBuffer(),
+      );
+
+  const [icon192, icon512, maskable, apple] = await Promise.all([
+    sharp(sourceBuffer, { limitInputPixels: MAX_PIXELS, failOn: 'error' })
+      .rotate()
+      .resize(192, 192, {
+        fit: 'contain',
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .png({ compressionLevel: 9 })
+      .toBuffer(),
+    sharp(sourceBuffer, { limitInputPixels: MAX_PIXELS, failOn: 'error' })
+      .rotate()
+      .resize(512, 512, {
+        fit: 'contain',
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .png({ compressionLevel: 9 })
+      .toBuffer(),
+    // Safe zone W3C maskable (80% círculo seguro): arte enquadrada em 368x368 (~72%) sobre fundo sólido
+    renderContain(512, 368, maskableBg),
+    // Apple Touch Icon: fundo opaco com respiro interno para evitar transparência preta no iOS
+    renderContain(180, 152, surfaceBg),
+  ]);
+
+  return {
+    '192': icon192,
+    '512': icon512,
+    maskable,
+    apple,
+  };
 }

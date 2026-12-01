@@ -1,6 +1,6 @@
 -- MVP-16D: Storefront Profissional, White-label por Loja e Portal do Consumidor
--- Preserva integralmente migrations #1..#53.
--- Todas as tabelas possuem RLS habilitada e acesso direto revogado para anon/authenticated.
+-- Migration #54 endurecida (PR #57). Preserva integralmente migrations #1..#53.
+-- Todas as tabelas possuem RLS habilitada e acesso direto revogado para anon/authenticated/PUBLIC.
 
 BEGIN;
 
@@ -18,8 +18,28 @@ VALUES (
 )
 ON CONFLICT (id) DO NOTHING;
 
+DO $$
+BEGIN
+  IF pg_catalog.to_regclass('storage.objects') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "store_branding_public_read_only" ON storage.objects;
+    DROP POLICY IF EXISTS "store_branding_public_select" ON storage.objects;
+    DROP POLICY IF EXISTS "store_branding_authenticated_insert" ON storage.objects;
+    DROP POLICY IF EXISTS "store_branding_authenticated_update" ON storage.objects;
+    DROP POLICY IF EXISTS "store_branding_authenticated_delete" ON storage.objects;
+    DROP POLICY IF EXISTS "Public read store-branding" ON storage.objects;
+
+    -- Escrita/exclusão exclusivamente via backend (service_role). Apenas leitura pública do bucket público.
+    CREATE POLICY "store_branding_public_read_only"
+      ON storage.objects
+      FOR SELECT
+      TO public
+      USING (bucket_id = 'store-branding');
+  END IF;
+END
+$$;
+
 -- ============================================================================
--- 2. Identidade visual (white-label) por loja
+-- 2. Identidade visual (white-label) por loja + fila durável de limpeza
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.store_branding (
   tenant_id uuid NOT NULL,
@@ -31,6 +51,10 @@ CREATE TABLE IF NOT EXISTS public.store_branding (
   app_icon_path text NULL,
   app_icon_mime text NULL CHECK (app_icon_mime IS NULL OR app_icon_mime IN ('image/png', 'image/jpeg', 'image/webp')),
   share_image_path text NULL,
+  pwa_icon_192_path text NULL,
+  pwa_icon_512_path text NULL,
+  pwa_icon_maskable_path text NULL,
+  pwa_icon_apple_path text NULL,
   primary_color text NULL CHECK (primary_color IS NULL OR primary_color ~ '^#[0-9a-fA-F]{6}$'),
   accent_color text NULL CHECK (accent_color IS NULL OR accent_color ~ '^#[0-9a-fA-F]{6}$'),
   background_color text NULL CHECK (background_color IS NULL OR background_color ~ '^#[0-9a-fA-F]{6}$'),
@@ -66,7 +90,7 @@ CREATE TABLE IF NOT EXISTS public.store_branding_cleanup (
 );
 
 CREATE INDEX IF NOT EXISTS store_branding_cleanup_pending_idx
-  ON public.store_branding_cleanup (tenant_id, store_id, state, next_attempt_at);
+  ON public.store_branding_cleanup (state, next_attempt_at, tenant_id, store_id);
 
 CREATE OR REPLACE TRIGGER trigger_store_branding_cleanup_updated_at
   BEFORE UPDATE ON public.store_branding_cleanup
@@ -77,11 +101,11 @@ REVOKE ALL ON TABLE public.store_branding_cleanup FROM PUBLIC, anon, authenticat
 GRANT ALL ON TABLE public.store_branding_cleanup TO service_role;
 
 -- ============================================================================
--- 3. Identidade autenticada do consumidor (isolada da equipe operacional)
+-- 3. Identidade autenticada do consumidor (estritamente isolada da operação)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.consumer_accounts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  auth_user_id uuid NOT NULL UNIQUE REFERENCES auth.users(id) ON DELETE CASCADE,
+  auth_user_id uuid NULL UNIQUE REFERENCES auth.users(id) ON DELETE SET NULL,
   full_name text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(full_name)) BETWEEN 2 AND 160),
   email text NOT NULL,
   phone text NULL CHECK (phone IS NULL OR phone ~ '^[0-9]{10,13}$'),
@@ -92,12 +116,16 @@ CREATE TABLE IF NOT EXISTS public.consumer_accounts (
   push_opt_in boolean NOT NULL DEFAULT false,
   privacy_accepted_at timestamptz NULL,
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'deleted')),
+  session_revoked_after timestamptz NULL,
+  deactivated_at timestamptz NULL,
+  anonymized_at timestamptz NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
 
 CREATE INDEX IF NOT EXISTS consumer_accounts_status_idx
-  ON public.consumer_accounts (status, auth_user_id);
+  ON public.consumer_accounts (status, auth_user_id)
+  WHERE auth_user_id IS NOT NULL;
 
 CREATE OR REPLACE TRIGGER trigger_consumer_accounts_updated_at
   BEFORE UPDATE ON public.consumer_accounts
@@ -174,12 +202,12 @@ CREATE TABLE IF NOT EXISTS public.consumer_order_reviews (
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
   order_id uuid NOT NULL UNIQUE,
-  consumer_account_id uuid NOT NULL REFERENCES public.consumer_accounts(id) ON DELETE CASCADE,
+  consumer_account_id uuid NOT NULL REFERENCES public.consumer_accounts(id) ON DELETE RESTRICT,
   rating integer NOT NULL CHECK (rating BETWEEN 1 AND 5),
   comment text NULL CHECK (comment IS NULL OR pg_catalog.char_length(comment) <= 500),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  FOREIGN KEY (tenant_id, store_id, order_id) REFERENCES public.orders(tenant_id, store_id, id) ON DELETE CASCADE
+  FOREIGN KEY (tenant_id, store_id, order_id) REFERENCES public.orders(tenant_id, store_id, id) ON DELETE RESTRICT
 );
 
 CREATE INDEX IF NOT EXISTS consumer_order_reviews_store_idx
@@ -198,13 +226,13 @@ GRANT ALL ON TABLE public.consumer_order_reviews TO service_role;
 
 -- ============================================================================
 -- 7. Solicitações de pós-venda / cancelamento / suporte do consumidor à loja
---    Nunca aprovam estorno automático nem alteram estado financeiro sozinhas.
+--    Preservam integridade histórica via ON DELETE RESTRICT em conta e pedido.
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.consumer_after_sales_requests (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
-  consumer_account_id uuid NOT NULL REFERENCES public.consumer_accounts(id) ON DELETE CASCADE,
+  consumer_account_id uuid NOT NULL REFERENCES public.consumer_accounts(id) ON DELETE RESTRICT,
   order_id uuid NULL,
   request_type text NOT NULL CHECK (request_type IN ('cancellation_request', 'support', 'refund_inquiry')),
   subject text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(subject)) BETWEEN 2 AND 120),
@@ -216,7 +244,7 @@ CREATE TABLE IF NOT EXISTS public.consumer_after_sales_requests (
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, store_id, order_id) REFERENCES public.orders(tenant_id, store_id, id) ON DELETE SET NULL
+  FOREIGN KEY (tenant_id, store_id, order_id) REFERENCES public.orders(tenant_id, store_id, id) ON DELETE RESTRICT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS consumer_after_sales_open_cancel_uniq
@@ -241,10 +269,11 @@ GRANT ALL ON TABLE public.consumer_after_sales_requests TO service_role;
 
 -- ============================================================================
 -- 8. Evolução aditiva em public.customers e public.orders
---    Impede sequestro de cliente/histórico/cashback por coincidência de telefone.
+--    ON DELETE RESTRICT preserva propriedade histórica, evita colisão com índice
+--    parcial de visitantes e impede pedido já vinculado voltar a ser claimable.
 -- ============================================================================
 ALTER TABLE public.customers
-  ADD COLUMN IF NOT EXISTS consumer_account_id uuid NULL REFERENCES public.consumer_accounts(id) ON DELETE SET NULL;
+  ADD COLUMN IF NOT EXISTS consumer_account_id uuid NULL REFERENCES public.consumer_accounts(id) ON DELETE RESTRICT;
 
 ALTER TABLE public.customers
   DROP CONSTRAINT IF EXISTS customers_tenant_id_phone_key;
@@ -262,32 +291,32 @@ CREATE INDEX IF NOT EXISTS customers_consumer_account_idx
   WHERE consumer_account_id IS NOT NULL;
 
 ALTER TABLE public.orders
-  ADD COLUMN IF NOT EXISTS consumer_account_id uuid NULL REFERENCES public.consumer_accounts(id) ON DELETE SET NULL;
+  ADD COLUMN IF NOT EXISTS consumer_account_id uuid NULL REFERENCES public.consumer_accounts(id) ON DELETE RESTRICT;
+
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS claimed_at timestamptz NULL;
 
 CREATE INDEX IF NOT EXISTS orders_consumer_store_created_idx
   ON public.orders (tenant_id, store_id, consumer_account_id, created_at DESC)
   WHERE consumer_account_id IS NOT NULL;
 
 -- ============================================================================
--- 9. RPCs seguras (SECURITY DEFINER, SET search_path = '', service_role only)
+-- 9. Separação de identidades e validação de sessão (fail-closed)
+--    Não confia em user_metadata/raw_user_meta_data como autoridade de segurança.
 -- ============================================================================
 
--- 9.1 Validação de sessão ativa do consumidor no GoTrue + bloqueio de platform_users
-CREATE OR REPLACE FUNCTION public.is_consumer_session_active(
-  p_auth_user_id uuid,
-  p_auth_session_id uuid DEFAULT NULL
+-- 9.1 Elegibilidade operacional: bloqueia qualquer identidade cadastrada como consumidor
+CREATE OR REPLACE FUNCTION public.is_operational_user_eligible(
+  p_auth_user_id uuid
 ) RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_consumer_active boolean := false;
-  v_platform_active boolean := false;
   v_user_json jsonb;
   v_banned_until text;
-  v_session_ok boolean := false;
-  v_tokens_ok boolean := true;
+  v_is_consumer boolean := false;
 BEGIN
   IF p_auth_user_id IS NULL THEN
     RETURN false;
@@ -297,21 +326,9 @@ BEGIN
     SELECT 1
     FROM public.consumer_accounts ca
     WHERE ca.auth_user_id = p_auth_user_id
-      AND ca.status = 'active'
-  ) INTO v_consumer_active;
+  ) INTO v_is_consumer;
 
-  IF NOT v_consumer_active THEN
-    RETURN false;
-  END IF;
-
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.platform_users pu
-    WHERE pu.user_id = p_auth_user_id
-      AND pu.status = 'active'
-  ) INTO v_platform_active;
-
-  IF v_platform_active THEN
+  IF v_is_consumer THEN
     RETURN false;
   END IF;
 
@@ -333,53 +350,386 @@ BEGIN
     RETURN false;
   END IF;
 
-  IF p_auth_session_id IS NOT NULL THEN
-    IF pg_catalog.to_regclass('auth.sessions') IS NULL THEN
-      RETURN false;
-    END IF;
+  RETURN true;
+END;
+$$;
 
-    EXECUTE
-      'SELECT EXISTS (
-         SELECT 1
-           FROM auth.sessions s
-          WHERE s.id = $1
-            AND s.user_id = $2
-            AND (s.not_after IS NULL OR s.not_after > pg_catalog.clock_timestamp())
-       )'
-      INTO v_session_ok
-      USING p_auth_session_id, p_auth_user_id;
+REVOKE ALL ON FUNCTION public.is_operational_user_eligible(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_operational_user_eligible(uuid) TO service_role;
 
-    IF NOT COALESCE(v_session_ok, false) THEN
-      RETURN false;
-    END IF;
-
-    IF pg_catalog.to_regclass('auth.refresh_tokens') IS NOT NULL
-       AND EXISTS (
-         SELECT 1 FROM information_schema.columns
-          WHERE table_schema = 'auth' AND table_name = 'refresh_tokens' AND column_name = 'session_id'
-       ) THEN
-      EXECUTE
-        'SELECT (
-           NOT EXISTS (SELECT 1 FROM auth.refresh_tokens rt WHERE rt.session_id = $1)
-           OR EXISTS (SELECT 1 FROM auth.refresh_tokens rt WHERE rt.session_id = $1 AND COALESCE(rt.revoked, false) = false)
-         )'
-        INTO v_tokens_ok
-        USING p_auth_session_id;
-    END IF;
-
-    IF NOT COALESCE(v_tokens_ok, false) THEN
-      RETURN false;
-    END IF;
+-- 9.2 Proteção adicional na RPC histórica complete_onboarding (impede onboarding por consumidor ou platform_user)
+CREATE OR REPLACE FUNCTION public.complete_onboarding(payload jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  caller_id uuid := auth.uid();
+  requested_slug text := pg_catalog.btrim(payload #>> '{tenant,slug}');
+  existing_role text;
+  v_is_consumer boolean := false;
+  v_is_platform boolean := false;
+BEGIN
+  IF caller_id IS NULL OR auth.jwt() ->> 'email' IS NULL THEN
+    RAISE EXCEPTION 'authenticated user required' USING ERRCODE = '42501';
   END IF;
 
-  RETURN true;
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.consumer_accounts ca
+    WHERE ca.auth_user_id = caller_id
+  ) INTO v_is_consumer;
+  IF v_is_consumer THEN
+    RAISE EXCEPTION 'consumer_cannot_onboard' USING ERRCODE = '42501';
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.platform_users pu
+    WHERE pu.user_id = caller_id
+      AND pu.status <> 'revoked'
+  ) INTO v_is_platform;
+  IF v_is_platform THEN
+    RAISE EXCEPTION 'platform_user_cannot_onboard' USING ERRCODE = '42501';
+  END IF;
+
+  IF requested_slug IS NULL OR requested_slug !~ '^[a-z0-9-]{2,}$' THEN
+    RAISE EXCEPTION 'invalid onboarding payload' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(caller_id::text || ':' || requested_slug, 0));
+  SELECT r.code INTO existing_role
+  FROM public.tenants AS t
+  JOIN public.tenant_memberships AS tm ON tm.tenant_id = t.id
+  JOIN public.roles AS r ON r.id = tm.role_id
+  WHERE t.slug = requested_slug AND tm.user_id = caller_id AND tm.status = 'active';
+  IF existing_role IS NOT NULL AND existing_role <> 'owner' THEN
+    RAISE EXCEPTION 'tenant already exists' USING ERRCODE = '23505';
+  END IF;
+  RETURN public.complete_onboarding_unchecked(payload);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.complete_onboarding(jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.complete_onboarding(jsonb) TO authenticated, service_role;
+
+-- 9.3 Proteção adicional em accept_team_invitation (bloqueia conta consumer ou platform_users)
+CREATE OR REPLACE FUNCTION public.accept_team_invitation(
+    p_token_hash TEXT,
+    p_user_id UUID,
+    p_user_email TEXT,
+    p_user_full_name TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_inv public.team_invitations%ROWTYPE;
+    v_role public.roles%ROWTYPE;
+    v_valid_store_ids UUID[];
+    v_store_id UUID;
+    v_clean_email TEXT := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_user_email, '')));
+    v_fallback_name TEXT := pg_catalog.split_part(v_clean_email, '@', 1);
+    v_resolved_name TEXT := COALESCE(NULLIF(pg_catalog.btrim(p_user_full_name), ''), NULLIF(v_fallback_name, ''), 'Colaborador');
+BEGIN
+    IF p_token_hash IS NULL OR pg_catalog.length(p_token_hash) < 32 OR p_user_id IS NULL OR v_clean_email = '' THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'invalid_input');
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM public.consumer_accounts ca WHERE ca.auth_user_id = p_user_id) THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'consumer_identity_isolated');
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM public.platform_users pu WHERE pu.user_id = p_user_id AND pu.status <> 'revoked') THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'platform_identity_isolated');
+    END IF;
+
+    SELECT * INTO v_inv
+    FROM public.team_invitations
+    WHERE token_hash = p_token_hash
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'not_found');
+    END IF;
+
+    IF v_inv.status = 'revoked' THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'revoked');
+    END IF;
+
+    IF v_inv.status = 'accepted' THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'already_used');
+    END IF;
+
+    IF v_inv.status = 'expired' OR v_inv.expires_at <= pg_catalog.now() THEN
+        IF v_inv.status = 'pending' THEN
+            UPDATE public.team_invitations
+            SET status = 'expired'
+            WHERE id = v_inv.id;
+        END IF;
+        RETURN jsonb_build_object('accepted', false, 'reason', 'expired');
+    END IF;
+
+    IF pg_catalog.lower(v_inv.email) <> v_clean_email THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'email_mismatch');
+    END IF;
+
+    SELECT * INTO v_role FROM public.roles WHERE id = v_inv.role_id;
+    IF NOT FOUND OR v_role.code = 'super_admin' THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'invalid_role');
+    END IF;
+
+    SELECT COALESCE(pg_catalog.array_agg(s.id), '{}'::uuid[])
+    INTO v_valid_store_ids
+    FROM public.stores AS s
+    WHERE s.tenant_id = v_inv.tenant_id
+      AND s.status = 'active'
+      AND s.id = ANY(COALESCE(v_inv.store_ids, '{}'::uuid[]));
+
+    IF v_role.code NOT IN ('owner', 'admin') AND pg_catalog.cardinality(v_valid_store_ids) = 0 THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'stores_required');
+    END IF;
+
+    INSERT INTO public.profiles (id, email, full_name)
+    VALUES (p_user_id, v_clean_email, v_resolved_name)
+    ON CONFLICT (id) DO UPDATE
+        SET email = EXCLUDED.email,
+            full_name = COALESCE(NULLIF(pg_catalog.btrim(public.profiles.full_name), ''), EXCLUDED.full_name);
+
+    UPDATE public.team_invitations
+    SET status = 'accepted',
+        accepted_by = p_user_id,
+        accepted_at = pg_catalog.now()
+    WHERE id = v_inv.id;
+
+    INSERT INTO public.tenant_memberships (tenant_id, user_id, role_id, status)
+    VALUES (v_inv.tenant_id, p_user_id, v_inv.role_id, 'active')
+    ON CONFLICT (tenant_id, user_id) DO UPDATE
+        SET role_id = EXCLUDED.role_id,
+            status = 'active';
+
+    UPDATE public.store_memberships AS sm
+    SET status = 'revoked'
+    FROM public.stores AS s
+    WHERE sm.store_id = s.id
+      AND s.tenant_id = v_inv.tenant_id
+      AND sm.user_id = p_user_id
+      AND NOT (sm.store_id = ANY(v_valid_store_ids));
+
+    FOREACH v_store_id IN ARRAY v_valid_store_ids LOOP
+        INSERT INTO public.store_memberships (store_id, user_id, role_id, status)
+        VALUES (v_store_id, p_user_id, v_inv.role_id, 'active')
+        ON CONFLICT (store_id, user_id) DO UPDATE
+            SET role_id = EXCLUDED.role_id,
+                status = 'active';
+    END LOOP;
+
+    RETURN jsonb_build_object(
+        'accepted', true,
+        'invitationId', v_inv.id,
+        'tenantId', v_inv.tenant_id,
+        'roleCode', v_role.code,
+        'storeIds', pg_catalog.to_jsonb(v_valid_store_ids)
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.accept_team_invitation(TEXT, UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.accept_team_invitation(TEXT, UUID, TEXT, TEXT) TO service_role;
+
+-- 9.4 Validação fail-closed de sessão do consumidor (exige session_id, GoTrue session e refresh token ativo)
+CREATE OR REPLACE FUNCTION public.is_consumer_session_active(
+  p_auth_user_id uuid,
+  p_auth_session_id uuid
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_consumer public.consumer_accounts%ROWTYPE;
+  v_has_operational_conflict boolean := false;
+  v_user_json jsonb;
+  v_banned_until text;
+  v_session_created_at timestamptz;
+  v_tokens_ok boolean := false;
+BEGIN
+  IF p_auth_user_id IS NULL OR p_auth_session_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  SELECT *
+    INTO v_consumer
+  FROM public.consumer_accounts ca
+  WHERE ca.auth_user_id = p_auth_user_id
+    AND ca.status = 'active'
+    AND ca.anonymized_at IS NULL;
+
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  SELECT (
+    EXISTS (
+      SELECT 1 FROM public.platform_users pu
+      WHERE pu.user_id = p_auth_user_id AND pu.status <> 'revoked'
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.tenant_memberships tm
+      WHERE tm.user_id = p_auth_user_id
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.store_memberships sm
+      WHERE sm.user_id = p_auth_user_id
+    )
+  ) INTO v_has_operational_conflict;
+
+  IF v_has_operational_conflict THEN
+    RETURN false;
+  END IF;
+
+  SELECT pg_catalog.to_jsonb(u)
+    INTO v_user_json
+  FROM auth.users u
+  WHERE u.id = p_auth_user_id;
+
+  IF v_user_json IS NULL THEN
+    RETURN false;
+  END IF;
+
+  IF v_user_json ->> 'deleted_at' IS NOT NULL THEN
+    RETURN false;
+  END IF;
+
+  v_banned_until := v_user_json ->> 'banned_until';
+  IF v_banned_until IS NOT NULL AND v_banned_until::timestamptz > pg_catalog.clock_timestamp() THEN
+    RETURN false;
+  END IF;
+
+  IF pg_catalog.to_regclass('auth.sessions') IS NULL
+     OR pg_catalog.to_regclass('auth.refresh_tokens') IS NULL
+     OR NOT EXISTS (
+       SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'auth' AND table_name = 'refresh_tokens' AND column_name = 'session_id'
+     ) THEN
+    RETURN false;
+  END IF;
+
+  EXECUTE
+    'SELECT s.created_at
+       FROM auth.sessions s
+      WHERE s.id = $1
+        AND s.user_id = $2
+        AND (s.not_after IS NULL OR s.not_after > pg_catalog.clock_timestamp())
+      LIMIT 1'
+    INTO v_session_created_at
+    USING p_auth_session_id, p_auth_user_id;
+
+  IF v_session_created_at IS NULL THEN
+    RETURN false;
+  END IF;
+
+  IF v_consumer.session_revoked_after IS NOT NULL AND v_session_created_at < v_consumer.session_revoked_after THEN
+    RETURN false;
+  END IF;
+
+  EXECUTE
+    'SELECT EXISTS (
+       SELECT 1
+         FROM auth.refresh_tokens rt
+        WHERE rt.session_id = $1
+          AND COALESCE(rt.revoked, false) = false
+     )'
+    INTO v_tokens_ok
+    USING p_auth_session_id;
+
+  RETURN COALESCE(v_tokens_ok, false);
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.is_consumer_session_active(uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.is_consumer_session_active(uuid, uuid) TO service_role;
 
--- 9.2 Upsert atômico de endereço do consumidor garantindo no máximo 1 padrão
+-- 9.5 Desativação / exclusão segura com anonimização e preservação do histórico
+CREATE OR REPLACE FUNCTION public.deactivate_or_delete_consumer_account(
+  p_consumer_account_id uuid,
+  p_anonymize boolean DEFAULT true
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_consumer public.consumer_accounts%ROWTYPE;
+BEGIN
+  IF p_consumer_account_id IS NULL THEN
+    RAISE EXCEPTION 'invalid_consumer_account' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT * INTO v_consumer
+  FROM public.consumer_accounts
+  WHERE id = p_consumer_account_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'consumer_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_anonymize THEN
+    DELETE FROM public.consumer_addresses WHERE consumer_account_id = p_consumer_account_id;
+    DELETE FROM public.consumer_favorites WHERE consumer_account_id = p_consumer_account_id;
+
+    UPDATE public.consumer_accounts
+    SET
+      status = 'deleted',
+      auth_user_id = NULL,
+      full_name = 'Conta removida',
+      email = 'deleted+' || p_consumer_account_id::text || '@redacted.invalid',
+      phone = NULL,
+      phone_verified = false,
+      email_verified = false,
+      marketing_opt_in = false,
+      whatsapp_opt_in = false,
+      push_opt_in = false,
+      deactivated_at = COALESCE(deactivated_at, pg_catalog.now()),
+      anonymized_at = COALESCE(anonymized_at, pg_catalog.now()),
+      session_revoked_after = pg_catalog.now(),
+      updated_at = pg_catalog.now()
+    WHERE id = p_consumer_account_id;
+
+    -- Mantém consumer_account_id preservado (evita colisão no índice parcial de guests)
+    -- e anonimiza identificação direta em public.customers preservando referências financeiras/históricas.
+    UPDATE public.customers
+    SET
+      name = 'Consumidor removido',
+      phone = '00000000000',
+      updated_at = pg_catalog.now()
+    WHERE consumer_account_id = p_consumer_account_id;
+  ELSE
+    UPDATE public.consumer_accounts
+    SET
+      status = 'suspended',
+      deactivated_at = COALESCE(deactivated_at, pg_catalog.now()),
+      session_revoked_after = pg_catalog.now(),
+      updated_at = pg_catalog.now()
+    WHERE id = p_consumer_account_id;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'consumerAccountId', p_consumer_account_id,
+    'anonymized', p_anonymize,
+    'status', CASE WHEN p_anonymize THEN 'deleted' ELSE 'suspended' END
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.deactivate_or_delete_consumer_account(uuid, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.deactivate_or_delete_consumer_account(uuid, boolean) TO service_role;
+
+-- 9.6 Upsert atômico de endereço do consumidor garantindo no máximo 1 padrão
 CREATE OR REPLACE FUNCTION public.upsert_consumer_address_atomic(
   p_consumer_account_id uuid,
   p_address_id uuid DEFAULT NULL,
@@ -475,9 +825,7 @@ $$;
 REVOKE ALL ON FUNCTION public.upsert_consumer_address_atomic(uuid, uuid, text, text, text, text, text, text, text, text, text, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.upsert_consumer_address_atomic(uuid, uuid, text, text, text, text, text, text, text, text, text, boolean) TO service_role;
 
--- 9.3 Associação explícita e verificada de pedido realizado como visitante
---     Exige posse do public_token (UUID) + correspondência do telefone do pedido,
---     e nunca vincula pedidos históricos em massa nem transfere saldos de terceiros.
+-- 9.7 Associação explícita de pedido realizado como visitante (erro uniforme anti-enumeração de ownership)
 CREATE OR REPLACE FUNCTION public.claim_guest_order_atomic(
   p_consumer_account_id uuid,
   p_tenant_id uuid,
@@ -502,9 +850,14 @@ BEGIN
   SELECT * INTO v_consumer
   FROM public.consumer_accounts
   WHERE id = p_consumer_account_id
-    AND status = 'active';
+    AND status = 'active'
+    AND anonymized_at IS NULL;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'consumer_not_active' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NOT v_consumer.email_verified THEN
+    RAISE EXCEPTION 'consumer_email_not_verified' USING ERRCODE = 'P0001';
   END IF;
 
   SELECT * INTO v_order
@@ -515,25 +868,32 @@ BEGIN
   FOR UPDATE;
 
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'order_not_found' USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'order_claim_rejected' USING ERRCODE = 'P0001';
   END IF;
 
   IF v_order.consumer_account_id IS NOT NULL THEN
     IF v_order.consumer_account_id = p_consumer_account_id THEN
       RETURN jsonb_build_object('claimed', true, 'alreadyLinked', true, 'orderId', v_order.id, 'orderNumber', v_order.order_number);
     END IF;
-    RAISE EXCEPTION 'order_already_claimed' USING ERRCODE = 'P0001';
+    -- Resposta uniforme para terceiros: não divulga se o pedido já pertence a outra conta.
+    RAISE EXCEPTION 'order_claim_rejected' USING ERRCODE = 'P0001';
   END IF;
 
   v_phone_digits := pg_catalog.regexp_replace(COALESCE(p_confirm_phone, ''), '\D', '', 'g');
   v_order_phone_digits := pg_catalog.regexp_replace(COALESCE(v_order.customer_phone, ''), '\D', '', 'g');
 
   IF v_phone_digits = '' OR v_order_phone_digits = '' OR v_phone_digits <> v_order_phone_digits THEN
-    RAISE EXCEPTION 'order_claim_verification_failed' USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'order_claim_rejected' USING ERRCODE = 'P0001';
   END IF;
 
+  IF v_consumer.phone_verified AND v_consumer.phone IS NOT NULL AND v_consumer.phone <> v_phone_digits THEN
+    RAISE EXCEPTION 'order_claim_rejected' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Vincula exclusivamente este pedido ao consumidor sem absorver pedidos antigos nem carteira de visitante.
   UPDATE public.orders
   SET consumer_account_id = p_consumer_account_id,
+      claimed_at = pg_catalog.now(),
       updated_at = pg_catalog.now()
   WHERE id = v_order.id;
 
@@ -549,9 +909,297 @@ $$;
 REVOKE ALL ON FUNCTION public.claim_guest_order_atomic(uuid, uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_guest_order_atomic(uuid, uuid, uuid, uuid, text) TO service_role;
 
--- 9.4 Atualização segura de create_public_order:
---     Preserva integralmente checkout de visitante, cobertura geográfica, cupons e idempotência,
---     e habilita vínculo com consumer_account_id + resgate atômico de cashback/pontos apenas para consumidor autenticado.
+-- 9.8 White-label atômico (CAS por expected_updated_at + gerenciamento seguro de assets/cleanup)
+CREATE OR REPLACE FUNCTION public.update_store_branding_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_actor_user_id uuid,
+  p_patch jsonb,
+  p_expected_updated_at timestamptz DEFAULT NULL,
+  p_expect_uncreated boolean DEFAULT false
+) RETURNS public.store_branding
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_current public.store_branding%ROWTYPE;
+  v_row public.store_branding%ROWTYPE;
+  v_has_row boolean := false;
+BEGIN
+  IF p_tenant_id IS NULL OR p_store_id IS NULL OR jsonb_typeof(p_patch) <> 'object' THEN
+    RAISE EXCEPTION 'invalid_branding_payload' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('store_branding:' || p_tenant_id::text || ':' || p_store_id::text, 0)
+  );
+
+  SELECT * INTO v_current
+  FROM public.store_branding
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR UPDATE;
+  v_has_row := FOUND;
+
+  IF v_has_row AND p_expect_uncreated THEN
+    RAISE EXCEPTION 'branding_version_conflict' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_has_row AND p_expected_updated_at IS NOT NULL
+     AND pg_catalog.date_trunc('milliseconds', v_current.updated_at) <> pg_catalog.date_trunc('milliseconds', p_expected_updated_at) THEN
+    RAISE EXCEPTION 'branding_version_conflict' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NOT v_has_row AND p_expected_updated_at IS NOT NULL THEN
+    RAISE EXCEPTION 'branding_version_conflict' USING ERRCODE = 'P0001';
+  END IF;
+
+  INSERT INTO public.store_branding (
+    tenant_id,
+    store_id,
+    display_name,
+    description,
+    primary_color,
+    accent_color,
+    background_color,
+    surface_color,
+    text_color,
+    updated_by_user_id
+  ) VALUES (
+    p_tenant_id,
+    p_store_id,
+    CASE WHEN p_patch ? 'display_name' THEN NULLIF(pg_catalog.btrim(COALESCE(p_patch->>'display_name', '')), '') ELSE NULL END,
+    CASE WHEN p_patch ? 'description' THEN NULLIF(pg_catalog.btrim(COALESCE(p_patch->>'description', '')), '') ELSE NULL END,
+    CASE WHEN p_patch ? 'primary_color' THEN NULLIF(pg_catalog.btrim(COALESCE(p_patch->>'primary_color', '')), '') ELSE NULL END,
+    CASE WHEN p_patch ? 'accent_color' THEN NULLIF(pg_catalog.btrim(COALESCE(p_patch->>'accent_color', '')), '') ELSE NULL END,
+    CASE WHEN p_patch ? 'background_color' THEN NULLIF(pg_catalog.btrim(COALESCE(p_patch->>'background_color', '')), '') ELSE NULL END,
+    CASE WHEN p_patch ? 'surface_color' THEN NULLIF(pg_catalog.btrim(COALESCE(p_patch->>'surface_color', '')), '') ELSE NULL END,
+    CASE WHEN p_patch ? 'text_color' THEN NULLIF(pg_catalog.btrim(COALESCE(p_patch->>'text_color', '')), '') ELSE NULL END,
+    p_actor_user_id
+  )
+  ON CONFLICT (tenant_id, store_id) DO UPDATE SET
+    display_name = CASE WHEN p_patch ? 'display_name' THEN EXCLUDED.display_name ELSE public.store_branding.display_name END,
+    description = CASE WHEN p_patch ? 'description' THEN EXCLUDED.description ELSE public.store_branding.description END,
+    primary_color = CASE WHEN p_patch ? 'primary_color' THEN EXCLUDED.primary_color ELSE public.store_branding.primary_color END,
+    accent_color = CASE WHEN p_patch ? 'accent_color' THEN EXCLUDED.accent_color ELSE public.store_branding.accent_color END,
+    background_color = CASE WHEN p_patch ? 'background_color' THEN EXCLUDED.background_color ELSE public.store_branding.background_color END,
+    surface_color = CASE WHEN p_patch ? 'surface_color' THEN EXCLUDED.surface_color ELSE public.store_branding.surface_color END,
+    text_color = CASE WHEN p_patch ? 'text_color' THEN EXCLUDED.text_color ELSE public.store_branding.text_color END,
+    updated_by_user_id = p_actor_user_id,
+    updated_at = pg_catalog.now()
+  RETURNING * INTO v_row;
+
+  RETURN v_row;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.update_store_branding_atomic(uuid, uuid, uuid, jsonb, timestamptz, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_store_branding_atomic(uuid, uuid, uuid, jsonb, timestamptz, boolean) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.set_store_branding_asset_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_actor_user_id uuid,
+  p_slot text,
+  p_object_path text DEFAULT NULL,
+  p_app_icon_mime text DEFAULT NULL,
+  p_pwa_paths jsonb DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_before public.store_branding%ROWTYPE;
+  v_after public.store_branding%ROWTYPE;
+  v_old_paths text[] := ARRAY[]::text[];
+  v_new_refs text[] := ARRAY[]::text[];
+  v_obsolete_paths text[] := ARRAY[]::text[];
+  v_p text;
+BEGIN
+  IF p_tenant_id IS NULL OR p_store_id IS NULL OR p_slot NOT IN ('logo', 'cover', 'app_icon', 'share_image') THEN
+    RAISE EXCEPTION 'invalid_branding_asset_slot' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('store_branding:' || p_tenant_id::text || ':' || p_store_id::text, 0)
+  );
+
+  SELECT * INTO v_before
+  FROM public.store_branding
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR UPDATE;
+
+  IF FOUND THEN
+    v_old_paths := ARRAY[
+      v_before.logo_path,
+      v_before.cover_path,
+      v_before.app_icon_path,
+      v_before.share_image_path,
+      v_before.pwa_icon_192_path,
+      v_before.pwa_icon_512_path,
+      v_before.pwa_icon_maskable_path,
+      v_before.pwa_icon_apple_path
+    ];
+  END IF;
+
+  INSERT INTO public.store_branding (
+    tenant_id,
+    store_id,
+    logo_path,
+    cover_path,
+    app_icon_path,
+    app_icon_mime,
+    share_image_path,
+    pwa_icon_192_path,
+    pwa_icon_512_path,
+    pwa_icon_maskable_path,
+    pwa_icon_apple_path,
+    updated_by_user_id
+  ) VALUES (
+    p_tenant_id,
+    p_store_id,
+    CASE WHEN p_slot = 'logo' THEN p_object_path ELSE NULL END,
+    CASE WHEN p_slot = 'cover' THEN p_object_path ELSE NULL END,
+    CASE WHEN p_slot = 'app_icon' THEN p_object_path ELSE NULL END,
+    CASE WHEN p_slot = 'app_icon' THEN p_app_icon_mime ELSE NULL END,
+    CASE WHEN p_slot = 'share_image' THEN p_object_path ELSE NULL END,
+    CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'192', '') ELSE NULL END,
+    CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'512', '') ELSE NULL END,
+    CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'maskable', '') ELSE NULL END,
+    CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'apple', '') ELSE NULL END,
+    p_actor_user_id
+  )
+  ON CONFLICT (tenant_id, store_id) DO UPDATE SET
+    logo_path = CASE WHEN p_slot = 'logo' THEN p_object_path ELSE public.store_branding.logo_path END,
+    cover_path = CASE WHEN p_slot = 'cover' THEN p_object_path ELSE public.store_branding.cover_path END,
+    app_icon_path = CASE WHEN p_slot = 'app_icon' THEN p_object_path ELSE public.store_branding.app_icon_path END,
+    app_icon_mime = CASE WHEN p_slot = 'app_icon' THEN p_app_icon_mime ELSE public.store_branding.app_icon_mime END,
+    share_image_path = CASE WHEN p_slot = 'share_image' THEN p_object_path ELSE public.store_branding.share_image_path END,
+    pwa_icon_192_path = CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'192', '') ELSE public.store_branding.pwa_icon_192_path END,
+    pwa_icon_512_path = CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'512', '') ELSE public.store_branding.pwa_icon_512_path END,
+    pwa_icon_maskable_path = CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'maskable', '') ELSE public.store_branding.pwa_icon_maskable_path END,
+    pwa_icon_apple_path = CASE WHEN p_pwa_paths IS NOT NULL THEN NULLIF(p_pwa_paths->>'apple', '') ELSE public.store_branding.pwa_icon_apple_path END,
+    updated_by_user_id = p_actor_user_id,
+    updated_at = pg_catalog.now()
+  RETURNING * INTO v_after;
+
+  v_new_refs := pg_catalog.array_remove(ARRAY[
+    v_after.logo_path,
+    v_after.cover_path,
+    v_after.app_icon_path,
+    v_after.share_image_path,
+    v_after.pwa_icon_192_path,
+    v_after.pwa_icon_512_path,
+    v_after.pwa_icon_maskable_path,
+    v_after.pwa_icon_apple_path
+  ], NULL);
+
+  FOREACH v_p IN ARRAY v_new_refs LOOP
+    IF v_p IS NOT NULL AND v_p <> '' THEN
+      UPDATE public.store_branding_cleanup
+      SET state = 'completed', last_error = NULL, updated_at = pg_catalog.now()
+      WHERE object_path = v_p;
+    END IF;
+  END LOOP;
+
+  FOREACH v_p IN ARRAY v_old_paths LOOP
+    IF v_p IS NOT NULL AND v_p <> '' AND NOT (v_p = ANY(v_new_refs)) THEN
+      v_obsolete_paths := pg_catalog.array_append(v_obsolete_paths, v_p);
+      INSERT INTO public.store_branding_cleanup (tenant_id, store_id, object_path, state, attempts, next_attempt_at, last_error)
+      VALUES (p_tenant_id, p_store_id, v_p, 'pending', 0, pg_catalog.now(), NULL)
+      ON CONFLICT (object_path) DO UPDATE SET
+        state = 'pending',
+        next_attempt_at = pg_catalog.now(),
+        last_error = NULL,
+        updated_at = pg_catalog.now();
+    END IF;
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'updatedAt', v_after.updated_at,
+    'obsoletePaths', pg_catalog.to_jsonb(v_obsolete_paths)
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.set_store_branding_asset_atomic(uuid, uuid, uuid, text, text, text, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.set_store_branding_asset_atomic(uuid, uuid, uuid, text, text, text, jsonb) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.claim_store_branding_cleanup_batch(
+  p_limit integer DEFAULT 25
+) RETURNS TABLE (
+  id uuid,
+  tenant_id uuid,
+  store_id uuid,
+  object_path text,
+  attempts integer
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_row public.store_branding_cleanup%ROWTYPE;
+  v_still_referenced boolean := false;
+BEGIN
+  FOR v_row IN
+    SELECT *
+    FROM public.store_branding_cleanup c
+    WHERE c.state = 'pending'
+      AND c.next_attempt_at <= pg_catalog.now()
+      AND c.attempts < 5
+    ORDER BY c.next_attempt_at ASC
+    LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 100)
+    FOR UPDATE SKIP LOCKED
+  LOOP
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.store_branding b
+      WHERE v_row.object_path IN (
+        b.logo_path,
+        b.cover_path,
+        b.app_icon_path,
+        b.share_image_path,
+        b.pwa_icon_192_path,
+        b.pwa_icon_512_path,
+        b.pwa_icon_maskable_path,
+        b.pwa_icon_apple_path
+      )
+    ) INTO v_still_referenced;
+
+    IF v_still_referenced THEN
+      UPDATE public.store_branding_cleanup
+      SET state = 'completed', last_error = NULL, updated_at = pg_catalog.now()
+      WHERE public.store_branding_cleanup.id = v_row.id;
+      CONTINUE;
+    END IF;
+
+    UPDATE public.store_branding_cleanup
+    SET
+      attempts = public.store_branding_cleanup.attempts + 1,
+      next_attempt_at = pg_catalog.now() + ((public.store_branding_cleanup.attempts + 1) * interval '5 minutes'),
+      updated_at = pg_catalog.now()
+    WHERE public.store_branding_cleanup.id = v_row.id;
+
+    id := v_row.id;
+    tenant_id := v_row.tenant_id;
+    store_id := v_row.store_id;
+    object_path := v_row.object_path;
+    attempts := v_row.attempts + 1;
+    RETURN NEXT;
+  END LOOP;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.claim_store_branding_cleanup_batch(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_store_branding_cleanup_batch(integer) TO service_role;
+
+-- ============================================================================
+-- 9.9 Atualização coordenada das RPCs transacionais de pedidos, cupons,
+--     cashback e fidelidade (Storefront + PDV + Crédito + Reversão)
+-- ============================================================================
+
 CREATE OR REPLACE FUNCTION public.create_public_order(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -593,6 +1241,10 @@ DECLARE
   v_coupon_id uuid := NULL;
   v_coupon_code text := NULL;
   v_phone_hash text := NULL;
+  v_phone_digits text := '';
+  v_eligible_subtotal integer := 0;
+  v_prod_cat_id uuid;
+  v_prior_orders integer := 0;
   v_cashback_redeem integer := 0;
   v_points_reward_id uuid := NULL;
   v_points_redeemed integer := 0;
@@ -608,9 +1260,32 @@ BEGIN
     RAISE EXCEPTION 'invalid_order_payload' USING ERRCODE = 'P0001';
   END IF;
 
+  -- Serializa retries/concorrência por chave de idempotência antes da checagem e inserção.
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('order_idem:' || p_tenant_id::text || ':' || p_store_id::text || ':' || p_idempotency_key::text, 0)
+  );
+
+  -- Valida identidade do consumidor ANTES de qualquer resposta de replay.
+  IF NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'consumerAccountId', '')), '') IS NOT NULL THEN
+    v_consumer_account_id := (p_payload->>'consumerAccountId')::uuid;
+    SELECT * INTO v_consumer
+    FROM public.consumer_accounts
+    WHERE id = v_consumer_account_id
+      AND status = 'active'
+      AND anonymized_at IS NULL;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'consumer_not_active' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
   SELECT * INTO v_existing FROM public.orders WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND idempotency_key = p_idempotency_key;
   IF FOUND THEN
-    IF v_existing.request_hash <> p_request_hash THEN RAISE EXCEPTION 'idempotency_key_reused' USING ERRCODE = 'P0001'; END IF;
+    IF v_existing.consumer_account_id IS DISTINCT FROM v_consumer_account_id THEN
+      RAISE EXCEPTION 'idempotency_key_reused' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_existing.request_hash <> p_request_hash THEN
+      RAISE EXCEPTION 'idempotency_key_reused' USING ERRCODE = 'P0001';
+    END IF;
     RETURN jsonb_build_object(
       'id', v_existing.id,
       'publicToken', v_existing.public_token,
@@ -630,17 +1305,6 @@ BEGIN
 
   SELECT * INTO v_settings FROM public.store_order_settings WHERE tenant_id = p_tenant_id AND store_id = p_store_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'checkout_not_configured' USING ERRCODE = 'P0001'; END IF;
-
-  IF NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'consumerAccountId', '')), '') IS NOT NULL THEN
-    v_consumer_account_id := (p_payload->>'consumerAccountId')::uuid;
-    SELECT * INTO v_consumer
-    FROM public.consumer_accounts
-    WHERE id = v_consumer_account_id
-      AND status = 'active';
-    IF NOT FOUND THEN
-      RAISE EXCEPTION 'consumer_not_active' USING ERRCODE = 'P0001';
-    END IF;
-  END IF;
 
   SELECT mode INTO v_mode FROM public.delivery_area_modes WHERE tenant_id = p_tenant_id AND store_id = p_store_id;
   v_mode := COALESCE(v_mode, 'LEGACY');
@@ -745,20 +1409,6 @@ BEGIN
     RAISE EXCEPTION 'payment_method_not_available' USING ERRCODE = 'P0001';
   END IF;
 
-  IF v_consumer_account_id IS NOT NULL THEN
-    INSERT INTO public.customers (tenant_id, consumer_account_id, name, phone)
-    VALUES (p_tenant_id, v_consumer_account_id, p_payload->>'customerName', p_payload->>'customerPhone')
-    ON CONFLICT (tenant_id, consumer_account_id) WHERE consumer_account_id IS NOT NULL
-    DO UPDATE SET name = EXCLUDED.name, phone = EXCLUDED.phone, updated_at = pg_catalog.now()
-    RETURNING id INTO v_customer_id;
-  ELSE
-    INSERT INTO public.customers (tenant_id, name, phone)
-    VALUES (p_tenant_id, p_payload->>'customerName', p_payload->>'customerPhone')
-    ON CONFLICT (tenant_id, phone) WHERE consumer_account_id IS NULL
-    DO UPDATE SET name = EXCLUDED.name, updated_at = pg_catalog.now()
-    RETURNING id INTO v_customer_id;
-  END IF;
-
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_payload->'items') LOOP
     IF COALESCE((v_item->>'quantity')::integer, 0) NOT BETWEEN 1 AND 50
        OR COALESCE((v_item->>'unitPriceCents')::integer, -1) < 0
@@ -768,6 +1418,22 @@ BEGIN
     END IF;
     v_subtotal := v_subtotal + (v_item->>'totalCents')::integer;
   END LOOP;
+
+  v_phone_digits := pg_catalog.regexp_replace(COALESCE(p_payload->>'customerPhone', ''), '\D', '', 'g');
+
+  IF v_consumer_account_id IS NOT NULL THEN
+    INSERT INTO public.customers (tenant_id, consumer_account_id, name, phone)
+    VALUES (p_tenant_id, v_consumer_account_id, p_payload->>'customerName', v_phone_digits)
+    ON CONFLICT (tenant_id, consumer_account_id) WHERE consumer_account_id IS NOT NULL
+    DO UPDATE SET name = EXCLUDED.name, phone = EXCLUDED.phone, updated_at = pg_catalog.now()
+    RETURNING id INTO v_customer_id;
+  ELSE
+    INSERT INTO public.customers (tenant_id, name, phone)
+    VALUES (p_tenant_id, p_payload->>'customerName', v_phone_digits)
+    ON CONFLICT (tenant_id, phone) WHERE consumer_account_id IS NULL
+    DO UPDATE SET name = EXCLUDED.name, updated_at = pg_catalog.now()
+    RETURNING id INTO v_customer_id;
+  END IF;
 
   -- Benefício promocional exclusivo por pedido: cupom OU cashback (autenticado) OU recompensa em pontos (autenticado)
   IF NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'couponId', '')), '') IS NOT NULL THEN
@@ -788,6 +1454,49 @@ BEGIN
     IF v_coupon.expires_at IS NOT NULL AND pg_catalog.now() > v_coupon.expires_at THEN
       RAISE EXCEPTION 'coupon_expired' USING ERRCODE = 'P0001';
     END IF;
+    IF v_coupon.applies_to_fulfillment <> 'both' AND v_coupon.applies_to_fulfillment <> (p_payload->>'fulfillmentType') THEN
+      RAISE EXCEPTION 'coupon_fulfillment_mismatch' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_subtotal < COALESCE(v_coupon.min_order_cents, 0) THEN
+      RAISE EXCEPTION 'coupon_min_order_not_met' USING ERRCODE = 'P0001';
+    END IF;
+
+    IF pg_catalog.cardinality(v_coupon.eligible_product_ids) = 0
+       AND pg_catalog.cardinality(v_coupon.eligible_category_ids) = 0 THEN
+      v_eligible_subtotal := v_subtotal;
+    ELSE
+      v_eligible_subtotal := 0;
+      FOR v_item IN SELECT value FROM jsonb_array_elements(p_payload->'items') LOOP
+        SELECT category_id INTO v_prod_cat_id
+        FROM public.catalog_products
+        WHERE tenant_id = p_tenant_id AND id = (v_item->>'productId')::uuid;
+
+        IF ((v_item->>'productId')::uuid = ANY(v_coupon.eligible_product_ids))
+           OR (v_prod_cat_id IS NOT NULL AND v_prod_cat_id = ANY(v_coupon.eligible_category_ids)) THEN
+          v_eligible_subtotal := v_eligible_subtotal + (v_item->>'totalCents')::integer;
+        END IF;
+      END LOOP;
+    END IF;
+
+    IF v_eligible_subtotal <= 0 THEN
+      RAISE EXCEPTION 'coupon_no_eligible_items' USING ERRCODE = 'P0001';
+    END IF;
+
+    IF v_coupon.first_order_only THEN
+      SELECT count(*) INTO v_prior_orders
+      FROM public.orders o
+      WHERE o.tenant_id = p_tenant_id
+        AND o.store_id = p_store_id
+        AND o.operational_status <> 'canceled'
+        AND (
+          o.customer_id = v_customer_id
+          OR (v_consumer_account_id IS NOT NULL AND o.consumer_account_id = v_consumer_account_id)
+          OR (v_phone_digits <> '' AND pg_catalog.regexp_replace(COALESCE(o.customer_phone, ''), '\D', '', 'g') = v_phone_digits)
+        );
+      IF v_prior_orders > 0 THEN
+        RAISE EXCEPTION 'coupon_first_order_only' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
 
     IF v_coupon.max_total_uses IS NOT NULL THEN
       SELECT count(*) INTO v_total_uses
@@ -801,18 +1510,38 @@ BEGIN
     v_phone_hash := NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'customerPhoneHash', '')), '');
     IF v_coupon.max_uses_per_customer IS NOT NULL THEN
       SELECT count(*) INTO v_customer_uses
-      FROM public.coupon_redemptions
-      WHERE tenant_id = p_tenant_id
-        AND store_id = p_store_id
-        AND coupon_id = v_coupon.id
-        AND status = 'applied'
-        AND (customer_id = v_customer_id OR (v_phone_hash IS NOT NULL AND customer_phone_hash = v_phone_hash));
+      FROM public.coupon_redemptions cr
+      LEFT JOIN public.orders ord ON ord.id = cr.order_id
+      WHERE cr.tenant_id = p_tenant_id
+        AND cr.store_id = p_store_id
+        AND cr.coupon_id = v_coupon.id
+        AND cr.status = 'applied'
+        AND (
+          cr.customer_id = v_customer_id
+          OR (v_consumer_account_id IS NOT NULL AND ord.consumer_account_id = v_consumer_account_id)
+          OR (v_phone_hash IS NOT NULL AND cr.customer_phone_hash = v_phone_hash)
+        );
       IF v_customer_uses >= v_coupon.max_uses_per_customer THEN
         RAISE EXCEPTION 'coupon_customer_limit_reached' USING ERRCODE = 'P0001';
       END IF;
     END IF;
 
-    v_discount := GREATEST(0, LEAST(v_subtotal, COALESCE((p_payload->>'discountCents')::integer, 0)));
+    IF v_coupon.discount_type = 'percentage' THEN
+      v_discount := FLOOR((v_eligible_subtotal::bigint * v_coupon.discount_value::bigint) / 100)::integer;
+      IF v_coupon.max_discount_cents IS NOT NULL THEN
+        v_discount := LEAST(v_discount, v_coupon.max_discount_cents);
+      END IF;
+    ELSE
+      v_discount := LEAST(v_eligible_subtotal, v_coupon.discount_value);
+    END IF;
+    v_discount := GREATEST(0, LEAST(v_subtotal, v_discount));
+
+    IF p_payload ? 'discountCents' AND p_payload->>'discountCents' IS NOT NULL THEN
+      IF (p_payload->>'discountCents')::integer <> v_discount THEN
+        RAISE EXCEPTION 'coupon_policy_changed' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+
     v_coupon_code := v_coupon.code;
     v_promo_snapshot := jsonb_build_object(
       'type', 'coupon',
@@ -829,7 +1558,8 @@ BEGIN
 
     SELECT * INTO v_cb_settings
     FROM public.cashback_settings
-    WHERE tenant_id = p_tenant_id AND store_id = p_store_id;
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+    FOR SHARE;
     IF NOT FOUND OR NOT v_cb_settings.enabled THEN
       RAISE EXCEPTION 'cashback_program_disabled' USING ERRCODE = 'P0001';
     END IF;
@@ -843,14 +1573,22 @@ BEGIN
       pg_catalog.hashtext('cb_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_customer_id::text)
     );
 
-    SELECT COALESCE(SUM(remaining_cents), 0) INTO v_available_cb
-    FROM public.cashback_transactions
-    WHERE tenant_id = p_tenant_id
-      AND store_id = p_store_id
-      AND customer_id = v_customer_id
-      AND type = 'earn'
-      AND remaining_cents > 0
-      AND (expires_at IS NULL OR expires_at > pg_catalog.now());
+    -- Adquire lock FOR UPDATE nos lotes antes de apurar o saldo disponível.
+    v_available_cb := 0;
+    FOR v_cb_row IN
+      SELECT id, remaining_cents
+      FROM public.cashback_transactions
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND customer_id = v_customer_id
+        AND type = 'earn'
+        AND remaining_cents > 0
+        AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+      FOR UPDATE
+    LOOP
+      v_available_cb := v_available_cb + v_cb_row.remaining_cents;
+    END LOOP;
 
     IF v_available_cb < v_cashback_redeem THEN
       RAISE EXCEPTION 'insufficient_cashback_balance' USING ERRCODE = 'P0001';
@@ -868,7 +1606,8 @@ BEGIN
 
     SELECT * INTO v_pts_settings
     FROM public.loyalty_points_settings
-    WHERE tenant_id = p_tenant_id AND store_id = p_store_id;
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+    FOR SHARE;
     IF NOT FOUND OR NOT v_pts_settings.enabled THEN
       RAISE EXCEPTION 'loyalty_program_disabled' USING ERRCODE = 'P0001';
     END IF;
@@ -890,14 +1629,21 @@ BEGIN
       pg_catalog.hashtext('pts_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_customer_id::text)
     );
 
-    SELECT COALESCE(SUM(remaining_points), 0) INTO v_available_pts
-    FROM public.loyalty_points_transactions
-    WHERE tenant_id = p_tenant_id
-      AND store_id = p_store_id
-      AND customer_id = v_customer_id
-      AND type = 'earn'
-      AND remaining_points > 0
-      AND (expires_at IS NULL OR expires_at > pg_catalog.now());
+    v_available_pts := 0;
+    FOR v_pts_row IN
+      SELECT id, remaining_points
+      FROM public.loyalty_points_transactions
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND customer_id = v_customer_id
+        AND type = 'earn'
+        AND remaining_points > 0
+        AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+      FOR UPDATE
+    LOOP
+      v_available_pts := v_available_pts + v_pts_row.remaining_points;
+    END LOOP;
 
     IF v_available_pts < GREATEST(v_reward.points_cost, COALESCE(v_pts_settings.min_points_to_redeem, 0)) THEN
       RAISE EXCEPTION 'insufficient_points_balance' USING ERRCODE = 'P0001';
@@ -925,62 +1671,17 @@ BEGIN
   RETURNING next_number INTO v_number;
 
   INSERT INTO public.orders (
-    tenant_id,
-    store_id,
-    customer_id,
-    consumer_account_id,
-    order_number,
-    idempotency_key,
-    request_hash,
-    fulfillment_type,
-    delivery_zone_id,
-    delivery_zone_name,
-    delivery_area_id,
-    delivery_quote_id,
-    delivery_coverage_snapshot,
-    delivery_address,
-    customer_name,
-    customer_phone,
-    subtotal_cents,
-    delivery_fee_cents,
-    discount_cents,
-    total_cents,
-    coupon_id,
-    coupon_code,
-    cashback_redeemed_cents,
-    points_reward_id,
-    points_redeemed,
-    promotion_snapshot,
-    payment_method,
-    change_for_cents,
-    notes
+    tenant_id, store_id, customer_id, consumer_account_id, order_number, idempotency_key, request_hash,
+    fulfillment_type, delivery_zone_id, delivery_zone_name, delivery_area_id, delivery_quote_id, delivery_coverage_snapshot,
+    delivery_address, customer_name, customer_phone, subtotal_cents, delivery_fee_cents, discount_cents, total_cents,
+    coupon_id, coupon_code, cashback_redeemed_cents, points_reward_id, points_redeemed, promotion_snapshot,
+    payment_method, change_for_cents, notes
   ) VALUES (
-    p_tenant_id,
-    p_store_id,
-    v_customer_id,
-    v_consumer_account_id,
-    v_number,
-    p_idempotency_key,
-    p_request_hash,
-    p_payload->>'fulfillmentType',
-    v_zone_id,
-    v_zone_name,
-    v_area_id,
-    v_quote_id,
-    v_coverage_snapshot,
+    p_tenant_id, p_store_id, v_customer_id, v_consumer_account_id, v_number, p_idempotency_key, p_request_hash,
+    p_payload->>'fulfillmentType', v_zone_id, v_zone_name, v_area_id, v_quote_id, v_coverage_snapshot,
     CASE WHEN p_payload->>'fulfillmentType' = 'delivery' THEN p_payload->'deliveryAddress' ELSE NULL END,
-    p_payload->>'customerName',
-    p_payload->>'customerPhone',
-    v_subtotal,
-    v_delivery_fee,
-    v_discount,
-    v_total,
-    v_coupon_id,
-    v_coupon_code,
-    v_cashback_redeem,
-    v_points_reward_id,
-    v_points_redeemed,
-    v_promo_snapshot,
+    p_payload->>'customerName', v_phone_digits, v_subtotal, v_delivery_fee, v_discount, v_total,
+    v_coupon_id, v_coupon_code, v_cashback_redeem, v_points_reward_id, v_points_redeemed, v_promo_snapshot,
     p_payload->>'paymentMethod',
     CASE WHEN p_payload ? 'changeForCents' AND p_payload->>'changeForCents' IS NOT NULL THEN (p_payload->>'changeForCents')::integer END,
     NULLIF(p_payload->>'notes', '')
@@ -1000,8 +1701,8 @@ BEGIN
       SELECT id, remaining_cents
       FROM public.cashback_transactions
       WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND customer_id = v_customer_id
-        AND type = 'earn' AND remaining_cents > 0 AND (expires_at IS NULL OR expires_at > pg_catalog.now())
-      ORDER BY expires_at ASC NULLS LAST, created_at ASC
+        AND type = 'earn' AND remaining_cents > 0 AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
       FOR UPDATE
     LOOP
       EXIT WHEN v_to_consume <= 0;
@@ -1009,6 +1710,10 @@ BEGIN
       UPDATE public.cashback_transactions SET remaining_cents = remaining_cents - v_take WHERE id = v_cb_row.id;
       v_to_consume := v_to_consume - v_take;
     END LOOP;
+
+    IF v_to_consume <> 0 THEN
+      RAISE EXCEPTION 'insufficient_cashback_balance' USING ERRCODE = 'P0001';
+    END IF;
 
     INSERT INTO public.cashback_transactions (
       tenant_id, store_id, customer_id, order_id, type, amount_cents, remaining_cents,
@@ -1025,8 +1730,8 @@ BEGIN
       SELECT id, remaining_points
       FROM public.loyalty_points_transactions
       WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND customer_id = v_customer_id
-        AND type = 'earn' AND remaining_points > 0 AND (expires_at IS NULL OR expires_at > pg_catalog.now())
-      ORDER BY expires_at ASC NULLS LAST, created_at ASC
+        AND type = 'earn' AND remaining_points > 0 AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
       FOR UPDATE
     LOOP
       EXIT WHEN v_to_consume <= 0;
@@ -1034,6 +1739,10 @@ BEGIN
       UPDATE public.loyalty_points_transactions SET remaining_points = remaining_points - v_take WHERE id = v_pts_row.id;
       v_to_consume := v_to_consume - v_take;
     END LOOP;
+
+    IF v_to_consume <> 0 THEN
+      RAISE EXCEPTION 'insufficient_points_balance' USING ERRCODE = 'P0001';
+    END IF;
 
     INSERT INTO public.loyalty_points_transactions (
       tenant_id, store_id, customer_id, order_id, reward_id, type, points, remaining_points,
@@ -1047,30 +1756,17 @@ BEGIN
   FOR v_item IN SELECT value FROM jsonb_array_elements(p_payload->'items') LOOP
     INSERT INTO public.order_items (tenant_id, order_id, product_id, product_name, variant_id, variant_name, quantity, unit_price_cents, extras_cents, total_cents)
     VALUES (
-      p_tenant_id,
-      v_order_id,
-      (v_item->>'productId')::uuid,
-      v_item->>'productName',
-      (v_item->>'variantId')::uuid,
-      v_item->>'variantName',
-      (v_item->>'quantity')::integer,
-      (v_item->>'unitPriceCents')::integer,
-      (v_item->>'extrasCents')::integer,
-      (v_item->>'totalCents')::integer
+      p_tenant_id, v_order_id, (v_item->>'productId')::uuid, v_item->>'productName',
+      (v_item->>'variantId')::uuid, v_item->>'variantName', (v_item->>'quantity')::integer,
+      (v_item->>'unitPriceCents')::integer, (v_item->>'extrasCents')::integer, (v_item->>'totalCents')::integer
     ) RETURNING id INTO v_item_id;
 
     FOR v_modifier IN SELECT value FROM jsonb_array_elements(COALESCE(v_item->'modifiers', '[]'::jsonb)) LOOP
       INSERT INTO public.order_item_modifiers (tenant_id, order_item_id, group_id, group_name, option_id, option_name, quantity, unit_price_cents, total_cents)
       VALUES (
-        p_tenant_id,
-        v_item_id,
-        (v_modifier->>'groupId')::uuid,
-        v_modifier->>'groupName',
-        (v_modifier->>'optionId')::uuid,
-        v_modifier->>'optionName',
-        (v_modifier->>'quantity')::integer,
-        (v_modifier->>'unitPriceCents')::integer,
-        (v_modifier->>'totalCents')::integer
+        p_tenant_id, v_item_id, (v_modifier->>'groupId')::uuid, v_modifier->>'groupName',
+        (v_modifier->>'optionId')::uuid, v_modifier->>'optionName', (v_modifier->>'quantity')::integer,
+        (v_modifier->>'unitPriceCents')::integer, (v_modifier->>'totalCents')::integer
       );
     END LOOP;
   END LOOP;
@@ -1090,6 +1786,709 @@ BEGIN
     'paymentStatus', 'pending',
     'replayed', false
   );
+END;
+$$;
+
+-- Coordenação de locks + verificação v_to_consume = 0 no PDV (create_pos_order)
+CREATE OR REPLACE FUNCTION public.create_pos_order(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_actor_id uuid,
+  p_idempotency_key uuid,
+  p_request_hash text,
+  p_payload jsonb
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing public.orders%ROWTYPE;
+  v_cash_session public.cash_sessions%ROWTYPE;
+  v_customer public.customers%ROWTYPE;
+  v_coupon public.coupons%ROWTYPE;
+  v_cb_settings public.cashback_settings%ROWTYPE;
+  v_pts_settings public.loyalty_points_settings%ROWTYPE;
+  v_reward public.loyalty_rewards%ROWTYPE;
+  v_cb_row RECORD;
+  v_pts_row RECORD;
+  v_order_id uuid;
+  v_item_id uuid;
+  v_number integer;
+  v_item jsonb;
+  v_modifier jsonb;
+  v_subtotal integer := 0;
+  v_discount integer := 0;
+  v_total integer;
+  v_payment_method text;
+  v_payment_status text;
+  v_confirm_payment boolean := false;
+  v_change_for_cents integer := NULL;
+  v_change_cents integer := NULL;
+  v_customer_id uuid := NULL;
+  v_customer_name text := NULL;
+  v_customer_phone text := NULL;
+  v_cash_session_id uuid := NULL;
+  v_proof_reference text := NULL;
+  v_notes text := NULL;
+  v_coupon_id uuid := NULL;
+  v_coupon_code text := NULL;
+  v_cashback_redeem integer := 0;
+  v_points_reward_id uuid := NULL;
+  v_points_redeemed integer := 0;
+  v_promo_snapshot jsonb := NULL;
+  v_total_uses integer := 0;
+  v_customer_uses integer := 0;
+  v_available_cb integer := 0;
+  v_available_pts integer := 0;
+  v_to_consume integer := 0;
+  v_take integer := 0;
+BEGIN
+  IF p_request_hash !~ '^[0-9a-f]{64}$'
+     OR pg_catalog.jsonb_typeof(p_payload) <> 'object'
+     OR pg_catalog.jsonb_typeof(p_payload->'items') <> 'array'
+     OR pg_catalog.jsonb_array_length(p_payload->'items') NOT BETWEEN 1 AND 50 THEN
+    RAISE EXCEPTION 'invalid_pos_order_payload' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('pos_order_idem:' || p_tenant_id::text || ':' || p_idempotency_key::text, 0)
+  );
+
+  SELECT * INTO v_existing
+  FROM public.orders
+  WHERE tenant_id = p_tenant_id AND idempotency_key = p_idempotency_key;
+
+  IF FOUND THEN
+    IF v_existing.request_hash <> p_request_hash THEN
+      RAISE EXCEPTION 'idempotency_key_reused' USING ERRCODE = 'P0001';
+    END IF;
+    RETURN jsonb_build_object(
+      'id', v_existing.id,
+      'publicToken', v_existing.public_token,
+      'orderNumber', v_existing.order_number,
+      'source', v_existing.source,
+      'fulfillmentType', v_existing.fulfillment_type,
+      'customerId', v_existing.customer_id,
+      'customerName', v_existing.customer_name,
+      'subtotalCents', v_existing.subtotal_cents,
+      'discountCents', v_existing.discount_cents,
+      'totalCents', v_existing.total_cents,
+      'couponCode', v_existing.coupon_code,
+      'cashbackRedeemedCents', v_existing.cashback_redeemed_cents,
+      'pointsRedeemed', v_existing.points_redeemed,
+      'operationalStatus', v_existing.operational_status,
+      'paymentMethod', v_existing.payment_method,
+      'paymentStatus', v_existing.payment_status,
+      'changeForCents', v_existing.change_for_cents,
+      'changeCents', v_existing.change_cents,
+      'replayed', true
+    );
+  END IF;
+
+  v_payment_method := p_payload->>'paymentMethod';
+  IF v_payment_method NOT IN ('cash', 'card', 'pix') THEN
+    RAISE EXCEPTION 'invalid_payment_method' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'customerId', '')), '') IS NOT NULL THEN
+    SELECT * INTO v_customer
+    FROM public.customers
+    WHERE id = (p_payload->>'customerId')::uuid
+      AND tenant_id = p_tenant_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'customer_not_found' USING ERRCODE = 'P0001';
+    END IF;
+    v_customer_id := v_customer.id;
+    v_customer_name := v_customer.name;
+    v_customer_phone := v_customer.phone;
+  ELSE
+    v_customer_name := NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'customerName', '')), '');
+    v_customer_phone := NULLIF(pg_catalog.regexp_replace(COALESCE(p_payload->>'customerPhone', ''), '\D', '', 'g'), '');
+    IF v_customer_phone IS NOT NULL THEN
+      INSERT INTO public.customers (tenant_id, name, phone)
+      VALUES (p_tenant_id, COALESCE(v_customer_name, 'Cliente Balcão'), v_customer_phone)
+      ON CONFLICT (tenant_id, phone) WHERE consumer_account_id IS NULL
+      DO UPDATE SET name = COALESCE(NULLIF(EXCLUDED.name, 'Cliente Balcão'), public.customers.name), updated_at = pg_catalog.now()
+      RETURNING id, name INTO v_customer_id, v_customer_name;
+    END IF;
+  END IF;
+
+  FOR v_item IN SELECT value FROM pg_catalog.jsonb_array_elements(p_payload->'items') LOOP
+    IF COALESCE((v_item->>'quantity')::integer, 0) NOT BETWEEN 1 AND 50
+       OR COALESCE((v_item->>'unitPriceCents')::integer, -1) < 0
+       OR COALESCE((v_item->>'extrasCents')::integer, -1) < 0
+       OR COALESCE((v_item->>'totalCents')::integer, -1) <> (v_item->>'quantity')::integer * ((v_item->>'unitPriceCents')::integer + (v_item->>'extrasCents')::integer) THEN
+      RAISE EXCEPTION 'invalid_item_snapshot' USING ERRCODE = 'P0001';
+    END IF;
+    v_subtotal := v_subtotal + (v_item->>'totalCents')::integer;
+  END LOOP;
+
+  IF NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'couponId', '')), '') IS NOT NULL THEN
+    v_coupon_id := (p_payload->>'couponId')::uuid;
+    SELECT * INTO v_coupon
+    FROM public.coupons
+    WHERE id = v_coupon_id
+      AND tenant_id = p_tenant_id
+      AND store_id = p_store_id
+    FOR UPDATE;
+
+    IF NOT FOUND OR NOT v_coupon.active THEN
+      RAISE EXCEPTION 'coupon_unavailable' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_coupon.starts_at IS NOT NULL AND pg_catalog.now() < v_coupon.starts_at THEN
+      RAISE EXCEPTION 'coupon_not_started' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_coupon.expires_at IS NOT NULL AND pg_catalog.now() > v_coupon.expires_at THEN
+      RAISE EXCEPTION 'coupon_expired' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_coupon.applies_to_fulfillment = 'delivery' THEN
+      RAISE EXCEPTION 'coupon_fulfillment_mismatch' USING ERRCODE = 'P0001';
+    END IF;
+
+    IF v_coupon.max_total_uses IS NOT NULL THEN
+      SELECT count(*) INTO v_total_uses
+      FROM public.coupon_redemptions
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND coupon_id = v_coupon.id AND status = 'applied';
+      IF v_total_uses >= v_coupon.max_total_uses THEN
+        RAISE EXCEPTION 'coupon_usage_limit_reached' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+
+    IF v_coupon.max_uses_per_customer IS NOT NULL AND v_customer_id IS NOT NULL THEN
+      SELECT count(*) INTO v_customer_uses
+      FROM public.coupon_redemptions
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND coupon_id = v_coupon.id
+        AND customer_id = v_customer_id AND status = 'applied';
+      IF v_customer_uses >= v_coupon.max_uses_per_customer THEN
+        RAISE EXCEPTION 'coupon_customer_limit_reached' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+
+    v_discount := GREATEST(0, LEAST(v_subtotal, COALESCE((p_payload->>'discountCents')::integer, 0)));
+    v_coupon_code := v_coupon.code;
+    v_promo_snapshot := jsonb_build_object(
+      'type', 'coupon',
+      'couponId', v_coupon.id,
+      'code', v_coupon.code,
+      'discountType', v_coupon.discount_type,
+      'discountValue', v_coupon.discount_value,
+      'discountCents', v_discount
+    );
+  ELSIF COALESCE((p_payload->>'cashbackRedeemedCents')::integer, 0) > 0 THEN
+    IF v_customer_id IS NULL THEN
+      RAISE EXCEPTION 'customer_required_for_cashback' USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT * INTO v_cb_settings
+    FROM public.cashback_settings
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+    FOR SHARE;
+    IF NOT FOUND OR NOT v_cb_settings.enabled THEN
+      RAISE EXCEPTION 'cashback_program_disabled' USING ERRCODE = 'P0001';
+    END IF;
+
+    v_cashback_redeem := LEAST(v_subtotal, (p_payload->>'cashbackRedeemedCents')::integer);
+    IF v_cashback_redeem <= 0 THEN
+      RAISE EXCEPTION 'invalid_cashback_amount' USING ERRCODE = 'P0001';
+    END IF;
+
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtext('cb_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_customer_id::text)
+    );
+
+    v_available_cb := 0;
+    FOR v_cb_row IN
+      SELECT id, remaining_cents
+      FROM public.cashback_transactions
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND customer_id = v_customer_id
+        AND type = 'earn'
+        AND remaining_cents > 0
+        AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+      FOR UPDATE
+    LOOP
+      v_available_cb := v_available_cb + v_cb_row.remaining_cents;
+    END LOOP;
+
+    IF v_available_cb < v_cashback_redeem THEN
+      RAISE EXCEPTION 'insufficient_cashback_balance' USING ERRCODE = 'P0001';
+    END IF;
+
+    v_discount := v_cashback_redeem;
+    v_promo_snapshot := jsonb_build_object(
+      'type', 'cashback',
+      'cashbackRedeemedCents', v_cashback_redeem
+    );
+  ELSIF NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'pointsRewardId', '')), '') IS NOT NULL THEN
+    IF v_customer_id IS NULL THEN
+      RAISE EXCEPTION 'customer_required_for_loyalty' USING ERRCODE = 'P0001';
+    END IF;
+
+    SELECT * INTO v_pts_settings
+    FROM public.loyalty_points_settings
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+    FOR SHARE;
+    IF NOT FOUND OR NOT v_pts_settings.enabled THEN
+      RAISE EXCEPTION 'loyalty_program_disabled' USING ERRCODE = 'P0001';
+    END IF;
+
+    v_points_reward_id := (p_payload->>'pointsRewardId')::uuid;
+    SELECT * INTO v_reward
+    FROM public.loyalty_rewards
+    WHERE id = v_points_reward_id
+      AND tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND active = true
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'loyalty_reward_unavailable' USING ERRCODE = 'P0001';
+    END IF;
+
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtext('pts_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_customer_id::text)
+    );
+
+    v_available_pts := 0;
+    FOR v_pts_row IN
+      SELECT id, remaining_points
+      FROM public.loyalty_points_transactions
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND customer_id = v_customer_id
+        AND type = 'earn'
+        AND remaining_points > 0
+        AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+      FOR UPDATE
+    LOOP
+      v_available_pts := v_available_pts + v_pts_row.remaining_points;
+    END LOOP;
+
+    IF v_available_pts < GREATEST(v_reward.points_cost, COALESCE(v_pts_settings.min_points_to_redeem, 0)) THEN
+      RAISE EXCEPTION 'insufficient_points_balance' USING ERRCODE = 'P0001';
+    END IF;
+
+    v_points_redeemed := v_reward.points_cost;
+    v_discount := LEAST(v_subtotal, v_reward.discount_cents);
+    v_promo_snapshot := jsonb_build_object(
+      'type', 'points_reward',
+      'rewardId', v_reward.id,
+      'rewardName', v_reward.name,
+      'pointsCost', v_reward.points_cost,
+      'discountCents', v_discount
+    );
+  END IF;
+
+  v_total := GREATEST(0, v_subtotal - v_discount);
+  v_confirm_payment := COALESCE((p_payload->>'confirmPayment')::boolean, false);
+  v_proof_reference := NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'proofReference', '')), '');
+  v_notes := NULLIF(pg_catalog.btrim(COALESCE(p_payload->>'notes', '')), '');
+
+  IF p_payload ? 'changeForCents' AND p_payload->>'changeForCents' IS NOT NULL THEN
+    IF v_payment_method <> 'cash' THEN RAISE EXCEPTION 'invalid_change_payment_method' USING ERRCODE = 'P0001'; END IF;
+    v_change_for_cents := (p_payload->>'changeForCents')::integer;
+    IF v_change_for_cents < v_total THEN RAISE EXCEPTION 'invalid_change_amount' USING ERRCODE = 'P0001'; END IF;
+    IF v_change_for_cents > v_total THEN v_change_cents := v_change_for_cents - v_total; END IF;
+  END IF;
+
+  IF v_confirm_payment THEN
+    SELECT * INTO v_cash_session
+    FROM public.cash_sessions
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND status = 'open'
+    FOR UPDATE;
+
+    IF FOUND THEN v_cash_session_id := v_cash_session.id; END IF;
+    IF v_payment_method = 'cash' AND v_cash_session_id IS NULL THEN
+      RAISE EXCEPTION 'cash_session_required' USING ERRCODE = 'P0001';
+    END IF;
+    v_payment_status := 'paid';
+  ELSE
+    v_payment_status := 'pending';
+  END IF;
+
+  INSERT INTO public.store_order_counters (tenant_id, store_id, next_number)
+  VALUES (p_tenant_id, p_store_id, 1)
+  ON CONFLICT (tenant_id, store_id) DO UPDATE SET next_number = public.store_order_counters.next_number + 1
+  RETURNING next_number INTO v_number;
+
+  INSERT INTO public.orders (
+    tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash,
+    source, fulfillment_type, customer_name, customer_phone,
+    subtotal_cents, delivery_fee_cents, discount_cents, total_cents,
+    coupon_id, coupon_code, cashback_redeemed_cents, points_reward_id, points_redeemed, promotion_snapshot,
+    payment_method, payment_status, operational_status, change_for_cents, notes, created_by_user_id
+  ) VALUES (
+    p_tenant_id, p_store_id, v_customer_id, v_number, p_idempotency_key, p_request_hash,
+    'pos', 'pickup', v_customer_name, v_customer_phone,
+    v_subtotal, 0, v_discount, v_total,
+    v_coupon_id, v_coupon_code, v_cashback_redeem, v_points_reward_id, v_points_redeemed, v_promo_snapshot,
+    v_payment_method, v_payment_status, 'accepted', v_change_for_cents, v_notes, p_actor_id
+  ) RETURNING id INTO v_order_id;
+
+  IF v_coupon_id IS NOT NULL THEN
+    INSERT INTO public.coupon_redemptions (
+      tenant_id, store_id, coupon_id, order_id, customer_id, discount_cents, status
+    ) VALUES (
+      p_tenant_id, p_store_id, v_coupon_id, v_order_id, v_customer_id, v_discount, 'applied'
+    );
+  END IF;
+
+  IF v_cashback_redeem > 0 THEN
+    v_to_consume := v_cashback_redeem;
+    FOR v_cb_row IN
+      SELECT id, remaining_cents
+      FROM public.cashback_transactions
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND customer_id = v_customer_id
+        AND type = 'earn' AND remaining_cents > 0 AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+      FOR UPDATE
+    LOOP
+      EXIT WHEN v_to_consume <= 0;
+      v_take := LEAST(v_cb_row.remaining_cents, v_to_consume);
+      UPDATE public.cashback_transactions SET remaining_cents = remaining_cents - v_take WHERE id = v_cb_row.id;
+      v_to_consume := v_to_consume - v_take;
+    END LOOP;
+
+    IF v_to_consume <> 0 THEN
+      RAISE EXCEPTION 'insufficient_cashback_balance' USING ERRCODE = 'P0001';
+    END IF;
+
+    INSERT INTO public.cashback_transactions (
+      tenant_id, store_id, customer_id, order_id, type, amount_cents, remaining_cents,
+      idempotency_key, description, actor_user_id
+    ) VALUES (
+      p_tenant_id, p_store_id, v_customer_id, v_order_id, 'redeem', v_cashback_redeem, 0,
+      'redeem_cb:' || v_order_id::text, 'Resgate no pedido PDV #' || v_number, p_actor_id
+    );
+  END IF;
+
+  IF v_points_redeemed > 0 THEN
+    v_to_consume := v_points_redeemed;
+    FOR v_pts_row IN
+      SELECT id, remaining_points
+      FROM public.loyalty_points_transactions
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND customer_id = v_customer_id
+        AND type = 'earn' AND remaining_points > 0 AND (expires_at IS NULL OR expires_at > pg_catalog.clock_timestamp())
+      ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+      FOR UPDATE
+    LOOP
+      EXIT WHEN v_to_consume <= 0;
+      v_take := LEAST(v_pts_row.remaining_points, v_to_consume);
+      UPDATE public.loyalty_points_transactions SET remaining_points = remaining_points - v_take WHERE id = v_pts_row.id;
+      v_to_consume := v_to_consume - v_take;
+    END LOOP;
+
+    IF v_to_consume <> 0 THEN
+      RAISE EXCEPTION 'insufficient_points_balance' USING ERRCODE = 'P0001';
+    END IF;
+
+    INSERT INTO public.loyalty_points_transactions (
+      tenant_id, store_id, customer_id, order_id, reward_id, type, points, remaining_points,
+      idempotency_key, description, actor_user_id
+    ) VALUES (
+      p_tenant_id, p_store_id, v_customer_id, v_order_id, v_points_reward_id, 'redeem', v_points_redeemed, 0,
+      'redeem_pts:' || v_order_id::text, 'Resgate de recompensa no pedido PDV #' || v_number, p_actor_id
+    );
+  END IF;
+
+  FOR v_item IN SELECT value FROM pg_catalog.jsonb_array_elements(p_payload->'items') LOOP
+    INSERT INTO public.order_items (
+      tenant_id, order_id, product_id, product_name, variant_id, variant_name,
+      quantity, unit_price_cents, extras_cents, total_cents, notes
+    ) VALUES (
+      p_tenant_id, v_order_id, (v_item->>'productId')::uuid, v_item->>'productName',
+      (v_item->>'variantId')::uuid, v_item->>'variantName', (v_item->>'quantity')::integer,
+      (v_item->>'unitPriceCents')::integer, (v_item->>'extrasCents')::integer, (v_item->>'totalCents')::integer,
+      NULLIF(pg_catalog.btrim(COALESCE(v_item->>'notes', '')), '')
+    ) RETURNING id INTO v_item_id;
+
+    FOR v_modifier IN SELECT value FROM pg_catalog.jsonb_array_elements(COALESCE(v_item->'modifiers', '[]'::jsonb)) LOOP
+      INSERT INTO public.order_item_modifiers (
+        tenant_id, order_item_id, group_id, group_name, option_id, option_name, quantity, unit_price_cents, total_cents
+      ) VALUES (
+        p_tenant_id, v_item_id, (v_modifier->>'groupId')::uuid, v_modifier->>'groupName',
+        (v_modifier->>'optionId')::uuid, v_modifier->>'optionName', (v_modifier->>'quantity')::integer,
+        (v_modifier->>'unitPriceCents')::integer, (v_modifier->>'totalCents')::integer
+      );
+    END LOOP;
+  END LOOP;
+
+  INSERT INTO public.order_status_history (
+    tenant_id, order_id, previous_status, new_status, changed_by_user_id, source, reason
+  ) VALUES (
+    p_tenant_id, v_order_id, NULL, 'accepted', p_actor_id, 'store', 'Pedido lançado no PDV de balcão'
+  );
+
+  PERFORM public.apply_order_inventory_consumption(p_tenant_id, p_store_id, v_order_id, p_actor_id);
+
+  INSERT INTO public.payment_records (
+    tenant_id, order_id, method, status, amount_cents
+  ) VALUES (
+    p_tenant_id, v_order_id, v_payment_method, v_payment_status, v_total
+  );
+
+  IF v_confirm_payment THEN
+    INSERT INTO public.payment_events (
+      tenant_id, store_id, order_id, cash_session_id,
+      action, method, amount_cents, change_cents,
+      performed_by_user_id, proof_reference, idempotency_key, created_at
+    ) VALUES (
+      p_tenant_id, p_store_id, v_order_id, v_cash_session_id,
+      'confirm', v_payment_method, v_total, v_change_cents,
+      p_actor_id, v_proof_reference, p_idempotency_key, pg_catalog.now()
+    );
+  END IF;
+
+  RETURN jsonb_build_object(
+    'id', v_order_id,
+    'publicToken', (SELECT public_token FROM public.orders WHERE id = v_order_id),
+    'orderNumber', v_number,
+    'source', 'pos',
+    'fulfillmentType', 'pickup',
+    'customerId', v_customer_id,
+    'customerName', v_customer_name,
+    'subtotalCents', v_subtotal,
+    'discountCents', v_discount,
+    'totalCents', v_total,
+    'couponCode', v_coupon_code,
+    'cashbackRedeemedCents', v_cashback_redeem,
+    'pointsRedeemed', v_points_redeemed,
+    'operationalStatus', 'accepted',
+    'paymentMethod', v_payment_method,
+    'paymentStatus', v_payment_status,
+    'changeForCents', v_change_for_cents,
+    'changeCents', v_change_cents,
+    'cashSessionId', v_cash_session_id,
+    'replayed', false
+  );
+END;
+$$;
+
+-- Coordenação de locks de carteira no crédito (accrue_order_loyalty) e na reversão (reverse_order_loyalty)
+CREATE OR REPLACE FUNCTION public.accrue_order_loyalty(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_order_id uuid,
+  p_actor_id uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_cb public.cashback_settings%ROWTYPE;
+  v_pts public.loyalty_points_settings%ROWTYPE;
+  v_eligible_cents integer := 0;
+  v_cb_earned integer := 0;
+  v_pts_earned integer := 0;
+  v_cb_expires timestamptz := NULL;
+  v_pts_expires timestamptz := NULL;
+BEGIN
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id AND tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('eligible', false, 'reason', 'order_not_found');
+  END IF;
+
+  IF v_order.customer_id IS NULL OR v_order.payment_status <> 'paid' OR v_order.operational_status = 'canceled' THEN
+    RETURN jsonb_build_object('eligible', false, 'reason', 'not_paid_or_anonymous');
+  END IF;
+
+  v_eligible_cents := GREATEST(0, COALESCE(v_order.total_cents, 0) - COALESCE(v_order.delivery_fee_cents, 0));
+  IF v_eligible_cents <= 0 THEN
+    RETURN jsonb_build_object('eligible', false, 'reason', 'zero_eligible_amount');
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtext('cb_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_order.customer_id::text)
+  );
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtext('pts_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_order.customer_id::text)
+  );
+
+  SELECT * INTO v_cb
+  FROM public.cashback_settings
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR SHARE;
+
+  IF FOUND AND v_cb.enabled AND v_cb.percent_bps > 0 AND v_eligible_cents >= v_cb.min_order_cents THEN
+    IF v_cb.allow_with_coupon OR v_order.coupon_id IS NULL THEN
+      v_cb_earned := FLOOR((v_eligible_cents::bigint * v_cb.percent_bps::bigint) / 10000)::integer;
+      IF v_cb.max_cashback_per_order_cents IS NOT NULL THEN
+        v_cb_earned := LEAST(v_cb_earned, v_cb.max_cashback_per_order_cents);
+      END IF;
+      IF v_cb_earned > 0 THEN
+        IF v_cb.expiration_days IS NOT NULL THEN
+          v_cb_expires := pg_catalog.now() + pg_catalog.make_interval(days => v_cb.expiration_days);
+        END IF;
+        INSERT INTO public.cashback_transactions (
+          tenant_id, store_id, customer_id, order_id, type, amount_cents, remaining_cents,
+          expires_at, idempotency_key, description, actor_user_id
+        ) VALUES (
+          p_tenant_id, p_store_id, v_order.customer_id, v_order.id, 'earn', v_cb_earned, v_cb_earned,
+          v_cb_expires, 'earn_cb:' || v_order.id::text, 'Cashback do pedido #' || v_order.order_number, p_actor_id
+        ) ON CONFLICT (tenant_id, store_id, idempotency_key) DO NOTHING;
+      END IF;
+    END IF;
+  END IF;
+
+  SELECT * INTO v_pts
+  FROM public.loyalty_points_settings
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR SHARE;
+
+  IF FOUND AND v_pts.enabled AND v_pts.points_per_real > 0 THEN
+    v_pts_earned := FLOOR(v_eligible_cents / 100.0)::integer * v_pts.points_per_real;
+    IF v_pts_earned > 0 THEN
+      IF v_pts.expiration_days IS NOT NULL THEN
+        v_pts_expires := pg_catalog.now() + pg_catalog.make_interval(days => v_pts.expiration_days);
+      END IF;
+      INSERT INTO public.loyalty_points_transactions (
+        tenant_id, store_id, customer_id, order_id, type, points, remaining_points,
+        expires_at, idempotency_key, description, actor_user_id
+      ) VALUES (
+        p_tenant_id, p_store_id, v_order.customer_id, v_order.id, 'earn', v_pts_earned, v_pts_earned,
+        v_pts_expires, 'earn_pts:' || v_order.id::text, 'Pontos do pedido #' || v_order.order_number, p_actor_id
+      ) ON CONFLICT (tenant_id, store_id, idempotency_key) DO NOTHING;
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'eligible', true,
+    'cashbackEarnedCents', v_cb_earned,
+    'pointsEarned', v_pts_earned
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.reverse_order_loyalty(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_order_id uuid,
+  p_actor_id uuid DEFAULT NULL,
+  p_reason text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_earn_cb public.cashback_transactions%ROWTYPE;
+  v_redeem_cb public.cashback_transactions%ROWTYPE;
+  v_earn_pts public.loyalty_points_transactions%ROWTYPE;
+  v_redeem_pts public.loyalty_points_transactions%ROWTYPE;
+BEGIN
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id AND tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('reversed', false, 'reason', 'order_not_found');
+  END IF;
+
+  UPDATE public.coupon_redemptions
+  SET status = 'reversed', reversed_at = pg_catalog.now()
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = p_order_id AND status = 'applied';
+
+  IF v_order.customer_id IS NOT NULL THEN
+    -- Adquire locks das carteiras na mesma ordem canônica do checkout/PDV para evitar corridas.
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtext('cb_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_order.customer_id::text)
+    );
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtext('pts_wallet:' || p_tenant_id::text || ':' || p_store_id::text || ':' || v_order.customer_id::text)
+    );
+
+    -- Reverter cashback ganho neste pedido (idempotente; exclui devolução rev_redeem_cb)
+    SELECT * INTO v_earn_cb
+    FROM public.cashback_transactions
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND order_id = p_order_id
+      AND type = 'earn'
+      AND idempotency_key NOT LIKE 'rev_%'
+    LIMIT 1
+    FOR UPDATE;
+
+    IF FOUND THEN
+      UPDATE public.cashback_transactions SET remaining_cents = 0 WHERE id = v_earn_cb.id;
+      INSERT INTO public.cashback_transactions (
+        tenant_id, store_id, customer_id, order_id, type, amount_cents, remaining_cents,
+        idempotency_key, description, actor_user_id
+      ) VALUES (
+        p_tenant_id, p_store_id, v_order.customer_id, p_order_id, 'reverse_earn', v_earn_cb.amount_cents, 0,
+        'rev_earn_cb:' || p_order_id::text, COALESCE(p_reason, 'Estorno de cashback do pedido #' || v_order.order_number), p_actor_id
+      ) ON CONFLICT (tenant_id, store_id, idempotency_key) DO NOTHING;
+    END IF;
+
+    -- Devolver cashback resgatado neste pedido (idempotente)
+    SELECT * INTO v_redeem_cb
+    FROM public.cashback_transactions
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = p_order_id AND type = 'redeem'
+    LIMIT 1
+    FOR UPDATE;
+
+    IF FOUND THEN
+      INSERT INTO public.cashback_transactions (
+        tenant_id, store_id, customer_id, order_id, type, amount_cents, remaining_cents,
+        idempotency_key, description, actor_user_id
+      ) VALUES (
+        p_tenant_id, p_store_id, v_order.customer_id, p_order_id, 'earn', v_redeem_cb.amount_cents, v_redeem_cb.amount_cents,
+        'rev_redeem_cb:' || p_order_id::text, COALESCE(p_reason, 'Devolução de cashback do pedido #' || v_order.order_number), p_actor_id
+      ) ON CONFLICT (tenant_id, store_id, idempotency_key) DO NOTHING;
+    END IF;
+
+    -- Reverter pontos ganhos neste pedido (idempotente; exclui devolução rev_redeem_pts)
+    SELECT * INTO v_earn_pts
+    FROM public.loyalty_points_transactions
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND order_id = p_order_id
+      AND type = 'earn'
+      AND idempotency_key NOT LIKE 'rev_%'
+    LIMIT 1
+    FOR UPDATE;
+
+    IF FOUND THEN
+      UPDATE public.loyalty_points_transactions SET remaining_points = 0 WHERE id = v_earn_pts.id;
+      INSERT INTO public.loyalty_points_transactions (
+        tenant_id, store_id, customer_id, order_id, type, points, remaining_points,
+        idempotency_key, description, actor_user_id
+      ) VALUES (
+        p_tenant_id, p_store_id, v_order.customer_id, p_order_id, 'reverse_earn', v_earn_pts.points, 0,
+        'rev_earn_pts:' || p_order_id::text, COALESCE(p_reason, 'Estorno de pontos do pedido #' || v_order.order_number), p_actor_id
+      ) ON CONFLICT (tenant_id, store_id, idempotency_key) DO NOTHING;
+    END IF;
+
+    -- Devolver pontos resgatados neste pedido (idempotente)
+    SELECT * INTO v_redeem_pts
+    FROM public.loyalty_points_transactions
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = p_order_id AND type = 'redeem'
+    LIMIT 1
+    FOR UPDATE;
+
+    IF FOUND THEN
+      INSERT INTO public.loyalty_points_transactions (
+        tenant_id, store_id, customer_id, order_id, reward_id, type, points, remaining_points,
+        idempotency_key, description, actor_user_id
+      ) VALUES (
+        p_tenant_id, p_store_id, v_order.customer_id, p_order_id, v_redeem_pts.reward_id, 'earn', v_redeem_pts.points, v_redeem_pts.points,
+        'rev_redeem_pts:' || p_order_id::text, COALESCE(p_reason, 'Devolução de pontos do pedido #' || v_order.order_number), p_actor_id
+      ) ON CONFLICT (tenant_id, store_id, idempotency_key) DO NOTHING;
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object('reversed', true, 'orderId', p_order_id);
 END;
 $$;
 

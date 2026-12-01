@@ -17,8 +17,10 @@ import {
   claimGuestOrderSchema,
   consumerAddressInputSchema,
   consumerAfterSalesCreateSchema,
+  consumerDeactivateAccountSchema,
   consumerProfileUpdateSchema,
   consumerReviewInputSchema,
+  validateCouponInputSchema,
 } from '@saas/contracts';
 import { PublicRateGuard } from '../catalog/public-catalog.controller.js';
 import { ConsumerAuthGuard } from './consumer-auth.guard.js';
@@ -43,6 +45,21 @@ export class ConsumerPortalController {
       throw new BadRequestException(parsed.error.issues[0]?.message || 'Dados de perfil inválidos');
     }
     return this.portal.updateMe(req.consumer.id, parsed.data);
+  }
+
+  @Post('me/deactivate')
+  @Header('Cache-Control', 'no-store')
+  deactivateMe(@Req() req: any, @Body() body?: unknown) {
+    const parsed = consumerDeactivateAccountSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException('Parâmetros inválidos para encerramento de conta');
+    }
+    return this.portal.deactivateAccount(
+      req.consumer.id,
+      req.consumer.authUserId,
+      req.consumer.accessToken,
+      parsed.data.anonymize,
+    );
   }
 
   @Get('addresses')
@@ -219,6 +236,21 @@ export class ConsumerPortalController {
     @Param('storeSlug') storeSlug: string,
   ) {
     return this.portal.getBenefits(req.consumer.id, tenantSlug, storeSlug);
+  }
+
+  @Post('menu/:tenantSlug/:storeSlug/coupons/validate')
+  @Header('Cache-Control', 'no-store')
+  validateCoupon(
+    @Req() req: any,
+    @Param('tenantSlug') tenantSlug: string,
+    @Param('storeSlug') storeSlug: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = validateCouponInputSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException('Dados inválidos para validar cupom');
+    }
+    return this.portal.validateCoupon(req.consumer.id, tenantSlug, storeSlug, parsed.data);
   }
 
   @Post('menu/:tenantSlug/:storeSlug/orders')
