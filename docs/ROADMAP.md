@@ -1,9 +1,9 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
-> **30/11/2026 — MVP-16A Integrado + MVP-16B (PWA e Web Push) Implementado em Branch:**
-> - **MVP-16A** integrado na `main` (`a2cf99b1`, PR #54) e publicado.
+> **01/12/2026 — MVP-16B Integrado, Migrado (`52/52` DEV) e Publicado (Flags Web Push Desligadas):**
+> - **MVP-16A** integrado na `main` (`a2cf99b1`, PR #54) e publicado (gates comerciais e riscos residuais preservados).
 > - **MVP-14 (Impressão Térmica)** mantido pausado até reposição de bobina térmica.
-> - **MVP-16B** implementado na branch `feat/mvp16b-pwa-web-push` (PWA estrita em `merchant-web` e `storefront`, Web Push VAPID + migration `#52` preparada localmente com flags desligadas por padrão). Próximo MVP após integração e homologação: **MVP-16D (Redesign Profissional do Storefront)**. Ver [MVP16B_PWA_WEB_PUSH.md](MVP16B_PWA_WEB_PUSH.md).
+> - **MVP-16B** integrado na `main@b5bf5c3862d667153689ec902bd12d202b7d310b` (PR #55), migration `#52` aplicada no DEV (`52/52`) e publicado em API/Merchant Web/Storefront com `WEB_PUSH_ENABLED=false` e `WEB_PUSH_WORKER_ENABLED=false`; pendentes ajustes técnicos pré-ativação e homologação física Android/iOS. Próximo MVP aprovado: **MVP-16D (Storefront Profissional, White-label e Portal do Cliente)**, mantendo **MVP-17/23** e **MVP-24** separados. Ver [MVP16B_PWA_WEB_PUSH.md](MVP16B_PWA_WEB_PUSH.md) e [MVP16B_HOMOLOGACAO.md](MVP16B_HOMOLOGACAO.md).
 >
 > **30/11/2026 — Decisão de Roadmap & MVP-16A:**
 > - **MVP-13B/C** encerrado tecnicamente na `main` (`f87ef194`, PR #53) e publicado; gates comerciais e financeiros pendentes seguem independentes sem bloquear novos MVPs.

@@ -204,25 +204,36 @@ test('EntitlementsGuard enforces catalog dependency for inventory module', async
     new EntitlementsGuard(
       reflector,
       createSupabaseMock({
-        from: () => ({
-          select: () => ({
-            eq: () => ({
+        from: (table: string) => {
+          if (table === 'subscription_addons') {
+            return {
+              select: () => ({
+                eq: () => ({
+                  eq: async () => ({ data: [], error: null }),
+                }),
+              }),
+            };
+          }
+          return {
+            select: () => ({
               eq: () => ({
-                single: async () => ({
-                  data: {
-                    id: 'sub-1',
-                    status: 'active',
-                    plans: {
-                      code: 'enterprise',
-                      plan_entitlements: activeModules.map((key) => ({ modules: { key } })),
+                eq: () => ({
+                  single: async () => ({
+                    data: {
+                      id: 'sub-1',
+                      status: 'active',
+                      plans: {
+                        code: 'enterprise',
+                        plan_entitlements: activeModules.map((key) => ({ modules: { key } })),
+                      },
                     },
-                  },
-                  error: null,
+                    error: null,
+                  }),
                 }),
               }),
             }),
-          }),
-        }),
+          };
+        },
       }),
     );
 

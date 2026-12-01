@@ -285,6 +285,9 @@ test('MarketingController enforces crm_loyalty entitlement and orders dependency
     ({
       getAdminClient: () => ({
         from: (table: string) => {
+          if (table === 'subscription_addons') {
+            return makeQueryBuilder({ data: [], error: null });
+          }
           if (table === 'subscriptions') {
             return makeQueryBuilder({
               data: {

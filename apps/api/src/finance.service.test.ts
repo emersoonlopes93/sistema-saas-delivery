@@ -460,25 +460,36 @@ test('EntitlementsGuard enforces orders dependency for finance module', async ()
   const reflector = new Reflector();
   const guard = new EntitlementsGuard(reflector, {
     getAdminClient: () => ({
-      from: () => ({
-        select: () => ({
-          eq: () => ({
+      from: (table: string) => {
+        if (table === 'subscription_addons') {
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: async () => ({ data: [], error: null }),
+              }),
+            }),
+          };
+        }
+        return {
+          select: () => ({
             eq: () => ({
-              single: async () => ({
-                data: {
-                  id: 'sub-1',
-                  status: 'active',
-                  plans: {
-                    code: 'custom',
-                    plan_entitlements: [{ modules: { key: 'finance' } }],
+              eq: () => ({
+                single: async () => ({
+                  data: {
+                    id: 'sub-1',
+                    status: 'active',
+                    plans: {
+                      code: 'custom',
+                      plan_entitlements: [{ modules: { key: 'finance' } }],
+                    },
                   },
-                },
-                error: null,
+                  error: null,
+                }),
               }),
             }),
           }),
-        }),
-      }),
+        };
+      },
     }),
   } as any);
 

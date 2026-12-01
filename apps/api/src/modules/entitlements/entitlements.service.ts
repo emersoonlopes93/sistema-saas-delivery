@@ -87,11 +87,15 @@ export class EntitlementsService {
     let activeModules: ModuleKey[] = accessLevel === 'full' || accessLevel === 'grace' ? [...baseModules] : ['core_saas'];
 
     if (accessLevel === 'full' || accessLevel === 'grace') {
-      const { data: addons } = await admin
+      const { data: addons, error: addonsError } = await admin
         .from('subscription_addons')
         .select('module_key')
         .eq('subscription_id', row.id)
         .eq('status', 'active');
+
+      if (addonsError) {
+        throw new InternalServerErrorException('Não foi possível consultar os add-ons da assinatura.');
+      }
 
       for (const addon of addons || []) {
         if (typeof addon.module_key === 'string' && MODULE_SET.has(addon.module_key)) {

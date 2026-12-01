@@ -286,13 +286,34 @@ export async function sendSafeWebPushRequest(params: {
   lookup?: DnsLookupFn;
   env?: NodeJS.ProcessEnv;
   requestImpl?: typeof https.request;
+  resolvedEndpoint?: { url: URL; pinnedAddress: string; family: 4 | 6 };
 }): Promise<{ status: number; retryAfterSeconds?: number }> {
-  const { url, pinnedAddress, family } = await assertSafePushEndpoint(
-    params.endpoint,
-    params.lookup,
-    params.env,
-    Math.min(2000, params.timeoutMs),
-  );
+  let url: URL;
+  let pinnedAddress: string;
+  let family: 4 | 6;
+  if (params.resolvedEndpoint) {
+    url = params.resolvedEndpoint.url;
+    pinnedAddress = params.resolvedEndpoint.pinnedAddress;
+    family = params.resolvedEndpoint.family;
+    if (
+      url.protocol !== 'https:' ||
+      (url.port && url.port !== '443') ||
+      !isAllowedPushProviderHost(url.hostname, params.env) ||
+      isPrivateOrReservedIp(pinnedAddress)
+    ) {
+      throw new Error('Endpoint Web Push pré-resolvido inválido ou IP bloqueado.');
+    }
+  } else {
+    const resolved = await assertSafePushEndpoint(
+      params.endpoint,
+      params.lookup,
+      params.env,
+      Math.min(2000, params.timeoutMs),
+    );
+    url = resolved.url;
+    pinnedAddress = resolved.pinnedAddress;
+    family = resolved.family;
+  }
   const reqFn = params.requestImpl ?? https.request;
 
   return new Promise((resolve, reject) => {
