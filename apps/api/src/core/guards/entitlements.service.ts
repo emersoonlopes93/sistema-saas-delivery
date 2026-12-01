@@ -20,7 +20,8 @@ export type EntitlementCheckResult =
   | { ok: false; reason: 'no_subscription' | 'restricted_or_blocked' | 'missing_module' | 'missing_dependency' | 'transient_error'; message: string };
 
 /**
- * Canonical entitlement resolver shared by HTTP EntitlementsGuard and async workers (e.g. WebPushService).
+ * Canonical entitlement resolver shared identically by HTTP EntitlementsGuard and WebPushService.
+ * Strictly handles subscription_addons errors as transient_error (never silent fallback).
  */
 @Injectable()
 export class EntitlementsService {
@@ -29,7 +30,6 @@ export class EntitlementsService {
   async checkTenantModules(
     tenantId: string,
     requiredModules: readonly ModuleKey[],
-    options: { strictAddonsErrors?: boolean } = {},
   ): Promise<EntitlementCheckResult> {
     if (!requiredModules.length) {
       return { ok: true, activeModules: new Set(), subscriptionId: null };
@@ -74,7 +74,6 @@ export class EntitlementsService {
 
     if (error) {
       const code = String((error as any)?.code ?? '');
-      // PGRST116 = 0 rows returned by .single()
       if (code === 'PGRST116') {
         return { ok: false, reason: 'no_subscription', message: 'Tenant não possui assinatura ativa' };
       }
@@ -113,29 +112,23 @@ export class EntitlementsService {
 
     if (row.id) {
       try {
-        const addonsQuery: any = admin
+        const addonsRes: any = await admin
           .from('subscription_addons')
           .select('module_key')
           .eq('subscription_id', row.id)
           .eq('status', 'active');
-        if (typeof addonsQuery?.then === 'function') {
-          const addonsRes = await addonsQuery;
-          if (addonsRes?.error) {
-            if (options.strictAddonsErrors) {
-              return { ok: false, reason: 'transient_error', message: 'Erro ao consultar add-ons da assinatura' };
-            }
-          } else if (Array.isArray(addonsRes?.data)) {
-            for (const addon of addonsRes.data) {
-              if (typeof addon?.module_key === 'string') {
-                activeModuleKeys.add(addon.module_key);
-              }
+        if (!addonsRes || typeof addonsRes !== 'object' || addonsRes.error) {
+          return { ok: false, reason: 'transient_error', message: 'Erro ao consultar add-ons da assinatura' };
+        }
+        if (Array.isArray(addonsRes.data)) {
+          for (const addon of addonsRes.data) {
+            if (typeof addon?.module_key === 'string') {
+              activeModuleKeys.add(addon.module_key);
             }
           }
         }
       } catch {
-        if (options.strictAddonsErrors) {
-          return { ok: false, reason: 'transient_error', message: 'Falha ao consultar add-ons da assinatura' };
-        }
+        return { ok: false, reason: 'transient_error', message: 'Falha ao consultar add-ons da assinatura' };
       }
     }
 

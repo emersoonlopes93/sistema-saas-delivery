@@ -3,6 +3,7 @@ import {
   CanActivate,
   ExecutionContext,
   ForbiddenException,
+  ServiceUnavailableException,
   SetMetadata,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -50,6 +51,9 @@ export class EntitlementsGuard implements CanActivate {
 
     const res = await this.entitlementsService.checkTenantModules(tenant.id, requiredModules);
     if (!res.ok) {
+      if (res.reason === 'transient_error') {
+        throw new ServiceUnavailableException(res.message);
+      }
       throw new ForbiddenException(res.message);
     }
 

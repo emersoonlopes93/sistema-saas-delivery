@@ -1,4 +1,4 @@
-import type { OperationalNotificationEventType, RoleCode } from '@saas/contracts';
+import type { ModuleKey, OperationalNotificationEventType, RoleCode } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
 
 export const ALL_NOTIFICATION_EVENTS: readonly OperationalNotificationEventType[] = [
@@ -52,6 +52,15 @@ export function resolveSafeOperationalTargetPath(
     return '/integrations';
   }
   return '/orders';
+}
+
+export function getRequiredModulesForNotificationEvent(
+  eventType: OperationalNotificationEventType,
+): readonly ModuleKey[] {
+  if (eventType === 'integration.degraded' || eventType === 'integration.recovered') {
+    return ['catalog', 'integrations'];
+  }
+  return ['catalog', 'orders'];
 }
 
 export function getAllowedEventTypesForRole(role: RoleCode | null | undefined): OperationalNotificationEventType[] {

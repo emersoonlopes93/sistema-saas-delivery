@@ -15,7 +15,6 @@ import {
   revokeCurrentWebPushSubscriptionSchema,
   updateWebPushSubscriptionCategoriesSchema,
   type GenericWebPushPayload,
-  type ModuleKey,
   type OperationalNotificationEventType,
   type OperationalNotificationRecord,
   type RoleCode,
@@ -32,6 +31,7 @@ import {
 import {
   ALLOWED_PUSH_EVENTS,
   getAllowedEventTypesForRole,
+  getRequiredModulesForNotificationEvent,
   isRowVisibleForActor,
   resolveSafeOperationalTargetPath,
 } from './notification-policy.js';
@@ -54,9 +54,12 @@ export type PushTransportFn = (params: {
 }) => Promise<PushTransportResult>;
 
 export interface EnqueueNotificationResult {
-  status: 'completed' | 'partial' | 'failed';
+  status: 'completed' | 'partial' | 'failed' | 'expired';
   eligibleCount: number;
-  enqueuedCount: number;
+  insertedCount: number;
+  preexistingCount: number;
+  coveredCount: number;
+  persisted: boolean;
   errorCode?: string;
 }
 
@@ -74,9 +77,11 @@ const WORKER_INTERVAL_MS = 10_000;
 const CONCURRENCY_LIMIT = 5;
 const CLAIM_LIMIT = CONCURRENCY_LIMIT;
 const LEASE_SECONDS = 30;
+const MIN_DISPATCH_LEASE_MARGIN_MS = 2000;
 const SUBSCRIPTION_PAGE_SIZE = 200;
 const RECOVERY_WINDOW_MS = 5 * 60 * 1000;
 const NOTIFICATION_PUSH_TTL_MS = 15 * 60 * 1000;
+const MAX_ENQUEUE_RECOVERY_ATTEMPTS = 8;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function sanitizeTargetPath(
@@ -117,14 +122,17 @@ function formatEndpointHint(endpoint: string, endpointSha256?: string): { hint: 
 export function isAssistedUser(user: any, headers?: Record<string, unknown>): boolean {
   return Boolean(
     user?.isAssisted ||
-      user?.assistedSessionId ||
-      user?.userMetadata?.assisted_session_id ||
-      user?.app_metadata?.assisted_session_id ||
-      headers?.['x-assistance-gateway-secret'],
+    user?.assistedSessionId ||
+    user?.userMetadata?.assisted_session_id ||
+    user?.app_metadata?.assisted_session_id ||
+    headers?.['x-assistance-gateway-secret'],
   );
 }
 
 type RecipientAuthOutcome = 'authorized' | 'revoked' | 'skip_notification' | 'transient_error';
+type PreDispatchCheckOutcome =
+  | { outcome: 'authorized'; latestSub: Record<string, any> }
+  | { outcome: 'lease_lost' | 'revoked' | 'skip_notification' | 'skip_subscription_changed' | 'transient_error' };
 
 @Injectable()
 export class WebPushService implements OnModuleInit, OnModuleDestroy {
@@ -243,9 +251,10 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       throw new ServiceUnavailableException('Web Push está desativado ou sem configuração VAPID válida.');
     }
     // Session ID MUST come exclusively from the server-validated JWT in AuthGuard, never from client body/headers.
-    const authSessionId = typeof params.user?.sessionId === 'string' && UUID_RE.test(params.user.sessionId)
-      ? params.user.sessionId
-      : null;
+    const authSessionId =
+      typeof params.user?.sessionId === 'string' && UUID_RE.test(params.user.sessionId)
+        ? params.user.sessionId
+        : null;
     if (!authSessionId) {
       throw new ForbiddenException('Sessão autenticada inválida para vincular Web Push.');
     }
@@ -261,12 +270,15 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
     }
 
     const db = this.supabase.getAdminClient();
-    const { data: platformUser } = await db
+    const { data: platformUser, error: puErr } = await db
       .from('platform_users')
       .select('id')
       .eq('user_id', params.user.id)
       .eq('status', 'active')
       .maybeSingle();
+    if (puErr) {
+      throw new ServiceUnavailableException('Não foi possível validar elegibilidade da conta.');
+    }
     if (platformUser) {
       throw new ForbiddenException('Usuários da plataforma não podem registrar Web Push de tenant.');
     }
@@ -298,8 +310,20 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       p_auth_session_id: authSessionId,
     });
 
+    if (rpcErr) {
+      const msg = String(rpcErr.message ?? '');
+      if (
+        msg.includes('invalid_or_revoked_auth_session') ||
+        msg.includes('platform_user_forbidden') ||
+        msg.includes('unauthorized_tenant_or_store')
+      ) {
+        throw new ForbiddenException('Sessão ou vínculo inválido para registro de Web Push.');
+      }
+      throw new ServiceUnavailableException('Falha ao registrar assinatura Web Push.');
+    }
+
     const row = Array.isArray(rpcRow) ? rpcRow[0] : rpcRow;
-    if (rpcErr || !row) throw new Error('Falha ao registrar assinatura Web Push');
+    if (!row) throw new ServiceUnavailableException('Falha ao registrar assinatura Web Push.');
 
     const { hint, fingerprint } = formatEndpointHint(parsed.data.endpoint, row.endpoint_sha256 || endpointHash);
     webPushSubscriptionsTotal.inc({ action: 'registered' });
@@ -400,51 +424,106 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
 
   private async persistEnqueueState(
     notification: OperationalNotificationRecord,
-    result: EnqueueNotificationResult,
-  ): Promise<void> {
+    result: {
+      status: 'completed' | 'partial' | 'failed' | 'expired';
+      eligibleCount: number;
+      insertedCount: number;
+      errorCode?: string;
+    },
+  ): Promise<{ ok: boolean; status?: string }> {
     try {
       const db = this.supabase.getAdminClient();
-      await db.from('web_push_enqueue_state').upsert(
-        {
-          notification_id: notification.id,
-          tenant_id: notification.tenantId,
-          store_id: notification.storeId,
-          status: result.status,
-          eligible_count: result.eligibleCount,
-          enqueued_count: result.enqueuedCount,
-          last_error_code: result.errorCode ?? null,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'notification_id' },
+      const { data, error } = await db.rpc('record_web_push_enqueue_state_atomic', {
+        p_notification_id: notification.id,
+        p_tenant_id: notification.tenantId,
+        p_store_id: notification.storeId,
+        p_status: result.status,
+        p_eligible_count: result.eligibleCount,
+        p_enqueued_count: result.insertedCount,
+        p_last_error_code: result.errorCode ?? null,
+        p_backoff_seconds: 15,
+      });
+      if (error || !data) {
+        this.logger.warn(`Falha ao persistir web_push_enqueue_state (${notification.id}): ${error?.message ?? 'resposta_vazia'}`);
+        webPushDeliveriesTotal.inc({ outcome: 'enqueue_state_persist_failed' });
+        return { ok: false };
+      }
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row?.status) {
+        this.logger.warn(`Resposta inválida ao persistir web_push_enqueue_state (${notification.id})`);
+        webPushDeliveriesTotal.inc({ outcome: 'enqueue_state_persist_failed' });
+        return { ok: false };
+      }
+      return { ok: true, status: String(row.status) };
+    } catch (err) {
+      this.logger.warn(
+        `Exceção ao persistir web_push_enqueue_state (${notification.id}): ${err instanceof Error ? err.name : 'erro'}`,
       );
-    } catch {
-      // Never throw to caller; unrecorded notifications remain eligible for recovery.
+      webPushDeliveriesTotal.inc({ outcome: 'enqueue_state_persist_failed' });
+      return { ok: false };
     }
   }
 
   /**
    * Durably enqueues push deliveries across all pages of active subscriptions using deterministic keyset order.
-   * Explicitly distinguishes completed, partial, and failed states in web_push_enqueue_state.
+   * Explicitly distinguishes insertedCount, preexistingCount, coveredCount, and confirmed persistence.
    */
   async enqueueForNotification(
     notification: OperationalNotificationRecord,
     env: NodeJS.ProcessEnv = process.env,
   ): Promise<EnqueueNotificationResult> {
     if (!this.isEnabled(env) || !ALLOWED_PUSH_EVENTS.has(notification.eventType)) {
-      return { status: 'completed', eligibleCount: 0, enqueuedCount: 0 };
+      return {
+        status: 'completed',
+        eligibleCount: 0,
+        insertedCount: 0,
+        preexistingCount: 0,
+        coveredCount: 0,
+        persisted: false,
+      };
     }
     if (notification.operationalState === 'resolved') {
-      await this.persistEnqueueState(notification, { status: 'completed', eligibleCount: 0, enqueuedCount: 0 });
-      return { status: 'completed', eligibleCount: 0, enqueuedCount: 0 };
+      const p = await this.persistEnqueueState(notification, {
+        status: 'completed',
+        eligibleCount: 0,
+        insertedCount: 0,
+      });
+      return {
+        status: p.ok ? 'completed' : 'failed',
+        eligibleCount: 0,
+        insertedCount: 0,
+        preexistingCount: 0,
+        coveredCount: 0,
+        persisted: p.ok,
+        ...(p.ok ? {} : { errorCode: 'enqueue_state_persist_failed' }),
+      };
     }
-    if (notification.expiresAt && Date.parse(notification.expiresAt) <= Date.now()) {
-      await this.persistEnqueueState(notification, { status: 'completed', eligibleCount: 0, enqueuedCount: 0 });
-      return { status: 'completed', eligibleCount: 0, enqueuedCount: 0 };
+    if (
+      (notification.expiresAt && Date.parse(notification.expiresAt) <= Date.now()) ||
+      (notification.occurredAt && Date.now() - Date.parse(notification.occurredAt) > NOTIFICATION_PUSH_TTL_MS)
+    ) {
+      const p = await this.persistEnqueueState(notification, {
+        status: 'expired',
+        eligibleCount: 0,
+        insertedCount: 0,
+        errorCode: 'expired_ttl',
+      });
+      return {
+        status: p.ok ? 'expired' : 'failed',
+        eligibleCount: 0,
+        insertedCount: 0,
+        preexistingCount: 0,
+        coveredCount: 0,
+        persisted: p.ok,
+        errorCode: p.ok ? 'expired_ttl' : 'enqueue_state_persist_failed',
+      };
     }
 
     const db = this.supabase.getAdminClient();
     let eligibleCount = 0;
-    let enqueuedCount = 0;
+    let insertedCount = 0;
+    let preexistingCount = 0;
+    let coveredCount = 0;
     let lastCreatedAt: string | null = null;
     let lastId: string | null = null;
     let hadAnySuccess = false;
@@ -461,7 +540,24 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
           .order('id', { ascending: true })
           .limit(SUBSCRIPTION_PAGE_SIZE);
 
-        if (lastCreatedAt && lastId && typeof query.or === 'function') {
+        if (lastCreatedAt && lastId) {
+          if (typeof query.or !== 'function') {
+            const p = await this.persistEnqueueState(notification, {
+              status: hadAnySuccess ? 'partial' : 'failed',
+              eligibleCount,
+              insertedCount,
+              errorCode: 'keyset_operator_unavailable',
+            });
+            return {
+              status: hadAnySuccess ? 'partial' : 'failed',
+              eligibleCount,
+              insertedCount,
+              preexistingCount,
+              coveredCount,
+              persisted: p.ok,
+              errorCode: 'keyset_operator_unavailable',
+            };
+          }
           query = query.or(
             `created_at.gt.${lastCreatedAt},and(created_at.eq.${lastCreatedAt},id.gt.${lastId})`,
           );
@@ -470,22 +566,48 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
         const { data: subs, error } = await query;
         if (error) {
           const status = hadAnySuccess ? 'partial' : 'failed';
-          const res: EnqueueNotificationResult = {
+          this.logger.warn(`Enqueue ${status} (${notification.id}): ${error.message}`);
+          const p = await this.persistEnqueueState(notification, {
             status,
             eligibleCount,
-            enqueuedCount,
+            insertedCount,
+            errorCode: 'subscription_page_query_failed',
+          });
+          return {
+            status,
+            eligibleCount,
+            insertedCount,
+            preexistingCount,
+            coveredCount,
+            persisted: p.ok,
             errorCode: 'subscription_page_query_failed',
           };
-          this.logger.warn(`Enqueue ${status} (${notification.id}): ${error.message}`);
-          await this.persistEnqueueState(notification, res);
-          return res;
         }
 
         if (!subs?.length) break;
+
         const tail = subs[subs.length - 1];
         const nextCreatedAt = String(tail.created_at ?? '');
         const nextId = String(tail.id ?? '');
-        if (nextCreatedAt === lastCreatedAt && nextId === lastId) break;
+        if (!nextCreatedAt || !nextId || (nextCreatedAt === lastCreatedAt && nextId === lastId)) {
+          const status = hadAnySuccess ? 'partial' : 'failed';
+          this.logger.warn(`Cursor repetido ou inválido no enqueue (${notification.id})`);
+          const p = await this.persistEnqueueState(notification, {
+            status,
+            eligibleCount,
+            insertedCount,
+            errorCode: 'cursor_stalled',
+          });
+          return {
+            status,
+            eligibleCount,
+            insertedCount,
+            preexistingCount,
+            coveredCount,
+            persisted: p.ok,
+            errorCode: 'cursor_stalled',
+          };
+        }
         lastCreatedAt = nextCreatedAt;
         lastId = nextId;
 
@@ -510,42 +632,77 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
             .select('id');
           if (insertErr) {
             const status = hadAnySuccess ? 'partial' : 'failed';
-            const res: EnqueueNotificationResult = {
+            this.logger.warn(`Enqueue ${status} no upsert (${notification.id}): ${insertErr.message}`);
+            const p = await this.persistEnqueueState(notification, {
               status,
               eligibleCount,
-              enqueuedCount,
+              insertedCount,
+              errorCode: 'delivery_upsert_failed',
+            });
+            return {
+              status,
+              eligibleCount,
+              insertedCount,
+              preexistingCount,
+              coveredCount,
+              persisted: p.ok,
               errorCode: 'delivery_upsert_failed',
             };
-            this.logger.warn(`Enqueue ${status} no upsert (${notification.id}): ${insertErr.message}`);
-            await this.persistEnqueueState(notification, res);
-            return res;
           }
-          enqueuedCount += inserted?.length ?? 0;
+          const pageInserted = inserted?.length ?? 0;
+          insertedCount += pageInserted;
+          preexistingCount += Math.max(0, eligible.length - pageInserted);
+          coveredCount += eligible.length;
         }
 
         hadAnySuccess = true;
         if (subs.length < SUBSCRIPTION_PAGE_SIZE) break;
-        if (typeof query.or !== 'function') break;
       }
 
-      const finalRes: EnqueueNotificationResult = {
+      const persisted = await this.persistEnqueueState(notification, {
         status: 'completed',
         eligibleCount,
-        enqueuedCount,
+        insertedCount,
+      });
+      if (!persisted.ok) {
+        return {
+          status: hadAnySuccess ? 'partial' : 'failed',
+          eligibleCount,
+          insertedCount,
+          preexistingCount,
+          coveredCount,
+          persisted: false,
+          errorCode: 'enqueue_state_persist_failed',
+        };
+      }
+      return {
+        status: persisted.status === 'expired' ? 'expired' : 'completed',
+        eligibleCount,
+        insertedCount,
+        preexistingCount,
+        coveredCount,
+        persisted: true,
       };
-      await this.persistEnqueueState(notification, finalRes);
-      return finalRes;
     } catch (err) {
       const status = hadAnySuccess ? 'partial' : 'failed';
-      const res: EnqueueNotificationResult = {
+      this.logger.warn(
+        `Erro (${status}) ao enfileirar Web Push (${notification.id}): ${err instanceof Error ? err.message : 'erro'}`,
+      );
+      const p = await this.persistEnqueueState(notification, {
         status,
         eligibleCount,
-        enqueuedCount,
+        insertedCount,
+        errorCode: err instanceof Error ? err.name : 'enqueue_exception',
+      });
+      return {
+        status,
+        eligibleCount,
+        insertedCount,
+        preexistingCount,
+        coveredCount,
+        persisted: p.ok,
         errorCode: err instanceof Error ? err.name : 'enqueue_exception',
       };
-      this.logger.warn(`Erro (${status}) ao enfileirar Web Push (${notification.id}): ${err instanceof Error ? err.message : 'erro'}`);
-      await this.persistEnqueueState(notification, res);
-      return res;
     }
   }
 
@@ -583,66 +740,59 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Idempotent deterministic keyset recovery of notifications missing a 'completed' enqueue state.
-   * Uses RPC `list_unrecovered_push_notifications` with composite (created_at, id) keyset pagination.
+   * Fair, bounded recovery across tenants/stores using web_push_enqueue_state backoff & attempt limits.
+   * Persistently failing items schedule next_attempt_at so healthy notifications never starve.
    */
   async recoverMissedNotifications(
     nowMs = Date.now(),
     env: NodeJS.ProcessEnv = process.env,
-  ): Promise<{ recovered: number; incomplete: number }> {
-    if (!this.isEnabled(env)) return { recovered: 0, incomplete: 0 };
+  ): Promise<{ recovered: number; incomplete: number; persistErrors: number }> {
+    if (!this.isEnabled(env)) return { recovered: 0, incomplete: 0, persistErrors: 0 };
     const db = this.supabase.getAdminClient();
     const minWindowIso = new Date(nowMs - RECOVERY_WINDOW_MS).toISOString();
     const PAGE_SIZE = 50;
-    const MAX_PAGES = 5; // bounded work per cycle (up to 250 notifications)
+    const MAX_PAGES = 5;
 
-    let afterCreatedAt: string | null = null;
-    let afterId: string | null = null;
+    const seenInCycle = new Set<string>();
     let recovered = 0;
     let incomplete = 0;
+    let persistErrors = 0;
 
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const rpcRes = (await db.rpc('list_unrecovered_push_notifications', {
         p_since: minWindowIso,
-        p_after_created_at: afterCreatedAt,
-        p_after_id: afterId,
         p_limit: PAGE_SIZE,
+        p_max_attempts: MAX_ENQUEUE_RECOVERY_ATTEMPTS,
       })) as { data: Array<Record<string, any>> | null; error: any };
-      const rows = rpcRes.data;
 
+      const rows = rpcRes.data;
       if (rpcRes.error || !Array.isArray(rows) || rows.length === 0) break;
 
+      let progressedInPage = 0;
       for (const row of rows) {
-        afterCreatedAt = String(row.created_at);
-        afterId = String(row.id);
-
-        if (row.expires_at && Date.parse(String(row.expires_at)) <= nowMs) {
-          await this.persistEnqueueState(this.mapNotificationRow(row), {
-            status: 'completed',
-            eligibleCount: 0,
-            enqueuedCount: 0,
-          });
-          continue;
-        }
+        const notifId = String(row.id);
+        if (seenInCycle.has(notifId)) continue;
+        seenInCycle.add(notifId);
+        progressedInPage += 1;
 
         const mapped = this.mapNotificationRow(row);
         const res = await this.enqueueForNotification(mapped, env);
-        recovered += res.enqueuedCount;
-        if (res.status !== 'completed') {
+        recovered += res.insertedCount;
+        if (!res.persisted) persistErrors += 1;
+        if (res.status !== 'completed' && res.status !== 'expired') {
           incomplete += 1;
           webPushDeliveriesTotal.inc({ outcome: 'enqueue_incomplete' });
         }
       }
 
-      if (rows.length < PAGE_SIZE) break;
+      if (progressedInPage === 0 || rows.length < PAGE_SIZE) break;
     }
 
-    return { recovered, incomplete };
+    return { recovered, incomplete, persistErrors };
   }
 
   /**
-   * Full recipient authorization immediately before dispatch.
-   * Uses canonical EntitlementsService (including subscription_addons) and server-side session verification.
+   * Full recipient authorization using canonical EntitlementsService and server-side session verification.
    */
   private async checkRecipientAuthorization(params: {
     userId: string;
@@ -714,14 +864,9 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       return 'skip_notification';
     }
 
-    // 7. Verify canonical tenant entitlements (including subscription_addons & module dependencies)
-    const requiredModules: ModuleKey[] =
-      eventType === 'integration.degraded' || eventType === 'integration.recovered'
-        ? ['catalog', 'integrations']
-        : ['catalog', 'orders'];
-    const entRes = await this.entitlements.checkTenantModules(params.tenantId, requiredModules, {
-      strictAddonsErrors: true,
-    });
+    // 7. Verify canonical tenant entitlements (parity with HTTP EntitlementsGuard)
+    const requiredModules = getRequiredModulesForNotificationEvent(eventType);
+    const entRes = await this.entitlements.checkTenantModules(params.tenantId, requiredModules);
     if (!entRes.ok) {
       if (entRes.reason === 'transient_error') return 'transient_error';
       return 'skip_notification';
@@ -744,6 +889,93 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
     return 'authorized';
   }
 
+  /**
+   * Authoritative revalidation executed immediately before external push transport.
+   * Confirms processing lease, token, margin, subscription generation/ownership, notification state, session, entitlements & prefs.
+   */
+  private async verifyReadyForTransport(
+    job: {
+      id: string;
+      notification_id: string;
+      subscription_id: string;
+      subscription_generation: number;
+      tenant_id: string;
+      store_id: string;
+      event_type: OperationalNotificationEventType;
+      lease_token: string;
+    },
+    initialSub: Record<string, any>,
+  ): Promise<PreDispatchCheckOutcome> {
+    const db = this.supabase.getAdminClient();
+    const nowMs = Date.now();
+
+    const { data: liveDelivery, error: delErr } = await db
+      .from('web_push_deliveries')
+      .select('id, status, lease_token, lease_until')
+      .eq('id', job.id)
+      .maybeSingle();
+    if (delErr) return { outcome: 'transient_error' };
+    if (
+      !liveDelivery ||
+      liveDelivery.status !== 'processing' ||
+      liveDelivery.lease_token !== job.lease_token ||
+      Date.parse(String(liveDelivery.lease_until)) <= nowMs + MIN_DISPATCH_LEASE_MARGIN_MS
+    ) {
+      return { outcome: 'lease_lost' };
+    }
+
+    const { data: liveSub, error: subErr } = await db
+      .from('web_push_subscriptions')
+      .select('id, user_id, auth_session_id, tenant_id, store_id, endpoint, p256dh, auth, status, generation, categories, failure_count')
+      .eq('id', job.subscription_id)
+      .maybeSingle();
+    if (subErr) return { outcome: 'transient_error' };
+    if (
+      !liveSub ||
+      liveSub.status !== 'active' ||
+      Number(liveSub.generation) !== Number(job.subscription_generation) ||
+      liveSub.user_id !== initialSub.user_id ||
+      liveSub.auth_session_id !== initialSub.auth_session_id ||
+      liveSub.tenant_id !== job.tenant_id ||
+      liveSub.store_id !== job.store_id ||
+      liveSub.endpoint !== initialSub.endpoint
+    ) {
+      return { outcome: 'skip_subscription_changed' };
+    }
+
+    const { data: liveNotif, error: notifErr } = await db
+      .from('operational_notifications')
+      .select('id, tenant_id, store_id, event_type, target_path, operational_state, metadata_sanitized, occurred_at, expires_at')
+      .eq('id', job.notification_id)
+      .maybeSingle();
+    if (notifErr) return { outcome: 'transient_error' };
+    if (
+      !liveNotif ||
+      liveNotif.tenant_id !== job.tenant_id ||
+      liveNotif.store_id !== job.store_id ||
+      liveNotif.event_type !== job.event_type ||
+      liveNotif.operational_state !== 'active' ||
+      (liveNotif.expires_at && Date.parse(String(liveNotif.expires_at)) <= nowMs) ||
+      (liveNotif.occurred_at && nowMs - Date.parse(String(liveNotif.occurred_at)) > NOTIFICATION_PUSH_TTL_MS)
+    ) {
+      return { outcome: 'skip_notification' };
+    }
+
+    const authOutcome = await this.checkRecipientAuthorization({
+      userId: liveSub.user_id,
+      authSessionId: liveSub.auth_session_id,
+      tenantId: liveSub.tenant_id,
+      storeId: liveSub.store_id,
+      subCategories: liveSub.categories,
+      notifRow: liveNotif,
+    });
+    if (authOutcome !== 'authorized') {
+      return { outcome: authOutcome };
+    }
+
+    return { outcome: 'authorized', latestSub: liveSub };
+  }
+
   async processPendingBatch(
     customTransport?: PushTransportFn,
     env: NodeJS.ProcessEnv = process.env,
@@ -759,7 +991,11 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
 
     this.processing = true;
     const run = async (): Promise<{ processed: number }> => {
-      await this.recoverMissedNotifications(Date.now(), env).catch(() => ({ recovered: 0, incomplete: 0 }));
+      await this.recoverMissedNotifications(Date.now(), env).catch(() => ({
+        recovered: 0,
+        incomplete: 0,
+        persistErrors: 0,
+      }));
 
       const db = this.supabase.getAdminClient();
       const { data: claimed, error } = await db.rpc('claim_web_push_deliveries', {
@@ -835,7 +1071,7 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    if (Date.parse(job.lease_until) <= nowMs) {
+    if (Date.parse(job.lease_until) <= nowMs + MIN_DISPATCH_LEASE_MARGIN_MS) {
       webPushDeliveriesTotal.inc({ outcome: 'lease_expired' });
       return;
     }
@@ -893,7 +1129,7 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       !notif ||
       notif.tenant_id !== job.tenant_id ||
       notif.store_id !== job.store_id ||
-      notif.operational_state === 'resolved' ||
+      notif.operational_state !== 'active' ||
       (notif.expires_at && Date.parse(String(notif.expires_at)) <= nowMs) ||
       (notif.occurred_at && nowMs - Date.parse(String(notif.occurred_at)) > NOTIFICATION_PUSH_TTL_MS)
     ) {
@@ -902,59 +1138,6 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
         last_error_code: 'already_resolved_or_expired',
       });
       webPushDeliveriesTotal.inc({ outcome: 'skipped' });
-      return;
-    }
-
-    const authOutcome = await this.checkRecipientAuthorization({
-      userId: sub.user_id,
-      authSessionId: sub.auth_session_id,
-      tenantId: sub.tenant_id,
-      storeId: sub.store_id,
-      subCategories: sub.categories,
-      notifRow: notif,
-    });
-
-    if (authOutcome === 'transient_error') {
-      const exhausted = job.attempts >= MAX_ATTEMPTS;
-      await this.finalizeDeliveryFenced(job, {
-        status: exhausted ? 'failed' : 'pending',
-        last_error_code: 'auth_check_transient_error',
-        next_attempt_at: exhausted ? nowIso : new Date(nowMs + 15_000).toISOString(),
-      });
-      webPushDeliveriesTotal.inc({ outcome: exhausted ? 'failed' : 'retry' });
-      return;
-    }
-
-    if (authOutcome === 'revoked') {
-      const fenced = await this.finalizeDeliveryFenced(job, {
-        status: 'revoked',
-        last_error_code: 'authorization_revoked',
-      });
-      if (fenced) {
-        await db
-          .from('web_push_subscriptions')
-          .update({ status: 'revoked', revoked_reason: 'authorization_revoked', revoked_at: nowIso, updated_at: nowIso })
-          .eq('id', sub.id)
-          .eq('generation', job.subscription_generation)
-          .eq('status', 'active');
-        webPushSubscriptionsTotal.inc({ action: 'revoked' });
-      }
-      webPushDeliveriesTotal.inc({ outcome: 'discarded_auth' });
-      return;
-    }
-
-    if (authOutcome === 'skip_notification') {
-      await this.finalizeDeliveryFenced(job, {
-        status: 'skipped',
-        last_error_code: 'recipient_not_eligible',
-      });
-      webPushDeliveriesTotal.inc({ outcome: 'skipped' });
-      return;
-    }
-
-    // Re-check lease & subscription state right before external dispatch
-    if (Date.parse(job.lease_until) <= Date.now()) {
-      webPushDeliveriesTotal.inc({ outcome: 'lease_expired' });
       return;
     }
 
@@ -972,6 +1155,57 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
         publicKeyBase64Url: ctx.pubKey,
         privateKeyBase64Url: ctx.privKey,
       });
+
+      // Authoritative revalidation immediately before external transport (minimizes race window)
+      const preCheck = await this.verifyReadyForTransport(job, sub);
+      if (preCheck.outcome === 'lease_lost') {
+        webPushDeliveriesTotal.inc({ outcome: 'lease_expired' });
+        return;
+      }
+      if (preCheck.outcome === 'transient_error') {
+        const curMs = Date.now();
+        const exhausted = job.attempts >= MAX_ATTEMPTS;
+        await this.finalizeDeliveryFenced(job, {
+          status: exhausted ? 'failed' : 'pending',
+          last_error_code: 'pre_dispatch_transient_error',
+          next_attempt_at: exhausted ? new Date(curMs).toISOString() : new Date(curMs + 15_000).toISOString(),
+        });
+        webPushDeliveriesTotal.inc({ outcome: exhausted ? 'failed' : 'retry' });
+        return;
+      }
+      if (preCheck.outcome === 'revoked') {
+        const curIso = new Date().toISOString();
+        const fenced = await this.finalizeDeliveryFenced(job, {
+          status: 'revoked',
+          last_error_code: 'authorization_revoked',
+        });
+        if (fenced) {
+          await db
+            .from('web_push_subscriptions')
+            .update({ status: 'revoked', revoked_reason: 'authorization_revoked', revoked_at: curIso, updated_at: curIso })
+            .eq('id', sub.id)
+            .eq('generation', job.subscription_generation)
+            .eq('status', 'active');
+          webPushSubscriptionsTotal.inc({ action: 'revoked' });
+        }
+        webPushDeliveriesTotal.inc({ outcome: 'discarded_auth' });
+        return;
+      }
+      if (preCheck.outcome === 'skip_subscription_changed' || preCheck.outcome === 'skip_notification') {
+        await this.finalizeDeliveryFenced(job, {
+          status: 'skipped',
+          last_error_code:
+            preCheck.outcome === 'skip_subscription_changed'
+              ? 'subscription_changed_before_dispatch'
+              : 'recipient_not_eligible',
+        });
+        webPushDeliveriesTotal.inc({ outcome: 'skipped' });
+        return;
+      }
+      if (preCheck.outcome !== 'authorized') {
+        return;
+      }
+
       const result = await ctx.sendFn({
         endpoint: safeUrl.toString(),
         body: encrypted,
@@ -1041,7 +1275,7 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       if (fenced) {
         await db
           .from('web_push_subscriptions')
-          .update({ failure_count: (sub.failure_count ?? 0) + 1, updated_at: doneIso })
+          .update({ failure_count: (preCheck.latestSub.failure_count ?? 0) + 1, updated_at: doneIso })
           .eq('id', sub.id)
           .eq('generation', job.subscription_generation)
           .eq('status', 'active');

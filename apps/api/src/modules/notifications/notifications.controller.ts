@@ -26,7 +26,7 @@ import { WebPushService } from './web-push.service.js';
 
 @Controller('notifications')
 @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard)
-@RequireModule('catalog')
+@RequireModule('catalog', 'orders')
 export class NotificationsController {
   constructor(
     private readonly notifications: NotificationsService,

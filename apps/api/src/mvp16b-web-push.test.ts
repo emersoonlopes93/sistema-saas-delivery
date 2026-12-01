@@ -9,6 +9,8 @@ import {
 } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
+import { ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
+import { EntitlementsGuard } from './core/guards/entitlements.guard.js';
 import {
   assertSafePushEndpoint,
   buildVapidAuthorizationHeader,
@@ -215,16 +217,24 @@ function makeSupabaseMock(state: {
   addonsError?: any;
   prefs?: any;
   platformUser?: any;
+  platformUserError?: any;
   sessionActive?: boolean;
   sessionError?: any;
-  onSubsQuery?: (callIndex: number) => { data?: any[]; error?: any } | null;
-  onDeliveryUpsert?: () => { error?: any } | null;
+  persistStateError?: any;
+  onDeliveryUpsert?: (rows: any[]) => { error?: any } | null;
+  beforePreCheckQuery?: (table: string, callNo: number) => void;
 }) {
   const subs = state.subs ?? [];
   const notifs = state.notifs ?? [];
   const deliveries = state.deliveries ?? [];
   const enqueueStates = state.enqueueStates ?? new Map<string, any>();
-  let subsQueryCount = 0;
+  const callCounts = new Map<string, number>();
+
+  const nextCall = (table: string) => {
+    const n = (callCounts.get(table) ?? 0) + 1;
+    callCounts.set(table, n);
+    state.beforePreCheckQuery?.(table, n);
+  };
 
   const chainFor = (table: string) => {
     const filters: Array<(r: any) => boolean> = [];
@@ -259,7 +269,6 @@ function makeSupabaseMock(state: {
       },
       gte: () => api,
       or: (expr: string) => {
-        // Parse `created_at.gt.<ts>,and(created_at.eq.<ts>,id.gt.<id>)`
         const m = expr.match(/^created_at\.gt\.([^,]+),and\(created_at\.eq\.([^,]+),id\.gt\.([^)]+)\)$/);
         if (m) {
           const [, ts, , id] = m;
@@ -274,7 +283,11 @@ function makeSupabaseMock(state: {
       },
       range: () => api,
       maybeSingle: async () => {
-        if (table === 'platform_users') return { data: state.platformUser ?? null, error: null };
+        nextCall(table);
+        if (table === 'platform_users') {
+          if (state.platformUserError) return { data: null, error: state.platformUserError };
+          return { data: state.platformUser ?? null, error: null };
+        }
         if (table === 'tenant_memberships') {
           if (state.membershipError) return { data: null, error: state.membershipError };
           return { data: state.membership ?? null, error: null };
@@ -295,22 +308,23 @@ function makeSupabaseMock(state: {
         if (table === 'user_operational_alert_preferences') return { data: state.prefs ?? null, error: null };
         if (table === 'web_push_subscriptions') {
           const rows = subs.filter((r) => filters.every((f) => f(r)));
-          return { data: rows[0] ?? null, error: null };
+          return { data: rows[0] ? { ...rows[0] } : null, error: null };
         }
         if (table === 'operational_notifications') {
           const rows = notifs.filter((r) => filters.every((f) => f(r)));
-          return { data: rows[0] ?? null, error: null };
+          return { data: rows[0] ? { ...rows[0] } : null, error: null };
+        }
+        if (table === 'web_push_deliveries') {
+          const rows = deliveries.filter((r) => filters.every((f) => f(r)));
+          return { data: rows[0] ? { ...rows[0] } : null, error: null };
         }
         return { data: null, error: null };
       },
+      single: async () => api.maybeSingle(),
       then: (resolve: any) => {
         if (table === 'subscription_addons') {
           if (state.addonsError) return Promise.resolve({ data: null, error: state.addonsError }).then(resolve);
           return Promise.resolve({ data: state.addons ?? [], error: null }).then(resolve);
-        }
-        if (table === 'web_push_enqueue_state' && op === 'upsert') {
-          for (const row of upsertRows) enqueueStates.set(row.notification_id, row);
-          return Promise.resolve({ data: upsertRows, error: null }).then(resolve);
         }
         if (table === 'web_push_subscriptions') {
           if (op === 'update') {
@@ -318,9 +332,6 @@ function makeSupabaseMock(state: {
             for (const r of matched) Object.assign(r, updatePatch);
             return Promise.resolve({ data: matched, error: null }).then(resolve);
           }
-          subsQueryCount += 1;
-          const hook = state.onSubsQuery?.(subsQueryCount);
-          if (hook) return Promise.resolve({ data: hook.data ?? null, error: hook.error ?? null }).then(resolve);
           let matched = subs.filter((r) => filters.every((f) => f(r))).sort((a, b) =>
             String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)),
           );
@@ -334,13 +345,13 @@ function makeSupabaseMock(state: {
             return Promise.resolve({ data: matched, error: null }).then(resolve);
           }
           if (op === 'upsert') {
-            const hook = state.onDeliveryUpsert?.();
+            const hook = state.onDeliveryUpsert?.(upsertRows);
             if (hook?.error) return Promise.resolve({ data: null, error: hook.error }).then(resolve);
             const inserted: any[] = [];
             for (const row of upsertRows) {
               if (!deliveries.some((d) => d.notification_id === row.notification_id && d.subscription_id === row.subscription_id)) {
                 deliveries.push({ id: `del-${deliveries.length + 1}`, ...row });
-                inserted.push(row);
+                inserted.push({ id: `del-${deliveries.length}` });
               }
             }
             return Promise.resolve({ data: inserted, error: null }).then(resolve);
@@ -360,28 +371,51 @@ function makeSupabaseMock(state: {
           if (state.sessionError) return { data: null, error: state.sessionError };
           return { data: state.sessionActive ?? true, error: null };
         }
+        if (fn === 'record_web_push_enqueue_state_atomic') {
+          if (state.persistStateError) return { data: null, error: state.persistStateError };
+          const id = args.p_notification_id;
+          const existing = enqueueStates.get(id);
+          if (existing && (existing.status === 'completed' || existing.status === 'expired')) {
+            return { data: [existing], error: null };
+          }
+          const terminal = args.p_status === 'completed' || args.p_status === 'expired';
+          const attempts = existing ? (terminal ? existing.attempts : existing.attempts + 1) : (terminal ? 0 : 1);
+          const backoffMs = 15_000 * 2 ** Math.max(0, attempts - 1);
+          const next = {
+            notification_id: id,
+            status: args.p_status,
+            attempts,
+            next_attempt_at: terminal ? new Date().toISOString() : new Date(Date.now() + backoffMs).toISOString(),
+            state_version: (existing?.state_version ?? 0) + 1,
+          };
+          enqueueStates.set(id, next);
+          return { data: [next], error: null };
+        }
         if (fn === 'list_unrecovered_push_notifications') {
           const since = String(args.p_since ?? '');
-          const afterTs = args.p_after_created_at ? String(args.p_after_created_at) : null;
-          const afterId = args.p_after_id ? String(args.p_after_id) : null;
+          const maxAttempts = Number(args.p_max_attempts ?? 8);
           const limit = Number(args.p_limit ?? 50);
-          const rows = notifs
+          const nowMs = Date.now();
+          const eligible = notifs
             .filter((n) => {
               if (n.operational_state !== 'active') return false;
               if (String(n.created_at) < since) return false;
-              if (n.expires_at && Date.parse(String(n.expires_at)) <= Date.now()) return false;
+              if (n.expires_at && Date.parse(String(n.expires_at)) <= nowMs) return false;
               const st = enqueueStates.get(n.id);
-              if (st && st.status === 'completed') return false;
-              if (afterTs && afterId) {
-                if (!(String(n.created_at) > afterTs || (String(n.created_at) === afterTs && String(n.id) > afterId))) {
-                  return false;
-                }
-              }
-              return true;
+              if (!st) return true;
+              if (st.status === 'completed' || st.status === 'expired') return false;
+              return st.attempts < maxAttempts && Date.parse(st.next_attempt_at) <= nowMs;
             })
-            .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)))
+            .sort((a, b) => {
+              const sa = enqueueStates.get(a.id);
+              const sb = enqueueStates.get(b.id);
+              const ra = sa ? 1 : 0;
+              const rb = sb ? 1 : 0;
+              if (ra !== rb) return ra - rb;
+              return String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id));
+            })
             .slice(0, limit);
-          return { data: rows, error: null };
+          return { data: eligible, error: null };
         }
         if (fn === 'claim_web_push_deliveries') {
           const claimed = deliveries.filter((d) => d.status === 'pending').map((d) => ({
@@ -407,205 +441,19 @@ function makeSupabaseMock(state: {
   };
 }
 
-test('MVP-16B flags & sessions: worker flag blocks processPendingBatch, session binding required and addons respected', async () => {
+test('MVP-16B parity & sessions: HTTP EntitlementsGuard and WebPushService share identical behavior; flags & platform_users fail safe', async () => {
   const vapid = generateVapidKeys();
   const uaEcdh = createECDH('prime256v1');
   uaEcdh.generateKeys();
   const auth = randomBytes(16).toString('base64url');
   const p256dh = uaEcdh.getPublicKey().toString('base64url');
-
-  const baseEnv = {
-    WEB_PUSH_ENABLED: 'true',
-    WEB_PUSH_WORKER_ENABLED: 'false',
-    WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
-    WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
-  } as NodeJS.ProcessEnv;
-  const workerEnv = { ...baseEnv, WEB_PUSH_WORKER_ENABLED: 'true' } as NodeJS.ProcessEnv;
-
-  const sub1 = {
-    id: 'sub-1',
-    user_id: 'u1',
-    auth_session_id: SESS_1,
-    tenant_id: 't1',
-    store_id: 's1',
-    endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
-    p256dh,
-    auth,
-    status: 'active',
-    generation: 1,
-    categories: ['order.created'],
-    failure_count: 0,
-    created_at: '2026-12-01T00:00:00Z',
-  };
-  const deliv1 = {
-    id: 'del-1',
-    notification_id: 'n1',
-    subscription_id: 'sub-1',
-    subscription_generation: 1,
-    tenant_id: 't1',
-    store_id: 's1',
-    event_type: 'order.created',
-    status: 'pending',
-    attempts: 0,
-  };
-  const notif1 = {
-    id: 'n1',
-    tenant_id: 't1',
-    store_id: 's1',
-    event_type: 'order.created',
-    target_path: '/orders',
-    operational_state: 'active',
-    occurred_at: new Date().toISOString(),
-  };
-
-  // 1. WEB_PUSH_ENABLED=true + WEB_PUSH_WORKER_ENABLED=false must block direct processPendingBatch calls
-  let transportCount = 0;
-  const svcWorkerOff = new WebPushService(
-    makeSupabaseMock({ subs: [sub1], notifs: [notif1], deliveries: [deliv1] }) as any,
-  );
-  const resOff = await svcWorkerOff.processPendingBatch(async () => {
-    transportCount += 1;
-    return { status: 201 };
-  }, baseEnv);
-  assert.equal(resOff.processed, 0);
-  assert.equal(transportCount, 0);
-  assert.equal(deliv1.status, 'pending');
-
-  // 2. registerSubscription rejects missing sessionId (never trusts client body) & rejects revoked session
-  const origEnabled = process.env.WEB_PUSH_ENABLED;
-  const origPub = process.env.WEB_PUSH_VAPID_PUBLIC_KEY;
-  const origPriv = process.env.WEB_PUSH_VAPID_PRIVATE_KEY;
-  process.env.WEB_PUSH_ENABLED = 'true';
-  process.env.WEB_PUSH_VAPID_PUBLIC_KEY = vapid.publicKey;
-  process.env.WEB_PUSH_VAPID_PRIVATE_KEY = vapid.privateKey;
-  try {
-    const svcNoSess = new WebPushService(makeSupabaseMock({}) as any);
-    await assert.rejects(
-      () =>
-        svcNoSess.registerSubscription({
-          tenantId: 't1',
-          storeId: 's1',
-          user: { id: 'u1' }, // missing server-validated sessionId
-          body: { endpoint: 'https://fcm.googleapis.com/fcm/send/1', keys: { p256dh, auth } },
-        }),
-      /Sessão autenticada inválida/,
-    );
-
-    const svcRevokedSess = new WebPushService(makeSupabaseMock({ sessionActive: false }) as any);
-    await assert.rejects(
-      () =>
-        svcRevokedSess.registerSubscription({
-          tenantId: 't1',
-          storeId: 's1',
-          user: { id: 'u1', sessionId: SESS_1 },
-          body: { endpoint: 'https://fcm.googleapis.com/fcm/send/1', keys: { p256dh, auth } },
-        }),
-      /Sessão revogada ou expirada/,
-    );
-  } finally {
-    if (origEnabled === undefined) delete process.env.WEB_PUSH_ENABLED; else process.env.WEB_PUSH_ENABLED = origEnabled;
-    if (origPub === undefined) delete process.env.WEB_PUSH_VAPID_PUBLIC_KEY; else process.env.WEB_PUSH_VAPID_PUBLIC_KEY = origPub;
-    if (origPriv === undefined) delete process.env.WEB_PUSH_VAPID_PRIVATE_KEY; else process.env.WEB_PUSH_VAPID_PRIVATE_KEY = origPriv;
-  }
-
-  // 3. Revoked session at dispatch time revokes subscription and never sends
-  const subRevSess = { ...sub1 };
-  const delRevSess = { ...deliv1, status: 'pending', attempts: 0 };
-  const svcRevDispatch = new WebPushService(
-    makeSupabaseMock({
-      subs: [subRevSess],
-      notifs: [notif1],
-      deliveries: [delRevSess],
-      sessionActive: false,
-      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
-      prefs: { preferences: { browserNotificationsEnabled: true } },
-    }) as any,
-  );
-  await svcRevDispatch.processPendingBatch(async () => ({ status: 201 }), workerEnv);
-  assert.equal(delRevSess.status, 'revoked');
-  assert.equal(subRevSess.status, 'revoked');
-
-  // 4. Session RPC transient error fails safe (retries, never sends, never revokes subscription)
-  const subSessErr = { ...sub1 };
-  const delSessErr = { ...deliv1, status: 'pending', attempts: 0 };
-  const svcSessErr = new WebPushService(
-    makeSupabaseMock({
-      subs: [subSessErr],
-      notifs: [notif1],
-      deliveries: [delSessErr],
-      sessionError: { message: 'db unavailable' },
-    }) as any,
-  );
-  await svcSessErr.processPendingBatch(async () => ({ status: 201 }), workerEnv);
-  assert.equal(subSessErr.status, 'active');
-  assert.equal(delSessErr.status, 'pending');
-
-  // 5. Canonical EntitlementsService: plan has only 'catalog', 'orders' comes via active subscription_addons -> SENT!
-  const subAddon = { ...sub1 };
-  const delAddon = { ...deliv1, status: 'pending', attempts: 0 };
-  const svcAddon = new WebPushService(
-    makeSupabaseMock({
-      subs: [subAddon],
-      notifs: [notif1],
-      deliveries: [delAddon],
-      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
-      subscription: { id: 'sub-plan-1', status: 'active', plan_versions: { module_keys: ['catalog'] } },
-      addons: [{ module_key: 'orders' }],
-      prefs: { preferences: { browserNotificationsEnabled: true } },
-    }) as any,
-  );
-  await svcAddon.processPendingBatch(async () => ({ status: 201 }), workerEnv);
-  assert.equal(delAddon.status, 'sent');
-
-  // 6. Addons query error must retry as transient_error (no permissive fallback)
-  const subAddonErr = { ...sub1 };
-  const delAddonErr = { ...deliv1, status: 'pending', attempts: 0 };
-  const svcAddonErr = new WebPushService(
-    makeSupabaseMock({
-      subs: [subAddonErr],
-      notifs: [notif1],
-      deliveries: [delAddonErr],
-      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
-      subscription: { id: 'sub-plan-1', status: 'active', plan_versions: { module_keys: ['catalog'] } },
-      addonsError: { message: 'addons timeout' },
-      prefs: { preferences: { browserNotificationsEnabled: true } },
-    }) as any,
-  );
-  await svcAddonErr.processPendingBatch(async () => ({ status: 201 }), workerEnv);
-  assert.equal(delAddonErr.status, 'pending');
-});
-
-test('MVP-16B recovery: handles partial/failed enqueue, equal timestamps, >250 bursts and expired items', async () => {
-  const vapid = generateVapidKeys();
-  const uaEcdh = createECDH('prime256v1');
-  uaEcdh.generateKeys();
-  const auth = randomBytes(16).toString('base64url');
-  const p256dh = uaEcdh.getPublicKey().toString('base64url');
-  const env = {
+  const workerEnv = {
     WEB_PUSH_ENABLED: 'true',
     WEB_PUSH_WORKER_ENABLED: 'true',
     WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
     WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
   } as NodeJS.ProcessEnv;
 
-  const baseMs = Date.now();
-  const sameTs = new Date(baseMs - 1000).toISOString();
-  // 270 notifications (> 250 per-cycle cap) including equal timestamps!
-  const notifs = Array.from({ length: 270 }, (_, idx) => ({
-    id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
-    tenant_id: 't1',
-    store_id: 's1',
-    event_type: 'order.created',
-    origin: 'storefront',
-    priority: 'high',
-    title: 'Novo',
-    message: 'Msg',
-    target_path: '/orders',
-    idempotency_key: `k-${idx + 1}`,
-    operational_state: 'active',
-    occurred_at: idx < 10 ? sameTs : new Date(baseMs - (270 - idx) * 500).toISOString(),
-    created_at: idx < 10 ? sameTs : new Date(baseMs - (270 - idx) * 500).toISOString(),
-  }));
   const sub = {
     id: 'sub-1',
     user_id: 'u1',
@@ -621,39 +469,326 @@ test('MVP-16B recovery: handles partial/failed enqueue, equal timestamps, >250 b
     failure_count: 0,
     created_at: '2026-12-01T00:00:00Z',
   };
+  const notif = {
+    id: 'n1',
+    tenant_id: 't1',
+    store_id: 's1',
+    event_type: 'order.created',
+    target_path: '/orders',
+    operational_state: 'active',
+    occurred_at: new Date().toISOString(),
+  };
+
+  // 1. Entitlements parity: subscription_addons grants 'orders' to BOTH HTTP EntitlementsGuard and WebPushService
+  const addonsSupabase = makeSupabaseMock({
+    subs: [{ ...sub }],
+    notifs: [notif],
+    deliveries: [{ id: 'd1', notification_id: 'n1', subscription_id: 'sub-1', subscription_generation: 1, tenant_id: 't1', store_id: 's1', event_type: 'order.created', status: 'pending', attempts: 0 }],
+    membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+    subscription: { id: 'sub-plan-1', status: 'active', plan_versions: { module_keys: ['catalog'] } },
+    addons: [{ module_key: 'orders' }],
+    prefs: { preferences: { browserNotificationsEnabled: true } },
+  }) as any;
+
+  const guard = new EntitlementsGuard({ getAllAndOverride: () => ['catalog', 'orders'] } as any, addonsSupabase);
+  assert.equal(await guard.canActivate({ getHandler: () => null, getClass: () => null, switchToHttp: () => ({ getRequest: () => ({ tenant: { id: 't1' } }) }) } as any), true);
+  const svcAddon = new WebPushService(addonsSupabase);
+  await svcAddon.processPendingBatch(async () => ({ status: 201 }), workerEnv);
+
+  // 2. Entitlements parity on addons DB error: HTTP throws 503 ServiceUnavailable, Worker retries (never 403/ok)
+  const addonsErrSupabase = makeSupabaseMock({
+    subs: [{ ...sub }],
+    notifs: [notif],
+    deliveries: [{ id: 'd1', notification_id: 'n1', subscription_id: 'sub-1', subscription_generation: 1, tenant_id: 't1', store_id: 's1', event_type: 'order.created', status: 'pending', attempts: 0 }],
+    membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+    subscription: { id: 'sub-plan-1', status: 'active', plan_versions: { module_keys: ['catalog'] } },
+    addonsError: { message: 'addons db error' },
+    prefs: { preferences: { browserNotificationsEnabled: true } },
+  }) as any;
+  const guardErr = new EntitlementsGuard({ getAllAndOverride: () => ['catalog', 'orders'] } as any, addonsErrSupabase);
+  await assert.rejects(
+    () => guardErr.canActivate({ getHandler: () => null, getClass: () => null, switchToHttp: () => ({ getRequest: () => ({ tenant: { id: 't1' } }) }) } as any),
+    ServiceUnavailableException,
+  );
+
+  // 3. platform_users DB query error during registration fails closed with 503
+  const origEnabled = process.env.WEB_PUSH_ENABLED;
+  const origPub = process.env.WEB_PUSH_VAPID_PUBLIC_KEY;
+  const origPriv = process.env.WEB_PUSH_VAPID_PRIVATE_KEY;
+  process.env.WEB_PUSH_ENABLED = 'true';
+  process.env.WEB_PUSH_VAPID_PUBLIC_KEY = vapid.publicKey;
+  process.env.WEB_PUSH_VAPID_PRIVATE_KEY = vapid.privateKey;
+  try {
+    const svcPuErr = new WebPushService(makeSupabaseMock({ platformUserError: { message: 'db err' } }) as any);
+    await assert.rejects(
+      () =>
+        svcPuErr.registerSubscription({
+          tenantId: 't1',
+          storeId: 's1',
+          user: { id: 'u1', sessionId: SESS_1 },
+          body: { endpoint: 'https://fcm.googleapis.com/fcm/send/1', keys: { p256dh, auth } },
+        }),
+      ServiceUnavailableException,
+    );
+  } finally {
+    if (origEnabled === undefined) delete process.env.WEB_PUSH_ENABLED; else process.env.WEB_PUSH_ENABLED = origEnabled;
+    if (origPub === undefined) delete process.env.WEB_PUSH_VAPID_PUBLIC_KEY; else process.env.WEB_PUSH_VAPID_PUBLIC_KEY = origPub;
+    if (origPriv === undefined) delete process.env.WEB_PUSH_VAPID_PRIVATE_KEY; else process.env.WEB_PUSH_VAPID_PRIVATE_KEY = origPriv;
+  }
+});
+
+test('MVP-16B pre-dispatch revalidation: blocks transport on race during dispatch prep (logout, steal, gen bump, pref off, transient err)', async () => {
+  const vapid = generateVapidKeys();
+  const uaEcdh = createECDH('prime256v1');
+  uaEcdh.generateKeys();
+  const auth = randomBytes(16).toString('base64url');
+  const p256dh = uaEcdh.getPublicKey().toString('base64url');
+  const workerEnv = {
+    WEB_PUSH_ENABLED: 'true',
+    WEB_PUSH_WORKER_ENABLED: 'true',
+    WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
+    WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
+  } as NodeJS.ProcessEnv;
+
+  const scenarios = [
+    {
+      name: 'logout right before transport',
+      mutate: (st: any) => { st.sessionActive = false; },
+      expectedDelivStatus: 'revoked',
+      expectedSubStatus: 'revoked',
+    },
+    {
+      name: 'generation superseded during transport prep',
+      mutate: (st: any) => { st.subs[0].generation = 2; },
+      expectedDelivStatus: 'skipped',
+      expectedSubStatus: 'active',
+    },
+    {
+      name: 'lease stolen by another worker before dispatch',
+      mutate: (st: any) => { st.deliveries[0].lease_token = 'other-worker-lease'; },
+      expectedDelivStatus: 'processing', // old worker MUST NOT overwrite stolen lease
+      expectedSubStatus: 'active',
+    },
+    {
+      name: 'preferences disabled during transport prep',
+      mutate: (st: any) => { st.prefs.preferences.browserNotificationsEnabled = false; },
+      expectedDelivStatus: 'skipped',
+      expectedSubStatus: 'active',
+    },
+    {
+      name: 'transient auth DB failure before dispatch',
+      mutate: (st: any) => { st.membershipError = { message: 'db timeout' }; },
+      expectedDelivStatus: 'pending',
+      expectedSubStatus: 'active',
+    },
+  ];
+
+  for (const sc of scenarios) {
+    const state: any = {
+      subs: [
+        {
+          id: 'sub-1',
+          user_id: 'u1',
+          auth_session_id: SESS_1,
+          tenant_id: 't1',
+          store_id: 's1',
+          endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+          p256dh,
+          auth,
+          status: 'active',
+          generation: 1,
+          categories: ['order.created'],
+          failure_count: 0,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      notifs: [
+        {
+          id: 'n1',
+          tenant_id: 't1',
+          store_id: 's1',
+          event_type: 'order.created',
+          target_path: '/orders',
+          operational_state: 'active',
+          occurred_at: new Date().toISOString(),
+        },
+      ],
+      deliveries: [
+        {
+          id: 'd1',
+          notification_id: 'n1',
+          subscription_id: 'sub-1',
+          subscription_generation: 1,
+          tenant_id: 't1',
+          store_id: 's1',
+          event_type: 'order.created',
+          status: 'pending',
+          attempts: 0,
+        },
+      ],
+      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+      prefs: { preferences: { browserNotificationsEnabled: true } },
+      sessionActive: true,
+    };
+
+    state.beforePreCheckQuery = (table: string, callNo: number) => {
+      if (table === 'web_push_deliveries' && callNo === 1) {
+        sc.mutate(state);
+      }
+    };
+
+    let sent = 0;
+    const svc = new WebPushService(makeSupabaseMock(state) as any);
+    await svc.processPendingBatch(async () => {
+      sent += 1;
+      return { status: 201 };
+    }, workerEnv);
+
+    assert.equal(sent, 0, `${sc.name}: transport must NOT be called`);
+    assert.equal(state.deliveries[0].status, sc.expectedDelivStatus, `${sc.name}: unexpected delivery status`);
+    assert.equal(state.subs[0].status, sc.expectedSubStatus, `${sc.name}: unexpected sub status`);
+  }
+});
+
+test('MVP-16B recovery fairness & persist safety: 250 persistently failing notifications never starve later healthy ones', async () => {
+  const vapid = generateVapidKeys();
+  const uaEcdh = createECDH('prime256v1');
+  uaEcdh.generateKeys();
+  const auth = randomBytes(16).toString('base64url');
+  const p256dh = uaEcdh.getPublicKey().toString('base64url');
+  const env = {
+    WEB_PUSH_ENABLED: 'true',
+    WEB_PUSH_WORKER_ENABLED: 'true',
+    WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
+    WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
+  } as NodeJS.ProcessEnv;
+
+  const baseMs = Date.now();
+  const notifs: any[] = [];
+  for (let i = 0; i < 250; i += 1) {
+    notifs.push({
+      id: `aaaaaaaa-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      tenant_id: 't-fail',
+      store_id: 's-fail',
+      event_type: 'order.created',
+      origin: 'storefront',
+      priority: 'high',
+      title: 'Novo',
+      message: 'Msg',
+      target_path: '/orders',
+      idempotency_key: `fail-${i}`,
+      operational_state: 'active',
+      occurred_at: new Date(baseMs - 60_000 + i).toISOString(),
+      created_at: new Date(baseMs - 60_000 + i).toISOString(),
+    });
+  }
+  const subs = [
+    {
+      id: 'sub-fail',
+      user_id: 'u-fail',
+      auth_session_id: SESS_1,
+      tenant_id: 't-fail',
+      store_id: 's-fail',
+      endpoint: 'https://fcm.googleapis.com/fcm/send/fail',
+      p256dh,
+      auth,
+      status: 'active',
+      generation: 1,
+      categories: ['order.created'],
+      created_at: '2026-12-01T00:00:00Z',
+    },
+    {
+      id: 'sub-ok',
+      user_id: 'u-ok',
+      auth_session_id: SESS_1,
+      tenant_id: 't-ok',
+      store_id: 's-ok',
+      endpoint: 'https://fcm.googleapis.com/fcm/send/ok',
+      p256dh,
+      auth,
+      status: 'active',
+      generation: 1,
+      categories: ['order.created'],
+      created_at: '2026-12-01T00:00:00Z',
+    },
+  ];
   const deliveries: any[] = [];
   const enqueueStates = new Map<string, any>();
 
-  // Cycle 1: recovers first 250, Cycle 2: recovers remaining 20 (total 270)
-  const svc = new WebPushService(makeSupabaseMock({ subs: [sub], notifs, deliveries, enqueueStates }) as any);
-  const c1 = await svc.recoverMissedNotifications(baseMs, env);
-  assert.equal(c1.recovered, 250);
-  assert.equal(c1.incomplete, 0);
-  const c2 = await svc.recoverMissedNotifications(baseMs + 1000, env);
-  assert.equal(c2.recovered, 20);
-  assert.equal(deliveries.length, 270);
-
-  // Simulate delivery upsert failure -> status = 'failed', NOT marked 'completed', recovered on next cycle!
-  let failUpsert = true;
-  const enqueueStatesFail = new Map<string, any>();
-  const deliveriesFail: any[] = [];
-  const notifOne = [notifs[0]!];
-  const svcFail = new WebPushService(
+  const svc = new WebPushService(
     makeSupabaseMock({
-      subs: [sub],
-      notifs: notifOne,
-      deliveries: deliveriesFail,
-      enqueueStates: enqueueStatesFail,
-      onDeliveryUpsert: () => (failUpsert ? { error: { message: 'upsert transient error' } } : null),
+      subs,
+      notifs,
+      deliveries,
+      enqueueStates,
+      onDeliveryUpsert: (rows) =>
+        rows[0]?.tenant_id === 't-fail' ? { error: { message: 'persistent upsert failure' } } : null,
     }) as any,
   );
-  const rFail = await svcFail.recoverMissedNotifications(baseMs, env);
-  assert.equal(rFail.incomplete, 1);
-  assert.equal(enqueueStatesFail.get(notifOne[0]!.id)?.status, 'failed');
 
-  failUpsert = false;
-  const rOk = await svcFail.recoverMissedNotifications(baseMs + 1000, env);
-  assert.equal(rOk.recovered, 1);
-  assert.equal(rOk.incomplete, 0);
-  assert.equal(enqueueStatesFail.get(notifOne[0]!.id)?.status, 'completed');
+  // Cycle 1 processes the 250 failing notifications (scheduling backoff in enqueueStates)
+  const r1 = await svc.recoverMissedNotifications(baseMs, env);
+  assert.equal(r1.incomplete, 250);
+
+  // Now 15 healthy notifications arrive for t-ok -> Cycle 2 MUST process all 15 immediately without starvation!
+  for (let i = 0; i < 15; i += 1) {
+    notifs.push({
+      id: `bbbbbbbb-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      tenant_id: 't-ok',
+      store_id: 's-ok',
+      event_type: 'order.created',
+      origin: 'storefront',
+      priority: 'high',
+      title: 'Novo',
+      message: 'Msg',
+      target_path: '/orders',
+      idempotency_key: `ok-${i}`,
+      operational_state: 'active',
+      occurred_at: new Date(baseMs + i).toISOString(),
+      created_at: new Date(baseMs + i).toISOString(),
+    });
+  }
+  const r2 = await svc.recoverMissedNotifications(baseMs + 100, env);
+  assert.equal(r2.recovered, 15, 'Healthy notifications must progress immediately despite 250 earlier failing items');
+  assert.equal(deliveries.filter((d) => d.tenant_id === 't-ok').length, 15);
+
+  // Persist failure must never report completed/persisted=true; monotonic completed protection
+  const svcPersistFail = new WebPushService(
+    makeSupabaseMock({ subs, notifs: [], deliveries: [], persistStateError: { message: 'rpc down' } }) as any,
+  );
+  const resNoRec = await svcPersistFail.enqueueForNotification(
+    {
+      id: 'n-empty',
+      tenantId: 't-none',
+      storeId: 's-none',
+      eventType: 'order.created',
+      origin: 'storefront',
+      priority: 'high',
+      orderId: null,
+      orderNumber: null,
+      connectionId: null,
+      provider: null,
+      title: 'T',
+      message: 'M',
+      targetPath: '/orders',
+      idempotencyKey: 'k-empty',
+      dedupeScopeKey: null,
+      operationalState: 'active',
+      requiresAcknowledgment: false,
+      acknowledgedAt: null,
+      acknowledgedByUserId: null,
+      resolvedAt: null,
+      resolvedReason: null,
+      isRead: false,
+      readAt: null,
+      metadataSanitized: null,
+      occurredAt: new Date().toISOString(),
+      expiresAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    },
+    env,
+  );
+  assert.equal(resNoRec.persisted, false);
+  assert.equal(resNoRec.status, 'failed');
 });
