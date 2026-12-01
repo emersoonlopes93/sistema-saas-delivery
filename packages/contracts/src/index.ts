@@ -33,3 +33,4 @@ export * from './nine9food-financial-hardening.js';
 export * from './financial-center.js';
 export * from './assisted-catalog-edit.js';
 export * from './release-report.js';
+export * from './whitelabel-portal.js';
