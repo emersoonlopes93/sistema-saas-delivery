@@ -1,0 +1,694 @@
+#!/usr/bin/env node
+'use strict';
+// MVP-16D Visual, Functional, White-label, PWA, SSR & Consumer Portal E2E Verification (Playwright Chromium).
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { chromium } = require('@playwright/test');
+
+const root = path.resolve(__dirname, '..');
+
+function makeSolidPng(width, height, r = 200, g = 75, b = 49) {
+  // Minimal valid RGBA PNG generator using zlib.deflateSync (zero external deps)
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 'ascii');
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6; // RGBA
+  const rowSize = 1 + width * 4;
+  const raw = Buffer.alloc(rowSize * height);
+  for (let y = 0; y < height; y++) {
+    const off = y * rowSize;
+    raw[off] = 0;
+    for (let x = 0; x < width; x++) {
+      const px = off + 1 + x * 4;
+      raw[px] = r;
+      raw[px + 1] = g;
+      raw[px + 2] = b;
+      raw[px + 3] = 255;
+    }
+  }
+  const idat = zlib.deflateSync(raw);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', idat),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+async function startNextApp(appDir, port, extraEnv = {}) {
+  const nextBin = path.join(root, 'apps', appDir, 'node_modules/next/dist/bin/next');
+  const child = spawn(process.execPath, [nextBin, 'start', '-p', String(port), '-H', '127.0.0.1'], {
+    cwd: path.join(root, 'apps', appDir),
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      NEXT_PUBLIC_API_URL: 'http://127.0.0.1:4199/api',
+      NEXT_PUBLIC_STOREFRONT_URL: `http://127.0.0.1:${port}`,
+      NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:4198',
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'browser-test-key',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: '',
+      ...extraEnv,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let stderr = '';
+  child.stderr.on('data', (c) => (stderr += c.toString()));
+  const baseUrl = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const res = await fetch(`${baseUrl}/api/health`, { redirect: 'manual', signal: AbortSignal.timeout(1000) });
+      if (res.status > 0) return { baseUrl, stop: () => child.kill('SIGTERM') };
+    } catch {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  child.kill('SIGTERM');
+  throw new Error(`Timed out starting ${appDir} on ${baseUrl}: ${stderr.slice(-500)}`);
+}
+
+async function main() {
+  const argIdx = process.argv.indexOf('--screenshot-dir');
+  const screenshotDir =
+    argIdx !== -1 && process.argv[argIdx + 1]
+      ? path.resolve(process.argv[argIdx + 1])
+      : path.join(os.tmpdir(), 'pedehub-mvp16d-screenshots');
+  fs.mkdirSync(screenshotDir, { recursive: true });
+
+  // Tall 360x720 portrait PNG specifically to verify .detail-image never distorts or crops!
+  const portraitPng = makeSolidPng(360, 720, 185, 28, 28);
+  const squarePng = makeSolidPng(256, 256, 30, 58, 138);
+  const coverPng = makeSolidPng(960, 320, 24, 48, 36);
+
+  const STORES = {
+    'kigula-delivery/kigula-delivery': {
+      store: {
+        id: 'aaaa1111-0000-4000-8000-000000000001',
+        name: 'Kigula Burger',
+        slug: 'kigula-delivery',
+        businessName: 'Kigula Alimentos',
+        tenantSlug: 'kigula-delivery',
+        phone: '11999990001',
+        addressSummary: 'Av. Brasil, 500 · Centro · São Paulo/SP',
+      },
+      branding: {
+        displayName: 'Kigula Burger',
+        description: 'Burgers artesanais na brasa com entrega rápida.',
+        primaryColor: '#b91c1c',
+        accentColor: '#1e3a8a',
+        backgroundColor: '#faf7f2',
+        surfaceColor: '#ffffff',
+        textColor: '#171411',
+        logoUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/logo.png',
+        coverUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/cover.png',
+        appIconUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/icon.png',
+        appIconMime: 'image/png',
+        shareImageUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/cover.png',
+        hasCustomBranding: true,
+        updatedAt: '2026-12-01T12:00:00.000Z',
+      },
+    },
+    'xeque-mate/matriz': {
+      store: {
+        id: 'bbbb2222-0000-4000-8000-000000000002',
+        name: 'Xeque Mate Pizzaria',
+        slug: 'matriz',
+        businessName: 'Xeque Mate LTDA',
+        tenantSlug: 'xeque-mate',
+        phone: '11988880002',
+        addressSummary: 'Rua das Flores, 120 · Jardins · São Paulo/SP',
+      },
+      branding: {
+        displayName: 'Xeque Mate Pizzaria',
+        description: 'Pizzas napolitanas fermentação 48h.',
+        primaryColor: '#047857',
+        accentColor: '#0f172a',
+        backgroundColor: '#f0fdf4',
+        surfaceColor: '#ffffff',
+        textColor: '#0f172a',
+        logoUrl: null,
+        coverUrl: null,
+        appIconUrl: null,
+        appIconMime: null,
+        shareImageUrl: null,
+        hasCustomBranding: true,
+        updatedAt: '2026-12-01T12:00:00.000Z',
+      },
+    },
+    'sem-marca/unidade-1': {
+      store: {
+        id: 'cccc3333-0000-4000-8000-000000000003',
+        name: 'Unidade Padrão',
+        slug: 'unidade-1',
+        businessName: 'Sem Marca',
+        tenantSlug: 'sem-marca',
+        phone: null,
+        addressSummary: null,
+      },
+      branding: {
+        displayName: 'Unidade Padrão',
+        description: null,
+        primaryColor: '#c84b31',
+        accentColor: '#1f513f',
+        backgroundColor: '#f7f4ef',
+        surfaceColor: '#ffffff',
+        textColor: '#171411',
+        logoUrl: null,
+        coverUrl: null,
+        appIconUrl: null,
+        appIconMime: null,
+        shareImageUrl: null,
+        hasCustomBranding: false,
+        updatedAt: null,
+      },
+    },
+  };
+
+  const CAT_ID = '11111111-1111-4111-8111-111111111111';
+  const PROD_A = '22222222-2222-4222-8222-222222222221';
+  const PROD_B = '22222222-2222-4222-8222-222222222222';
+  const VAR_A = '33333333-3333-4333-8333-333333333331';
+  const OPT_A = '44444444-4444-4444-8444-444444444441';
+  const ORDER_TOKEN = '55555555-5555-4555-8555-555555555551';
+  const ORDER_ID = '66666666-6666-4666-8666-666666666661';
+
+  const consumerProfile = {
+    id: 'ca-e2e-1',
+    fullName: 'Ana Consumidora',
+    email: 'ana@cliente.test',
+    phone: '11999991234',
+    phoneVerified: true,
+    emailVerified: true,
+    marketingOptIn: true,
+    whatsappOptIn: false,
+    pushOptIn: false,
+    privacyAcceptedAt: '2026-12-01T12:00:00.000Z',
+    createdAt: '2026-12-01T12:00:00.000Z',
+  };
+
+  const apiStub = http.createServer((req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    const url = new URL(req.url || '/', 'http://127.0.0.1:4199');
+    if (url.pathname.startsWith('/storage/v1/object/public/store-branding/')) {
+      res.setHeader('Content-Type', 'image/png');
+      if (url.pathname.endsWith('portrait.png')) return res.end(portraitPng);
+      if (url.pathname.endsWith('cover.png')) return res.end(coverPng);
+      return res.end(squarePng);
+    }
+
+    let bodyRaw = '';
+    req.on('data', (chunk) => (bodyRaw += chunk));
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      const menuMatch = /^\/api\/public\/menu\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
+      if (menuMatch) {
+        const key = `${decodeURIComponent(menuMatch[1])}/${decodeURIComponent(menuMatch[2])}`;
+        const sub = menuMatch[3] || '';
+        const storeEntry = STORES[key];
+        if (!storeEntry) {
+          res.statusCode = 404;
+          return res.end(JSON.stringify({ message: 'Loja indisponível' }));
+        }
+        if (sub === '/branding') {
+          return res.end(JSON.stringify(storeEntry));
+        }
+        if (sub === '' || sub === '/') {
+          return res.end(
+            JSON.stringify({
+              store: storeEntry.store,
+              branding: storeEntry.branding,
+              categories: [{ id: CAT_ID, name: 'Burgers na Brasa', description: 'Feitos na hora' }],
+              products: [
+                {
+                  id: PROD_A,
+                  name: 'X-Bacon Duplo',
+                  description: 'Dois blends de 160g, cheddar e bacon crocante.',
+                  categoryId: CAT_ID,
+                  available: true,
+                  minPriceCents: 3490,
+                  imageUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/portrait.png',
+                },
+                {
+                  id: PROD_B,
+                  name: 'Combo Clássico Esgotado',
+                  description: 'Temporariamente indisponível nesta unidade.',
+                  categoryId: CAT_ID,
+                  available: false,
+                  minPriceCents: null,
+                  imageUrl: null,
+                },
+              ],
+              nextOffset: null,
+            }),
+          );
+        }
+        if (sub === `/products/${PROD_A}`) {
+          return res.end(
+            JSON.stringify({
+              id: PROD_A,
+              name: 'X-Bacon Duplo',
+              description: 'Dois blends de 160g, cheddar e bacon crocante.',
+              imageUrl: 'http://127.0.0.1:4199/storage/v1/object/public/store-branding/a/portrait.png',
+              variants: [{ id: VAR_A, name: 'Individual', priceCents: 3490 }],
+              groups: [
+                {
+                  id: 'g1',
+                  name: 'Adicionais',
+                  description: null,
+                  min: 0,
+                  max: 2,
+                  free: 0,
+                  maxPerOption: 2,
+                  options: [{ id: OPT_A, name: 'Extra Cheddar', description: null, priceCents: 400, max: 2 }],
+                },
+              ],
+            }),
+          );
+        }
+        if (sub === `/products/${PROD_A}/price`) {
+          const parsed = JSON.parse(bodyRaw || '{}');
+          const extras = (parsed.selections || []).reduce((n, s) => n + s.quantity * 400, 0);
+          return res.end(JSON.stringify({ baseCents: 3490, extrasCents: extras, totalCents: 3490 + extras }));
+        }
+        if (sub === '/checkout') {
+          return res.end(
+            JSON.stringify({
+              deliveryEnabled: true,
+              pickupEnabled: true,
+              payments: { cash: true, card: true, pix: true },
+              onlinePixEnabled: false,
+              zones: [{ id: 'z1', name: 'Centro', fee_cents: 600 }],
+              operating: {
+                status: 'open',
+                reason: 'scheduled_open',
+                manualOverride: 'none',
+                manualOverrideUntil: null,
+                isPaused: false,
+                pauseReason: null,
+                pauseUntil: null,
+                scheduleEnforced: true,
+                deliveryOutsideHoursPolicy: 'reject',
+                pickupOutsideHoursPolicy: 'reject',
+                nextOpeningAt: null,
+              },
+            }),
+          );
+        }
+        if (sub === '/orders' && req.method === 'POST') {
+          return res.end(
+            JSON.stringify({
+              id: ORDER_ID,
+              publicToken: ORDER_TOKEN,
+              orderNumber: 201,
+              subtotalCents: 3490,
+              discountCents: 0,
+              totalCents: 3490,
+              deliveryFeeCents: 0,
+              operationalStatus: 'pending',
+              paymentStatus: 'pending',
+            }),
+          );
+        }
+      }
+
+      if (url.pathname === '/api/public/customer-auth/login' && req.method === 'POST') {
+        return res.end(
+          JSON.stringify({
+            accessToken: 'consumer.jwt.e2e',
+            refreshToken: 'consumer.refresh.e2e',
+            expiresAt: Math.floor(Date.now() / 1000) + 3600,
+            consumer: consumerProfile,
+          }),
+        );
+      }
+
+      if (url.pathname.startsWith('/api/customer-portal/')) {
+        if (req.headers.authorization !== 'Bearer consumer.jwt.e2e') {
+          res.statusCode = 401;
+          return res.end(JSON.stringify({ message: 'Unauthorized' }));
+        }
+        if (url.pathname === '/api/customer-portal/me') {
+          return res.end(JSON.stringify(consumerProfile));
+        }
+        if (url.pathname === '/api/customer-portal/addresses') {
+          return res.end(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'addr-1',
+                  label: 'Casa',
+                  zipCode: '01310100',
+                  street: 'Av. Paulista',
+                  number: '1000',
+                  complement: 'Apto 12',
+                  neighborhood: 'Bela Vista',
+                  city: 'São Paulo',
+                  state: 'SP',
+                  isDefault: true,
+                },
+              ],
+            }),
+          );
+        }
+        if (url.pathname.endsWith('/favorites')) {
+          return res.end(JSON.stringify({ items: [{ productId: PROD_A, name: 'X-Bacon Duplo', available: true, minPriceCents: 3490 }] }));
+        }
+        if (url.pathname.endsWith('/orders')) {
+          return res.end(
+            JSON.stringify({
+              activeOrders: [],
+              historyOrders: [
+                {
+                  id: ORDER_ID,
+                  publicToken: ORDER_TOKEN,
+                  orderNumber: 201,
+                  fulfillmentType: 'pickup',
+                  totalCents: 3490,
+                  paymentStatus: 'paid',
+                  operationalStatus: 'delivered',
+                  isActive: false,
+                  createdAt: '2026-12-01T10:00:00.000Z',
+                },
+              ],
+            }),
+          );
+        }
+        if (url.pathname.endsWith(`/orders/${ORDER_ID}/rebuy`) && req.method === 'POST') {
+          return res.end(
+            JSON.stringify({
+              orderId: ORDER_ID,
+              items: [
+                {
+                  key: `${PROD_A}:${VAR_A}:`,
+                  productId: PROD_A,
+                  name: 'X-Bacon Duplo',
+                  variantId: VAR_A,
+                  variantName: 'Individual',
+                  selections: [],
+                  quantity: 1,
+                  price: 3490,
+                  previousUnitTotalCents: 3290,
+                  priceChanged: true,
+                  valid: true,
+                },
+              ],
+              unavailableItems: [],
+              priceChangedCount: 1,
+              notice: 'Preços revalidados com o cardápio atual.',
+            }),
+          );
+        }
+        if (url.pathname.endsWith('/benefits')) {
+          return res.end(
+            JSON.stringify({
+              enabled: true,
+              policy: {
+                sharedAcrossBranches: false,
+                sharedAcrossTenants: false,
+                note: 'Cupons, cashback e pontos são exclusivos desta unidade.',
+              },
+              coupons: [
+                {
+                  id: 'c1',
+                  code: 'BEMVINDO10',
+                  name: '10% de boas-vindas',
+                  discountType: 'percentage',
+                  discountValue: 10,
+                  minOrderCents: 2000,
+                },
+              ],
+              cashback: {
+                enabled: true,
+                balanceCents: 500,
+                expiringSoonCents: 200,
+                history: [{ id: 'cb1', type: 'earn', amountCents: 500, description: 'Pedido #201' }],
+              },
+              loyalty: {
+                enabled: true,
+                pointsBalance: 80,
+                pointsPerReal: 1,
+                rewards: [{ id: 'r1', name: 'Desconto R$ 5', pointsCost: 50, discountCents: 500, redeemable: true }],
+              },
+            }),
+          );
+        }
+        if (url.pathname.endsWith('/after-sales')) {
+          return res.end(JSON.stringify({ items: [] }));
+        }
+      }
+
+      if (url.pathname === `/api/public/orders/${ORDER_TOKEN}`) {
+        return res.end(
+          JSON.stringify({
+            publicToken: ORDER_TOKEN,
+            orderNumber: 201,
+            fulfillmentType: 'pickup',
+            subtotalCents: 3490,
+            deliveryFeeCents: 0,
+            totalCents: 3490,
+            paymentMethod: 'cash',
+            paymentStatus: 'pending',
+            operationalStatus: 'pending',
+            createdAt: '2026-12-01T12:00:00.000Z',
+            updatedAt: '2026-12-01T12:00:00.000Z',
+            storeName: 'Kigula Burger',
+            items: [{ product_name: 'X-Bacon Duplo', variant_name: 'Individual', quantity: 1, total_cents: 3490 }],
+            delivery: null,
+            statusHistory: [{ status: 'pending', previousStatus: null, timestamp: '2026-12-01T12:00:00.000Z', reason: null }],
+          }),
+        );
+      }
+
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+
+  await new Promise((r) => apiStub.listen(4199, '127.0.0.1', r));
+  const storefrontSrv = await startNextApp('storefront', 4122);
+  const browser = await chromium.launch({ headless: true });
+
+  const forwardBuiltApiOrigin = async (context) => {
+    await context.route('http://localhost:3001/**', async (route) => {
+      const req = route.request();
+      const target = req.url().replace('http://localhost:3001', 'http://127.0.0.1:4199');
+      const headers = { ...req.headers() };
+      delete headers.host;
+      const upstream = await fetch(target, {
+        method: req.method(),
+        headers,
+        body: req.postDataBuffer() ?? undefined,
+      });
+      const body = Buffer.from(await upstream.arrayBuffer());
+      const resHeaders = {};
+      upstream.headers.forEach((v, k) => {
+        if (k.toLowerCase() !== 'transfer-encoding') resHeaders[k] = v;
+      });
+      await route.fulfill({ status: upstream.status, headers: resHeaders, body });
+    });
+  };
+
+  try {
+    // 1. Validate SSR HTML (without JS), OpenGraph, Canonical, Manifest & Store-Isolated Icons
+    const ssrRes = await fetch(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`);
+    assert.equal(ssrRes.status, 200);
+    const ssrHtml = await ssrRes.text();
+    assert.match(ssrHtml, /Kigula Burger — Cardápio Digital/);
+    assert.match(ssrHtml, /property="og:image"/);
+    assert.match(ssrHtml, /rel="canonical"/);
+    assert.match(ssrHtml, /manifest\.webmanifest/);
+
+    const mARes = await fetch(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery/manifest.webmanifest`);
+    assert.equal(mARes.status, 200);
+    const mA = await mARes.json();
+    assert.equal(mA.name, 'Kigula Burger');
+    assert.notEqual(mA.name, 'Cardápio Digital — PedeHub');
+    assert.equal(mA.theme_color, '#b91c1c');
+    assert.equal(mA.id, '/menu/kigula-delivery/kigula-delivery');
+    assert.ok(mA.icons.some((i) => i.sizes === '192x192' && i.src.includes('/menu/kigula-delivery/kigula-delivery/pwa-icon/192')));
+    assert.ok(mA.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+
+    const mBRes = await fetch(`${storefrontSrv.baseUrl}/menu/xeque-mate/matriz/manifest.webmanifest`);
+    const mB = await mBRes.json();
+    assert.equal(mB.name, 'Xeque Mate Pizzaria');
+    assert.equal(mB.theme_color, '#047857');
+
+    const mCRes = await fetch(`${storefrontSrv.baseUrl}/menu/sem-marca/unidade-1/manifest.webmanifest`);
+    const mC = await mCRes.json();
+    assert.equal(mC.name, 'Unidade Padrão');
+    assert.equal(mC.theme_color, '#c84b31');
+
+    for (const kind of ['192', '512', 'maskable', 'apple']) {
+      const iconRes = await fetch(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery/pwa-icon/${kind}`);
+      assert.equal(iconRes.status, 200);
+      assert.match(iconRes.headers.get('content-type') || '', /^image\/png/);
+      const fbIconRes = await fetch(`${storefrontSrv.baseUrl}/menu/sem-marca/unidade-1/pwa-icon/${kind}`);
+      assert.equal(fbIconRes.status, 200);
+    }
+
+    const orderHeadersRes = await fetch(`${storefrontSrv.baseUrl}/order/${ORDER_TOKEN}`);
+    assert.equal(orderHeadersRes.status, 200);
+    assert.match(orderHeadersRes.headers.get('x-robots-tag') || '', /noindex/);
+    assert.equal(orderHeadersRes.headers.get('referrer-policy'), 'no-referrer');
+
+    // 2. Playwright Visual & Functional E2E at 390px, 768px, 1280px
+    const consoleErrors = [];
+    const context390 = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await forwardBuiltApiOrigin(context390);
+    const page = await context390.newPage();
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('pageerror', (err) => consoleErrors.push(err.message));
+
+    await page.goto(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Kigula Burger' }).waitFor();
+
+    // Check no horizontal overflow at 390px
+    const overflow390 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    assert.equal(overflow390, false, 'Zero horizontal overflow at 390px');
+    await page.screenshot({ path: path.join(screenshotDir, 'storefront-390.png'), fullPage: false });
+
+    // Open product detail modal and check .detail-image aspect ratio (360x720 portrait -> ratio 0.5)
+    await page.locator('button.product', { hasText: 'X-Bacon Duplo' }).click();
+    const detailImg = page.locator('img.detail-image');
+    await detailImg.waitFor({ state: 'visible' });
+    const imgMetrics = await detailImg.evaluate((img) => ({
+      complete: img.complete,
+      naturalWidth: img.naturalWidth,
+      naturalHeight: img.naturalHeight,
+      clientWidth: img.clientWidth,
+      clientHeight: img.clientHeight,
+    }));
+    assert.equal(imgMetrics.complete, true);
+    assert.equal(imgMetrics.naturalWidth, 360);
+    assert.equal(imgMetrics.naturalHeight, 720);
+    const naturalRatio = imgMetrics.naturalWidth / imgMetrics.naturalHeight;
+    const renderedRatio = imgMetrics.clientWidth / imgMetrics.clientHeight;
+    assert.ok(Math.abs(naturalRatio - renderedRatio) < 0.06, `Expected full uncropped ratio ${naturalRatio}, got ${renderedRatio}`);
+    await page.screenshot({ path: path.join(screenshotDir, 'storefront-detail-390.png') });
+
+    // Add to cart -> Guest checkout
+    await page.getByRole('button', { name: /Adicionar/i }).click();
+    await page.getByRole('button', { name: /Sacola \(1\)/i }).click();
+    await page.getByRole('button', { name: 'Finalizar pedido' }).click();
+    await page.locator('input[name="name"]').fill('Visitante E2E');
+    await page.locator('input[name="phone"]').fill('11999990001');
+    await page.getByRole('button', { name: 'Confirmar pedido' }).click();
+    await page.getByText('Seu pedido foi enviado para a loja.').waitFor();
+    await page.getByRole('button', { name: 'Voltar ao cardápio' }).click();
+
+    // Share / QR modal
+    await page.getByRole('button', { name: /Compartilhar \/ QR Code/i }).click();
+    await page.getByTestId('storefront-qr-code').locator('svg').waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Fechar compartilhamento' }).click();
+
+    // Consumer Portal Login, Benefits, Rebuy
+    await page.getByRole('button', { name: 'Entrar' }).last().click();
+    await page.locator('.portal-form input[type="email"]').fill('ana@cliente.test');
+    await page.locator('.portal-form input[type="password"]').fill('SenhaSegura123');
+    await page.getByRole('button', { name: 'Entrar na minha conta' }).click();
+    await page.getByText('Pedido #201', { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(screenshotDir, 'storefront-portal-390.png') });
+
+    // Check Benefits tab
+    await page.getByRole('button', { name: 'Cupons & Cashback' }).click();
+    await page.getByText('BEMVINDO10').waitFor();
+    await page.getByText(/R\$\s*5,00/).first().waitFor();
+
+    // Rebuy from Orders tab
+    await page.locator('.portal-nav').getByRole('button', { name: 'Pedidos' }).click();
+    await page.getByRole('button', { name: 'Pedir novamente' }).click();
+    await page.getByText(/Preços revalidados/).waitFor();
+    await page.getByRole('button', { name: 'Fechar carrinho' }).click();
+
+    // Strict Cache Storage check: never store /api/*, /customer-portal/*, /order/*
+    const cachedKeys = await page.evaluate(async () => {
+      if (!('caches' in window)) return [];
+      const names = await caches.keys();
+      const urls = [];
+      for (const n of names) {
+        const c = await caches.open(n);
+        const reqs = await c.keys();
+        urls.push(...reqs.map((r) => r.url));
+      }
+      return urls;
+    });
+    for (const u of cachedKeys) {
+      assert.doesNotMatch(u, /\/api\/|\/customer-portal\/|\/order\//);
+    }
+    await context390.close();
+
+    // 768px Tablet
+    const ctx768 = await browser.newContext({ viewport: { width: 768, height: 1024 } });
+    await forwardBuiltApiOrigin(ctx768);
+    const page768 = await ctx768.newPage();
+    await page768.goto(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`, { waitUntil: 'networkidle' });
+    await page768.getByRole('heading', { name: 'Kigula Burger' }).waitFor();
+    assert.equal(await page768.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await page768.screenshot({ path: path.join(screenshotDir, 'storefront-768.png') });
+    await ctx768.close();
+
+    // 1280px Desktop (Store A + Store B white-label isolation)
+    const ctx1280 = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await forwardBuiltApiOrigin(ctx1280);
+    const page1280 = await ctx1280.newPage();
+    await page1280.goto(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`, { waitUntil: 'networkidle' });
+    await page1280.getByRole('heading', { name: 'Kigula Burger' }).waitFor();
+    assert.equal(await page1280.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    const colorA = await page1280.locator('.site').evaluate((el) => el.style.getPropertyValue('--brand-primary'));
+    assert.equal(colorA, '#b91c1c');
+    await page1280.screenshot({ path: path.join(screenshotDir, 'storefront-1280.png') });
+
+    await page1280.goto(`${storefrontSrv.baseUrl}/menu/xeque-mate/matriz`, { waitUntil: 'networkidle' });
+    await page1280.getByRole('heading', { name: 'Xeque Mate Pizzaria' }).waitFor();
+    const colorB = await page1280.locator('.site').evaluate((el) => el.style.getPropertyValue('--brand-primary'));
+    assert.equal(colorB, '#047857');
+    await page1280.screenshot({ path: path.join(screenshotDir, 'storefront-storeb-1280.png') });
+    await ctx1280.close();
+
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
+    console.log(`MVP16D_STOREFRONT_E2E_PASS screenshots=${screenshotDir}`);
+  } finally {
+    await browser.close();
+    storefrontSrv.stop();
+    apiStub.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

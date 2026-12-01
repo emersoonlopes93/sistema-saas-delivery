@@ -15,7 +15,7 @@
 | `PORT` | HTTP NestJS | Não (padrão `3001`) | Config | Porta de escuta da API |
 | `CORS_ORIGINS` | Segurança HTTP | **Sim em produção** | Config | Lista separada por vírgula de origens permitidas |
 | `API_PUBLIC_URL` (`PUBLIC_API_URL` legado) | Integrações / Callbacks | Recomendada em produção | Config | URL pública base da API |
-| `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / Orquestração local | Recomendada em dev | Config | URLs base da API, painel e vitrine no `.env.example` raiz |
+| `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / `apps/api` | Recomendada em dev | Config | URLs base da API, painel e vitrine (incluindo validação de origem de recuperação de senha do consumidor em `apps/api`) |
 | `SUPABASE_URL` | Core Supabase | **Sim** | Config | URL do projeto Supabase |
 | `SUPABASE_PUBLISHABLE_KEY` (`SUPABASE_ANON_KEY` legado) | Core Supabase | **Sim** | Chave pública | Validação JWT / cliente público |
 | `SUPABASE_SECRET_KEY` (`SUPABASE_SERVICE_ROLE_KEY` legado) | Core Supabase | **Sim** | **Segredo** | Acesso administrativo (`service_role`), exclusivo do backend |
