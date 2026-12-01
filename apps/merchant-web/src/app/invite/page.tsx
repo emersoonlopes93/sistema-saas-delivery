@@ -8,6 +8,7 @@ import { Button, Card, CardContent, LoadingState } from '@saas/ui';
 import { ThemeToggle } from '@/components/theme-provider';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import { clearPwaOnLogout } from '@/components/pwa/pwa-runtime-manager';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
 
@@ -103,6 +104,7 @@ export default function AcceptInvitePage() {
   };
 
   const handleSwitchAccount = async () => {
+    await clearPwaOnLogout();
     await getSupabaseBrowserClient()?.auth.signOut();
     router.replace(`/login?next=${encodeURIComponent(nextInviteUrl)}`);
     router.refresh();

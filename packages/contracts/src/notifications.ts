@@ -217,3 +217,74 @@ export interface OperationalNotificationsFeedResponse {
 export const notificationIdParamSchema = z.object({
   id: uuid,
 });
+
+export const WEB_PUSH_DEFAULT_CATEGORIES: readonly OperationalNotificationEventType[] = [
+  'order.created',
+  'order.canceled',
+  'order.ready',
+  'courier.arrived_at_store',
+  'integration.degraded',
+  'integration.recovered',
+];
+
+export const registerWebPushSubscriptionSchema = z
+  .object({
+    endpoint: z.string().trim().url().max(1024).refine((v) => v.startsWith('https://'), {
+      message: 'Endpoint de Web Push deve usar HTTPS.',
+    }),
+    keys: z
+      .object({
+        p256dh: z.string().trim().min(16).max(256).regex(/^[A-Za-z0-9_-]+={0,2}$/),
+        auth: z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9_-]+={0,2}$/),
+      })
+      .strict(),
+    userAgentLabel: z.string().trim().min(1).max(120).optional(),
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(10).optional(),
+  })
+  .strict();
+
+export type RegisterWebPushSubscriptionInput = z.infer<typeof registerWebPushSubscriptionSchema>;
+
+export const revokeCurrentWebPushSubscriptionSchema = z
+  .object({
+    endpoint: z.string().trim().url().max(1024),
+    allStoresForUser: z.boolean().optional(),
+  })
+  .strict();
+
+export type RevokeCurrentWebPushSubscriptionInput = z.infer<typeof revokeCurrentWebPushSubscriptionSchema>;
+
+export interface WebPushPublicConfig {
+  enabled: boolean;
+  workerEnabled: boolean;
+  vapidPublicKey: string | null;
+}
+
+export interface WebPushSubscriptionSummary {
+  id: string;
+  endpointHint: string;
+  endpointFingerprint: string;
+  userAgentLabel: string | null;
+  categories: OperationalNotificationEventType[];
+  status: 'active' | 'revoked' | 'expired';
+  lastSeenAt: string;
+  lastDeliveredAt: string | null;
+  createdAt: string;
+}
+
+export const updateWebPushSubscriptionCategoriesSchema = z
+  .object({
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(6),
+  })
+  .strict();
+
+export type UpdateWebPushSubscriptionCategoriesInput = z.infer<typeof updateWebPushSubscriptionCategoriesSchema>;
+
+/** Lock-screen-safe generic payload; never carries PII, tokens or financial figures. */
+export interface GenericWebPushPayload {
+  title: string;
+  body: string;
+  eventType: OperationalNotificationEventType;
+  targetPath: string;
+  tag: string;
+}

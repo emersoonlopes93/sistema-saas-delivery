@@ -1,6 +1,6 @@
 # Arquitetura Web, PWA e Aplicativos Móveis — PedeHub
 
-> **Escopo deste documento:** formalizar a separação entre a **arquitetura atual em operação** e a **arquitetura-alvo** para PWA e aplicativos móveis. **Nenhuma funcionalidade de PWA ou aplicativo nativo foi implementada nesta etapa.**
+> **Escopo deste documento:** formalizar a arquitetura web, PWA e aplicativos móveis do PedeHub. A fundação **PWA Progressiva e Web Push (`MVP-16B`)** está implementada na branch `feat/mvp16b-pwa-web-push`; os aplicativos nativos Capacitor (**MVP-21 / MVP-22**) permanecem planejados.
 
 ---
 

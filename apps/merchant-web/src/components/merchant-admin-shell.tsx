@@ -10,6 +10,7 @@ import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { ThemeToggle } from './theme-provider';
 import { NotificationCenter } from './notifications/notification-center';
+import { clearPwaOnLogout } from './pwa/pwa-runtime-manager';
 
 type Store = { id: string; name: string; slug: string; status: string };
 type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string }[] };
@@ -335,7 +336,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
     await reload(); router.push('/dashboard');
   }
-  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
+  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
   const navGroups = [
     {
       id: 'overview',
