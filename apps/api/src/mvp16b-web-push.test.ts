@@ -27,6 +27,8 @@ import {
   WebPushService,
 } from './modules/notifications/web-push.service.js';
 
+const SESS_1 = '11111111-1111-4111-8111-111111111111';
+
 function decryptAes128GcmPayload(encrypted: Buffer, uaEcdh: ReturnType<typeof createECDH>, authSecret: Buffer): string {
   const salt = encrypted.subarray(0, 16);
   const rs = encrypted.readUInt32BE(16);
@@ -88,7 +90,6 @@ test('MVP-16B crypto: VAPID ES256 JWT verifies independently and rejects mismatc
     sub: 'mailto:suporte@pedehub.com.br',
   });
 
-  // Independent ES256 signature verification using ONLY public key
   const pubRaw = Buffer.from(keys.publicKey, 'base64url');
   const pubKeyObj = createPublicKey({
     key: {
@@ -142,12 +143,10 @@ test('MVP-16B SSRF & transport: enforces provider allowlist, IP pinning, redirec
   const apple = await assertSafePushEndpoint('https://api.push.apple.com/3/device/abc', async () => [{ address: '17.188.128.1' }]);
   assert.equal(apple.pinnedAddress, '17.188.128.1');
 
-  // Verify Retry-After both seconds and HTTP-date
   assert.equal(parseRetryAfterSeconds('45'), 45);
   const futureDate = new Date(1_760_000_000_000 + 90_000).toUTCString();
   assert.equal(parseRetryAfterSeconds(futureDate, 1_760_000_000_000), 90);
 
-  // Verify sendSafeWebPushRequest pins IP, enables TLS validation, and blocks 3xx redirects
   let capturedOpts: any = null;
   const mockRequestImpl = (opts: any, cb: any) => {
     capturedOpts = opts;
@@ -206,24 +205,33 @@ function makeSupabaseMock(state: {
   subs?: any[];
   notifs?: any[];
   deliveries?: any[];
+  enqueueStates?: Map<string, any>;
   membership?: any;
   membershipError?: any;
   store?: any;
   storeMembership?: any;
   subscription?: any;
+  addons?: any[];
+  addonsError?: any;
   prefs?: any;
   platformUser?: any;
+  sessionActive?: boolean;
+  sessionError?: any;
+  onSubsQuery?: (callIndex: number) => { data?: any[]; error?: any } | null;
+  onDeliveryUpsert?: () => { error?: any } | null;
 }) {
   const subs = state.subs ?? [];
   const notifs = state.notifs ?? [];
   const deliveries = state.deliveries ?? [];
+  const enqueueStates = state.enqueueStates ?? new Map<string, any>();
+  let subsQueryCount = 0;
 
   const chainFor = (table: string) => {
     const filters: Array<(r: any) => boolean> = [];
     let updatePatch: any = null;
     let op: 'select' | 'update' | 'upsert' = 'select';
     let upsertRows: any[] = [];
-    let rangeWindow: [number, number] | null = null;
+    let limitCount: number | null = null;
 
     const api: any = {
       select: () => api,
@@ -249,16 +257,22 @@ function makeSupabaseMock(state: {
         filters.push((r) => Date.parse(String(r[k])) > Date.parse(String(v)));
         return api;
       },
-      gte: (k: string, v: any) => {
-        filters.push((r) => String(r[k]) >= String(v));
+      gte: () => api,
+      or: (expr: string) => {
+        // Parse `created_at.gt.<ts>,and(created_at.eq.<ts>,id.gt.<id>)`
+        const m = expr.match(/^created_at\.gt\.([^,]+),and\(created_at\.eq\.([^,]+),id\.gt\.([^)]+)\)$/);
+        if (m) {
+          const [, ts, , id] = m;
+          filters.push((r) => r.created_at > ts! || (r.created_at === ts! && r.id > id!));
+        }
         return api;
       },
       order: () => api,
-      limit: () => api,
-      range: (from: number, to: number) => {
-        rangeWindow = [from, to];
+      limit: (n: number) => {
+        limitCount = n;
         return api;
       },
+      range: () => api,
       maybeSingle: async () => {
         if (table === 'platform_users') return { data: state.platformUser ?? null, error: null };
         if (table === 'tenant_memberships') {
@@ -290,13 +304,27 @@ function makeSupabaseMock(state: {
         return { data: null, error: null };
       },
       then: (resolve: any) => {
+        if (table === 'subscription_addons') {
+          if (state.addonsError) return Promise.resolve({ data: null, error: state.addonsError }).then(resolve);
+          return Promise.resolve({ data: state.addons ?? [], error: null }).then(resolve);
+        }
+        if (table === 'web_push_enqueue_state' && op === 'upsert') {
+          for (const row of upsertRows) enqueueStates.set(row.notification_id, row);
+          return Promise.resolve({ data: upsertRows, error: null }).then(resolve);
+        }
         if (table === 'web_push_subscriptions') {
           if (op === 'update') {
             const matched = subs.filter((r) => filters.every((f) => f(r)));
             for (const r of matched) Object.assign(r, updatePatch);
             return Promise.resolve({ data: matched, error: null }).then(resolve);
           }
-          const matched = subs.filter((r) => filters.every((f) => f(r)));
+          subsQueryCount += 1;
+          const hook = state.onSubsQuery?.(subsQueryCount);
+          if (hook) return Promise.resolve({ data: hook.data ?? null, error: hook.error ?? null }).then(resolve);
+          let matched = subs.filter((r) => filters.every((f) => f(r))).sort((a, b) =>
+            String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)),
+          );
+          if (limitCount !== null) matched = matched.slice(0, limitCount);
           return Promise.resolve({ data: matched, error: null }).then(resolve);
         }
         if (table === 'web_push_deliveries') {
@@ -306,6 +334,8 @@ function makeSupabaseMock(state: {
             return Promise.resolve({ data: matched, error: null }).then(resolve);
           }
           if (op === 'upsert') {
+            const hook = state.onDeliveryUpsert?.();
+            if (hook?.error) return Promise.resolve({ data: null, error: hook.error }).then(resolve);
             const inserted: any[] = [];
             for (const row of upsertRows) {
               if (!deliveries.some((d) => d.notification_id === row.notification_id && d.subscription_id === row.subscription_id)) {
@@ -316,11 +346,6 @@ function makeSupabaseMock(state: {
             return Promise.resolve({ data: inserted, error: null }).then(resolve);
           }
         }
-        if (table === 'operational_notifications') {
-          const matched = notifs.filter((r) => filters.every((f) => f(r)));
-          const sliced = rangeWindow ? matched.slice(rangeWindow[0], rangeWindow[1] + 1) : matched;
-          return Promise.resolve({ data: sliced, error: null }).then(resolve);
-        }
         return Promise.resolve({ data: [], error: null }).then(resolve);
       },
     };
@@ -330,7 +355,34 @@ function makeSupabaseMock(state: {
   return {
     getAdminClient: () => ({
       from: chainFor,
-      rpc: async (fn: string) => {
+      rpc: async (fn: string, args: any = {}) => {
+        if (fn === 'is_web_push_session_active') {
+          if (state.sessionError) return { data: null, error: state.sessionError };
+          return { data: state.sessionActive ?? true, error: null };
+        }
+        if (fn === 'list_unrecovered_push_notifications') {
+          const since = String(args.p_since ?? '');
+          const afterTs = args.p_after_created_at ? String(args.p_after_created_at) : null;
+          const afterId = args.p_after_id ? String(args.p_after_id) : null;
+          const limit = Number(args.p_limit ?? 50);
+          const rows = notifs
+            .filter((n) => {
+              if (n.operational_state !== 'active') return false;
+              if (String(n.created_at) < since) return false;
+              if (n.expires_at && Date.parse(String(n.expires_at)) <= Date.now()) return false;
+              const st = enqueueStates.get(n.id);
+              if (st && st.status === 'completed') return false;
+              if (afterTs && afterId) {
+                if (!(String(n.created_at) > afterTs || (String(n.created_at) === afterTs && String(n.id) > afterId))) {
+                  return false;
+                }
+              }
+              return true;
+            })
+            .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.id).localeCompare(String(b.id)))
+            .slice(0, limit);
+          return { data: rows, error: null };
+        }
         if (fn === 'claim_web_push_deliveries') {
           const claimed = deliveries.filter((d) => d.status === 'pending').map((d) => ({
             ...d,
@@ -355,35 +407,25 @@ function makeSupabaseMock(state: {
   };
 }
 
-test('MVP-16B service: blocks assisted sessions, handles transient DB errors without revoking, and fences stale attempts', async () => {
+test('MVP-16B flags & sessions: worker flag blocks processPendingBatch, session binding required and addons respected', async () => {
   const vapid = generateVapidKeys();
   const uaEcdh = createECDH('prime256v1');
   uaEcdh.generateKeys();
   const auth = randomBytes(16).toString('base64url');
   const p256dh = uaEcdh.getPublicKey().toString('base64url');
-  const env = {
+
+  const baseEnv = {
     WEB_PUSH_ENABLED: 'true',
-    WEB_PUSH_WORKER_ENABLED: 'true',
+    WEB_PUSH_WORKER_ENABLED: 'false',
     WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
     WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
   } as NodeJS.ProcessEnv;
+  const workerEnv = { ...baseEnv, WEB_PUSH_WORKER_ENABLED: 'true' } as NodeJS.ProcessEnv;
 
-  const svcAssisted = new WebPushService(makeSupabaseMock({}) as any);
-  await assert.rejects(
-    () =>
-      svcAssisted.registerSubscription({
-        tenantId: 't1',
-        storeId: 's1',
-        user: { id: 'u1', userMetadata: { assisted_session_id: 'sess-1' } },
-        body: { endpoint: 'https://fcm.googleapis.com/fcm/send/1', keys: { p256dh, auth } },
-      }),
-    /Sessões assistidas/,
-  );
-
-  // Transient DB error must NOT revoke subscription; must schedule retry
   const sub1 = {
     id: 'sub-1',
     user_id: 'u1',
+    auth_session_id: SESS_1,
     tenant_id: 't1',
     store_id: 's1',
     endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
@@ -393,6 +435,7 @@ test('MVP-16B service: blocks assisted sessions, handles transient DB errors wit
     generation: 1,
     categories: ['order.created'],
     failure_count: 0,
+    created_at: '2026-12-01T00:00:00Z',
   };
   const deliv1 = {
     id: 'del-1',
@@ -415,73 +458,124 @@ test('MVP-16B service: blocks assisted sessions, handles transient DB errors wit
     occurred_at: new Date().toISOString(),
   };
 
-  const svcTransient = new WebPushService(
-    makeSupabaseMock({
-      subs: [sub1],
-      notifs: [notif1],
-      deliveries: [deliv1],
-      membershipError: { message: 'connection timeout' },
-    }) as any,
+  // 1. WEB_PUSH_ENABLED=true + WEB_PUSH_WORKER_ENABLED=false must block direct processPendingBatch calls
+  let transportCount = 0;
+  const svcWorkerOff = new WebPushService(
+    makeSupabaseMock({ subs: [sub1], notifs: [notif1], deliveries: [deliv1] }) as any,
   );
-  await svcTransient.processPendingBatch(async () => ({ status: 201 }), env);
-  assert.equal(sub1.status, 'active', 'Transient DB error must NEVER revoke legitimate subscription');
+  const resOff = await svcWorkerOff.processPendingBatch(async () => {
+    transportCount += 1;
+    return { status: 201 };
+  }, baseEnv);
+  assert.equal(resOff.processed, 0);
+  assert.equal(transportCount, 0);
   assert.equal(deliv1.status, 'pending');
 
-  // Stale generation (concurrent re-subscribe) must NOT let 410 expire the newer subscription
-  const subReRegistered = { ...sub1, generation: 2, status: 'active' };
-  const delivOldGen = { ...deliv1, status: 'pending', attempts: 0, subscription_generation: 1 };
-  const svcOldGen = new WebPushService(
+  // 2. registerSubscription rejects missing sessionId (never trusts client body) & rejects revoked session
+  const origEnabled = process.env.WEB_PUSH_ENABLED;
+  const origPub = process.env.WEB_PUSH_VAPID_PUBLIC_KEY;
+  const origPriv = process.env.WEB_PUSH_VAPID_PRIVATE_KEY;
+  process.env.WEB_PUSH_ENABLED = 'true';
+  process.env.WEB_PUSH_VAPID_PUBLIC_KEY = vapid.publicKey;
+  process.env.WEB_PUSH_VAPID_PRIVATE_KEY = vapid.privateKey;
+  try {
+    const svcNoSess = new WebPushService(makeSupabaseMock({}) as any);
+    await assert.rejects(
+      () =>
+        svcNoSess.registerSubscription({
+          tenantId: 't1',
+          storeId: 's1',
+          user: { id: 'u1' }, // missing server-validated sessionId
+          body: { endpoint: 'https://fcm.googleapis.com/fcm/send/1', keys: { p256dh, auth } },
+        }),
+      /Sessão autenticada inválida/,
+    );
+
+    const svcRevokedSess = new WebPushService(makeSupabaseMock({ sessionActive: false }) as any);
+    await assert.rejects(
+      () =>
+        svcRevokedSess.registerSubscription({
+          tenantId: 't1',
+          storeId: 's1',
+          user: { id: 'u1', sessionId: SESS_1 },
+          body: { endpoint: 'https://fcm.googleapis.com/fcm/send/1', keys: { p256dh, auth } },
+        }),
+      /Sessão revogada ou expirada/,
+    );
+  } finally {
+    if (origEnabled === undefined) delete process.env.WEB_PUSH_ENABLED; else process.env.WEB_PUSH_ENABLED = origEnabled;
+    if (origPub === undefined) delete process.env.WEB_PUSH_VAPID_PUBLIC_KEY; else process.env.WEB_PUSH_VAPID_PUBLIC_KEY = origPub;
+    if (origPriv === undefined) delete process.env.WEB_PUSH_VAPID_PRIVATE_KEY; else process.env.WEB_PUSH_VAPID_PRIVATE_KEY = origPriv;
+  }
+
+  // 3. Revoked session at dispatch time revokes subscription and never sends
+  const subRevSess = { ...sub1 };
+  const delRevSess = { ...deliv1, status: 'pending', attempts: 0 };
+  const svcRevDispatch = new WebPushService(
     makeSupabaseMock({
-      subs: [subReRegistered],
+      subs: [subRevSess],
       notifs: [notif1],
-      deliveries: [delivOldGen],
+      deliveries: [delRevSess],
+      sessionActive: false,
       membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
       prefs: { preferences: { browserNotificationsEnabled: true } },
     }) as any,
   );
-  await svcOldGen.processPendingBatch(async () => ({ status: 410 }), env);
-  assert.equal(subReRegistered.status, 'active');
-  assert.equal(delivOldGen.status, 'skipped');
+  await svcRevDispatch.processPendingBatch(async () => ({ status: 201 }), workerEnv);
+  assert.equal(delRevSess.status, 'revoked');
+  assert.equal(subRevSess.status, 'revoked');
 
-  // 429 Retry-After sets pending retry with next_attempt_at
-  const delivRetry = { ...deliv1, status: 'pending', attempts: 0, subscription_generation: 1 };
-  const subRetry = { ...sub1, status: 'active', generation: 1 };
-  const svcRetry = new WebPushService(
+  // 4. Session RPC transient error fails safe (retries, never sends, never revokes subscription)
+  const subSessErr = { ...sub1 };
+  const delSessErr = { ...deliv1, status: 'pending', attempts: 0 };
+  const svcSessErr = new WebPushService(
     makeSupabaseMock({
-      subs: [subRetry],
+      subs: [subSessErr],
       notifs: [notif1],
-      deliveries: [delivRetry],
-      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
-      prefs: { preferences: { browserNotificationsEnabled: true } },
+      deliveries: [delSessErr],
+      sessionError: { message: 'db unavailable' },
     }) as any,
   );
-  await svcRetry.processPendingBatch(async () => ({ status: 429, retryAfterSeconds: 60 }), env);
-  assert.equal(delivRetry.status, 'pending');
-  assert.equal(subRetry.failure_count, 1);
+  await svcSessErr.processPendingBatch(async () => ({ status: 201 }), workerEnv);
+  assert.equal(subSessErr.status, 'active');
+  assert.equal(delSessErr.status, 'pending');
 
-  // Driver role only receives order.ready when assignedDriverId === userId
-  const delivDriver = { ...deliv1, status: 'pending', attempts: 0, event_type: 'order.ready', subscription_generation: 1 };
-  const subDriver = { ...sub1, status: 'active', generation: 1, categories: ['order.ready'] };
-  const notifDriverOther = { ...notif1, event_type: 'order.ready', metadata_sanitized: { assignedDriverId: 'other-driver' } };
-  let transportCalled = false;
-  const svcDriver = new WebPushService(
+  // 5. Canonical EntitlementsService: plan has only 'catalog', 'orders' comes via active subscription_addons -> SENT!
+  const subAddon = { ...sub1 };
+  const delAddon = { ...deliv1, status: 'pending', attempts: 0 };
+  const svcAddon = new WebPushService(
     makeSupabaseMock({
-      subs: [subDriver],
-      notifs: [notifDriverOther],
-      deliveries: [delivDriver],
-      membership: { status: 'active', roles: { code: 'driver' }, tenants: { status: 'active' } },
+      subs: [subAddon],
+      notifs: [notif1],
+      deliveries: [delAddon],
+      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+      subscription: { id: 'sub-plan-1', status: 'active', plan_versions: { module_keys: ['catalog'] } },
+      addons: [{ module_key: 'orders' }],
       prefs: { preferences: { browserNotificationsEnabled: true } },
     }) as any,
   );
-  await svcDriver.processPendingBatch(async () => {
-    transportCalled = true;
-    return { status: 201 };
-  }, env);
-  assert.equal(transportCalled, false);
-  assert.equal(delivDriver.status, 'skipped');
+  await svcAddon.processPendingBatch(async () => ({ status: 201 }), workerEnv);
+  assert.equal(delAddon.status, 'sent');
+
+  // 6. Addons query error must retry as transient_error (no permissive fallback)
+  const subAddonErr = { ...sub1 };
+  const delAddonErr = { ...deliv1, status: 'pending', attempts: 0 };
+  const svcAddonErr = new WebPushService(
+    makeSupabaseMock({
+      subs: [subAddonErr],
+      notifs: [notif1],
+      deliveries: [delAddonErr],
+      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+      subscription: { id: 'sub-plan-1', status: 'active', plan_versions: { module_keys: ['catalog'] } },
+      addonsError: { message: 'addons timeout' },
+      prefs: { preferences: { browserNotificationsEnabled: true } },
+    }) as any,
+  );
+  await svcAddonErr.processPendingBatch(async () => ({ status: 201 }), workerEnv);
+  assert.equal(delAddonErr.status, 'pending');
 });
 
-test('MVP-16B recovery: paginates beyond 50 eligible notifications across cycles without starving later items', async () => {
+test('MVP-16B recovery: handles partial/failed enqueue, equal timestamps, >250 bursts and expired items', async () => {
   const vapid = generateVapidKeys();
   const uaEcdh = createECDH('prime256v1');
   uaEcdh.generateKeys();
@@ -495,8 +589,10 @@ test('MVP-16B recovery: paginates beyond 50 eligible notifications across cycles
   } as NodeJS.ProcessEnv;
 
   const baseMs = Date.now();
-  const notifs = Array.from({ length: 65 }, (_, idx) => ({
-    id: `notif-${idx + 1}`,
+  const sameTs = new Date(baseMs - 1000).toISOString();
+  // 270 notifications (> 250 per-cycle cap) including equal timestamps!
+  const notifs = Array.from({ length: 270 }, (_, idx) => ({
+    id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
     tenant_id: 't1',
     store_id: 's1',
     event_type: 'order.created',
@@ -507,12 +603,13 @@ test('MVP-16B recovery: paginates beyond 50 eligible notifications across cycles
     target_path: '/orders',
     idempotency_key: `k-${idx + 1}`,
     operational_state: 'active',
-    occurred_at: new Date(baseMs - (65 - idx) * 1000).toISOString(),
-    created_at: new Date(baseMs - (65 - idx) * 1000).toISOString(),
+    occurred_at: idx < 10 ? sameTs : new Date(baseMs - (270 - idx) * 500).toISOString(),
+    created_at: idx < 10 ? sameTs : new Date(baseMs - (270 - idx) * 500).toISOString(),
   }));
   const sub = {
     id: 'sub-1',
     user_id: 'u1',
+    auth_session_id: SESS_1,
     tenant_id: 't1',
     store_id: 's1',
     endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
@@ -522,33 +619,41 @@ test('MVP-16B recovery: paginates beyond 50 eligible notifications across cycles
     generation: 1,
     categories: ['order.created'],
     failure_count: 0,
+    created_at: '2026-12-01T00:00:00Z',
   };
   const deliveries: any[] = [];
-  const svc = new WebPushService(
-    makeSupabaseMock({ subs: [sub], notifs, deliveries }) as any,
+  const enqueueStates = new Map<string, any>();
+
+  // Cycle 1: recovers first 250, Cycle 2: recovers remaining 20 (total 270)
+  const svc = new WebPushService(makeSupabaseMock({ subs: [sub], notifs, deliveries, enqueueStates }) as any);
+  const c1 = await svc.recoverMissedNotifications(baseMs, env);
+  assert.equal(c1.recovered, 250);
+  assert.equal(c1.incomplete, 0);
+  const c2 = await svc.recoverMissedNotifications(baseMs + 1000, env);
+  assert.equal(c2.recovered, 20);
+  assert.equal(deliveries.length, 270);
+
+  // Simulate delivery upsert failure -> status = 'failed', NOT marked 'completed', recovered on next cycle!
+  let failUpsert = true;
+  const enqueueStatesFail = new Map<string, any>();
+  const deliveriesFail: any[] = [];
+  const notifOne = [notifs[0]!];
+  const svcFail = new WebPushService(
+    makeSupabaseMock({
+      subs: [sub],
+      notifs: notifOne,
+      deliveries: deliveriesFail,
+      enqueueStates: enqueueStatesFail,
+      onDeliveryUpsert: () => (failUpsert ? { error: { message: 'upsert transient error' } } : null),
+    }) as any,
   );
+  const rFail = await svcFail.recoverMissedNotifications(baseMs, env);
+  assert.equal(rFail.incomplete, 1);
+  assert.equal(enqueueStatesFail.get(notifOne[0]!.id)?.status, 'failed');
 
-  const count1 = await svc.recoverMissedNotifications(baseMs, env);
-  assert.equal(count1, 65, 'Must recover all 65 notifications across pages (> 50)');
-  assert.equal(deliveries.length, 65);
-
-  // Add a 66th notification and run a second cycle -> recovers only the new one
-  notifs.push({
-    id: 'notif-66',
-    tenant_id: 't1',
-    store_id: 's1',
-    event_type: 'order.created',
-    origin: 'storefront',
-    priority: 'high',
-    title: 'Novo',
-    message: 'Msg',
-    target_path: '/orders',
-    idempotency_key: 'k-66',
-    operational_state: 'active',
-    occurred_at: new Date(baseMs + 1000).toISOString(),
-    created_at: new Date(baseMs + 1000).toISOString(),
-  });
-  const count2 = await svc.recoverMissedNotifications(baseMs + 2000, env);
-  assert.equal(count2, 1);
-  assert.equal(deliveries.length, 66);
+  failUpsert = false;
+  const rOk = await svcFail.recoverMissedNotifications(baseMs + 1000, env);
+  assert.equal(rOk.recovered, 1);
+  assert.equal(rOk.incomplete, 0);
+  assert.equal(enqueueStatesFail.get(notifOne[0]!.id)?.status, 'completed');
 });

@@ -1,6 +1,6 @@
 # MVP-16B — PWA Progressiva e Web Push do PedeHub
 
-> **Data:** 30/11/2026 | **Branch:** `feat/mvp16b-pwa-web-push` | **Base:** `main@a2cf99b10f0f9762ca0c9fbca0736035e4eab398` (PR #54 / MVP-16A)
+> **Atualização Pós-Deploy:** `01/12/2026` | **Main:** `b5bf5c3862d667153689ec902bd12d202b7d310b` (PR #55, CI `46580118123`) | **Migration #52:** `52/52` no DEV (`zuysaglsyixtxszmrlex`)
 
 ---
 
@@ -40,3 +40,20 @@
 - **Política de expansão de provedores Web Push:** por padrão, apenas endpoints HTTPS (porta 443) de `fcm.googleapis.com`, `android.googleapis.com`, `updates.push.services.mozilla.com`, `web.push.apple.com`, `*.push.apple.com` e `*.notify.windows.com` são aceitos. Novos provedores oficiais exigem aprovação em revisão de segurança e configuração explícita via `WEB_PUSH_ALLOWED_HOSTS` (nunca IPs literais ou domínios internos/locais).
 - **Semântica de entrega e revogação:** Web Push externo opera em semântica **at-least-once** (com fencing por `lease_token`, `subscription_generation` e recuperação idempotente em janela de 5 minutos para evitar duplicações e perdas). Mensagens já aceitas (`HTTP 201`) pelo provedor de push antes de uma revogação/logout não podem ser recolhidas remotamente; por isso, payloads são estritamente genéricos e sem PII.
 - **Configuração VAPID:** gerar par de chaves localmente com `node scripts/generate-vapid-keys.cjs` e configurar `WEB_PUSH_VAPID_PUBLIC_KEY` / `WEB_PUSH_VAPID_PRIVATE_KEY` + `WEB_PUSH_ENABLED=true` apenas após aprovação dos gates remotos.
+
+---
+
+## 5. Correções P0 Implementadas na Branch `fix/mvp16b-web-push-activation-hardening` (Migration #53)
+
+- **Migration #53 (`supabase/migrations/20261201000000_mvp16b_web_push_session_and_recovery.sql`, SHA-256 `51c1b2c772a22c4e71fc1fc7340e353967583ff7138a88411b745c76f533df63`):**
+  1. **Recuperação durável (`web_push_enqueue_state` + `list_unrecovered_push_notifications`):** `enqueueForNotification` distingue explicitamente `completed`, `partial` e `failed` e persiste em `web_push_enqueue_state`; `recoverMissedNotifications` usa paginação determinística por keyset `(created_at, id)` e nunca marca falhas parciais como recuperadas.
+  2. **Sessões e revogação efetiva (`auth_session_id` + `is_web_push_session_active`):** `AuthGuard` extrai `session_id` exclusivamente do JWT validado no servidor; `registerSubscription` vincula a assinatura à sessão ativa (sem armazenar tokens); `checkRecipientAuthorization` revalida `auth.sessions` e `auth.users` via `is_web_push_session_active` (fail-closed).
+  3. **Entitlements compartilhados (`EntitlementsService`):** `EntitlementsGuard` e `WebPushService` compartilham `apps/api/src/core/guards/entitlements.service.ts` (plano, `plan_versions`, `subscription_addons` ativos, dependências entre módulos, trial/grace e erros transitórios).
+  4. **Gate de flags reforçado:** `processPendingBatch` exige explicitamente `WEB_PUSH_ENABLED === 'true'` e `WEB_PUSH_WORKER_ENABLED === 'true'` mesmo em chamadas diretas.
+
+## 6. Procedimento de Verificação em Runtime e Geração VAPID
+
+- **Confirmação de flags em runtime (sem expor segredos):** com `OBSERVABILITY_TOKEN` configurado no ambiente autorizado, consultar `GET /api/health/diagnostics` (cabeçalho `Authorization: Bearer <OBSERVABILITY_TOKEN>`) e confirmar `appEnv: "dev"`, `flags.webPush: false`, `flags.webPushWorker: false`, `flags.financeLedgerPosting: false` (ou validar no painel Dokploy mantendo segredos mascarados).
+- **Geração VAPID exclusiva por ambiente:** executar `node scripts/generate-vapid-keys.cjs` localmente para gerar pares distintos entre DEV e PROD; configurar `WEB_PUSH_VAPID_PRIVATE_KEY` exclusivamente como segredo no Dokploy no momento da ativação autorizada.
+- **Pendência white-label registrada para o MVP-16D:** no smoke pós-deploy, `/menu/kigula-delivery/kigula-delivery/manifest.webmanifest` retornou o fallback `name: "Cardápio Digital — PedeHub"`; a personalização completa de marca/ícones por loja integra o escopo aprovado do **MVP-16D**.
+- **Pendências pré-ativação restantes:** aplicar Migration #53 no DEV após gate, homologação autenticada (`/dashboard`, `/orders`, `/pos`, `/cash`, `NotificationCenter`, `WebPushPanel`), configuração de chaves VAPID dedicadas e homologação física em Android Chrome e iOS Safari (`standalone`).

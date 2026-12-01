@@ -6,6 +6,20 @@ import {
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service.js';
 
+function extractValidatedSessionIdFromJwt(token: string): string | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { session_id?: unknown };
+    if (typeof payload.session_id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.session_id)) {
+      return payload.session_id;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(private readonly supabaseService: SupabaseService) {}
@@ -32,6 +46,7 @@ export class AuthGuard implements CanActivate {
       id: user.id,
       email: user.email,
       accessToken: token,
+      sessionId: extractValidatedSessionIdFromJwt(token),
       userMetadata: user.user_metadata,
     };
 
