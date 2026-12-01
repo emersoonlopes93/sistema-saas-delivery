@@ -1,54 +1,60 @@
 import { NextResponse } from 'next/server';
+import { fetchStoreIdentitySSR, isValidStorefrontSlug } from '@/lib/storefront-ssr';
 
-const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const dynamic = 'force-dynamic';
 
 export async function GET(
   _req: Request,
   context: { params: Promise<{ tenantSlug: string; storeSlug: string }> },
 ) {
   const { tenantSlug, storeSlug } = await context.params;
-  if (!SLUG.test(tenantSlug) || !SLUG.test(storeSlug)) {
+  if (!isValidStorefrontSlug(tenantSlug) || !isValidStorefrontSlug(storeSlug)) {
     return NextResponse.json({ error: 'Loja inválida' }, { status: 404 });
   }
 
-  let storeName = 'Cardápio Digital — PedeHub';
-  let shortName = 'Cardápio';
-  const apiUrl = (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/$/, '');
-  if (apiUrl) {
-    try {
-      const base = apiUrl.endsWith('/api') ? apiUrl : `${apiUrl}/api`;
-      const res = await fetch(
-        `${base}/public/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}?offset=0`,
-        { signal: AbortSignal.timeout(2500), cache: 'no-store' },
-      );
-      if (res.ok) {
-        const data = (await res.json()) as { store?: { name?: string } };
-        if (data?.store?.name) {
-          storeName = data.store.name.slice(0, 45);
-          shortName = data.store.name.slice(0, 12);
-        }
-      }
-    } catch {
-      // Fallback safely to default PedeHub identity when API is unreachable.
-    }
-  }
+  const { identity, resolvedFromApi } = await fetchStoreIdentitySSR(tenantSlug, storeSlug);
+  const { branding, store } = identity;
 
-  const startUrl = `/menu/${tenantSlug}/${storeSlug}`;
+  const storeName = resolvedFromApi
+    ? (branding.displayName || store.name || 'Cardápio Digital — PedeHub').slice(0, 45)
+    : 'Cardápio Digital — PedeHub';
+  const shortName = resolvedFromApi ? storeName.slice(0, 12) : 'Cardápio';
+  const description = branding.description || `Cardápio digital de ${storeName}`;
+
+  const startUrl = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+  const versionParam = branding.updatedAt ? `?v=${encodeURIComponent(branding.updatedAt)}` : '';
+  const iconType = branding.appIconMime || 'image/png';
+
   const manifest = {
     id: startUrl,
     name: storeName,
     short_name: shortName,
-    description: `Cardápio digital de ${storeName}`,
+    description,
     start_url: startUrl,
     scope: startUrl,
     display: 'standalone',
-    background_color: '#ffffff',
-    theme_color: '#e11d48',
+    background_color: branding.backgroundColor,
+    theme_color: branding.primaryColor,
     lang: 'pt-BR',
     icons: [
-      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-      { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      {
+        src: `${startUrl}/pwa-icon/192${versionParam}`,
+        sizes: '192x192',
+        type: iconType,
+        purpose: 'any',
+      },
+      {
+        src: `${startUrl}/pwa-icon/512${versionParam}`,
+        sizes: '512x512',
+        type: iconType,
+        purpose: 'any',
+      },
+      {
+        src: `${startUrl}/pwa-icon/maskable${versionParam}`,
+        sizes: '512x512',
+        type: iconType,
+        purpose: 'maskable',
+      },
     ],
   };
 

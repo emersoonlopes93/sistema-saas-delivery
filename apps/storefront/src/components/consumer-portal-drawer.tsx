@@ -1,0 +1,1041 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import {
+  consumerApiFetch,
+  loadConsumerSession,
+  logoutConsumerSession,
+  resolveApiBase,
+  saveConsumerSession,
+  type ConsumerProfile,
+  type ConsumerSession,
+} from '@/lib/consumer-session';
+
+type PortalTab = 'orders' | 'benefits' | 'favorites' | 'addresses' | 'profile';
+type AuthMode = 'login' | 'register' | 'forgot';
+
+export interface RebuyCartLine {
+  key: string;
+  productId: string;
+  name: string;
+  variantId: string;
+  variantName: string;
+  selections: { optionId: string; quantity: number; name: string }[];
+  quantity: number;
+  price: number;
+  previousUnitTotalCents: number;
+  priceChanged: boolean;
+  valid: boolean;
+}
+
+const money = (cents: number) =>
+  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format((Number(cents) || 0) / 100);
+
+const OP_STATUS_LABEL: Record<string, string> = {
+  pending: 'Aguardando confirmação',
+  accepted: 'Aceito',
+  preparing: 'Em preparo',
+  ready: 'Pronto',
+  dispatched: 'Saiu para entrega',
+  delivered: 'Entregue',
+  canceled: 'Cancelado',
+};
+
+const PAY_STATUS_LABEL: Record<string, string> = {
+  pending: 'Pendente',
+  paid: 'Confirmado',
+  canceled: 'Cancelado',
+  refunded: 'Estornado',
+};
+
+export function ConsumerPortalDrawer({
+  open,
+  onClose,
+  tenantSlug,
+  storeSlug,
+  storeName,
+  initialTab = 'orders',
+  session,
+  onSessionChange,
+  onRebuyToCart,
+  onOpenProduct,
+  onApplyCouponFromPortal,
+  onFavoritesChanged,
+}: {
+  open: boolean;
+  onClose: () => void;
+  tenantSlug: string;
+  storeSlug: string;
+  storeName: string;
+  initialTab?: PortalTab;
+  session: ConsumerSession | null;
+  onSessionChange: (next: ConsumerSession | null) => void;
+  onRebuyToCart: (lines: RebuyCartLine[], notice: string) => void;
+  onOpenProduct: (productId: string) => void;
+  onApplyCouponFromPortal?: (code: string) => void;
+  onFavoritesChanged?: (favoriteProductIds: string[]) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const storePrefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+
+  const [tab, setTab] = useState<PortalTab>(initialTab);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authMessage, setAuthMessage] = useState('');
+
+  // Auth form fields
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+
+  // Portal data states
+  const [loadingTab, setLoadingTab] = useState(false);
+  const [portalError, setPortalError] = useState('');
+  const [portalNotice, setPortalNotice] = useState('');
+
+  // Orders
+  const [ordersData, setOrdersData] = useState<{ activeOrders: any[]; historyOrders: any[] } | null>(null);
+  const [selectedOrderDetail, setSelectedOrderDetail] = useState<any | null>(null);
+  const [claimToken, setClaimToken] = useState('');
+  const [claimPhone, setClaimPhone] = useState('');
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [afterSalesType, setAfterSalesType] = useState<'cancellation_request' | 'support' | 'refund_inquiry'>('support');
+  const [afterSalesSubject, setAfterSalesSubject] = useState('');
+  const [afterSalesMessage, setAfterSalesMessage] = useState('');
+
+  // Benefits
+  const [benefitsData, setBenefitsData] = useState<any | null>(null);
+
+  // Favorites
+  const [favoritesData, setFavoritesData] = useState<any[]>([]);
+
+  // Addresses
+  const [addresses, setAddresses] = useState<any[]>([]);
+  const [addrLabel, setAddrLabel] = useState('Casa');
+  const [addrZip, setAddrZip] = useState('');
+  const [addrStreet, setAddrStreet] = useState('');
+  const [addrNumber, setAddrNumber] = useState('');
+  const [addrComplement, setAddrComplement] = useState('');
+  const [addrNeighborhood, setAddrNeighborhood] = useState('');
+  const [addrCity, setAddrCity] = useState('');
+  const [addrState, setAddrState] = useState('');
+  const [addrDefault, setAddrDefault] = useState(true);
+
+  // Profile & support
+  const [profile, setProfile] = useState<ConsumerProfile | null>(session?.consumer ?? null);
+  const [profName, setProfName] = useState('');
+  const [profPhone, setProfPhone] = useState('');
+  const [profMarketing, setProfMarketing] = useState(false);
+  const [profWhatsapp, setProfWhatsapp] = useState(false);
+  const [profPush, setProfPush] = useState(false);
+  const [afterSalesList, setAfterSalesList] = useState<any[]>([]);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el) return;
+    if (open && !el.open) el.showModal();
+    if (!open && el.open) el.close();
+  }, [open]);
+
+  const loadTabContent = useCallback(async () => {
+    if (!open || !session?.accessToken) return;
+    setLoadingTab(true);
+    setPortalError('');
+    try {
+      if (tab === 'orders') {
+        const res = await consumerApiFetch<{ activeOrders: any[]; historyOrders: any[] }>(`${storePrefix}/orders`);
+        setOrdersData(res);
+      } else if (tab === 'benefits') {
+        const res = await consumerApiFetch<any>(`${storePrefix}/benefits`);
+        setBenefitsData(res);
+      } else if (tab === 'favorites') {
+        const res = await consumerApiFetch<{ items: any[] }>(`${storePrefix}/favorites`);
+        const items = res.items ?? [];
+        setFavoritesData(items);
+        onFavoritesChanged?.(items.map((i) => i.productId));
+      } else if (tab === 'addresses') {
+        const res = await consumerApiFetch<{ items: any[] }>('/customer-portal/addresses');
+        setAddresses(res.items ?? []);
+      } else if (tab === 'profile') {
+        const [me, support] = await Promise.all([
+          consumerApiFetch<ConsumerProfile>('/customer-portal/me'),
+          consumerApiFetch<{ items: any[] }>(`${storePrefix}/after-sales`),
+        ]);
+        setProfile(me);
+        setProfName(me.fullName);
+        setProfPhone(me.phone ?? '');
+        setProfMarketing(me.marketingOptIn);
+        setProfWhatsapp(me.whatsappOptIn);
+        setProfPush(me.pushOptIn);
+        setAfterSalesList(support.items ?? []);
+      }
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível carregar os dados.');
+      if (!loadConsumerSession()) {
+        onSessionChange(null);
+      }
+    } finally {
+      setLoadingTab(false);
+    }
+  }, [open, session?.accessToken, tab, storePrefix, onFavoritesChanged, onSessionChange]);
+
+  useEffect(() => {
+    void loadTabContent();
+  }, [loadTabContent]);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError('');
+    setAuthMessage('');
+    try {
+      const apiBase = resolveApiBase();
+      if (authMode === 'login') {
+        const res = await fetch(`${apiBase}/public/customer-auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(data?.message || 'E-mail ou senha inválidos.');
+        saveConsumerSession(data);
+        onSessionChange(data);
+        setPassword('');
+      } else if (authMode === 'register') {
+        const redirectTo = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+        const res = await fetch(`${apiBase}/public/customer-auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName,
+            email,
+            password,
+            phone: phone.trim() || null,
+            acceptPrivacy,
+            marketingOptIn,
+            whatsappOptIn,
+            redirectTo,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          const msg = Array.isArray(data?.message) ? data.message.join(', ') : data?.message;
+          throw new Error(msg || 'Não foi possível criar a conta.');
+        }
+        if (data?.accessToken) {
+          saveConsumerSession(data);
+          onSessionChange(data);
+          setPassword('');
+        } else {
+          setAuthMessage('Conta criada! Verifique seu e-mail para confirmar o cadastro e fazer login.');
+          setAuthMode('login');
+        }
+      } else {
+        const redirectTo = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+        const res = await fetch(`${apiBase}/public/customer-auth/forgot-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, redirectTo }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(data?.message || 'Erro ao solicitar recuperação.');
+        setAuthMessage(data?.message || 'Se o e-mail estiver cadastrado, enviaremos instruções.');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Erro de autenticação.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logoutConsumerSession();
+    onSessionChange(null);
+    setSelectedOrderDetail(null);
+    setOrdersData(null);
+    setBenefitsData(null);
+    setFavoritesData([]);
+    onFavoritesChanged?.([]);
+  };
+
+  const openOrderDetail = async (orderId: string) => {
+    setLoadingTab(true);
+    setPortalError('');
+    setPortalNotice('');
+    try {
+      const detail = await consumerApiFetch<any>(`${storePrefix}/orders/${orderId}`);
+      setSelectedOrderDetail(detail);
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Erro ao abrir pedido.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  const handleRebuy = async (orderId: string) => {
+    setLoadingTab(true);
+    setPortalError('');
+    setPortalNotice('');
+    try {
+      const res = await consumerApiFetch<{
+        items: RebuyCartLine[];
+        unavailableItems: { productName: string; variantName: string; reason: string }[];
+        priceChangedCount: number;
+        notice: string;
+      }>(`${storePrefix}/orders/${orderId}/rebuy`, { method: 'POST' });
+
+      if (res.items.length === 0) {
+        setPortalError('Nenhum item deste pedido está disponível no cardápio atual.');
+        return;
+      }
+      const unavailMsg =
+        res.unavailableItems.length > 0
+          ? ` Indisponíveis ignorados: ${res.unavailableItems.map((u) => u.productName).join(', ')}.`
+          : '';
+      const priceMsg =
+        res.priceChangedCount > 0 ? ` ${res.priceChangedCount} item(ns) tiveram preço atualizado.` : '';
+      onRebuyToCart(res.items, `${res.notice}${priceMsg}${unavailMsg}`);
+      onClose();
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível refazer o pedido.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  const handleSubmitReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrderDetail) return;
+    setLoadingTab(true);
+    setPortalError('');
+    try {
+      await consumerApiFetch(`${storePrefix}/orders/${selectedOrderDetail.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ rating: reviewRating, comment: reviewComment.trim() || null }),
+      });
+      setPortalNotice('Avaliação enviada! Obrigado pelo feedback.');
+      setReviewComment('');
+      await openOrderDetail(selectedOrderDetail.id);
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível enviar avaliação.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  const handleCreateAfterSales = async (e: React.FormEvent, orderId?: string) => {
+    e.preventDefault();
+    setLoadingTab(true);
+    setPortalError('');
+    setPortalNotice('');
+    try {
+      const res = await consumerApiFetch<any>(`${storePrefix}/after-sales`, {
+        method: 'POST',
+        body: JSON.stringify({
+          orderId,
+          requestType: orderId ? afterSalesType : 'support',
+          subject: afterSalesSubject,
+          message: afterSalesMessage,
+        }),
+      });
+      setPortalNotice(res.note || 'Solicitação registrada para atendimento da loja.');
+      setAfterSalesSubject('');
+      setAfterSalesMessage('');
+      if (orderId) await openOrderDetail(orderId);
+      else await loadTabContent();
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível enviar solicitação.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  const handleClaimGuestOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoadingTab(true);
+    setPortalError('');
+    setPortalNotice('');
+    try {
+      await consumerApiFetch(`${storePrefix}/orders/claim`, {
+        method: 'POST',
+        body: JSON.stringify({ publicToken: claimToken.trim(), confirmPhone: claimPhone.trim() }),
+      });
+      setClaimToken('');
+      setClaimPhone('');
+      setPortalNotice('Pedido vinculado com segurança à sua conta!');
+      await loadTabContent();
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível vincular o pedido.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  const handleAddAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoadingTab(true);
+    setPortalError('');
+    setPortalNotice('');
+    try {
+      await consumerApiFetch('/customer-portal/addresses', {
+        method: 'POST',
+        body: JSON.stringify({
+          label: addrLabel,
+          zipCode: addrZip,
+          street: addrStreet,
+          number: addrNumber,
+          complement: addrComplement || null,
+          neighborhood: addrNeighborhood,
+          city: addrCity,
+          state: addrState,
+          isDefault: addrDefault,
+        }),
+      });
+      setAddrZip('');
+      setAddrStreet('');
+      setAddrNumber('');
+      setAddrComplement('');
+      setAddrNeighborhood('');
+      setAddrCity('');
+      setAddrState('');
+      setPortalNotice('Endereço salvo com sucesso.');
+      await loadTabContent();
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Não foi possível salvar o endereço.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoadingTab(true);
+    setPortalError('');
+    setPortalNotice('');
+    try {
+      const updated = await consumerApiFetch<ConsumerProfile>('/customer-portal/me', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          fullName: profName,
+          phone: profPhone.trim() || null,
+          marketingOptIn: profMarketing,
+          whatsappOptIn: profWhatsapp,
+          pushOptIn: profPush,
+        }),
+      });
+      setProfile(updated);
+      if (session) {
+        const nextSession = { ...session, consumer: updated };
+        saveConsumerSession(nextSession);
+        onSessionChange(nextSession);
+      }
+      setPortalNotice('Preferências e perfil atualizados.');
+    } catch (err) {
+      setPortalError(err instanceof Error ? err.message : 'Erro ao atualizar perfil.');
+    } finally {
+      setLoadingTab(false);
+    }
+  };
+
+  return (
+    <dialog ref={dialogRef} onClose={onClose} className="sheet portal-sheet" aria-label="Portal do cliente">
+      <div className="sheet-inner portal-inner">
+        <div className="sheet-head">
+          <div>
+            <small>{session ? 'MINHA CONTA' : 'PORTAL DO CLIENTE'}</small>
+            <h2>{session ? session.consumer.fullName : storeName}</h2>
+          </div>
+          <button type="button" className="icon" onClick={onClose} aria-label="Fechar portal">
+            ×
+          </button>
+        </div>
+
+        {!session ? (
+          <div className="portal-auth-box">
+            <div className="portal-auth-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'login'}
+                className={authMode === 'login' ? 'portal-tab active' : 'portal-tab'}
+                onClick={() => { setAuthMode('login'); setAuthError(''); setAuthMessage(''); }}
+              >
+                Entrar
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'register'}
+                className={authMode === 'register' ? 'portal-tab active' : 'portal-tab'}
+                onClick={() => { setAuthMode('register'); setAuthError(''); setAuthMessage(''); }}
+              >
+                Criar conta
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'forgot'}
+                className={authMode === 'forgot' ? 'portal-tab active' : 'portal-tab'}
+                onClick={() => { setAuthMode('forgot'); setAuthError(''); setAuthMessage(''); }}
+              >
+                Recuperar senha
+              </button>
+            </div>
+
+            {authError && <p role="alert" className="state">{authError}</p>}
+            {authMessage && <p role="status" className="state ok">{authMessage}</p>}
+
+            <form className="portal-form" onSubmit={(e) => void handleAuthSubmit(e)}>
+              {authMode === 'register' && (
+                <>
+                  <label>
+                    Nome completo *
+                    <input value={fullName} onChange={(e) => setFullName(e.target.value)} required minLength={2} />
+                  </label>
+                  <label>
+                    Telefone / WhatsApp (opcional)
+                    <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="11999999999" />
+                  </label>
+                </>
+              )}
+              <label>
+                E-mail *
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+              </label>
+              {authMode !== 'forgot' && (
+                <label>
+                  Senha *
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    minLength={authMode === 'register' ? 8 : 1}
+                  />
+                </label>
+              )}
+              {authMode === 'register' && (
+                <div className="portal-consents">
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={acceptPrivacy}
+                      onChange={(e) => setAcceptPrivacy(e.target.checked)}
+                      required
+                    />
+                    <span>Aceito o tratamento dos meus dados pessoais para pedidos e atendimento nesta conta (LGPD).</span>
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                    />
+                    <span>Quero receber novidades e promoções por e-mail (opcional).</span>
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={whatsappOptIn}
+                      onChange={(e) => setWhatsappOptIn(e.target.checked)}
+                    />
+                    <span>Autorizo contato por WhatsApp sobre meus pedidos e benefícios (opcional).</span>
+                  </label>
+                </div>
+              )}
+              <button type="submit" className="primary full" disabled={authBusy}>
+                {authBusy
+                  ? 'Processando…'
+                  : authMode === 'login'
+                    ? 'Entrar na minha conta'
+                    : authMode === 'register'
+                      ? 'Criar minha conta'
+                      : 'Enviar link de recuperação'}
+              </button>
+              <p className="hint">
+                Você também pode continuar comprando como visitante sem criar conta. Contas de consumidor são isoladas do painel operacional da loja.
+              </p>
+            </form>
+          </div>
+        ) : (
+          <div className="portal-body">
+            <nav className="portal-nav" aria-label="Navegação do portal">
+              {(
+                [
+                  ['orders', 'Pedidos'],
+                  ['benefits', 'Cupons & Cashback'],
+                  ['favorites', 'Favoritos'],
+                  ['addresses', 'Endereços'],
+                  ['profile', 'Perfil'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={tab === key ? 'portal-tab active' : 'portal-tab'}
+                  onClick={() => {
+                    setSelectedOrderDetail(null);
+                    setPortalError('');
+                    setPortalNotice('');
+                    setTab(key);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            {portalError && <p role="alert" className="state">{portalError}</p>}
+            {portalNotice && <p role="status" className="state ok">{portalNotice}</p>}
+            {loadingTab && <p className="hint">Carregando…</p>}
+
+            {tab === 'orders' && !selectedOrderDetail && ordersData && (
+              <div className="portal-section">
+                {ordersData.activeOrders.length > 0 && (
+                  <>
+                    <h3>Em andamento</h3>
+                    <div className="portal-list">
+                      {ordersData.activeOrders.map((o) => (
+                        <article key={o.id} className="portal-card">
+                          <div className="portal-card-head">
+                            <strong>Pedido #{o.orderNumber}</strong>
+                            <span className="pill">{OP_STATUS_LABEL[o.operationalStatus] || o.operationalStatus}</span>
+                          </div>
+                          <p className="hint">
+                            {new Date(o.createdAt).toLocaleString('pt-BR')} · Total {money(o.totalCents)} · Pagamento {PAY_STATUS_LABEL[o.paymentStatus] || o.paymentStatus}
+                          </p>
+                          <div className="portal-card-actions">
+                            <button type="button" className="secondary" onClick={() => void openOrderDetail(o.id)}>
+                              Detalhes &amp; recibo
+                            </button>
+                            <Link className="secondary link-btn" href={`/order/${o.publicToken}`}>
+                              Acompanhar ao vivo
+                            </Link>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                <h3>Histórico nesta loja</h3>
+                {ordersData.historyOrders.length === 0 && ordersData.activeOrders.length === 0 ? (
+                  <p className="hint">Você ainda não fez pedidos autenticado nesta unidade.</p>
+                ) : (
+                  <div className="portal-list">
+                    {ordersData.historyOrders.map((o) => (
+                      <article key={o.id} className="portal-card">
+                        <div className="portal-card-head">
+                          <strong>Pedido #{o.orderNumber}</strong>
+                          <span className="pill">{OP_STATUS_LABEL[o.operationalStatus] || o.operationalStatus}</span>
+                        </div>
+                        <p className="hint">
+                          {new Date(o.createdAt).toLocaleString('pt-BR')} · {money(o.totalCents)} · Pagamento {PAY_STATUS_LABEL[o.paymentStatus] || o.paymentStatus}
+                        </p>
+                        <div className="portal-card-actions">
+                          <button type="button" className="secondary" onClick={() => void openOrderDetail(o.id)}>
+                            Detalhes
+                          </button>
+                          <button type="button" className="primary" onClick={() => void handleRebuy(o.id)}>
+                            Pedir novamente
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+
+                <form className="portal-subform" onSubmit={(e) => void handleClaimGuestOrder(e)}>
+                  <h4>Fez um pedido como visitante?</h4>
+                  <p className="hint">Vincule informando o código de rastreio (UUID) e o telefone cadastrado no pedido.</p>
+                  <input
+                    value={claimToken}
+                    onChange={(e) => setClaimToken(e.target.value)}
+                    placeholder="Código UUID do pedido (/order/...)"
+                    required
+                  />
+                  <input
+                    value={claimPhone}
+                    onChange={(e) => setClaimPhone(e.target.value)}
+                    placeholder="Telefone usado no pedido"
+                    required
+                  />
+                  <button type="submit" className="secondary">Vincular pedido verificado</button>
+                </form>
+              </div>
+            )}
+
+            {tab === 'orders' && selectedOrderDetail && (
+              <div className="portal-section">
+                <button type="button" className="link" onClick={() => setSelectedOrderDetail(null)}>
+                  ← Voltar aos pedidos
+                </button>
+                <div className="portal-card">
+                  <div className="portal-card-head">
+                    <h3>Pedido #{selectedOrderDetail.orderNumber}</h3>
+                    <span className="pill">
+                      {OP_STATUS_LABEL[selectedOrderDetail.operationalStatus] || selectedOrderDetail.operationalStatus}
+                    </span>
+                  </div>
+                  <p className="hint">
+                    Criado em {new Date(selectedOrderDetail.createdAt).toLocaleString('pt-BR')} · {selectedOrderDetail.fulfillmentType === 'delivery' ? 'Entrega' : 'Retirada'}
+                  </p>
+                  <ul className="portal-items-list">
+                    {selectedOrderDetail.items.map((it: any) => (
+                      <li key={it.id}>
+                        <span>{it.quantity}× {it.productName} ({it.variantName})</span>
+                        <strong>{money(it.totalCents)}</strong>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="portal-totals">
+                    <div><span>Subtotal</span><span>{money(selectedOrderDetail.subtotalCents)}</span></div>
+                    {selectedOrderDetail.deliveryFeeCents > 0 && (
+                      <div><span>Entrega</span><span>{money(selectedOrderDetail.deliveryFeeCents)}</span></div>
+                    )}
+                    {selectedOrderDetail.discountCents > 0 && (
+                      <div><span>Desconto</span><span>-{money(selectedOrderDetail.discountCents)}</span></div>
+                    )}
+                    <div className="total-line"><strong>Total</strong><strong>{money(selectedOrderDetail.totalCents)}</strong></div>
+                  </div>
+                  <div className="portal-finance-box">
+                    <p><strong>Pagamento:</strong> {selectedOrderDetail.paymentMethod.toUpperCase()} · Status: {PAY_STATUS_LABEL[selectedOrderDetail.paymentStatus] || selectedOrderDetail.paymentStatus}</p>
+                    {selectedOrderDetail.financial?.refundedCents > 0 && (
+                      <p><strong>Valor estornado:</strong> {money(selectedOrderDetail.financial.refundedCents)}</p>
+                    )}
+                    {selectedOrderDetail.financial?.nonFiscalReceipt?.available && (
+                      <p className="hint">{selectedOrderDetail.financial.nonFiscalReceipt.legalNote}</p>
+                    )}
+                  </div>
+                  <div className="portal-card-actions">
+                    <button type="button" className="primary" onClick={() => void handleRebuy(selectedOrderDetail.id)}>
+                      Pedir novamente (revalidar)
+                    </button>
+                    <Link className="secondary link-btn" href={`/order/${selectedOrderDetail.publicToken}`}>
+                      Rastreio público
+                    </Link>
+                  </div>
+                </div>
+
+                {selectedOrderDetail.review ? (
+                  <div className="portal-card">
+                    <strong>Sua avaliação: {'★'.repeat(selectedOrderDetail.review.rating)} ({selectedOrderDetail.review.rating}/5)</strong>
+                    {selectedOrderDetail.review.comment && <p className="hint">{selectedOrderDetail.review.comment}</p>}
+                  </div>
+                ) : selectedOrderDetail.canReview ? (
+                  <form className="portal-subform" onSubmit={(e) => void handleSubmitReview(e)}>
+                    <h4>Avaliar pedido entregue</h4>
+                    <label>
+                      Nota (1 a 5)
+                      <select value={reviewRating} onChange={(e) => setReviewRating(Number(e.target.value))}>
+                        {[5, 4, 3, 2, 1].map((n) => (
+                          <option key={n} value={n}>{n} estrela{n > 1 ? 's' : ''}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <textarea
+                      rows={2}
+                      maxLength={500}
+                      value={reviewComment}
+                      onChange={(e) => setReviewComment(e.target.value)}
+                      placeholder="Conte como foi seu pedido (opcional)"
+                    />
+                    <button type="submit" className="primary">Enviar avaliação</button>
+                  </form>
+                ) : null}
+
+                <form className="portal-subform" onSubmit={(e) => void handleCreateAfterSales(e, selectedOrderDetail.id)}>
+                  <h4>Solicitar cancelamento ou suporte do pedido</h4>
+                  <p className="hint">Solicitações são analisadas pela loja; estornos nunca são aprovados automaticamente.</p>
+                  <select
+                    value={afterSalesType}
+                    onChange={(e) => setAfterSalesType(e.target.value as any)}
+                  >
+                    <option value="support">Suporte / Dúvida sobre o pedido</option>
+                    {selectedOrderDetail.operationalStatus !== 'delivered' && selectedOrderDetail.operationalStatus !== 'canceled' && (
+                      <option value="cancellation_request">Solicitar cancelamento</option>
+                    )}
+                    <option value="refund_inquiry">Dúvida sobre pagamento / estorno</option>
+                  </select>
+                  <input
+                    value={afterSalesSubject}
+                    onChange={(e) => setAfterSalesSubject(e.target.value)}
+                    placeholder="Assunto"
+                    required
+                  />
+                  <textarea
+                    rows={2}
+                    value={afterSalesMessage}
+                    onChange={(e) => setAfterSalesMessage(e.target.value)}
+                    placeholder="Descreva sua solicitação..."
+                    required
+                  />
+                  <button type="submit" className="secondary">Enviar solicitação</button>
+                </form>
+              </div>
+            )}
+
+            {tab === 'benefits' && benefitsData && (
+              <div className="portal-section">
+                <p className="hint policy-note">{benefitsData.policy?.note}</p>
+
+                <div className="portal-stats-grid">
+                  <div className="portal-stat">
+                    <small>Cashback disponível</small>
+                    <strong>{money(benefitsData.cashback?.balanceCents ?? 0)}</strong>
+                    {benefitsData.cashback?.expiringSoonCents > 0 && (
+                      <span className="hint">{money(benefitsData.cashback.expiringSoonCents)} expira em breve</span>
+                    )}
+                  </div>
+                  <div className="portal-stat">
+                    <small>Pontos de fidelidade</small>
+                    <strong>{benefitsData.loyalty?.pointsBalance ?? 0} pts</strong>
+                    {benefitsData.loyalty?.enabled && (
+                      <span className="hint">{benefitsData.loyalty.pointsPerReal} pt / R$ 1,00</span>
+                    )}
+                  </div>
+                </div>
+
+                <h3>Cupons da loja</h3>
+                {(benefitsData.coupons ?? []).length === 0 ? (
+                  <p className="hint">Nenhum cupom ativo no momento.</p>
+                ) : (
+                  <div className="portal-list">
+                    {benefitsData.coupons.map((c: any) => (
+                      <div key={c.id} className="portal-card">
+                        <div className="portal-card-head">
+                          <strong>{c.code}</strong>
+                          <span className="pill">
+                            {c.discountType === 'percentage' ? `${c.discountValue}% OFF` : `${money(c.discountValue)} OFF`}
+                          </span>
+                        </div>
+                        <p className="hint">{c.name}{c.minOrderCents > 0 ? ` · Mín. ${money(c.minOrderCents)}` : ''}</p>
+                        {onApplyCouponFromPortal && (
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => {
+                              onApplyCouponFromPortal(c.code);
+                              onClose();
+                            }}
+                          >
+                            Usar no checkout
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {benefitsData.loyalty?.enabled && (benefitsData.loyalty?.rewards ?? []).length > 0 && (
+                  <>
+                    <h3>Recompensas</h3>
+                    <div className="portal-list">
+                      {benefitsData.loyalty.rewards.map((r: any) => (
+                        <div key={r.id} className="portal-card">
+                          <div className="portal-card-head">
+                            <strong>{r.name}</strong>
+                            <span className="pill">{r.pointsCost} pts</span>
+                          </div>
+                          <p className="hint">Desconto de {money(r.discountCents)} · {r.redeemable ? 'Disponível para resgate no checkout!' : `Faltam ${Math.max(0, r.pointsCost - (benefitsData.loyalty?.pointsBalance ?? 0))} pts`}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+
+                {(benefitsData.cashback?.history ?? []).length > 0 && (
+                  <>
+                    <h3>Extrato de cashback</h3>
+                    <div className="portal-list">
+                      {benefitsData.cashback.history.slice(0, 10).map((tx: any) => (
+                        <div key={tx.id} className="portal-tx-row">
+                          <span>{tx.description || tx.type}</span>
+                          <strong>{tx.type === 'earn' ? '+' : '-'}{money(tx.amountCents)}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {tab === 'favorites' && (
+              <div className="portal-section">
+                <h3>Seus favoritos nesta loja</h3>
+                {favoritesData.length === 0 ? (
+                  <p className="hint">Toque no coração em qualquer produto do cardápio para salvar aqui.</p>
+                ) : (
+                  <div className="portal-list">
+                    {favoritesData.map((fav) => (
+                      <div key={fav.productId} className="portal-card">
+                        <div className="portal-card-head">
+                          <strong>{fav.name}</strong>
+                          <span>{fav.available && fav.minPriceCents !== null ? money(fav.minPriceCents) : 'Indisponível'}</span>
+                        </div>
+                        <div className="portal-card-actions">
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={!fav.available}
+                            onClick={() => {
+                              onClose();
+                              onOpenProduct(fav.productId);
+                            }}
+                          >
+                            Escolher item
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => {
+                              void consumerApiFetch(`${storePrefix}/favorites/${fav.productId}`, { method: 'DELETE' }).then(() =>
+                                loadTabContent(),
+                              );
+                            }}
+                          >
+                            Remover
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'addresses' && (
+              <div className="portal-section">
+                <h3>Endereços salvos</h3>
+                {addresses.map((addr) => (
+                  <div key={addr.id} className="portal-card">
+                    <div className="portal-card-head">
+                      <strong>{addr.label}</strong>
+                      {addr.isDefault && <span className="pill">Padrão</span>}
+                    </div>
+                    <p className="hint">
+                      {addr.street}, {addr.number} {addr.complement ? `(${addr.complement})` : ''} · {addr.neighborhood} · {addr.city}/{addr.state} · CEP {addr.zipCode}
+                    </p>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        void consumerApiFetch(`/customer-portal/addresses/${addr.id}`, { method: 'DELETE' }).then(() =>
+                          loadTabContent(),
+                        );
+                      }}
+                    >
+                      Excluir
+                    </button>
+                  </div>
+                ))}
+
+                <form className="portal-subform" onSubmit={(e) => void handleAddAddress(e)}>
+                  <h4>Adicionar novo endereço</h4>
+                  <input value={addrLabel} onChange={(e) => setAddrLabel(e.target.value)} placeholder="Apelido (Casa, Trabalho)" required />
+                  <input value={addrZip} onChange={(e) => setAddrZip(e.target.value)} placeholder="CEP (8 dígitos)" required />
+                  <input value={addrStreet} onChange={(e) => setAddrStreet(e.target.value)} placeholder="Rua / Logradouro" required />
+                  <div className="row2">
+                    <input value={addrNumber} onChange={(e) => setAddrNumber(e.target.value)} placeholder="Número" required />
+                    <input value={addrComplement} onChange={(e) => setAddrComplement(e.target.value)} placeholder="Complemento" />
+                  </div>
+                  <input value={addrNeighborhood} onChange={(e) => setAddrNeighborhood(e.target.value)} placeholder="Bairro" required />
+                  <div className="row2">
+                    <input value={addrCity} onChange={(e) => setAddrCity(e.target.value)} placeholder="Cidade" required />
+                    <input value={addrState} onChange={(e) => setAddrState(e.target.value.toUpperCase())} placeholder="UF (SP)" maxLength={2} required />
+                  </div>
+                  <label className="checkbox-row">
+                    <input type="checkbox" checked={addrDefault} onChange={(e) => setAddrDefault(e.target.checked)} />
+                    <span>Definir como endereço padrão</span>
+                  </label>
+                  <button type="submit" className="primary">Salvar endereço</button>
+                </form>
+              </div>
+            )}
+
+            {tab === 'profile' && (
+              <div className="portal-section">
+                <form className="portal-subform" onSubmit={(e) => void handleSaveProfile(e)}>
+                  <h3>Perfil e privacidade</h3>
+                  <p className="hint">E-mail: {profile?.email || session.consumer.email}</p>
+                  <label>
+                    Nome completo
+                    <input value={profName} onChange={(e) => setProfName(e.target.value)} required minLength={2} />
+                  </label>
+                  <label>
+                    Telefone
+                    <input value={profPhone} onChange={(e) => setProfPhone(e.target.value)} placeholder="11999999999" />
+                  </label>
+                  <label className="checkbox-row">
+                    <input type="checkbox" checked={profMarketing} onChange={(e) => setProfMarketing(e.target.checked)} />
+                    <span>Receber ofertas e cupons por e-mail</span>
+                  </label>
+                  <label className="checkbox-row">
+                    <input type="checkbox" checked={profWhatsapp} onChange={(e) => setProfWhatsapp(e.target.checked)} />
+                    <span>Receber atualizações por WhatsApp</span>
+                  </label>
+                  <label className="checkbox-row">
+                    <input type="checkbox" checked={profPush} onChange={(e) => setProfPush(e.target.checked)} />
+                    <span>Consentir notificações futuras quando disponíveis</span>
+                  </label>
+                  <button type="submit" className="primary">Salvar preferências</button>
+                </form>
+
+                <form className="portal-subform" onSubmit={(e) => void handleCreateAfterSales(e)}>
+                  <h4>Suporte da loja</h4>
+                  <input
+                    value={afterSalesSubject}
+                    onChange={(e) => setAfterSalesSubject(e.target.value)}
+                    placeholder="Assunto do atendimento"
+                    required
+                  />
+                  <textarea
+                    rows={2}
+                    value={afterSalesMessage}
+                    onChange={(e) => setAfterSalesMessage(e.target.value)}
+                    placeholder="Como podemos ajudar?"
+                    required
+                  />
+                  <button type="submit" className="secondary">Enviar mensagem à loja</button>
+                </form>
+
+                {afterSalesList.length > 0 && (
+                  <div className="portal-list">
+                    <h4>Minhas solicitações</h4>
+                    {afterSalesList.map((s) => (
+                      <div key={s.id} className="portal-card">
+                        <div className="portal-card-head">
+                          <strong>{s.subject}</strong>
+                          <span className="pill">{s.status}</span>
+                        </div>
+                        <p className="hint">{s.message}</p>
+                        {s.merchantResponse && (
+                          <p className="state ok"><strong>Resposta da loja:</strong> {s.merchantResponse}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <button type="button" className="secondary full" onClick={() => void handleLogout()}>
+                  Sair da conta
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </dialog>
+  );
+}

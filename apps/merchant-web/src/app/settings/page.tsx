@@ -190,6 +190,42 @@ export default function SettingsHubPage() {
           </Card>
         </Link>
 
+        {can(Permissions.STORE_VIEW) && !!storeId && (
+          <Link
+            href="/settings/branding"
+            className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          >
+            <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
+              <CardContent className="flex h-full flex-col justify-between p-6">
+                <div>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                      <Palette className="h-6 w-6" />
+                    </span>
+                    <Badge variant="outline" className="border-rose-500/30 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                      White-label
+                    </Badge>
+                  </div>
+                  <h2 className="mt-4 text-lg font-semibold tracking-tight text-foreground">
+                    Identidade visual e QR Code
+                  </h2>
+                  <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
+                    Logo, capa, cores da vitrine, ícones PWA do aplicativo, prévia WhatsApp e QR Code do cardápio.
+                  </p>
+                </div>
+
+                <div className="mt-6 flex items-center justify-between border-t border-border/60 pt-4 text-xs font-medium text-muted-foreground">
+                  <span>Vitrine pública</span>
+                  <span className="flex items-center gap-1 text-rose-600 dark:text-rose-400 group-hover:underline">
+                    Personalizar
+                    <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+          </Link>
+        )}
+
         {can(Permissions.STORE_SETTINGS_MANAGE) && !!storeId && (
           <Link href="/settings/hours" className="group rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
             <Card className="h-full border border-border/80 transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md">
@@ -269,34 +305,6 @@ export default function SettingsHubPage() {
             </Card>
           </Link>
         )}
-      </div>
-
-      {/* Propostas Arquiteturais (Pending Migration Gate) */}
-      <div className="pt-4">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          Recursos Arquiteturais Modelados (Aguardando Liberação de Migração)
-        </h3>
-        <div className="mt-3 grid gap-5 md:grid-cols-2">
-          {/* Identidade Visual / Branding */}
-          <Card className="border border-dashed border-border/80 bg-muted/20">
-            <CardContent className="flex gap-4 p-5">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
-                <Palette className="h-5 w-5" />
-              </span>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <h4 className="text-sm font-semibold text-foreground">Identidade visual e branding</h4>
-                  <Badge variant="secondary" className="text-[10px]">
-                    Proposta DDL
-                  </Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Bucket isolado <code className="text-[11px] font-mono text-foreground">merchant-branding</code> e atributos de logotipo/banner especificados na arquitetura para futura ativação.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
       </div>
     </div>
   );

@@ -69,7 +69,7 @@ export function PwaStorefrontBanner() {
   if (!offline && !showInstall && !showUpdate) return null;
 
   return (
-    <div style={{ position: 'fixed', bottom: 12, right: 12, zIndex: 50, display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 320 }}>
+    <div style={{ position: 'fixed', bottom: 72, right: 12, zIndex: 50, display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 320 }}>
       {offline && (
         <div style={{ background: '#451a03', color: '#fef3c7', padding: '8px 12px', borderRadius: 10, fontSize: 12 }}>
           Sem conexão. Não é possível enviar pedidos offline.

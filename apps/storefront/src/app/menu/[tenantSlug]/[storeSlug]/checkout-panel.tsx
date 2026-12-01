@@ -7,6 +7,10 @@ import {
   evaluateStorefrontCheckoutAvailability,
   type PublicStoreOperatingState,
 } from "./operating-status";
+import {
+  consumerApiFetch,
+  type ConsumerSession,
+} from "@/lib/consumer-session";
 
 type Line = {
   productId: string;
@@ -50,18 +54,28 @@ export function CheckoutPanel({
   open,
   onClose,
   path,
+  tenantSlug,
+  storeSlug,
   cart,
   subtotal,
   onConfirmed,
   onOperatingUpdate,
+  consumerSession,
+  preselectedCoupon,
+  onOpenPortal,
 }: {
   open: boolean;
   onClose: () => void;
   path: string;
+  tenantSlug?: string;
+  storeSlug?: string;
   cart: Line[];
   subtotal: number;
   onConfirmed: () => void;
   onOperatingUpdate?: (operating: PublicStoreOperatingState) => void;
+  consumerSession?: ConsumerSession | null;
+  preselectedCoupon?: string;
+  onOpenPortal?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [config, setConfig] = useState<Config | null>(null);
@@ -117,6 +131,10 @@ export function CheckoutPanel({
     message: string;
   } | null>(null);
   const [applyingCoupon, setApplyingCoupon] = useState(false);
+  const [savedAddresses, setSavedAddresses] = useState<any[]>([]);
+  const [consumerBenefits, setConsumerBenefits] = useState<any | null>(null);
+  const [useCashback, setUseCashback] = useState(false);
+  const [selectedRewardId, setSelectedRewardId] = useState("");
 
   const formRef = useRef<HTMLFormElement>(null);
   const autocompleteAbortRef = useRef<AbortController | null>(null);
@@ -204,12 +222,66 @@ export function CheckoutPanel({
     setSuggestions([]);
     setSelectedSuggestion(null);
     setPrecisionWarning("");
-    setCouponInput("");
+    setCouponInput(preselectedCoupon || "");
     setAppliedCoupon(null);
     setCouponFeedback(null);
+    setUseCashback(false);
+    setSelectedRewardId("");
+    setSavedAddresses([]);
+    setConsumerBenefits(null);
     key.current = crypto.randomUUID();
     void refreshAvailability(false, true);
-  }, [open, refreshAvailability]);
+  }, [open, refreshAvailability, preselectedCoupon]);
+
+  useEffect(() => {
+    if (!open || !consumerSession?.accessToken || !tenantSlug || !storeSlug) return;
+    let active = true;
+    const prefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+    Promise.all([
+      consumerApiFetch<{ items: any[] }>("/customer-portal/addresses").catch(() => ({ items: [] })),
+      consumerApiFetch<any>(`${prefix}/benefits`).catch(() => null),
+    ]).then(([addrRes, benRes]) => {
+      if (!active) return;
+      setSavedAddresses(addrRes?.items ?? []);
+      setConsumerBenefits(benRes);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, consumerSession?.accessToken, tenantSlug, storeSlug]);
+
+  useEffect(() => {
+    if (!open || !config || !consumerSession?.consumer || !formRef.current) return;
+    const form = formRef.current;
+    const setIfEmpty = (name: string, val?: string | null) => {
+      if (!val) return;
+      const el = form.elements.namedItem(name) as HTMLInputElement | null;
+      if (el && !el.value) el.value = val;
+    };
+    setIfEmpty("name", consumerSession.consumer.fullName);
+    setIfEmpty("phone", consumerSession.consumer.phone);
+    setIfEmpty("payerEmail", consumerSession.consumer.email);
+  }, [open, config, consumerSession]);
+
+  const applySavedAddress = (addr: any) => {
+    const form = formRef.current;
+    if (!form) return;
+    const assign = (name: string, val: string) => {
+      const el = form.elements.namedItem(name) as HTMLInputElement | null;
+      if (el) el.value = val;
+    };
+    assign("zipCode", addr.zipCode || "");
+    assign("street", addr.street || "");
+    assign("number", addr.number || "");
+    assign("complement", addr.complement || "");
+    assign("neighborhood", addr.neighborhood || "");
+    assign("city", addr.city || "");
+    assign("state", addr.state || "");
+    assign("reference", addr.reference || "");
+    setGeoQuote(null);
+    setQuoteNotice("");
+    key.current = crypto.randomUUID();
+  };
 
   const isGeoQuoteFlow = Boolean(config && config.zones.length === 0);
   const selectedZone = config?.zones.find((item) => item.id === zone);
@@ -223,7 +295,24 @@ export function CheckoutPanel({
         ? (activeGeoQuote?.feeCents ?? 0)
         : (selectedZone?.fee_cents ?? 0)
       : 0;
-  const discountCents = appliedCoupon?.discountCents ?? 0;
+  const cashbackAvailableCents = consumerBenefits?.cashback?.enabled
+    ? Number(consumerBenefits.cashback.balanceCents ?? 0)
+    : 0;
+  const cashbackAppliedCents =
+    useCashback && cashbackAvailableCents > 0 ? Math.min(cashbackAvailableCents, subtotal) : 0;
+  const redeemableRewards: any[] = (consumerBenefits?.loyalty?.rewards ?? []).filter(
+    (r: any) => r.redeemable,
+  );
+  const selectedReward = redeemableRewards.find((r) => r.id === selectedRewardId) || null;
+  const rewardAppliedCents = selectedReward
+    ? Math.min(Number(selectedReward.discountCents ?? 0), subtotal)
+    : 0;
+
+  const discountCents = appliedCoupon
+    ? appliedCoupon.discountCents
+    : cashbackAppliedCents > 0
+      ? cashbackAppliedCents
+      : rewardAppliedCents;
   const total = Math.max(0, subtotal + deliveryFee - discountCents);
 
   async function applyCoupon() {
@@ -265,6 +354,8 @@ export function CheckoutPanel({
         });
         return;
       }
+      setUseCashback(false);
+      setSelectedRewardId("");
       setAppliedCoupon({
         code: data.code,
         name: data.name ?? null,
@@ -518,6 +609,12 @@ export function CheckoutPanel({
       fulfillmentType: fulfillment,
       paymentMethod: payment,
       couponCode: appliedCoupon?.code || undefined,
+      ...(consumerSession?.accessToken && cashbackAppliedCents > 0
+        ? { cashbackRedeemedCents: cashbackAppliedCents }
+        : {}),
+      ...(consumerSession?.accessToken && selectedReward
+        ? { pointsRewardId: selectedReward.id }
+        : {}),
       notes: String(values.get("notes") || "").trim() || undefined,
       items: cart.map((line) => ({
         productId: line.productId,
@@ -556,9 +653,19 @@ export function CheckoutPanel({
       };
     }
     try {
-      const response = await fetch(`${path}/orders`, {
+      const useAuthenticatedEndpoint =
+        Boolean(consumerSession?.accessToken) && Boolean(tenantSlug) && Boolean(storeSlug);
+      const orderEndpoint = useAuthenticatedEndpoint
+        ? `${path.replace(/\/public\/menu\/.*$/, "")}/customer-portal/menu/${encodeURIComponent(tenantSlug!)}/${encodeURIComponent(storeSlug!)}/orders`
+        : `${path}/orders`;
+      const response = await fetch(orderEndpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(useAuthenticatedEndpoint && consumerSession?.accessToken
+            ? { Authorization: `Bearer ${consumerSession.accessToken}` }
+            : {}),
+        },
         body: JSON.stringify(payload),
       });
       const data = await response.json().catch(() => null);
@@ -811,7 +918,16 @@ export function CheckoutPanel({
                       )}
                     <div className="checkout-grid">
                       <section>
-                        <h3>1. Seus dados</h3>
+                        <div className="checkout-identity-bar">
+                          <h3>1. Seus dados</h3>
+                          {consumerSession ? (
+                            <span className="pill ok">Conectado: {consumerSession.consumer.fullName}</span>
+                          ) : onOpenPortal ? (
+                            <button type="button" className="link" onClick={onOpenPortal}>
+                              Entrar para usar endereços e cashback
+                            </button>
+                          ) : null}
+                        </div>
                         <label>
                           Nome
                           <input
@@ -858,6 +974,23 @@ export function CheckoutPanel({
                         </div>
                         {fulfillment === "delivery" && (
                           <>
+                            {consumerSession && savedAddresses.length > 0 && (
+                              <div className="saved-addresses-bar">
+                                <small className="hint">Endereços salvos:</small>
+                                <div className="saved-addresses-chips">
+                                  {savedAddresses.map((addr) => (
+                                    <button
+                                      key={addr.id}
+                                      type="button"
+                                      className="secondary"
+                                      onClick={() => applySavedAddress(addr)}
+                                    >
+                                      {addr.label}: {addr.street}, {addr.number}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                             {!isGeoQuoteFlow && (
                               <label>
                                 Região atendida
@@ -1159,9 +1292,56 @@ export function CheckoutPanel({
                             </p>
                           )}
                         </div>
+                        {consumerSession && (cashbackAvailableCents > 0 || redeemableRewards.length > 0) && (
+                          <div className="checkout-loyalty-box">
+                            <small className="hint">Benefícios da sua conta (1 por pedido):</small>
+                            {cashbackAvailableCents > 0 && (
+                              <label className="checkbox-row">
+                                <input
+                                  type="checkbox"
+                                  checked={useCashback}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setUseCashback(checked);
+                                    if (checked) {
+                                      setAppliedCoupon(null);
+                                      setSelectedRewardId("");
+                                    }
+                                  }}
+                                />
+                                <span>Usar cashback disponível ({money(cashbackAvailableCents)})</span>
+                              </label>
+                            )}
+                            {redeemableRewards.length > 0 && (
+                              <label>
+                                Trocar pontos por recompensa
+                                <select
+                                  value={selectedRewardId}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setSelectedRewardId(val);
+                                    if (val) {
+                                      setAppliedCoupon(null);
+                                      setUseCashback(false);
+                                    }
+                                  }}
+                                >
+                                  <option value="">Não usar recompensa</option>
+                                  {redeemableRewards.map((r) => (
+                                    <option key={r.id} value={r.id}>
+                                      {r.name} (-{money(r.discountCents)} · {r.pointsCost} pts)
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+                          </div>
+                        )}
                         {discountCents > 0 && (
                           <div className="review-line" style={{ color: "#15803d" }}>
-                            <span>Desconto ({appliedCoupon?.code})</span>
+                            <span>
+                              Desconto ({appliedCoupon ? appliedCoupon.code : cashbackAppliedCents > 0 ? "Cashback" : selectedReward?.name})
+                            </span>
                             <b>-{money(discountCents)}</b>
                           </div>
                         )}
