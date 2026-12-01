@@ -4,9 +4,11 @@ import * as React from 'react';
 import { usePathname } from 'next/navigation';
 import { Download, RefreshCw, WifiOff, X } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
+import { getSupabaseBrowserClient } from '@/lib/supabase';
 
 const INSTALL_DISMISSED_KEY = 'pedehub_pwa_install_dismissed_v1';
-const SENSITIVE_UPDATE_ROUTES = ['/pos', '/cash', '/orders'];
+const PWA_BROADCAST_CHANNEL = 'pedehub-pwa';
+const SENSITIVE_UPDATE_ROUTES = ['/pos', '/cash', '/orders', '/checkout', '/payments'];
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -15,7 +17,13 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function isSensitiveRouteForAutoReload(pathname: string | null): boolean {
   if (!pathname) return false;
-  return SENSITIVE_UPDATE_ROUTES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+  if (SENSITIVE_UPDATE_ROUTES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
+    return true;
+  }
+  if (typeof document !== 'undefined') {
+    return Boolean(document.querySelector('form[data-dirty="true"], [data-unsaved-changes="true"]'));
+  }
+  return false;
 }
 
 export function isIosSafari(): boolean {
@@ -34,15 +42,43 @@ export function isStandaloneMode(): boolean {
   );
 }
 
-/** Clears SW static/user caches and unsubscribes local PushManager on logout. */
-export async function clearPwaOnLogout(tenantId?: string, storeId?: string): Promise<void> {
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+async function clearSwCachesWithAck(activeWorker: ServiceWorker | null): Promise<void> {
+  if (!activeWorker) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 1500);
+    try {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      activeWorker.postMessage({ type: 'CLEAR_USER_CACHES' }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+/** Clears SW static/user caches (with ack), unsubscribes local PushManager, and notifies other tabs on logout. */
+export async function clearPwaOnLogout(tenantId?: string, storeId?: string, broadcast = true): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (broadcast && 'BroadcastChannel' in window) {
+    try {
+      const bc = new BroadcastChannel(PWA_BROADCAST_CHANNEL);
+      bc.postMessage({ type: 'LOGOUT' });
+      bc.close();
+    } catch {
+      // ignore BroadcastChannel errors
+    }
+  }
+  if (!('serviceWorker' in navigator)) return;
   try {
     const reg = await navigator.serviceWorker.getRegistration('/');
     if (reg) {
       const sub = await reg.pushManager?.getSubscription().catch(() => null);
       if (sub) {
-        if (tenantId && storeId) {
+        if (tenantId && storeId && navigator.onLine) {
           await Promise.race([
             apiClient('/notifications/push/subscriptions/revoke-current', {
               method: 'POST',
@@ -55,7 +91,7 @@ export async function clearPwaOnLogout(tenantId?: string, storeId?: string): Pro
         }
         await sub.unsubscribe().catch(() => undefined);
       }
-      reg.active?.postMessage({ type: 'CLEAR_USER_CACHES' });
+      await clearSwCachesWithAck(reg.active);
     }
   } catch {
     // Best-effort cleanup; logout must always complete even offline.
@@ -99,21 +135,49 @@ export function PwaRuntimeManager() {
       }
     };
 
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'PEDEHUB_PUSH_NAVIGATE') {
+        window.dispatchEvent(new CustomEvent('pedehub:push-navigate', { detail: event.data.targetPath }));
+      }
+    };
+
+    let bc: BroadcastChannel | null = null;
+    if ('BroadcastChannel' in window) {
+      bc = new BroadcastChannel(PWA_BROADCAST_CHANNEL);
+      bc.onmessage = (event) => {
+        if (event.data?.type === 'LOGOUT') {
+          void clearPwaOnLogout(undefined, undefined, false);
+        }
+      };
+    }
+
+    const supabase = getSupabaseBrowserClient();
+    const authSub = supabase?.auth.onAuthStateChange((eventName) => {
+      if (eventName === 'SIGNED_OUT') {
+        void clearPwaOnLogout(undefined, undefined, false);
+      }
+    });
+
+    let registeredReg: ServiceWorkerRegistration | null = null;
+    const onUpdateFound = () => {
+      const installing = registeredReg?.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+          setWaitingWorker(registeredReg?.waiting || installing);
+        }
+      });
+    };
+
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
       navigator.serviceWorker
         .register('/sw.js', { scope: '/' })
         .then((reg) => {
+          registeredReg = reg;
           if (reg.waiting) setWaitingWorker(reg.waiting);
-          reg.addEventListener('updatefound', () => {
-            const installing = reg.installing;
-            if (!installing) return;
-            installing.addEventListener('statechange', () => {
-              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                setWaitingWorker(reg.waiting || installing);
-              }
-            });
-          });
+          reg.addEventListener('updatefound', onUpdateFound);
         })
         .catch(() => undefined);
     }
@@ -124,7 +188,11 @@ export function PwaRuntimeManager() {
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
+      registeredReg?.removeEventListener('updatefound', onUpdateFound);
+      bc?.close();
+      authSub?.data.subscription.unsubscribe();
     };
   }, []);
 
@@ -148,7 +216,7 @@ export function PwaRuntimeManager() {
   };
 
   const applyUpdate = () => {
-    if (!waitingWorker) return;
+    if (!waitingWorker || isSensitiveRouteForAutoReload(pathname)) return;
     waitingWorker.postMessage({ type: 'SKIP_WAITING' });
     setWaitingWorker(null);
   };

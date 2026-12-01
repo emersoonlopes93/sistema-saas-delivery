@@ -56,6 +56,9 @@ jobs:
       - name: Audit DB security baseline on disposable PostgreSQL 17.11
         run: node scripts/db-security-audit.cjs
 
+      - name: Validate MVP-16B Web Push DB schema, RLS, ownership and fencing
+        run: node scripts/mvp16b-db-test.cjs
+
       - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
         run: pnpm test
 
@@ -64,3 +67,6 @@ jobs:
 
       - name: Verify reconciliation background refresh in browser
         run: node scripts/h6-ui-test.cjs
+
+      - name: Verify MVP-16B PWA manifests, SW cache policy and logout cleanup in browser
+        run: node scripts/mvp16b-pwa-browser.cjs

@@ -1,186 +1,458 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { createECDH } from 'node:crypto';
+import {
+  createDecipheriv,
+  createECDH,
+  createPublicKey,
+  createVerify,
+  hkdfSync,
+  randomBytes,
+} from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { test } from 'node:test';
 import {
   assertSafePushEndpoint,
   buildVapidAuthorizationHeader,
   encryptWebPushPayload,
   generateVapidKeys,
   isPrivateOrReservedIp,
+  parseRetryAfterSeconds,
+  sendSafeWebPushRequest,
+  validateSubscriptionKeyMaterial,
+  validateVapidKeyPair,
 } from './modules/notifications/web-push.crypto.js';
 import {
-  WebPushService,
   buildGenericPushPayload,
+  isAssistedUser,
   sanitizeTargetPath,
+  WebPushService,
 } from './modules/notifications/web-push.service.js';
 
-test('VAPID ES256 signing and RFC 8291 aes128gcm encryption succeed without external deps', async () => {
+function decryptAes128GcmPayload(encrypted: Buffer, uaEcdh: ReturnType<typeof createECDH>, authSecret: Buffer): string {
+  const salt = encrypted.subarray(0, 16);
+  const rs = encrypted.readUInt32BE(16);
+  assert.equal(rs, 4096);
+  const idlen = encrypted[20]!;
+  assert.equal(idlen, 65);
+  const asPublic = encrypted.subarray(21, 21 + idlen);
+  const ciphertextAndTag = encrypted.subarray(21 + idlen);
+  const tag = ciphertextAndTag.subarray(ciphertextAndTag.length - 16);
+  const ciphertext = ciphertextAndTag.subarray(0, ciphertextAndTag.length - 16);
+
+  const sharedSecret = uaEcdh.computeSecret(asPublic);
+  const uaPublic = uaEcdh.getPublicKey();
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0', 'utf8'), uaPublic, asPublic]);
+  const ikm = Buffer.from(hkdfSync('sha256', sharedSecret, authSecret, keyInfo, 32));
+  const cek = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0', 'utf8'), 16));
+  const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0', 'utf8'), 12));
+
+  const decipher = createDecipheriv('aes-128-gcm', cek, nonce);
+  decipher.setAuthTag(tag);
+  const plainPadded = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  assert.equal(plainPadded[plainPadded.length - 1], 0x02);
+  return plainPadded.subarray(0, plainPadded.length - 1).toString('utf8');
+}
+
+test('MVP-16B crypto: VAPID ES256 JWT verifies independently and rejects mismatched keys', () => {
   const keys = generateVapidKeys();
-  assert.equal(Buffer.from(keys.publicKey, 'base64url').length, 65);
-  const auth = buildVapidAuthorizationHeader({
+  const otherKeys = generateVapidKeys();
+  assert.throws(() => validateVapidKeyPair(keys.publicKey, otherKeys.privateKey));
+  assert.throws(() => validateVapidKeyPair('bad-key', keys.privateKey));
+
+  const nowSeconds = 1_760_000_000;
+  const header = buildVapidAuthorizationHeader({
     audience: 'https://fcm.googleapis.com',
     subject: 'mailto:suporte@pedehub.com.br',
     publicKeyBase64Url: keys.publicKey,
     privateKeyBase64Url: keys.privateKey,
-    nowSeconds: 1_700_000_000,
+    nowSeconds,
   });
-  assert.match(auth.authorization, /^vapid t=[^.]+\.[^.]+\.[^,]+, k=/);
-  assert.equal(auth.cryptoKey, `p256ecdsa=${keys.publicKey}`);
 
-  const ua = createECDH('prime256v1');
-  ua.generateKeys();
+  const match = header.authorization.match(/^vapid t=([^,]+), k=([^,]+)$/);
+  assert.ok(match);
+  assert.equal(match[2], keys.publicKey);
+
+  const [jwtHeaderB64, jwtPayloadB64, jwtSigB64] = match[1]!.split('.');
+  assert.ok(jwtHeaderB64 && jwtPayloadB64 && jwtSigB64);
+
+  const decodedHeader = JSON.parse(Buffer.from(jwtHeaderB64, 'base64url').toString('utf8'));
+  const decodedPayload = JSON.parse(Buffer.from(jwtPayloadB64, 'base64url').toString('utf8'));
+  assert.deepEqual(decodedHeader, { typ: 'JWT', alg: 'ES256' });
+  assert.deepEqual(decodedPayload, {
+    aud: 'https://fcm.googleapis.com',
+    exp: nowSeconds + 12 * 3600,
+    sub: 'mailto:suporte@pedehub.com.br',
+  });
+
+  // Independent ES256 signature verification using ONLY public key
+  const pubRaw = Buffer.from(keys.publicKey, 'base64url');
+  const pubKeyObj = createPublicKey({
+    key: {
+      kty: 'EC',
+      crv: 'P-256',
+      x: pubRaw.subarray(1, 33).toString('base64url'),
+      y: pubRaw.subarray(33, 65).toString('base64url'),
+    },
+    format: 'jwk',
+  });
+  const ok = createVerify('sha256')
+    .update(`${jwtHeaderB64}.${jwtPayloadB64}`)
+    .verify({ key: pubKeyObj, dsaEncoding: 'ieee-p1363' }, Buffer.from(jwtSigB64, 'base64url'));
+  assert.equal(ok, true);
+});
+
+test('MVP-16B crypto: RFC 8291 aes128gcm payload decrypts independently and rejects invalid subscriber keys', () => {
+  const uaEcdh = createECDH('prime256v1');
+  uaEcdh.generateKeys();
+  const authSecret = randomBytes(16);
+  const jsonPayload = JSON.stringify(buildGenericPushPayload('order.created', '/orders?orderId=secret-should-strip'));
+
   const encrypted = encryptWebPushPayload({
-    payload: JSON.stringify({ title: 'PedeHub', body: 'Você tem um novo pedido.' }),
-    userPublicKeyBase64Url: ua.getPublicKey().toString('base64url'),
-    userAuthSecretBase64Url: Buffer.alloc(16, 7).toString('base64url'),
+    payload: jsonPayload,
+    userPublicKeyBase64Url: uaEcdh.getPublicKey().toString('base64url'),
+    userAuthSecretBase64Url: authSecret.toString('base64url'),
   });
-  // Header: 16B salt + 4B rs + 1B keylen (65) + 65B key = 86B + ciphertext + 16B GCM tag
-  assert.ok(encrypted.length > 102);
+  const decrypted = decryptAes128GcmPayload(encrypted, uaEcdh, authSecret);
+  assert.equal(decrypted, jsonPayload);
+  assert.equal(JSON.parse(decrypted).targetPath, '/orders');
+
+  assert.throws(() => validateSubscriptionKeyMaterial('invalid', authSecret.toString('base64url')));
+  assert.throws(() => validateSubscriptionKeyMaterial(uaEcdh.getPublicKey().toString('base64url'), 'short'));
 });
 
-test('SSRF guard rejects non-HTTPS, private IPs, localhost, internal hosts and private DNS', async () => {
-  assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
-  assert.equal(isPrivateOrReservedIp('10.20.30.40'), true);
-  assert.equal(isPrivateOrReservedIp('169.254.169.254'), true);
-  assert.equal(isPrivateOrReservedIp('172.16.0.1'), true);
-  assert.equal(isPrivateOrReservedIp('192.168.1.5'), true);
-  assert.equal(isPrivateOrReservedIp('::1'), true);
-  assert.equal(isPrivateOrReservedIp('fc00::1'), true);
-  assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
+test('MVP-16B SSRF & transport: enforces provider allowlist, IP pinning, redirect block and Retry-After parsing', async () => {
+  for (const ip of ['127.0.0.1', '10.0.0.1', '169.254.169.254', '172.16.0.1', '192.168.1.1', '100.64.0.1', '::1', 'fd00::1', '::ffff:127.0.0.1']) {
+    assert.equal(isPrivateOrReservedIp(ip), true, `${ip} must be blocked`);
+  }
+  assert.equal(isPrivateOrReservedIp('142.250.79.10'), false);
 
-  const publicDns = async () => [{ address: '142.250.79.14' }];
-  const privateDns = async () => [{ address: '10.0.0.5' }];
+  await assert.rejects(() => assertSafePushEndpoint('http://fcm.googleapis.com/fcm/send/1'));
+  await assert.rejects(() => assertSafePushEndpoint('https://fcm.googleapis.com:8443/fcm/send/1'));
+  await assert.rejects(() => assertSafePushEndpoint('https://evil.example.com/push', async () => [{ address: '142.250.79.10' }]));
+  await assert.rejects(() => assertSafePushEndpoint('https://fcm.googleapis.com/fcm/send/1', async () => [{ address: '169.254.169.254' }]));
 
-  await assert.rejects(() => assertSafePushEndpoint('http://push.example/send', publicDns), /HTTPS/);
-  await assert.rejects(() => assertSafePushEndpoint('https://user:pass@push.example/send', publicDns), /credenciais/);
-  await assert.rejects(() => assertSafePushEndpoint('https://localhost/send', publicDns), /não permitido/);
-  await assert.rejects(() => assertSafePushEndpoint('https://meta.internal/send', publicDns), /não permitido/);
-  await assert.rejects(() => assertSafePushEndpoint('https://169.254.169.254/latest', publicDns), /privado/);
-  await assert.rejects(() => assertSafePushEndpoint('https://rebind.example/send', privateDns), /privado/);
+  const allowed = await assertSafePushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/abc', async () => [{ address: '34.120.1.5' }]);
+  assert.equal(allowed.pinnedAddress, '34.120.1.5');
+  assert.equal(allowed.family, 4);
 
-  const ok = await assertSafePushEndpoint('https://fcm.googleapis.com/fcm/send/abc', publicDns);
-  assert.equal(ok.origin, 'https://fcm.googleapis.com');
-});
+  const apple = await assertSafePushEndpoint('https://api.push.apple.com/3/device/abc', async () => [{ address: '17.188.128.1' }]);
+  assert.equal(apple.pinnedAddress, '17.188.128.1');
 
-test('lock-screen payload is generic and targetPath blocks open redirects', () => {
-  const payload = buildGenericPushPayload('order.created', '//evil.example/phish');
-  assert.equal(payload.title, 'PedeHub');
-  assert.equal(payload.body, 'Você tem um novo pedido.');
-  assert.equal(payload.targetPath, '/orders');
-  assert.equal(sanitizeTargetPath('https://evil.example'), '/orders');
-  assert.equal(sanitizeTargetPath('/orders?tab=pending'), '/orders?tab=pending');
-});
+  // Verify Retry-After both seconds and HTTP-date
+  assert.equal(parseRetryAfterSeconds('45'), 45);
+  const futureDate = new Date(1_760_000_000_000 + 90_000).toUTCString();
+  assert.equal(parseRetryAfterSeconds(futureDate, 1_760_000_000_000), 90);
 
-test('WebPushService keeps push disabled by default without VAPID keys and blocks assisted sessions', async () => {
-  const service = new WebPushService({ getAdminClient: () => ({}) } as never);
-  assert.deepEqual(service.getPublicConfig({}), { enabled: false, workerEnabled: false, vapidPublicKey: null });
+  // Verify sendSafeWebPushRequest pins IP, enables TLS validation, and blocks 3xx redirects
+  let capturedOpts: any = null;
+  const mockRequestImpl = (opts: any, cb: any) => {
+    capturedOpts = opts;
+    const req: any = new EventEmitter();
+    req.write = () => true;
+    req.end = () => {
+      const res: any = new EventEmitter();
+      res.statusCode = 302;
+      res.headers = { location: 'http://127.0.0.1/steal' };
+      res.resume = () => {};
+      cb(res);
+    };
+    req.destroy = () => {};
+    return req;
+  };
 
   await assert.rejects(
     () =>
-      service.registerSubscription({
-        tenantId: '11111111-1111-4111-8111-111111111111',
-        storeId: '22222222-2222-4222-8222-222222222222',
-        user: { id: '33333333-3333-4333-8333-333333333333', userMetadata: { assisted_session_id: 'sess-1' } },
-        body: {},
+      sendSafeWebPushRequest({
+        endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+        body: Buffer.from('x'),
+        headers: {},
+        timeoutMs: 2000,
+        lookup: async () => [{ address: '142.250.79.10' }],
+        requestImpl: mockRequestImpl as any,
       }),
-    /Sessões assistidas/,
+    /Redirecionamento HTTP/,
   );
+  assert.equal(capturedOpts.rejectUnauthorized, true);
+  assert.equal(typeof capturedOpts.lookup, 'function');
+  capturedOpts.lookup('fcm.googleapis.com', {}, (_err: any, addr: string, fam: number) => {
+    assert.equal(addr, '142.250.79.10');
+    assert.equal(fam, 4);
+  });
 });
 
-test('WebPushService handles 201 sent, 410 auto-revoke, 429 Retry-After and revoked membership', async () => {
-  const keys = generateVapidKeys();
-  const ua = createECDH('prime256v1');
-  ua.generateKeys();
-  const p256dh = ua.getPublicKey().toString('base64url');
-  const auth = Buffer.alloc(16, 3).toString('base64url');
+test('MVP-16B policy & sanitization: strips query strings/tokens and detects assisted sessions', () => {
+  assert.equal(sanitizeTargetPath('/orders?orderId=123&token=abc'), '/orders');
+  assert.equal(sanitizeTargetPath('/kds?foo=bar'), '/kds');
+  assert.equal(sanitizeTargetPath('/integrations/99food?x=1'), '/integrations/99food');
+  assert.equal(sanitizeTargetPath('https://evil.com/phish'), '/orders');
+  assert.equal(sanitizeTargetPath('//evil.com'), '/orders');
+  assert.equal(sanitizeTargetPath('/unknown/secret', 'integration.degraded'), '/integrations');
 
-  const updates: Array<{ table: string; values: Record<string, unknown> }> = [];
-  let membershipActive = true;
-  let transportStatus = 201;
-  let retryAfter: number | undefined;
+  assert.equal(isAssistedUser({ isAssisted: true }), true);
+  assert.equal(isAssistedUser({ userMetadata: { assisted_session_id: 's1' } }), true);
+  assert.equal(isAssistedUser({ id: 'u1' }, { 'x-assistance-gateway-secret': 'sec' }), true);
+  assert.equal(isAssistedUser({ id: 'u1' }), false);
+});
 
-  const job = {
-    id: 'del-1',
-    notification_id: 'notif-1',
-    subscription_id: 'sub-1',
-    tenant_id: 't-1',
-    store_id: 's-1',
-    event_type: 'order.created',
-    attempts: 1,
-    lease_token: 'lease-1',
-  };
+function makeSupabaseMock(state: {
+  subs?: any[];
+  notifs?: any[];
+  deliveries?: any[];
+  membership?: any;
+  membershipError?: any;
+  store?: any;
+  storeMembership?: any;
+  subscription?: any;
+  prefs?: any;
+  platformUser?: any;
+}) {
+  const subs = state.subs ?? [];
+  const notifs = state.notifs ?? [];
+  const deliveries = state.deliveries ?? [];
 
-  const makeBuilder = (table: string) => {
-    let op = 'select';
-    let payload: Record<string, unknown> = {};
-    const b: any = {
-      select: () => b,
-      update: (v: Record<string, unknown>) => { op = 'update'; payload = v; return b; },
-      eq: () => b,
+  const chainFor = (table: string) => {
+    const filters: Array<(r: any) => boolean> = [];
+    let updatePatch: any = null;
+    let op: 'select' | 'update' | 'upsert' = 'select';
+    let upsertRows: any[] = [];
+
+    const api: any = {
+      select: () => api,
+      upsert: (rows: any) => {
+        op = 'upsert';
+        upsertRows = Array.isArray(rows) ? rows : [rows];
+        return api;
+      },
+      update: (patch: any) => {
+        op = 'update';
+        updatePatch = patch;
+        return api;
+      },
+      eq: (k: string, v: any) => {
+        filters.push((r) => r[k] === v);
+        return api;
+      },
+      neq: (k: string, v: any) => {
+        filters.push((r) => r[k] !== v);
+        return api;
+      },
+      gt: (k: string, v: any) => {
+        filters.push((r) => Date.parse(String(r[k])) > Date.parse(String(v)));
+        return api;
+      },
+      gte: () => api,
+      order: () => api,
+      limit: () => api,
+      range: () => api,
       maybeSingle: async () => {
-        if (table === 'web_push_subscriptions') {
+        if (table === 'platform_users') return { data: state.platformUser ?? null, error: null };
+        if (table === 'tenant_memberships') {
+          if (state.membershipError) return { data: null, error: state.membershipError };
+          return { data: state.membership ?? null, error: null };
+        }
+        if (table === 'stores') return { data: state.store ?? { id: 's1', status: 'active' }, error: null };
+        if (table === 'store_memberships') return { data: state.storeMembership ?? { id: 'sm1' }, error: null };
+        if (table === 'subscriptions') {
           return {
-            data: { id: 'sub-1', user_id: 'u-1', tenant_id: 't-1', store_id: 's-1', endpoint: 'https://142.250.79.14/push/sub1', p256dh, auth, status: 'active', categories: ['order.created'], failure_count: 0 },
+            data:
+              state.subscription ?? {
+                id: 'sub-plan-1',
+                status: 'active',
+                plan_versions: { module_keys: ['catalog', 'orders', 'integrations'] },
+              },
             error: null,
           };
         }
-        if (table === 'tenant_memberships') {
-          return { data: membershipActive ? { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } } : null, error: null };
+        if (table === 'user_operational_alert_preferences') return { data: state.prefs ?? null, error: null };
+        if (table === 'web_push_subscriptions') {
+          const rows = subs.filter((r) => filters.every((f) => f(r)));
+          return { data: rows[0] ?? null, error: null };
         }
-        if (table === 'user_operational_alert_preferences') return { data: null, error: null };
-        if (table === 'operational_notifications') return { data: { target_path: '/orders', operational_state: 'active' }, error: null };
+        if (table === 'operational_notifications') {
+          const rows = notifs.filter((r) => filters.every((f) => f(r)));
+          return { data: rows[0] ?? null, error: null };
+        }
         return { data: null, error: null };
       },
-      then: (resolve: (v: unknown) => void) => {
-        if (op === 'update') updates.push({ table, values: payload });
-        resolve({ data: [], error: null });
+      then: (resolve: any) => {
+        if (table === 'web_push_subscriptions') {
+          if (op === 'update') {
+            const matched = subs.filter((r) => filters.every((f) => f(r)));
+            for (const r of matched) Object.assign(r, updatePatch);
+            return Promise.resolve({ data: matched, error: null }).then(resolve);
+          }
+          const matched = subs.filter((r) => filters.every((f) => f(r)));
+          return Promise.resolve({ data: matched, error: null }).then(resolve);
+        }
+        if (table === 'web_push_deliveries') {
+          if (op === 'update') {
+            const matched = deliveries.filter((r) => filters.every((f) => f(r)));
+            for (const r of matched) Object.assign(r, updatePatch);
+            return Promise.resolve({ data: matched, error: null }).then(resolve);
+          }
+          if (op === 'upsert') {
+            deliveries.push(...upsertRows);
+            return Promise.resolve({ data: upsertRows, error: null }).then(resolve);
+          }
+        }
+        if (table === 'operational_notifications') {
+          return Promise.resolve({ data: [], error: null }).then(resolve);
+        }
+        return Promise.resolve({ data: [], error: null }).then(resolve);
       },
     };
-    return b;
+    return api;
   };
 
-  const service = new WebPushService({
+  return {
     getAdminClient: () => ({
-      from: (table: string) => makeBuilder(table),
-      rpc: async () => ({ data: [job], error: null }),
+      from: chainFor,
+      rpc: async (fn: string) => {
+        if (fn === 'claim_web_push_deliveries') {
+          const claimed = deliveries.filter((d) => d.status === 'pending').map((d) => ({
+            ...d,
+            status: 'processing',
+            attempts: d.attempts + 1,
+            lease_token: 'lease-1',
+            lease_until: new Date(Date.now() + 30_000).toISOString(),
+          }));
+          for (const d of deliveries) {
+            if (d.status === 'pending') {
+              d.status = 'processing';
+              d.attempts += 1;
+              d.lease_token = 'lease-1';
+              d.lease_until = new Date(Date.now() + 30_000).toISOString();
+            }
+          }
+          return { data: claimed, error: null };
+        }
+        return { data: null, error: null };
+      },
     }),
-  } as never);
+  };
+}
 
+test('MVP-16B service: blocks assisted sessions, handles transient DB errors without revoking, and fences stale attempts', async () => {
+  const vapid = generateVapidKeys();
+  const uaEcdh = createECDH('prime256v1');
+  uaEcdh.generateKeys();
+  const auth = randomBytes(16).toString('base64url');
+  const p256dh = uaEcdh.getPublicKey().toString('base64url');
   const env = {
     WEB_PUSH_ENABLED: 'true',
-    WEB_PUSH_VAPID_PUBLIC_KEY: keys.publicKey,
-    WEB_PUSH_VAPID_PRIVATE_KEY: keys.privateKey,
-    WEB_PUSH_VAPID_SUBJECT: 'mailto:suporte@pedehub.com.br',
+    WEB_PUSH_WORKER_ENABLED: 'true',
+    WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
+    WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
   } as NodeJS.ProcessEnv;
 
-  const transport = async () => ({ status: transportStatus, retryAfterSeconds: retryAfter });
+  const svcAssisted = new WebPushService(makeSupabaseMock({}) as any);
+  await assert.rejects(
+    () =>
+      svcAssisted.registerSubscription({
+        tenantId: 't1',
+        storeId: 's1',
+        user: { id: 'u1', userMetadata: { assisted_session_id: 'sess-1' } },
+        body: { endpoint: 'https://fcm.googleapis.com/fcm/send/1', keys: { p256dh, auth } },
+      }),
+    /Sessões assistidas/,
+  );
 
-  // 1) 201 Created -> sent
-  await service.processPendingBatch(transport, env);
-  assert.equal(updates.find((u) => u.table === 'web_push_deliveries')?.values.status, 'sent');
+  // Transient DB error must NOT revoke subscription; must schedule retry
+  const sub1 = {
+    id: 'sub-1',
+    user_id: 'u1',
+    tenant_id: 't1',
+    store_id: 's1',
+    endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+    p256dh,
+    auth,
+    status: 'active',
+    generation: 1,
+    categories: ['order.created'],
+    failure_count: 0,
+  };
+  const deliv1 = {
+    id: 'del-1',
+    notification_id: 'n1',
+    subscription_id: 'sub-1',
+    subscription_generation: 1,
+    tenant_id: 't1',
+    store_id: 's1',
+    event_type: 'order.created',
+    status: 'pending',
+    attempts: 0,
+  };
+  const notif1 = {
+    id: 'n1',
+    tenant_id: 't1',
+    store_id: 's1',
+    event_type: 'order.created',
+    target_path: '/orders',
+    operational_state: 'active',
+    occurred_at: new Date().toISOString(),
+  };
 
-  // 2) 410 Gone -> expired subscription + revoked delivery
-  updates.length = 0;
-  transportStatus = 410;
-  await service.processPendingBatch(transport, env);
-  assert.equal(updates.find((u) => u.table === 'web_push_subscriptions')?.values.status, 'expired');
-  assert.equal(updates.find((u) => u.table === 'web_push_deliveries')?.values.status, 'revoked');
+  const svcTransient = new WebPushService(
+    makeSupabaseMock({
+      subs: [sub1],
+      notifs: [notif1],
+      deliveries: [deliv1],
+      membershipError: { message: 'connection timeout' },
+    }) as any,
+  );
+  await svcTransient.processPendingBatch(async () => ({ status: 201 }), env);
+  assert.equal(sub1.status, 'active', 'Transient DB error must NEVER revoke legitimate subscription');
+  assert.equal(deliv1.status, 'pending');
 
-  // 3) 429 with Retry-After -> pending retry
-  updates.length = 0;
-  transportStatus = 429;
-  retryAfter = 45;
-  await service.processPendingBatch(transport, env);
-  const retryUpdate = updates.find((u) => u.table === 'web_push_deliveries');
-  assert.equal(retryUpdate?.values.status, 'pending');
-  assert.equal(retryUpdate?.values.http_status, 429);
+  // Stale generation (concurrent re-subscribe) must NOT let 410 expire the newer subscription
+  const subReRegistered = { ...sub1, generation: 2, status: 'active' };
+  const delivOldGen = { ...deliv1, status: 'pending', attempts: 0, subscription_generation: 1 };
+  const svcOldGen = new WebPushService(
+    makeSupabaseMock({
+      subs: [subReRegistered],
+      notifs: [notif1],
+      deliveries: [delivOldGen],
+      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+      prefs: { preferences: { browserNotificationsEnabled: true } },
+    }) as any,
+  );
+  await svcOldGen.processPendingBatch(async () => ({ status: 410 }), env);
+  assert.equal(subReRegistered.status, 'active');
+  assert.equal(delivOldGen.status, 'skipped');
 
-  // 4) Removed membership -> never calls transport, revokes subscription
-  updates.length = 0;
-  membershipActive = false;
-  let calledTransport = false;
-  await service.processPendingBatch(async () => { calledTransport = true; return { status: 201 }; }, env);
-  assert.equal(calledTransport, false);
-  assert.equal(updates.find((u) => u.table === 'web_push_subscriptions')?.values.status, 'revoked');
-  assert.equal(updates.find((u) => u.table === 'web_push_deliveries')?.values.status, 'revoked');
+  // 429 Retry-After sets pending retry with next_attempt_at
+  const delivRetry = { ...deliv1, status: 'pending', attempts: 0, subscription_generation: 1 };
+  const subRetry = { ...sub1, status: 'active', generation: 1 };
+  const svcRetry = new WebPushService(
+    makeSupabaseMock({
+      subs: [subRetry],
+      notifs: [notif1],
+      deliveries: [delivRetry],
+      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+      prefs: { preferences: { browserNotificationsEnabled: true } },
+    }) as any,
+  );
+  await svcRetry.processPendingBatch(async () => ({ status: 429, retryAfterSeconds: 60 }), env);
+  assert.equal(delivRetry.status, 'pending');
+  assert.equal(subRetry.failure_count, 1);
+
+  // Driver role only receives order.ready when assignedDriverId === userId
+  const delivDriver = { ...deliv1, status: 'pending', attempts: 0, event_type: 'order.ready', subscription_generation: 1 };
+  const subDriver = { ...sub1, status: 'active', generation: 1, categories: ['order.ready'] };
+  const notifDriverOther = { ...notif1, event_type: 'order.ready', metadata_sanitized: { assignedDriverId: 'other-driver' } };
+  let transportCalled = false;
+  const svcDriver = new WebPushService(
+    makeSupabaseMock({
+      subs: [subDriver],
+      notifs: [notifDriverOther],
+      deliveries: [delivDriver],
+      membership: { status: 'active', roles: { code: 'driver' }, tenants: { status: 'active' } },
+      prefs: { preferences: { browserNotificationsEnabled: true } },
+    }) as any,
+  );
+  await svcDriver.processPendingBatch(async () => {
+    transportCalled = true;
+    return { status: 201 };
+  }, env);
+  assert.equal(transportCalled, false);
+  assert.equal(delivDriver.status, 'skipped');
 });

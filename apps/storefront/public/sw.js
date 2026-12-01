@@ -1,5 +1,6 @@
-/* PedeHub Storefront — Strict PWA Service Worker (MVP-16B, no Web Push) */
-const CACHE_NAME = 'pedehub-storefront-static-v1';
+/* PedeHub Storefront — Strict PWA Service Worker (MVP-16B Hardened, no Web Push) */
+const CACHE_PREFIX = 'pedehub-storefront-';
+const CACHE_NAME = 'pedehub-storefront-static-v2';
 const PRECACHE_URLS = ['/offline.html', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 function isAllowlistedStaticAsset(request, url) {
@@ -34,7 +35,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith('pedehub-storefront-') && k !== CACHE_NAME)
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
             .map((k) => caches.delete(k)),
         ),
       )

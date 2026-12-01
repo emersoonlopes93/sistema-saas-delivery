@@ -1494,7 +1494,18 @@ export function NotificationCenter({
               </div>
             </div>
 
-            <WebPushPanel tenantId={tenantId} storeId={storeId} />
+            <WebPushPanel
+              tenantId={tenantId}
+              storeId={storeId}
+              browserNotificationsEnabled={prefsDraft.browserNotificationsEnabled}
+              onEnsureBrowserPreferenceEnabled={async () => {
+                setPrefsDraft((prev) => ({ ...prev, browserNotificationsEnabled: true }));
+                await persistPreferences(
+                  { browserNotificationsEnabled: true },
+                  'Preferência de notificações no navegador ativada.',
+                );
+              }}
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
               <div className="text-xs text-muted-foreground">

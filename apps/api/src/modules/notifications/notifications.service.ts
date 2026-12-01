@@ -23,31 +23,12 @@ import {
 } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import {
+  ALL_NOTIFICATION_EVENTS,
+  getAllowedEventTypesForRole,
+  isRowVisibleForActor,
+} from './notification-policy.js';
 import { WebPushService } from './web-push.service.js';
-
-const ALL_NOTIFICATION_EVENTS: readonly OperationalNotificationEventType[] = [
-  'order.created',
-  'order.canceled',
-  'order.ready',
-  'courier.arrived_at_store',
-  'integration.degraded',
-  'integration.recovered',
-];
-
-const OPERATOR_ORDER_EVENTS: readonly OperationalNotificationEventType[] = [
-  'order.created',
-  'order.canceled',
-  'order.ready',
-  'courier.arrived_at_store',
-];
-
-const KITCHEN_ORDER_EVENTS: readonly OperationalNotificationEventType[] = [
-  'order.created',
-  'order.canceled',
-  'order.ready',
-];
-
-const DRIVER_EVENTS: readonly OperationalNotificationEventType[] = ['order.ready'];
 
 const DEGRADATION_FAILURE_THRESHOLD = 3;
 const STALE_ARRIVAL_MAX_AGE_MS = 2 * 60 * 60 * 1000;
@@ -123,20 +104,7 @@ export class NotificationsService {
   }
 
   getAllowedEventTypesForRole(role: RoleCode | null | undefined): OperationalNotificationEventType[] {
-    if (!role) return [];
-    if (role === 'driver') {
-      return [...DRIVER_EVENTS];
-    }
-    if (role === 'kitchen') {
-      return [...KITCHEN_ORDER_EVENTS];
-    }
-    if (hasPermission(role, Permissions.INTEGRATIONS_VIEW)) {
-      return [...ALL_NOTIFICATION_EVENTS];
-    }
-    if (hasPermission(role, Permissions.ORDERS_VIEW)) {
-      return [...OPERATOR_ORDER_EVENTS];
-    }
-    return [];
+    return getAllowedEventTypesForRole(role);
   }
 
   private canAcknowledgeEvent(
@@ -162,13 +130,7 @@ export class NotificationsService {
     role: RoleCode,
     allowedEvents: Set<OperationalNotificationEventType>,
   ): boolean {
-    const evType = row.event_type as OperationalNotificationEventType;
-    if (!allowedEvents.has(evType)) return false;
-    if (role === 'driver') {
-      const assignedDriverId = row.metadata_sanitized?.assignedDriverId;
-      return typeof assignedDriverId === 'string' && assignedDriverId === userId;
-    }
-    return true;
+    return isRowVisibleForActor(row, userId, role, allowedEvents);
   }
 
   private mapRow(
@@ -413,7 +375,7 @@ export class NotificationsService {
 
     const mapped = this.mapRow(inserted, null);
     if (this.webPush) {
-      void this.webPush.enqueueForNotification(mapped);
+      await this.webPush.enqueueForNotification(mapped);
     }
     return {
       notification: mapped,

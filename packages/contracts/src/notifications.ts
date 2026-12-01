@@ -263,6 +263,7 @@ export interface WebPushPublicConfig {
 export interface WebPushSubscriptionSummary {
   id: string;
   endpointHint: string;
+  endpointFingerprint: string;
   userAgentLabel: string | null;
   categories: OperationalNotificationEventType[];
   status: 'active' | 'revoked' | 'expired';
@@ -270,6 +271,14 @@ export interface WebPushSubscriptionSummary {
   lastDeliveredAt: string | null;
   createdAt: string;
 }
+
+export const updateWebPushSubscriptionCategoriesSchema = z
+  .object({
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(6),
+  })
+  .strict();
+
+export type UpdateWebPushSubscriptionCategoriesInput = z.infer<typeof updateWebPushSubscriptionCategoriesSchema>;
 
 /** Lock-screen-safe generic payload; never carries PII, tokens or financial figures. */
 export interface GenericWebPushPayload {

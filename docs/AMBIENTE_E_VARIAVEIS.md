@@ -221,3 +221,4 @@ Todas as variáveis abaixo são opcionais e mantêm o envio remoto de Web Push d
 | `WEB_PUSH_VAPID_PUBLIC_KEY` | `apps/api` | Somente se `WEB_PUSH_ENABLED=true` | vazio | Config | Chave pública P-256 VAPID entregue ao navegador autenticado via `/api/notifications/push/config` |
 | `WEB_PUSH_VAPID_PRIVATE_KEY` | `apps/api` | Somente se `WEB_PUSH_ENABLED=true` | vazio | **Segredo** | Chave privada P-256 VAPID exclusiva do backend (nunca expor em `NEXT_PUBLIC_*`, Git ou logs) |
 | `WEB_PUSH_VAPID_SUBJECT` | `apps/api` | Não | `mailto:suporte@pedehub.com.br` | Config | Identificação `sub` do JWT VAPID (RFC 8292) |
+| `WEB_PUSH_ALLOWED_HOSTS` | `apps/api` | Não | vazio | Config | Lista separada por vírgula de hosts/sufixos extras autorizados além da allowlist padrão de Web Push (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`) |

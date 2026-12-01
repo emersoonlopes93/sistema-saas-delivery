@@ -7,6 +7,7 @@ import {
   Optional,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Put,
   Query,
@@ -30,7 +31,7 @@ export class NotificationsController {
   constructor(
     private readonly notifications: NotificationsService,
     @Optional() private readonly webPush?: WebPushService,
-  ) {}
+  ) { }
 
   @Get()
   @RequirePermissions(Permissions.ORDERS_VIEW)
@@ -85,8 +86,20 @@ export class NotificationsController {
       tenantId: req.tenant.id,
       storeId: req.store.id,
       user: req.user,
+      headers: req.headers,
       body,
     });
+  }
+
+  @Patch('push/subscriptions/:id')
+  @RequirePermissions(Permissions.ORDERS_VIEW)
+  updatePushSubscriptionCategories(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    if (!this.webPush) throw new NotFoundException('Web Push indisponível.');
+    return this.webPush.updateSubscriptionCategories(req.tenant.id, req.store.id, req.user.id, id, body);
   }
 
   @Post('push/subscriptions/revoke-current')

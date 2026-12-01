@@ -2,8 +2,22 @@
 
 import * as React from 'react';
 import { Bell, BellOff, Smartphone, Trash2 } from 'lucide-react';
-import type { WebPushPublicConfig, WebPushSubscriptionSummary } from '@saas/contracts';
+import {
+  WEB_PUSH_DEFAULT_CATEGORIES,
+  type OperationalNotificationEventType,
+  type WebPushPublicConfig,
+  type WebPushSubscriptionSummary,
+} from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
+
+const CATEGORY_LABELS: Record<OperationalNotificationEventType, string> = {
+  'order.created': 'Novo pedido',
+  'order.canceled': 'Pedido cancelado',
+  'order.ready': 'Pedido pronto',
+  'courier.arrived_at_store': 'Entregador na loja',
+  'integration.degraded': 'Integração degradada',
+  'integration.recovered': 'Integração recuperada',
+};
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -23,11 +37,35 @@ function arrayBufferToBase64Url(buf: ArrayBuffer | null): string {
   return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId: string }) {
+async function computeEndpointFingerprint(endpoint: string): Promise<string> {
+  const encoded = new TextEncoder().encode(endpoint);
+  const digest = await window.crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 12);
+}
+
+export function WebPushPanel({
+  tenantId,
+  storeId,
+  browserNotificationsEnabled,
+  onEnsureBrowserPreferenceEnabled,
+  isAssisted = false,
+}: {
+  tenantId: string;
+  storeId: string;
+  browserNotificationsEnabled: boolean;
+  onEnsureBrowserPreferenceEnabled?: () => Promise<void>;
+  isAssisted?: boolean;
+}) {
   const [config, setConfig] = React.useState<WebPushPublicConfig | null>(null);
   const [subs, setSubs] = React.useState<WebPushSubscriptionSummary[]>([]);
   const [permission, setPermission] = React.useState<NotificationPermission | 'unsupported'>('default');
-  const [currentEndpoint, setCurrentEndpoint] = React.useState<string | null>(null);
+  const [currentFingerprint, setCurrentFingerprint] = React.useState<string | null>(null);
+  const [selectedCategories, setSelectedCategories] = React.useState<OperationalNotificationEventType[]>([
+    ...WEB_PUSH_DEFAULT_CATEGORIES,
+  ]);
   const [busy, setBusy] = React.useState(false);
   const [feedback, setFeedback] = React.useState<string | null>(null);
 
@@ -35,10 +73,11 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
     typeof window !== 'undefined' &&
     'serviceWorker' in navigator &&
     'PushManager' in window &&
-    'Notification' in window;
+    'Notification' in window &&
+    Boolean(window.crypto?.subtle);
 
   const refresh = React.useCallback(async () => {
-    if (!tenantId || !storeId) return;
+    if (!tenantId || !storeId || isAssisted) return;
     setPermission(supported ? Notification.permission : 'unsupported');
     try {
       const [cfg, list] = await Promise.all([
@@ -50,19 +89,35 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
       if (supported) {
         const reg = await navigator.serviceWorker.getRegistration('/');
         const localSub = await reg?.pushManager?.getSubscription().catch(() => null);
-        setCurrentEndpoint(localSub?.endpoint ?? null);
+        if (localSub?.endpoint) {
+          const fp = await computeEndpointFingerprint(localSub.endpoint);
+          setCurrentFingerprint(fp);
+          const matched = list.find((s) => s.endpointFingerprint === fp);
+          if (matched?.categories?.length) setSelectedCategories(matched.categories);
+        } else {
+          setCurrentFingerprint(null);
+        }
       }
     } catch {
       setConfig({ enabled: false, workerEnabled: false, vapidPublicKey: null });
     }
-  }, [tenantId, storeId, supported]);
+  }, [tenantId, storeId, supported, isAssisted]);
 
   React.useEffect(() => {
     void refresh();
   }, [refresh]);
 
+  const matchedSub = currentFingerprint ? subs.find((s) => s.endpointFingerprint === currentFingerprint) : undefined;
+  const isDeviceActivelyDelivering = Boolean(
+    config?.enabled &&
+      config?.workerEnabled &&
+      browserNotificationsEnabled &&
+      permission === 'granted' &&
+      matchedSub,
+  );
+
   const enableOnThisDevice = async () => {
-    if (!supported || !config?.enabled || !config.vapidPublicKey) return;
+    if (!supported || !config?.enabled || !config.vapidPublicKey || isAssisted) return;
     setBusy(true);
     setFeedback(null);
     try {
@@ -71,6 +126,9 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
       if (result !== 'granted') {
         setFeedback('Permissão de notificação não concedida no navegador.');
         return;
+      }
+      if (!browserNotificationsEnabled && onEnsureBrowserPreferenceEnabled) {
+        await onEnsureBrowserPreferenceEnabled();
       }
       const reg = (await navigator.serviceWorker.getRegistration('/')) ?? (await navigator.serviceWorker.register('/sw.js', { scope: '/' }));
       await navigator.serviceWorker.ready;
@@ -92,10 +150,16 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
             auth: arrayBufferToBase64Url(sub.getKey('auth')),
           },
           userAgentLabel: navigator.userAgent.includes('Mobile') ? 'Dispositivo móvel' : 'Navegador desktop',
+          categories: selectedCategories,
         }),
       });
-      setCurrentEndpoint(sub.endpoint);
-      setFeedback('Notificações Web Push ativadas neste dispositivo.');
+      const fp = await computeEndpointFingerprint(sub.endpoint);
+      setCurrentFingerprint(fp);
+      setFeedback(
+        config.workerEnabled
+          ? 'Notificações Web Push ativadas neste dispositivo.'
+          : 'Dispositivo registrado, mas o worker de Web Push está desligado neste ambiente.',
+      );
       await refresh();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Falha ao ativar Web Push.');
@@ -117,14 +181,44 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
           tenantId,
           storeId,
           body: JSON.stringify({ endpoint: sub.endpoint }),
-        }).catch(() => undefined);
+        });
         await sub.unsubscribe().catch(() => undefined);
       }
-      setCurrentEndpoint(null);
-      setFeedback('Web Push desativado neste dispositivo.');
+      setCurrentFingerprint(null);
+      setFeedback('Web Push desativado apenas neste dispositivo.');
       await refresh();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Falha ao desativar Web Push neste dispositivo.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const toggleCategory = async (category: OperationalNotificationEventType) => {
+    const exists = selectedCategories.includes(category);
+    const next = exists
+      ? selectedCategories.filter((c) => c !== category)
+      : [...selectedCategories, category];
+    if (next.length === 0) {
+      setFeedback('Selecione pelo menos uma categoria para receber Web Push.');
+      return;
+    }
+    setSelectedCategories(next);
+    if (matchedSub) {
+      setBusy(true);
+      try {
+        await apiClient(`/notifications/push/subscriptions/${matchedSub.id}`, {
+          method: 'PATCH',
+          tenantId,
+          storeId,
+          body: JSON.stringify({ categories: next }),
+        });
+        await refresh();
+      } catch (err) {
+        setFeedback(err instanceof Error ? err.message : 'Falha ao atualizar categorias.');
+      } finally {
+        setBusy(false);
+      }
     }
   };
 
@@ -138,7 +232,21 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
     }
   };
 
-  const isDeviceRegistered = Boolean(currentEndpoint && subs.some((s) => s.endpointHint.endsWith(currentEndpoint.slice(-8))));
+  const statusLabel = isAssisted
+    ? 'Desabilitado em modo assistido'
+    : !config?.enabled
+      ? 'Desativado no servidor'
+      : !config?.workerEnabled
+        ? 'Worker desligado no servidor'
+        : !supported
+          ? 'Navegador incompatível'
+          : permission === 'denied'
+            ? 'Bloqueado no navegador'
+            : !browserNotificationsEnabled
+              ? 'Preferência da conta desativada'
+              : isDeviceActivelyDelivering
+                ? 'Ativo neste dispositivo'
+                : 'Inativo neste dispositivo';
 
   return (
     <div className="space-y-2.5 rounded-xl border border-border bg-muted/30 p-3 text-xs">
@@ -147,39 +255,43 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
           <Smartphone className="h-3.5 w-3.5 text-primary" /> Web Push (Segundo Plano)
         </span>
         <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
-          {!config?.enabled
-            ? 'Desativado no servidor'
-            : !supported
-              ? 'Navegador incompatível'
-              : permission === 'denied'
-                ? 'Bloqueado no navegador'
-                : isDeviceRegistered
-                  ? 'Ativo neste dispositivo'
-                  : 'Inativo neste dispositivo'}
+          {statusLabel}
         </span>
       </div>
 
-      <p className="text-[11px] text-muted-foreground">
-        Receba alertas genéricos de novos pedidos quando o painel estiver em segundo plano. No iOS/iPadOS, requer iOS 16.4+ com o app instalado na Tela de Início; a entrega depende das políticas de economia de energia do sistema.
-      </p>
+      {!isAssisted && (
+        <div className="grid grid-cols-2 gap-1.5 pt-1">
+          {WEB_PUSH_DEFAULT_CATEGORIES.map((category) => (
+            <label key={category} className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={selectedCategories.includes(category)}
+                disabled={busy}
+                onChange={() => void toggleCategory(category)}
+              />
+              <span>{CATEGORY_LABELS[category]}</span>
+            </label>
+          ))}
+        </div>
+      )}
 
-      {config?.enabled && supported && permission !== 'denied' && (
+      {!isAssisted && config?.enabled && supported && permission !== 'denied' && (
         <div className="flex flex-wrap gap-2">
-          {!isDeviceRegistered ? (
+          {!matchedSub ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => void enableOnThisDevice()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
-              <Bell className="h-3.5 w-3.5" /> Ativar Web Push neste dispositivo
+              <Bell className="h-3.5 w-3.5" /> Ativar neste dispositivo
             </button>
           ) : (
             <button
               type="button"
               disabled={busy}
               onClick={() => void disableOnThisDevice()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 font-medium text-foreground hover:bg-muted disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 font-medium text-foreground hover:bg-muted disabled:opacity-50"
             >
               <BellOff className="h-3.5 w-3.5" /> Desativar neste dispositivo
             </button>
@@ -187,24 +299,24 @@ export function WebPushPanel({ tenantId, storeId }: { tenantId: string; storeId:
         </div>
       )}
 
-      {feedback && <p className="text-[11px] text-foreground">{feedback}</p>}
+      {feedback && <p className="text-[11px] text-muted-foreground">{feedback}</p>}
 
       {subs.length > 0 && (
-        <div className="space-y-1 pt-1">
-          <p className="text-[11px] font-medium text-muted-foreground">Dispositivos registrados nesta loja ({subs.length}):</p>
+        <div className="space-y-1 border-t border-border pt-2">
+          <p className="font-medium text-muted-foreground">Dispositivos registrados ({subs.length})</p>
           {subs.map((s) => (
-            <div key={s.id} className="flex items-center justify-between rounded-lg border border-border bg-card px-2.5 py-1.5">
-              <span className="truncate text-[11px]">
-                {s.userAgentLabel || 'Dispositivo'} · <code className="text-[10px] text-muted-foreground">{s.endpointHint}</code>
+            <div key={s.id} className="flex items-center justify-between gap-2 rounded-lg bg-background/60 px-2 py-1">
+              <span className="truncate">
+                {s.userAgentLabel || 'Navegador'} · <span className="text-muted-foreground">{s.endpointHint}</span>
               </span>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void revokeById(s.id)}
-                aria-label="Revogar dispositivo"
-                className="p-1 text-muted-foreground hover:text-destructive"
+                className="inline-flex items-center gap-1 text-destructive hover:underline disabled:opacity-50"
+                title="Revogar dispositivo"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3 w-3" /> Revogar
               </button>
             </div>
           ))}

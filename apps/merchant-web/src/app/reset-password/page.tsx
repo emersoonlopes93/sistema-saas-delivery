@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Button, Card, CardContent, Input, Label } from '@saas/ui';
 import { ThemeToggle } from '@/components/theme-provider';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import { clearPwaOnLogout } from '@/components/pwa/pwa-runtime-manager';
 
 export default function ResetPasswordPage() {
   const [email, setEmail] = React.useState('');
@@ -86,6 +87,7 @@ export default function ResetPasswordPage() {
       if (updateError) {
         setError('Não foi possível atualizar a senha. Tente novamente com um link recente.');
       } else {
+        await clearPwaOnLogout();
         await supabase.auth.signOut();
         setRecovery(false);
         setCompleted(true);

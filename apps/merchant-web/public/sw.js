@@ -1,6 +1,19 @@
-/* PedeHub Merchant Web — Strict PWA Service Worker (MVP-16B) */
-const CACHE_NAME = 'pedehub-merchant-static-v1';
+/* PedeHub Merchant Web — Strict PWA Service Worker (MVP-16B Hardened) */
+const CACHE_PREFIX = 'pedehub-merchant-';
+const CACHE_NAME = 'pedehub-merchant-static-v2';
 const PRECACHE_URLS = ['/offline.html', '/icons/icon-192.png', '/icons/icon-512.png'];
+
+const ALLOWED_TARGET_PATHS = new Set(['/orders', '/kds', '/integrations', '/integrations/99food']);
+const GENERIC_PUSH_COPY = {
+  'order.created': { title: 'PedeHub', body: 'Você tem um novo pedido.' },
+  'order.canceled': { title: 'PedeHub', body: 'Há um cancelamento de pedido para conferir.' },
+  'order.ready': { title: 'PedeHub', body: 'Há um pedido pronto aguardando atenção.' },
+  'courier.arrived_at_store': { title: 'PedeHub', body: 'Há um entregador aguardando na loja.' },
+  'integration.degraded': { title: 'PedeHub', body: 'Há um alerta operacional de integração.' },
+  'integration.recovered': { title: 'PedeHub', body: 'Uma integração operacional foi restabelecida.' },
+};
+
+let clearingCaches = false;
 
 function isAllowlistedStaticAsset(request, url) {
   if (request.method !== 'GET') return false;
@@ -13,11 +26,18 @@ function isAllowlistedStaticAsset(request, url) {
   return url.pathname === '/offline.html';
 }
 
-function sanitizeInternalTargetPath(raw) {
-  if (typeof raw !== 'string') return '/orders';
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) return '/orders';
-  return trimmed.slice(0, 120);
+function sanitizeInternalTargetPath(raw, eventType) {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('\\')) {
+      const pathname = trimmed.split(/[?#]/, 1)[0] || '';
+      if (ALLOWED_TARGET_PATHS.has(pathname)) return pathname;
+    }
+  }
+  if (eventType === 'integration.degraded' || eventType === 'integration.recovered') {
+    return '/integrations';
+  }
+  return '/orders';
 }
 
 self.addEventListener('install', (event) => {
@@ -36,7 +56,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith('pedehub-merchant-') && k !== CACHE_NAME)
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
             .map((k) => caches.delete(k)),
         ),
       )
@@ -49,9 +69,20 @@ self.addEventListener('message', (event) => {
   if (!data || typeof data !== 'object') return;
   if (data.type === 'SKIP_WAITING') {
     self.skipWaiting();
-  } else if (data.type === 'CLEAR_USER_CACHES') {
+    return;
+  }
+  if (data.type === 'CLEAR_USER_CACHES') {
+    clearingCaches = true;
     event.waitUntil(
-      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))),
+      caches
+        .keys()
+        .then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX)).map((k) => caches.delete(k))))
+        .finally(() => {
+          clearingCaches = false;
+          if (event.ports && event.ports[0]) {
+            event.ports[0].postMessage({ cleared: true });
+          }
+        }),
     );
   }
 });
@@ -70,12 +101,19 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     // Always go to network for HTML navigation; never serve stale dynamic/authenticated pages.
     event.respondWith(
-      fetch(request).catch(() => caches.match('/offline.html')),
+      fetch(request).catch(async () => {
+        const offlinePage = await caches.match('/offline.html');
+        if (offlinePage) return offlinePage;
+        return new Response(
+          '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>PedeHub Offline</title></head><body><h1>Sem conexão</h1><p>Verifique sua internet e tente novamente.</p></body></html>',
+          { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }),
     );
     return;
   }
 
-  if (!isAllowlistedStaticAsset(request, url)) {
+  if (clearingCaches || !isAllowlistedStaticAsset(request, url)) {
     return;
   }
 
@@ -84,7 +122,13 @@ self.addEventListener('fetch', (event) => {
       if (cached) return cached;
       return fetch(request).then((response) => {
         const cc = (response.headers.get('cache-control') || '').toLowerCase();
-        if (response.ok && response.type === 'basic' && !cc.includes('no-store') && !cc.includes('private')) {
+        if (
+          !clearingCaches &&
+          response.ok &&
+          response.type === 'basic' &&
+          !cc.includes('no-store') &&
+          !cc.includes('private')
+        ) {
           const copy = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
         }
@@ -95,30 +139,33 @@ self.addEventListener('fetch', (event) => {
 });
 
 self.addEventListener('push', (event) => {
-  let payload = { title: 'PedeHub', body: 'Você tem uma atualização operacional.', targetPath: '/orders', tag: 'pedehub-op' };
+  let eventType = '';
+  let targetPath = '/orders';
   if (event.data) {
     try {
       const parsed = event.data.json();
       if (parsed && typeof parsed === 'object') {
-        payload = {
-          title: typeof parsed.title === 'string' ? parsed.title.slice(0, 60) : 'PedeHub',
-          body: typeof parsed.body === 'string' ? parsed.body.slice(0, 140) : 'Você tem uma atualização operacional.',
-          targetPath: sanitizeInternalTargetPath(parsed.targetPath),
-          tag: typeof parsed.tag === 'string' ? parsed.tag.slice(0, 48) : 'pedehub-op',
-        };
+        if (typeof parsed.eventType === 'string' && Object.prototype.hasOwnProperty.call(GENERIC_PUSH_COPY, parsed.eventType)) {
+          eventType = parsed.eventType;
+        }
+        targetPath = sanitizeInternalTargetPath(parsed.targetPath, eventType);
       }
     } catch {
       // Fallback to generic copy; never expose raw payload text.
     }
   }
+  const copy = GENERIC_PUSH_COPY[eventType] || {
+    title: 'PedeHub',
+    body: 'Você tem uma atualização operacional.',
+  };
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
+    self.registration.showNotification(copy.title, {
+      body: copy.body,
       icon: '/icons/icon-192.png',
       badge: '/icons/icon-192.png',
-      tag: payload.tag,
+      tag: eventType ? `pedehub-${eventType}` : 'pedehub-op',
       renotify: true,
-      data: { targetPath: payload.targetPath },
+      data: { targetPath },
     }),
   );
 });
@@ -126,19 +173,21 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetPath = sanitizeInternalTargetPath(event.notification?.data?.targetPath);
+  const targetUrl = new URL(targetPath, self.location.origin).toString();
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
       for (const client of clientsList) {
-        if ('focus' in client) {
+        if (client.url && client.url.startsWith(self.location.origin) && 'focus' in client) {
           client.focus();
+          client.postMessage({ type: 'PEDEHUB_PUSH_NAVIGATE', targetPath });
           if ('navigate' in client) {
-            client.navigate(targetPath).catch(() => {});
+            client.navigate(targetUrl).catch(() => {});
           }
-          return;
+          return undefined;
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetPath);
+        return self.clients.openWindow(targetUrl);
       }
       return undefined;
     }),
