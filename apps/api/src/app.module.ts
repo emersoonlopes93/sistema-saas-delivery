@@ -26,6 +26,7 @@ import { PlatformAdminModule } from './modules/platform-admin/platform-admin.mod
 import { SupportModule } from './modules/support/support.module.js';
 import { HealthModule } from './core/health/health.module.js';
 import { SecurityModule } from './core/security/csp-report.controller.js';
+import { ConsumerPortalModule } from './modules/consumer-portal/consumer-portal.module.js';
 
 @Module({
   imports: [
@@ -59,6 +60,7 @@ import { SecurityModule } from './core/security/csp-report.controller.js';
     PrintingModule,
     PlatformAdminModule,
     SupportModule,
+    ConsumerPortalModule,
   ],
 })
 export class AppModule {}

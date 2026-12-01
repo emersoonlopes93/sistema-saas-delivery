@@ -15,6 +15,7 @@ import {
 } from '../payments/online-pix-checkout.policy.js';
 import {
   ACTIVE_ORDER_STATUSES,
+  AuthenticatedCheckoutInput,
   CheckoutInput,
   CommercialDashboardResponse,
   confirmedCoordinatesSchema,
@@ -370,7 +371,12 @@ export class OrdersService {
     return parsed.data;
   }
 
-  async createPublicOrder(tenantSlug: string, storeSlug: string, input: CheckoutInput) {
+  async createPublicOrder(
+    tenantSlug: string,
+    storeSlug: string,
+    input: CheckoutInput | AuthenticatedCheckoutInput,
+    authenticatedConsumer?: { consumerAccountId: string },
+  ) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     const isGeographicConfirmation =
       input.fulfillmentType === 'delivery' &&
@@ -418,22 +424,28 @@ export class OrdersService {
     let couponId: string | undefined;
     let discountCents: number | undefined;
     let customerPhoneHash: string | undefined;
+    const authInput = input as AuthenticatedCheckoutInput;
+    const cashbackRedeemedCents = authenticatedConsumer ? authInput.cashbackRedeemedCents : undefined;
+    const pointsRewardId = authenticatedConsumer ? authInput.pointsRewardId : undefined;
 
-    if (input.couponCode) {
+    if (input.couponCode || cashbackRedeemedCents || pointsRewardId) {
       if (!this.marketing) {
-        throw new BadRequestException('Módulo de cupons indisponível.');
+        throw new BadRequestException('Módulo promocional indisponível.');
       }
       if (this.entitlements) {
         const ent = await this.entitlements.getEntitlements(tenant.id);
         if (!ent.activeModules.includes('crm_loyalty') || !ent.activeModules.includes('orders')) {
-          throw new BadRequestException('Cupons promocionais não estão habilitados para esta loja.');
+          throw new BadRequestException('Cupons e fidelidade não estão habilitados para esta loja.');
         }
       }
+    }
+
+    if (input.couponCode) {
       const couponItems = snapshots.map((s) => ({
         productId: s.productId,
         lineTotalCents: s.totalCents,
       }));
-      const couponCheck = await this.marketing.validateCouponForStore(tenant.id, store.id, {
+      const couponCheck = await this.marketing!.validateCouponForStore(tenant.id, store.id, {
         code: input.couponCode,
         fulfillmentType: input.fulfillmentType,
         customerPhone: input.customer.phone,
@@ -448,6 +460,7 @@ export class OrdersService {
     }
 
     const payload = {
+      consumerAccountId: authenticatedConsumer?.consumerAccountId,
       customerName: input.customer.name,
       customerPhone: input.customer.phone.replace(/\D/g, ''),
       fulfillmentType: input.fulfillmentType,
@@ -462,6 +475,8 @@ export class OrdersService {
       couponId,
       discountCents,
       customerPhoneHash,
+      cashbackRedeemedCents,
+      pointsRewardId,
       notes: input.notes,
       items: snapshots,
     };
@@ -505,6 +520,18 @@ export class OrdersService {
     }
     if (error?.message?.includes('coupon_')) {
       throw new ConflictException('O cupom informado não está mais disponível ou atingiu o limite de utilizações.');
+    }
+    if (
+      error?.message?.includes('insufficient_cashback_balance') ||
+      error?.message?.includes('insufficient_points_balance') ||
+      error?.message?.includes('cashback_program_disabled') ||
+      error?.message?.includes('loyalty_program_disabled') ||
+      error?.message?.includes('loyalty_reward_unavailable')
+    ) {
+      throw new ConflictException('O benefício selecionado não está disponível ou o saldo é insuficiente.');
+    }
+    if (error?.message?.includes('consumer_required_for_loyalty') || error?.message?.includes('consumer_not_active')) {
+      throw new BadRequestException('Faça login como consumidor para utilizar cashback ou pontos.');
     }
     if (error?.message?.includes('store_not_accepting_orders')) {
       throw new ConflictException('A loja não está aceitando pedidos neste momento. Atualize o checkout para consultar o estado atual.');
@@ -1114,5 +1141,81 @@ export class OrdersService {
     });
 
     return updated;
+  }
+
+  async listStoreAfterSales(tenantId: string, storeId: string, status?: string) {
+    let query = this.db
+      .from('consumer_after_sales_requests')
+      .select('id,order_id,request_type,subject,message,status,merchant_response,resolved_at,created_at,updated_at,orders(order_number,operational_status,payment_status,total_cents)')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (status && ['open', 'in_review', 'resolved', 'rejected'].includes(status)) {
+      query = query.eq('status', status);
+    }
+    const { data, error } = await query;
+    if (error) throw new InternalServerErrorException('Não foi possível consultar solicitações de pós-venda.');
+    return { items: data ?? [] };
+  }
+
+  async updateStoreAfterSales(
+    tenantId: string,
+    storeId: string,
+    requestId: string,
+    actorUserId: string,
+    input: { status: 'in_review' | 'resolved' | 'rejected'; merchantResponse: string },
+  ) {
+    const { data: existing, error: fetchErr } = await this.db
+      .from('consumer_after_sales_requests')
+      .select('id,status,order_id,request_type')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', requestId)
+      .maybeSingle();
+    if (fetchErr) throw new InternalServerErrorException('Não foi possível consultar solicitação.');
+    if (!existing) throw new NotFoundException('Solicitação não encontrada nesta loja.');
+
+    const nowIso = new Date().toISOString();
+    const { data: updated, error: updErr } = await this.db
+      .from('consumer_after_sales_requests')
+      .update({
+        status: input.status,
+        merchant_response: input.merchantResponse,
+        resolved_by_user_id: actorUserId,
+        resolved_at: input.status === 'resolved' || input.status === 'rejected' ? nowIso : null,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('id', requestId)
+      .select('*')
+      .single();
+
+    if (updErr || !updated) {
+      throw new InternalServerErrorException('Não foi possível atualizar a solicitação.');
+    }
+
+    await this.db.from('audit_logs').insert({
+      tenant_id: tenantId,
+      user_id: actorUserId,
+      action: 'CONSUMER_AFTER_SALES_UPDATED',
+      entity_type: 'consumer_after_sales_requests',
+      entity_id: requestId,
+      new_values: { status: input.status, requestType: existing.request_type, orderId: existing.order_id },
+    });
+
+    return updated;
+  }
+
+  async listStoreReviews(tenantId: string, storeId: string) {
+    const { data, error } = await this.db
+      .from('consumer_order_reviews')
+      .select('id,order_id,rating,comment,created_at,orders(order_number)')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (error) throw new InternalServerErrorException('Não foi possível listar avaliações da loja.');
+    return { items: data ?? [] };
   }
 }

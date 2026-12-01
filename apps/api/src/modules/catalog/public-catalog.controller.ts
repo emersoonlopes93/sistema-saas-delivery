@@ -26,6 +26,9 @@ export class PublicCatalogController {
     if (!/^\d{1,5}$/.test(offset) || Number(offset) > 10000) throw new BadRequestException('Página inválida');
     return this.publicCatalog.menu(tenant, store, Number(offset));
   }
+  @Get('branding') @Header('Cache-Control', 'no-store') branding(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string) {
+    return this.publicCatalog.branding(tenant, store);
+  }
   @Get('products/:productId') @Header('Cache-Control', 'no-store') product(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Param('productId', ParseUUIDPipe) id: string) { return this.publicCatalog.product(tenant, store, id); }
   @Post('products/:productId/price') @Header('Cache-Control', 'no-store') price(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Param('productId', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const parsed = pricingRequestSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Seleção inválida');
