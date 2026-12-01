@@ -223,6 +223,82 @@ async function main() {
     assert.equal(subU2.generation, 1);
     assert.equal(psql(name, 'push_audit', `SELECT status FROM public.web_push_subscriptions WHERE id = '${subU1.id}';`).trim(), 'revoked');
 
+    // 4b. Transactional store-level authorization in register_web_push_subscription_atomic
+    const uEmp = '44444444-0000-4000-8000-000000000004';
+    const uAdmin = '55555555-0000-4000-8000-000000000005';
+    const sEmp = '44444444-aaaa-4000-8000-000000000004';
+    const sAdmin = '55555555-aaaa-4000-8000-000000000005';
+    const stA2 = 'aaaa2222-0000-4000-8000-000000000002';
+    const hStore = sha('https://fcm.googleapis.com/fcm/send/device-store-auth');
+    psql(name, 'push_audit', `
+      INSERT INTO auth.users(id, email) VALUES
+        ('${uEmp}', 'emp@test.local'),
+        ('${uAdmin}', 'admin@test.local');
+      INSERT INTO auth.sessions(id, user_id, not_after) VALUES
+        ('${sEmp}', '${uEmp}', now() + interval '1 hour'),
+        ('${sAdmin}', '${uAdmin}', now() + interval '1 hour');
+      INSERT INTO public.profiles(id, full_name, email) VALUES
+        ('${uEmp}', 'Emp User', 'emp@test.local'),
+        ('${uAdmin}', 'Admin User', 'admin@test.local')
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO public.stores(id, tenant_id, name, slug) VALUES
+        ('${stA2}', '${tA}', 'Loja A2', 'loja-a2');
+      INSERT INTO public.tenant_memberships(tenant_id, user_id, role_id, status)
+        SELECT '${tA}'::uuid, '${uEmp}'::uuid, id, 'active' FROM public.roles WHERE code='manager'
+        UNION ALL SELECT '${tA}'::uuid, '${uAdmin}'::uuid, id, 'active' FROM public.roles WHERE code='admin';
+      INSERT INTO public.store_memberships(store_id, user_id, role_id, status)
+        SELECT '${stA}'::uuid, '${uEmp}'::uuid, id, 'active' FROM public.roles WHERE code='manager';
+    `);
+
+    // (1) Admin (no store_memberships) authorized on stA2
+    const subAdmin = JSON.parse(psql(name, 'push_audit', `
+      SELECT row_to_json(r)::text FROM public.register_web_push_subscription_atomic(
+        '${uAdmin}'::uuid, '${tA}'::uuid, '${stA2}'::uuid,
+        'https://fcm.googleapis.com/fcm/send/device-store-auth', '${hStore}',
+        'p256dh_admin_valid', 'auth_admin_valid', 'Admin Chrome',
+        ARRAY['order.created']::text[], '${sAdmin}'::uuid
+      ) r;
+    `));
+    assert.equal(subAdmin.status, 'active');
+
+    // (2) Employee with active store_membership on stA authorized
+    const subEmp = JSON.parse(psql(name, 'push_audit', `
+      SELECT row_to_json(r)::text FROM public.register_web_push_subscription_atomic(
+        '${uEmp}'::uuid, '${tA}'::uuid, '${stA}'::uuid,
+        'https://fcm.googleapis.com/fcm/send/device-store-auth', '${hStore}',
+        'p256dh_emp_valid', 'auth_emp_valid', 'Emp Chrome',
+        ARRAY['order.created']::text[], '${sEmp}'::uuid
+      ) r;
+    `));
+    assert.equal(subEmp.status, 'active');
+
+    // (3) Employee active in tenant tA, but WITHOUT store_membership for stA2 -> must fail and NOT revoke u2's h1!
+    assert.throws(() => {
+      psql(name, 'push_audit', `
+        SELECT public.register_web_push_subscription_atomic(
+          '${uEmp}'::uuid, '${tA}'::uuid, '${stA2}'::uuid,
+          'https://fcm.googleapis.com/fcm/send/device-1', '${h1}',
+          'p256dh_emp_unauth', 'auth_emp_unauth', 'Emp Chrome',
+          ARRAY['order.created']::text[], '${sEmp}'::uuid
+        );
+      `);
+    }, /unauthorized_tenant_or_store/);
+    assert.equal(psql(name, 'push_audit', `SELECT status FROM public.web_push_subscriptions WHERE id = '${subU2.id}';`).trim(), 'active');
+
+    // (4) & (6) Store membership revoked (access lost before RPC execution) -> must fail and NOT revoke u2's h1!
+    psql(name, 'push_audit', `UPDATE public.store_memberships SET status = 'revoked' WHERE store_id = '${stA}' AND user_id = '${uEmp}';`);
+    assert.throws(() => {
+      psql(name, 'push_audit', `
+        SELECT public.register_web_push_subscription_atomic(
+          '${uEmp}'::uuid, '${tA}'::uuid, '${stA}'::uuid,
+          'https://fcm.googleapis.com/fcm/send/device-1', '${h1}',
+          'p256dh_emp_revoked', 'auth_emp_revoked', 'Emp Chrome',
+          ARRAY['order.created']::text[], '${sEmp}'::uuid
+        );
+      `);
+    }, /unauthorized_tenant_or_store/);
+    assert.equal(psql(name, 'push_audit', `SELECT status FROM public.web_push_subscriptions WHERE id = '${subU2.id}';`).trim(), 'active');
+
     // 5. Monotonic record_web_push_enqueue_state_atomic: late partial cannot overwrite completed
     const sFirst = JSON.parse(psql(name, 'push_audit', `
       SELECT row_to_json(r)::text FROM public.record_web_push_enqueue_state_atomic(

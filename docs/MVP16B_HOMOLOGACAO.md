@@ -21,7 +21,7 @@
 ## 2. Procedimento de Ativação Remota (Gates Independentes)
 
 1. **Gate 1 (Merge):** **PR #55 concluída** na `main@b5bf5c3862d667153689ec902bd12d202b7d310b`; hardering final P0 na **PR #56** (`fix/mvp16b-web-push-activation-hardening`) aguardando revisão/CI.
-2. **Gate 2 (Migrations):** Migration **#52** aplicada no DEV (`52/52`); Migration **#53** (`20261201000000_mvp16b_web_push_session_and_recovery.sql`, SHA-256 `f4f74b8f349ad5b90c789ee749f89e4b8d02091bd83db454eba02a2d82e49572`) validada localmente (#52→#53 e limpa 53/53) e **pendente** de gate de backup/autorização para aplicação no DEV com `WEB_PUSH_ENABLED=false` antes do deploy da API.
+2. **Gate 2 (Migrations):** Migration **#52** aplicada no DEV (`52/52`); Migration **#53** (`20261201000000_mvp16b_web_push_session_and_recovery.sql`, SHA-256 `33bba2db695dd106664325329ace08c74b6103812850ae08f289389956fc9d37`) validada localmente (#52→#53 e limpa 53/53) e **pendente** de gate de backup/autorização para aplicação no DEV com `WEB_PUSH_ENABLED=false` antes do deploy da API.
 3. **Gate 3 (Deploy):** Dokploy (`VlebOXFq02ZgEhSvkBwYh`) e Vercel (`pedehub.vercel.app`, `cardapio-pedehub.vercel.app`, `pedehub-admin.vercel.app`) publicados para `b5bf5c38`; novo deploy passivo após merge da PR #56 e aplicação da Migration #53.
 4. **Gate 4 (Ativação Web Push):** gerar chaves dedicadas com `node scripts/generate-vapid-keys.cjs`, configurar `WEB_PUSH_ENABLED=true` / `WEB_PUSH_WORKER_ENABLED=true` no Dokploy após autorização explícita, validar runtime via `/api/health/diagnostics` e executar homologação física.
 

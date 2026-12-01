@@ -51,6 +51,7 @@ export type PushTransportFn = (params: {
   body: Buffer;
   headers: Record<string, string>;
   timeoutMs: number;
+  resolvedEndpoint?: { url: URL; pinnedAddress: string; family: 4 | 6 };
 }) => Promise<PushTransportResult>;
 
 export interface EnqueueNotificationResult {
@@ -77,7 +78,8 @@ const WORKER_INTERVAL_MS = 10_000;
 const CONCURRENCY_LIMIT = 5;
 const CLAIM_LIMIT = CONCURRENCY_LIMIT;
 const LEASE_SECONDS = 30;
-const MIN_DISPATCH_LEASE_MARGIN_MS = 2000;
+const TRANSPORT_TIMEOUT_MS = 5000;
+const MIN_DISPATCH_LEASE_MARGIN_MS = 7000;
 const SUBSCRIPTION_PAGE_SIZE = 200;
 const RECOVERY_WINDOW_MS = 5 * 60 * 1000;
 const NOTIFICATION_PUSH_TTL_MS = 15 * 60 * 1000;
@@ -146,8 +148,8 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
 
   constructor(private readonly supabase: SupabaseService) {
     this.entitlements = new EntitlementsService(supabase);
-    this.transport = async ({ endpoint, body, headers, timeoutMs }) => {
-      return sendSafeWebPushRequest({ endpoint, body, headers, timeoutMs });
+    this.transport = async ({ endpoint, body, headers, timeoutMs, resolvedEndpoint }) => {
+      return sendSafeWebPushRequest({ endpoint, body, headers, timeoutMs, resolvedEndpoint });
     };
   }
 
@@ -890,8 +892,10 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Authoritative revalidation executed immediately before external push transport.
-   * Confirms processing lease, token, margin, subscription generation/ownership, notification state, session, entitlements & prefs.
+   * Authoritative pre-transport gate executed AFTER DNS preparation and authorization checks.
+   * Revalidates subscription, notification, session, entitlements & preferences first, then performs
+   * the final lease_token/lease_until (> MIN_DISPATCH_LEASE_MARGIN_MS) and subscription generation gate
+   * immediately before the external HTTPS dispatch (without holding any DB lock during the HTTP call).
    */
   private async verifyReadyForTransport(
     job: {
@@ -908,21 +912,6 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
   ): Promise<PreDispatchCheckOutcome> {
     const db = this.supabase.getAdminClient();
     const nowMs = Date.now();
-
-    const { data: liveDelivery, error: delErr } = await db
-      .from('web_push_deliveries')
-      .select('id, status, lease_token, lease_until')
-      .eq('id', job.id)
-      .maybeSingle();
-    if (delErr) return { outcome: 'transient_error' };
-    if (
-      !liveDelivery ||
-      liveDelivery.status !== 'processing' ||
-      liveDelivery.lease_token !== job.lease_token ||
-      Date.parse(String(liveDelivery.lease_until)) <= nowMs + MIN_DISPATCH_LEASE_MARGIN_MS
-    ) {
-      return { outcome: 'lease_lost' };
-    }
 
     const { data: liveSub, error: subErr } = await db
       .from('web_push_subscriptions')
@@ -973,7 +962,43 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       return { outcome: authOutcome };
     }
 
-    return { outcome: 'authorized', latestSub: liveSub };
+    // Final fenced lease & subscription gate immediately before external transport
+    const gateNowMs = Date.now();
+    const { data: liveDelivery, error: delErr } = await db
+      .from('web_push_deliveries')
+      .select('id, status, lease_token, lease_until')
+      .eq('id', job.id)
+      .maybeSingle();
+    if (delErr) return { outcome: 'transient_error' };
+    if (
+      !liveDelivery ||
+      liveDelivery.status !== 'processing' ||
+      liveDelivery.lease_token !== job.lease_token ||
+      Date.parse(String(liveDelivery.lease_until)) <= gateNowMs + MIN_DISPATCH_LEASE_MARGIN_MS
+    ) {
+      return { outcome: 'lease_lost' };
+    }
+
+    const { data: finalSub, error: finalSubErr } = await db
+      .from('web_push_subscriptions')
+      .select('id, user_id, auth_session_id, tenant_id, store_id, endpoint, p256dh, auth, status, generation, categories, failure_count')
+      .eq('id', job.subscription_id)
+      .maybeSingle();
+    if (finalSubErr) return { outcome: 'transient_error' };
+    if (
+      !finalSub ||
+      finalSub.status !== 'active' ||
+      Number(finalSub.generation) !== Number(job.subscription_generation) ||
+      finalSub.user_id !== initialSub.user_id ||
+      finalSub.auth_session_id !== initialSub.auth_session_id ||
+      finalSub.tenant_id !== job.tenant_id ||
+      finalSub.store_id !== job.store_id ||
+      finalSub.endpoint !== initialSub.endpoint
+    ) {
+      return { outcome: 'skip_subscription_changed' };
+    }
+
+    return { outcome: 'authorized', latestSub: finalSub };
   }
 
   async processPendingBatch(
@@ -1142,7 +1167,8 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      const { url: safeUrl } = await assertSafePushEndpoint(sub.endpoint, undefined, ctx.env);
+      const resolvedEndpoint = await assertSafePushEndpoint(sub.endpoint, undefined, ctx.env);
+      const safeUrl = resolvedEndpoint.url;
       const payload = buildGenericPushPayload(job.event_type, notif.target_path);
       const encrypted = encryptWebPushPayload({
         payload: JSON.stringify(payload),
@@ -1209,7 +1235,8 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       const result = await ctx.sendFn({
         endpoint: safeUrl.toString(),
         body: encrypted,
-        timeoutMs: 5000,
+        timeoutMs: TRANSPORT_TIMEOUT_MS,
+        resolvedEndpoint,
         headers: {
           Authorization: vapid.authorization,
           'Crypto-Key': vapid.cryptoKey,

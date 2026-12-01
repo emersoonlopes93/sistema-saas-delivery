@@ -221,6 +221,7 @@ function makeSupabaseMock(state: {
   sessionActive?: boolean;
   sessionError?: any;
   persistStateError?: any;
+  deliveriesQueryError?: any;
   onDeliveryUpsert?: (rows: any[]) => { error?: any } | null;
   beforePreCheckQuery?: (table: string, callNo: number) => void;
 }) {
@@ -315,6 +316,7 @@ function makeSupabaseMock(state: {
           return { data: rows[0] ? { ...rows[0] } : null, error: null };
         }
         if (table === 'web_push_deliveries') {
+          if (state.deliveriesQueryError) return { data: null, error: state.deliveriesQueryError };
           const rows = deliveries.filter((r) => filters.every((f) => f(r)));
           return { data: rows[0] ? { ...rows[0] } : null, error: null };
         }
@@ -632,7 +634,7 @@ test('MVP-16B pre-dispatch revalidation: blocks transport on race during dispatc
     };
 
     state.beforePreCheckQuery = (table: string, callNo: number) => {
-      if (table === 'web_push_deliveries' && callNo === 1) {
+      if (table === 'web_push_subscriptions' && callNo === 2) {
         sc.mutate(state);
       }
     };
@@ -791,4 +793,153 @@ test('MVP-16B recovery fairness & persist safety: 250 persistently failing notif
   );
   assert.equal(resNoRec.persisted, false);
   assert.equal(resNoRec.status, 'failed');
+});
+
+test('MVP-16B final lease gate: blocks dispatch after auth/DNS prep on expiration, steal, sub swap, low margin & transient error', async () => {
+  const vapid = generateVapidKeys();
+  const uaEcdh = createECDH('prime256v1');
+  uaEcdh.generateKeys();
+  const auth = randomBytes(16).toString('base64url');
+  const p256dh = uaEcdh.getPublicKey().toString('base64url');
+  const workerEnv = {
+    WEB_PUSH_ENABLED: 'true',
+    WEB_PUSH_WORKER_ENABLED: 'true',
+    WEB_PUSH_VAPID_PUBLIC_KEY: vapid.publicKey,
+    WEB_PUSH_VAPID_PRIVATE_KEY: vapid.privateKey,
+  } as NodeJS.ProcessEnv;
+
+  const scenarios = [
+    {
+      name: '1. lease expires during authorization queries',
+      hook: (st: any, table: string, callNo: number) => {
+        if (table === 'user_operational_alert_preferences' && callNo === 1) {
+          st.deliveries[0].lease_until = new Date(Date.now() - 1000).toISOString();
+        }
+      },
+      expectedSent: 0,
+      expectedDelivStatus: 'processing',
+    },
+    {
+      name: '2. another worker reclaims lease during precheck',
+      hook: (st: any, table: string, callNo: number) => {
+        if (table === 'user_operational_alert_preferences' && callNo === 1) {
+          st.deliveries[0].lease_token = 'worker-2-lease-token';
+        }
+      },
+      expectedSent: 0,
+      expectedDelivStatus: 'processing',
+    },
+    {
+      name: '3a. subscription revoked during final queries',
+      hook: (st: any, table: string, callNo: number) => {
+        if (table === 'web_push_deliveries' && callNo === 1) {
+          st.subs[0].status = 'revoked';
+        }
+      },
+      expectedSent: 0,
+      expectedDelivStatus: 'skipped',
+    },
+    {
+      name: '3b. subscription generation bumped during final queries',
+      hook: (st: any, table: string, callNo: number) => {
+        if (table === 'web_push_deliveries' && callNo === 1) {
+          st.subs[0].generation = 2;
+        }
+      },
+      expectedSent: 0,
+      expectedDelivStatus: 'skipped',
+    },
+    {
+      name: '4. insufficient temporal margin (< 7000ms for 5000ms transport) before send',
+      hook: (st: any, table: string, callNo: number) => {
+        if (table === 'user_operational_alert_preferences' && callNo === 1) {
+          st.deliveries[0].lease_until = new Date(Date.now() + 3000).toISOString();
+        }
+      },
+      expectedSent: 0,
+      expectedDelivStatus: 'processing',
+    },
+    {
+      name: '5. transient DB error on final lease gate query',
+      hook: (st: any, table: string, callNo: number) => {
+        if (table === 'web_push_deliveries' && callNo === 1) {
+          st.deliveriesQueryError = { message: 'final gate timeout' };
+        }
+      },
+      expectedSent: 0,
+      expectedDelivStatus: 'pending',
+    },
+    {
+      name: '6. legitimate path with valid lease (> 7000ms margin) succeeds',
+      hook: () => {},
+      expectedSent: 1,
+      expectedDelivStatus: 'sent',
+    },
+  ];
+
+  for (const sc of scenarios) {
+    const state: any = {
+      subs: [
+        {
+          id: 'sub-1',
+          user_id: 'u1',
+          auth_session_id: SESS_1,
+          tenant_id: 't1',
+          store_id: 's1',
+          endpoint: 'https://fcm.googleapis.com/fcm/send/abc',
+          p256dh,
+          auth,
+          status: 'active',
+          generation: 1,
+          categories: ['order.created'],
+          failure_count: 0,
+          created_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      notifs: [
+        {
+          id: 'n1',
+          tenant_id: 't1',
+          store_id: 's1',
+          event_type: 'order.created',
+          target_path: '/orders',
+          operational_state: 'active',
+          occurred_at: new Date().toISOString(),
+        },
+      ],
+      deliveries: [
+        {
+          id: 'd1',
+          notification_id: 'n1',
+          subscription_id: 'sub-1',
+          subscription_generation: 1,
+          tenant_id: 't1',
+          store_id: 's1',
+          event_type: 'order.created',
+          status: 'pending',
+          attempts: 0,
+        },
+      ],
+      membership: { status: 'active', roles: { code: 'owner' }, tenants: { status: 'active' } },
+      prefs: { preferences: { browserNotificationsEnabled: true } },
+      sessionActive: true,
+    };
+
+    state.beforePreCheckQuery = (table: string, callNo: number) => sc.hook(state, table, callNo);
+
+    let sent = 0;
+    let capturedTimeoutMs = 0;
+    const svc = new WebPushService(makeSupabaseMock(state) as any);
+    await svc.processPendingBatch(async (params) => {
+      sent += 1;
+      capturedTimeoutMs = params.timeoutMs;
+      return { status: 201 };
+    }, workerEnv);
+
+    assert.equal(sent, sc.expectedSent, `${sc.name}: unexpected transport call count`);
+    assert.equal(state.deliveries[0].status, sc.expectedDelivStatus, `${sc.name}: unexpected delivery status`);
+    if (sc.expectedSent === 1) {
+      assert.equal(capturedTimeoutMs, 5000);
+    }
+  }
 });

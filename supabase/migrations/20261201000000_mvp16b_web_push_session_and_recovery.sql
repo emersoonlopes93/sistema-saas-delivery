@@ -176,6 +176,7 @@ BEGIN
   SELECT EXISTS (
     SELECT 1
       FROM public.tenant_memberships tm
+      JOIN public.roles r ON r.id = tm.role_id
       JOIN public.tenants t ON t.id = tm.tenant_id
       JOIN public.stores st ON st.tenant_id = t.id AND st.id = p_store_id
      WHERE tm.tenant_id = p_tenant_id
@@ -183,6 +184,17 @@ BEGIN
        AND tm.status = 'active'
        AND t.status = 'active'
        AND st.status = 'active'
+       AND r.code IN ('super_admin', 'owner', 'admin', 'manager', 'cashier', 'attendant', 'kitchen', 'driver')
+       AND (
+         r.code IN ('owner', 'admin')
+         OR EXISTS (
+           SELECT 1
+             FROM public.store_memberships sm
+            WHERE sm.store_id = st.id
+              AND sm.user_id = p_user_id
+              AND sm.status = 'active'
+         )
+       )
   ) INTO v_member_ok;
 
   IF NOT v_member_ok THEN
