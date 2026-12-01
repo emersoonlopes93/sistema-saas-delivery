@@ -30,6 +30,7 @@ import {
   type UserOperationalAlertPreferences,
 } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
+import { WebPushPanel } from './web-push-panel';
 import {
   claimBrowserNotificationDedupeKey,
   detectNewOperationalNotifications,
@@ -1492,6 +1493,8 @@ export function NotificationCenter({
                 )}
               </div>
             </div>
+
+            <WebPushPanel tenantId={tenantId} storeId={storeId} />
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
               <div className="text-xs text-muted-foreground">

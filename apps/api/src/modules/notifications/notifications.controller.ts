@@ -1,7 +1,10 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  NotFoundException,
+  Optional,
   Param,
   ParseUUIDPipe,
   Post,
@@ -18,12 +21,16 @@ import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissi
 import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { NotificationsService } from './notifications.service.js';
+import { WebPushService } from './web-push.service.js';
 
 @Controller('notifications')
 @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard)
 @RequireModule('catalog')
 export class NotificationsController {
-  constructor(private readonly notifications: NotificationsService) {}
+  constructor(
+    private readonly notifications: NotificationsService,
+    @Optional() private readonly webPush?: WebPushService,
+  ) {}
 
   @Get()
   @RequirePermissions(Permissions.ORDERS_VIEW)
@@ -56,6 +63,43 @@ export class NotificationsController {
       req.user.id,
       body,
     );
+  }
+
+  @Get('push/config')
+  @RequirePermissions(Permissions.ORDERS_VIEW)
+  getPushConfig() {
+    return this.webPush ? this.webPush.getPublicConfig() : { enabled: false, workerEnabled: false, vapidPublicKey: null };
+  }
+
+  @Get('push/subscriptions')
+  @RequirePermissions(Permissions.ORDERS_VIEW)
+  listPushSubscriptions(@Req() req: any) {
+    return this.webPush ? this.webPush.listSubscriptions(req.tenant.id, req.store.id, req.user.id) : [];
+  }
+
+  @Post('push/subscriptions')
+  @RequirePermissions(Permissions.ORDERS_VIEW)
+  registerPushSubscription(@Req() req: any, @Body() body: unknown) {
+    if (!this.webPush) throw new NotFoundException('Web Push indisponível.');
+    return this.webPush.registerSubscription({
+      tenantId: req.tenant.id,
+      storeId: req.store.id,
+      user: req.user,
+      body,
+    });
+  }
+
+  @Post('push/subscriptions/revoke-current')
+  @RequirePermissions(Permissions.ORDERS_VIEW)
+  revokeCurrentPushSubscription(@Req() req: any, @Body() body: unknown) {
+    return this.webPush ? this.webPush.revokeCurrentEndpoint(req.tenant.id, req.store.id, req.user.id, body) : { revokedCount: 0 };
+  }
+
+  @Delete('push/subscriptions/:id')
+  @RequirePermissions(Permissions.ORDERS_VIEW)
+  revokePushSubscription(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) {
+    if (!this.webPush) throw new NotFoundException('Web Push indisponível.');
+    return this.webPush.revokeSubscriptionById(req.tenant.id, req.store.id, req.user.id, id);
   }
 
   @Post('read-all')

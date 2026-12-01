@@ -1,5 +1,10 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **30/11/2026 — MVP-16A Integrado + MVP-16B (PWA Progressiva e Web Push) Implementado em Branch:**
+> - **MVP-16A** integrado na `main` (`a2cf99b1`, PR #54) e publicado; gates comerciais e riscos residuais pré-piloto (`maplibre-gl` e `zod`) preservados.
+> - **MVP-14 (Impressão Térmica)** mantido temporariamente pausado até reposição de bobina de papel térmico.
+> - **MVP-16B** implementado na branch `feat/mvp16b-pwa-web-push`: `merchant-web` e `storefront` transformados em PWAs instaláveis (manifests estático e dinâmico por loja, ícones `192/512/maskable/apple-touch-icon`, Service Workers com allowlist estrita sem cache de API/PII, página offline estática, atualização controlada e limpeza no logout) + infraestrutura Web Push VAPID (RFC 8291/8292 em `node:crypto`, proteção SSRF, migration `#52`, `WEB_PUSH_ENABLED=false` e `WEB_PUSH_WORKER_ENABLED=false` por padrão). Próximo MVP: **MVP-16D (Redesign Profissional do Storefront)**. Ver [MVP16B_PWA_WEB_PUSH.md](docs/MVP16B_PWA_WEB_PUSH.md) e [MVP16B_HOMOLOGACAO.md](docs/MVP16B_HOMOLOGACAO.md).
+>
 > **30/11/2026 — Decisão de Roadmap e MVP-16A (Infraestrutura, Segurança, Confiabilidade e Preparação Comercial):**
 > - **MVP-13B/C** encerrado tecnicamente, integrado na `main` (`f87ef194`, PR #53) e publicado; gates financeiros e comerciais seguem pendentes sem bloquear novos desenvolvimentos.
 > - **MVP-14 (Impressão Térmica)** temporariamente pausado por falta de bobina de papel térmico para homologação física; será retomado quando houver equipamento e insumos disponíveis.

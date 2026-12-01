@@ -31,6 +31,7 @@ export function buildContentSecurityPolicy({ isDev = false, apiUrl, supabaseUrl,
     'font-src': ["'self'", 'data:'],
     'connect-src': connect,
     'worker-src': ["'self'", 'blob:'],
+    'manifest-src': ["'self'"],
     'frame-src': ["'none'"],
     'object-src': ["'none'"],
     'base-uri': ["'self'"],
@@ -74,7 +75,16 @@ export function createSecurityHeaders({ app, env = process.env }) {
     ...(enforce ? [] : [{ key: 'Content-Security-Policy-Report-Only', value: `${csp}${reportUri}` }]),
   ];
 
-  const rules = [{ source: '/:path*', headers: base }];
+  const rules = [
+    { source: '/:path*', headers: base },
+    {
+      source: '/sw.js',
+      headers: [
+        { key: 'Cache-Control', value: 'no-cache, no-store, must-revalidate' },
+        { key: 'Service-Worker-Allowed', value: '/' },
+      ],
+    },
+  ];
 
   if (authenticatedShell) {
     // Authenticated/admin HTML must never be stored by shared caches or the back/forward cache after logout.

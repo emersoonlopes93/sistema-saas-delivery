@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
@@ -22,6 +23,7 @@ import {
 } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { WebPushService } from './web-push.service.js';
 
 const ALL_NOTIFICATION_EVENTS: readonly OperationalNotificationEventType[] = [
   'order.created',
@@ -111,7 +113,10 @@ export class NotificationsService {
     { eventOffset: number; extOrderOffset: number }
   >();
 
-  constructor(private readonly supabaseService: SupabaseService) { }
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    @Optional() private readonly webPush?: WebPushService,
+  ) {}
 
   private get db() {
     return this.supabaseService.getAdminClient();
@@ -406,8 +411,12 @@ export class NotificationsService {
       return { notification: null, idempotentHit: false };
     }
 
+    const mapped = this.mapRow(inserted, null);
+    if (this.webPush) {
+      void this.webPush.enqueueForNotification(mapped);
+    }
     return {
-      notification: this.mapRow(inserted, null),
+      notification: mapped,
       idempotentHit: false,
     };
   }

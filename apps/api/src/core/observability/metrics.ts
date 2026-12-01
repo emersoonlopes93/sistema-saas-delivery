@@ -69,6 +69,8 @@ export const rateLimitedTotal = new Counter('pedehub_rate_limited_total', 'Reque
 export const unhandledErrorsTotal = new Counter('pedehub_unhandled_errors_total', 'Unhandled (5xx) exceptions');
 export const webhooksReceivedTotal = new Counter('pedehub_webhooks_received_total', 'Webhook requests received by provider group');
 export const readinessFailuresTotal = new Counter('pedehub_readiness_failures_total', 'Readiness probe failures by check');
+export const webPushSubscriptionsTotal = new Counter('pedehub_web_push_subscriptions_total', 'Web Push subscription lifecycle events by action');
+export const webPushDeliveriesTotal = new Counter('pedehub_web_push_deliveries_total', 'Web Push delivery attempts by outcome');
 
 const bootTime = Date.now();
 let extraGauges: Array<() => Record<string, number>> = [];
@@ -94,7 +96,7 @@ export function renderMetrics(): string {
     }
   }
   const lines: string[] = [];
-  for (const metric of [httpRequestsTotal, httpRequestDuration, rateLimitedTotal, unhandledErrorsTotal, webhooksReceivedTotal, readinessFailuresTotal]) {
+  for (const metric of [httpRequestsTotal, httpRequestDuration, rateLimitedTotal, unhandledErrorsTotal, webhooksReceivedTotal, readinessFailuresTotal, webPushSubscriptionsTotal, webPushDeliveriesTotal]) {
     lines.push(...metric.render());
   }
   for (const [name, value] of Object.entries(gauges)) {

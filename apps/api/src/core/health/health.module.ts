@@ -86,6 +86,8 @@ export class HealthService {
         onlinePixCheckout: flag('ONLINE_PIX_CHECKOUT_ENABLED'),
         financeLedgerPosting: flag('FINANCE_LEDGER_POSTING_ENABLED'),
         platformMfaRequired: env.PLATFORM_MFA_REQUIRED !== 'false',
+        webPush: flag('WEB_PUSH_ENABLED'),
+        webPushWorker: flag('WEB_PUSH_WORKER_ENABLED'),
       },
       shuttingDown: this.shuttingDown,
     };

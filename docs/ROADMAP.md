@@ -1,5 +1,10 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **30/11/2026 — MVP-16A Integrado + MVP-16B (PWA e Web Push) Implementado em Branch:**
+> - **MVP-16A** integrado na `main` (`a2cf99b1`, PR #54) e publicado.
+> - **MVP-14 (Impressão Térmica)** mantido pausado até reposição de bobina térmica.
+> - **MVP-16B** implementado na branch `feat/mvp16b-pwa-web-push` (PWA estrita em `merchant-web` e `storefront`, Web Push VAPID + migration `#52` preparada localmente com flags desligadas por padrão). Próximo MVP após integração e homologação: **MVP-16D (Redesign Profissional do Storefront)**. Ver [MVP16B_PWA_WEB_PUSH.md](MVP16B_PWA_WEB_PUSH.md).
+>
 > **30/11/2026 — Decisão de Roadmap & MVP-16A:**
 > - **MVP-13B/C** encerrado tecnicamente na `main` (`f87ef194`, PR #53) e publicado; gates comerciais e financeiros pendentes seguem independentes sem bloquear novos MVPs.
 > - **MVP-14 (Impressão Térmica)** temporariamente pausado por falta de bobina de papel térmico para homologação física (retomada prevista quando houver insumos).
