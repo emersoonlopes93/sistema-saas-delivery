@@ -1,6 +1,6 @@
 # MVP-16D — Storefront Profissional, White-label e Portal do Cliente
 
-> **Estado oficial:** **Implementado e endurecido após revisões independentes na branch `feat/mvp16d-storefront-white-label-customer-portal` / [PR #57](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/57) em Draft** (base `main@ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd`), validado em PostgreSQL 17.11 descartável, GoTrue (`v2.197.0`) + Mailpit reais e Playwright headless. **Não** integrado na `main`, **não** migrado no Supabase Cloud DEV (`zuysaglsyixtxszmrlex` permanece em `53/53`), **não** publicado em Dokploy/Vercel e com todas as flags sensíveis (`WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false`) preservadas desligadas.
+> **Estado oficial:** **Publicado em homologação (`main@f6ddb6f5dd1423d25f065a574bfafa86527fb605`, PR #57 integrada, Migration `#54` aplicada no Supabase Cloud DEV `zuysaglsyixtxszmrlex` `54/54`) + Hotfix MVP-16D.1 na branch `fix/mvp16d1-branding-and-upload-regressions`** (sem nova migration; flags `WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false` e `APP_ENV=dev` preservadas).
 
 ---
 
