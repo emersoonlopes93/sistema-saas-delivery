@@ -10,6 +10,7 @@ const { execFileSync, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const path = require('node:path');
 const { chromium } = require('@playwright/test');
 
@@ -33,10 +34,24 @@ async function waitReady(fn, label, timeoutMs = 45000) {
   while (Date.now() < deadline) {
     try {
       if (await fn()) return;
-    } catch {}
+    } catch { }
     await new Promise((r) => setTimeout(r, 400));
   }
-  throw new Error(`Timeout waiting for ${label}`);
+  const resolvedLabel = typeof label === 'function' ? label() : label;
+  throw new Error(`Timeout waiting for ${resolvedLabel}`);
+}
+
+async function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
 }
 
 async function main() {
@@ -44,10 +59,10 @@ async function main() {
   const pgrstContainer = `mvp16d1-chk-pgrst-${process.pid}`;
   const netName = `mvp16d1-chk-net-${process.pid}`;
   const dbName = 'postgres';
-  const PORT_PGRST = 55541;
-  const PORT_PROXY = 55540;
-  const PORT_API = 55542;
-  const PORT_SF = 55543;
+  const PORT_PGRST = await getFreePort();
+  const PORT_PROXY = await getFreePort();
+  const PORT_API = await getFreePort();
+  const PORT_SF = await getFreePort();
 
   let proxyServer;
   let apiProc;
@@ -199,7 +214,24 @@ async function main() {
       -- Historical guest customer
       INSERT INTO public.customers(id, tenant_id, name, phone) VALUES ('${histCustId}', '${tId}', 'Histórico Antigo', '11911112222');
 
-      -- Authenticated consumer + cashback + loyalty points
+      -- Authenticated consumer + GoTrue session row for ConsumerAuthGuard + cashback + loyalty points
+      CREATE TABLE IF NOT EXISTS auth.sessions (
+        id uuid PRIMARY KEY,
+        user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        not_after timestamptz
+      );
+      CREATE TABLE IF NOT EXISTS auth.refresh_tokens (
+        id bigserial PRIMARY KEY,
+        session_id uuid REFERENCES auth.sessions(id) ON DELETE CASCADE,
+        token text,
+        revoked boolean NOT NULL DEFAULT false
+      );
+      ALTER TABLE auth.refresh_tokens
+        ADD COLUMN IF NOT EXISTS session_id uuid REFERENCES auth.sessions(id) ON DELETE CASCADE;
+      INSERT INTO auth.users(id, email) VALUES ('${consAuthId}', 'cons@matrix.local') ON CONFLICT (id) DO NOTHING;
+      INSERT INTO auth.sessions(id, user_id, created_at) VALUES ('bbbbbbbb-0000-4000-8000-000000000001', '${consAuthId}', now()) ON CONFLICT (id) DO NOTHING;
+      INSERT INTO auth.refresh_tokens(session_id, token, revoked) VALUES ('bbbbbbbb-0000-4000-8000-000000000001', 'rt-cons-matrix', false);
       INSERT INTO public.consumer_accounts(id, auth_user_id, full_name, email, phone, email_verified, privacy_accepted_at, status)
       VALUES ('${consId}', '${consAuthId}', 'Consumidor Matrix', 'cons@matrix.local', '11922223333', true, now(), 'active');
       INSERT INTO public.identity_classifications(auth_user_id, identity_kind, status)
@@ -249,6 +281,69 @@ async function main() {
         return res.end(JSON.stringify({ id: payload.sub, email: payload.email, email_confirmed_at: new Date().toISOString(), role: 'authenticated', aud: 'authenticated' }));
       }
 
+      if (url.pathname.startsWith('/geoapify/')) {
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({
+          type: 'FeatureCollection',
+          features: [{
+            geometry: { type: 'Point', coordinates: [-46.6565, -23.5614] },
+            properties: {
+              result_type: 'building',
+              rank: { confidence: 1 },
+              postcode: '01310100',
+              street: 'Avenida Paulista',
+              housenumber: '100',
+              suburb: 'Bela Vista',
+              city: 'São Paulo',
+              state_code: 'SP',
+            },
+          }],
+        }));
+      }
+
+      if (url.pathname === '/mp/oauth/token' && req.method === 'POST') {
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({
+          access_token: 'APP_USR-matrix-token',
+          token_type: 'Bearer',
+          expires_in: 21600,
+          scope: 'read write',
+          user_id: 777001,
+          refresh_token: 'TG-matrix-refresh',
+          live_mode: false,
+        }));
+      }
+
+      if (url.pathname === '/mp/users/me' && req.method === 'GET') {
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({ id: 777001, tags: ['test_user'] }));
+      }
+
+      if (url.pathname === '/mp/v1/payments' && req.method === 'POST') {
+        const parsed = JSON.parse(body.toString('utf8') || '{}');
+        res.statusCode = 201;
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({
+          id: 900123,
+          status: 'pending',
+          status_detail: 'pending_waiting_transfer',
+          transaction_amount: parsed.transaction_amount ?? 32,
+          currency_id: 'BRL',
+          payment_method_id: 'pix',
+          external_reference: parsed.external_reference,
+          collector_id: 777001,
+          live_mode: false,
+          date_of_expiration: parsed.date_of_expiration,
+          point_of_interaction: {
+            transaction_data: {
+              qr_code: '00020126580014br.gov.bcb.pix0136matrix-sim-pix',
+              qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              ticket_url: 'https://www.mercadopago.com.br/payments/900123/ticket',
+            },
+          },
+        }));
+      }
+
       res.statusCode = 404;
       res.end(JSON.stringify({ error: 'not_found' }));
     });
@@ -266,8 +361,18 @@ async function main() {
         SUPABASE_ANON_KEY: serviceJwt,
         SUPABASE_PUBLISHABLE_KEY: serviceJwt,
         SUPABASE_SERVICE_ROLE_KEY: serviceJwt,
+        SUPABASE_SECRET_KEY: serviceJwt,
         SUPABASE_JWT_SECRET: JWT_SECRET,
-        GEOAPIFY_API_KEY: '',
+        GEOAPIFY_API_KEY: 'test-geo-key',
+        GEOAPIFY_BASE_URL: `http://127.0.0.1:${PORT_PROXY}/geoapify`,
+        PAYMENTS_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        MERCADO_PAGO_CLIENT_ID: 'mp-client-matrix',
+        MERCADO_PAGO_CLIENT_SECRET: 'mp-secret-matrix',
+        MERCADO_PAGO_REDIRECT_URI: 'https://pedehub.vercel.app/integrations/mercadopago/callback',
+        MERCADO_PAGO_WEBHOOK_SECRET: 'mp-webhook-matrix-secret',
+        MERCADO_PAGO_API_BASE_URL: `http://127.0.0.1:${PORT_PROXY}/mp`,
+        ONLINE_PIX_CHECKOUT_ENABLED: 'true',
+        ONLINE_PIX_ENVIRONMENT: 'sandbox',
         WEB_PUSH_ENABLED: 'false',
         WEB_PUSH_WORKER_ENABLED: 'false',
         FINANCE_LEDGER_POSTING_ENABLED: 'false',
@@ -277,7 +382,7 @@ async function main() {
     let apiLogs = '';
     apiProc.stdout.on('data', (c) => (apiLogs += c.toString()));
     apiProc.stderr.on('data', (c) => (apiLogs += c.toString()));
-    await waitReady(async () => (await fetch(`http://127.0.0.1:${PORT_API}/api/health/ready`)).ok, `API (${apiLogs.slice(-300)})`);
+    await waitReady(async () => (await fetch(`http://127.0.0.1:${PORT_API}/api/health/ready`)).ok, () => `API (${apiLogs.slice(-800)})`, 60000);
 
     const base = `http://127.0.0.1:${PORT_API}/api`;
     const postGuestOrder = async (storeSlug, payload) => {
@@ -367,27 +472,64 @@ async function main() {
     });
     assert.equal(pixOffline.status, 201);
 
-    // 5b. Geographic delivery checkout via delivery_quotes
-    const geoOrderRes = JSON.parse(psql(`
-      SELECT public.create_public_order(
-        '${tId}'::uuid, '${sGeoId}'::uuid, '${crypto.randomUUID()}'::uuid,
-        '${crypto.createHash('sha256').update('geo').digest('hex')}',
-        '${JSON.stringify({
-          customerName: 'Geo Visitante',
-          customerPhone: '11977778888',
-          fulfillmentType: 'delivery',
-          deliveryQuoteId: quoteId,
-          expectedDeliveryFeeCents: 700,
-          deliveryAddressHash: crypto.createHash('sha256').update(JSON.stringify({ city: 'são paulo', complement: '', neighborhood: 'bela vista', number: '100', state: 'sp', street: 'av paulista', zipCode: '01310100' })).digest('hex'),
-          allowGeographicQuoteConfirmation: true,
-          deliveryAddress: { zipCode: '01310100', street: 'Av Paulista', number: '100', neighborhood: 'Bela Vista', city: 'São Paulo', state: 'SP' },
-          paymentMethod: 'pix',
-          items: [{ productId: prodId, productName: 'Burger Matrix', variantId: varId, variantName: 'Padrão', quantity: 1, unitPriceCents: 2500, extrasCents: 0, totalCents: 2500, modifiers: [] }],
-        })}'::jsonb
-      )::text;
-    `));
-    assert.equal(geoOrderRes.deliveryFeeCents, 700);
-    assert.equal(geoOrderRes.totalCents, 3200);
+    // 5b. Geographic delivery checkout via real HTTP /delivery-quote + /orders + simulated Online Pix charge
+    const quoteRes = await fetch(`${base}/public/menu/matrix-biz/loja-geo/delivery-quote`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        address: { zipCode: '01310100', street: 'Av Paulista', number: '100', neighborhood: 'Bela Vista', city: 'São Paulo', state: 'SP' },
+      }),
+    });
+    assert.equal(quoteRes.status, 201);
+    const quoteBody = await quoteRes.json();
+    assert.equal(quoteBody.covered, true);
+    assert.equal(quoteBody.feeCents, 700);
+
+    // Enable online Pix via simulated Mercado Pago OAuth for loja-geo
+    const oauthStartRes = await fetch(`${base}/payments/online/providers/mercado_pago/oauth/start`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ownerJwt}`, 'x-tenant-id': tId, 'x-store-id': sGeoId, 'content-type': 'application/json' },
+      body: JSON.stringify({ environment: 'sandbox' }),
+    });
+    assert.equal(oauthStartRes.status, 201);
+    const { state: mpState } = await oauthStartRes.json();
+    const oauthDoneRes = await fetch(`${base}/payments/online/providers/mercado_pago/oauth/complete`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ownerJwt}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'MP-MATRIX', state: mpState }),
+    });
+    const oauthDoneBody = await oauthDoneRes.json().catch(() => null);
+    assert.equal(oauthDoneRes.status, 201, `oauthDone failed: ${JSON.stringify(oauthDoneBody)}`);
+    const mpCfgRes = await fetch(`${base}/payments/online/providers/mercado_pago/configure`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ownerJwt}`, 'x-tenant-id': tId, 'x-store-id': sGeoId, 'content-type': 'application/json' },
+      body: JSON.stringify({ environment: 'sandbox', pixEnabled: true }),
+    });
+    assert.equal(mpCfgRes.status, 201);
+
+    const geoOrder = await postGuestOrder('loja-geo', {
+      idempotencyKey: crypto.randomUUID(),
+      expectedSubtotalCents: 2500,
+      customer: { name: 'Geo Visitante', phone: '11977778888' },
+      fulfillmentType: 'delivery',
+      deliveryQuoteId: quoteBody.quoteId,
+      expectedDeliveryFeeCents: quoteBody.feeCents,
+      deliveryAddress: { zipCode: '01310100', street: 'Av Paulista', number: '100', neighborhood: 'Bela Vista', city: 'São Paulo', state: 'SP' },
+      paymentMethod: 'pix',
+      items: [{ productId: prodId, variantId: varId, quantity: 1, selections: [] }],
+    });
+    assert.equal(geoOrder.status, 201, `Geo order HTTP failed: ${JSON.stringify(geoOrder.body)}`);
+    assert.equal(geoOrder.body.deliveryFeeCents, 700);
+    assert.equal(geoOrder.body.totalCents, 3200);
+
+    const pixChargeRes = await fetch(`${base}/public/orders/${geoOrder.body.publicToken}/pix-charge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ payerEmail: 'geo@matrix.local' }),
+    });
+    assert.equal(pixChargeRes.status, 201);
+    const pixChargeBody = await pixChargeRes.json();
+    assert.ok(pixChargeBody.charge?.qrCodePayload && pixChargeBody.charge.qrCodePayload.includes('matrix-sim-pix'));
 
     // 6. Verify order tracking & merchant admin visibility
     const trackRes = await fetch(`${base}/public/orders/${delivZone.body.publicToken}`);
@@ -399,43 +541,40 @@ async function main() {
     const adminOrders = await adminOrdersRes.json();
     assert.ok(adminOrders.items.some((o) => o.id === delivZone.body.id), 'Order must be visible in merchant manager');
 
-    // 7. Authenticated consumer checkout with cashback & loyalty points
-    // Note: in unit/matrix mode without GoTrue session row, test create_public_order directly for cashback + loyalty
-    const cbRes = JSON.parse(psql(`
-      SELECT public.create_public_order(
-        '${tId}'::uuid, '${sZoneId}'::uuid, '${crypto.randomUUID()}'::uuid,
-        '${crypto.createHash('sha256').update('cb').digest('hex')}',
-        '${JSON.stringify({
-          consumerAccountId: consId,
-          customerName: 'Consumidor Matrix',
-          customerPhone: '11922223333',
-          fulfillmentType: 'pickup',
-          paymentMethod: 'pix',
-          cashbackRedeemedCents: 500,
-          items: [{ productId: prodId, productName: 'Burger Matrix', variantId: varId, variantName: 'Padrão', quantity: 1, unitPriceCents: 2500, extrasCents: 0, totalCents: 2500, modifiers: [] }],
-        })}'::jsonb
-      )::text;
-    `));
-    assert.equal(cbRes.cashbackRedeemedCents, 500);
-    assert.equal(cbRes.totalCents, 2000);
+    // 7. Authenticated consumer checkout with cashback & loyalty points via real HTTP /customer-portal route
+    const postConsumerOrder = async (payload) => {
+      const r = await fetch(`${base}/customer-portal/menu/matrix-biz/loja-zona/orders`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${consJwt}` },
+        body: JSON.stringify(payload),
+      });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    };
+    const cbOrder = await postConsumerOrder({
+      idempotencyKey: crypto.randomUUID(),
+      expectedSubtotalCents: 2500,
+      customer: { name: 'Consumidor Matrix', phone: '11922223333' },
+      fulfillmentType: 'pickup',
+      paymentMethod: 'pix',
+      cashbackRedeemedCents: 500,
+      items: [{ productId: prodId, variantId: varId, quantity: 1, selections: [] }],
+    });
+    assert.equal(cbOrder.status, 201, `Auth cashback order failed: ${JSON.stringify(cbOrder.body)}`);
+    assert.equal(cbOrder.body.cashbackRedeemedCents, 500);
+    assert.equal(cbOrder.body.totalCents, 2000);
 
-    const ptsRes = JSON.parse(psql(`
-      SELECT public.create_public_order(
-        '${tId}'::uuid, '${sZoneId}'::uuid, '${crypto.randomUUID()}'::uuid,
-        '${crypto.createHash('sha256').update('pts').digest('hex')}',
-        '${JSON.stringify({
-          consumerAccountId: consId,
-          customerName: 'Consumidor Matrix',
-          customerPhone: '11922223333',
-          fulfillmentType: 'pickup',
-          paymentMethod: 'card',
-          pointsRewardId: rewardId,
-          items: [{ productId: prodId, productName: 'Burger Matrix', variantId: varId, variantName: 'Padrão', quantity: 1, unitPriceCents: 2500, extrasCents: 0, totalCents: 2500, modifiers: [] }],
-        })}'::jsonb
-      )::text;
-    `));
-    assert.equal(ptsRes.pointsRedeemed, 10);
-    assert.equal(ptsRes.totalCents, 2200);
+    const ptsOrder = await postConsumerOrder({
+      idempotencyKey: crypto.randomUUID(),
+      expectedSubtotalCents: 2500,
+      customer: { name: 'Consumidor Matrix', phone: '11922223333' },
+      fulfillmentType: 'pickup',
+      paymentMethod: 'card',
+      pointsRewardId: rewardId,
+      items: [{ productId: prodId, variantId: varId, quantity: 1, selections: [] }],
+    });
+    assert.equal(ptsOrder.status, 201, `Auth points order failed: ${JSON.stringify(ptsOrder.body)}`);
+    assert.equal(ptsOrder.body.pointsRedeemed, 10);
+    assert.equal(ptsOrder.body.totalCents, 2200);
 
     // 8. Start real Storefront & run Playwright full UI flow:
     // Cart -> Checkout -> Invalid change ("50,00" -> wait, "50,00" is valid R$ 50 = 5000 cents! Test "1,00" < total -> error, cart preserved -> fix to "50,00" -> Confirmed -> Tracking!)
@@ -475,20 +614,24 @@ async function main() {
       });
       await route.fulfill({ status: upstream.status, headers: resHeaders, body: buf });
     });
-    await page.goto(`http://127.0.0.1:${PORT_SF}/menu/matrix-biz/loja-zona`, { waitUntil: 'networkidle' });
-    await page.locator('button.product', { hasText: 'Burger Matrix' }).click();
+    await page.goto(`http://127.0.0.1:${PORT_SF}/menu/matrix-biz/loja-zona`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.locator('button.product', { hasText: 'Burger Matrix' }).click({ timeout: 60000 });
     await page.getByRole('button', { name: /Adicionar/i }).click();
     await page.getByRole('button', { name: /Sacola \(1\)/i }).click();
     await page.getByRole('button', { name: 'Finalizar pedido' }).click();
     await page.locator('input[name="name"]').fill('Playwright Checkout');
     await page.locator('input[name="phone"]').fill('11966667777');
+    // Regression: "1,00" (< total) fails with specific message, cart and form preserved
     await page.locator('input[name="changeForCents"]').fill('1,00');
     await page.getByRole('button', { name: 'Confirmar pedido' }).click();
-    await page.getByText(/troco válido/i).waitFor();
-    // Cart and form values preserved!
+    await page.getByText(/maior ou igual ao total/i).first().waitFor();
     assert.equal(await page.locator('input[name="name"]').inputValue(), 'Playwright Checkout');
 
+    // Regression: "50,00" (R$ 50,00 -> 5000 cents) displays calculated change R$ 25,00 and confirms order
     await page.locator('input[name="changeForCents"]').fill('50,00');
+    await page.getByTestId('calculated-change').waitFor();
+    const changeText = await page.getByTestId('calculated-change').textContent();
+    assert.match(changeText || '', /25,00/);
     await page.getByRole('button', { name: 'Confirmar pedido' }).click();
     await page.getByText('Seu pedido foi enviado para a loja.').waitFor();
     const orderLink = await page.getByRole('link', { name: /Acompanhar pedido/i }).getAttribute('href');
@@ -502,9 +645,9 @@ async function main() {
     if (sfProc) sfProc.kill();
     if (apiProc) apiProc.kill();
     if (proxyServer) proxyServer.close();
-    try { exec('docker', ['rm', '-f', pgrstContainer], { stdio: 'ignore' }); } catch {}
-    try { exec('docker', ['rm', '-f', pgContainer], { stdio: 'ignore' }); } catch {}
-    try { exec('docker', ['network', 'rm', netName], { stdio: 'ignore' }); } catch {}
+    try { exec('docker', ['rm', '-f', pgrstContainer], { stdio: 'ignore' }); } catch { }
+    try { exec('docker', ['rm', '-f', pgContainer], { stdio: 'ignore' }); } catch { }
+    try { exec('docker', ['network', 'rm', netName], { stdio: 'ignore' }); } catch { }
   }
 }
 

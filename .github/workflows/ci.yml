@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -79,3 +79,17 @@ jobs:
 
       - name: Verify MVP-16D full GoTrue + Mailpit + PostgREST + API + Storefront BFF E2E
         run: node scripts/mvp16d-gotrue-e2e.cjs
+
+      - name: Verify MVP-16D.1 Branding Editor, QR decode, AudioContext and responsive preview in browser
+        run: node scripts/mvp16d1-branding-editor-e2e.cjs --screenshot-dir /tmp/mvp16d1-branding-screenshots
+
+      - name: Verify MVP-16D.1 Checkout Matrix (HTTP + PG 17.11 + Storefront + Playwright)
+        run: node scripts/mvp16d1-checkout-matrix-e2e.cjs
+
+      - name: Upload MVP-16D.1 branding screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp16d1-branding-screenshots
+          path: /tmp/mvp16d1-branding-screenshots
+          if-no-files-found: ignore

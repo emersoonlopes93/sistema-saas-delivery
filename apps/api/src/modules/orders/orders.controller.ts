@@ -7,6 +7,7 @@ import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements
 import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
 import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
+import { getRequestContext } from '../../core/observability/request-context.js';
 import { PublicRateGuard } from '../catalog/public-catalog.controller.js';
 import { PixPaymentsService } from '../payments/pix-payments.service.js';
 import { OrdersService } from './orders.service.js';
@@ -19,12 +20,14 @@ export class PublicOrdersController {
   @Post('address-autocomplete') autocomplete(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryAddressAutocompleteQuerySchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Consulta de endereço inválida'); return this.orders.autocompletePublicDeliveryAddress(tenant, store, parsed.data); }
   @Post('delivery-quote') quote(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryQuoteInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Endereço ou solicitação de cotação inválida'); return this.orders.quotePublicDelivery(tenant, store, parsed.data); }
   @Post('coupons/validate') validateCoupon(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = validateCouponInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Dados inválidos para validar cupom'); return this.orders.validatePublicCoupon(tenant, store, parsed.data); }
-  @Post('orders') create(@Req() req: any, @Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) {
-    const requestId = String(req?.headers?.['x-request-id'] || req?.headers?.['x-correlation-id'] || randomUUID());
+  @Post('orders') create(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) {
+    const ctx = getRequestContext();
+    const requestId = ctx?.requestId ?? randomUUID();
+    const correlationId = ctx?.correlationId ?? requestId;
     const parsed = checkoutInputSchema.safeParse(body);
     if (!parsed.success) {
       const paths = parsed.error.issues.map((i) => i.path.join('.') || i.code).join(', ');
-      this.logger.warn(`Checkout validation failed [${requestId}] store=${tenant}/${store} issues=[${paths}]`);
+      this.logger.warn(`Checkout validation failed [requestId=${requestId} correlationId=${correlationId}] store=${tenant}/${store} issues=[${paths}]`);
       throw new BadRequestException(formatCheckoutZodError(parsed.error));
     }
     return this.orders.createPublicOrder(tenant, store, parsed.data, undefined, requestId);

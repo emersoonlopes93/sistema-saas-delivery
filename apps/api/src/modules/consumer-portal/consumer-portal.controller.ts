@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Header,
+  Logger,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -23,13 +24,16 @@ import {
   formatCheckoutZodError,
   validateCouponInputSchema,
 } from '@saas/contracts';
+import { randomUUID } from 'node:crypto';
 import { PublicRateGuard } from '../catalog/public-catalog.controller.js';
+import { getRequestContext } from '../../core/observability/request-context.js';
 import { ConsumerAuthGuard } from './consumer-auth.guard.js';
 import { ConsumerPortalService } from './consumer-portal.service.js';
 
 @Controller('customer-portal')
 @UseGuards(ConsumerAuthGuard, PublicRateGuard)
 export class ConsumerPortalController {
+  private readonly logger = new Logger(ConsumerPortalController.name);
   constructor(private readonly portal: ConsumerPortalService) {}
 
   @Get('me')
@@ -262,10 +266,17 @@ export class ConsumerPortalController {
     @Param('storeSlug') storeSlug: string,
     @Body() body: unknown,
   ) {
+    const ctx = getRequestContext();
+    const requestId = ctx?.requestId ?? randomUUID();
+    const correlationId = ctx?.correlationId ?? requestId;
     const parsed = authenticatedCheckoutInputSchema.safeParse(body);
     if (!parsed.success) {
+      const paths = parsed.error.issues.map((i) => i.path.join('.') || i.code).join(', ');
+      this.logger.warn(
+        `Authenticated checkout validation failed [requestId=${requestId} correlationId=${correlationId}] store=${tenantSlug}/${storeSlug} issues=[${paths}]`,
+      );
       throw new BadRequestException(formatCheckoutZodError(parsed.error));
     }
-    return this.portal.createAuthenticatedOrder(req.consumer.id, tenantSlug, storeSlug, parsed.data);
+    return this.portal.createAuthenticatedOrder(req.consumer.id, tenantSlug, storeSlug, parsed.data, requestId);
   }
 }

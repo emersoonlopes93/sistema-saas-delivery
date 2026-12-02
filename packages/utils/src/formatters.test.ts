@@ -7,6 +7,7 @@ import {
   formatPhoneBR,
   formatCNPJ,
   formatCPF,
+  parseBrlReaisToCents,
 } from './formatters.js';
 
 test('Formatters - slugify handles accents and spaces', () => {
@@ -46,4 +47,28 @@ test('Formatters - formatPhoneBR format', () => {
 test('Formatters - formatCNPJ and formatCPF', () => {
   assert.equal(formatCNPJ('12345678000195'), '12.345.678/0001-95');
   assert.equal(formatCPF('12345678901'), '123.456.789-01');
+});
+
+test('Formatters - parseBrlReaisToCents handles reais-only inputs without floating point', () => {
+  assert.deepEqual(parseBrlReaisToCents(''), { ok: true, cents: null });
+  assert.deepEqual(parseBrlReaisToCents('   '), { ok: true, cents: null });
+  assert.deepEqual(parseBrlReaisToCents('0'), { ok: true, cents: 0 });
+  assert.deepEqual(parseBrlReaisToCents('0,00'), { ok: true, cents: 0 });
+  assert.deepEqual(parseBrlReaisToCents('50'), { ok: true, cents: 5000 });
+  assert.deepEqual(parseBrlReaisToCents('50,00'), { ok: true, cents: 5000 });
+  assert.deepEqual(parseBrlReaisToCents('50.00'), { ok: true, cents: 5000 });
+  assert.deepEqual(parseBrlReaisToCents('R$ 50,5'), { ok: true, cents: 5050 });
+  assert.deepEqual(parseBrlReaisToCents('1.000,00'), { ok: true, cents: 100000 });
+  assert.deepEqual(parseBrlReaisToCents('1.000'), { ok: true, cents: 100000 });
+  // Precision-sensitive decimal values that float * 100 can corrupt
+  assert.deepEqual(parseBrlReaisToCents('19,99'), { ok: true, cents: 1999 });
+  assert.deepEqual(parseBrlReaisToCents('35,85'), { ok: true, cents: 3585 });
+
+  assert.equal(parseBrlReaisToCents('-10').ok, false);
+  assert.equal(parseBrlReaisToCents('Infinity').ok, false);
+  assert.equal(parseBrlReaisToCents('1e5').ok, false);
+  assert.equal(parseBrlReaisToCents('abc').ok, false);
+  assert.equal(parseBrlReaisToCents('50,123').ok, false);
+  assert.equal(parseBrlReaisToCents('1.000.000,01').ok, false);
+  assert.deepEqual(parseBrlReaisToCents('1.000.000,00'), { ok: true, cents: 100_000_000 });
 });

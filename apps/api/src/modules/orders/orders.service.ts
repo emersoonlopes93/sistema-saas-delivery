@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   Optional,
   ServiceUnavailableException,
@@ -43,6 +44,7 @@ import { CatalogService } from '../catalog/catalog.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
+import { getRequestContext } from '../../core/observability/request-context.js';
 import { hashCustomerPhone } from '../marketing/coupon-engine.js';
 import { MarketingService } from '../marketing/marketing.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -621,10 +623,12 @@ export class OrdersService {
       throw new BadRequestException('Os itens do carrinho são inválidos ou estão desatualizados. Revise o carrinho e tente novamente.');
     }
     if (error) {
-      console.error(
-        `[OrdersService] create_public_order RPC error [${requestId || 'no-req-id'}] store=${tenantSlug}/${storeSlug}:`,
-        error.code,
-        error.message,
+      const ctx = getRequestContext();
+      const reqId = requestId || ctx?.requestId || 'no-req-id';
+      const corrId = ctx?.correlationId || reqId;
+      const safeCode = String(error.code || 'unknown').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32) || 'unknown';
+      new Logger(OrdersService.name).error(
+        `create_public_order RPC failed [requestId=${reqId} correlationId=${corrId}] store=${tenantSlug}/${storeSlug} code=${safeCode}`,
       );
       throw new BadRequestException(
         'Não foi possível confirmar o pedido. Revise os dados informados e tente novamente.',

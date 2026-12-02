@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { BrandingContextGuard, type AsyncOpToken } from '@saas/utils';
 import {
   AlertCircle,
   ArrowLeft,
@@ -149,7 +150,7 @@ export default function StoreBrandingPage() {
   const canView = can(Permissions.STORE_VIEW);
   const canManage = can(Permissions.STORE_SETTINGS_MANAGE);
 
-  const activeContextRef = React.useRef('');
+  const contextGuardRef = React.useRef(new BrandingContextGuard());
   const requestSeqRef = React.useRef(0);
 
   const [loading, setLoading] = React.useState(true);
@@ -194,8 +195,11 @@ export default function StoreBrandingPage() {
   }, []);
 
   React.useEffect(() => {
-    activeContextRef.current = `${tenantId || ''}:${storeId || ''}`;
+    contextGuardRef.current.switchContext(tenantId, storeId);
     requestSeqRef.current += 1;
+    setSaving(false);
+    setUploadingSlot(null);
+    setUploadStage(null);
     setData(null);
     setQrSvg('');
     setQrPngUrl('');
@@ -232,7 +236,7 @@ export default function StoreBrandingPage() {
       setLoading(false);
       return;
     }
-    const ctxKey = `${tenantId}:${storeId}`;
+    const op = contextGuardRef.current.beginOperation(tenantId, storeId);
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
@@ -241,13 +245,13 @@ export default function StoreBrandingPage() {
         tenantId,
         storeId,
       });
-      if (activeContextRef.current !== ctxKey || requestSeqRef.current !== seq) return;
+      if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey) || requestSeqRef.current !== seq) return;
       applyIdentity(res, { preserveDraftFields: false });
     } catch (err) {
-      if (activeContextRef.current !== ctxKey) return;
+      if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey)) return;
       setError(err instanceof Error ? err.message : 'Não foi possível carregar a identidade visual.');
     } finally {
-      if (activeContextRef.current === ctxKey) {
+      if (contextGuardRef.current.isContextActive(op.epoch, op.ctxKey)) {
         setLoading(false);
       }
     }
@@ -307,7 +311,7 @@ export default function StoreBrandingPage() {
   const handleSave = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!tenantId || !storeId || !canManage) return;
-    const ctxKey = `${tenantId}:${storeId}`;
+    const op = contextGuardRef.current.beginOperation(tenantId, storeId);
     setSaving(true);
     setError(null);
     setSuccess(null);
@@ -327,22 +331,27 @@ export default function StoreBrandingPage() {
           expectedUpdatedAt: data?.updatedAt ?? null,
         }),
       });
-      if (activeContextRef.current !== ctxKey) return;
+      if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey)) return;
       applyIdentity(res, { preserveDraftFields: false });
       setSuccess('Identidade visual salva e publicada no cardápio.');
     } catch (err) {
-      if (activeContextRef.current !== ctxKey) return;
+      if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey)) return;
       setError(err instanceof Error ? err.message : 'Não foi possível salvar a identidade visual.');
     } finally {
-      if (activeContextRef.current === ctxKey) {
+      if (contextGuardRef.current.isContextActive(op.epoch, op.ctxKey)) {
         setSaving(false);
       }
     }
   };
 
-  const uploadProcessedFile = async (slot: BrandingAssetSlot, fileToSend: File) => {
+  const uploadProcessedFile = async (
+    slot: BrandingAssetSlot,
+    fileToSend: File,
+    existingOp?: AsyncOpToken,
+  ) => {
     if (!tenantId || !storeId || !canManage) return;
-    const ctxKey = `${tenantId}:${storeId}`;
+    const op = existingOp ?? contextGuardRef.current.beginOperation(tenantId, storeId);
+    if (!contextGuardRef.current.isOperationActive(op)) return;
     setUploadingSlot(slot);
     setUploadStage('Enviando imagem...');
     setSlotErrors((prev) => ({ ...prev, [slot]: undefined }));
@@ -357,16 +366,16 @@ export default function StoreBrandingPage() {
         storeId,
         body: form,
       });
-      if (activeContextRef.current !== ctxKey) return;
+      if (!contextGuardRef.current.isOperationActive(op)) return;
       clearLocalPreview(slot);
       applyIdentity(res, { preserveDraftFields: true });
       setSuccess(`${SLOT_META[slot].title} atualizado com sucesso.`);
     } catch (err) {
-      if (activeContextRef.current !== ctxKey) return;
+      if (!contextGuardRef.current.isOperationActive(op)) return;
       const msg = err instanceof Error ? err.message : 'Falha ao enviar imagem.';
       setSlotErrors((prev) => ({ ...prev, [slot]: msg }));
     } finally {
-      if (activeContextRef.current === ctxKey) {
+      if (contextGuardRef.current.isOperationActive(op)) {
         setUploadingSlot(null);
         setUploadStage(null);
       }
@@ -375,6 +384,7 @@ export default function StoreBrandingPage() {
 
   const handleSelectAsset = async (slot: BrandingAssetSlot, file: File | null) => {
     if (!file || !tenantId || !storeId || !canManage) return;
+    const op = contextGuardRef.current.beginOperation(tenantId, storeId);
     setSlotErrors((prev) => ({ ...prev, [slot]: undefined }));
     setPendingResize(null);
     setError(null);
@@ -383,6 +393,8 @@ export default function StoreBrandingPage() {
     setUploadStage('Validando imagem...');
 
     const check = await precheckBrandingImageClient(slot, file);
+    if (!contextGuardRef.current.isOperationActive(op)) return;
+
     if (!check.ok) {
       setUploadingSlot(null);
       setUploadStage(null);
@@ -391,6 +403,10 @@ export default function StoreBrandingPage() {
     }
 
     const previewUrl = URL.createObjectURL(file);
+    if (!contextGuardRef.current.isOperationActive(op)) {
+      URL.revokeObjectURL(previewUrl);
+      return;
+    }
     setLocalPreviews((prev) => {
       if (prev[slot]) URL.revokeObjectURL(prev[slot]!);
       return { ...prev, [slot]: previewUrl };
@@ -407,19 +423,22 @@ export default function StoreBrandingPage() {
       return;
     }
 
-    await uploadProcessedFile(slot, file);
+    await uploadProcessedFile(slot, file, op);
   };
 
   const confirmResizeAndUpload = async () => {
-    if (!pendingResize) return;
+    if (!pendingResize || !tenantId || !storeId || !canManage) return;
+    const op = contextGuardRef.current.beginOperation(tenantId, storeId);
     const { slot, file } = pendingResize;
     setPendingResize(null);
     setUploadingSlot(slot);
     setUploadStage('Redimensionando e comprimindo...');
     try {
       const compressed = await resizeAndCompressBrandingImage(slot, file);
-      await uploadProcessedFile(slot, compressed);
+      if (!contextGuardRef.current.isOperationActive(op)) return;
+      await uploadProcessedFile(slot, compressed, op);
     } catch (err) {
+      if (!contextGuardRef.current.isOperationActive(op)) return;
       setUploadingSlot(null);
       setUploadStage(null);
       const msg = err instanceof Error ? err.message : 'Não foi possível redimensionar a imagem.';
@@ -429,7 +448,7 @@ export default function StoreBrandingPage() {
 
   const handleRemoveAsset = async (slot: BrandingAssetSlot) => {
     if (!tenantId || !storeId || !canManage) return;
-    const ctxKey = `${tenantId}:${storeId}`;
+    const op = contextGuardRef.current.beginOperation(tenantId, storeId);
     setUploadingSlot(slot);
     setUploadStage('Removendo...');
     setSlotErrors((prev) => ({ ...prev, [slot]: undefined }));
@@ -441,7 +460,7 @@ export default function StoreBrandingPage() {
         tenantId,
         storeId,
       });
-      if (activeContextRef.current !== ctxKey) return;
+      if (!contextGuardRef.current.isOperationActive(op)) return;
       clearLocalPreview(slot);
       applyIdentity(res, { preserveDraftFields: true });
       setSuccess(
@@ -450,11 +469,11 @@ export default function StoreBrandingPage() {
           : `${SLOT_META[slot].title} removido.`,
       );
     } catch (err) {
-      if (activeContextRef.current !== ctxKey) return;
+      if (!contextGuardRef.current.isOperationActive(op)) return;
       const msg = err instanceof Error ? err.message : 'Não foi possível remover a imagem.';
       setSlotErrors((prev) => ({ ...prev, [slot]: msg }));
     } finally {
-      if (activeContextRef.current === ctxKey) {
+      if (contextGuardRef.current.isOperationActive(op)) {
         setUploadingSlot(null);
         setUploadStage(null);
       }

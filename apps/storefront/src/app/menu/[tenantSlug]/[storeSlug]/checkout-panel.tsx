@@ -11,6 +11,7 @@ import {
   consumerApiFetch,
   type ConsumerSession,
 } from "@/lib/consumer-session";
+import { parseBrlReaisToCents } from "@saas/utils";
 
 type Line = {
   productId: string;
@@ -107,6 +108,7 @@ export function CheckoutPanel({
     "pickup",
   );
   const [payment, setPayment] = useState<"cash" | "card" | "pix">("cash");
+  const [changeInput, setChangeInput] = useState("");
   const [zone, setZone] = useState("");
   const [geoQuote, setGeoQuote] = useState<any>(null);
   const [quoting, setQuoting] = useState(false);
@@ -227,6 +229,7 @@ export function CheckoutPanel({
     setCouponFeedback(null);
     setUseCashback(false);
     setSelectedRewardId("");
+    setChangeInput("");
     setSavedAddresses([]);
     setConsumerBenefits(null);
     key.current = crypto.randomUUID();
@@ -639,25 +642,24 @@ export function CheckoutPanel({
         })),
       })),
     };
-    const rawChange = String(values.get("changeForCents") || "").trim();
+    const rawChange = (changeInput || String(values.get("changeForCents") || "")).trim();
     if (payment === "cash" && rawChange) {
-      let parsedChange: number | null = null;
-      if (/^\d+$/.test(rawChange)) {
-        parsedChange = Number(rawChange);
-      } else {
-        const cleaned = rawChange.replace(/[R$\s]/g, "").replace(",", ".");
-        if (/^\d+(\.\d{1,2})?$/.test(cleaned)) {
-          parsedChange = Math.round(Number(cleaned) * 100);
-        }
-      }
-      if (parsedChange === null || !Number.isInteger(parsedChange) || parsedChange < total) {
+      const parsedChange = parseBrlReaisToCents(rawChange);
+      if (!parsedChange.ok) {
         setSaving(false);
-        setError(
-          `Informe um valor de troco válido (maior ou igual a ${money(total)}).`,
-        );
+        setError(parsedChange.error);
         return;
       }
-      payload.changeForCents = parsedChange;
+      if (parsedChange.cents !== null && parsedChange.cents > 0) {
+        if (parsedChange.cents < total) {
+          setSaving(false);
+          setError(
+            `O valor para troco deve ser maior ou igual ao total do pedido (${money(total)}).`,
+          );
+          return;
+        }
+        payload.changeForCents = parsedChange.cents;
+      }
     }
     if (fulfillment === "delivery") {
       if (isGeoQuoteFlow) {
@@ -1265,12 +1267,46 @@ export function CheckoutPanel({
                         )}
                         {payment === "cash" && (
                           <label>
-                            Troco para (opcional — R$ ou centavos)
+                            Troco para (opcional — em R$)
                             <input
                               name="changeForCents"
                               inputMode="decimal"
-                              placeholder="Ex.: 50,00 ou 5000"
+                              placeholder="Ex.: 50,00"
+                              value={changeInput}
+                              onChange={(e) => setChangeInput(e.target.value)}
                             />
+                            {(() => {
+                              const parsedPreview = parseBrlReaisToCents(changeInput);
+                              if (!changeInput.trim() || (parsedPreview.ok && parsedPreview.cents === 0)) {
+                                return (
+                                  <small className="muted">
+                                    Sem troco (deixe vazio ou informe 0,00).
+                                  </small>
+                                );
+                              }
+                              if (!parsedPreview.ok) {
+                                return (
+                                  <small className="field-error">
+                                    {parsedPreview.error}
+                                  </small>
+                                );
+                              }
+                              if (parsedPreview.cents !== null && parsedPreview.cents < total) {
+                                return (
+                                  <small className="field-error">
+                                    {`O valor para troco deve ser maior ou igual ao total (${money(total)}).`}
+                                  </small>
+                                );
+                              }
+                              if (parsedPreview.cents !== null) {
+                                return (
+                                  <small className="muted" data-testid="calculated-change">
+                                    {`Troco calculado: ${money(parsedPreview.cents - total)}`}
+                                  </small>
+                                );
+                              }
+                              return null;
+                            })()}
                           </label>
                         )}
                         <label>

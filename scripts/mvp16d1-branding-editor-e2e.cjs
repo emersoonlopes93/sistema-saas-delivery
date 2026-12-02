@@ -400,6 +400,37 @@ async function main() {
     const pngDownloadHref = await page.locator('a[download^="qrcode-"]').getAttribute('href');
     assert.ok(pngDownloadHref && pngDownloadHref.startsWith('data:image/png;base64,'));
 
+    // 4b. Decode and verify QR Code SVG & PNG module matrices match the official storefront URL
+    const QRCode = require(path.join(root, 'packages/utils/node_modules/qrcode'));
+    const sharpLib = require(path.join(root, 'apps/api/node_modules/sharp'));
+    const officialUrl = await page.locator('a[target="_blank"]').filter({ hasText: 'Abrir cardápio' }).getAttribute('href');
+    assert.ok(officialUrl && officialUrl.includes('/menu/'));
+    const expectedQr = QRCode.create(officialUrl, { errorCorrectionLevel: 'M' });
+    const qrSize = expectedQr.modules.size;
+    const totalModules = qrSize + 8; // margin: 4 on each side
+
+    const svgHtml = await qrContainer.locator('svg').evaluate((el) => ({
+      viewBox: el.getAttribute('viewBox'),
+      pathCount: el.querySelectorAll('path').length,
+      html: el.innerHTML,
+    }));
+    assert.equal(svgHtml.viewBox, `0 0 ${totalModules} ${totalModules}`, `SVG viewBox must reflect margin: 4 (${totalModules})`);
+    assert.ok(svgHtml.pathCount >= 1 && svgHtml.html.includes('M4 4'), 'SVG path must encode modules with margin 4');
+
+    const pngBuf = Buffer.from(pngDownloadHref.replace(/^data:image\/png;base64,/, ''), 'base64');
+    const { data: rawPixels, info } = await sharpLib(pngBuf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    let mismatches = 0;
+    for (let r = 0; r < qrSize; r++) {
+      for (let c = 0; c < qrSize; c++) {
+        const px = Math.floor(((c + 4 + 0.5) / totalModules) * info.width);
+        const py = Math.floor(((r + 4 + 0.5) / totalModules) * info.height);
+        const idx = (py * info.width + px) * info.channels;
+        const isDark = rawPixels[idx] < 128;
+        if (Boolean(expectedQr.modules.get(r, c)) !== isDark) mismatches++;
+      }
+    }
+    assert.equal(mismatches, 0, `QR PNG must decode identically to ${officialUrl} (mismatches=${mismatches})`);
+
     // 5. Check bounding boxes & overflow across 1280, 768, and 390 viewports (Mobile & Desktop preview)
     for (const width of [1280, 768, 390]) {
       await page.setViewportSize({ width, height: 900 });

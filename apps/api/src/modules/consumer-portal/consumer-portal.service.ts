@@ -1140,9 +1140,14 @@ export class ConsumerPortalService {
     tenantSlug: string,
     storeSlug: string,
     input: AuthenticatedCheckoutInput,
+    requestId?: string,
   ) {
-    return this.ordersService.createPublicOrder(tenantSlug, storeSlug, input, {
-      consumerAccountId: consumerId,
-    });
+    return this.ordersService.createPublicOrder(
+      tenantSlug,
+      storeSlug,
+      input,
+      { consumerAccountId: consumerId },
+      requestId,
+    );
   }
 }
