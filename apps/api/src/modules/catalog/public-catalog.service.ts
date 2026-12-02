@@ -1,28 +1,126 @@
-import { BadRequestException, Injectable, InternalServerErrorException, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, InternalServerErrorException, NotFoundException, Optional } from '@nestjs/common';
+import { DEFAULT_STORE_BRANDING_COLORS, type StoreBrandingPublic, type StorePublicIdentityResponse } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { BrandingService } from '../stores/branding.service.js';
 import { CatalogService } from './catalog.service.js';
+
+function formatAddressSummary(address: unknown): string | null {
+  if (!address || typeof address !== 'object' || Array.isArray(address)) return null;
+  const a = address as Record<string, unknown>;
+  const parts = [
+    a.street && a.number ? `${a.street}, ${a.number}` : a.street,
+    a.neighborhood,
+    a.city && a.state ? `${a.city}/${a.state}` : a.city,
+  ]
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
 
 /** Public responses deliberately enumerate fields; no administrative rows or object paths escape. */
 @Injectable()
 export class PublicCatalogService {
-  constructor(private readonly supabase: SupabaseService, private readonly entitlements: EntitlementsService, private readonly catalog: CatalogService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    private readonly entitlements: EntitlementsService,
+    private readonly catalog: CatalogService,
+    @Optional() @Inject(BrandingService) private readonly brandingService?: BrandingService,
+  ) {}
   private get db() { return this.supabase.getAdminClient(); }
   private check(error: unknown) { if (error) throw new InternalServerErrorException('Não foi possível carregar o cardápio'); }
+
   async resolve(tenantSlug: string, storeSlug: string) {
     const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
     if (tenantSlug.length > 120 || storeSlug.length > 120 || !slug.test(tenantSlug) || !slug.test(storeSlug)) throw new NotFoundException('Loja indisponível');
-    const tenant = await this.db.from('tenants').select('id,name').eq('slug', tenantSlug).eq('status', 'active').maybeSingle(); this.check(tenant.error);
+    const tenant = await this.db.from('tenants').select('id,name,slug').eq('slug', tenantSlug).eq('status', 'active').maybeSingle(); this.check(tenant.error);
     if (!tenant.data) throw new NotFoundException('Loja indisponível');
-    const store = await this.db.from('stores').select('id,name').eq('tenant_id', tenant.data.id).eq('slug', storeSlug).eq('status', 'active').maybeSingle(); this.check(store.error);
+    const store = await this.db.from('stores').select('id,name,slug,phone,address').eq('tenant_id', tenant.data.id).eq('slug', storeSlug).eq('status', 'active').maybeSingle(); this.check(store.error);
     if (!store.data || !(await this.entitlements.getEntitlements(tenant.data.id)).activeModules.includes('catalog')) throw new NotFoundException('Loja indisponível');
     return { tenant: tenant.data, store: store.data };
   }
+
+  private async resolveBrandingForStore(
+    tenant: { id: string; name: string; slug?: string | null },
+    store: { id: string; name: string; slug?: string | null; phone?: string | null; address?: unknown },
+    tenantSlug: string,
+    storeSlug: string,
+  ): Promise<StorePublicIdentityResponse> {
+    let row: Record<string, any> | null = null;
+    try {
+      const res = await this.db
+        .from('store_branding')
+        .select('*')
+        .eq('tenant_id', tenant.id)
+        .eq('store_id', store.id)
+        .maybeSingle();
+      if (res?.error) this.check(res.error);
+      row = res?.data ?? null;
+    } catch (err) {
+      if (err instanceof InternalServerErrorException) throw err;
+      row = null;
+    }
+
+    const branding: StoreBrandingPublic = this.brandingService
+      ? this.brandingService.buildPublicBranding(tenant.id, store.id, String(store.name), row)
+      : {
+          displayName: String(store.name),
+          description: null,
+          primaryColor: DEFAULT_STORE_BRANDING_COLORS.primaryColor,
+          accentColor: DEFAULT_STORE_BRANDING_COLORS.accentColor,
+          backgroundColor: DEFAULT_STORE_BRANDING_COLORS.backgroundColor,
+          surfaceColor: DEFAULT_STORE_BRANDING_COLORS.surfaceColor,
+          textColor: DEFAULT_STORE_BRANDING_COLORS.textColor,
+          logoUrl: null,
+          coverUrl: null,
+          appIconUrl: null,
+          appIconMime: null,
+          pwaIconUrls: { '192': null, '512': null, maskable: null, apple: null },
+          shareImageUrl: null,
+          hasCustomBranding: false,
+          updatedAt: null,
+        };
+
+    return {
+      store: {
+        id: String(store.id),
+        name: String(store.name),
+        slug: String(store.slug || storeSlug),
+        businessName: String(tenant.name),
+        tenantSlug: String(tenant.slug || tenantSlug),
+        phone: store.phone ? String(store.phone) : null,
+        addressSummary: formatAddressSummary(store.address),
+      },
+      branding,
+    };
+  }
+
+  async branding(tenantSlug: string, storeSlug: string): Promise<StorePublicIdentityResponse> {
+    const { tenant, store } = await this.resolve(tenantSlug, storeSlug);
+    return this.resolveBrandingForStore(tenant, store, tenantSlug, storeSlug);
+  }
+
   async menu(tenantSlug: string, storeSlug: string, offset: number) {
     const { tenant, store } = await this.resolve(tenantSlug, storeSlug);
+    const identity = await this.resolveBrandingForStore(tenant, store, tenantSlug, storeSlug);
     const categories = await this.db.from('catalog_categories').select('id,name,description').eq('tenant_id', tenant.id).eq('active', true).order('position').order('id').limit(100); this.check(categories.error);
     const ids = (categories.data ?? []).map(c => c.id);
-    if (!ids.length) return { store: { name: store.name, businessName: tenant.name }, categories: [], products: [], nextOffset: null };
+    if (!ids.length) {
+      return {
+        store: {
+          name: store.name,
+          businessName: tenant.name,
+          slug: identity.store.slug,
+          tenantSlug: identity.store.tenantSlug,
+          phone: identity.store.phone,
+          addressSummary: identity.store.addressSummary,
+        },
+        branding: identity.branding,
+        categories: [],
+        products: [],
+        nextOffset: null,
+      };
+    }
     const products = await this.db.from('catalog_products').select('id,name,description,category_id,image_path').eq('tenant_id', tenant.id).eq('status', 'active').in('category_id', ids).order('position').order('id').range(offset, offset + 49); this.check(products.error);
     const rows = products.data ?? []; const productIds = rows.map(p => p.id);
     const availability = productIds.length ? await this.db.from('catalog_store_variants').select('product_id,variant_id,price_override_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('available', true).in('product_id', productIds) : { data: [], error: null }; this.check(availability.error);
@@ -46,7 +144,20 @@ export class PublicCatalogService {
       const imageUrl = p.image_path ? signed.get(p.image_path) ?? null : null;
       return { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, available: prices.length > 0, minPriceCents: prices.length ? Math.min(...prices) : null, imageUrl };
     });
-    return { store: { name: store.name, businessName: tenant.name }, categories: categories.data ?? [], products: result, nextOffset: rows.length === 50 ? offset + 50 : null };
+    return {
+      store: {
+        name: store.name,
+        businessName: tenant.name,
+        slug: identity.store.slug,
+        tenantSlug: identity.store.tenantSlug,
+        phone: identity.store.phone,
+        addressSummary: identity.store.addressSummary,
+      },
+      branding: identity.branding,
+      categories: categories.data ?? [],
+      products: result,
+      nextOffset: rows.length === 50 ? offset + 50 : null,
+    };
   }
   async product(tenantSlug: string, storeSlug: string, productId: string) {
     const { tenant, store } = await this.resolve(tenantSlug, storeSlug);

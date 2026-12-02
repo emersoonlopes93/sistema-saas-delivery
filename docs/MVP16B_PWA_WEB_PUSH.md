@@ -1,6 +1,6 @@
 # MVP-16B — PWA Progressiva e Web Push do PedeHub
 
-> **Atualização Pós-Deploy:** `01/12/2026` | **Main:** `b5bf5c3862d667153689ec902bd12d202b7d310b` (PR #55, CI `46580118123`) | **Migration #52:** `52/52` no DEV (`zuysaglsyixtxszmrlex`)
+> **Encerramento da Publicação Passiva:** `01/12/2026` | **Main:** `ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd` (PR #56, CI `46712040900` SUCCESS) | **Migrations:** `53/53` no DEV (`zuysaglsyixtxszmrlex`) | **Flags:** `WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`
 
 ---
 

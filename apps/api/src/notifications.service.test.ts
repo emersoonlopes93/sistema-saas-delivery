@@ -461,6 +461,10 @@ function createNotificationsFakeDb() {
       return { data: { noOp: false, status: ord.operational_status }, error: null };
     }
 
+    if (fnName === 'is_operational_user_eligible') {
+      return { data: true, error: null };
+    }
+
     return { data: null, error: { message: `Unknown RPC ${fnName}` } };
   }
 

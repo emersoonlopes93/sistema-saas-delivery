@@ -563,6 +563,9 @@ export class TeamService {
           throw new ForbiddenException('Este convite foi enviado para outro endereço de e-mail.');
         case 'stores_required':
           throw new BadRequestException('Nenhuma loja ativa está autorizada neste convite.');
+        case 'consumer_identity_isolated':
+        case 'platform_identity_isolated':
+          throw new ForbiddenException('Esta conta não pode aceitar convites operacionais.');
         default:
           throw new BadRequestException('Não foi possível aceitar este convite.');
       }

@@ -1,6 +1,6 @@
 # Arquitetura Web, PWA e Aplicativos Móveis — PedeHub
 
-> **Escopo deste documento:** formalizar a arquitetura web, PWA e aplicativos móveis do PedeHub. A fundação **PWA Progressiva e Web Push (`MVP-16B`)** está integrada na `main` (`b5bf5c38`, PR #55), migrada no DEV (`52/52`) e publicada com flags Web Push desligadas até homologação controlada; os aplicativos nativos Capacitor (**MVP-21 / MVP-22**) permanecem planejados.
+> **Escopo deste documento:** formalizar a arquitetura web, PWA e aplicativos móveis do PedeHub. A fundação **PWA Progressiva e Web Push (`MVP-16B`)** está integrada na `main` (`ea43b7fa`, PR #56), migrada no DEV (`53/53`) e publicada com flags Web Push desligadas até homologação controlada; o **MVP-16D** (PWA white-label dinâmica por loja + Portal do Cliente autenticado em branch `feat/mvp16d-storefront-white-label-customer-portal`) evolui o manifest/ícones por estabelecimento preservando integralmente o Service Worker estrito sem cache de PII/APIs; os aplicativos nativos Capacitor (**MVP-21 / MVP-22**) permanecem planejados.
 
 ---
 

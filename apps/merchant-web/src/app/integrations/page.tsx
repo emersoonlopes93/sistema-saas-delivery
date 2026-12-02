@@ -360,33 +360,42 @@ export default function IntegrationsHubPage() {
           </CardContent>
         </Card>
 
-        {/* Card 4: Impressoras Térmicas (Planejado) */}
-        <Card className="min-w-0 opacity-85">
+        {/* Card 4: Impressoras Térmicas (Reutiliza /settings/printing) */}
+        <Card className="min-w-0">
           <CardContent className="flex h-full flex-col justify-between gap-5 p-5">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-3">
-                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-500/15 text-slate-600 dark:text-slate-300">
+                  <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400">
                     <Printer className="h-5 w-5" />
                   </span>
                   <div className="min-w-0">
                     <h2 className="text-base font-bold text-foreground">Impressoras Térmicas</h2>
-                    <p className="text-xs text-muted-foreground">Cozinha e balcão</p>
+                    <p className="text-xs text-muted-foreground">ESC/POS 58mm/80mm e agente local</p>
                   </div>
                 </div>
-                <Badge variant="outline" className="shrink-0">Planejado</Badge>
+                <Badge variant="outline" className="shrink-0">Configurável</Badge>
               </div>
 
               <p className="text-sm text-muted-foreground leading-relaxed">
-                Impressão automática de comandas de preparo na cozinha e recibos de entrega.
+                Impressão automática de comandas de preparo na cozinha, balcão e fechamento de caixa via agente Windows.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-4">
-              <span className="text-xs text-muted-foreground">Disponível nas próximas etapas</span>
-              <Button size="sm" variant="outline" disabled>
-                Em breve
-              </Button>
+              <span className="text-xs text-muted-foreground">Gerenciado em Configurações</span>
+              {can(Permissions.PRINTING_VIEW) ? (
+                <Link
+                  href="/settings/printing"
+                  className="inline-flex h-9 items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-semibold hover:bg-muted"
+                >
+                  Configurar impressão
+                </Link>
+              ) : (
+                <Button size="sm" variant="outline" disabled>
+                  Sem permissão
+                </Button>
+              )}
             </div>
           </CardContent>
         </Card>

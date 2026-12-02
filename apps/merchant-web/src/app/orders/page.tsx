@@ -5,6 +5,7 @@ import {
   Bell,
   Columns3,
   List,
+  MessageSquare,
   Pause,
   Play,
   RefreshCw,
@@ -57,6 +58,7 @@ import {
   type AssignDriverTarget,
 } from './order-modals';
 import { ResolveUnmappedProductModal } from '@/components/integrations/resolve-unmapped-product-modal';
+import { ConsumerAfterSalesDrawer } from './after-sales-panel';
 
 type ViewMode = 'kanban' | 'list';
 const LIST_PAGE_SIZE = 20;
@@ -98,6 +100,7 @@ export default function OrdersPage() {
   const [fulfillmentFilter, setFulfillmentFilter] = React.useState<string>('');
   const [statusFilter, setStatusFilter] = React.useState<string>('');
   const [offset, setOffset] = React.useState(0);
+  const [afterSalesOpen, setAfterSalesOpen] = React.useState(false);
   const [mobileStage, setMobileStage] = React.useState<OrderOperationalStatus>('pending');
 
   const [highlightedIds, setHighlightedIds] = React.useState<Set<string>>(() => new Set());
@@ -847,6 +850,14 @@ export default function OrdersPage() {
             <Button
               type="button"
               variant="outline"
+              onClick={() => setAfterSalesOpen(true)}
+            >
+              <MessageSquare className="mr-2 h-4 w-4" aria-hidden="true" />
+              Pós-venda
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
               disabled={loading || refreshing}
               onClick={() => void loadOrders(false)}
             >
@@ -1245,6 +1256,16 @@ export default function OrdersPage() {
           storeId={storeId}
           canManage={canResolveUnmapped}
           onResolved={() => loadOrders(true)}
+        />
+      )}
+
+      {tenantId && storeId && (
+        <ConsumerAfterSalesDrawer
+          open={afterSalesOpen}
+          onClose={() => setAfterSalesOpen(false)}
+          tenantId={tenantId}
+          storeId={storeId}
+          canRespond={canCancel}
         />
       )}
     </div>

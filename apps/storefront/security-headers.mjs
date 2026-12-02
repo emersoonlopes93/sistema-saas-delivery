@@ -18,14 +18,14 @@ export function buildContentSecurityPolicy({ isDev = false, apiUrl, supabaseUrl,
   const api = originOf(apiUrl);
   const supabase = originOf(supabaseUrl);
   const mapOrigin = originOf(mapStyleUrl);
-  const connect = ["'self'", api, supabase, supabase && supabase.replace(/^https:/, 'wss:'), mapOrigin, 'https://nominatim.openstreetmap.org', ...extraConnect];
+  const connect = ["'self'", api, supabase, supabase && supabase.replace(/^https:/, 'wss:'), mapOrigin, 'https://nominatim.openstreetmap.org', 'https://www.mercadopago.com', ...extraConnect];
   if (isDev) connect.push('ws://localhost:*', 'http://localhost:*', 'http://127.0.0.1:*');
-  const img = ["'self'", 'data:', 'blob:', supabase, mapOrigin, ...extraImg];
+  const img = ["'self'", 'data:', 'blob:', supabase, mapOrigin, 'https://*.supabase.co', ...extraImg];
   const directives = {
     'default-src': ["'self'"],
     // Next.js App Router injects inline bootstrap scripts; a nonce-based policy needs middleware per request.
     // Tracked as a follow-up: tighten to nonces once Report-Only shows no violations.
-    'script-src': ["'self'", "'unsafe-inline'", ...(isDev ? ["'unsafe-eval'"] : [])],
+    'script-src': ["'self'", "'unsafe-inline'", 'https://www.mercadopago.com', ...(isDev ? ["'unsafe-eval'"] : [])],
     'style-src': ["'self'", "'unsafe-inline'"],
     'img-src': img,
     'font-src': ["'self'", 'data:'],
@@ -101,6 +101,13 @@ export function createSecurityHeaders({ app, env = process.env }) {
       source: '/order/:path*',
       headers: [
         { key: 'Referrer-Policy', value: 'no-referrer' },
+        { key: 'Cache-Control', value: 'private, no-store, max-age=0' },
+        { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+      ],
+    });
+    rules.push({
+      source: '/portal/:path*',
+      headers: [
         { key: 'Cache-Control', value: 'private, no-store, max-age=0' },
         { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
       ],

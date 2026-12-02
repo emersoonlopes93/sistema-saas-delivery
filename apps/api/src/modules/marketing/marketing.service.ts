@@ -205,6 +205,7 @@ export class MarketingService {
     tenantId: string,
     storeId: string,
     input: ValidateCouponInput,
+    options?: { consumerAccountId?: string | null },
   ): Promise<CouponValidationResult> {
     const normalizedCode = input.code.trim().toUpperCase();
     const { data: coupon, error } = await this.db
@@ -233,30 +234,47 @@ export class MarketingService {
     }
 
     const phoneHash = hashCustomerPhone(input.customerPhone);
+    const consumerAccountId = options?.consumerAccountId ?? null;
+    const phoneDigits = input.customerPhone ? input.customerPhone.replace(/\D/g, '') : '';
     let resolvedCustomerId = input.customerId ?? null;
 
-    if (!resolvedCustomerId && input.customerPhone) {
-      const digits = input.customerPhone.replace(/\D/g, '');
-      if (digits.length >= 8) {
-        const { data: cust } = await this.db
-          .from('customers')
-          .select('id')
-          .eq('tenant_id', tenantId)
-          .eq('phone', digits)
-          .maybeSingle();
-        if (cust?.id) resolvedCustomerId = cust.id;
+    if (!resolvedCustomerId && consumerAccountId) {
+      const { data: cust, error: custErr } = await this.db
+        .from('customers')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('consumer_account_id', consumerAccountId)
+        .maybeSingle();
+      if (custErr) {
+        throw new InternalServerErrorException('Falha ao identificar conta de cliente para cupom.');
       }
+      if (cust?.id) resolvedCustomerId = cust.id;
+    } else if (!resolvedCustomerId && phoneDigits.length >= 8) {
+      const { data: cust, error: custErr } = await this.db
+        .from('customers')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .is('consumer_account_id', null)
+        .eq('phone', phoneDigits)
+        .maybeSingle();
+      if (custErr) {
+        throw new InternalServerErrorException('Falha ao consultar cliente visitante para cupom.');
+      }
+      if (cust?.id) resolvedCustomerId = cust.id;
     }
 
     // Enriquecer categoryId dos produtos caso o cliente não tenha enviado
     const missingCategoryIds = input.items.filter((i) => !i.categoryId).map((i) => i.productId);
     const categoryMap = new Map<string, string>();
     if (missingCategoryIds.length > 0) {
-      const { data: prods } = await this.db
+      const { data: prods, error: prodErr } = await this.db
         .from('catalog_products')
         .select('id, category_id')
         .eq('tenant_id', tenantId)
         .in('id', [...new Set(missingCategoryIds)]);
+      if (prodErr) {
+        throw new InternalServerErrorException('Falha ao consultar categorias elegíveis para o cupom.');
+      }
       for (const p of prods ?? []) {
         if (p.category_id) categoryMap.set(p.id, p.category_id);
       }
@@ -267,13 +285,17 @@ export class MarketingService {
       categoryId: item.categoryId ?? categoryMap.get(item.productId) ?? null,
     }));
 
-    const { count: totalUsesCount } = await this.db
+    const { count: totalUsesCount, error: totalErr } = await this.db
       .from('coupon_redemptions')
       .select('id', { count: 'exact', head: true })
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('coupon_id', coupon.id)
       .eq('status', 'applied');
+
+    if (totalErr) {
+      throw new InternalServerErrorException('Falha ao verificar limite global do cupom.');
+    }
 
     let customerUsesCount = 0;
     if (resolvedCustomerId || phoneHash) {
@@ -291,19 +313,30 @@ export class MarketingService {
       } else if (phoneHash) {
         q = q.eq('customer_phone_hash', phoneHash);
       }
-      const { count } = await q;
+      const { count, error: custUseErr } = await q;
+      if (custUseErr) {
+        throw new InternalServerErrorException('Falha ao verificar limite de uso por cliente.');
+      }
       customerUsesCount = count ?? 0;
     }
 
     let customerPriorValidOrdersCount = 0;
-    if (resolvedCustomerId) {
-      const { count } = await this.db
+    const priorFilters: string[] = [];
+    if (resolvedCustomerId) priorFilters.push(`customer_id.eq.${resolvedCustomerId}`);
+    if (consumerAccountId) priorFilters.push(`consumer_account_id.eq.${consumerAccountId}`);
+    if (phoneDigits.length >= 8) priorFilters.push(`customer_phone.eq.${phoneDigits}`);
+
+    if (priorFilters.length > 0) {
+      const { count, error: priorErr } = await this.db
         .from('orders')
         .select('id', { count: 'exact', head: true })
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
-        .eq('customer_id', resolvedCustomerId)
-        .neq('operational_status', 'canceled');
+        .neq('operational_status', 'canceled')
+        .or(priorFilters.join(','));
+      if (priorErr) {
+        throw new InternalServerErrorException('Falha ao verificar elegibilidade de primeira compra.');
+      }
       customerPriorValidOrdersCount = count ?? 0;
     }
 
@@ -315,7 +348,7 @@ export class MarketingService {
       totalUsesCount: totalUsesCount ?? 0,
       customerUsesCount,
       customerPriorValidOrdersCount,
-      hasIdentifiableCustomer: Boolean(resolvedCustomerId || phoneHash),
+      hasIdentifiableCustomer: Boolean(resolvedCustomerId || consumerAccountId || phoneHash),
     });
   }
 

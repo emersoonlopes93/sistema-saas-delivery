@@ -1,10 +1,28 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  DEFAULT_STORE_BRANDING_COLORS,
+  type StoreBrandingPublic,
+  type StorePublicIdentityResponse,
+} from "@saas/contracts";
 import { CheckoutPanel } from "./checkout-panel";
 import {
   describeStoreOperatingState,
   type PublicStoreOperatingState,
 } from "./operating-status";
+import { ShareQrModal } from "@/components/share-qr-modal";
+import {
+  ConsumerPortalDrawer,
+  type RebuyCartLine,
+} from "@/components/consumer-portal-drawer";
+import {
+  consumerApiFetch,
+  hydrateConsumerSession,
+  loadConsumerSession,
+  subscribeConsumerCrossTabSync,
+  type ConsumerSession,
+} from "@/lib/consumer-session";
 
 type Item = {
   id: string;
@@ -50,28 +68,43 @@ type Line = {
   valid: boolean;
 };
 type MenuData = {
-  store: { name: string; businessName: string };
-  categories: { id: string; name: string }[];
+  store: {
+    name: string;
+    businessName: string;
+    slug?: string;
+    tenantSlug?: string;
+    phone?: string | null;
+    addressSummary?: string | null;
+  };
+  branding?: StoreBrandingPublic;
+  categories: { id: string; name: string; description?: string | null }[];
   products: Item[];
   nextOffset: number | null;
 };
+
 const money = (c: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
     c / 100,
   );
+
 const base = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api";
+
 export default function Menu({
   tenantSlug,
   storeSlug,
+  initialIdentity = null,
+  initialMenu = null,
 }: {
   tenantSlug: string;
   storeSlug: string;
+  initialIdentity?: StorePublicIdentityResponse | null;
+  initialMenu?: MenuData | null;
 }) {
   const path = `${base}/public/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
   const storage = `cart:${tenantSlug}:${storeSlug}`;
-  const [data, setData] = useState<MenuData | null>(null);
+  const [data, setData] = useState<MenuData | null>(initialMenu);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialMenu);
   const [product, setProduct] = useState<Product | null>(null);
   const [variant, setVariant] = useState("");
   const [selected, setSelected] = useState<Record<string, number>>({});
@@ -83,9 +116,23 @@ export default function Menu({
   const [cart, setCart] = useState<Line[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [cartBusy, setCartBusy] = useState(false);
+  const [cartNotice, setCartNotice] = useState("");
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [portalOpen, setPortalOpen] = useState(false);
+  const [portalTab, setPortalTab] = useState<"orders" | "benefits" | "favorites" | "addresses" | "profile">("orders");
+  const [consumerSession, setConsumerSession] = useState<ConsumerSession | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [preselectedCoupon, setPreselectedCoupon] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeCategory, setActiveCategory] = useState<string>("all");
   const [dark, setDark] = useState(false);
   const [loadedStorage, setLoadedStorage] = useState("");
+  const [fulfillmentMeta, setFulfillmentMeta] = useState<{
+    deliveryEnabled?: boolean;
+    pickupEnabled?: boolean;
+  } | null>(null);
   const [operatingState, setOperatingState] =
     useState<PublicStoreOperatingState | null>(null);
   const [operatingLoadState, setOperatingLoadState] = useState<
@@ -95,8 +142,10 @@ export default function Menu({
   const operatingAbortRef = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const cartDialog = useRef<HTMLDialogElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const request = useRef(0);
   const selectionKey = JSON.stringify([product?.id, variant, selected]);
+
   const read = useCallback(async (url: string, init?: RequestInit) => {
     const r = await fetch(url, {
       ...init,
@@ -111,8 +160,9 @@ export default function Menu({
       );
     return r.json();
   }, []);
+
   const load = useCallback(async () => {
-    setLoading(true);
+    setLoading((prev) => (data ? prev : true));
     setError("");
     try {
       setData(await read(path));
@@ -122,6 +172,7 @@ export default function Menu({
       setLoading(false);
     }
   }, [path, read]);
+
   const handleOperatingUpdate = useCallback(
     (next: PublicStoreOperatingState) => {
       operatingAbortRef.current?.abort();
@@ -131,6 +182,7 @@ export default function Menu({
     },
     [],
   );
+
   const refreshOperatingState = useCallback(async () => {
     operatingAbortRef.current?.abort();
     const controller = new AbortController();
@@ -144,9 +196,15 @@ export default function Menu({
       });
       if (!res.ok) throw new Error("unavailable");
       const json = (await res.json()) as {
+        deliveryEnabled?: boolean;
+        pickupEnabled?: boolean;
         operating?: PublicStoreOperatingState;
       };
       if (controller.signal.aborted || seq !== operatingSeq.current) return;
+      setFulfillmentMeta({
+        deliveryEnabled: json.deliveryEnabled,
+        pickupEnabled: json.pickupEnabled,
+      });
       if (json.operating) {
         setOperatingState(json.operating);
         setOperatingLoadState("ready");
@@ -166,9 +224,50 @@ export default function Menu({
       setOperatingLoadState("error");
     }
   }, [path]);
+
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const syncSession = () => {
+      setConsumerSession(loadConsumerSession());
+    };
+    syncSession();
+    const url = typeof window !== "undefined" ? new URL(window.location.href) : null;
+    const hashParams = url ? new URLSearchParams(url.hash.replace(/^#/, "")) : null;
+    const hasAuthCallback = Boolean(
+      url?.searchParams.has("code") ||
+        url?.searchParams.has("token_hash") ||
+        hashParams?.has("access_token"),
+    );
+    if (!hasAuthCallback) {
+      void hydrateConsumerSession();
+    }
+    const unsubCrossTab = subscribeConsumerCrossTabSync(() => {
+      void hydrateConsumerSession();
+    });
+    window.addEventListener("pedehub:consumer-session-changed", syncSession);
+    return () => {
+      unsubCrossTab();
+      window.removeEventListener("pedehub:consumer-session-changed", syncSession);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!consumerSession?.authenticated) {
+      setFavoriteIds(new Set());
+      setOnlyFavorites(false);
+      return;
+    }
+    const prefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+    consumerApiFetch<{ items: { productId: string }[] }>(`${prefix}/favorites`)
+      .then((res) => {
+        setFavoriteIds(new Set((res.items ?? []).map((i) => i.productId)));
+      })
+      .catch(() => undefined);
+  }, [consumerSession?.authenticated, tenantSlug, storeSlug]);
+
   useEffect(() => {
     void refreshOperatingState();
     const timer = window.setInterval(() => {
@@ -190,6 +289,7 @@ export default function Menu({
       window.removeEventListener("focus", onFocus);
     };
   }, [refreshOperatingState]);
+
   useEffect(() => {
     try {
       const value = JSON.parse(localStorage.getItem(storage) || "[]");
@@ -199,15 +299,14 @@ export default function Menu({
               .filter(
                 (x) =>
                   x &&
-                  typeof x.productId === "string" &&
-                  typeof x.variantId === "string" &&
+                  x.productId &&
+                  x.variantId &&
                   Array.isArray(x.selections) &&
                   Number.isInteger(x.quantity) &&
                   x.quantity > 0 &&
                   x.quantity <= 99,
               )
               .slice(0, 50)
-              .map((x) => ({ ...x, valid: false }))
           : [],
       );
     } catch {
@@ -215,151 +314,260 @@ export default function Menu({
     }
     setLoadedStorage(storage);
   }, [storage]);
+
   useEffect(() => {
-    if (loadedStorage === storage)
+    if (loadedStorage !== storage) return;
+    try {
       localStorage.setItem(storage, JSON.stringify(cart));
-  }, [cart, loadedStorage, storage]);
+    } catch {}
+  }, [cart, storage, loadedStorage]);
+
   useEffect(() => {
-    if (product && !dialog.current?.open) dialog.current?.showModal();
-    if (!product && dialog.current?.open) dialog.current.close();
+    if (!dialog.current) return;
+    if (product && !dialog.current.open) dialog.current.showModal();
+    if (!product && dialog.current.open) dialog.current.close();
   }, [product]);
+
   useEffect(() => {
-    if (cartOpen && !cartDialog.current?.open) cartDialog.current?.showModal();
-    if (!cartOpen && cartDialog.current?.open) cartDialog.current.close();
+    if (!cartDialog.current) return;
+    if (cartOpen && !cartDialog.current.open) cartDialog.current.showModal();
+    if (!cartOpen && cartDialog.current.open) cartDialog.current.close();
   }, [cartOpen]);
+
   useEffect(() => {
     if (!product || !variant) return;
-    const sequence = ++request.current;
-    setQuote(null);
+    const id = ++request.current;
+    const key = JSON.stringify([product.id, variant, selected]);
     setQuoting(true);
-    const choices = Object.entries(selected)
-      .filter(([, q]) => q > 0)
-      .map(([optionId, quantity]) => ({ optionId, quantity }));
-    const timer = setTimeout(() => {
-      void read(`${path}/products/${product.id}/price`, {
-        method: "POST",
-        body: JSON.stringify({ variantId: variant, selections: choices }),
-      })
-        .then((v) => {
-          if (sequence === request.current) {
-            setQuote(v.totalCents);
-            setQuotedKey(selectionKey);
-            setQuoteError("");
-          }
-        })
-        .catch(() => {
-          if (sequence === request.current) {
-            setQuote(null);
-            setQuoteError(
-              "Confira as escolhas obrigatórias e os limites de cada grupo.",
-            );
-          }
-        })
-        .finally(() => {
-          if (sequence === request.current) setQuoting(false);
+    setQuoteError("");
+    const timer = setTimeout(async () => {
+      try {
+        const result = await read(`${path}/products/${product.id}/price`, {
+          method: "POST",
+          body: JSON.stringify({
+            variantId: variant,
+            selections: Object.entries(selected)
+              .filter(([, q]) => q > 0)
+              .map(([optionId, quantity]) => ({ optionId, quantity })),
+          }),
         });
-    }, 250);
+        if (request.current === id) {
+          setQuote(result.totalCents);
+          setQuotedKey(key);
+        }
+      } catch {
+        if (request.current === id) {
+          setQuote(null);
+          setQuoteError(
+            "Complete as seleções obrigatórias dentro dos limites.",
+          );
+        }
+      } finally {
+        if (request.current === id) setQuoting(false);
+      }
+    }, 120);
     return () => clearTimeout(timer);
-  }, [product, variant, selected, path, read, selectionKey]);
+  }, [path, product, variant, selected, read]);
+
   async function openProduct(id: string) {
     setError("");
+    setQuote(null);
+    setQuotedKey("");
+    setQuoteError("");
     try {
       const p: Product = await read(`${path}/products/${id}`);
-      setSelected({});
-      setVariant(p.variants[0]?.id || "");
-      setQty(1);
-      setQuote(null);
       setProduct(p);
-    } catch {
-      setError("Este produto não está disponível. Atualize o cardápio.");
+      setVariant(p.variants[0]?.id || "");
+      setSelected({});
+      setQty(1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Produto indisponível.");
     }
   }
-  function add() {
-    if (!product || quote === null || quoting || quotedKey !== selectionKey)
+
+  async function toggleFavorite(productId: string) {
+    if (!consumerSession?.authenticated) {
+      setPortalTab("favorites");
+      setPortalOpen(true);
       return;
-    const selections = product.groups.flatMap((g) =>
-      g.options
-        .filter((o) => (selected[o.id] || 0) > 0)
-        .map((o) => ({
-          optionId: o.id,
-          quantity: selected[o.id]!,
-          name: o.name,
-        })),
-    );
-    const v = product.variants.find((x) => x.id === variant);
-    if (!v) return;
-    setCart((c) => [
-      ...c,
-      {
-        key: crypto.randomUUID(),
-        productId: product.id,
-        name: product.name,
-        variantId: variant,
-        variantName: v.name,
-        selections,
-        quantity: qty,
-        price: quote,
-        valid: true,
-      },
-    ]);
-    setProduct(null);
+    }
+    const prefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+    const isFav = favoriteIds.has(productId);
+    try {
+      if (isFav) {
+        await consumerApiFetch(`${prefix}/favorites/${productId}`, { method: "DELETE" });
+        setFavoriteIds((prev) => {
+          const next = new Set(prev);
+          next.delete(productId);
+          return next;
+        });
+      } else {
+        await consumerApiFetch(`${prefix}/favorites/${productId}`, { method: "POST" });
+        setFavoriteIds((prev) => new Set(prev).add(productId));
+      }
+    } catch {
+      // Ignore transient error
+    }
   }
+
   async function openCart() {
     setCartOpen(true);
     setCartBusy(true);
-    const updated = await Promise.all(
-      cart.map(async (line) => {
-        try {
-          const v = await read(`${path}/products/${line.productId}/price`, {
-            method: "POST",
-            body: JSON.stringify({
-              variantId: line.variantId,
-              selections: line.selections.map(({ optionId, quantity }) => ({
-                optionId,
-                quantity,
-              })),
-            }),
-          });
-          return { ...line, price: v.totalCents, valid: true };
-        } catch {
-          return { ...line, valid: false };
-        }
-      }),
+    setCart(
+      await Promise.all(
+        cart.map(async (line) => {
+          try {
+            const p = await read(`${path}/products/${line.productId}/price`, {
+              method: "POST",
+              body: JSON.stringify({
+                variantId: line.variantId,
+                selections: line.selections.map((s) => ({
+                  optionId: s.optionId,
+                  quantity: s.quantity,
+                })),
+              }),
+            });
+            return { ...line, price: p.totalCents, valid: true };
+          } catch {
+            return { ...line, valid: false };
+          }
+        }),
+      ),
     );
-    setCart(updated);
     setCartBusy(false);
   }
-  const count = cart.reduce((n, x) => n + x.quantity, 0);
+
+  function add() {
+    if (!product || quote === null || quotedKey !== selectionKey) return;
+    const picked = product.variants.find((v) => v.id === variant);
+    if (!picked) return;
+    const optionMap = new Map(
+      product.groups.flatMap((g) => g.options.map((o) => [o.id, o.name])),
+    );
+    const selections = Object.entries(selected)
+      .filter(([, q]) => q > 0)
+      .map(([optionId, quantity]) => ({
+        optionId,
+        quantity,
+        name: optionMap.get(optionId) || "",
+      }));
+    const itemKey = JSON.stringify([product.id, variant, selections]);
+    setCart((current) => {
+      const match = current.find((x) => x.key === itemKey);
+      if (match)
+        return current.map((x) =>
+          x.key === itemKey
+            ? { ...x, quantity: Math.min(99, x.quantity + qty), price: quote }
+            : x,
+        );
+      return [
+        ...current,
+        {
+          key: itemKey,
+          productId: product.id,
+          name: product.name,
+          variantId: variant,
+          variantName: picked.name,
+          selections,
+          quantity: qty,
+          price: quote,
+          valid: true,
+        },
+      ];
+    });
+    setCartNotice("");
+    setProduct(null);
+  }
+
+  const handleRebuyToCart = (lines: RebuyCartLine[], notice: string) => {
+    setCart(
+      lines.map((l) => ({
+        key: l.key,
+        productId: l.productId,
+        name: l.name,
+        variantId: l.variantId,
+        variantName: l.variantName,
+        selections: l.selections,
+        quantity: l.quantity,
+        price: l.price,
+        valid: true,
+      })),
+    );
+    setCartNotice(notice);
+    setCartOpen(true);
+  };
+
+  const branding = data?.branding ?? initialIdentity?.branding ?? null;
+  const storeMeta = data?.store ?? initialIdentity?.store ?? null;
+  const displayName = branding?.displayName || storeMeta?.name || "Cardápio";
+  const businessName = storeMeta?.businessName || "";
+  const description = branding?.description || "Escolha seus favoritos e personalize cada detalhe do seu pedido.";
+
+  const brandVars = useMemo(() => {
+    if (dark) return undefined;
+    return {
+      "--brand-primary": branding?.primaryColor || DEFAULT_STORE_BRANDING_COLORS.primaryColor,
+      "--brand-accent": branding?.accentColor || DEFAULT_STORE_BRANDING_COLORS.accentColor,
+      "--brand-bg": branding?.backgroundColor || DEFAULT_STORE_BRANDING_COLORS.backgroundColor,
+      "--brand-surface": branding?.surfaceColor || DEFAULT_STORE_BRANDING_COLORS.surfaceColor,
+      "--brand-text": branding?.textColor || DEFAULT_STORE_BRANDING_COLORS.textColor,
+    } as CSSProperties;
+  }, [branding, dark]);
+
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const filteredProducts = useMemo(() => {
+    const list = data?.products ?? [];
+    return list.filter((item) => {
+      if (onlyFavorites && !favoriteIds.has(item.id)) return false;
+      if (activeCategory !== "all" && item.categoryId !== activeCategory) return false;
+      if (normalizedSearch) {
+        const hay = `${item.name} ${item.description ?? ""}`.toLowerCase();
+        if (!hay.includes(normalizedSearch)) return false;
+      }
+      return true;
+    });
+  }, [data?.products, onlyFavorites, favoriteIds, activeCategory, normalizedSearch]);
+
+  const visibleCategories = useMemo(() => {
+    const cats = data?.categories ?? [];
+    if (activeCategory === "all") return cats;
+    return cats.filter((c) => c.id === activeCategory);
+  }, [data?.categories, activeCategory]);
+
   const total = cart
     .filter((x) => x.valid)
     .reduce((n, x) => n + x.price * x.quantity, 0);
+  const count = cart.reduce((n, x) => n + x.quantity, 0);
   const operatingSummary = operatingState
     ? describeStoreOperatingState(operatingState)
     : null;
   const headerBadgeClass =
     operatingLoadState === "error"
-      ? "store-status-pill unknown"
+      ? "operating-pill unknown"
       : operatingLoadState === "loading" && !operatingState
-        ? "store-status-pill loading"
-        : operatingState?.status === "open"
-          ? "store-status-pill open"
-          : operatingState?.status === "paused"
-            ? "store-status-pill paused"
-            : "store-status-pill closed";
+        ? "operating-pill loading"
+        : `operating-pill ${operatingState?.status ?? "loading"}`;
   const headerBadgeLabel =
     operatingLoadState === "error"
       ? "Disponibilidade indisponível"
       : operatingLoadState === "loading" && !operatingState
         ? "Consultando disponibilidade"
         : (operatingSummary?.badgeLabel ?? "Consultando disponibilidade");
+
   return (
-    <div className={dark ? "site dark" : "site"}>
+    <div className={dark ? "site dark" : "site"} style={brandVars}>
       <header className="top">
         <div className="brand">
-          <span className="mark">✳</span>
-          <span>
-            <strong>{data?.store.businessName || "Cardápio"}</strong>
-            <small>{data?.store.name || "Sua escolha, do seu jeito"}</small>
+          <span className="mark" aria-hidden="true">
+            {branding?.logoUrl ? (
+              <img src={branding.logoUrl} alt="" className="brand-logo-thumb" />
+            ) : (
+              displayName.slice(0, 2).toUpperCase()
+            )}
+          </span>
+          <span className="brand-text">
+            <strong>{displayName}</strong>
+            <small>{businessName || "Cardápio digital"}</small>
           </span>
           <span
             className={headerBadgeClass}
@@ -373,23 +581,89 @@ export default function Menu({
         </div>
         <div className="top-actions">
           <button
+            type="button"
+            className="icon"
+            onClick={() => setShareOpen(true)}
+            aria-label="Compartilhar cardápio e QR Code"
+            title="Compartilhar e QR Code"
+          >
+            ↗
+          </button>
+          <button
+            type="button"
             className="icon"
             onClick={() => setDark(!dark)}
             aria-label="Alternar tema"
           >
             {dark ? "☀" : "☾"}
           </button>
-          <button className="cart-button" onClick={() => void openCart()}>
+          <button
+            type="button"
+            className="account-button"
+            data-testid="storefront-portal-trigger"
+            onClick={() => {
+              setPortalTab("orders");
+              setPortalOpen(true);
+            }}
+          >
+            {consumerSession ? consumerSession.consumer.fullName.split(" ")[0] : "Entrar"}
+          </button>
+          <button type="button" className="cart-button" onClick={() => void openCart()}>
             Carrinho <span>{count}</span>
           </button>
         </div>
       </header>
+
       <main className="wrap">
-        <section className="hero">
-          <p>FEITO PARA VOCÊ</p>
-          <h1>O que vamos saborear hoje?</h1>
-          <span>Escolha seus favoritos e personalize cada detalhe.</span>
+        <section className="hero-store">
+          <div
+            className="hero-cover"
+            style={
+              branding?.coverUrl
+                ? { backgroundImage: `url(${branding.coverUrl})` }
+                : undefined
+            }
+          >
+            <div className="hero-cover-scrim" />
+          </div>
+          <div className="hero-body">
+            <div className="hero-logo-box">
+              {branding?.logoUrl ? (
+                <img src={branding.logoUrl} alt={`Logo ${displayName}`} />
+              ) : (
+                <span>{displayName.slice(0, 2).toUpperCase()}</span>
+              )}
+            </div>
+            <div className="hero-copy">
+              <div className="hero-title-row">
+                <h1>{displayName}</h1>
+                {operatingSummary && (
+                  <span className="hero-hours-chip">{operatingSummary.badgeLabel}</span>
+                )}
+              </div>
+              <p className="hero-desc">{description}</p>
+              <div className="hero-meta-pills">
+                {fulfillmentMeta?.deliveryEnabled !== false && (
+                  <span className="meta-pill">Entrega disponível</span>
+                )}
+                {fulfillmentMeta?.pickupEnabled !== false && (
+                  <span className="meta-pill">Retirada no balcão</span>
+                )}
+                {storeMeta?.addressSummary && (
+                  <span className="meta-pill">{storeMeta.addressSummary}</span>
+                )}
+                <button
+                  type="button"
+                  className="meta-pill meta-pill-btn"
+                  onClick={() => setShareOpen(true)}
+                >
+                  Compartilhar / QR Code
+                </button>
+              </div>
+            </div>
+          </div>
         </section>
+
         {operatingLoadState === "error" && (
           <div
             role="status"
@@ -434,64 +708,170 @@ export default function Menu({
               </button>
             </div>
           )}
-        {loading && <p className="state">Preparando o cardápio...</p>}
+
+        {loading && (
+          <div className="skeleton-grid" aria-busy="true" aria-label="Carregando cardápio">
+            {[1, 2, 3, 4].map((k) => (
+              <div key={k} className="skeleton-card" />
+            ))}
+          </div>
+        )}
+
         {error && (
           <div role="alert" className="state">
             {error}{" "}
-            <button onClick={() => void load()}>Tentar novamente</button>
+            <button type="button" className="secondary" onClick={() => void load()}>
+              Tentar novamente
+            </button>
           </div>
         )}
+
         {data && (
           <>
-            <nav className="categories" aria-label="Categorias">
-              {data.categories.map((c) => (
-                <a key={c.id} href={`#category-${c.id}`}>
-                  {c.name}
-                </a>
-              ))}
-            </nav>
+            <div className="toolbar-sticky">
+              <div className="search-box">
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar no cardápio..."
+                  aria-label="Buscar produtos no cardápio"
+                  data-testid="storefront-search-input"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Limpar busca"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+
+              <nav className="categories" aria-label="Categorias">
+                <button
+                  type="button"
+                  className={activeCategory === "all" && !onlyFavorites ? "cat-pill active" : "cat-pill"}
+                  onClick={() => {
+                    setActiveCategory("all");
+                    setOnlyFavorites(false);
+                  }}
+                >
+                  Todos
+                </button>
+                {consumerSession && (
+                  <button
+                    type="button"
+                    className={onlyFavorites ? "cat-pill active" : "cat-pill"}
+                    onClick={() => setOnlyFavorites((v) => !v)}
+                  >
+                    Favoritos ({favoriteIds.size})
+                  </button>
+                )}
+                {data.categories.map((c) => (
+                  <button
+                    type="button"
+                    key={c.id}
+                    className={activeCategory === c.id && !onlyFavorites ? "cat-pill active" : "cat-pill"}
+                    onClick={() => {
+                      setOnlyFavorites(false);
+                      setActiveCategory(c.id);
+                    }}
+                  >
+                    {c.name}
+                  </button>
+                ))}
+              </nav>
+            </div>
+
             {data.categories.length === 0 && (
               <p className="state">
                 O cardápio ainda não tem produtos publicados.
               </p>
             )}
-            {data.categories.map((c) => (
-              <section key={c.id} id={`category-${c.id}`} className="section">
-                <h2>{c.name}</h2>
-                <div className="grid">
-                  {data.products
-                    .filter((p) => p.categoryId === c.id)
-                    .map((p) => (
-                      <button
-                        key={p.id}
-                        className="product"
-                        disabled={!p.available}
-                        onClick={() => void openProduct(p.id)}
-                      >
-                        <span className="product-copy">
-                          <strong>{p.name}</strong>
-                          <span>{p.description}</span>
-                          <b>
-                            {p.available && p.minPriceCents !== null
-                              ? `A partir de ${money(p.minPriceCents)}`
-                              : "Indisponível nesta loja"}
-                          </b>
-                        </span>
-                        {p.imageUrl ? (
-                          <img src={p.imageUrl} alt="" loading="lazy" />
-                        ) : (
-                          <span className="placeholder">✳</span>
-                        )}
-                      </button>
-                    ))}
-                </div>
-                {!data.products.some((p) => p.categoryId === c.id) && (
-                  <p className="empty">Nenhum produto nesta página.</p>
-                )}
-              </section>
-            ))}
+
+            {data.categories.length > 0 && filteredProducts.length === 0 && (
+              <div className="empty-filter-box">
+                <p className="state">Nenhum produto encontrado para os filtros selecionados.</p>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setActiveCategory("all");
+                    setOnlyFavorites(false);
+                  }}
+                >
+                  Mostrar todo o cardápio
+                </button>
+              </div>
+            )}
+
+            {visibleCategories.map((c) => {
+              const catProducts = filteredProducts.filter((p) => p.categoryId === c.id);
+              if (catProducts.length === 0 && (normalizedSearch || onlyFavorites || activeCategory !== "all")) {
+                return null;
+              }
+              return (
+                <section key={c.id} id={`category-${c.id}`} className="section">
+                  <div className="section-head">
+                    <h2>{c.name}</h2>
+                    {c.description && <p className="hint">{c.description}</p>}
+                  </div>
+                  <div className="grid">
+                    {catProducts.map((p) => {
+                      const isFav = favoriteIds.has(p.id);
+                      return (
+                        <div key={p.id} className={p.available ? "product-wrap" : "product-wrap unavailable"}>
+                          <button
+                            type="button"
+                            className="product"
+                            disabled={!p.available}
+                            onClick={() => void openProduct(p.id)}
+                          >
+                            <span className="product-copy">
+                              <strong>{p.name}</strong>
+                              <span className="product-desc">{p.description}</span>
+                              <b>
+                                {p.available && p.minPriceCents !== null
+                                  ? `A partir de ${money(p.minPriceCents)}`
+                                  : "Indisponível nesta loja"}
+                              </b>
+                            </span>
+                            {p.imageUrl ? (
+                              <img src={p.imageUrl} alt={p.name} loading="lazy" />
+                            ) : (
+                              <span className="placeholder" aria-hidden="true">
+                                {displayName.slice(0, 1).toUpperCase()}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className={isFav ? "fav-btn active" : "fav-btn"}
+                            aria-label={isFav ? `Remover ${p.name} dos favoritos` : `Favoritar ${p.name}`}
+                            aria-pressed={isFav}
+                            onClick={() => void toggleFavorite(p.id)}
+                          >
+                            {isFav ? "♥" : "♡"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {!data.products.some((p) => p.categoryId === c.id) && (
+                    <p className="empty">Nenhum produto nesta página.</p>
+                  )}
+                </section>
+              );
+            })}
+
             {data.nextOffset !== null && (
               <button
+                type="button"
                 className="more"
                 onClick={async () => {
                   try {
@@ -514,14 +894,49 @@ export default function Menu({
           </>
         )}
       </main>
+
       {count > 0 && (
-        <button className="floating" onClick={() => void openCart()}>
+        <button type="button" className="floating" onClick={() => void openCart()}>
           Ver carrinho · {count} {count === 1 ? "item" : "itens"}{" "}
           <strong>
             {cart.some((x) => !x.valid) ? "Revisar valores" : money(total)}
           </strong>
         </button>
       )}
+
+      <nav className="mobile-bottom-nav" aria-label="Navegação rápida">
+        <button
+          type="button"
+          onClick={() => {
+            setOnlyFavorites(false);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        >
+          <span>Cardápio</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            searchInputRef.current?.focus();
+            searchInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+          }}
+        >
+          <span>Buscar</span>
+        </button>
+        <button type="button" onClick={() => void openCart()}>
+          <span>Sacola ({count})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPortalTab("orders");
+            setPortalOpen(true);
+          }}
+        >
+          <span>{consumerSession ? "Portal" : "Entrar"}</span>
+        </button>
+      </nav>
+
       <dialog ref={dialog} onClose={() => setProduct(null)} className="sheet">
         <div className="sheet-inner">
           {product && (
@@ -532,6 +947,7 @@ export default function Menu({
                   <h2>{product.name}</h2>
                 </div>
                 <button
+                  type="button"
                   className="icon"
                   onClick={() => setProduct(null)}
                   aria-label="Fechar"
@@ -540,9 +956,11 @@ export default function Menu({
                 </button>
               </div>
               {product.imageUrl && (
-                <img className="detail-image" src={product.imageUrl} alt="" />
+                <div className="detail-image-wrap">
+                  <img className="detail-image" src={product.imageUrl} alt={product.name} />
+                </div>
               )}
-              <p>{product.description}</p>
+              {product.description && <p className="detail-description">{product.description}</p>}
               <fieldset>
                 <legend>Escolha o tamanho</legend>
                 {product.variants.map((v) => (
@@ -583,6 +1001,7 @@ export default function Menu({
                       </span>
                       <div className="step">
                         <button
+                          type="button"
                           aria-label={`Diminuir ${o.name}`}
                           onClick={() =>
                             setSelected((s) => ({
@@ -595,6 +1014,7 @@ export default function Menu({
                         </button>
                         <span>{selected[o.id] || 0}</span>
                         <button
+                          type="button"
                           aria-label={`Aumentar ${o.name}`}
                           disabled={
                             (selected[o.id] || 0) >=
@@ -629,6 +1049,7 @@ export default function Menu({
               <div className="sheet-footer">
                 <div className="step">
                   <button
+                    type="button"
                     aria-label="Diminuir quantidade"
                     onClick={() => setQty((n) => Math.max(1, n - 1))}
                   >
@@ -636,6 +1057,7 @@ export default function Menu({
                   </button>
                   <span>{qty}</span>
                   <button
+                    type="button"
                     aria-label="Aumentar quantidade"
                     onClick={() => setQty((n) => Math.min(99, n + 1))}
                   >
@@ -643,6 +1065,7 @@ export default function Menu({
                   </button>
                 </div>
                 <button
+                  type="button"
                   className="primary"
                   disabled={
                     quote === null || quoting || quotedKey !== selectionKey
@@ -658,6 +1081,7 @@ export default function Menu({
           )}
         </div>
       </dialog>
+
       <dialog
         ref={cartDialog}
         onClose={() => setCartOpen(false)}
@@ -670,6 +1094,7 @@ export default function Menu({
               <h2>Seu carrinho</h2>
             </div>
             <button
+              type="button"
               className="icon"
               onClick={() => setCartOpen(false)}
               aria-label="Fechar carrinho"
@@ -677,6 +1102,11 @@ export default function Menu({
               ✕
             </button>
           </div>
+          {cartNotice && (
+            <p role="status" className="state ok">
+              {cartNotice}
+            </p>
+          )}
           {cartBusy && <p>Atualizando preços e disponibilidade...</p>}
           {!cart.length && (
             <p>Seu carrinho está vazio. Escolha algo no cardápio.</p>
@@ -699,6 +1129,7 @@ export default function Menu({
               </div>
               <div className="step">
                 <button
+                  type="button"
                   aria-label={`Diminuir ${line.name}`}
                   disabled={cartBusy}
                   onClick={() =>
@@ -715,6 +1146,7 @@ export default function Menu({
                 </button>
                 <span>{line.quantity}</span>
                 <button
+                  type="button"
                   aria-label={`Aumentar ${line.name}`}
                   disabled={cartBusy}
                   onClick={() =>
@@ -731,6 +1163,7 @@ export default function Menu({
                 </button>
               </div>
               <button
+                type="button"
                 className="link"
                 disabled={cartBusy}
                 onClick={() =>
@@ -748,6 +1181,7 @@ export default function Menu({
                 <strong>{money(total)}</strong>
               </div>
               <button
+                type="button"
                 className="primary full"
                 disabled={cartBusy || cart.some((item) => !item.valid)}
                 onClick={() => {
@@ -757,22 +1191,64 @@ export default function Menu({
               >
                 Finalizar pedido
               </button>
-              <button className="link" disabled={cartBusy} onClick={() => setCart([])}>Limpar carrinho</button>
+              <button type="button" className="link" disabled={cartBusy} onClick={() => setCart([])}>
+                Limpar carrinho
+              </button>
             </>
           )}
-          <button className="link" onClick={() => setCartOpen(false)}>
+          <button type="button" className="link" onClick={() => setCartOpen(false)}>
             Continuar escolhendo
           </button>
         </div>
       </dialog>
+
       <CheckoutPanel
         open={checkoutOpen}
         onClose={() => setCheckoutOpen(false)}
         path={path}
+        tenantSlug={tenantSlug}
+        storeSlug={storeSlug}
         cart={cart}
         subtotal={total}
         onConfirmed={() => setCart([])}
         onOperatingUpdate={handleOperatingUpdate}
+        consumerSession={consumerSession}
+        preselectedCoupon={preselectedCoupon}
+        onOpenPortal={() => {
+          setCheckoutOpen(false);
+          setPortalTab("orders");
+          setPortalOpen(true);
+        }}
+      />
+
+      <ShareQrModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        storeName={displayName}
+        tenantSlug={tenantSlug}
+        storeSlug={storeSlug}
+      />
+
+      <ConsumerPortalDrawer
+        open={portalOpen}
+        onClose={() => setPortalOpen(false)}
+        tenantSlug={tenantSlug}
+        storeSlug={storeSlug}
+        storeName={displayName}
+        initialTab={portalTab}
+        session={consumerSession}
+        onSessionChange={setConsumerSession}
+        onRequestOpen={(targetTab) => {
+          if (targetTab) setPortalTab(targetTab);
+          setPortalOpen(true);
+        }}
+        onRebuyToCart={handleRebuyToCart}
+        onOpenProduct={(pid) => void openProduct(pid)}
+        onApplyCouponFromPortal={(code) => {
+          setPreselectedCoupon(code);
+          if (cart.length > 0) setCheckoutOpen(true);
+        }}
+        onFavoritesChanged={(ids) => setFavoriteIds(new Set(ids))}
       />
     </div>
   );

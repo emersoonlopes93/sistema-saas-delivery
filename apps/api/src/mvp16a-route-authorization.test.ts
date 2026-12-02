@@ -64,6 +64,14 @@ test('platform routes require platform auth; tenant routes require tenant contex
     if (r.guards.includes('PermissionsGuard') && !r.guards.includes('TenantGuard')) {
       problems.push(`PermissionsGuard without TenantGuard: ${id}`);
     }
+    if (r.guards.includes('ConsumerAuthGuard')) {
+      if (isPlatform || r.guards.includes('TenantGuard') || r.guards.includes('StoreGuard') || r.guards.includes('AuthGuard')) {
+        problems.push(`ConsumerAuthGuard mixed with operational/platform guard: ${id}`);
+      }
+      if (!r.basePath.startsWith('customer-portal') && !r.basePath.startsWith('public/customer-auth')) {
+        problems.push(`ConsumerAuthGuard outside consumer portal/auth: ${id}`);
+      }
+    }
   }
   assert.deepEqual(problems, []);
 });

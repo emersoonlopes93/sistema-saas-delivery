@@ -1,6 +1,6 @@
 # MVP-16B — Evidências de Validação e Guia de Homologação Física
 
-> **Atualização Pós-Deploy:** `01/12/2026` | **Main:** `b5bf5c3862d667153689ec902bd12d202b7d310b` (PR #55, CI `46580118123`) | **DEV:** `52/52` migrations
+> **Encerramento da Publicação Passiva:** `01/12/2026` | **Main:** `ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd` (PR #56, CI `46712040900`, Dokploy `sugRJaesiUWPbgDu9ikKJ`) | **DEV:** `53/53` migrations | **Flags:** `WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`
 
 ---
 
@@ -20,10 +20,10 @@
 
 ## 2. Procedimento de Ativação Remota (Gates Independentes)
 
-1. **Gate 1 (Merge):** **PR #55 concluída** na `main@b5bf5c3862d667153689ec902bd12d202b7d310b`; hardering final P0 na **PR #56** (`fix/mvp16b-web-push-activation-hardening`) aguardando revisão/CI.
-2. **Gate 2 (Migrations):** Migration **#52** aplicada no DEV (`52/52`); Migration **#53** (`20261201000000_mvp16b_web_push_session_and_recovery.sql`, SHA-256 `33bba2db695dd106664325329ace08c74b6103812850ae08f289389956fc9d37`) validada localmente (#52→#53 e limpa 53/53) e **pendente** de gate de backup/autorização para aplicação no DEV com `WEB_PUSH_ENABLED=false` antes do deploy da API.
-3. **Gate 3 (Deploy):** Dokploy (`VlebOXFq02ZgEhSvkBwYh`) e Vercel (`pedehub.vercel.app`, `cardapio-pedehub.vercel.app`, `pedehub-admin.vercel.app`) publicados para `b5bf5c38`; novo deploy passivo após merge da PR #56 e aplicação da Migration #53.
-4. **Gate 4 (Ativação Web Push):** gerar chaves dedicadas com `node scripts/generate-vapid-keys.cjs`, configurar `WEB_PUSH_ENABLED=true` / `WEB_PUSH_WORKER_ENABLED=true` no Dokploy após autorização explícita, validar runtime via `/api/health/diagnostics` e executar homologação física.
+1. **Gate 1 (Merge):** **PR #55** e **PR #56** integradas na `main@ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd` (CI `46712040900` SUCCESS).
+2. **Gate 2 (Migrations):** Migrations **#52** e **#53** (`20261201000000_mvp16b_web_push_session_and_recovery.sql`, SHA-256 `33bba2db695dd106664325329ace08c74b6103812850ae08f289389956fc9d37`) aplicadas no DEV (`53/53`), com tabelas Web Push vazias (`0` linhas) e auditoria financeira aprovada.
+3. **Gate 3 (Deploy Passivo):** Dokploy (`sugRJaesiUWPbgDu9ikKJ` em `https://api2.kigula.dpdns.org`) e os três projetos Vercel (`pedehub.vercel.app`, `cardapio-pedehub.vercel.app`, `pedehub-admin.vercel.app`) publicados em `ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd`, com smoke HTTP (`/api/health`, `/live`, `/ready` `200`, manifests e `sw.js` `200`) aprovado.
+4. **Gate 4 (Ativação Web Push — Pendente de Autorização Independente):** antes de ativar `WEB_PUSH_ENABLED=true` / `WEB_PUSH_WORKER_ENABLED=true`, manter registradas as ressalvas pré-ativação: conferência temporal adicional da margem de lease após a última leitura assíncrona, comportamento de retries sob saturação contínua, políticas reais do GoTrue (inatividade, timebox e *single-session*), geração de chaves VAPID dedicadas por ambiente (`node scripts/generate-vapid-keys.cjs`), confirmação via `/api/health/diagnostics` e homologação autenticada + física.
 
 ---
 

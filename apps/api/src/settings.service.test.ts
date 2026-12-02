@@ -226,6 +226,8 @@ test('TenantsService.updateTenant: partial update preserves existing document an
       }
       throw new Error(`Unexpected table ${table}`);
     },
+    rpc: async (fnName: string) =>
+      fnName === 'is_operational_user_eligible' ? { data: true, error: null } : { data: null, error: null },
   };
 
   const service = new TenantsService({ getAdminClient: () => fakeAdmin } as any);
@@ -285,6 +287,8 @@ test('TenantsService.updateTenant: audit insertion failure does not fail the alr
       }
       throw new Error(`Unexpected table ${table}`);
     },
+    rpc: async (fnName: string) =>
+      fnName === 'is_operational_user_eligible' ? { data: true, error: null } : { data: null, error: null },
   };
 
   const service = new TenantsService({ getAdminClient: () => fakeAdmin } as any);
@@ -456,6 +460,8 @@ test('StoresService.update & mergeAddress: partial update preserves untouched fi
       }
       throw new Error(`Unexpected table ${table}`);
     },
+    rpc: async (fnName: string) =>
+      fnName === 'is_operational_user_eligible' ? { data: true, error: null } : { data: null, error: null },
   };
 
   const service = new StoresService({ getAdminClient: () => fakeAdmin } as any);
@@ -551,6 +557,8 @@ test('StoresService.update: legacy 8- or 9-digit phone is preserved when updatin
       }
       throw new Error(`Unexpected table ${table}`);
     },
+    rpc: async (fnName: string) =>
+      fnName === 'is_operational_user_eligible' ? { data: true, error: null } : { data: null, error: null },
   };
 
   const service = new StoresService({ getAdminClient: () => fakeAdmin } as any);
@@ -816,6 +824,8 @@ test('HTTP Pipeline & Real NestJS Guards: enforces RBAC, cross-tenant/cross-stor
       }
       throw new Error(`Unexpected table ${table}`);
     },
+    rpc: async (fnName: string) =>
+      fnName === 'is_operational_user_eligible' ? { data: true, error: null } : { data: null, error: null },
   };
 
   const moduleRef = await Test.createTestingModule({

@@ -2,6 +2,7 @@ import {
   Injectable,
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service.js';
@@ -40,6 +41,15 @@ export class AuthGuard implements CanActivate {
     const user = await this.supabaseService.validateUserToken(token);
     if (!user) {
       throw new UnauthorizedException('Sessão expirada ou usuário não autenticado');
+    }
+
+    // Garante separação estrita no servidor: contas de consumidor não acessam rotas operacionais.
+    const admin = this.supabaseService.getAdminClient();
+    const { data: eligible, error: eligErr } = await admin.rpc('is_operational_user_eligible', {
+      p_auth_user_id: user.id,
+    });
+    if (eligErr || eligible !== true) {
+      throw new ForbiddenException('Identidade não autorizada para operação administrativa');
     }
 
     request.user = {

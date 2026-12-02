@@ -15,7 +15,7 @@
 | `PORT` | HTTP NestJS | Não (padrão `3001`) | Config | Porta de escuta da API |
 | `CORS_ORIGINS` | Segurança HTTP | **Sim em produção** | Config | Lista separada por vírgula de origens permitidas |
 | `API_PUBLIC_URL` (`PUBLIC_API_URL` legado) | Integrações / Callbacks | Recomendada em produção | Config | URL pública base da API |
-| `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / Orquestração local | Recomendada em dev | Config | URLs base da API, painel e vitrine no `.env.example` raiz |
+| `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / `apps/api` | Recomendada em dev | Config | URLs base da API, painel e vitrine (incluindo validação de origem de recuperação de senha do consumidor em `apps/api`) |
 | `SUPABASE_URL` | Core Supabase | **Sim** | Config | URL do projeto Supabase |
 | `SUPABASE_PUBLISHABLE_KEY` (`SUPABASE_ANON_KEY` legado) | Core Supabase | **Sim** | Chave pública | Validação JWT / cliente público |
 | `SUPABASE_SECRET_KEY` (`SUPABASE_SERVICE_ROLE_KEY` legado) | Core Supabase | **Sim** | **Segredo** | Acesso administrativo (`service_role`), exclusivo do backend |
@@ -98,6 +98,10 @@ O endpoint de notificação do Pix é `https://api2.kigula.dpdns.org/api/public/
 | `merchant-web` | `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED` / `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` | Não (`false` padrão) | Estilo de mapa público (nunca colocar API key privada) |
 | `merchant-web` | `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` | Não (`false` padrão no código/`.env.example`) | **Vercel `sistema-saas-delivery` Production: `true` desde o deployment `dpl_2RwptF3GZTZZBq1Ue7rDw2dhJdVc` (commit `785ac3a5`)**; habilita somente a interface de conciliação, não Pix/split/workers. Exige novo build Next.js para alterações |
 | `storefront` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API pública |
+| `storefront` | `NEXT_PUBLIC_SUPABASE_URL` | Recomendada em produção | Origem autorizada do Supabase Storage para proxy estrito de ícones PWA (`/pwa-icon`) |
+| `storefront` | `STOREFRONT_INTERNAL_API_URL` | Opcional | URL interna da API usada exclusivamente pelo BFF/SSR do storefront em rede privada |
+
+> **Pré-requisito de redirecionamento do consumidor (Supabase Auth / GoTrue):** `STOREFRONT_URL` no backend (`apps/api`) é a única origem autorizada em produção para links de confirmação/recuperação do Portal do Cliente (além da allowlist de `Redirect URLs` no projeto Supabase apontando para `https://<dominio-storefront>/menu/**`). `CORS_ORIGINS` **não** autoriza redirecionamento do consumidor.
 
 ---
 

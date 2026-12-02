@@ -446,6 +446,14 @@ export default function StoreSettingsPage() {
         eyebrow="Configurações"
         title="Dados da unidade"
         description="Atualize o nome comercial, telefone/WhatsApp de contato e endereço físico da filial selecionada."
+        action={
+          <Link
+            href="/settings/branding"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs font-semibold hover:bg-muted"
+          >
+            Identidade visual &amp; QR Code
+          </Link>
+        }
       />
 
       {/* Alerta de Modo Somente Leitura caso não seja Admin/Owner */}

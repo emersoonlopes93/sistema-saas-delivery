@@ -52,6 +52,29 @@ export class SupabaseService {
   }
 
   /**
+   * Cria um cliente GoTrue/Anon isolado e sem estado compartilhado por operação,
+   * evitando contaminação de sessão entre requisições concorrentes de consumidores.
+   */
+  createStatelessAnonClient(): SupabaseClient {
+    const supabaseUrl = this.configService.get<string>('SUPABASE_URL') || '';
+    const supabaseKey =
+      this.configService.get<string>('SUPABASE_PUBLISHABLE_KEY') ||
+      this.configService.get<string>('SUPABASE_ANON_KEY');
+
+    if (!supabaseUrl || !supabaseKey) {
+      throw new Error('Supabase public credentials are not configured.');
+    }
+
+    return createClient(supabaseUrl, supabaseKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
+  }
+
+  /**
    * Retorna um cliente Supabase autenticado no contexto do usuário (respeitando RLS)
    */
   getClientForUser(accessToken: string): SupabaseClient {

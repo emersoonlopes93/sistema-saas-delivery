@@ -26,7 +26,7 @@ export class OnboardingController {
       });
     }
 
-    return this.onboardingService.executeOnboarding(user.accessToken, parseResult.data);
+    return this.onboardingService.executeOnboarding(user.accessToken, parseResult.data, user.id);
   }
 
   @Get('user-tenants')

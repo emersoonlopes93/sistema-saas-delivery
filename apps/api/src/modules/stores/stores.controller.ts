@@ -3,25 +3,39 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Param,
   Body,
   UseGuards,
+  UseInterceptors,
+  UploadedFile,
   BadRequestException,
+  Optional,
   ParseUUIDPipe,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { StoresService } from './stores.service.js';
+import { BrandingService } from './branding.service.js';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { StoreGuard } from '../../core/guards/store.guard.js';
 import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
 import { CurrentTenant, CurrentUser } from '../../core/decorators/current-user.decorator.js';
-import { createStoreSchema, updateStoreInputSchema } from '@saas/contracts';
+import {
+  brandingAssetSlotSchema,
+  createStoreSchema,
+  storeBrandingUpdateSchema,
+  updateStoreInputSchema,
+} from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 
 @Controller('stores')
 @UseGuards(AuthGuard, TenantGuard, PermissionsGuard)
 export class StoresController {
-  constructor(private readonly storesService: StoresService) {}
+  constructor(
+    private readonly storesService: StoresService,
+    @Optional() private readonly brandingService?: BrandingService,
+  ) {}
 
   @Get()
   @RequirePermissions(Permissions.STORE_VIEW)
@@ -80,5 +94,74 @@ export class StoresController {
     }
 
     return this.storesService.update(tenant.id, storeId, user.id, parseResult.data);
+  }
+
+  @Get(':storeId/branding')
+  @UseGuards(StoreGuard)
+  @RequirePermissions(Permissions.STORE_VIEW)
+  async getBranding(
+    @CurrentTenant() tenant: any,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+  ) {
+    if (!this.brandingService) throw new BadRequestException('Serviço de branding indisponível');
+    return this.brandingService.getStoreIdentityAndBrandingByIds(tenant.id, storeId);
+  }
+
+  @Patch(':storeId/branding')
+  @UseGuards(StoreGuard)
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
+  async updateBranding(
+    @CurrentTenant() tenant: any,
+    @CurrentUser() user: any,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+    @Body() body: unknown,
+  ) {
+    if (!this.brandingService) throw new BadRequestException('Serviço de branding indisponível');
+    const parseResult = storeBrandingUpdateSchema.safeParse(body);
+    if (!parseResult.success) {
+      const flattened = parseResult.error.flatten();
+      throw new BadRequestException({
+        message: parseResult.error.issues[0]?.message || 'Dados de identidade visual inválidos',
+        errors: flattened.fieldErrors,
+        formErrors: flattened.formErrors,
+      });
+    }
+    return this.brandingService.updateBranding(tenant.id, storeId, user.id, parseResult.data);
+  }
+
+  @Post(':storeId/branding/assets/:slot')
+  @UseGuards(StoreGuard)
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
+  async uploadBrandingAsset(
+    @CurrentTenant() tenant: any,
+    @CurrentUser() user: any,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+    @Param('slot') slotParam: string,
+    @UploadedFile() file: { buffer?: Buffer; originalname?: string; mimetype?: string } | undefined,
+  ) {
+    if (!this.brandingService) throw new BadRequestException('Serviço de branding indisponível');
+    const slot = brandingAssetSlotSchema.safeParse(slotParam);
+    if (!slot.success) {
+      throw new BadRequestException('Tipo de imagem de branding inválido');
+    }
+    return this.brandingService.uploadAsset(tenant.id, storeId, user.id, slot.data, file);
+  }
+
+  @Delete(':storeId/branding/assets/:slot')
+  @UseGuards(StoreGuard)
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
+  async removeBrandingAsset(
+    @CurrentTenant() tenant: any,
+    @CurrentUser() user: any,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+    @Param('slot') slotParam: string,
+  ) {
+    if (!this.brandingService) throw new BadRequestException('Serviço de branding indisponível');
+    const slot = brandingAssetSlotSchema.safeParse(slotParam);
+    if (!slot.success) {
+      throw new BadRequestException('Tipo de imagem de branding inválido');
+    }
+    return this.brandingService.removeAsset(tenant.id, storeId, user.id, slot.data);
   }
 }

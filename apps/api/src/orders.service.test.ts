@@ -292,6 +292,9 @@ function createFakeDatabase() {
       return builder;
     },
     async rpc(fnName: string, args: Record<string, unknown>) {
+      if (fnName === 'is_operational_user_eligible') {
+        return { data: true, error: null };
+      }
       if (fnName !== 'transition_order_status') {
         return { data: null, error: { message: 'unknown_rpc' } };
       }
