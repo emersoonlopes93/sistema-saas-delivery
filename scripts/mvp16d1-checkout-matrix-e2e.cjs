@@ -118,7 +118,7 @@ async function main() {
     `);
     const migDir = path.join(root, 'supabase', 'migrations');
     const migFiles = fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort();
-    assert.equal(migFiles.length, 54);
+    assert.equal(migFiles.length, 55);
     for (const f of migFiles) {
       psql(fs.readFileSync(path.join(migDir, f), 'utf8'));
     }

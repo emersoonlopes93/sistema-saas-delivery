@@ -1429,7 +1429,7 @@ test('MVP-16D.1 removing app_icon regenerates PWA variants from main logo; repla
       },
       rpc: async (fn: string, params: Record<string, unknown>) => {
         rpcCalls.push({ fn, params });
-        if (fn === 'set_store_branding_asset_atomic') {
+        if (fn === 'set_store_branding_asset_atomic' || fn === 'set_store_branding_asset_cas') {
           const slot = params.p_slot as string;
           if (slot === 'app_icon' && params.p_object_path === null) {
             currentRow = { ...currentRow, app_icon_path: null };
@@ -1447,14 +1447,14 @@ test('MVP-16D.1 removing app_icon regenerates PWA variants from main logo; repla
     originalname: 'new-logo.png',
     mimetype: 'image/png',
   });
-  const logoRpc = rpcCalls.find((c) => c.fn === 'set_store_branding_asset_atomic' && c.params.p_slot === 'logo');
+  const logoRpc = rpcCalls.find((c) => (c.fn === 'set_store_branding_asset_cas' || c.fn === 'set_store_branding_asset_atomic') && c.params.p_slot === 'logo');
   assert.ok(logoRpc);
   assert.equal(logoRpc.params.p_pwa_paths, null, 'Replacing logo must preserve existing app_icon override');
 
   // 2) Removing app_icon while logo_path exists MUST regenerate all 4 PWA variants from logo_path
   uploadedPaths.length = 0;
   await service.removeAsset(tenantId, storeId, 'u-1', 'app_icon');
-  const removeRpc = rpcCalls.find((c) => c.fn === 'set_store_branding_asset_atomic' && c.params.p_slot === 'app_icon');
+  const removeRpc = rpcCalls.find((c) => (c.fn === 'set_store_branding_asset_cas' || c.fn === 'set_store_branding_asset_atomic') && c.params.p_slot === 'app_icon');
   assert.ok(removeRpc);
   const pwaPaths = removeRpc.params.p_pwa_paths as Record<string, string>;
   assert.ok(pwaPaths && pwaPaths['192'] && pwaPaths['512'] && pwaPaths.maskable && pwaPaths.apple);

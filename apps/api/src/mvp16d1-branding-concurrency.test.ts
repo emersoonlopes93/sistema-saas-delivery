@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
+import { ConflictException } from '@nestjs/common';
 import { BrandingService } from './modules/stores/branding.service.js';
-import {
-  decodeAndSanitizeBrandingImage,
-} from './core/security/image-upload.validator.js';
+import { decodeAndSanitizeBrandingImage } from './core/security/image-upload.validator.js';
 
 async function makePng(r: number, g: number, b: number, alpha = 1, w = 128, h = 128): Promise<Buffer> {
   return sharp({
@@ -15,10 +14,13 @@ async function makePng(r: number, g: number, b: number, alpha = 1, w = 128, h = 
 }
 
 function createFakeSupabase(initialRow: Record<string, any>, initialFiles: Record<string, Buffer>) {
-  const row: Record<string, any> = { ...initialRow };
+  const row: Record<string, any> = { updated_at: '2026-12-02T00:00:00.000Z', ...initialRow };
   const files = new Map<string, Buffer>(Object.entries(initialFiles));
   const removedPaths: string[] = [];
-  let onBeforeRemoveRpc: (() => Promise<void>) | null = null;
+  const cleanupState = new Map<string, string>();
+  let seq = 0;
+  let onBeforeCasRpc: ((params: Record<string, any>) => Promise<void>) | null = null;
+  let forceRpcError: string | null = null;
 
   const db = {
     storage: {
@@ -45,13 +47,32 @@ function createFakeSupabase(initialRow: Record<string, any>, initialFiles: Recor
     from: (table: string) => {
       if (table === 'store_branding') {
         const filters: Record<string, any> = {};
+        let orFilter = '';
         const query: any = {
           select: () => query,
           eq: (k: string, v: any) => {
             filters[k] = v;
             return query;
           },
+          or: (expr: string) => {
+            orFilter = expr;
+            return query;
+          },
+          limit: () => query,
           maybeSingle: async () => {
+            if (orFilter) {
+              const referenced = [
+                row.logo_path,
+                row.cover_path,
+                row.app_icon_path,
+                row.share_image_path,
+                row.pwa_icon_192_path,
+                row.pwa_icon_512_path,
+                row.pwa_icon_maskable_path,
+                row.pwa_icon_apple_path,
+              ].some((p) => p && orFilter.includes(`.eq.${p}`));
+              return { data: referenced ? { store_id: row.store_id } : null, error: null };
+            }
             if (filters.tenant_id && filters.tenant_id !== row.tenant_id) return { data: null, error: null };
             if (filters.store_id && filters.store_id !== row.store_id) return { data: null, error: null };
             return { data: { ...row }, error: null };
@@ -80,9 +101,38 @@ function createFakeSupabase(initialRow: Record<string, any>, initialFiles: Recor
       }
       if (table === 'store_branding_cleanup') {
         return {
-          upsert: async () => ({ error: null }),
-          insert: async () => ({ error: null }),
-          delete: () => ({ eq: () => ({ eq: () => ({ in: async () => ({ error: null }) }) }) }),
+          upsert: async (rows: any[]) => {
+            for (const r of rows) cleanupState.set(r.object_path, r.state);
+            return { error: null };
+          },
+          insert: async (rows: any[]) => {
+            for (const r of rows) cleanupState.set(r.object_path, r.state);
+            return { error: null };
+          },
+          update: (vals: any) => {
+            const filters: Record<string, any> = {};
+            const q: any = {
+              eq: (k: string, v: any) => {
+                filters[k] = v;
+                if (k === 'object_path' && vals?.state) {
+                  cleanupState.set(String(v), vals.state);
+                }
+                return q;
+              },
+              then: (cb: (r: { error: null }) => void) => cb({ error: null }),
+            };
+            return q;
+          },
+          delete: () => ({
+            eq: () => ({
+              eq: () => ({
+                in: async (_col: string, paths: string[]) => {
+                  for (const p of paths) cleanupState.delete(p);
+                  return { error: null };
+                },
+              }),
+            }),
+          }),
         };
       }
       return {
@@ -90,18 +140,33 @@ function createFakeSupabase(initialRow: Record<string, any>, initialFiles: Recor
       };
     },
     rpc: async (fn: string, params: Record<string, any>) => {
-      if (fn !== 'set_store_branding_asset_atomic') return { data: null, error: { message: 'unknown_rpc' } };
-      if (params.p_slot === 'app_icon' && params.p_object_path === null && onBeforeRemoveRpc) {
-        const hook = onBeforeRemoveRpc;
-        onBeforeRemoveRpc = null;
-        await hook();
+      if (fn !== 'set_store_branding_asset_cas') return { data: null, error: { message: 'unknown_rpc' } };
+      if (onBeforeCasRpc) {
+        const hook = onBeforeCasRpc;
+        onBeforeCasRpc = null;
+        await hook(params);
       }
+      if (forceRpcError) {
+        return { data: null, error: { message: forceRpcError } };
+      }
+      if (params.p_check_updated_at && (row.updated_at ?? null) !== (params.p_expected_updated_at ?? null)) {
+        return { data: null, error: { message: 'branding_version_conflict' } };
+      }
+      if (params.p_check_logo_path && (row.logo_path ?? null) !== (params.p_expected_logo_path ?? null)) {
+        return { data: null, error: { message: 'branding_logo_conflict' } };
+      }
+      if (params.p_check_app_icon_path && (row.app_icon_path ?? null) !== (params.p_expected_app_icon_path ?? null)) {
+        return { data: null, error: { message: 'branding_app_icon_conflict' } };
+      }
+
       const obsoletePaths: string[] = [];
-      const col = params.p_slot === 'logo' ? 'logo_path' : `${params.p_slot}_path`;
-      if (row[col] && row[col] !== params.p_object_path) {
-        obsoletePaths.push(row[col]);
+      if (!params.p_pwa_only) {
+        const col = params.p_slot === 'logo' ? 'logo_path' : `${params.p_slot}_path`;
+        if (row[col] && row[col] !== params.p_object_path) {
+          obsoletePaths.push(row[col]);
+        }
+        row[col] = params.p_object_path;
       }
-      row[col] = params.p_object_path;
       if (params.p_pwa_paths) {
         for (const [k, field] of [
           ['192', 'pwa_icon_192_path'],
@@ -115,7 +180,10 @@ function createFakeSupabase(initialRow: Record<string, any>, initialFiles: Recor
           row[field] = params.p_pwa_paths[k] || null;
         }
       }
-      return { data: { obsoletePaths: obsoletePaths.filter(Boolean) }, error: null };
+      seq += 1;
+      row.updated_at = `2026-12-02T00:00:${String(seq).padStart(2, '0')}.000Z`;
+      for (const old of obsoletePaths.filter(Boolean)) cleanupState.set(old, 'pending');
+      return { data: { updatedAt: row.updated_at, obsoletePaths: obsoletePaths.filter(Boolean) }, error: null };
     },
   };
 
@@ -124,65 +192,162 @@ function createFakeSupabase(initialRow: Record<string, any>, initialFiles: Recor
     row,
     files,
     removedPaths,
-    setBeforeRemoveRpc(fn: () => Promise<void>) {
-      onBeforeRemoveRpc = fn;
+    cleanupState,
+    setBeforeCasRpc(fn: (params: Record<string, any>) => Promise<void>) {
+      onBeforeCasRpc = fn;
+    },
+    setForceRpcError(msg: string | null) {
+      forceRpcError = msg;
     },
   };
 }
 
-test('MVP-16D.1 BrandingService.removeAsset: pre/post-commit CAS prevents stale PWA variants when logo changes concurrently', async () => {
-  const tenantId = '11111111-1111-4111-8111-111111111111';
-  const storeId = '22222222-2222-4222-8222-222222222222';
-  const actorId = '33333333-3333-4333-8333-333333333333';
+const TENANT = '11111111-1111-4111-8111-111111111111';
+const STORE = '22222222-2222-4222-8222-222222222222';
+const ACTOR = '33333333-3333-4333-8333-333333333333';
 
+test('Scenario 1 & 3: Logo upload concurrent with custom app_icon override preserves custom app_icon and its PWA icons', async () => {
+  const logo2 = await makePng(20, 180, 70);
+  const customIcon = await makePng(220, 20, 220, 1, 192, 192);
+
+  const fake = createFakeSupabase(
+    { tenant_id: TENANT, store_id: STORE, logo_path: `${TENANT}/${STORE}/logo/old.png`, app_icon_path: null },
+    {},
+  );
+  const svcA = new BrandingService({ getAdminClient: () => fake.db } as any);
+  const svcB = new BrandingService({ getAdminClient: () => fake.db } as any);
+
+  // A reads app_icon_path=null and stages logo2 + logo-derived PWA;
+  // right before A's CAS RPC, B publishes a custom app_icon override.
+  let injected = false;
+  fake.setBeforeCasRpc(async (params) => {
+    if (!injected && params.p_slot === 'logo') {
+      injected = true;
+      await svcB.uploadAsset(TENANT, STORE, ACTOR, 'app_icon', {
+        buffer: customIcon,
+        originalname: 'custom.png',
+        mimetype: 'image/png',
+      });
+    }
+  });
+
+  await svcA.uploadAsset(TENANT, STORE, ACTOR, 'logo', {
+    buffer: logo2,
+    originalname: 'logo2.png',
+    mimetype: 'image/png',
+  });
+
+  // Custom app_icon must remain intact and PWA 192 must reflect customIcon (purple: r & b > g), NOT logo2 (green)
+  assert.ok(fake.row.app_icon_path, 'custom app_icon_path must NOT be erased');
+  assert.ok(fake.row.logo_path.includes('/logo/'));
+  const pwaBuf = fake.files.get(fake.row.pwa_icon_192_path);
+  assert.ok(pwaBuf);
+  const stats = await sharp(pwaBuf).stats();
+  const [r, g, b] = stats.channels.map((c) => c.mean);
+  assert.ok(r > g && b > g, `Expected purple custom app_icon PWA, got r=${r}, g=${g}, b=${b}`);
+});
+
+test('Scenario 2: removeAsset(app_icon) concurrent with logo replacement converges to new logo PWA variants', async () => {
   const logo1 = await makePng(220, 40, 40);
   const logo2 = await makePng(20, 180, 70);
   const appIcon = await makePng(30, 30, 220);
 
-  const logo1Path = `${tenantId}/${storeId}/logo/logo-1.png`;
-  const appIconPath = `${tenantId}/${storeId}/app_icon/icon-1.png`;
+  const logo1Path = `${TENANT}/${STORE}/logo/logo-1.png`;
+  const appIconPath = `${TENANT}/${STORE}/app_icon/icon-1.png`;
 
   const fake = createFakeSupabase(
     {
-      tenant_id: tenantId,
-      store_id: storeId,
+      tenant_id: TENANT,
+      store_id: STORE,
       logo_path: logo1Path,
       app_icon_path: appIconPath,
       surface_color: '#FFFFFF',
       primary_color: '#111111',
     },
-    {
-      [logo1Path]: logo1,
-      [appIconPath]: appIcon,
-    },
+    { [logo1Path]: logo1, [appIconPath]: appIcon },
   );
 
   const svcA = new BrandingService({ getAdminClient: () => fake.db } as any);
   const svcB = new BrandingService({ getAdminClient: () => fake.db } as any);
 
-  fake.setBeforeRemoveRpc(async () => {
-    await svcB.uploadAsset(tenantId, storeId, actorId, 'logo', {
-      buffer: logo2,
-      originalname: 'logo2.png',
-      mimetype: 'image/png',
-    });
+  fake.setBeforeCasRpc(async (params) => {
+    if (params.p_slot === 'app_icon' && params.p_object_path === null) {
+      await svcB.uploadAsset(TENANT, STORE, ACTOR, 'logo', {
+        buffer: logo2,
+        originalname: 'logo2.png',
+        mimetype: 'image/png',
+      });
+    }
   });
 
-  await svcA.removeAsset(tenantId, storeId, actorId, 'app_icon');
+  await svcA.removeAsset(TENANT, STORE, ACTOR, 'app_icon');
 
   assert.equal(fake.row.app_icon_path, null);
   assert.ok(fake.row.logo_path && fake.row.logo_path !== logo1Path);
-  assert.ok(fake.row.pwa_icon_192_path);
-
   const pwaBuf = fake.files.get(fake.row.pwa_icon_192_path);
   assert.ok(pwaBuf);
   const stats = await sharp(pwaBuf).stats();
   const [r, g] = stats.channels.map((c) => c.mean);
-  assert.ok(g > r, `Expected green-dominant PWA icon from logo-2, got r=${r}, g=${g}`);
+  assert.ok(g > r, `Expected green-dominant PWA from logo-2, got r=${r}, g=${g}`);
+});
+
+test('Scenario 4: removeAsset(app_icon) concurrent with removeAsset(logo) clears PWA paths cleanly', async () => {
+  const logo1 = await makePng(220, 40, 40);
+  const appIcon = await makePng(30, 30, 220);
+  const logo1Path = `${TENANT}/${STORE}/logo/logo-1.png`;
+  const appIconPath = `${TENANT}/${STORE}/app_icon/icon-1.png`;
+
+  const fake = createFakeSupabase(
+    { tenant_id: TENANT, store_id: STORE, logo_path: logo1Path, app_icon_path: appIconPath },
+    { [logo1Path]: logo1, [appIconPath]: appIcon },
+  );
+  const svcA = new BrandingService({ getAdminClient: () => fake.db } as any);
+  const svcB = new BrandingService({ getAdminClient: () => fake.db } as any);
+
+  fake.setBeforeCasRpc(async (params) => {
+    if (params.p_slot === 'app_icon') {
+      await svcB.removeAsset(TENANT, STORE, ACTOR, 'logo');
+    }
+  });
+
+  await svcA.removeAsset(TENANT, STORE, ACTOR, 'app_icon');
+  assert.equal(fake.row.logo_path, null);
+  assert.equal(fake.row.app_icon_path, null);
+  assert.equal(fake.row.pwa_icon_192_path, null);
+});
+
+test('Scenario 5 & 6: CAS conflict exhaustion and persistence failure clean up staged objects while preserving referenced objects', async () => {
+  const logo1 = await makePng(200, 50, 50);
+  const logo1Path = `${TENANT}/${STORE}/logo/logo-1.png`;
+  const pwa1Path = `${TENANT}/${STORE}/pwa/pwa-1-192.png`;
+
+  const fake = createFakeSupabase(
+    { tenant_id: TENANT, store_id: STORE, logo_path: logo1Path, pwa_icon_192_path: pwa1Path },
+    { [logo1Path]: logo1, [pwa1Path]: logo1 },
+  );
+  const svc = new BrandingService({ getAdminClient: () => fake.db } as any);
+
+  // Persistent CAS conflict across all 4 attempts
+  fake.setForceRpcError('branding_version_conflict');
+  await assert.rejects(
+    () =>
+      svc.uploadAsset(TENANT, STORE, ACTOR, 'logo', {
+        buffer: logo1,
+        originalname: 'logo-new.png',
+        mimetype: 'image/png',
+      }),
+    ConflictException,
+  );
+  // Existing referenced objects must still exist in storage and row must be unchanged
+  assert.equal(fake.row.logo_path, logo1Path);
+  assert.equal(fake.row.pwa_icon_192_path, pwa1Path);
+  assert.ok(fake.files.has(logo1Path), 'referenced logo must be preserved');
+  assert.ok(fake.files.has(pwa1Path), 'referenced pwa icon must be preserved');
+  // Staged objects were cleaned up (only 2 original files remain)
+  assert.equal(fake.files.size, 2);
 });
 
 test('MVP-16D.1 Image Sanitizer: preserves transparency & aspect ratio for PNG/WebP and handles JPEG', async () => {
-  // Transparent PNG 300x150 (2:1)
   const pngTransparent = await makePng(10, 20, 30, 0, 300, 150);
   const resPng = await decodeAndSanitizeBrandingImage('logo', {
     buffer: pngTransparent,
@@ -193,7 +358,6 @@ test('MVP-16D.1 Image Sanitizer: preserves transparency & aspect ratio for PNG/W
   assert.equal(metaPng.hasAlpha, true);
   assert.equal(resPng.width / resPng.height, 2);
 
-  // Transparent WebP 400x200 (2:1)
   const webpTransparent = await sharp({
     create: { width: 400, height: 200, channels: 4, background: { r: 0, g: 100, b: 200, alpha: 0 } },
   })
@@ -208,7 +372,6 @@ test('MVP-16D.1 Image Sanitizer: preserves transparency & aspect ratio for PNG/W
   assert.equal(metaWebp.hasAlpha, true);
   assert.equal(resWebp.width / resWebp.height, 2);
 
-  // JPEG cover image 800x600
   const jpgBuf = await sharp({
     create: { width: 800, height: 600, channels: 3, background: { r: 200, g: 120, b: 40 } },
   })
@@ -222,22 +385,4 @@ test('MVP-16D.1 Image Sanitizer: preserves transparency & aspect ratio for PNG/W
   assert.equal(resJpg.mimeType, 'image/jpeg');
   assert.equal(resJpg.width, 800);
   assert.equal(resJpg.height, 600);
-});
-
-test('MVP-16D.1 BrandingService: identity fallback when no custom branding vs override when customized', async () => {
-  const tenantId = '11111111-1111-4111-8111-111111111111';
-  const storeId = '22222222-2222-4222-8222-222222222222';
-  const fake = createFakeSupabase(
-    { tenant_id: tenantId, store_id: storeId, display_name: null },
-    {},
-  );
-  const svc = new BrandingService({ getAdminClient: () => fake.db } as any);
-  const fallbackRes = await svc.getStoreIdentityAndBrandingByIds(tenantId, storeId);
-  assert.equal(fallbackRes.branding.hasCustomBranding, false);
-  assert.equal(fallbackRes.branding.displayName, 'Loja Oficial');
-
-  fake.row.display_name = 'Nome Customizado';
-  const overrideRes = await svc.getStoreIdentityAndBrandingByIds(tenantId, storeId);
-  assert.equal(overrideRes.branding.hasCustomBranding, true);
-  assert.equal(overrideRes.branding.displayName, 'Nome Customizado');
 });

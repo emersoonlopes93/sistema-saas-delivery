@@ -62,6 +62,9 @@ jobs:
       - name: Validate MVP-16D schema, upgrade #53->#54, identity durability and concurrency on PostgreSQL 17.11
         run: node scripts/mvp16d-db-test.cjs
 
+      - name: Validate MVP-16D.1 Migration #55 (54->55) & Atomic Branding CAS on PostgreSQL 17.11
+        run: node scripts/mvp16d1-branding-cas-pg-test.cjs
+
       - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
         run: pnpm test
 
