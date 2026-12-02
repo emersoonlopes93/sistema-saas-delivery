@@ -1,6 +1,7 @@
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
@@ -78,6 +79,22 @@ function extractJwtClaims(token?: string | null): {
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const GOTRUE_REFRESH_TIMEOUT_MS = 5000;
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, timeoutMessage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ServiceUnavailableException(timeoutMessage)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 @Injectable()
@@ -276,34 +293,70 @@ export class ConsumerAuthService {
     return claims.sessionId;
   }
 
-  private async safeCompensatingDeleteNewUser(authUserId: string, userCreatedAt?: string): Promise<void> {
-    const createdMs = userCreatedAt ? Date.parse(userCreatedAt) : NaN;
-    if (!Number.isFinite(createdMs) || Date.now() - createdMs > 60_000) {
-      return;
-    }
-    // Verifica explicitamente que não existe nenhuma identidade/associação persistida antes de compensar.
-    const [platRes, tmRes, smRes, profRes, clsRes, caRes] = await Promise.all([
-      this.admin.from('platform_users').select('user_id').eq('user_id', authUserId).maybeSingle(),
-      this.admin.from('tenant_memberships').select('user_id').eq('user_id', authUserId).limit(1).maybeSingle(),
-      this.admin.from('store_memberships').select('user_id').eq('user_id', authUserId).limit(1).maybeSingle(),
-      this.admin.from('profiles').select('id').eq('id', authUserId).maybeSingle(),
-      this.admin.from('identity_classifications').select('auth_user_id').eq('auth_user_id', authUserId).maybeSingle(),
-      this.admin.from('consumer_accounts').select('id').eq('auth_user_id', authUserId).maybeSingle(),
-    ]);
-    if (
-      platRes.error || tmRes.error || smRes.error || profRes.error || clsRes.error || caRes.error ||
-      platRes.data || tmRes.data || smRes.data || profRes.data || clsRes.data || caRes.data
-    ) {
-      return;
-    }
+  async bumpJarFence(jarId?: string | null, consumerId?: string | null): Promise<{ jarId: string; jarGen: number } | null> {
     try {
-      const { error } = await this.admin.auth.admin.deleteUser(authUserId);
-      if (error) {
-        this.logger.warn(`Compensação de usuário Auth ${authUserId} falhou: ${error.message}`);
+      const { data, error } = await this.admin.rpc('bump_consumer_jar_fence', {
+        p_jar_id: jarId && UUID_RE.test(jarId) ? jarId : null,
+        p_consumer_id: consumerId && UUID_RE.test(consumerId) ? consumerId : null,
+      });
+      if (error || !data || typeof data !== 'object' || typeof (data as any).jarId !== 'string') {
+        return null;
       }
-    } catch (err) {
-      this.logger.warn(`Compensação de usuário Auth ${authUserId} lançou erro: ${err instanceof Error ? err.message : String(err)}`);
+      return {
+        jarId: String((data as any).jarId),
+        jarGen: Number((data as any).jarGen) || 1,
+      };
+    } catch {
+      return null;
     }
+  }
+
+  async verifyJarFence(jarId: string, jarGen: number): Promise<{ valid: boolean; reason?: string }> {
+    if (!UUID_RE.test(jarId) || !Number.isInteger(jarGen) || jarGen < 1) {
+      return { valid: false, reason: 'invalid_jar' };
+    }
+    const { data, error } = await this.admin.rpc('verify_consumer_jar_fence', {
+      p_jar_id: jarId,
+      p_expected_generation: jarGen,
+    });
+    if (error || !data || typeof data !== 'object') {
+      return { valid: false, reason: 'jar_check_unavailable' };
+    }
+    return {
+      valid: (data as any).valid === true,
+      ...(typeof (data as any).reason === 'string' ? { reason: (data as any).reason } : {}),
+    };
+  }
+
+  private async recoverPartialConsumerAccount(user: any) {
+    if (!user?.id || !user?.email) {
+      return null;
+    }
+    if (await this.hasOperationalOrPlatformConflict(user.id)) {
+      throw new ForbiddenException('Conta não autorizada para o portal do consumidor.');
+    }
+    const rawName =
+      typeof user.user_metadata?.full_name === 'string' && user.user_metadata.full_name.trim().length >= 2
+        ? user.user_metadata.full_name.trim().slice(0, 160)
+        : String(user.email).split('@')[0]?.slice(0, 160) || 'Cliente';
+
+    const { data: regData, error: regErr } = await this.admin.rpc('register_consumer_account_atomic', {
+      p_auth_user_id: user.id,
+      p_full_name: rawName,
+      p_email: String(user.email).trim().toLowerCase(),
+      p_phone: null,
+      p_email_verified: Boolean(user.email_confirmed_at),
+      p_marketing_opt_in: false,
+      p_whatsapp_opt_in: false,
+      p_push_opt_in: false,
+    });
+    if (regErr || !regData || typeof regData !== 'object') {
+      return null;
+    }
+    if ((regData as any).outcome === 'conflict_operational') {
+      throw new ForbiddenException('Conta não autorizada para o portal do consumidor.');
+    }
+    return (regData as any).consumer ?? null;
   }
 
   private mapConsumerRow(row: Record<string, any>) {
@@ -374,8 +427,9 @@ export class ConsumerAuthService {
     });
 
     if (regErr || !regData || typeof regData !== 'object') {
-      await this.safeCompensatingDeleteNewUser(data.user.id, data.user.created_at);
-      throw new InternalServerErrorException('Não foi possível concluir o cadastro no momento.');
+      // Sem exclusão destrutiva no GoTrue: se o signUp criou auth.users e a persistência falhou,
+      // o cadastro é recuperado de forma idempotente na confirmação ou retry sem risco a identidades operacionais.
+      throw new ServiceUnavailableException('Não foi possível concluir o cadastro no momento. Tente novamente em instantes.');
     }
 
     const outcome = (regData as any).outcome;
@@ -423,13 +477,17 @@ export class ConsumerAuthService {
       throw new ForbiddenException('Conta não habilitada para o portal do consumidor.');
     }
 
-    const { data: consumer, error: consumerErr } = await this.admin
+    let { data: consumer, error: consumerErr } = await this.admin
       .from('consumer_accounts')
       .select('*')
       .eq('auth_user_id', data.user.id)
       .eq('status', 'active')
       .is('anonymized_at', null)
       .maybeSingle();
+
+    if (!consumerErr && !consumer && data.user.email_confirmed_at) {
+      consumer = await this.recoverPartialConsumerAccount(data.user);
+    }
 
     if (consumerErr || !consumer) {
       throw new ForbiddenException('Conta não habilitada para o portal do consumidor.');
@@ -447,12 +505,14 @@ export class ConsumerAuthService {
     }
 
     await this.assertConsumerSessionActive(data.user.id, data.session.access_token);
+    const jar = await this.bumpJarFence(input.jarId ?? null, String(consumer.id));
 
     return {
       accessToken: data.session.access_token,
       refreshToken: data.session.refresh_token,
       expiresAt: data.session.expires_at ?? null,
       consumer: this.mapConsumerRow(consumer),
+      ...(jar ? { jar } : {}),
     };
   }
 
@@ -493,6 +553,13 @@ export class ConsumerAuthService {
   }
 
   async refresh(input: ConsumerRefreshInput) {
+    if (input.jarId && input.jarGen) {
+      const fence = await this.verifyJarFence(input.jarId, input.jarGen);
+      if (!fence.valid) {
+        throw new ConflictException('Sessão substituída ou encerrada em outra guia.');
+      }
+    }
+
     const tokenHash = createHash('sha256').update(input.refreshToken, 'utf8').digest('hex');
     const ownerId = randomUUID();
 
@@ -507,8 +574,8 @@ export class ConsumerAuthService {
       }
 
       const action = (slotData as any).action;
-      if (action === 'revoked') {
-        throw new UnauthorizedException('Sessão revogada. Entre novamente.');
+      if (action === 'revoked' || action === 'ambiguous') {
+        throw new UnauthorizedException('Sessão revogada ou expirada. Entre novamente.');
       }
 
       if (action === 'hit') {
@@ -518,6 +585,12 @@ export class ConsumerAuthService {
           throw new UnauthorizedException('Sessão expirada. Entre novamente.');
         }
         const consumer = await this.loadVerifiedActiveConsumer(cachedUserId, decrypted.accessToken);
+        if (input.jarId && input.jarGen) {
+          const postFence = await this.verifyJarFence(input.jarId, input.jarGen);
+          if (!postFence.valid) {
+            throw new ConflictException('Sessão substituída ou encerrada durante a renovação.');
+          }
+        }
         return {
           accessToken: decrypted.accessToken,
           refreshToken: decrypted.refreshToken,
@@ -532,16 +605,22 @@ export class ConsumerAuthService {
       }
 
       if (action === 'acquired') {
+        const generation = Number((slotData as any).generation) || 1;
         const anon = this.getStatelessAnon();
         try {
-          const { data, error } = await anon.auth.refreshSession({
-            refresh_token: input.refreshToken,
-          });
+          const { data, error } = await withTimeout<any>(
+            anon.auth.refreshSession({
+              refresh_token: input.refreshToken,
+            }),
+            GOTRUE_REFRESH_TIMEOUT_MS,
+            'Tempo limite excedido ao renovar sessão no provedor de autenticação.',
+          );
 
           if (error || !data?.user || !data?.session?.access_token) {
             await this.admin.rpc('complete_consumer_refresh_slot', {
               p_token_hash: tokenHash,
               p_owner_id: ownerId,
+              p_generation: generation,
               p_success: false,
             });
             throw new UnauthorizedException('Sessão expirada. Entre novamente.');
@@ -566,13 +645,27 @@ export class ConsumerAuthService {
           const { data: compData, error: compErr } = await this.admin.rpc('complete_consumer_refresh_slot', {
             p_token_hash: tokenHash,
             p_owner_id: ownerId,
+            p_generation: generation,
             p_auth_user_id: data.user.id,
             p_auth_session_id: sessionId,
             p_encrypted_payload: encryptedPayload,
             p_success: true,
           });
-          if (compErr || (compData as any)?.revoked === true) {
-            throw new UnauthorizedException('Sessão revogada. Entre novamente.');
+          if (
+            compErr ||
+            !compData ||
+            typeof compData !== 'object' ||
+            (compData as any).updated !== true ||
+            (compData as any).revoked === true
+          ) {
+            throw new UnauthorizedException('Sessão revogada ou lease de renovação expirado. Entre novamente.');
+          }
+
+          if (input.jarId && input.jarGen) {
+            const postFence = await this.verifyJarFence(input.jarId, input.jarGen);
+            if (!postFence.valid) {
+              throw new ConflictException('Sessão substituída ou encerrada durante a renovação.');
+            }
           }
 
           return {
@@ -586,6 +679,7 @@ export class ConsumerAuthService {
             await this.admin.rpc('complete_consumer_refresh_slot', {
               p_token_hash: tokenHash,
               p_owner_id: ownerId,
+              p_generation: generation,
               p_success: false,
             });
           } catch {
@@ -603,11 +697,7 @@ export class ConsumerAuthService {
     const anon = this.getStatelessAnon();
     let user: any = null;
     let session: { access_token: string; refresh_token?: string; expires_at?: number } | null = null;
-    let directRecoveryAmr = false;
-    let callbackOtpClaims: { amrMethods: string[]; otpTimestamp: number | null } = {
-      amrMethods: [],
-      otpTimestamp: null,
-    };
+    let serverVerifiedRecovery = false;
 
     if (input.code) {
       const { data, error } = await anon.auth.exchangeCodeForSession(input.code);
@@ -617,8 +707,7 @@ export class ConsumerAuthService {
       user = data.user;
       session = data.session;
       const claims = extractJwtClaims(data.session.access_token);
-      directRecoveryAmr = claims.amrMethods.includes('recovery');
-      callbackOtpClaims = { amrMethods: claims.amrMethods, otpTimestamp: claims.otpTimestamp };
+      serverVerifiedRecovery = claims.amrMethods.includes('recovery');
     } else if (input.tokenHash) {
       const otpType = input.type || 'email';
       const { data, error } = await anon.auth.verifyOtp({
@@ -631,8 +720,7 @@ export class ConsumerAuthService {
       user = data.user;
       session = data.session;
       const claims = extractJwtClaims(data.session.access_token);
-      directRecoveryAmr = otpType === 'recovery' || claims.amrMethods.includes('recovery');
-      callbackOtpClaims = { amrMethods: claims.amrMethods, otpTimestamp: claims.otpTimestamp };
+      serverVerifiedRecovery = otpType === 'recovery' || claims.amrMethods.includes('recovery');
     } else if (input.accessToken) {
       if (!input.refreshToken) {
         throw new UnauthorizedException('Par de sessão incompleto no retorno de verificação.');
@@ -658,13 +746,10 @@ export class ConsumerAuthService {
         throw new UnauthorizedException('Tokens de confirmação pertencem a sessões divergentes.');
       }
 
-      directRecoveryAmr =
+      // Somente AMR explícito "recovery" do GoTrue (nunca OTP genérico com recovery_sent_at + type=recovery do cliente).
+      serverVerifiedRecovery =
         accessClaims.amrMethods.includes('recovery') || rotatedClaims.amrMethods.includes('recovery');
-      callbackOtpClaims = {
-        amrMethods: Array.from(new Set([...accessClaims.amrMethods, ...rotatedClaims.amrMethods])),
-        otpTimestamp: accessClaims.otpTimestamp ?? rotatedClaims.otpTimestamp,
-      };
-      user = { ...verifiedUser, ...rotatedData.user, recovery_sent_at: verifiedUser.recovery_sent_at ?? rotatedData.user.recovery_sent_at };
+      user = { ...verifiedUser, ...rotatedData.user };
       session = rotatedData.session;
     }
 
@@ -676,7 +761,7 @@ export class ConsumerAuthService {
       throw new ForbiddenException('Conta não autorizada para o portal do consumidor.');
     }
 
-    const { data: consumer, error: consumerErr } = await this.admin
+    let { data: consumer, error: consumerErr } = await this.admin
       .from('consumer_accounts')
       .select('*')
       .eq('auth_user_id', user.id)
@@ -684,12 +769,18 @@ export class ConsumerAuthService {
       .is('anonymized_at', null)
       .maybeSingle();
 
+    if (!consumerErr && !consumer) {
+      consumer = await this.recoverPartialConsumerAccount({
+        ...user,
+        email_confirmed_at: user.email_confirmed_at || new Date().toISOString(),
+      });
+    }
+
     if (consumerErr || !consumer) {
       throw new ForbiddenException('Conta de consumidor não encontrada ou inativa.');
     }
 
-    const wasAlreadyEmailVerified = Boolean(consumer.email_verified);
-    if (!wasAlreadyEmailVerified) {
+    if (!consumer.email_verified) {
       const { error: verErr } = await this.admin
         .from('consumer_accounts')
         .update({ email_verified: true })
@@ -698,34 +789,6 @@ export class ConsumerAuthService {
         throw new InternalServerErrorException('Não foi possível registrar a confirmação do e-mail.');
       }
       consumer.email_verified = true;
-    }
-
-    // GoTrue v2 emite amr=[{method:"otp",timestamp}] em /verify?type=recovery: correlaciona OTP real + e-mail já verificado + recovery_sent_at recente
-    let serverVerifiedRecovery = directRecoveryAmr;
-    if (
-      !serverVerifiedRecovery &&
-      input.type === 'recovery' &&
-      wasAlreadyEmailVerified &&
-      callbackOtpClaims.amrMethods.includes('otp') &&
-      callbackOtpClaims.otpTimestamp !== null
-    ) {
-      let recoverySentAt = (user as any).recovery_sent_at as string | undefined;
-      if (!recoverySentAt) {
-        try {
-          const { data: adminUserData } = await this.admin.auth.admin.getUserById(user.id);
-          recoverySentAt = (adminUserData?.user as any)?.recovery_sent_at;
-        } catch {
-          recoverySentAt = undefined;
-        }
-      }
-      const recoverySentSec = recoverySentAt ? Math.floor(Date.parse(recoverySentAt) / 1000) : NaN;
-      if (
-        Number.isFinite(recoverySentSec) &&
-        callbackOtpClaims.otpTimestamp >= recoverySentSec - 2 &&
-        callbackOtpClaims.otpTimestamp <= recoverySentSec + 86400
-      ) {
-        serverVerifiedRecovery = true;
-      }
     }
 
     const activeSessionId = await this.assertConsumerSessionActive(user.id, session.access_token);
@@ -741,6 +804,8 @@ export class ConsumerAuthService {
       }
     }
 
+    const jar = await this.bumpJarFence(input.jarId ?? null, String(consumer.id));
+
     return {
       ok: true,
       type: serverVerifiedRecovery ? 'recovery' : input.type === 'recovery' ? 'email' : (input.type || 'email'),
@@ -749,6 +814,7 @@ export class ConsumerAuthService {
       refreshToken: session.refresh_token ?? null,
       expiresAt: session.expires_at ?? null,
       consumer: this.mapConsumerRow(consumer),
+      ...(jar ? { jar } : {}),
     };
   }
 
@@ -776,7 +842,9 @@ export class ConsumerAuthService {
       Boolean(accountRow.recovery_authorized_until) &&
       new Date(String(accountRow.recovery_authorized_until)).getTime() > Date.now();
 
-    if (!hasJwtRecoveryAmr && !hasServerRecordedRecovery) {
+    const useRecoveryAuth = !input.currentPassword && (hasJwtRecoveryAmr || hasServerRecordedRecovery);
+
+    if (!useRecoveryAuth) {
       if (!input.currentPassword) {
         throw new ForbiddenException(
           'Confirme sua senha atual ou acesse por um link de recuperação válido para alterar a senha.',
@@ -792,21 +860,25 @@ export class ConsumerAuthService {
       }
     }
 
+    // Consome recuperação em uso único e estabelece revogação global durável ANTES da chamada externa ao GoTrue.
+    const { data: prepData, error: prepErr } = await this.admin.rpc('prepare_consumer_password_change', {
+      p_auth_user_id: consumerCtx.authUserId,
+      p_session_id: consumerCtx.sessionId,
+      p_use_recovery: useRecoveryAuth,
+    });
+    if (prepErr || !prepData || typeof prepData !== 'object' || (prepData as any).authorized !== true) {
+      throw new ForbiddenException('Autorização de troca de senha expirada, já utilizada ou sessão encerrada.');
+    }
+
+    const jar = await this.bumpJarFence(input.jarId ?? null, null);
+
     const { data, error } = await this.admin.auth.admin.updateUserById(consumerCtx.authUserId, {
       password: input.password,
     });
     if (error || !data?.user) {
-      throw new InternalServerErrorException('Não foi possível atualizar a senha.');
-    }
-
-    const { error: revErr } = await this.admin.rpc('revoke_consumer_sessions_atomic', {
-      p_auth_user_id: consumerCtx.authUserId,
-      p_session_id: consumerCtx.sessionId,
-      p_scope: 'global',
-      p_reason: 'password_changed',
-    });
-    if (revErr) {
-      throw new InternalServerErrorException('Senha alterada, mas falhou ao revogar as sessões anteriores.');
+      throw new BadGatewayException(
+        'Não foi possível concluir a alteração de senha no provedor. Por segurança, suas sessões anteriores foram encerradas.',
+      );
     }
 
     let remoteSignOutConfirmed = false;
@@ -828,6 +900,7 @@ export class ConsumerAuthService {
       sessionsRevoked: true,
       remoteSignOutConfirmed,
       reauthRequired: true,
+      ...(jar ? { jar } : {}),
     };
   }
 
@@ -877,12 +950,15 @@ export class ConsumerAuthService {
       remoteError = err instanceof Error ? err.message : 'signout_exception';
     }
 
+    const jar = await this.bumpJarFence(input?.jarId ?? null, null);
+
     if (remoteError) {
       throw new BadGatewayException({
         ok: false,
         localRevoked: true,
         remoteRevoked: false,
         scope,
+        ...(jar ? { jar } : {}),
         message: 'Sessão encerrada no banco, mas falhou a confirmação remota no provedor de autenticação.',
       });
     }
@@ -892,6 +968,7 @@ export class ConsumerAuthService {
       localRevoked: true,
       remoteRevoked: true,
       scope,
+      ...(jar ? { jar } : {}),
     };
   }
 }

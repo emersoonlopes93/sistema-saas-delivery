@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Header, Post, Req, UseGuards } from '@nestjs/common';
 import {
   consumerForgotPasswordSchema,
+  consumerJarCheckSchema,
   consumerLoginSchema,
   consumerLogoutSchema,
   consumerRefreshSchema,
@@ -44,6 +45,16 @@ export class ConsumerAuthController {
       throw new BadRequestException('Refresh token inválido');
     }
     return this.consumerAuth.refresh(parsed.data);
+  }
+
+  @Post('jar-check')
+  @Header('Cache-Control', 'no-store')
+  jarCheck(@Body() body: unknown) {
+    const parsed = consumerJarCheckSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException('Parâmetros de sessão inválidos');
+    }
+    return this.consumerAuth.verifyJarFence(parsed.data.jarId, parsed.data.jarGen);
   }
 
   @Post('forgot-password')

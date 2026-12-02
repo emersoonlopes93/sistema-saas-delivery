@@ -196,6 +196,7 @@ GRANT ALL ON TABLE public.consumer_revoked_sessions TO service_role;
 CREATE TABLE IF NOT EXISTS public.consumer_refresh_grace (
   token_hash text PRIMARY KEY,
   owner_id text NOT NULL,
+  generation bigint NOT NULL DEFAULT 1 CHECK (generation >= 1),
   auth_user_id uuid NULL,
   auth_session_id uuid NULL,
   state text NOT NULL CHECK (state IN ('in_flight', 'completed', 'revoked')),
@@ -210,6 +211,9 @@ CREATE INDEX IF NOT EXISTS consumer_refresh_grace_user_idx
   ON public.consumer_refresh_grace (auth_user_id, expires_at)
   WHERE auth_user_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS consumer_refresh_grace_expires_idx
+  ON public.consumer_refresh_grace (expires_at);
+
 CREATE OR REPLACE TRIGGER trigger_consumer_refresh_grace_updated_at
   BEFORE UPDATE ON public.consumer_refresh_grace
   FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
@@ -217,6 +221,27 @@ CREATE OR REPLACE TRIGGER trigger_consumer_refresh_grace_updated_at
 ALTER TABLE public.consumer_refresh_grace ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.consumer_refresh_grace FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.consumer_refresh_grace TO service_role;
+
+-- Fencing durável de geração de sessão do BFF por navegador (serverless-safe, sem localStorage)
+CREATE TABLE IF NOT EXISTS public.consumer_bff_jars (
+  jar_id uuid PRIMARY KEY,
+  generation bigint NOT NULL DEFAULT 1 CHECK (generation >= 1),
+  active_consumer_id uuid NULL,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+
+CREATE INDEX IF NOT EXISTS consumer_bff_jars_expires_idx
+  ON public.consumer_bff_jars (expires_at);
+
+CREATE OR REPLACE TRIGGER trigger_consumer_bff_jars_updated_at
+  BEFORE UPDATE ON public.consumer_bff_jars
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.consumer_bff_jars ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.consumer_bff_jars FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.consumer_bff_jars TO service_role;
 
 -- ============================================================================
 -- 4. Endereços salvos do consumidor
@@ -2864,6 +2889,161 @@ $$;
 REVOKE ALL ON FUNCTION public.record_consumer_recovery_authorization(uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.record_consumer_recovery_authorization(uuid, uuid, integer) TO service_role;
 
+CREATE OR REPLACE FUNCTION public.prepare_consumer_password_change(
+  p_auth_user_id uuid,
+  p_session_id uuid,
+  p_use_recovery boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_account public.consumer_accounts%ROWTYPE;
+BEGIN
+  IF p_auth_user_id IS NULL OR p_session_id IS NULL THEN
+    RETURN jsonb_build_object('authorized', false, 'reason', 'invalid_session');
+  END IF;
+
+  SELECT * INTO v_account
+  FROM public.consumer_accounts
+  WHERE auth_user_id = p_auth_user_id
+    AND status = 'active'
+    AND anonymized_at IS NULL
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('authorized', false, 'reason', 'account_inactive');
+  END IF;
+
+  IF NOT public.is_consumer_session_active(p_auth_user_id, p_session_id) THEN
+    RETURN jsonb_build_object('authorized', false, 'reason', 'session_inactive');
+  END IF;
+
+  IF p_use_recovery THEN
+    IF v_account.recovery_session_id IS NULL
+       OR v_account.recovery_session_id <> p_session_id
+       OR v_account.recovery_authorized_until IS NULL
+       OR v_account.recovery_authorized_until <= pg_catalog.clock_timestamp() THEN
+      RETURN jsonb_build_object('authorized', false, 'reason', 'recovery_not_authorized');
+    END IF;
+  END IF;
+
+  -- Consome recuperação em uso único e estabelece revogação global durável ANTES da chamada externa ao GoTrue (fail-closed).
+  INSERT INTO public.consumer_revoked_sessions (session_id, auth_user_id, reason, revoked_at)
+  VALUES (p_session_id, p_auth_user_id, 'password_changed', pg_catalog.clock_timestamp())
+  ON CONFLICT (session_id) DO NOTHING;
+
+  UPDATE public.consumer_accounts
+  SET session_revoked_after = pg_catalog.clock_timestamp(),
+      recovery_session_id = NULL,
+      recovery_authorized_until = NULL,
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE id = v_account.id;
+
+  UPDATE public.consumer_refresh_grace
+  SET state = 'revoked',
+      encrypted_payload = NULL,
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE auth_user_id = p_auth_user_id;
+
+  RETURN jsonb_build_object('authorized', true, 'sessionsRevokedBeforeExternalCall', true);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.prepare_consumer_password_change(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.prepare_consumer_password_change(uuid, uuid, boolean) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.bump_consumer_jar_fence(
+  p_jar_id uuid DEFAULT NULL,
+  p_consumer_id uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_jar_id uuid := COALESCE(p_jar_id, gen_random_uuid());
+  v_gen bigint;
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('cbff_jar:' || v_jar_id::text, 0));
+
+  DELETE FROM public.consumer_bff_jars
+  WHERE jar_id IN (
+    SELECT j.jar_id
+    FROM public.consumer_bff_jars j
+    WHERE j.expires_at <= pg_catalog.clock_timestamp()
+      AND j.jar_id <> v_jar_id
+    ORDER BY j.expires_at ASC
+    LIMIT 20
+  );
+
+  INSERT INTO public.consumer_bff_jars (
+    jar_id, generation, active_consumer_id, expires_at
+  ) VALUES (
+    v_jar_id,
+    1,
+    p_consumer_id,
+    pg_catalog.clock_timestamp() + interval '30 days'
+  )
+  ON CONFLICT (jar_id) DO UPDATE
+    SET generation = public.consumer_bff_jars.generation + 1,
+        active_consumer_id = p_consumer_id,
+        expires_at = EXCLUDED.expires_at,
+        updated_at = pg_catalog.clock_timestamp()
+  RETURNING generation INTO v_gen;
+
+  RETURN jsonb_build_object('jarId', v_jar_id, 'jarGen', v_gen);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.bump_consumer_jar_fence(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bump_consumer_jar_fence(uuid, uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.verify_consumer_jar_fence(
+  p_jar_id uuid,
+  p_expected_generation bigint
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_row public.consumer_bff_jars%ROWTYPE;
+BEGIN
+  IF p_jar_id IS NULL OR p_expected_generation IS NULL OR p_expected_generation < 1 THEN
+    RETURN jsonb_build_object('valid', false, 'reason', 'invalid_jar');
+  END IF;
+
+  SELECT * INTO v_row
+  FROM public.consumer_bff_jars
+  WHERE jar_id = p_jar_id
+    AND expires_at > pg_catalog.clock_timestamp();
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('valid', false, 'reason', 'jar_not_found');
+  END IF;
+
+  IF v_row.generation <> p_expected_generation THEN
+    RETURN jsonb_build_object(
+      'valid', false,
+      'reason', 'stale_generation',
+      'currentGeneration', v_row.generation,
+      'activeConsumerId', v_row.active_consumer_id
+    );
+  END IF;
+
+  RETURN jsonb_build_object(
+    'valid', true,
+    'currentGeneration', v_row.generation,
+    'activeConsumerId', v_row.active_consumer_id
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.verify_consumer_jar_fence(uuid, bigint) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_consumer_jar_fence(uuid, bigint) TO service_role;
+
 CREATE OR REPLACE FUNCTION public.claim_consumer_refresh_slot(
   p_token_hash text,
   p_owner_id text
@@ -2874,6 +3054,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_row public.consumer_refresh_grace%ROWTYPE;
+  v_gen bigint;
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR NULLIF(pg_catalog.btrim(COALESCE(p_owner_id, '')), '') IS NULL THEN
     RAISE EXCEPTION 'invalid_refresh_slot' USING ERRCODE = 'P0001';
@@ -2881,8 +3062,16 @@ BEGIN
 
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('cbff_refresh:' || p_token_hash, 0));
 
+  -- Limpeza estritamente limitada (máximo 20 linhas expiradas por chamada) evitando scan global ilimitado.
   DELETE FROM public.consumer_refresh_grace
-  WHERE expires_at <= pg_catalog.clock_timestamp();
+  WHERE token_hash IN (
+    SELECT g.token_hash
+    FROM public.consumer_refresh_grace g
+    WHERE g.expires_at <= pg_catalog.clock_timestamp()
+      AND g.token_hash <> p_token_hash
+    ORDER BY g.expires_at ASC
+    LIMIT 20
+  );
 
   SELECT * INTO v_row
   FROM public.consumer_refresh_grace
@@ -2892,47 +3081,72 @@ BEGIN
     IF v_row.state = 'revoked' THEN
       RETURN jsonb_build_object('action', 'revoked');
     END IF;
-    IF v_row.state = 'completed' AND v_row.encrypted_payload IS NOT NULL THEN
+    IF v_row.state = 'completed' AND v_row.encrypted_payload IS NOT NULL AND v_row.expires_at > pg_catalog.clock_timestamp() THEN
       RETURN jsonb_build_object(
         'action', 'hit',
         'encryptedPayload', v_row.encrypted_payload,
         'authUserId', v_row.auth_user_id,
-        'authSessionId', v_row.auth_session_id
+        'authSessionId', v_row.auth_session_id,
+        'generation', v_row.generation
       );
     END IF;
-    IF v_row.state = 'in_flight' AND v_row.lease_until > pg_catalog.clock_timestamp() THEN
-      RETURN jsonb_build_object('action', 'wait');
+    IF v_row.state = 'in_flight' THEN
+      IF v_row.lease_until > pg_catalog.clock_timestamp() THEN
+        RETURN jsonb_build_object('action', 'wait', 'generation', v_row.generation);
+      END IF;
+      -- Lease expirou com rotação potencialmente já consumida no GoTrue: não repetir cegamente o mesmo refresh_token.
+      UPDATE public.consumer_refresh_grace
+      SET state = 'revoked',
+          encrypted_payload = NULL,
+          expires_at = pg_catalog.clock_timestamp() + interval '60 seconds',
+          updated_at = pg_catalog.clock_timestamp()
+      WHERE token_hash = p_token_hash;
+      RETURN jsonb_build_object('action', 'ambiguous', 'generation', v_row.generation);
     END IF;
   END IF;
 
   INSERT INTO public.consumer_refresh_grace (
-    token_hash, owner_id, state, lease_until, encrypted_payload, expires_at
+    token_hash, owner_id, generation, state, lease_until, encrypted_payload, expires_at
   ) VALUES (
     p_token_hash,
     p_owner_id,
+    1,
     'in_flight',
-    pg_catalog.clock_timestamp() + interval '10 seconds',
+    pg_catalog.clock_timestamp() + interval '8 seconds',
     NULL,
     pg_catalog.clock_timestamp() + interval '30 seconds'
   )
   ON CONFLICT (token_hash) DO UPDATE
     SET owner_id = EXCLUDED.owner_id,
+        generation = public.consumer_refresh_grace.generation + 1,
+        auth_user_id = NULL,
+        auth_session_id = NULL,
         state = 'in_flight',
         lease_until = EXCLUDED.lease_until,
         encrypted_payload = NULL,
         expires_at = EXCLUDED.expires_at,
-        updated_at = pg_catalog.clock_timestamp();
+        updated_at = pg_catalog.clock_timestamp()
+    WHERE public.consumer_refresh_grace.state <> 'revoked'
+      AND public.consumer_refresh_grace.expires_at <= pg_catalog.clock_timestamp()
+  RETURNING generation INTO v_gen;
 
-  RETURN jsonb_build_object('action', 'acquired');
+  IF v_gen IS NULL THEN
+    RETURN jsonb_build_object('action', 'revoked');
+  END IF;
+
+  RETURN jsonb_build_object('action', 'acquired', 'generation', v_gen);
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.claim_consumer_refresh_slot(text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_consumer_refresh_slot(text, text) TO service_role;
 
+DROP FUNCTION IF EXISTS public.complete_consumer_refresh_slot(text, text, uuid, uuid, text, boolean);
+
 CREATE OR REPLACE FUNCTION public.complete_consumer_refresh_slot(
   p_token_hash text,
   p_owner_id text,
+  p_generation bigint DEFAULT 1,
   p_auth_user_id uuid DEFAULT NULL,
   p_auth_session_id uuid DEFAULT NULL,
   p_encrypted_payload text DEFAULT NULL,
@@ -2942,18 +3156,46 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+DECLARE
+  v_row public.consumer_refresh_grace%ROWTYPE;
 BEGIN
-  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
-    RETURN jsonb_build_object('updated', false);
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR NULLIF(pg_catalog.btrim(COALESCE(p_owner_id, '')), '') IS NULL OR p_generation IS NULL THEN
+    RETURN jsonb_build_object('updated', false, 'revoked', false);
   END IF;
 
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('cbff_refresh:' || p_token_hash, 0));
 
+  SELECT * INTO v_row
+  FROM public.consumer_refresh_grace
+  WHERE token_hash = p_token_hash
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('updated', false, 'revoked', false);
+  END IF;
+
+  IF v_row.state = 'revoked' THEN
+    RETURN jsonb_build_object('updated', false, 'revoked', true);
+  END IF;
+
+  IF v_row.state <> 'in_flight'
+     OR v_row.owner_id <> p_owner_id
+     OR v_row.generation <> p_generation
+     OR v_row.lease_until <= pg_catalog.clock_timestamp() THEN
+    RETURN jsonb_build_object('updated', false, 'revoked', false);
+  END IF;
+
   IF p_success AND p_encrypted_payload IS NOT NULL AND p_auth_user_id IS NOT NULL AND p_auth_session_id IS NOT NULL THEN
-    IF EXISTS (
-      SELECT 1 FROM public.consumer_refresh_grace g
-      WHERE g.token_hash = p_token_hash AND g.state = 'revoked'
-    ) THEN
+    IF NOT public.is_consumer_session_active(p_auth_user_id, p_auth_session_id) THEN
+      UPDATE public.consumer_refresh_grace
+      SET state = 'revoked',
+          encrypted_payload = NULL,
+          expires_at = pg_catalog.clock_timestamp() + interval '60 seconds',
+          updated_at = pg_catalog.clock_timestamp()
+      WHERE token_hash = p_token_hash
+        AND owner_id = p_owner_id
+        AND generation = p_generation
+        AND state = 'in_flight';
       RETURN jsonb_build_object('updated', false, 'revoked', true);
     END IF;
 
@@ -2966,23 +3208,31 @@ BEGIN
         expires_at = pg_catalog.clock_timestamp() + interval '20 seconds',
         updated_at = pg_catalog.clock_timestamp()
     WHERE token_hash = p_token_hash
-      AND owner_id = p_owner_id;
-  ELSE
-    UPDATE public.consumer_refresh_grace
-    SET state = 'revoked',
-        encrypted_payload = NULL,
-        expires_at = pg_catalog.clock_timestamp() + interval '15 seconds',
-        updated_at = pg_catalog.clock_timestamp()
-    WHERE token_hash = p_token_hash
-      AND owner_id = p_owner_id;
+      AND owner_id = p_owner_id
+      AND generation = p_generation
+      AND state = 'in_flight'
+      AND lease_until > pg_catalog.clock_timestamp();
+
+    RETURN jsonb_build_object('updated', FOUND, 'revoked', false);
   END IF;
 
-  RETURN jsonb_build_object('updated', FOUND, 'revoked', false);
+  UPDATE public.consumer_refresh_grace
+  SET state = 'revoked',
+      encrypted_payload = NULL,
+      expires_at = pg_catalog.clock_timestamp() + interval '60 seconds',
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE token_hash = p_token_hash
+    AND owner_id = p_owner_id
+    AND generation = p_generation
+    AND state = 'in_flight'
+    AND lease_until > pg_catalog.clock_timestamp();
+
+  RETURN jsonb_build_object('updated', FOUND, 'revoked', true);
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.complete_consumer_refresh_slot(text, text, uuid, uuid, text, boolean) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.complete_consumer_refresh_slot(text, text, uuid, uuid, text, boolean) TO service_role;
+REVOKE ALL ON FUNCTION public.complete_consumer_refresh_slot(text, text, bigint, uuid, uuid, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_consumer_refresh_slot(text, text, bigint, uuid, uuid, text, boolean) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.find_public_order_replay(
   p_tenant_id uuid,

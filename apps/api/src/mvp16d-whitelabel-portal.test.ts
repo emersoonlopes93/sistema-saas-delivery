@@ -7,6 +7,7 @@ import {
   ConflictException,
   ForbiddenException,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { consumerAddressInputSchema, storeBrandingUpdateSchema } from '@saas/contracts';
@@ -909,10 +910,10 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
       }
       return queryChain({ data: null, error: null });
     },
-    rpc: async (fn: string) => {
-      if (fn === 'revoke_consumer_sessions_atomic') {
+    rpc: async (fn: string, args?: any) => {
+      if (fn === 'prepare_consumer_password_change') {
         revokedAtomicCalls += 1;
-        return { data: { revoked: true }, error: null };
+        return { data: { authorized: !args?.p_use_recovery }, error: null };
       }
       return { data: null, error: null };
     },
@@ -1019,7 +1020,7 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
   assert.equal(recovered.authDeleted, true);
   assert.equal(confirmedDeleted, true);
 
-  // 5) verifyCallback recovery correlation: accepts GoTrue v2 OTP matching recent recovery_sent_at, rejects password AMR & stale OTP
+  // 5) verifyCallback recovery authorization: rejects ordinary OTP even with recovery_sent_at, accepts GoTrue recovery verifyOtp & recovery AMR
   const nowSec = Math.floor(Date.now() / 1000);
   const recoverySentAt = new Date((nowSec - 10) * 1000).toISOString();
   const makeAmrJwt = (sub: string, sessionId: string, amr: { method: string; timestamp: number }[]) =>
@@ -1028,11 +1029,46 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
     ).toString('base64url')}.sig`;
 
   let recordedRecoveryCalls = 0;
+  let partialRecovered = false;
+  let consumerRowExists = true;
   const recoveryAdmin = {
     from: (table: string) =>
       table === 'consumer_accounts'
         ? queryChain({
-            data: {
+            data: consumerRowExists
+              ? {
+                  id: 'ca-rec',
+                  auth_user_id: 'u-rec',
+                  full_name: 'Maria Rec',
+                  email: 'rec@test.local',
+                  phone: null,
+                  phone_verified: false,
+                  email_verified: true,
+                  marketing_opt_in: false,
+                  whatsapp_opt_in: false,
+                  push_opt_in: false,
+                  privacy_accepted_at: recoverySentAt,
+                  created_at: recoverySentAt,
+                  status: 'active',
+                  anonymized_at: null,
+                }
+              : null,
+            error: null,
+          })
+        : queryChain({ data: null, error: null }),
+    rpc: async (fn: string) => {
+      if (fn === 'has_operational_or_platform_identity') return { data: false, error: null };
+      if (fn === 'is_consumer_session_active') return { data: true, error: null };
+      if (fn === 'record_consumer_recovery_authorization') {
+        recordedRecoveryCalls += 1;
+        return { data: { authorized: true }, error: null };
+      }
+      if (fn === 'register_consumer_account_atomic') {
+        partialRecovered = true;
+        return {
+          data: {
+            outcome: 'created',
+            consumer: {
               id: 'ca-rec',
               auth_user_id: 'u-rec',
               full_name: 'Maria Rec',
@@ -1045,18 +1081,10 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
               push_opt_in: false,
               privacy_accepted_at: recoverySentAt,
               created_at: recoverySentAt,
-              status: 'active',
-              anonymized_at: null,
             },
-            error: null,
-          })
-        : queryChain({ data: null, error: null }),
-    rpc: async (fn: string) => {
-      if (fn === 'has_operational_or_platform_identity') return { data: false, error: null };
-      if (fn === 'is_consumer_session_active') return { data: true, error: null };
-      if (fn === 'record_consumer_recovery_authorization') {
-        recordedRecoveryCalls += 1;
-        return { data: { authorized: true }, error: null };
+          },
+          error: null,
+        };
       }
       return { data: null, error: null };
     },
@@ -1077,6 +1105,13 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
       }),
       createStatelessAnonClient: () => ({
         auth: {
+          verifyOtp: async ({ type }: any) => ({
+            data: {
+              user: { id: 'u-rec', email: 'rec@test.local', email_confirmed_at: recoverySentAt },
+              session: { access_token: nextAnonJwt, refresh_token: 'rt-otp' },
+            },
+            error: type === 'recovery' ? null : { message: 'invalid_type' },
+          }),
           refreshSession: async () => ({
             data: { user: { id: 'u-rec', email_confirmed_at: recoverySentAt }, session: { access_token: nextAnonJwt, refresh_token: 'rt-new' } },
             error: null,
@@ -1087,29 +1122,130 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
     } as never,
     { get: (k: string) => (k === 'SUPABASE_SECRET_KEY' ? 'test-secret' : '') } as never,
   );
-  const okRec = await recSvc.verifyCallback({
+  // Ordinary OTP with recovery_sent_at + type='recovery' MUST NOT grant recovery authorization
+  const ordinaryOtp = await recSvc.verifyCallback({
     accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec }]),
     refreshToken: 'rt-1',
     type: 'recovery',
   });
-  assert.equal(okRec.isRecovery, true);
+  assert.equal(ordinaryOtp.isRecovery, false);
+  assert.equal(recordedRecoveryCalls, 0);
+
+  // Server-side GoTrue verifyOtp({ token_hash, type: 'recovery' }) DOES authorize recovery
+  const verifiedTokenHashRec = await recSvc.verifyCallback({
+    tokenHash: 'recovery-token-hash-123456',
+    type: 'recovery',
+  });
+  assert.equal(verifiedTokenHashRec.isRecovery, true);
   assert.equal(recordedRecoveryCalls, 1);
 
-  nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'password', timestamp: nowSec }]);
-  const spoofPwd = await recSvc.verifyCallback({
-    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'password', timestamp: nowSec }]),
+  // Partial signup recovery: missing consumer_accounts row is recovered idempotently without calling deleteUser
+  consumerRowExists = false;
+  nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'recovery', timestamp: nowSec }]);
+  const recoveredViaCallback = await recSvc.verifyCallback({
+    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'recovery', timestamp: nowSec }]),
     refreshToken: 'rt-1',
     type: 'recovery',
   });
-  assert.equal(spoofPwd.isRecovery, false);
-  assert.equal(recordedRecoveryCalls, 1);
+  assert.equal(partialRecovered, true);
+  assert.equal(recoveredViaCallback.consumer.id, 'ca-rec');
 
-  nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec - 120 }]);
-  const staleOtp = await recSvc.verifyCallback({
-    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec - 120 }]),
-    refreshToken: 'rt-1',
-    type: 'recovery',
-  });
-  assert.equal(staleOtp.isRecovery, false);
-  assert.equal(recordedRecoveryCalls, 1);
+  // 6) Refresh lease fencing: updated=false and ambiguous action MUST reject without emitting tokens; register failure never calls deleteUser
+  const leaseFencedAdmin = {
+    from: () => queryChain({ data: null, error: null }),
+    rpc: async (fn: string) => {
+      if (fn === 'claim_consumer_refresh_slot') return { data: { action: 'acquired', generation: 1 }, error: null };
+      if (fn === 'has_operational_or_platform_identity') return { data: false, error: null };
+      if (fn === 'is_consumer_session_active') return { data: true, error: null };
+      if (fn === 'complete_consumer_refresh_slot') return { data: { updated: false, revoked: false }, error: null };
+      return { data: null, error: null };
+    },
+  };
+  const leaseSvc = new ConsumerAuthService(
+    {
+      createStatelessAnonClient: () => ({
+        auth: {
+          refreshSession: async () => ({
+            data: { user: { id: 'u-1', email_confirmed_at: recoverySentAt }, session: { access_token: makeJwt('u-1', sid1), refresh_token: 'rt-rot' } },
+            error: null,
+          }),
+        },
+      }),
+      getAdminClient: () => leaseFencedAdmin,
+    } as never,
+    { get: (k: string) => (k === 'SUPABASE_SECRET_KEY' ? 'test-secret' : '') } as never,
+  );
+  // Load consumer_accounts for loadVerifiedActiveConsumer
+  leaseFencedAdmin.from = (table?: string) =>
+    table === 'consumer_accounts'
+      ? queryChain({
+          data: {
+            id: 'ca-1',
+            auth_user_id: 'u-1',
+            full_name: 'C',
+            email: 'c@test.local',
+            phone: null,
+            phone_verified: false,
+            email_verified: true,
+            marketing_opt_in: false,
+            whatsapp_opt_in: false,
+            push_opt_in: false,
+            privacy_accepted_at: recoverySentAt,
+            created_at: recoverySentAt,
+            status: 'active',
+            anonymized_at: null,
+          },
+          error: null,
+        })
+      : queryChain({ data: null, error: null });
+  await assert.rejects(() => leaseSvc.refresh({ refreshToken: 'refresh-token-12345' }), UnauthorizedException);
+
+  let deleteUserCalled = 0;
+  let refreshSessionCalledOnAmbiguous = 0;
+  const ambiguousSvc = new ConsumerAuthService(
+    {
+      createStatelessAnonClient: () => ({
+        auth: {
+          signUp: async () => ({ data: { user: { id: 'u-recent', created_at: new Date().toISOString() }, session: null }, error: null }),
+          refreshSession: async () => {
+            refreshSessionCalledOnAmbiguous += 1;
+            return { data: null, error: { message: 'should_not_run' } };
+          },
+        },
+      }),
+      getAdminClient: () => ({
+        from: () => queryChain({ data: null, error: null }),
+        rpc: async (fn: string) => {
+          if (fn === 'claim_consumer_refresh_slot') return { data: { action: 'ambiguous', generation: 1 }, error: null };
+          if (fn === 'has_operational_or_platform_identity') return { data: false, error: null };
+          return { data: null, error: { message: 'db_transient_failure' } };
+        },
+        auth: {
+          admin: {
+            deleteUser: async () => {
+              deleteUserCalled += 1;
+              return { data: {}, error: null };
+            },
+          },
+        },
+      }),
+    } as never,
+    { get: (k: string) => (k === 'SUPABASE_SECRET_KEY' ? 'test-secret' : '') } as never,
+  );
+  await assert.rejects(() => ambiguousSvc.refresh({ refreshToken: 'refresh-token-12345' }), UnauthorizedException);
+  assert.equal(refreshSessionCalledOnAmbiguous, 0);
+  await assert.rejects(
+    () =>
+      ambiguousSvc.register({
+        fullName: 'Recent User',
+        email: 'recent@test.local',
+        password: 'Password!123',
+        acceptPrivacy: true,
+        marketingOptIn: false,
+        whatsappOptIn: false,
+        pushOptIn: false,
+      }),
+    ServiceUnavailableException,
+  );
+  assert.equal(deleteUserCalled, 0, 'register persistence failure must NEVER delete GoTrue user');
 });

@@ -136,6 +136,7 @@ export const consumerLoginSchema = z
   .object({
     email: z.string().trim().toLowerCase().email('E-mail inválido').max(254),
     password: z.string().min(1, 'Senha obrigatória').max(128),
+    jarId: z.string().uuid().optional(),
   })
   .strict();
 export type ConsumerLoginInput = z.infer<typeof consumerLoginSchema>;
@@ -151,9 +152,19 @@ export type ConsumerForgotPasswordInput = z.infer<typeof consumerForgotPasswordS
 export const consumerRefreshSchema = z
   .object({
     refreshToken: z.string().trim().min(10, 'Refresh token inválido').max(4096),
+    jarId: z.string().uuid().optional(),
+    jarGen: z.number().int().min(1).optional(),
   })
   .strict();
 export type ConsumerRefreshInput = z.infer<typeof consumerRefreshSchema>;
+
+export const consumerJarCheckSchema = z
+  .object({
+    jarId: z.string().uuid(),
+    jarGen: z.number().int().min(1),
+  })
+  .strict();
+export type ConsumerJarCheckInput = z.infer<typeof consumerJarCheckSchema>;
 
 export const consumerVerifyCallbackSchema = z
   .object({
@@ -162,6 +173,7 @@ export const consumerVerifyCallbackSchema = z
     accessToken: z.string().trim().min(20).max(8192).optional(),
     refreshToken: z.string().trim().min(10).max(4096).optional(),
     type: z.enum(['signup', 'recovery', 'email', 'magiclink']).optional(),
+    jarId: z.string().uuid().optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
@@ -185,6 +197,7 @@ export const consumerUpdatePasswordSchema = z
       .min(1, 'Senha atual obrigatória')
       .max(128, 'Senha muito longa')
       .optional(),
+    jarId: z.string().uuid().optional(),
   })
   .strict();
 export type ConsumerUpdatePasswordInput = z.infer<typeof consumerUpdatePasswordSchema>;
@@ -192,6 +205,7 @@ export type ConsumerUpdatePasswordInput = z.infer<typeof consumerUpdatePasswordS
 export const consumerLogoutSchema = z
   .object({
     scope: z.enum(['local', 'global']).optional().default('local'),
+    jarId: z.string().uuid().optional(),
   })
   .strict();
 export type ConsumerLogoutInput = z.infer<typeof consumerLogoutSchema>;
