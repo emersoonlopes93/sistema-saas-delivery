@@ -117,6 +117,8 @@ CREATE TABLE IF NOT EXISTS public.consumer_accounts (
   privacy_accepted_at timestamptz NULL,
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'deleted')),
   session_revoked_after timestamptz NULL,
+  recovery_session_id uuid NULL,
+  recovery_authorized_until timestamptz NULL,
   deactivated_at timestamptz NULL,
   anonymized_at timestamptz NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -134,6 +136,87 @@ CREATE OR REPLACE TRIGGER trigger_consumer_accounts_updated_at
 ALTER TABLE public.consumer_accounts ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.consumer_accounts FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.consumer_accounts TO service_role;
+
+-- Classificação durável de identidades (sobrevive a falhas parciais e à remoção em auth.users)
+CREATE TABLE IF NOT EXISTS public.identity_classifications (
+  auth_user_id uuid PRIMARY KEY,
+  identity_kind text NOT NULL CHECK (identity_kind IN ('consumer', 'operational', 'platform')),
+  consumer_account_id uuid NULL REFERENCES public.consumer_accounts(id) ON DELETE RESTRICT,
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending_deletion', 'deleted')),
+  auth_deleted_at timestamptz NULL,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+
+CREATE INDEX IF NOT EXISTS identity_classifications_consumer_idx
+  ON public.identity_classifications (consumer_account_id)
+  WHERE consumer_account_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS identity_classifications_kind_status_idx
+  ON public.identity_classifications (identity_kind, status);
+
+CREATE OR REPLACE TRIGGER trigger_identity_classifications_updated_at
+  BEFORE UPDATE ON public.identity_classifications
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.identity_classifications ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.identity_classifications FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.identity_classifications TO service_role;
+
+INSERT INTO public.identity_classifications (auth_user_id, identity_kind, status)
+SELECT pu.user_id, 'platform', CASE WHEN pu.status = 'revoked' THEN 'deleted' ELSE 'active' END
+FROM public.platform_users pu
+ON CONFLICT (auth_user_id) DO NOTHING;
+
+INSERT INTO public.identity_classifications (auth_user_id, identity_kind, status)
+SELECT u.user_id, 'operational', 'active'
+FROM (
+  SELECT user_id FROM public.tenant_memberships
+  UNION
+  SELECT user_id FROM public.store_memberships
+) u
+ON CONFLICT (auth_user_id) DO NOTHING;
+
+-- Revogação durável de sessões locais em public.* (independe de permissão UPDATE em auth.*)
+CREATE TABLE IF NOT EXISTS public.consumer_revoked_sessions (
+  session_id uuid PRIMARY KEY,
+  auth_user_id uuid NOT NULL,
+  reason text NOT NULL DEFAULT 'logout_local',
+  revoked_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+
+CREATE INDEX IF NOT EXISTS consumer_revoked_sessions_user_idx
+  ON public.consumer_revoked_sessions (auth_user_id, revoked_at DESC);
+
+ALTER TABLE public.consumer_revoked_sessions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.consumer_revoked_sessions FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.consumer_revoked_sessions TO service_role;
+
+-- Coordenação stateless de refresh concorrente entre abas/instâncias serverless
+CREATE TABLE IF NOT EXISTS public.consumer_refresh_grace (
+  token_hash text PRIMARY KEY,
+  owner_id text NOT NULL,
+  auth_user_id uuid NULL,
+  auth_session_id uuid NULL,
+  state text NOT NULL CHECK (state IN ('in_flight', 'completed', 'revoked')),
+  lease_until timestamptz NOT NULL,
+  encrypted_payload text NULL,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+
+CREATE INDEX IF NOT EXISTS consumer_refresh_grace_user_idx
+  ON public.consumer_refresh_grace (auth_user_id, expires_at)
+  WHERE auth_user_id IS NOT NULL;
+
+CREATE OR REPLACE TRIGGER trigger_consumer_refresh_grace_updated_at
+  BEFORE UPDATE ON public.consumer_refresh_grace
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.consumer_refresh_grace ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.consumer_refresh_grace FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.consumer_refresh_grace TO service_role;
 
 -- ============================================================================
 -- 4. Endereços salvos do consumidor
@@ -305,7 +388,7 @@ CREATE INDEX IF NOT EXISTS orders_consumer_store_created_idx
 --    Não confia em user_metadata/raw_user_meta_data como autoridade de segurança.
 -- ============================================================================
 
--- 9.1 Elegibilidade operacional: bloqueia qualquer identidade cadastrada como consumidor
+-- 9.1 Elegibilidade operacional: bloqueia qualquer identidade classificada ou cadastrada como consumidor
 CREATE OR REPLACE FUNCTION public.is_operational_user_eligible(
   p_auth_user_id uuid
 ) RETURNS boolean
@@ -322,10 +405,18 @@ BEGIN
     RETURN false;
   END IF;
 
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.consumer_accounts ca
-    WHERE ca.auth_user_id = p_auth_user_id
+  SELECT (
+    EXISTS (
+      SELECT 1
+      FROM public.consumer_accounts ca
+      WHERE ca.auth_user_id = p_auth_user_id
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM public.identity_classifications ic
+      WHERE ic.auth_user_id = p_auth_user_id
+        AND ic.identity_kind = 'consumer'
+    )
   ) INTO v_is_consumer;
 
   IF v_is_consumer THEN
@@ -357,7 +448,7 @@ $$;
 REVOKE ALL ON FUNCTION public.is_operational_user_eligible(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.is_operational_user_eligible(uuid) TO service_role;
 
--- 9.2 Proteção adicional na RPC histórica complete_onboarding (impede onboarding por consumidor ou platform_user)
+-- 9.2 Proteção adicional na RPC histórica complete_onboarding (lock + classificação durável)
 CREATE OR REPLACE FUNCTION public.complete_onboarding(payload jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -370,9 +461,28 @@ DECLARE
   existing_role text;
   v_is_consumer boolean := false;
   v_is_platform boolean := false;
+  v_existing_kind text;
+  v_result jsonb;
 BEGIN
   IF caller_id IS NULL OR auth.jwt() ->> 'email' IS NULL THEN
     RAISE EXCEPTION 'authenticated user required' USING ERRCODE = '42501';
+  END IF;
+
+  IF requested_slug IS NULL OR requested_slug !~ '^[a-z0-9-]{2,}$' THEN
+    RAISE EXCEPTION 'invalid onboarding payload' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('identity:' || caller_id::text, 0));
+
+  SELECT ic.identity_kind INTO v_existing_kind
+  FROM public.identity_classifications ic
+  WHERE ic.auth_user_id = caller_id;
+
+  IF v_existing_kind = 'consumer' THEN
+    RAISE EXCEPTION 'consumer_cannot_onboard' USING ERRCODE = '42501';
+  END IF;
+  IF v_existing_kind = 'platform' THEN
+    RAISE EXCEPTION 'platform_user_cannot_onboard' USING ERRCODE = '42501';
   END IF;
 
   SELECT EXISTS (
@@ -394,10 +504,6 @@ BEGIN
     RAISE EXCEPTION 'platform_user_cannot_onboard' USING ERRCODE = '42501';
   END IF;
 
-  IF requested_slug IS NULL OR requested_slug !~ '^[a-z0-9-]{2,}$' THEN
-    RAISE EXCEPTION 'invalid onboarding payload' USING ERRCODE = '22023';
-  END IF;
-
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(caller_id::text || ':' || requested_slug, 0));
   SELECT r.code INTO existing_role
   FROM public.tenants AS t
@@ -407,14 +513,21 @@ BEGIN
   IF existing_role IS NOT NULL AND existing_role <> 'owner' THEN
     RAISE EXCEPTION 'tenant already exists' USING ERRCODE = '23505';
   END IF;
-  RETURN public.complete_onboarding_unchecked(payload);
+
+  v_result := public.complete_onboarding_unchecked(payload);
+
+  INSERT INTO public.identity_classifications (auth_user_id, identity_kind, status)
+  VALUES (caller_id, 'operational', 'active')
+  ON CONFLICT (auth_user_id) DO NOTHING;
+
+  RETURN v_result;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.complete_onboarding(jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.complete_onboarding(jsonb) TO authenticated, service_role;
 
--- 9.3 Proteção adicional em accept_team_invitation (bloqueia conta consumer ou platform_users)
+-- 9.3 Proteção adicional em accept_team_invitation (serializa por identidade + classificação durável)
 CREATE OR REPLACE FUNCTION public.accept_team_invitation(
     p_token_hash TEXT,
     p_user_id UUID,
@@ -434,16 +547,23 @@ DECLARE
     v_clean_email TEXT := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_user_email, '')));
     v_fallback_name TEXT := pg_catalog.split_part(v_clean_email, '@', 1);
     v_resolved_name TEXT := COALESCE(NULLIF(pg_catalog.btrim(p_user_full_name), ''), NULLIF(v_fallback_name, ''), 'Colaborador');
+    v_existing_kind TEXT;
 BEGIN
     IF p_token_hash IS NULL OR pg_catalog.length(p_token_hash) < 32 OR p_user_id IS NULL OR v_clean_email = '' THEN
         RETURN jsonb_build_object('accepted', false, 'reason', 'invalid_input');
     END IF;
 
-    IF EXISTS (SELECT 1 FROM public.consumer_accounts ca WHERE ca.auth_user_id = p_user_id) THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('identity:' || p_user_id::text, 0));
+
+    SELECT ic.identity_kind INTO v_existing_kind
+    FROM public.identity_classifications ic
+    WHERE ic.auth_user_id = p_user_id;
+
+    IF v_existing_kind = 'consumer' OR EXISTS (SELECT 1 FROM public.consumer_accounts ca WHERE ca.auth_user_id = p_user_id) THEN
         RETURN jsonb_build_object('accepted', false, 'reason', 'consumer_identity_isolated');
     END IF;
 
-    IF EXISTS (SELECT 1 FROM public.platform_users pu WHERE pu.user_id = p_user_id AND pu.status <> 'revoked') THEN
+    IF v_existing_kind = 'platform' OR EXISTS (SELECT 1 FROM public.platform_users pu WHERE pu.user_id = p_user_id AND pu.status <> 'revoked') THEN
         RETURN jsonb_build_object('accepted', false, 'reason', 'platform_identity_isolated');
     END IF;
 
@@ -492,6 +612,10 @@ BEGIN
     IF v_role.code NOT IN ('owner', 'admin') AND pg_catalog.cardinality(v_valid_store_ids) = 0 THEN
         RETURN jsonb_build_object('accepted', false, 'reason', 'stores_required');
     END IF;
+
+    INSERT INTO public.identity_classifications (auth_user_id, identity_kind, status)
+    VALUES (p_user_id, 'operational', 'active')
+    ON CONFLICT (auth_user_id) DO NOTHING;
 
     INSERT INTO public.profiles (id, email, full_name)
     VALUES (p_user_id, v_clean_email, v_resolved_name)
@@ -569,6 +693,23 @@ BEGIN
     AND ca.anonymized_at IS NULL;
 
   IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.identity_classifications ic
+    WHERE ic.auth_user_id = p_auth_user_id
+      AND (ic.identity_kind <> 'consumer' OR ic.status <> 'active')
+  ) THEN
+    RETURN false;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.consumer_revoked_sessions crs
+    WHERE crs.session_id = p_auth_session_id
+  ) THEN
     RETURN false;
   END IF;
 
@@ -653,7 +794,7 @@ $$;
 REVOKE ALL ON FUNCTION public.is_consumer_session_active(uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.is_consumer_session_active(uuid, uuid) TO service_role;
 
--- 9.5 Desativação / exclusão segura com anonimização e preservação do histórico
+-- 9.5 Desativação / exclusão segura com classificação durável e preservação do histórico
 CREATE OR REPLACE FUNCTION public.deactivate_or_delete_consumer_account(
   p_consumer_account_id uuid,
   p_anonymize boolean DEFAULT true
@@ -664,6 +805,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_consumer public.consumer_accounts%ROWTYPE;
+  v_original_auth_user_id uuid;
 BEGIN
   IF p_consumer_account_id IS NULL THEN
     RAISE EXCEPTION 'invalid_consumer_account' USING ERRCODE = 'P0001';
@@ -678,9 +820,26 @@ BEGIN
     RAISE EXCEPTION 'consumer_not_found' USING ERRCODE = 'P0001';
   END IF;
 
+  v_original_auth_user_id := v_consumer.auth_user_id;
+
   IF p_anonymize THEN
     DELETE FROM public.consumer_addresses WHERE consumer_account_id = p_consumer_account_id;
     DELETE FROM public.consumer_favorites WHERE consumer_account_id = p_consumer_account_id;
+
+    IF v_original_auth_user_id IS NOT NULL THEN
+      PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('identity:' || v_original_auth_user_id::text, 0));
+      INSERT INTO public.identity_classifications (auth_user_id, identity_kind, consumer_account_id, status)
+      VALUES (v_original_auth_user_id, 'consumer', p_consumer_account_id, 'pending_deletion')
+      ON CONFLICT (auth_user_id) DO UPDATE
+        SET identity_kind = 'consumer',
+            consumer_account_id = p_consumer_account_id,
+            status = CASE WHEN public.identity_classifications.status = 'deleted' THEN 'deleted' ELSE 'pending_deletion' END,
+            updated_at = pg_catalog.clock_timestamp();
+
+      UPDATE public.consumer_refresh_grace
+      SET state = 'revoked', encrypted_payload = NULL, updated_at = pg_catalog.clock_timestamp()
+      WHERE auth_user_id = v_original_auth_user_id;
+    END IF;
 
     UPDATE public.consumer_accounts
     SET
@@ -694,32 +853,41 @@ BEGIN
       marketing_opt_in = false,
       whatsapp_opt_in = false,
       push_opt_in = false,
-      deactivated_at = COALESCE(deactivated_at, pg_catalog.now()),
-      anonymized_at = COALESCE(anonymized_at, pg_catalog.now()),
-      session_revoked_after = pg_catalog.now(),
-      updated_at = pg_catalog.now()
+      recovery_session_id = NULL,
+      recovery_authorized_until = NULL,
+      deactivated_at = COALESCE(deactivated_at, pg_catalog.clock_timestamp()),
+      anonymized_at = COALESCE(anonymized_at, pg_catalog.clock_timestamp()),
+      session_revoked_after = pg_catalog.clock_timestamp(),
+      updated_at = pg_catalog.clock_timestamp()
     WHERE id = p_consumer_account_id;
 
-    -- Mantém consumer_account_id preservado (evita colisão no índice parcial de guests)
-    -- e anonimiza identificação direta em public.customers preservando referências financeiras/históricas.
     UPDATE public.customers
     SET
       name = 'Consumidor removido',
       phone = '00000000000',
-      updated_at = pg_catalog.now()
+      updated_at = pg_catalog.clock_timestamp()
     WHERE consumer_account_id = p_consumer_account_id;
   ELSE
+    IF v_original_auth_user_id IS NOT NULL THEN
+      UPDATE public.consumer_refresh_grace
+      SET state = 'revoked', encrypted_payload = NULL, updated_at = pg_catalog.clock_timestamp()
+      WHERE auth_user_id = v_original_auth_user_id;
+    END IF;
+
     UPDATE public.consumer_accounts
     SET
       status = 'suspended',
-      deactivated_at = COALESCE(deactivated_at, pg_catalog.now()),
-      session_revoked_after = pg_catalog.now(),
-      updated_at = pg_catalog.now()
+      recovery_session_id = NULL,
+      recovery_authorized_until = NULL,
+      deactivated_at = COALESCE(deactivated_at, pg_catalog.clock_timestamp()),
+      session_revoked_after = pg_catalog.clock_timestamp(),
+      updated_at = pg_catalog.clock_timestamp()
     WHERE id = p_consumer_account_id;
   END IF;
 
   RETURN jsonb_build_object(
     'consumerAccountId', p_consumer_account_id,
+    'authUserId', v_original_auth_user_id,
     'anonymized', p_anonymize,
     'status', CASE WHEN p_anonymize THEN 'deleted' ELSE 'suspended' END
   );
@@ -2491,5 +2659,402 @@ BEGIN
   RETURN jsonb_build_object('reversed', true, 'orderId', p_order_id);
 END;
 $$;
+
+-- ============================================================================
+-- 11. Ciclo de vida atômico de identidade, revogação durável, refresh distribuído
+--     e replay idempotente pré-check sem mutações
+-- ============================================================================
+
+CREATE OR REPLACE FUNCTION public.register_consumer_account_atomic(
+  p_auth_user_id uuid,
+  p_full_name text,
+  p_email text,
+  p_phone text DEFAULT NULL,
+  p_email_verified boolean DEFAULT false,
+  p_marketing_opt_in boolean DEFAULT false,
+  p_whatsapp_opt_in boolean DEFAULT false,
+  p_push_opt_in boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing_kind text;
+  v_consumer public.consumer_accounts%ROWTYPE;
+BEGIN
+  IF p_auth_user_id IS NULL OR NULLIF(pg_catalog.btrim(COALESCE(p_email, '')), '') IS NULL THEN
+    RAISE EXCEPTION 'invalid_consumer_registration' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('identity:' || p_auth_user_id::text, 0));
+
+  SELECT ic.identity_kind INTO v_existing_kind
+  FROM public.identity_classifications ic
+  WHERE ic.auth_user_id = p_auth_user_id;
+
+  IF v_existing_kind IN ('operational', 'platform')
+     OR EXISTS (SELECT 1 FROM public.platform_users pu WHERE pu.user_id = p_auth_user_id AND pu.status <> 'revoked')
+     OR EXISTS (SELECT 1 FROM public.tenant_memberships tm WHERE tm.user_id = p_auth_user_id)
+     OR EXISTS (SELECT 1 FROM public.store_memberships sm WHERE sm.user_id = p_auth_user_id)
+     OR EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = p_auth_user_id) THEN
+    RETURN jsonb_build_object('outcome', 'conflict_operational');
+  END IF;
+
+  SELECT * INTO v_consumer
+  FROM public.consumer_accounts ca
+  WHERE ca.auth_user_id = p_auth_user_id
+  FOR UPDATE;
+
+  IF FOUND THEN
+    INSERT INTO public.identity_classifications (auth_user_id, identity_kind, consumer_account_id, status)
+    VALUES (p_auth_user_id, 'consumer', v_consumer.id, CASE WHEN v_consumer.status = 'deleted' THEN 'pending_deletion' ELSE 'active' END)
+    ON CONFLICT (auth_user_id) DO NOTHING;
+    RETURN jsonb_build_object('outcome', 'existing', 'consumer', pg_catalog.to_jsonb(v_consumer));
+  END IF;
+
+  IF v_existing_kind = 'consumer' THEN
+    -- Caso conta já tenha sido anonimizada/excluída antes da exclusão no GoTrue, não recria acesso.
+    IF EXISTS (
+      SELECT 1 FROM public.identity_classifications ic
+      WHERE ic.auth_user_id = p_auth_user_id AND ic.status IN ('pending_deletion', 'deleted')
+    ) THEN
+      RETURN jsonb_build_object('outcome', 'conflict_operational');
+    END IF;
+  END IF;
+
+  INSERT INTO public.consumer_accounts (
+    auth_user_id,
+    full_name,
+    email,
+    phone,
+    email_verified,
+    marketing_opt_in,
+    whatsapp_opt_in,
+    push_opt_in,
+    privacy_accepted_at,
+    status
+  ) VALUES (
+    p_auth_user_id,
+    pg_catalog.btrim(p_full_name),
+    pg_catalog.lower(pg_catalog.btrim(p_email)),
+    NULLIF(pg_catalog.btrim(COALESCE(p_phone, '')), ''),
+    COALESCE(p_email_verified, false),
+    COALESCE(p_marketing_opt_in, false),
+    COALESCE(p_whatsapp_opt_in, false),
+    COALESCE(p_push_opt_in, false),
+    pg_catalog.clock_timestamp(),
+    'active'
+  )
+  RETURNING * INTO v_consumer;
+
+  INSERT INTO public.identity_classifications (auth_user_id, identity_kind, consumer_account_id, status)
+  VALUES (p_auth_user_id, 'consumer', v_consumer.id, 'active')
+  ON CONFLICT (auth_user_id) DO UPDATE
+    SET consumer_account_id = v_consumer.id,
+        status = 'active',
+        updated_at = pg_catalog.clock_timestamp();
+
+  RETURN jsonb_build_object('outcome', 'created', 'consumer', pg_catalog.to_jsonb(v_consumer));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.register_consumer_account_atomic(uuid, text, text, text, boolean, boolean, boolean, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.register_consumer_account_atomic(uuid, text, text, text, boolean, boolean, boolean, boolean) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.confirm_consumer_auth_deleted(
+  p_auth_user_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF p_auth_user_id IS NULL THEN
+    RETURN jsonb_build_object('confirmed', false);
+  END IF;
+
+  UPDATE public.identity_classifications
+  SET status = 'deleted',
+      auth_deleted_at = COALESCE(auth_deleted_at, pg_catalog.clock_timestamp()),
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE auth_user_id = p_auth_user_id
+    AND identity_kind = 'consumer';
+
+  RETURN jsonb_build_object('confirmed', FOUND);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.confirm_consumer_auth_deleted(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.confirm_consumer_auth_deleted(uuid) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.revoke_consumer_sessions_atomic(
+  p_auth_user_id uuid,
+  p_session_id uuid DEFAULT NULL,
+  p_scope text DEFAULT 'local',
+  p_reason text DEFAULT 'logout'
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_scope text := CASE WHEN p_scope = 'global' THEN 'global' ELSE 'local' END;
+BEGIN
+  IF p_auth_user_id IS NULL THEN
+    RAISE EXCEPTION 'invalid_auth_user_id' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_session_id IS NOT NULL THEN
+    INSERT INTO public.consumer_revoked_sessions (session_id, auth_user_id, reason, revoked_at)
+    VALUES (p_session_id, p_auth_user_id, COALESCE(NULLIF(pg_catalog.btrim(p_reason), ''), 'logout_' || v_scope), pg_catalog.clock_timestamp())
+    ON CONFLICT (session_id) DO NOTHING;
+
+    UPDATE public.consumer_refresh_grace
+    SET state = 'revoked', encrypted_payload = NULL, updated_at = pg_catalog.clock_timestamp()
+    WHERE auth_user_id = p_auth_user_id AND auth_session_id = p_session_id;
+  END IF;
+
+  IF v_scope = 'global' THEN
+    UPDATE public.consumer_accounts
+    SET session_revoked_after = pg_catalog.clock_timestamp(),
+        recovery_session_id = NULL,
+        recovery_authorized_until = NULL,
+        updated_at = pg_catalog.clock_timestamp()
+    WHERE auth_user_id = p_auth_user_id;
+
+    UPDATE public.consumer_refresh_grace
+    SET state = 'revoked', encrypted_payload = NULL, updated_at = pg_catalog.clock_timestamp()
+    WHERE auth_user_id = p_auth_user_id;
+  END IF;
+
+  RETURN jsonb_build_object('revoked', true, 'scope', v_scope);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.revoke_consumer_sessions_atomic(uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.revoke_consumer_sessions_atomic(uuid, uuid, text, text) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.record_consumer_recovery_authorization(
+  p_auth_user_id uuid,
+  p_session_id uuid,
+  p_ttl_seconds integer DEFAULT 900
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF p_auth_user_id IS NULL OR p_session_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  UPDATE public.consumer_accounts
+  SET recovery_session_id = p_session_id,
+      recovery_authorized_until = pg_catalog.clock_timestamp() + pg_catalog.make_interval(secs => GREATEST(60, LEAST(COALESCE(p_ttl_seconds, 900), 3600))),
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE auth_user_id = p_auth_user_id
+    AND status = 'active'
+    AND anonymized_at IS NULL;
+
+  RETURN FOUND;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.record_consumer_recovery_authorization(uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_consumer_recovery_authorization(uuid, uuid, integer) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.claim_consumer_refresh_slot(
+  p_token_hash text,
+  p_owner_id text
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_row public.consumer_refresh_grace%ROWTYPE;
+BEGIN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' OR NULLIF(pg_catalog.btrim(COALESCE(p_owner_id, '')), '') IS NULL THEN
+    RAISE EXCEPTION 'invalid_refresh_slot' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('cbff_refresh:' || p_token_hash, 0));
+
+  DELETE FROM public.consumer_refresh_grace
+  WHERE expires_at <= pg_catalog.clock_timestamp();
+
+  SELECT * INTO v_row
+  FROM public.consumer_refresh_grace
+  WHERE token_hash = p_token_hash;
+
+  IF FOUND THEN
+    IF v_row.state = 'revoked' THEN
+      RETURN jsonb_build_object('action', 'revoked');
+    END IF;
+    IF v_row.state = 'completed' AND v_row.encrypted_payload IS NOT NULL THEN
+      RETURN jsonb_build_object(
+        'action', 'hit',
+        'encryptedPayload', v_row.encrypted_payload,
+        'authUserId', v_row.auth_user_id,
+        'authSessionId', v_row.auth_session_id
+      );
+    END IF;
+    IF v_row.state = 'in_flight' AND v_row.lease_until > pg_catalog.clock_timestamp() THEN
+      RETURN jsonb_build_object('action', 'wait');
+    END IF;
+  END IF;
+
+  INSERT INTO public.consumer_refresh_grace (
+    token_hash, owner_id, state, lease_until, encrypted_payload, expires_at
+  ) VALUES (
+    p_token_hash,
+    p_owner_id,
+    'in_flight',
+    pg_catalog.clock_timestamp() + interval '10 seconds',
+    NULL,
+    pg_catalog.clock_timestamp() + interval '30 seconds'
+  )
+  ON CONFLICT (token_hash) DO UPDATE
+    SET owner_id = EXCLUDED.owner_id,
+        state = 'in_flight',
+        lease_until = EXCLUDED.lease_until,
+        encrypted_payload = NULL,
+        expires_at = EXCLUDED.expires_at,
+        updated_at = pg_catalog.clock_timestamp();
+
+  RETURN jsonb_build_object('action', 'acquired');
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.claim_consumer_refresh_slot(text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_consumer_refresh_slot(text, text) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.complete_consumer_refresh_slot(
+  p_token_hash text,
+  p_owner_id text,
+  p_auth_user_id uuid DEFAULT NULL,
+  p_auth_session_id uuid DEFAULT NULL,
+  p_encrypted_payload text DEFAULT NULL,
+  p_success boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
+    RETURN jsonb_build_object('updated', false);
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('cbff_refresh:' || p_token_hash, 0));
+
+  IF p_success AND p_encrypted_payload IS NOT NULL AND p_auth_user_id IS NOT NULL AND p_auth_session_id IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1 FROM public.consumer_refresh_grace g
+      WHERE g.token_hash = p_token_hash AND g.state = 'revoked'
+    ) THEN
+      RETURN jsonb_build_object('updated', false, 'revoked', true);
+    END IF;
+
+    UPDATE public.consumer_refresh_grace
+    SET auth_user_id = p_auth_user_id,
+        auth_session_id = p_auth_session_id,
+        state = 'completed',
+        encrypted_payload = p_encrypted_payload,
+        lease_until = pg_catalog.clock_timestamp() + interval '20 seconds',
+        expires_at = pg_catalog.clock_timestamp() + interval '20 seconds',
+        updated_at = pg_catalog.clock_timestamp()
+    WHERE token_hash = p_token_hash
+      AND owner_id = p_owner_id;
+  ELSE
+    UPDATE public.consumer_refresh_grace
+    SET state = 'revoked',
+        encrypted_payload = NULL,
+        expires_at = pg_catalog.clock_timestamp() + interval '15 seconds',
+        updated_at = pg_catalog.clock_timestamp()
+    WHERE token_hash = p_token_hash
+      AND owner_id = p_owner_id;
+  END IF;
+
+  RETURN jsonb_build_object('updated', FOUND, 'revoked', false);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.complete_consumer_refresh_slot(text, text, uuid, uuid, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_consumer_refresh_slot(text, text, uuid, uuid, text, boolean) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.find_public_order_replay(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_idempotency_key uuid,
+  p_request_hash text,
+  p_consumer_account_id uuid DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_consumer public.consumer_accounts%ROWTYPE;
+  v_existing public.orders%ROWTYPE;
+BEGIN
+  IF p_tenant_id IS NULL OR p_store_id IS NULL OR p_idempotency_key IS NULL OR p_request_hash !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'invalid_order_payload' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('order_idem:' || p_tenant_id::text || ':' || p_store_id::text || ':' || p_idempotency_key::text, 0)
+  );
+
+  IF p_consumer_account_id IS NOT NULL THEN
+    SELECT * INTO v_consumer
+    FROM public.consumer_accounts
+    WHERE id = p_consumer_account_id
+      AND status = 'active'
+      AND anonymized_at IS NULL;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'consumer_not_active' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  SELECT * INTO v_existing
+  FROM public.orders
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND idempotency_key = p_idempotency_key;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  IF v_existing.consumer_account_id IS DISTINCT FROM p_consumer_account_id THEN
+    RAISE EXCEPTION 'idempotency_key_reused' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_existing.request_hash <> p_request_hash THEN
+    RAISE EXCEPTION 'idempotency_key_reused' USING ERRCODE = 'P0001';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'id', v_existing.id,
+    'publicToken', v_existing.public_token,
+    'orderNumber', v_existing.order_number,
+    'subtotalCents', v_existing.subtotal_cents,
+    'discountCents', v_existing.discount_cents,
+    'totalCents', v_existing.total_cents,
+    'deliveryFeeCents', v_existing.delivery_fee_cents,
+    'couponCode', v_existing.coupon_code,
+    'cashbackRedeemedCents', v_existing.cashback_redeemed_cents,
+    'pointsRedeemed', v_existing.points_redeemed,
+    'operationalStatus', v_existing.operational_status,
+    'paymentStatus', v_existing.payment_status,
+    'replayed', true
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.find_public_order_replay(uuid, uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.find_public_order_replay(uuid, uuid, uuid, text, uuid) TO service_role;
 
 COMMIT;

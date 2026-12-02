@@ -180,6 +180,11 @@ export const consumerUpdatePasswordSchema = z
       .string()
       .min(8, 'A senha deve ter pelo menos 8 caracteres')
       .max(128, 'Senha muito longa'),
+    currentPassword: z
+      .string()
+      .min(1, 'Senha atual obrigatória')
+      .max(128, 'Senha muito longa')
+      .optional(),
   })
   .strict();
 export type ConsumerUpdatePasswordInput = z.infer<typeof consumerUpdatePasswordSchema>;

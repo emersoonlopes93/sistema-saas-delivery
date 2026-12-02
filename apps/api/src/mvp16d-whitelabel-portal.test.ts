@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -746,4 +748,368 @@ test('MVP-16D OrdersService: public idempotency hash binds authenticated consume
     }).success,
     false,
   );
+});
+
+test('MVP-16D Residual Hardening: retrocompatible guest hash & replay bypass on mutable price/coupon changes', async () => {
+  const normalize = (v: any): any =>
+    Array.isArray(v)
+      ? v.map(normalize)
+      : v && typeof v === 'object'
+        ? Object.keys(v)
+            .sort()
+            .reduce((o: Record<string, unknown>, k) => ({ ...o, [k]: normalize(v[k]) }), {})
+        : v;
+  const legacyFingerprint = (v: unknown) =>
+    createHash('sha256').update(JSON.stringify(normalize(v))).digest('hex');
+
+  const input = {
+    idempotencyKey: '11111111-1111-4111-8111-111111111222',
+    expectedSubtotalCents: 2500,
+    expectedDeliveryFeeCents: 0,
+    customer: { name: 'Visitante Antigo', phone: '11999990000' },
+    fulfillmentType: 'pickup' as const,
+    paymentMethod: 'pix' as const,
+    couponCode: 'PRIMEIRA10',
+    items: [
+      {
+        productId: '33333333-3333-4333-8333-333333333333',
+        variantId: '44444444-4444-4444-8444-444444444444',
+        quantity: 1,
+        selections: [],
+      },
+    ],
+  };
+
+  let createRpcCalled = 0;
+  let replayCallHash = '';
+  const mockDb: any = {
+    from: () => ({
+      select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { pickup_enabled: true }, error: null }) }) }) }),
+    }),
+    rpc: async (fn: string, args: Record<string, any>) => {
+      if (fn === 'find_public_order_replay') {
+        replayCallHash = String(args.p_request_hash ?? '');
+        return {
+          data: {
+            id: 'ord-retro-1',
+            publicToken: 'tok-retro-1',
+            orderNumber: 901,
+            totalCents: 2250,
+            deliveryFeeCents: 0,
+            operationalStatus: 'pending',
+            paymentStatus: 'pending',
+            replayed: true,
+          },
+          error: null,
+        };
+      }
+      createRpcCalled += 1;
+      return { data: null, error: null };
+    },
+  };
+
+  // Catalog intentionally returns changed price (9999) + unavailable + coupon error to prove replay returns before mutable validation!
+  const mockCatalog: any = {
+    get: async () => ({ id: '33333333-3333-4333-8333-333333333333', name: 'Burger' }),
+    variantsForStore: async () => ({ items: [] }),
+    price: async () => ({ baseCents: 9999, extrasCents: 0, totalCents: 9999 }),
+  };
+  const mockMarketing: any = {
+    validateCouponForStore: async () => ({ valid: false, reason: 'Cupom já utilizado' }),
+  };
+  const mockPublicCatalog: any = {
+    resolve: async () => ({
+      tenant: { id: '20000000-0000-4000-8000-000000000001', slug: 'biz' },
+      store: { id: '30000000-0000-4000-8000-000000000001', slug: 's1' },
+    }),
+  };
+
+  const ordersService = new OrdersService(
+    { getAdminClient: () => mockDb } as any,
+    mockCatalog,
+    mockPublicCatalog,
+    new UnconfiguredGeocodingProvider(),
+    undefined,
+    mockMarketing,
+  );
+
+  const replayed = await ordersService.createPublicOrder('biz', 's1', input);
+  assert.equal(replayed.replayed, true);
+  assert.equal(replayed.orderNumber, 901);
+  assert.equal(replayCallHash, legacyFingerprint(input), 'Guest requestHash must stay bit-exact with legacy fingerprint(input)');
+  assert.equal(createRpcCalled, 0, 'Authorized replay must bypass mutable pricing/coupon checks without touching create_public_order');
+});
+
+test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, password update authz & durable deletion retry', async () => {
+  const sid1 = '11111111-1111-4111-8111-111111111111';
+  const sid2 = '22222222-2222-4222-8222-222222222222';
+  const makeJwt = (sub: string, sessionId: string) => {
+    const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    return `${b64({ alg: 'HS256' })}.${b64({ sub, session_id: sessionId, amr: [{ method: 'password' }] })}.sig`;
+  };
+
+  const queryChain = (res: any) => {
+    const c: any = {
+      select: () => c,
+      eq: () => c,
+      neq: () => c,
+      is: () => c,
+      limit: () => c,
+      maybeSingle: async () => res,
+    };
+    return c;
+  };
+
+  // 1) Logout must throw BadGatewayException if GoTrue signOut returns SDK { error }
+  const authAdminErr = {
+    rpc: async () => ({ data: { revoked: true }, error: null }),
+    auth: {
+      admin: {
+        signOut: async () => ({ data: null, error: { message: 'gotrue timeout' } }),
+      },
+    },
+  };
+  const authSvcErr = new ConsumerAuthService(
+    { getAdminClient: () => authAdminErr, createStatelessAnonClient: () => ({ auth: {} }) } as never,
+    { get: (k: string) => (k === 'SUPABASE_SECRET_KEY' ? 'test-secret' : '') } as never,
+  );
+  await assert.rejects(
+    () =>
+      authSvcErr.logout(
+        {
+          id: 'ca-1',
+          authUserId: 'u-1',
+          email: 'c@test.local',
+          fullName: 'C',
+          phone: null,
+          accessToken: makeJwt('u-1', sid1),
+          sessionId: sid1,
+        },
+        { scope: 'global' },
+      ),
+    BadGatewayException,
+  );
+
+  // 2) updatePassword rejects non-recovery session missing currentPassword (403) and wrong currentPassword (401)
+  let revokedAtomicCalls = 0;
+  const authAdminPwd = {
+    from: (t: string) => {
+      if (t === 'consumer_accounts') {
+        return queryChain({
+          data: {
+            id: 'ca-1',
+            email: 'c@test.local',
+            recovery_session_id: null,
+            recovery_authorized_until: null,
+            status: 'active',
+            anonymized_at: null,
+          },
+          error: null,
+        });
+      }
+      return queryChain({ data: null, error: null });
+    },
+    rpc: async (fn: string) => {
+      if (fn === 'revoke_consumer_sessions_atomic') {
+        revokedAtomicCalls += 1;
+        return { data: { revoked: true }, error: null };
+      }
+      return { data: null, error: null };
+    },
+    auth: {
+      admin: {
+        updateUserById: async () => ({ data: { user: { id: 'u-1' } }, error: null }),
+        signOut: async () => ({ data: {}, error: null }),
+      },
+    },
+  };
+  const anonWrongPwd = {
+    auth: {
+      signInWithPassword: async ({ password }: any) =>
+        password === 'ValidOld!123'
+          ? { data: { user: { id: 'u-1' } }, error: null }
+          : { data: { user: null }, error: { message: 'invalid credentials' } },
+    },
+  };
+  const authSvcPwd = new ConsumerAuthService(
+    { getAdminClient: () => authAdminPwd, createStatelessAnonClient: () => anonWrongPwd } as never,
+    { get: (k: string) => (k === 'SUPABASE_SECRET_KEY' ? 'test-secret' : '') } as never,
+  );
+  const ctx = {
+    id: 'ca-1',
+    authUserId: 'u-1',
+    email: 'c@test.local',
+    fullName: 'C',
+    phone: null,
+    accessToken: makeJwt('u-1', sid1),
+    sessionId: sid1,
+  };
+  await assert.rejects(() => authSvcPwd.updatePassword(ctx, { password: 'NewStrong!123' }), ForbiddenException);
+  await assert.rejects(
+    () => authSvcPwd.updatePassword(ctx, { password: 'NewStrong!123', currentPassword: 'Wrong!123' }),
+    UnauthorizedException,
+  );
+  const pwdRes = await authSvcPwd.updatePassword(ctx, { password: 'NewStrong!123', currentPassword: 'ValidOld!123' });
+  assert.equal(pwdRes.sessionsRevoked, true);
+  assert.equal(pwdRes.remoteSignOutConfirmed, true);
+  assert.equal(revokedAtomicCalls, 1);
+
+  // 3) verifyCallback rejects mismatched session_id between accessToken and rotated refreshToken
+  const anonMismatched = {
+    auth: {
+      refreshSession: async () => ({
+        data: { user: { id: 'u-1' }, session: { access_token: makeJwt('u-1', sid2), refresh_token: 'rt-2' } },
+        error: null,
+      }),
+    },
+  };
+  const authSvcVerify = new ConsumerAuthService(
+    {
+      validateUserToken: async () => ({ id: 'u-1', email: 'c@test.local' }),
+      createStatelessAnonClient: () => anonMismatched,
+      getAdminClient: () => authAdminPwd,
+    } as never,
+    { get: (k: string) => (k === 'SUPABASE_SECRET_KEY' ? 'test-secret' : '') } as never,
+  );
+  await assert.rejects(
+    () => authSvcVerify.verifyCallback({ accessToken: makeJwt('u-1', sid1), refreshToken: 'rt-other-session' }),
+    UnauthorizedException,
+  );
+
+  // 4) deactivateAccount surfaces pendingAuthDeletion when deleteUser errors, and retryPendingConsumerAuthDeletion recovers cleanly
+  let deleteShouldFail = true;
+  let confirmedDeleted = false;
+  const portalAdmin = {
+    from: () =>
+      queryChain({
+        data: { auth_user_id: 'u-del-1', identity_kind: 'consumer', status: 'pending_deletion' },
+        error: null,
+      }),
+    rpc: async (fn: string) => {
+      if (fn === 'deactivate_or_delete_consumer_account') {
+        return { data: { consumerAccountId: 'ca-del', authUserId: 'u-del-1', status: 'deleted' }, error: null };
+      }
+      if (fn === 'confirm_consumer_auth_deleted') {
+        confirmedDeleted = true;
+        return { data: { confirmed: true }, error: null };
+      }
+      return { data: null, error: null };
+    },
+    auth: {
+      admin: {
+        signOut: async () => ({ data: {}, error: null }),
+        deleteUser: async () =>
+          deleteShouldFail ? { data: null, error: { message: 'upstream 500', status: 500 } } : { data: {}, error: null },
+      },
+    },
+  };
+  const portalSvc = new ConsumerPortalService(
+    { getAdminClient: () => portalAdmin } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+  );
+  const deactPending = await portalSvc.deactivateAccount('ca-del', 'u-del-1', 'tok', true);
+  assert.equal(deactPending.pendingAuthDeletion, true);
+  assert.equal(deactPending.authDeleted, false);
+  assert.equal(confirmedDeleted, false);
+
+  deleteShouldFail = false;
+  const recovered = await portalSvc.retryPendingConsumerAuthDeletion('u-del-1');
+  assert.equal(recovered.authDeleted, true);
+  assert.equal(confirmedDeleted, true);
+
+  // 5) verifyCallback recovery correlation: accepts GoTrue v2 OTP matching recent recovery_sent_at, rejects password AMR & stale OTP
+  const nowSec = Math.floor(Date.now() / 1000);
+  const recoverySentAt = new Date((nowSec - 10) * 1000).toISOString();
+  const makeAmrJwt = (sub: string, sessionId: string, amr: { method: string; timestamp: number }[]) =>
+    `${Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url')}.${Buffer.from(
+      JSON.stringify({ sub, session_id: sessionId, amr, role: 'authenticated', exp: 9999999999 }),
+    ).toString('base64url')}.sig`;
+
+  let recordedRecoveryCalls = 0;
+  const recoveryAdmin = {
+    from: (table: string) =>
+      table === 'consumer_accounts'
+        ? queryChain({
+            data: {
+              id: 'ca-rec',
+              auth_user_id: 'u-rec',
+              full_name: 'Maria Rec',
+              email: 'rec@test.local',
+              phone: null,
+              phone_verified: false,
+              email_verified: true,
+              marketing_opt_in: false,
+              whatsapp_opt_in: false,
+              push_opt_in: false,
+              privacy_accepted_at: recoverySentAt,
+              created_at: recoverySentAt,
+              status: 'active',
+              anonymized_at: null,
+            },
+            error: null,
+          })
+        : queryChain({ data: null, error: null }),
+    rpc: async (fn: string) => {
+      if (fn === 'has_operational_or_platform_identity') return { data: false, error: null };
+      if (fn === 'is_consumer_session_active') return { data: true, error: null };
+      if (fn === 'record_consumer_recovery_authorization') {
+        recordedRecoveryCalls += 1;
+        return { data: { authorized: true }, error: null };
+      }
+      return { data: null, error: null };
+    },
+    auth: {
+      admin: {
+        getUserById: async () => ({ data: { user: { id: 'u-rec', recovery_sent_at: recoverySentAt } }, error: null }),
+      },
+    },
+  };
+  let nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec }]);
+  const recSvc = new ConsumerAuthService(
+    {
+      validateUserToken: async () => ({
+        id: 'u-rec',
+        email: 'rec@test.local',
+        email_confirmed_at: recoverySentAt,
+        recovery_sent_at: recoverySentAt,
+      }),
+      createStatelessAnonClient: () => ({
+        auth: {
+          refreshSession: async () => ({
+            data: { user: { id: 'u-rec', email_confirmed_at: recoverySentAt }, session: { access_token: nextAnonJwt, refresh_token: 'rt-new' } },
+            error: null,
+          }),
+        },
+      }),
+      getAdminClient: () => recoveryAdmin,
+    } as never,
+    { get: (k: string) => (k === 'SUPABASE_SECRET_KEY' ? 'test-secret' : '') } as never,
+  );
+  const okRec = await recSvc.verifyCallback({
+    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec }]),
+    refreshToken: 'rt-1',
+    type: 'recovery',
+  });
+  assert.equal(okRec.isRecovery, true);
+  assert.equal(recordedRecoveryCalls, 1);
+
+  nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'password', timestamp: nowSec }]);
+  const spoofPwd = await recSvc.verifyCallback({
+    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'password', timestamp: nowSec }]),
+    refreshToken: 'rt-1',
+    type: 'recovery',
+  });
+  assert.equal(spoofPwd.isRecovery, false);
+  assert.equal(recordedRecoveryCalls, 1);
+
+  nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec - 120 }]);
+  const staleOtp = await recSvc.verifyCallback({
+    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec - 120 }]),
+    refreshToken: 'rt-1',
+    type: 'recovery',
+  });
+  assert.equal(staleOtp.isRecovery, false);
+  assert.equal(recordedRecoveryCalls, 1);
 });

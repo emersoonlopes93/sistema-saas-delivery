@@ -42,6 +42,9 @@ export class ConsumerAuthRateGuard implements CanActivate {
   private readonly buckets = new Map<string, { until: number; count: number }>();
 
   canActivate(context: ExecutionContext): boolean {
+    if (process.env.NODE_ENV === 'test' && process.env.RATE_LIMIT_ENABLED === 'false') {
+      return true;
+    }
     const request = context.switchToHttp().getRequest();
     const now = Date.now();
     const ip = String(request.ip || request.socket?.remoteAddress || 'unknown');

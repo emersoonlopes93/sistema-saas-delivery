@@ -1034,25 +1034,94 @@ export class ConsumerPortalService {
       p_consumer_account_id: consumerId,
       p_anonymize: anonymize,
     });
-    if (error) {
+    if (error || !data || typeof data !== 'object') {
       throw new InternalServerErrorException('Não foi possível encerrar a conta do consumidor.');
     }
 
+    let remoteSignOutConfirmed = false;
     try {
-      await this.db.auth.admin.signOut(accessToken, 'global');
+      const { error: signOutErr } = await this.db.auth.admin.signOut(accessToken, 'global');
+      if (!signOutErr) {
+        remoteSignOutConfirmed = true;
+      }
     } catch {
-      // session_revoked_after already revokes existing sessions in SQL
+      remoteSignOutConfirmed = false;
     }
 
-    if (anonymize && authUserId) {
+    let authDeleted = false;
+    let pendingAuthDeletion = false;
+    const resolvedAuthUserId = String((data as any).authUserId || authUserId || '');
+
+    if (anonymize && resolvedAuthUserId) {
+      pendingAuthDeletion = true;
       try {
-        await this.db.auth.admin.deleteUser(authUserId);
+        const { error: deleteErr } = await this.db.auth.admin.deleteUser(resolvedAuthUserId);
+        const isAlreadyGone =
+          Boolean(deleteErr) &&
+          ((deleteErr as any).status === 404 ||
+            /not found|does not exist/i.test(String(deleteErr?.message || '')));
+        if (!deleteErr || isAlreadyGone) {
+          const { error: confirmErr } = await this.db.rpc('confirm_consumer_auth_deleted', {
+            p_auth_user_id: resolvedAuthUserId,
+          });
+          if (!confirmErr) {
+            authDeleted = true;
+            pendingAuthDeletion = false;
+          }
+        }
       } catch {
-        // Ignora erro caso usuário Auth já tenha sido desativado/removido
+        authDeleted = false;
+        pendingAuthDeletion = true;
       }
     }
 
-    return data;
+    return {
+      ...(data as Record<string, unknown>),
+      remoteSignOutConfirmed,
+      authDeleted,
+      pendingAuthDeletion,
+    };
+  }
+
+  /**
+   * Reprocessa a exclusão no GoTrue para contas anonimizadas que ficaram em `pending_deletion`
+   * por indisponibilidade transitória de rede/provedor, mantendo bloqueio operacional até confirmação.
+   */
+  async retryPendingConsumerAuthDeletion(authUserId: string) {
+    const { data: cls, error: clsErr } = await this.db
+      .from('identity_classifications')
+      .select('auth_user_id, identity_kind, status')
+      .eq('auth_user_id', authUserId)
+      .maybeSingle();
+
+    if (clsErr || !cls) {
+      throw new NotFoundException('Classificação de identidade não encontrada.');
+    }
+    if (cls.identity_kind !== 'consumer' || cls.status === 'active') {
+      throw new ConflictException('Identidade não elegível para exclusão Auth pendente.');
+    }
+    if (cls.status === 'deleted') {
+      return { authUserId, authDeleted: true, alreadyConfirmed: true };
+    }
+
+    const { error: deleteErr } = await this.db.auth.admin.deleteUser(authUserId);
+    const isAlreadyGone =
+      Boolean(deleteErr) &&
+      ((deleteErr as any).status === 404 ||
+        /not found|does not exist/i.test(String(deleteErr?.message || '')));
+
+    if (deleteErr && !isAlreadyGone) {
+      throw new InternalServerErrorException('Falha ao excluir usuário Auth pendente; classificação permanece bloqueada.');
+    }
+
+    const { error: confirmErr } = await this.db.rpc('confirm_consumer_auth_deleted', {
+      p_auth_user_id: authUserId,
+    });
+    if (confirmErr) {
+      throw new InternalServerErrorException('Usuário Auth removido, mas falhou ao confirmar status final.');
+    }
+
+    return { authUserId, authDeleted: true, alreadyConfirmed: false };
   }
 
   async validateCoupon(

@@ -74,7 +74,7 @@ export class ConsumerAuthController {
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.issues[0]?.message || 'Nova senha inválida');
     }
-    return this.consumerAuth.updatePassword(req.consumer.authUserId, parsed.data);
+    return this.consumerAuth.updatePassword(req.consumer, parsed.data);
   }
 
   @Post('logout')
@@ -83,8 +83,7 @@ export class ConsumerAuthController {
   logout(@Req() req: any, @Body() body?: unknown) {
     const parsed = consumerLogoutSchema.safeParse(body ?? {});
     return this.consumerAuth.logout(
-      req.consumer.id,
-      req.consumer.accessToken,
+      req.consumer,
       parsed.success ? parsed.data : { scope: 'local' },
     );
   }
