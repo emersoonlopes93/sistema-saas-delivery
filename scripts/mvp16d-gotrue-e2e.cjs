@@ -1051,27 +1051,29 @@ async function main() {
     };
     const bffLoginCookies = getSetCookies(bffLoginRes);
     const rt1 = parseCookieVal(bffLoginCookies, 'pedehub_consumer_rt');
+    const jar1 = decodeURIComponent(parseCookieVal(bffLoginCookies, 'pedehub_consumer_jar'));
     const csrf1 = parseCookieVal(bffLoginCookies, 'pedehub_consumer_csrf') || csrfCookie.value;
-    assert.ok(rt1, 'Expected refresh cookie from BFF login');
+    assert.ok(rt1 && jar1, 'Expected refresh and jar cookies from BFF login');
 
     // D2a. Initial refresh path on /api/consumer/portal/me MUST persist rotated AT2 & RT2 cookies!
     const initRefreshRes = await fetch(`${storefrontOrigin}/api/consumer/portal/me`, {
       method: 'GET',
       headers: {
-        cookie: `pedehub_consumer_rt=${rt1}; pedehub_consumer_cid=${consumerRowId}`,
+        cookie: `pedehub_consumer_rt=${rt1}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${encodeURIComponent(jar1)}`,
       },
     });
     assert.equal(initRefreshRes.status, 200, 'Portal proxy must refresh when AT missing and RT valid');
     const initRefreshCookies = getSetCookies(initRefreshRes);
     const rt2 = parseCookieVal(initRefreshCookies, 'pedehub_consumer_rt');
     const at2 = parseCookieVal(initRefreshCookies, 'pedehub_consumer_at');
+    const jar2 = decodeURIComponent(parseCookieVal(initRefreshCookies, 'pedehub_consumer_jar')) || jar1;
     assert.ok(at2 && rt2 && rt2 !== rt1, 'Initial refresh path MUST return rotated Set-Cookie RT2');
 
     // D2b. Cross-account mismatch header x-consumer-id MUST return 409 without overwriting cookies
     const mismatchRes = await fetch(`${storefrontOrigin}/api/consumer/portal/me`, {
       method: 'GET',
       headers: {
-        cookie: `pedehub_consumer_at=${at2}; pedehub_consumer_rt=${rt2}; pedehub_consumer_cid=${consumerRowId}`,
+        cookie: `pedehub_consumer_at=${at2}; pedehub_consumer_rt=${rt2}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${encodeURIComponent(jar2)}`,
         'x-consumer-id': '00000000-0000-4000-8000-999999999999',
       },
     });
@@ -1083,17 +1085,20 @@ async function main() {
       Array.from({ length: 4 }, () =>
         fetch(`${storefrontOrigin}/api/consumer/session`, {
           method: 'GET',
-          headers: { cookie: `pedehub_consumer_rt=${rt2}; pedehub_consumer_cid=${consumerRowId}` },
+          headers: { cookie: `pedehub_consumer_rt=${rt2}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${encodeURIComponent(jar2)}` },
         }),
       ),
     );
     let rt3 = '';
+    let jar3 = jar2;
     for (const r of concurrentSessions) {
       assert.equal(r.status, 200);
       const j = await r.json();
       assert.equal(j.authenticated, true, `Concurrent refresh failed: ${JSON.stringify(j)}`);
       const candidateRt = parseCookieVal(getSetCookies(r), 'pedehub_consumer_rt');
+      const candidateJar = parseCookieVal(getSetCookies(r), 'pedehub_consumer_jar');
       if (candidateRt) rt3 = candidateRt;
+      if (candidateJar) jar3 = decodeURIComponent(candidateJar);
     }
     assert.ok(rt3 && rt3 !== rt2, 'Expected rotated RT3 from coordinated concurrent refresh');
 
@@ -1104,7 +1109,7 @@ async function main() {
         'content-type': 'application/json',
         origin: storefrontOrigin,
         referer: menuUrl,
-        cookie: `pedehub_consumer_rt=${rt3}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_csrf=${csrf1}`,
+        cookie: `pedehub_consumer_rt=${rt3}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${encodeURIComponent(jar3)}; pedehub_consumer_csrf=${csrf1}`,
         'x-consumer-csrf': csrf1,
       },
       body: JSON.stringify({ scope: 'local' }),
@@ -1138,6 +1143,7 @@ async function main() {
     const bffLogin2Cookies = getSetCookies(bffLoginRes2);
     const atForFailLogout = parseCookieVal(bffLogin2Cookies, 'pedehub_consumer_at');
     const rtForFailLogout = parseCookieVal(bffLogin2Cookies, 'pedehub_consumer_rt');
+    const jarForFailLogout = decodeURIComponent(parseCookieVal(bffLogin2Cookies, 'pedehub_consumer_jar'));
     injectLogoutFailure = true;
     const failedRemoteLogoutRes = await fetch(`${storefrontOrigin}/api/consumer/auth/logout`, {
       method: 'POST',
@@ -1145,7 +1151,7 @@ async function main() {
         'content-type': 'application/json',
         origin: storefrontOrigin,
         referer: menuUrl,
-        cookie: `pedehub_consumer_at=${atForFailLogout}; pedehub_consumer_rt=${rtForFailLogout}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_csrf=${csrf1}`,
+        cookie: `pedehub_consumer_at=${atForFailLogout}; pedehub_consumer_rt=${rtForFailLogout}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${encodeURIComponent(jarForFailLogout)}; pedehub_consumer_csrf=${csrf1}`,
         'x-consumer-csrf': csrf1,
       },
       body: JSON.stringify({ scope: 'local' }),
@@ -1237,16 +1243,99 @@ async function main() {
     assert.equal(verifyBJson.authenticated, true);
     assert.equal(verifyBJson.consumer.id, cidB, 'Account B session must remain intact');
 
-    // Partial signup idempotent recovery without destructive deleteUser
+    // D2g. Critical Reordered Set-Cookie Scenario + Missing/Divergent Jar Rejection:
+    // 1) Account A performs a refresh BEFORE Account B logs in, obtaining valid earlier Set-Cookie (atA_early, rtA_early)
+    const loginA2Res = await fetch(`${storefrontOrigin}/api/consumer/auth/login`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_csrf=${csrf1}`,
+        'x-consumer-csrf': csrf1,
+      },
+      body: JSON.stringify({ email: consumerEmail, password: consumerPass1 }),
+    });
+    assert.equal(loginA2Res.status, 200);
+    const loginA2Cookies = getSetCookies(loginA2Res);
+    const rtA2 = parseCookieVal(loginA2Cookies, 'pedehub_consumer_rt');
+    const jarA2 = parseCookieVal(loginA2Cookies, 'pedehub_consumer_jar');
+
+    const earlyRefreshARes = await fetch(`${storefrontOrigin}/api/consumer/session`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_rt=${rtA2}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${jarA2}`,
+      },
+    });
+    assert.equal(earlyRefreshARes.status, 200);
+    const earlyACookies = getSetCookies(earlyRefreshARes);
+    const atAEarly = parseCookieVal(earlyACookies, 'pedehub_consumer_at');
+    const rtAEarly = parseCookieVal(earlyACookies, 'pedehub_consumer_rt');
+
+    // 2) Account B logs in on the SAME jar, advancing jar generation to jarB2 bound to Account B
+    const loginB2Res = await fetch(`${storefrontOrigin}/api/consumer/auth/login`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_csrf=${csrf1}; pedehub_consumer_jar=${jarA2}`,
+        'x-consumer-csrf': csrf1,
+      },
+      body: JSON.stringify({ email: 'joao.b@pedehub.local', password: 'ConsumerBPass!123' }),
+    });
+    assert.equal(loginB2Res.status, 200);
+    const jarB2 = parseCookieVal(getSetCookies(loginB2Res), 'pedehub_consumer_jar');
+
+    // 3) Browser applies Account A's earlier Set-Cookie (atAEarly, rtAEarly, cidA) on top of Account B's jarB2:
+    //    MUST reject 401, clear cookies, and NEVER restore Account A using Account B's jar generation!
+    const mixedPortalRes = await fetch(`${storefrontOrigin}/api/consumer/portal/me`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_at=${atAEarly}; pedehub_consumer_rt=${rtAEarly}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${jarB2}`,
+      },
+    });
+    assert.equal(mixedPortalRes.status, 401, 'Mixed cookies (Account A tokens + Account B jarB2) MUST NEVER grant access');
+    const mixedSessionRes = await fetch(`${storefrontOrigin}/api/consumer/session`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_at=${atAEarly}; pedehub_consumer_rt=${rtAEarly}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${jarB2}`,
+      },
+    });
+    assert.equal(mixedSessionRes.status, 401, 'Mixed session cookies MUST require re-authentication');
+
+    // Missing jar cookie on authenticated BFF request MUST fail closed 401 (no permissive fallback)
+    const missingJarRes = await fetch(`${storefrontOrigin}/api/consumer/portal/me`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_at=${atB}; pedehub_consumer_rt=${rtB}; pedehub_consumer_cid=${cidB}`,
+      },
+    });
+    assert.equal(missingJarRes.status, 401, 'Missing pedehub_consumer_jar MUST fail closed 401');
+
+    // Arbitrary confirmed Auth user WITHOUT durable signup intent MUST NOT auto-create consumer on login
+    await createConfirmedAuthUser('no.intent@pedehub.local', 'NoIntentPass!123', 'Sem Intenção');
+    const noIntentLoginRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'no.intent@pedehub.local', password: 'NoIntentPass!123' }),
+    });
+    assert.equal(noIntentLoginRes.status, 403, 'Confirmed Auth user without portal signup intent MUST NOT become consumer');
+
+    // Genuine partial signup (Auth user + durable record_consumer_signup_intent without consumer_accounts row) recovers idempotently
     const partialUser = await createConfirmedAuthUser('partial.rec@pedehub.local', 'PartialPass!123', 'Parcial Recuperado');
+    psql(pgName, DB_NAME, `
+      SELECT public.record_consumer_signup_intent('${partialUser.id}', 'Parcial Recuperado', 'partial.rec@pedehub.local', NULL, true, false, false);
+    `);
     const partialLoginRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: 'partial.rec@pedehub.local', password: 'PartialPass!123' }),
     });
-    assert.equal(partialLoginRes.status, 201, 'Confirmed GoTrue consumer missing DB row must recover idempotently');
+    assert.equal(partialLoginRes.status, 201, 'Confirmed GoTrue consumer WITH proven signup intent must recover idempotently');
     const partialLoginJson = await partialLoginRes.json();
     assert.equal(partialLoginJson.consumer.email, 'partial.rec@pedehub.local');
+    assert.ok(partialLoginJson.consumer.privacyAcceptedAt);
 
     // D3. Browser Logout -> Recovery Mailpit -> Update Password -> Immediate Prior Session Rejection BEFORE Any Additional Logout
     await page.getByRole('button', { name: 'Sair deste dispositivo' }).click();

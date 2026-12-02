@@ -2,6 +2,7 @@ import {
   attachConsumerCookies,
   attachCsrfCookieIfMissing,
   bffJson,
+  bffReauthRequired,
   bffStaleConflict,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
@@ -27,36 +28,61 @@ export async function GET(req: Request) {
   const jar = parseJarCookie(cookieStore);
   const apiBase = resolveBffApiBase();
 
+  if (!accessToken && !refreshToken && !cookieConsumerId) {
+    const res = bffJson({ authenticated: false, consumer: null, csrfToken });
+    attachCsrfCookieIfMissing(res, req, csrfToken);
+    return res;
+  }
+
+  if (!jar) {
+    return bffReauthRequired(req, 'Vínculo de sessão ausente. Faça login novamente.');
+  }
+
   if (expectedCid && cookieConsumerId && expectedCid !== cookieConsumerId) {
     return bffStaleConflict();
   }
 
   if (accessToken) {
-    try {
-      const meRes = await fetch(`${apiBase}/customer-portal/me`, {
-        method: 'GET',
-        cache: 'no-store',
-        headers: { Authorization: `Bearer ${accessToken}` },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (meRes.ok) {
-        const consumer = await meRes.json();
-        const resolvedId = typeof consumer?.id === 'string' ? consumer.id : null;
-        if (
-          (expectedCid && resolvedId && expectedCid !== resolvedId) ||
-          (cookieConsumerId && resolvedId && cookieConsumerId !== resolvedId)
-        ) {
-          return bffStaleConflict();
-        }
-        if (jar && !(await verifyJarFenceRemote(jar))) {
-          return bffStaleConflict();
-        }
-        const res = bffJson({ authenticated: true, consumer, csrfToken });
-        attachCsrfCookieIfMissing(res, req, csrfToken);
-        return res;
+    const jarCheck = await verifyJarFenceRemote(jar, accessToken);
+    if (!jarCheck.valid) {
+      if (jarCheck.reason === 'stale_generation') {
+        return bffStaleConflict();
       }
-    } catch {
-      // Fall through to coordinated refresh attempt
+      if (
+        jarCheck.reason === 'consumer_mismatch' ||
+        jarCheck.reason === 'session_mismatch' ||
+        jarCheck.reason === 'jar_logged_out' ||
+        jarCheck.reason === 'jar_not_found'
+      ) {
+        return bffReauthRequired(req);
+      }
+    } else {
+      if (expectedCid && jarCheck.consumerId && expectedCid !== jarCheck.consumerId) {
+        return bffStaleConflict();
+      }
+      if (cookieConsumerId && jarCheck.consumerId && cookieConsumerId !== jarCheck.consumerId) {
+        return bffReauthRequired(req);
+      }
+      try {
+        const meRes = await fetch(`${apiBase}/customer-portal/me`, {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (meRes.ok) {
+          const consumer = await meRes.json();
+          const resolvedId = typeof consumer?.id === 'string' ? consumer.id : null;
+          if (!resolvedId || resolvedId !== jarCheck.consumerId) {
+            return bffReauthRequired(req);
+          }
+          const res = bffJson({ authenticated: true, consumer, csrfToken });
+          attachCsrfCookieIfMissing(res, req, csrfToken);
+          return res;
+        }
+      } catch {
+        // Fall through to coordinated refresh attempt
+      }
     }
   }
 
@@ -66,14 +92,18 @@ export async function GET(req: Request) {
       return bffStaleConflict();
     }
     if (refreshed.ok) {
-      if (
-        (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) ||
-        (cookieConsumerId && refreshed.consumerId && cookieConsumerId !== refreshed.consumerId)
-      ) {
+      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
         return bffStaleConflict();
       }
-      if (jar && !(await verifyJarFenceRemote(jar))) {
-        return bffStaleConflict();
+      if (cookieConsumerId && refreshed.consumerId && cookieConsumerId !== refreshed.consumerId) {
+        return bffReauthRequired(req);
+      }
+      const postCheck = await verifyJarFenceRemote(jar, refreshed.accessToken);
+      if (!postCheck.valid) {
+        if (postCheck.reason === 'stale_generation') {
+          return bffStaleConflict();
+        }
+        return bffReauthRequired(req);
       }
       const res = bffJson({
         authenticated: true,
@@ -90,14 +120,8 @@ export async function GET(req: Request) {
     }
   }
 
-  if (jar && (accessToken || refreshToken || cookieConsumerId) && !(await verifyJarFenceRemote(jar))) {
-    return bffStaleConflict();
-  }
-
-  const res = bffJson({ authenticated: false, consumer: null, csrfToken });
-  if (accessToken || refreshToken || cookieConsumerId) {
-    clearConsumerCookies(res, req);
-  }
+  const res = bffJson({ authenticated: false, consumer: null, reauthRequired: true, csrfToken });
+  clearConsumerCookies(res, req);
   attachCsrfCookieIfMissing(res, req, csrfToken);
   return res;
 }

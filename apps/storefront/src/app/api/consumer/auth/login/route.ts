@@ -38,6 +38,9 @@ export async function POST(req: Request) {
       upstream.status >= 400 ? upstream.status : 401,
     );
   }
+  if (!payload?.jar?.jarId || !payload?.jar?.jarGen) {
+    return bffJson({ message: 'Não foi possível vincular a sessão com segurança.' }, 503);
+  }
 
   const csrfToken = ensureCsrfTokenValue(cookieStore);
   const res = bffJson({ authenticated: true, consumer: payload.consumer, csrfToken });
@@ -46,7 +49,7 @@ export async function POST(req: Request) {
     refreshToken: payload.refreshToken ?? null,
     consumerId: typeof payload.consumer?.id === 'string' ? payload.consumer.id : null,
     csrfToken,
-    jar: payload.jar ?? null,
+    jar: payload.jar,
   });
   return res;
 }

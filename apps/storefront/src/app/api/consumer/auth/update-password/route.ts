@@ -2,6 +2,7 @@ import {
   attachConsumerCookies,
   attachJarCookie,
   bffJson,
+  bffReauthRequired,
   bffStaleConflict,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
@@ -28,6 +29,9 @@ export async function POST(req: Request) {
   const expectedCid = req.headers.get('x-consumer-id')?.trim();
   const cookieCid = cookieStore.get(CONSUMER_ID_COOKIE)?.value;
   const jar = parseJarCookie(cookieStore);
+  if (!jar) {
+    return bffReauthRequired(req, 'Vínculo de sessão ausente. Faça login novamente.');
+  }
   if (expectedCid && cookieCid && expectedCid !== cookieCid) {
     return bffStaleConflict();
   }
@@ -38,17 +42,39 @@ export async function POST(req: Request) {
   const apiBase = resolveBffApiBase();
   let refreshedTokens: { accessToken: string; refreshToken: string | null; consumerId: string | null } | null = null;
 
+  if (accessToken) {
+    const preCheck = await verifyJarFenceRemote(jar, accessToken);
+    if (!preCheck.valid) {
+      if (preCheck.reason === 'stale_generation') return bffStaleConflict();
+      if (
+        preCheck.reason === 'consumer_mismatch' ||
+        preCheck.reason === 'session_mismatch' ||
+        preCheck.reason === 'jar_logged_out' ||
+        preCheck.reason === 'jar_not_found'
+      ) {
+        return bffReauthRequired(req);
+      }
+      accessToken = undefined;
+    } else if (cookieCid && preCheck.consumerId && cookieCid !== preCheck.consumerId) {
+      return bffReauthRequired(req);
+    }
+  }
+
   if (!accessToken && refreshToken) {
     const refreshed = await refreshWithCoordination(refreshToken, jar);
     if (!refreshed.ok && refreshed.stale) {
       return bffStaleConflict();
     }
     if (refreshed.ok) {
-      if (
-        (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) ||
-        (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId)
-      ) {
+      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
         return bffStaleConflict();
+      }
+      if (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId) {
+        return bffReauthRequired(req);
+      }
+      const postCheck = await verifyJarFenceRemote(jar, refreshed.accessToken);
+      if (!postCheck.valid) {
+        return postCheck.reason === 'stale_generation' ? bffStaleConflict() : bffReauthRequired(req);
       }
       accessToken = refreshed.accessToken;
       refreshedTokens = {
@@ -60,12 +86,7 @@ export async function POST(req: Request) {
   }
 
   if (!accessToken) {
-    if (jar && !(await verifyJarFenceRemote(jar))) {
-      return bffStaleConflict();
-    }
-    const res = bffJson({ message: 'Sessão ausente para redefinir senha.' }, 401);
-    if (refreshToken || cookieCid) clearConsumerCookies(res, req);
-    return res;
+    return bffReauthRequired(req, 'Sessão ausente para redefinir senha.');
   }
 
   const exec = (token: string) =>
@@ -78,7 +99,7 @@ export async function POST(req: Request) {
       },
       body: JSON.stringify({
         ...(body && typeof body === 'object' ? body : {}),
-        ...(jar ? { jarId: jar.jarId } : {}),
+        jarId: jar.jarId,
       }),
       signal: AbortSignal.timeout(7000),
     });
@@ -90,11 +111,15 @@ export async function POST(req: Request) {
       return bffStaleConflict();
     }
     if (refreshed.ok) {
-      if (
-        (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) ||
-        (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId)
-      ) {
+      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
         return bffStaleConflict();
+      }
+      if (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId) {
+        return bffReauthRequired(req);
+      }
+      const postCheck = await verifyJarFenceRemote(jar, refreshed.accessToken);
+      if (!postCheck.valid) {
+        return postCheck.reason === 'stale_generation' ? bffStaleConflict() : bffReauthRequired(req);
       }
       refreshedTokens = {
         accessToken: refreshed.accessToken,
@@ -106,8 +131,11 @@ export async function POST(req: Request) {
   }
 
   const payload = await upstream.json().catch(() => null);
-  if (upstream.status === 401 && jar && !(await verifyJarFenceRemote(jar))) {
-    return bffStaleConflict();
+  if (upstream.status === 401) {
+    const finalCheck = await verifyJarFenceRemote(jar, refreshedTokens?.accessToken ?? accessToken);
+    if (!finalCheck.valid && finalCheck.reason === 'stale_generation') {
+      return bffStaleConflict();
+    }
   }
   const res = bffJson(payload ?? { ok: upstream.ok }, upstream.status);
   if (upstream.status === 401 || (upstream.ok && payload?.sessionsRevoked)) {

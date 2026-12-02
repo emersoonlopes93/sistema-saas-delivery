@@ -293,11 +293,16 @@ export class ConsumerAuthService {
     return claims.sessionId;
   }
 
-  async bumpJarFence(jarId?: string | null, consumerId?: string | null): Promise<{ jarId: string; jarGen: number } | null> {
+  async bumpJarFence(
+    jarId?: string | null,
+    consumerId?: string | null,
+    sessionId?: string | null,
+  ): Promise<{ jarId: string; jarGen: number } | null> {
     try {
       const { data, error } = await this.admin.rpc('bump_consumer_jar_fence', {
         p_jar_id: jarId && UUID_RE.test(jarId) ? jarId : null,
         p_consumer_id: consumerId && UUID_RE.test(consumerId) ? consumerId : null,
+        p_session_id: sessionId && UUID_RE.test(sessionId) ? sessionId : null,
       });
       if (error || !data || typeof data !== 'object' || typeof (data as any).jarId !== 'string') {
         return null;
@@ -311,13 +316,32 @@ export class ConsumerAuthService {
     }
   }
 
-  async verifyJarFence(jarId: string, jarGen: number): Promise<{ valid: boolean; reason?: string }> {
-    if (!UUID_RE.test(jarId) || !Number.isInteger(jarGen) || jarGen < 1) {
+  private async requireJarFence(
+    jarId: string | null | undefined,
+    consumerId: string,
+    sessionId: string,
+  ): Promise<{ jarId: string; jarGen: number }> {
+    const jar = await this.bumpJarFence(jarId ?? null, consumerId, sessionId);
+    if (!jar) {
+      throw new ServiceUnavailableException('Não foi possível registrar o vínculo seguro da sessão.');
+    }
+    return jar;
+  }
+
+  private async verifyJarFenceForIdentity(
+    jarId: string,
+    jarGen: number,
+    consumerId: string,
+    sessionId: string,
+  ): Promise<{ valid: boolean; reason?: string }> {
+    if (!UUID_RE.test(jarId) || !Number.isInteger(jarGen) || jarGen < 1 || !UUID_RE.test(consumerId) || !UUID_RE.test(sessionId)) {
       return { valid: false, reason: 'invalid_jar' };
     }
     const { data, error } = await this.admin.rpc('verify_consumer_jar_fence', {
       p_jar_id: jarId,
       p_expected_generation: jarGen,
+      p_consumer_id: consumerId,
+      p_session_id: sessionId,
     });
     if (error || !data || typeof data !== 'object') {
       return { valid: false, reason: 'jar_check_unavailable' };
@@ -328,35 +352,51 @@ export class ConsumerAuthService {
     };
   }
 
-  private async recoverPartialConsumerAccount(user: any) {
-    if (!user?.id || !user?.email) {
-      return null;
+  async verifyJarFence(
+    jarId: string,
+    jarGen: number,
+    accessToken: string,
+  ): Promise<{ valid: boolean; consumerId?: string; sessionId?: string; reason?: string }> {
+    if (!UUID_RE.test(jarId) || !Number.isInteger(jarGen) || jarGen < 1 || !accessToken) {
+      return { valid: false, reason: 'invalid_jar' };
     }
-    if (await this.hasOperationalOrPlatformConflict(user.id)) {
-      throw new ForbiddenException('Conta não autorizada para o portal do consumidor.');
+    const verifiedUser = await this.supabase.validateUserToken(accessToken).catch(() => null);
+    const claims = extractJwtClaims(accessToken);
+    if (!verifiedUser?.id || !claims.sessionId || (claims.sub && claims.sub !== verifiedUser.id)) {
+      return { valid: false, reason: 'invalid_token' };
     }
-    const rawName =
-      typeof user.user_metadata?.full_name === 'string' && user.user_metadata.full_name.trim().length >= 2
-        ? user.user_metadata.full_name.trim().slice(0, 160)
-        : String(user.email).split('@')[0]?.slice(0, 160) || 'Cliente';
+    try {
+      const consumer = await this.loadVerifiedActiveConsumer(verifiedUser.id, accessToken, verifiedUser.email_confirmed_at);
+      const check = await this.verifyJarFenceForIdentity(jarId, jarGen, String(consumer.id), claims.sessionId);
+      return {
+        ...check,
+        consumerId: String(consumer.id),
+        sessionId: claims.sessionId,
+      };
+    } catch {
+      return { valid: false, reason: 'session_inactive' };
+    }
+  }
 
-    const { data: regData, error: regErr } = await this.admin.rpc('register_consumer_account_atomic', {
-      p_auth_user_id: user.id,
-      p_full_name: rawName,
-      p_email: String(user.email).trim().toLowerCase(),
-      p_phone: null,
-      p_email_verified: Boolean(user.email_confirmed_at),
-      p_marketing_opt_in: false,
-      p_whatsapp_opt_in: false,
-      p_push_opt_in: false,
-    });
-    if (regErr || !regData || typeof regData !== 'object') {
+  private async recoverPartialConsumerAccount(authUserId: string, emailVerified: boolean) {
+    if (!authUserId || !UUID_RE.test(authUserId)) {
       return null;
     }
-    if ((regData as any).outcome === 'conflict_operational') {
+    const { data: recData, error: recErr } = await this.admin.rpc('recover_consumer_from_signup_intent', {
+      p_auth_user_id: authUserId,
+      p_email_verified: Boolean(emailVerified),
+    });
+    if (recErr || !recData || typeof recData !== 'object') {
+      return null;
+    }
+    const outcome = (recData as any).outcome;
+    if (outcome === 'conflict_operational') {
       throw new ForbiddenException('Conta não autorizada para o portal do consumidor.');
     }
-    return (regData as any).consumer ?? null;
+    if (outcome !== 'recovered' && outcome !== 'existing') {
+      return null;
+    }
+    return (recData as any).consumer ?? null;
   }
 
   private mapConsumerRow(row: Record<string, any>) {
@@ -415,6 +455,23 @@ export class ConsumerAuthService {
       return this.neutralRegisterPendingResponse();
     }
 
+    const { data: intentData, error: intentErr } = await this.admin.rpc('record_consumer_signup_intent', {
+      p_auth_user_id: data.user.id,
+      p_full_name: input.fullName,
+      p_email: input.email,
+      p_phone: input.phone ?? null,
+      p_marketing_opt_in: Boolean(input.marketingOptIn),
+      p_whatsapp_opt_in: Boolean(input.whatsappOptIn),
+      p_push_opt_in: Boolean(input.pushOptIn),
+    });
+
+    if (intentErr || !intentData || typeof intentData !== 'object') {
+      throw new ServiceUnavailableException('Não foi possível registrar o cadastro no momento. Tente novamente em instantes.');
+    }
+    if ((intentData as any).outcome === 'conflict_operational') {
+      return this.neutralRegisterPendingResponse();
+    }
+
     const { data: regData, error: regErr } = await this.admin.rpc('register_consumer_account_atomic', {
       p_auth_user_id: data.user.id,
       p_full_name: input.fullName,
@@ -427,8 +484,7 @@ export class ConsumerAuthService {
     });
 
     if (regErr || !regData || typeof regData !== 'object') {
-      // Sem exclusão destrutiva no GoTrue: se o signUp criou auth.users e a persistência falhou,
-      // o cadastro é recuperado de forma idempotente na confirmação ou retry sem risco a identidades operacionais.
+      // Intenção durável permanece registrada para recuperação idempotente na confirmação/retry, sem exclusão destrutiva.
       throw new ServiceUnavailableException('Não foi possível concluir o cadastro no momento. Tente novamente em instantes.');
     }
 
@@ -446,8 +502,10 @@ export class ConsumerAuthService {
       return this.neutralRegisterPendingResponse();
     }
 
+    let jar: { jarId: string; jarGen: number } | undefined;
     if (data.session?.access_token) {
-      await this.assertConsumerSessionActive(data.user.id, data.session.access_token);
+      const sessionId = await this.assertConsumerSessionActive(data.user.id, data.session.access_token);
+      jar = await this.requireJarFence(input.jarId ?? null, String(consumer.id), sessionId);
     }
 
     return {
@@ -456,6 +514,7 @@ export class ConsumerAuthService {
       refreshToken: data.session?.refresh_token ?? null,
       expiresAt: data.session?.expires_at ?? null,
       consumer: this.mapConsumerRow(consumer),
+      ...(jar ? { jar } : {}),
       message: data.session
         ? 'Cadastro concluído com sucesso.'
         : 'Se o e-mail for elegível e ainda não estiver ativo, enviamos as instruções para confirmar o cadastro.',
@@ -486,7 +545,7 @@ export class ConsumerAuthService {
       .maybeSingle();
 
     if (!consumerErr && !consumer && data.user.email_confirmed_at) {
-      consumer = await this.recoverPartialConsumerAccount(data.user);
+      consumer = await this.recoverPartialConsumerAccount(data.user.id, true);
     }
 
     if (consumerErr || !consumer) {
@@ -504,15 +563,15 @@ export class ConsumerAuthService {
       consumer.email_verified = true;
     }
 
-    await this.assertConsumerSessionActive(data.user.id, data.session.access_token);
-    const jar = await this.bumpJarFence(input.jarId ?? null, String(consumer.id));
+    const sessionId = await this.assertConsumerSessionActive(data.user.id, data.session.access_token);
+    const jar = await this.requireJarFence(input.jarId ?? null, String(consumer.id), sessionId);
 
     return {
       accessToken: data.session.access_token,
       refreshToken: data.session.refresh_token,
       expiresAt: data.session.expires_at ?? null,
       consumer: this.mapConsumerRow(consumer),
-      ...(jar ? { jar } : {}),
+      jar,
     };
   }
 
@@ -554,9 +613,20 @@ export class ConsumerAuthService {
 
   async refresh(input: ConsumerRefreshInput) {
     if (input.jarId && input.jarGen) {
-      const fence = await this.verifyJarFence(input.jarId, input.jarGen);
-      if (!fence.valid) {
-        throw new ConflictException('Sessão substituída ou encerrada em outra guia.');
+      const { data: preFence, error: preFenceErr } = await this.admin.rpc('verify_consumer_jar_fence', {
+        p_jar_id: input.jarId,
+        p_expected_generation: input.jarGen,
+        p_consumer_id: null,
+        p_session_id: null,
+      });
+      if (!preFenceErr && preFence && typeof preFence === 'object') {
+        const reason = String((preFence as any).reason || '');
+        if (reason === 'stale_generation') {
+          throw new ConflictException('Sessão substituída ou encerrada em outra aba.');
+        }
+        if (reason === 'jar_logged_out') {
+          throw new UnauthorizedException('Sessão encerrada. Entre novamente.');
+        }
       }
     }
 
@@ -585,8 +655,14 @@ export class ConsumerAuthService {
           throw new UnauthorizedException('Sessão expirada. Entre novamente.');
         }
         const consumer = await this.loadVerifiedActiveConsumer(cachedUserId, decrypted.accessToken);
+        const hitSessionId = extractJwtClaims(decrypted.accessToken).sessionId;
         if (input.jarId && input.jarGen) {
-          const postFence = await this.verifyJarFence(input.jarId, input.jarGen);
+          const postFence = await this.verifyJarFenceForIdentity(
+            input.jarId,
+            input.jarGen,
+            String(consumer.id),
+            hitSessionId || '',
+          );
           if (!postFence.valid) {
             throw new ConflictException('Sessão substituída ou encerrada durante a renovação.');
           }
@@ -662,7 +738,12 @@ export class ConsumerAuthService {
           }
 
           if (input.jarId && input.jarGen) {
-            const postFence = await this.verifyJarFence(input.jarId, input.jarGen);
+            const postFence = await this.verifyJarFenceForIdentity(
+              input.jarId,
+              input.jarGen,
+              String(consumer.id),
+              sessionId,
+            );
             if (!postFence.valid) {
               throw new ConflictException('Sessão substituída ou encerrada durante a renovação.');
             }
@@ -770,10 +851,7 @@ export class ConsumerAuthService {
       .maybeSingle();
 
     if (!consumerErr && !consumer) {
-      consumer = await this.recoverPartialConsumerAccount({
-        ...user,
-        email_confirmed_at: user.email_confirmed_at || new Date().toISOString(),
-      });
+      consumer = await this.recoverPartialConsumerAccount(user.id, true);
     }
 
     if (consumerErr || !consumer) {
@@ -804,7 +882,7 @@ export class ConsumerAuthService {
       }
     }
 
-    const jar = await this.bumpJarFence(input.jarId ?? null, String(consumer.id));
+    const jar = await this.requireJarFence(input.jarId ?? null, String(consumer.id), activeSessionId);
 
     return {
       ok: true,
@@ -814,7 +892,7 @@ export class ConsumerAuthService {
       refreshToken: session.refresh_token ?? null,
       expiresAt: session.expires_at ?? null,
       consumer: this.mapConsumerRow(consumer),
-      ...(jar ? { jar } : {}),
+      jar,
     };
   }
 

@@ -128,6 +128,7 @@ export const consumerRegisterSchema = z
     whatsappOptIn: z.boolean().optional().default(false),
     pushOptIn: z.boolean().optional().default(false),
     redirectTo: z.string().trim().max(500).optional(),
+    jarId: z.string().uuid().optional(),
   })
   .strict();
 export type ConsumerRegisterInput = z.infer<typeof consumerRegisterSchema>;
@@ -162,6 +163,7 @@ export const consumerJarCheckSchema = z
   .object({
     jarId: z.string().uuid(),
     jarGen: z.number().int().min(1),
+    accessToken: z.string().trim().min(20).max(8192),
   })
   .strict();
 export type ConsumerJarCheckInput = z.infer<typeof consumerJarCheckSchema>;

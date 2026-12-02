@@ -222,11 +222,12 @@ ALTER TABLE public.consumer_refresh_grace ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.consumer_refresh_grace FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.consumer_refresh_grace TO service_role;
 
--- Fencing durável de geração de sessão do BFF por navegador (serverless-safe, sem localStorage)
+-- Fencing durável de geração e identidade de sessão do BFF por navegador (serverless-safe, sem localStorage)
 CREATE TABLE IF NOT EXISTS public.consumer_bff_jars (
   jar_id uuid PRIMARY KEY,
   generation bigint NOT NULL DEFAULT 1 CHECK (generation >= 1),
   active_consumer_id uuid NULL,
+  active_session_id uuid NULL,
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
@@ -242,6 +243,34 @@ CREATE OR REPLACE TRIGGER trigger_consumer_bff_jars_updated_at
 ALTER TABLE public.consumer_bff_jars ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.consumer_bff_jars FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.consumer_bff_jars TO service_role;
+
+-- Intenção durável de cadastro no portal (comprova consentimento e tentativa explícita para recuperação idempotente)
+CREATE TABLE IF NOT EXISTS public.consumer_signup_intents (
+  auth_user_id uuid PRIMARY KEY,
+  email text NOT NULL,
+  full_name text NOT NULL CHECK (length(pg_catalog.btrim(full_name)) BETWEEN 2 AND 160),
+  phone text NULL,
+  marketing_opt_in boolean NOT NULL DEFAULT false,
+  whatsapp_opt_in boolean NOT NULL DEFAULT false,
+  push_opt_in boolean NOT NULL DEFAULT false,
+  privacy_accepted_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  consumed_at timestamptz NULL,
+  created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+);
+
+CREATE INDEX IF NOT EXISTS consumer_signup_intents_expires_idx
+  ON public.consumer_signup_intents (expires_at)
+  WHERE consumed_at IS NULL;
+
+CREATE OR REPLACE TRIGGER trigger_consumer_signup_intents_updated_at
+  BEFORE UPDATE ON public.consumer_signup_intents
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.consumer_signup_intents ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.consumer_signup_intents FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.consumer_signup_intents TO service_role;
 
 -- ============================================================================
 -- 4. Endereços salvos do consumidor
@@ -2780,12 +2809,195 @@ BEGIN
         status = 'active',
         updated_at = pg_catalog.clock_timestamp();
 
+  UPDATE public.consumer_signup_intents
+  SET consumed_at = pg_catalog.clock_timestamp(),
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE auth_user_id = p_auth_user_id
+    AND consumed_at IS NULL;
+
   RETURN jsonb_build_object('outcome', 'created', 'consumer', pg_catalog.to_jsonb(v_consumer));
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.register_consumer_account_atomic(uuid, text, text, text, boolean, boolean, boolean, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.register_consumer_account_atomic(uuid, text, text, text, boolean, boolean, boolean, boolean) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.record_consumer_signup_intent(
+  p_auth_user_id uuid,
+  p_full_name text,
+  p_email text,
+  p_phone text DEFAULT NULL,
+  p_marketing_opt_in boolean DEFAULT false,
+  p_whatsapp_opt_in boolean DEFAULT false,
+  p_push_opt_in boolean DEFAULT false
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing_kind text;
+  v_now timestamptz := pg_catalog.clock_timestamp();
+BEGIN
+  IF p_auth_user_id IS NULL OR NULLIF(pg_catalog.btrim(COALESCE(p_email, '')), '') IS NULL OR NULLIF(pg_catalog.btrim(COALESCE(p_full_name, '')), '') IS NULL THEN
+    RAISE EXCEPTION 'invalid_consumer_registration' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('identity:' || p_auth_user_id::text, 0));
+
+  SELECT ic.identity_kind INTO v_existing_kind
+  FROM public.identity_classifications ic
+  WHERE ic.auth_user_id = p_auth_user_id;
+
+  IF v_existing_kind IN ('operational', 'platform')
+     OR EXISTS (SELECT 1 FROM public.platform_users pu WHERE pu.user_id = p_auth_user_id AND pu.status <> 'revoked')
+     OR EXISTS (SELECT 1 FROM public.tenant_memberships tm WHERE tm.user_id = p_auth_user_id)
+     OR EXISTS (SELECT 1 FROM public.store_memberships sm WHERE sm.user_id = p_auth_user_id)
+     OR EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = p_auth_user_id)
+     OR EXISTS (
+       SELECT 1 FROM public.identity_classifications ic
+       WHERE ic.auth_user_id = p_auth_user_id AND ic.status IN ('pending_deletion', 'deleted')
+     ) THEN
+    RETURN jsonb_build_object('outcome', 'conflict_operational');
+  END IF;
+
+  INSERT INTO public.consumer_signup_intents (
+    auth_user_id, email, full_name, phone,
+    marketing_opt_in, whatsapp_opt_in, push_opt_in,
+    privacy_accepted_at, expires_at, consumed_at
+  ) VALUES (
+    p_auth_user_id,
+    pg_catalog.lower(pg_catalog.btrim(p_email)),
+    pg_catalog.btrim(p_full_name),
+    NULLIF(pg_catalog.btrim(COALESCE(p_phone, '')), ''),
+    COALESCE(p_marketing_opt_in, false),
+    COALESCE(p_whatsapp_opt_in, false),
+    COALESCE(p_push_opt_in, false),
+    v_now,
+    v_now + interval '7 days',
+    NULL
+  )
+  ON CONFLICT (auth_user_id) DO UPDATE
+    SET email = EXCLUDED.email,
+        full_name = EXCLUDED.full_name,
+        phone = EXCLUDED.phone,
+        marketing_opt_in = EXCLUDED.marketing_opt_in,
+        whatsapp_opt_in = EXCLUDED.whatsapp_opt_in,
+        push_opt_in = EXCLUDED.push_opt_in,
+        privacy_accepted_at = EXCLUDED.privacy_accepted_at,
+        expires_at = EXCLUDED.expires_at,
+        updated_at = v_now
+    WHERE public.consumer_signup_intents.consumed_at IS NULL;
+
+  RETURN jsonb_build_object('outcome', 'recorded', 'privacyAcceptedAt', v_now);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.record_consumer_signup_intent(uuid, text, text, text, boolean, boolean, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_consumer_signup_intent(uuid, text, text, text, boolean, boolean, boolean) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.recover_consumer_from_signup_intent(
+  p_auth_user_id uuid,
+  p_email_verified boolean DEFAULT true
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing_kind text;
+  v_consumer public.consumer_accounts%ROWTYPE;
+  v_intent public.consumer_signup_intents%ROWTYPE;
+BEGIN
+  IF p_auth_user_id IS NULL THEN
+    RETURN jsonb_build_object('outcome', 'invalid_user');
+  END IF;
+
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('identity:' || p_auth_user_id::text, 0));
+
+  SELECT ic.identity_kind INTO v_existing_kind
+  FROM public.identity_classifications ic
+  WHERE ic.auth_user_id = p_auth_user_id;
+
+  IF v_existing_kind IN ('operational', 'platform')
+     OR EXISTS (SELECT 1 FROM public.platform_users pu WHERE pu.user_id = p_auth_user_id AND pu.status <> 'revoked')
+     OR EXISTS (SELECT 1 FROM public.tenant_memberships tm WHERE tm.user_id = p_auth_user_id)
+     OR EXISTS (SELECT 1 FROM public.store_memberships sm WHERE sm.user_id = p_auth_user_id)
+     OR EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = p_auth_user_id)
+     OR EXISTS (
+       SELECT 1 FROM public.identity_classifications ic
+       WHERE ic.auth_user_id = p_auth_user_id AND ic.status IN ('pending_deletion', 'deleted')
+     ) THEN
+    RETURN jsonb_build_object('outcome', 'conflict_operational');
+  END IF;
+
+  SELECT * INTO v_consumer
+  FROM public.consumer_accounts ca
+  WHERE ca.auth_user_id = p_auth_user_id
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF v_consumer.status <> 'active' OR v_consumer.anonymized_at IS NOT NULL THEN
+      RETURN jsonb_build_object('outcome', 'conflict_operational');
+    END IF;
+    RETURN jsonb_build_object('outcome', 'existing', 'consumer', pg_catalog.to_jsonb(v_consumer));
+  END IF;
+
+  SELECT * INTO v_intent
+  FROM public.consumer_signup_intents si
+  WHERE si.auth_user_id = p_auth_user_id
+    AND si.consumed_at IS NULL
+    AND si.expires_at > pg_catalog.clock_timestamp()
+    AND si.privacy_accepted_at IS NOT NULL
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('outcome', 'no_signup_intent');
+  END IF;
+
+  INSERT INTO public.consumer_accounts (
+    auth_user_id,
+    full_name,
+    email,
+    phone,
+    email_verified,
+    marketing_opt_in,
+    whatsapp_opt_in,
+    push_opt_in,
+    privacy_accepted_at,
+    status
+  ) VALUES (
+    p_auth_user_id,
+    v_intent.full_name,
+    v_intent.email,
+    v_intent.phone,
+    COALESCE(p_email_verified, false),
+    v_intent.marketing_opt_in,
+    v_intent.whatsapp_opt_in,
+    v_intent.push_opt_in,
+    v_intent.privacy_accepted_at,
+    'active'
+  )
+  RETURNING * INTO v_consumer;
+
+  INSERT INTO public.identity_classifications (auth_user_id, identity_kind, consumer_account_id, status)
+  VALUES (p_auth_user_id, 'consumer', v_consumer.id, 'active')
+  ON CONFLICT (auth_user_id) DO UPDATE
+    SET consumer_account_id = v_consumer.id,
+        status = 'active',
+        updated_at = pg_catalog.clock_timestamp();
+
+  UPDATE public.consumer_signup_intents
+  SET consumed_at = pg_catalog.clock_timestamp(),
+      updated_at = pg_catalog.clock_timestamp()
+  WHERE auth_user_id = p_auth_user_id;
+
+  RETURN jsonb_build_object('outcome', 'recovered', 'consumer', pg_catalog.to_jsonb(v_consumer));
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.recover_consumer_from_signup_intent(uuid, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.recover_consumer_from_signup_intent(uuid, boolean) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.confirm_consumer_auth_deleted(
   p_auth_user_id uuid
@@ -2954,9 +3166,12 @@ $$;
 REVOKE ALL ON FUNCTION public.prepare_consumer_password_change(uuid, uuid, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.prepare_consumer_password_change(uuid, uuid, boolean) TO service_role;
 
+DROP FUNCTION IF EXISTS public.bump_consumer_jar_fence(uuid, uuid);
+
 CREATE OR REPLACE FUNCTION public.bump_consumer_jar_fence(
   p_jar_id uuid DEFAULT NULL,
-  p_consumer_id uuid DEFAULT NULL
+  p_consumer_id uuid DEFAULT NULL,
+  p_session_id uuid DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -2979,30 +3194,41 @@ BEGIN
   );
 
   INSERT INTO public.consumer_bff_jars (
-    jar_id, generation, active_consumer_id, expires_at
+    jar_id, generation, active_consumer_id, active_session_id, expires_at
   ) VALUES (
     v_jar_id,
     1,
     p_consumer_id,
+    p_session_id,
     pg_catalog.clock_timestamp() + interval '30 days'
   )
   ON CONFLICT (jar_id) DO UPDATE
     SET generation = public.consumer_bff_jars.generation + 1,
         active_consumer_id = p_consumer_id,
+        active_session_id = p_session_id,
         expires_at = EXCLUDED.expires_at,
         updated_at = pg_catalog.clock_timestamp()
   RETURNING generation INTO v_gen;
 
-  RETURN jsonb_build_object('jarId', v_jar_id, 'jarGen', v_gen);
+  RETURN jsonb_build_object(
+    'jarId', v_jar_id,
+    'jarGen', v_gen,
+    'activeConsumerId', p_consumer_id,
+    'activeSessionId', p_session_id
+  );
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.bump_consumer_jar_fence(uuid, uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.bump_consumer_jar_fence(uuid, uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.bump_consumer_jar_fence(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.bump_consumer_jar_fence(uuid, uuid, uuid) TO service_role;
+
+DROP FUNCTION IF EXISTS public.verify_consumer_jar_fence(uuid, bigint);
 
 CREATE OR REPLACE FUNCTION public.verify_consumer_jar_fence(
   p_jar_id uuid,
-  p_expected_generation bigint
+  p_expected_generation bigint,
+  p_consumer_id uuid DEFAULT NULL,
+  p_session_id uuid DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -3029,20 +3255,42 @@ BEGIN
       'valid', false,
       'reason', 'stale_generation',
       'currentGeneration', v_row.generation,
+      'activeConsumerId', v_row.active_consumer_id,
+      'activeSessionId', v_row.active_session_id
+    );
+  END IF;
+
+  IF v_row.active_consumer_id IS NULL OR v_row.active_session_id IS NULL THEN
+    RETURN jsonb_build_object('valid', false, 'reason', 'jar_logged_out');
+  END IF;
+
+  IF p_consumer_id IS NULL OR v_row.active_consumer_id <> p_consumer_id THEN
+    RETURN jsonb_build_object(
+      'valid', false,
+      'reason', 'consumer_mismatch',
       'activeConsumerId', v_row.active_consumer_id
+    );
+  END IF;
+
+  IF p_session_id IS NULL OR v_row.active_session_id <> p_session_id THEN
+    RETURN jsonb_build_object(
+      'valid', false,
+      'reason', 'session_mismatch',
+      'activeSessionId', v_row.active_session_id
     );
   END IF;
 
   RETURN jsonb_build_object(
     'valid', true,
     'currentGeneration', v_row.generation,
-    'activeConsumerId', v_row.active_consumer_id
+    'activeConsumerId', v_row.active_consumer_id,
+    'activeSessionId', v_row.active_session_id
   );
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.verify_consumer_jar_fence(uuid, bigint) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.verify_consumer_jar_fence(uuid, bigint) TO service_role;
+REVOKE ALL ON FUNCTION public.verify_consumer_jar_fence(uuid, bigint, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.verify_consumer_jar_fence(uuid, bigint, uuid, uuid) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.claim_consumer_refresh_slot(
   p_token_hash text,

@@ -734,11 +734,71 @@ async function main() {
     assert.deepEqual(prepAuths, [false, true], 'Only one concurrent recovery password change may authorize');
     assert.equal(psql(name, 'mvp16d_audit', `SELECT public.is_consumer_session_active('${uCons2}', '${sessActive}');`).trim(), 'f');
 
-    const jar1 = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.bump_consumer_jar_fence(NULL, '${ca2}');`).trim());
-    const jar2 = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.bump_consumer_jar_fence('${jar1.jarId}', '${ca1}');`).trim());
+    const sessJar1 = '00000000-0000-4000-8000-0000000000b4';
+    const sessJar2 = '00000000-0000-4000-8000-0000000000b5';
+    const jar1 = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.bump_consumer_jar_fence(NULL, '${ca2}', '${sessJar1}');`).trim());
+    const jar2 = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.bump_consumer_jar_fence('${jar1.jarId}', '${ca1}', '${sessJar2}');`).trim());
     assert.equal(jar2.jarGen, jar1.jarGen + 1);
-    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar1.jarGen});`).trim()).valid, false);
-    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar2.jarGen});`).trim()).valid, true);
+    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar1.jarGen}, '${ca2}', '${sessJar1}');`).trim()).valid, false);
+    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar2.jarGen}, '${ca2}', '${sessJar1}');`).trim()).reason, 'consumer_mismatch');
+    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar2.jarGen}, '${ca1}', '${sessJar1}');`).trim()).reason, 'session_mismatch');
+    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar2.jarGen}, '${ca1}', '${sessJar2}');`).trim()).valid, true);
+    const jarLoggedOut = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.bump_consumer_jar_fence('${jar1.jarId}', NULL, NULL);`).trim());
+    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jarLoggedOut.jarGen}, '${ca1}', '${sessJar2}');`).trim()).reason, 'jar_logged_out');
+
+    // E) Proven-intent partial signup recovery & rejection of arbitrary Auth users / anonymized users / operational races
+    const uNoIntent = '00000000-0000-4000-8000-0000000000d1';
+    const uGenuinePartial = '00000000-0000-4000-8000-0000000000d2';
+    const uRaceIntent = '00000000-0000-4000-8000-0000000000d3';
+    psql(name, 'mvp16d_audit', `
+      INSERT INTO auth.users(id, email) VALUES
+        ('${uNoIntent}', 'nointent@test.local'),
+        ('${uGenuinePartial}', 'parcial.db@test.local'),
+        ('${uRaceIntent}', 'race.intent@test.local');
+    `);
+    const noIntentRes = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.recover_consumer_from_signup_intent('${uNoIntent}', true);
+    `).trim());
+    assert.equal(noIntentRes.outcome, 'no_signup_intent');
+
+    const delIntentRes = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.record_consumer_signup_intent('${uCons1}', 'Blocked Del', 'del@test.local', NULL, false, false, false);
+    `).trim());
+    assert.equal(delIntentRes.outcome, 'conflict_operational');
+
+    const recIntent = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.record_consumer_signup_intent('${uGenuinePartial}', 'Parcial DB', 'parcial.db@test.local', '11933332222', true, false, false);
+    `).trim());
+    assert.equal(recIntent.outcome, 'recorded');
+    const [rec1, rec2] = await Promise.all([
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.recover_consumer_from_signup_intent('${uGenuinePartial}', true);`]),
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.recover_consumer_from_signup_intent('${uGenuinePartial}', true);`]),
+    ]);
+    const recOutcomes = [JSON.parse(rec1.stdout.trim()).outcome, JSON.parse(rec2.stdout.trim()).outcome].sort();
+    assert.deepEqual(recOutcomes, ['existing', 'recovered']);
+
+    // Race between signup intent recovery and team invitation must stay mutually exclusive
+    const raceInvHash2 = sha('race-invite-intent');
+    psql(name, 'mvp16d_audit', `
+      SELECT public.record_consumer_signup_intent('${uRaceIntent}', 'Race Intent', 'race.intent@test.local', NULL, false, false, false);
+      INSERT INTO public.team_invitations (tenant_id, store_ids, email, role_id, token_hash, status, expires_at, invited_by)
+      SELECT '${tA}', ARRAY['${sA1}'::uuid], 'race.intent@test.local', id, '${raceInvHash2}', 'pending', now() + interval '1 day', '${uMerch}'
+      FROM public.roles WHERE code = 'attendant';
+    `);
+    const [rRec, rInv] = await Promise.all([
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.recover_consumer_from_signup_intent('${uRaceIntent}', true);`]),
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.accept_team_invitation('${raceInvHash2}', '${uRaceIntent}', 'race.intent@test.local', 'Race Intent');`]),
+    ]);
+    const rRecOut = JSON.parse(rRec.stdout.trim()).outcome;
+    const rInvAcc = JSON.parse(rInv.stdout.trim()).accepted;
+    assert.ok(
+      (rRecOut === 'recovered' && rInvAcc === false) || (rRecOut === 'conflict_operational' && rInvAcc === true),
+      `Expected mutually exclusive race outcome, got recover=${rRecOut} invite=${rInvAcc}`,
+    );
 
     console.log('MVP16D_DB_TEST_PASS');
   } finally {

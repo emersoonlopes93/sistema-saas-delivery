@@ -1031,6 +1031,9 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
   let recordedRecoveryCalls = 0;
   let partialRecovered = false;
   let consumerRowExists = true;
+  let hasSignupIntent = true;
+  let jarFenceShouldFail = false;
+  const uRecUuid = '00000000-0000-4000-8000-000000000777';
   const recoveryAdmin = {
     from: (table: string) =>
       table === 'consumer_accounts'
@@ -1038,7 +1041,7 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
             data: consumerRowExists
               ? {
                   id: 'ca-rec',
-                  auth_user_id: 'u-rec',
+                  auth_user_id: uRecUuid,
                   full_name: 'Maria Rec',
                   email: 'rec@test.local',
                   phone: null,
@@ -1063,14 +1066,21 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
         recordedRecoveryCalls += 1;
         return { data: { authorized: true }, error: null };
       }
-      if (fn === 'register_consumer_account_atomic') {
+      if (fn === 'bump_consumer_jar_fence') {
+        if (jarFenceShouldFail) return { data: null, error: { message: 'jar_db_down' } };
+        return { data: { jarId: '00000000-0000-4000-8000-000000000999', jarGen: 1 }, error: null };
+      }
+      if (fn === 'recover_consumer_from_signup_intent') {
+        if (!hasSignupIntent) {
+          return { data: { outcome: 'no_signup_intent' }, error: null };
+        }
         partialRecovered = true;
         return {
           data: {
-            outcome: 'created',
+            outcome: 'recovered',
             consumer: {
               id: 'ca-rec',
-              auth_user_id: 'u-rec',
+              auth_user_id: uRecUuid,
               full_name: 'Maria Rec',
               email: 'rec@test.local',
               phone: null,
@@ -1090,30 +1100,34 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
     },
     auth: {
       admin: {
-        getUserById: async () => ({ data: { user: { id: 'u-rec', recovery_sent_at: recoverySentAt } }, error: null }),
+        getUserById: async () => ({ data: { user: { id: uRecUuid, recovery_sent_at: recoverySentAt } }, error: null }),
       },
     },
   };
-  let nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec }]);
+  let nextAnonJwt = makeAmrJwt(uRecUuid, sid1, [{ method: 'otp', timestamp: nowSec }]);
   const recSvc = new ConsumerAuthService(
     {
       validateUserToken: async () => ({
-        id: 'u-rec',
+        id: uRecUuid,
         email: 'rec@test.local',
         email_confirmed_at: recoverySentAt,
         recovery_sent_at: recoverySentAt,
       }),
       createStatelessAnonClient: () => ({
         auth: {
+          signInWithPassword: async () => ({
+            data: { user: { id: uRecUuid, email_confirmed_at: recoverySentAt }, session: { access_token: nextAnonJwt, refresh_token: 'rt-login' } },
+            error: null,
+          }),
           verifyOtp: async ({ type }: any) => ({
             data: {
-              user: { id: 'u-rec', email: 'rec@test.local', email_confirmed_at: recoverySentAt },
+              user: { id: uRecUuid, email: 'rec@test.local', email_confirmed_at: recoverySentAt },
               session: { access_token: nextAnonJwt, refresh_token: 'rt-otp' },
             },
             error: type === 'recovery' ? null : { message: 'invalid_type' },
           }),
           refreshSession: async () => ({
-            data: { user: { id: 'u-rec', email_confirmed_at: recoverySentAt }, session: { access_token: nextAnonJwt, refresh_token: 'rt-new' } },
+            data: { user: { id: uRecUuid, email_confirmed_at: recoverySentAt }, session: { access_token: nextAnonJwt, refresh_token: 'rt-new' } },
             error: null,
           }),
         },
@@ -1124,7 +1138,7 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
   );
   // Ordinary OTP with recovery_sent_at + type='recovery' MUST NOT grant recovery authorization
   const ordinaryOtp = await recSvc.verifyCallback({
-    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'otp', timestamp: nowSec }]),
+    accessToken: makeAmrJwt(uRecUuid, sid1, [{ method: 'otp', timestamp: nowSec }]),
     refreshToken: 'rt-1',
     type: 'recovery',
   });
@@ -1139,16 +1153,42 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
   assert.equal(verifiedTokenHashRec.isRecovery, true);
   assert.equal(recordedRecoveryCalls, 1);
 
-  // Partial signup recovery: missing consumer_accounts row is recovered idempotently without calling deleteUser
+  // Partial signup recovery requires proven signup intent: without intent, reject 403; with intent, recover cleanly
   consumerRowExists = false;
-  nextAnonJwt = makeAmrJwt('u-rec', sid1, [{ method: 'recovery', timestamp: nowSec }]);
+  hasSignupIntent = false;
+  nextAnonJwt = makeAmrJwt(uRecUuid, sid1, [{ method: 'recovery', timestamp: nowSec }]);
+  await assert.rejects(
+    () =>
+      recSvc.verifyCallback({
+        accessToken: makeAmrJwt(uRecUuid, sid1, [{ method: 'recovery', timestamp: nowSec }]),
+        refreshToken: 'rt-1',
+        type: 'recovery',
+      }),
+    ForbiddenException,
+  );
+
+  hasSignupIntent = true;
   const recoveredViaCallback = await recSvc.verifyCallback({
-    accessToken: makeAmrJwt('u-rec', sid1, [{ method: 'recovery', timestamp: nowSec }]),
+    accessToken: makeAmrJwt(uRecUuid, sid1, [{ method: 'recovery', timestamp: nowSec }]),
     refreshToken: 'rt-1',
     type: 'recovery',
   });
   assert.equal(partialRecovered, true);
   assert.equal(recoveredViaCallback.consumer.id, 'ca-rec');
+
+  // bumpJarFence failure MUST block emitting authenticated session on login & verifyCallback
+  consumerRowExists = true;
+  jarFenceShouldFail = true;
+  await assert.rejects(() => recSvc.login({ email: 'rec@test.local', password: 'Password!123' }), ServiceUnavailableException);
+  await assert.rejects(
+    () =>
+      recSvc.verifyCallback({
+        tokenHash: 'recovery-token-hash-123456',
+        type: 'recovery',
+      }),
+    ServiceUnavailableException,
+  );
+  jarFenceShouldFail = false;
 
   // 6) Refresh lease fencing: updated=false and ambiguous action MUST reject without emitting tokens; register failure never calls deleteUser
   const leaseFencedAdmin = {
@@ -1218,6 +1258,7 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
         rpc: async (fn: string) => {
           if (fn === 'claim_consumer_refresh_slot') return { data: { action: 'ambiguous', generation: 1 }, error: null };
           if (fn === 'has_operational_or_platform_identity') return { data: false, error: null };
+          if (fn === 'record_consumer_signup_intent') return { data: { outcome: 'recorded' }, error: null };
           return { data: null, error: { message: 'db_transient_failure' } };
         },
         auth: {

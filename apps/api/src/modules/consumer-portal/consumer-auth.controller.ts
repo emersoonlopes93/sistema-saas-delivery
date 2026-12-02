@@ -54,7 +54,11 @@ export class ConsumerAuthController {
     if (!parsed.success) {
       throw new BadRequestException('Parâmetros de sessão inválidos');
     }
-    return this.consumerAuth.verifyJarFence(parsed.data.jarId, parsed.data.jarGen);
+    return this.consumerAuth.verifyJarFence(
+      parsed.data.jarId,
+      parsed.data.jarGen,
+      parsed.data.accessToken,
+    );
   }
 
   @Post('forgot-password')

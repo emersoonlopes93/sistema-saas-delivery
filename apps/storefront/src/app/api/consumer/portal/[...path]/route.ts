@@ -1,6 +1,7 @@
 import {
   attachConsumerCookies,
   bffJson,
+  bffReauthRequired,
   bffStaleConflict,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
@@ -48,6 +49,9 @@ async function handleProxy(
   const expectedCid = req.headers.get('x-consumer-id')?.trim();
   const cookieCid = cookieStore.get(CONSUMER_ID_COOKIE)?.value;
   const jar = parseJarCookie(cookieStore);
+  if (!jar) {
+    return bffReauthRequired(req, 'Vínculo de sessão ausente. Faça login novamente.');
+  }
   if (expectedCid && cookieCid && expectedCid !== cookieCid) {
     return bffStaleConflict();
   }
@@ -56,17 +60,50 @@ async function handleProxy(
   const refreshToken = cookieStore.get(CONSUMER_REFRESH_COOKIE)?.value;
   let refreshedTokens: { accessToken: string; refreshToken: string | null; consumerId: string | null } | null = null;
 
+  if (accessToken) {
+    const preCheck = await verifyJarFenceRemote(jar, accessToken);
+    if (!preCheck.valid) {
+      if (preCheck.reason === 'stale_generation') {
+        return bffStaleConflict();
+      }
+      if (
+        preCheck.reason === 'consumer_mismatch' ||
+        preCheck.reason === 'session_mismatch' ||
+        preCheck.reason === 'jar_logged_out' ||
+        preCheck.reason === 'jar_not_found'
+      ) {
+        return bffReauthRequired(req);
+      }
+      // invalid_token / session_inactive: force coordinated refresh path below if refreshToken exists
+      accessToken = undefined;
+    } else {
+      if (expectedCid && preCheck.consumerId && expectedCid !== preCheck.consumerId) {
+        return bffStaleConflict();
+      }
+      if (cookieCid && preCheck.consumerId && cookieCid !== preCheck.consumerId) {
+        return bffReauthRequired(req);
+      }
+    }
+  }
+
   if (!accessToken && refreshToken) {
     const refreshed = await refreshWithCoordination(refreshToken, jar);
     if (!refreshed.ok && refreshed.stale) {
       return bffStaleConflict();
     }
     if (refreshed.ok) {
-      if (
-        (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) ||
-        (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId)
-      ) {
+      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
         return bffStaleConflict();
+      }
+      if (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId) {
+        return bffReauthRequired(req);
+      }
+      const postCheck = await verifyJarFenceRemote(jar, refreshed.accessToken);
+      if (!postCheck.valid) {
+        if (postCheck.reason === 'stale_generation') {
+          return bffStaleConflict();
+        }
+        return bffReauthRequired(req);
       }
       accessToken = refreshed.accessToken;
       refreshedTokens = {
@@ -78,12 +115,7 @@ async function handleProxy(
   }
 
   if (!accessToken) {
-    if (jar && !(await verifyJarFenceRemote(jar))) {
-      return bffStaleConflict();
-    }
-    const res = bffJson({ message: 'Sessão de consumidor ausente. Faça login para continuar.' }, 401);
-    if (refreshToken || cookieCid) clearConsumerCookies(res, req);
-    return res;
+    return bffReauthRequired(req, 'Sessão de consumidor ausente. Faça login para continuar.');
   }
 
   const rawBody =
@@ -116,11 +148,18 @@ async function handleProxy(
       return bffStaleConflict();
     }
     if (refreshed.ok) {
-      if (
-        (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) ||
-        (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId)
-      ) {
+      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
         return bffStaleConflict();
+      }
+      if (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId) {
+        return bffReauthRequired(req);
+      }
+      const postCheck = await verifyJarFenceRemote(jar, refreshed.accessToken);
+      if (!postCheck.valid) {
+        if (postCheck.reason === 'stale_generation') {
+          return bffStaleConflict();
+        }
+        return bffReauthRequired(req);
       }
       refreshedTokens = {
         accessToken: refreshed.accessToken,
@@ -132,8 +171,11 @@ async function handleProxy(
   }
 
   const data = await upstream.json().catch(() => null);
-  if ((upstream.status === 401 || refreshedTokens) && jar && !(await verifyJarFenceRemote(jar))) {
-    return bffStaleConflict();
+  if ((upstream.status === 401 || refreshedTokens) && accessToken) {
+    const finalCheck = await verifyJarFenceRemote(jar, refreshedTokens?.accessToken ?? accessToken);
+    if (!finalCheck.valid && finalCheck.reason === 'stale_generation') {
+      return bffStaleConflict();
+    }
   }
   const res = bffJson(data ?? { ok: upstream.ok }, upstream.status);
 

@@ -352,8 +352,26 @@ async function main() {
             refreshToken: 'consumer.refresh.e2e',
             expiresAt: Math.floor(Date.now() / 1000) + 3600,
             consumer: consumerProfile,
+            jar: {
+              jarId: '00000000-0000-4000-8000-000000000e2e',
+              jarGen: 1,
+            },
           }),
         );
+      }
+
+      if (url.pathname === '/api/public/customer-auth/jar-check' && req.method === 'POST') {
+        return res.end(
+          JSON.stringify({
+            valid: true,
+            currentGeneration: 1,
+            consumerId: consumerProfile.id,
+          }),
+        );
+      }
+
+      if (url.pathname === '/api/public/customer-auth/logout' && req.method === 'POST') {
+        return res.end(JSON.stringify({ ok: true, remoteRevoked: true }));
       }
 
       if (url.pathname.startsWith('/api/customer-portal/')) {

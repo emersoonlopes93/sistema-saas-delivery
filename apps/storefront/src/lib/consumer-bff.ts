@@ -251,22 +251,53 @@ export function bffStaleConflict(): NextResponse {
   );
 }
 
-export async function verifyJarFenceRemote(jar: ConsumerJarCookie | null): Promise<boolean> {
-  if (!jar) return true;
+export function bffReauthRequired(
+  req: Request,
+  message = 'Sessão expirada ou inconsistente. Faça login novamente.',
+): NextResponse {
+  const res = bffJson(
+    {
+      ok: false,
+      authenticated: false,
+      consumer: null,
+      reauthRequired: true,
+      message,
+    },
+    401,
+  );
+  clearConsumerCookies(res, req);
+  return res;
+}
+
+export async function verifyJarFenceRemote(
+  jar: ConsumerJarCookie | null,
+  accessToken?: string | null,
+): Promise<{ valid: boolean; consumerId?: string; reason?: string }> {
+  if (!jar || !accessToken) {
+    return { valid: false, reason: 'missing_jar_or_token' };
+  }
   try {
     const apiBase = resolveBffApiBase();
     const res = await fetch(`${apiBase}/public/customer-auth/jar-check`, {
       method: 'POST',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(jar),
+      body: JSON.stringify({ ...jar, accessToken }),
       signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) return false;
-    const data = (await res.json().catch(() => null)) as { valid?: boolean } | null;
-    return data?.valid === true;
+    if (!res.ok) return { valid: false, reason: 'jar_check_failed' };
+    const data = (await res.json().catch(() => null)) as {
+      valid?: boolean;
+      consumerId?: string;
+      reason?: string;
+    } | null;
+    return {
+      valid: data?.valid === true,
+      ...(typeof data?.consumerId === 'string' ? { consumerId: data.consumerId } : {}),
+      ...(typeof data?.reason === 'string' ? { reason: data.reason } : {}),
+    };
   } catch {
-    return false;
+    return { valid: false, reason: 'jar_check_error' };
   }
 }
 
@@ -288,6 +319,9 @@ export async function refreshWithCoordination(
   refreshToken: string,
   jar?: ConsumerJarCookie | null,
 ): Promise<CoordinatedRefreshResult> {
+  if (!jar) {
+    return { ok: false };
+  }
   try {
     const apiBase = resolveBffApiBase();
     const res = await fetch(`${apiBase}/public/customer-auth/refresh`, {
@@ -296,7 +330,8 @@ export async function refreshWithCoordination(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         refreshToken,
-        ...(jar ? { jarId: jar.jarId, jarGen: jar.jarGen } : {}),
+        jarId: jar.jarId,
+        jarGen: jar.jarGen,
       }),
       signal: AbortSignal.timeout(7000),
     });

@@ -2,6 +2,7 @@ import {
   attachConsumerCookies,
   bffJson,
   ensureCsrfTokenValue,
+  parseJarCookie,
   readCookieStore,
   resolveBffApiBase,
   verifySameOriginAndCsrf,
@@ -16,13 +17,17 @@ export async function POST(req: Request) {
     return bffJson({ message: guard.message }, 403);
   }
 
+  const jar = parseJarCookie(cookieStore);
   const body = await req.json().catch(() => null);
   const apiBase = resolveBffApiBase();
   const upstream = await fetch(`${apiBase}/public/customer-auth/register`, {
     method: 'POST',
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body ?? {}),
+    body: JSON.stringify({
+      ...(body && typeof body === 'object' ? body : {}),
+      ...(jar ? { jarId: jar.jarId } : {}),
+    }),
     signal: AbortSignal.timeout(7000),
   });
 
@@ -36,6 +41,9 @@ export async function POST(req: Request) {
 
   const csrfToken = ensureCsrfTokenValue(cookieStore);
   if (payload?.accessToken && payload?.consumer) {
+    if (!payload?.jar?.jarId || !payload?.jar?.jarGen) {
+      return bffJson({ message: 'Não foi possível vincular a sessão com segurança.' }, 503);
+    }
     const res = bffJson({
       requiresEmailVerification: Boolean(payload.requiresEmailVerification),
       authenticated: true,
@@ -46,7 +54,9 @@ export async function POST(req: Request) {
     attachConsumerCookies(res, req, {
       accessToken: payload.accessToken,
       refreshToken: payload.refreshToken ?? null,
+      consumerId: typeof payload.consumer?.id === 'string' ? payload.consumer.id : null,
       csrfToken,
+      jar: payload.jar,
     });
     return res;
   }
