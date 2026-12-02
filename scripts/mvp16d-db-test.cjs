@@ -668,18 +668,77 @@ async function main() {
       execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
         `SELECT public.claim_consumer_refresh_slot('${rtHash}', 'owner-b');`]),
     ]);
-    const actions = [JSON.parse(slotA.stdout.trim()).action, JSON.parse(slotB.stdout.trim()).action].sort();
+    const parsedA = JSON.parse(slotA.stdout.trim());
+    const parsedB = JSON.parse(slotB.stdout.trim());
+    const actions = [parsedA.action, parsedB.action].sort();
     assert.deepEqual(actions, ['acquired', 'wait']);
 
-    const winnerOwner = JSON.parse(slotA.stdout.trim()).action === 'acquired' ? 'owner-a' : 'owner-b';
+    const winnerOwner = parsedA.action === 'acquired' ? 'owner-a' : 'owner-b';
+    const loserOwner = winnerOwner === 'owner-a' ? 'owner-b' : 'owner-a';
+    const winnerGen = parsedA.action === 'acquired' ? parsedA.generation : parsedB.generation;
+
+    // Wrong owner / wrong generation MUST fail with updated=false
+    const wrongOwnerComp = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.complete_consumer_refresh_slot('${rtHash}', '${loserOwner}', ${winnerGen}, '${uCons2}', '${sessLocalRevoke}', 'enc-bad', true);
+    `).trim());
+    assert.equal(wrongOwnerComp.updated, false);
+
+    // Revoked session MUST be rejected at final completion boundary even while slot is still in_flight (auth_user_id IS NULL)
+    const revBoundComp = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.complete_consumer_refresh_slot('${rtHash}', '${winnerOwner}', ${winnerGen}, '${uCons2}', '${sessLocalRevoke}', 'enc-payload-revoked', true);
+    `).trim());
+    assert.equal(revBoundComp.updated, false);
+    assert.equal(revBoundComp.revoked, true);
+
+    // Active session succeeds with matching owner + generation + active lease
+    const sessActive = '00000000-0000-4000-8000-0000000000b3';
     psql(name, 'mvp16d_audit', `
-      SELECT public.complete_consumer_refresh_slot('${rtHash}', '${winnerOwner}', '${uCons2}', '${sessLocalRevoke}', 'enc-payload-xyz', true);
+      INSERT INTO auth.sessions(id, user_id, created_at) VALUES ('${sessActive}', '${uCons2}', now());
+      INSERT INTO auth.refresh_tokens(session_id, token, revoked) VALUES ('${sessActive}', 'rt-u2-active', false);
     `);
+    const rtHash2 = sha('refresh-token-concurrent-2');
+    const claim2 = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.claim_consumer_refresh_slot('${rtHash2}', 'owner-1');`).trim());
+    assert.equal(claim2.action, 'acquired');
+    const comp2 = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.complete_consumer_refresh_slot('${rtHash2}', 'owner-1', ${claim2.generation}, '${uCons2}', '${sessActive}', 'enc-payload-xyz', true);
+    `).trim());
+    assert.equal(comp2.updated, true);
     const slotHit = JSON.parse(psql(name, 'mvp16d_audit', `
-      SELECT public.claim_consumer_refresh_slot('${rtHash}', 'owner-c');
+      SELECT public.claim_consumer_refresh_slot('${rtHash2}', 'owner-c');
     `).trim());
     assert.equal(slotHit.action, 'hit');
     assert.equal(slotHit.encryptedPayload, 'enc-payload-xyz');
+
+    // Expired in_flight lease returns ambiguous on next claim and rejects late owner completion
+    const rtHashExp = sha('refresh-token-expired-lease');
+    const claimExp = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.claim_consumer_refresh_slot('${rtHashExp}', 'owner-old');`).trim());
+    psql(name, 'mvp16d_audit', `
+      UPDATE public.consumer_refresh_grace SET lease_until = now() - interval '1 second' WHERE token_hash = '${rtHashExp}';
+    `);
+    const lateOwnerComp = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.complete_consumer_refresh_slot('${rtHashExp}', 'owner-old', ${claimExp.generation}, '${uCons2}', '${sessActive}', 'enc-late', true);
+    `).trim());
+    assert.equal(lateOwnerComp.updated, false);
+    const claimAfterExp = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.claim_consumer_refresh_slot('${rtHashExp}', 'owner-new');`).trim());
+    assert.equal(claimAfterExp.action, 'ambiguous');
+
+    // Single-use recovery authorization + pre-revocation & BFF jar fence
+    assert.equal(psql(name, 'mvp16d_audit', `SELECT public.record_consumer_recovery_authorization('${uCons2}', '${sessActive}', 300);`).trim(), 't');
+    const [prep1, prep2] = await Promise.all([
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.prepare_consumer_password_change('${uCons2}', '${sessActive}', true);`]),
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.prepare_consumer_password_change('${uCons2}', '${sessActive}', true);`]),
+    ]);
+    const prepAuths = [JSON.parse(prep1.stdout.trim()).authorized, JSON.parse(prep2.stdout.trim()).authorized].sort();
+    assert.deepEqual(prepAuths, [false, true], 'Only one concurrent recovery password change may authorize');
+    assert.equal(psql(name, 'mvp16d_audit', `SELECT public.is_consumer_session_active('${uCons2}', '${sessActive}');`).trim(), 'f');
+
+    const jar1 = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.bump_consumer_jar_fence(NULL, '${ca2}');`).trim());
+    const jar2 = JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.bump_consumer_jar_fence('${jar1.jarId}', '${ca1}');`).trim());
+    assert.equal(jar2.jarGen, jar1.jarGen + 1);
+    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar1.jarGen});`).trim()).valid, false);
+    assert.equal(JSON.parse(psql(name, 'mvp16d_audit', `SELECT public.verify_consumer_jar_fence('${jar1.jarId}', ${jar2.jarGen});`).trim()).valid, true);
 
     console.log('MVP16D_DB_TEST_PASS');
   } finally {

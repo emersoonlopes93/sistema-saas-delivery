@@ -267,6 +267,7 @@ async function main() {
 
     let injectLogoutFailure = false;
     let injectDeleteUserFailure = false;
+    let injectRefreshDelayMs = 0;
 
     // Reverse proxy translating Supabase URL paths (/auth/v1/* -> GoTrue, /rest/v1/* -> PostgREST)
     proxyServer = http.createServer(async (req, res) => {
@@ -277,6 +278,9 @@ async function main() {
 
       if (rawUrl.startsWith('/auth/v1') || rawUrl.startsWith('/verify')) {
         const subPath = rawUrl.startsWith('/auth/v1') ? (rawUrl.slice('/auth/v1'.length) || '/') : rawUrl;
+        if (injectRefreshDelayMs > 0 && req.method === 'POST' && subPath.startsWith('/token?grant_type=refresh_token')) {
+          await new Promise((r) => setTimeout(r, injectRefreshDelayMs));
+        }
         if (injectLogoutFailure && req.method === 'POST' && subPath.startsWith('/logout')) {
           res.statusCode = 500;
           res.setHeader('content-type', 'application/json');
@@ -1153,6 +1157,97 @@ async function main() {
     assert.equal(failedRemoteBody.localCleared, true);
     assert.ok(getSetCookies(failedRemoteLogoutRes).some((c) => c.startsWith('pedehub_consumer_at=;') && /Max-Age=0/i.test(c)));
 
+    // D2f. Deterministic Delayed Refresh Account A vs Account B Login & Late 401 BFF Fencing
+    const accountBAuth = await createConfirmedAuthUser('joao.b@pedehub.local', 'ConsumerBPass!123', 'João B');
+    const regBRes = JSON.parse(psql(pgName, DB_NAME, `
+      SELECT public.register_consumer_account_atomic('${accountBAuth.id}', 'João B', 'joao.b@pedehub.local', '11955554444', true, false, false, false);
+    `).trim());
+    const cidB = regBRes.consumer.id;
+
+    const loginARes = await fetch(`${storefrontOrigin}/api/consumer/auth/login`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_csrf=${csrf1}`,
+        'x-consumer-csrf': csrf1,
+      },
+      body: JSON.stringify({ email: consumerEmail, password: consumerPass1 }),
+    });
+    assert.equal(loginARes.status, 200);
+    const loginACookies = getSetCookies(loginARes);
+    const rtA = parseCookieVal(loginACookies, 'pedehub_consumer_rt');
+    const jarA = parseCookieVal(loginACookies, 'pedehub_consumer_jar');
+    assert.ok(jarA, 'Expected HttpOnly pedehub_consumer_jar cookie on BFF login');
+
+    // Start delayed Account A refresh, then log in Account B while Account A is in-flight
+    injectRefreshDelayMs = 900;
+    const delayedRefreshPromise = fetch(`${storefrontOrigin}/api/consumer/session`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_rt=${rtA}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${jarA}`,
+        'x-consumer-id': consumerRowId,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 150));
+
+    const loginBRes = await fetch(`${storefrontOrigin}/api/consumer/auth/login`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_csrf=${csrf1}; pedehub_consumer_jar=${jarA}`,
+        'x-consumer-csrf': csrf1,
+      },
+      body: JSON.stringify({ email: 'joao.b@pedehub.local', password: 'ConsumerBPass!123' }),
+    });
+    assert.equal(loginBRes.status, 200);
+    const loginBCookies = getSetCookies(loginBRes);
+    const atB = parseCookieVal(loginBCookies, 'pedehub_consumer_at');
+    const rtB = parseCookieVal(loginBCookies, 'pedehub_consumer_rt');
+    const jarB = parseCookieVal(loginBCookies, 'pedehub_consumer_jar');
+    assert.ok(jarB && jarB !== jarA, 'Account B login must advance jar generation');
+
+    const delayedARes = await delayedRefreshPromise;
+    injectRefreshDelayMs = 0;
+    assert.equal(delayedARes.status, 409, 'Late Account A refresh after Account B login MUST fail 409');
+    assert.equal(getSetCookies(delayedARes).length, 0, 'Late Account A response MUST emit ZERO Set-Cookie headers');
+
+    // Late 401 on stale jarA MUST ALSO return 409 with ZERO Set-Cookie (never wiping Account B cookies!)
+    const late401Res = await fetch(`${storefrontOrigin}/api/consumer/session`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_rt=invalid-rt; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_jar=${jarA}`,
+      },
+    });
+    assert.equal(late401Res.status, 409);
+    assert.equal(getSetCookies(late401Res).length, 0, 'Late 401 must NOT emit Max-Age=0 wiping Account B');
+
+    // Confirm Account B remains active and uncorrupted
+    const verifyBRes = await fetch(`${storefrontOrigin}/api/consumer/session`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_at=${atB}; pedehub_consumer_rt=${rtB}; pedehub_consumer_cid=${cidB}; pedehub_consumer_jar=${jarB}`,
+      },
+    });
+    assert.equal(verifyBRes.status, 200);
+    const verifyBJson = await verifyBRes.json();
+    assert.equal(verifyBJson.authenticated, true);
+    assert.equal(verifyBJson.consumer.id, cidB, 'Account B session must remain intact');
+
+    // Partial signup idempotent recovery without destructive deleteUser
+    const partialUser = await createConfirmedAuthUser('partial.rec@pedehub.local', 'PartialPass!123', 'Parcial Recuperado');
+    const partialLoginRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'partial.rec@pedehub.local', password: 'PartialPass!123' }),
+    });
+    assert.equal(partialLoginRes.status, 201, 'Confirmed GoTrue consumer missing DB row must recover idempotently');
+    const partialLoginJson = await partialLoginRes.json();
+    assert.equal(partialLoginJson.consumer.email, 'partial.rec@pedehub.local');
+
     // D3. Browser Logout -> Recovery Mailpit -> Update Password -> Immediate Prior Session Rejection BEFORE Any Additional Logout
     await page.getByRole('button', { name: 'Sair deste dispositivo' }).click();
     await page.getByRole('button', { name: 'Entrar na minha conta' }).waitFor({ timeout: 10000 });
@@ -1197,8 +1292,12 @@ async function main() {
 
     const recoveryMsg = await waitForMailpitMessage(mailpitUrl, consumerEmail, /Reset|Recupera/i, seenMailIds);
     const recoveryLink = extractVerifyLink(recoveryMsg);
-    await page.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => !window.location.hash.includes('access_token'), { timeout: 10000 });
+    const recoveryTokenHash = new URL(recoveryLink).searchParams.get('token');
+    assert.ok(recoveryTokenHash, 'Expected token hash in GoTrue recovery email link');
+    await page.goto(`${menuUrl}?token_hash=${encodeURIComponent(recoveryTokenHash)}&type=recovery`, {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForFunction(() => !window.location.search.includes('token_hash'), { timeout: 10000 });
     await page.getByRole('banner').getByRole('button', { name: /Maria|Portal/i }).waitFor({ timeout: 10000 });
     await page.getByText(/Definir nova senha \(recuperação\)/i).waitFor({ timeout: 10000 });
 

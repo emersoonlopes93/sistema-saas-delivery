@@ -1,6 +1,6 @@
 # MVP-16D — Storefront Profissional, White-label e Portal do Cliente
 
-> **Estado oficial:** **Implementado e endurecido após 1ª e 2ª revisões independentes na branch `feat/mvp16d-storefront-white-label-customer-portal` / [PR #57](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/57) em Draft** (base `main@ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd`), validado em PostgreSQL 17.11 descartável, GoTrue (`v2.197.0`) + Mailpit reais e Playwright headless. **Não** integrado na `main`, **não** migrado no Supabase Cloud DEV (`zuysaglsyixtxszmrlex` permanece em `53/53`), **não** publicado em Dokploy/Vercel e com todas as flags sensíveis (`WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false`) preservadas desligadas.
+> **Estado oficial:** **Implementado e endurecido após 1ª, 2ª e 3ª revisões independentes na branch `feat/mvp16d-storefront-white-label-customer-portal` / [PR #57](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/57) em Draft** (base `main@ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd`), validado em PostgreSQL 17.11 descartável, GoTrue (`v2.197.0`) + Mailpit reais e Playwright headless. **Não** integrado na `main`, **não** migrado no Supabase Cloud DEV (`zuysaglsyixtxszmrlex` permanece em `53/53`), **não** publicado em Dokploy/Vercel e com todas as flags sensíveis (`WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false`) preservadas desligadas.
 
 ---
 
@@ -20,7 +20,7 @@
 ## 2. Banco de Dados — Migration #54 (Somente Local / PG 17.11)
 
 - **Arquivo:** `supabase/migrations/20261201120000_mvp16d_whitelabel_and_consumer_portal.sql`
-- **Tamanho / Line Endings / SHA-256:** **124.207 bytes (LF)** · **`c1e2939ea1f9fa67df83778b5ed1712d900dfcfa7df1bce65b5e145abbaf850d`**
+- **Tamanho / Line Endings / SHA-256:** **133.161 bytes (LF)** · **`3ee3d46e05e2fe8b59d36f7f1841349d9cce653f45dc652505f1611ce3d7f4b1`**
 - **Buckets e Policies de Storage (`storage.objects`):**
   - Bucket público **`store-branding`** (`public = true`) dedicado exclusivamente a `logo`, `cover`, `app_icon` e `share_image`, isolado por prefixo `<tenant_id>/<store_id>/<slot>/...`, com policy explícita **`store_branding_public_read_only`** (`SELECT` para `public`) e **zero** políticas de escrita/remoção para `anon` ou `authenticated`.
   - Preservação integral dos buckets privados **`catalog-images`** (`public = false`) e **`support-attachments`** (`public = false`).
@@ -86,15 +86,18 @@
 
 ## 7. Runbook Coordenado de Rollout e Rollback (4 Gates Independentes)
 
-1. **Gate 1 — Revisão e Merge na `main`:** manter PR #57 em Draft até conclusão do CI completo e revisão independente; merge somente com autorização humana.
-2. **Gate 2 — Migration `#54` no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`):**
+1. **Gate 1 — Revisão, CI e Janela de Merge na `main`:**
+   - Manter PR #57 em Draft até conclusão do CI completo (`.github/workflows/ci.yml`) e aprovação independente.
+   - **Ordem obrigatória porque o merge na `main` dispara deploy automático na Vercel:** aplicar a Migration `#54` no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`) e promover/preparar o backend (`Dokploy`) **antes** do merge na `main` (ou manter o storefront em modo compatível enquanto a API sobe).
+2. **Gate 2 — Migration `#54` no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`) — Pré-Merge:**
    - Gerar novo backup lógico completo no DEV e comprovar restauração isolada antes da execução.
    - Executar `node scripts/migration-gate.cjs --target=dev` e aguardar autorização explícita.
-   - Migration `#54` é compatível passivamente com a API anterior (`ea43b7f`), permitindo aplicar **antes** do redeploy da API sem janela de indisponibilidade.
+   - **Compatibilidade da API anterior (`ea43b7f`) com o schema `#54`:** todas as colunas, tabelas e RPCs da Migration `#54` são aditivas e `OrdersService` mantém `fingerprint(input)` para visitantes, permitindo aplicar `#54` antes do redeploy da API sem quebrar checkout ou painel operacional existentes.
 3. **Gate 3 — Deploy Coordenado e Pré-requisitos de Ambiente:**
-   - **Supabase GoTrue (Dashboard DEV):** garantir URLs de confirmação/recuperação na **Redirect Allowlist** (`https://<storefront-domain>/menu/**`).
+   - **Supabase GoTrue (Dashboard DEV):** configurar URLs de confirmação/recuperação na **Redirect Allowlist** (`https://<storefront-domain>/menu/**`) e configurar o template de **Reset Password** com `?token_hash={{ .TokenHash }}&type=recovery` (garantindo verificação server-side estrita via `verifyOtp(..., type: 'recovery')`).
    - **Dokploy (`apps/api`):** configurar `STOREFRONT_URL=https://cardapio-pedehub.vercel.app` (ou domínio vigente) e `CORS_ORIGINS`; preservar `APP_ENV=dev`, `WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false` e `FINANCE_LEDGER_POSTING_ENABLED=false`. Promover API **antes** ou simultaneamente aos frontends.
-   - **Vercel (`apps/storefront`, `apps/merchant-web`, `apps/platform-admin`):** configurar `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` e (opcionalmente no servidor Vercel) `STOREFRONT_INTERNAL_API_URL`; promover após a API pronta.
-4. **Gate 4 — Smoke Controlado, Homologação e Plano de Rollback:**
-   - **Smoke após deploy:** `/api/health`, `/api/health/ready`, `/menu/<tenant>/<store>` (SSR/OG), `/manifest.webmanifest`, `/pwa-icon/192` (PNG), `/api/consumer/session` (`200 { authenticated: false }`), fluxo completo signup/confirm/login/claim/checkout/logout em HTTPS real, instalação PWA Android/iOS e editor `/settings/branding` no `merchant-web`.
-   - **Rollback:** em caso de falha pós-deploy, reverter imagem/deployment na Vercel e Dokploy para `ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd` (a API anterior segue compatível com o schema aditivo da Migration `#54` validado em `mvp16d-db-test.cjs`); para rollback de banco antes de dados novos em produção DEV, restaurar o snapshot lógico pré-#54.
+   - **Vercel (`apps/storefront`, `apps/merchant-web`, `apps/platform-admin`):** configurar `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` e `STOREFRONT_INTERNAL_API_URL`.
+   - **Compatibilidade temporária do frontend novo com API anterior:** caso o build da Vercel suba segundos antes do container Dokploy, o cardápio público e checkout visitante (`/menu/[tenantSlug]/[storeSlug]` e `/order/[token]`) continuam operando normalmente; apenas as rotas novas do Portal (`/api/consumer/*`, `/settings/branding`) retornam erro gracioso até a API nova ficar saudável.
+4. **Gate 4 — Smoke Controlado, Homologação e Plano de Rollback Sem Perda de Dados:**
+   - **Smoke após deploy:** `/api/health`, `/api/health/ready`, `/menu/<tenant>/<store>` (SSR/OG), `/manifest.webmanifest`, `/pwa-icon/192` (PNG), `/api/consumer/session` (`200 { authenticated: false }`), fluxo completo signup/confirm/login/claim/checkout/recovery (`token_hash`)/logout em HTTPS real, instalação PWA Android/iOS e editor `/settings/branding` no `merchant-web`.
+   - **Rollback sem perda de dados novos:** em caso de falha pós-deploy, reverter apenas os deployments da Vercel e do Dokploy para `ea43b7faa0282c4a99bb774a8ba78dd33b2bd6cd` — **não** reverter/dropar a Migration `#54` em produção/DEV após existir tráfego novo, pois a API anterior (`ea43b7f`) opera normalmente sobre o schema aditivo da `#54` preservando pedidos, branding e contas criadas; restauração do snapshot pré-#54 só é aplicável se não houver dados novos a preservar.
