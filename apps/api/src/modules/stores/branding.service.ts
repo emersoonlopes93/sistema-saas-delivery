@@ -567,6 +567,7 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
   ) {
     const column = SLOT_COLUMN_MAP[slot];
     const maxAttempts = 4;
+    let expectedTargetObjectPath: string | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const { data: current, error: currentErr } = await this.db
@@ -582,6 +583,15 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
 
       if (!current || !current[column]) {
         return this.getStoreIdentityAndBrandingByIds(tenantId, storeId);
+      }
+
+      const currentTargetPath = String(current[column]);
+      if (expectedTargetObjectPath === null) {
+        expectedTargetObjectPath = currentTargetPath;
+      } else if (currentTargetPath !== expectedTargetObjectPath) {
+        throw new ConflictException(
+          'A imagem selecionada foi substituída simultaneamente. Recarregue a página antes de remover.',
+        );
       }
 
       const shouldClearPwa =

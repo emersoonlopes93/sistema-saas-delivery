@@ -182,6 +182,18 @@ function createFakeSupabase(initialRow: Record<string, any>, initialFiles: Recor
       }
       seq += 1;
       row.updated_at = `2026-12-02T00:00:${String(seq).padStart(2, '0')}.000Z`;
+      for (const ref of [
+        row.logo_path,
+        row.cover_path,
+        row.app_icon_path,
+        row.share_image_path,
+        row.pwa_icon_192_path,
+        row.pwa_icon_512_path,
+        row.pwa_icon_maskable_path,
+        row.pwa_icon_apple_path,
+      ].filter(Boolean)) {
+        cleanupState.set(ref, 'completed');
+      }
       for (const old of obsoletePaths.filter(Boolean)) cleanupState.set(old, 'pending');
       return { data: { updatedAt: row.updated_at, obsoletePaths: obsoletePaths.filter(Boolean) }, error: null };
     },
@@ -314,6 +326,53 @@ test('Scenario 4: removeAsset(app_icon) concurrent with removeAsset(logo) clears
   assert.equal(fake.row.logo_path, null);
   assert.equal(fake.row.app_icon_path, null);
   assert.equal(fake.row.pwa_icon_192_path, null);
+});
+
+test('Scenario 7: removeAsset(app_icon X) throws ConflictException when B replaces X with Y and preserves Y + 4 PWA variants', async () => {
+  const logo1 = await makePng(220, 40, 40);
+  const iconX = await makePng(30, 30, 220, 1, 192, 192);
+  const iconY = await makePng(10, 200, 190, 1, 192, 192);
+  const logo1Path = `${TENANT}/${STORE}/logo/logo-1.png`;
+  const iconXPath = `${TENANT}/${STORE}/app_icon/icon-X.png`;
+
+  const fake = createFakeSupabase(
+    { tenant_id: TENANT, store_id: STORE, logo_path: logo1Path, app_icon_path: iconXPath },
+    { [logo1Path]: logo1, [iconXPath]: iconX },
+  );
+  const svcA = new BrandingService({ getAdminClient: () => fake.db } as any);
+  const svcB = new BrandingService({ getAdminClient: () => fake.db } as any);
+
+  let injected = false;
+  fake.setBeforeCasRpc(async (params) => {
+    if (!injected && params.p_slot === 'app_icon' && params.p_object_path === null) {
+      injected = true;
+      await svcB.uploadAsset(TENANT, STORE, ACTOR, 'app_icon', {
+        buffer: iconY,
+        originalname: 'iconY.png',
+        mimetype: 'image/png',
+      });
+    }
+  });
+
+  await assert.rejects(
+    () => svcA.removeAsset(TENANT, STORE, ACTOR, 'app_icon'),
+    ConflictException,
+  );
+
+  // Y and all 4 of Y's PWA variants must remain referenced, stored, and NOT pending cleanup
+  assert.ok(fake.row.app_icon_path && fake.row.app_icon_path !== iconXPath, 'Y must remain app_icon_path');
+  for (const field of [
+    'app_icon_path',
+    'pwa_icon_192_path',
+    'pwa_icon_512_path',
+    'pwa_icon_maskable_path',
+    'pwa_icon_apple_path',
+  ] as const) {
+    const p = fake.row[field];
+    assert.ok(p, `${field} must be populated for Y`);
+    assert.ok(fake.files.has(p), `${field} (${p}) must remain in storage`);
+    assert.notEqual(fake.cleanupState.get(p), 'pending', `${field} (${p}) must NOT be queued for cleanup`);
+  }
 });
 
 test('Scenario 5 & 6: CAS conflict exhaustion and persistence failure clean up staged objects while preserving referenced objects', async () => {
