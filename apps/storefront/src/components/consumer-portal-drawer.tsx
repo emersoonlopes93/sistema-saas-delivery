@@ -58,6 +58,7 @@ export function ConsumerPortalDrawer({
   initialTab = 'orders',
   session,
   onSessionChange,
+  onRequestOpen,
   onRebuyToCart,
   onOpenProduct,
   onApplyCouponFromPortal,
@@ -71,12 +72,15 @@ export function ConsumerPortalDrawer({
   initialTab?: PortalTab;
   session: ConsumerSession | null;
   onSessionChange: (next: ConsumerSession | null) => void;
+  onRequestOpen?: (targetTab?: PortalTab) => void;
   onRebuyToCart: (lines: RebuyCartLine[], notice: string) => void;
   onOpenProduct: (productId: string) => void;
   onApplyCouponFromPortal?: (code: string) => void;
   onFavoritesChanged?: (favoriteProductIds: string[]) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const onRequestOpenRef = useRef(onRequestOpen);
+  onRequestOpenRef.current = onRequestOpen;
   const storePrefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
 
   const [tab, setTab] = useState<PortalTab>(initialTab);
@@ -137,6 +141,7 @@ export function ConsumerPortalDrawer({
   const [profPush, setProfPush] = useState(false);
   const [afterSalesList, setAfterSalesList] = useState<any[]>([]);
   const [recoveryMode, setRecoveryMode] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmDeactivate, setConfirmDeactivate] = useState(false);
 
@@ -183,18 +188,21 @@ export function ConsumerPortalDrawer({
         if (res?.consumer) {
           const nextSession: ConsumerSession = { authenticated: true, consumer: res.consumer };
           onSessionChange(nextSession);
-          if (callbackType === 'recovery') {
+          if (res.isRecovery === true) {
             setRecoveryMode(true);
             setTab('profile');
-            setPortalNotice('Link verificado. Defina sua nova senha abaixo.');
+            setPortalNotice('Link de recuperação verificado. Defina sua nova senha abaixo.');
+            onRequestOpenRef.current?.('profile');
           } else {
             setAuthMessage('E-mail confirmado com sucesso!');
             setTab('orders');
+            onRequestOpenRef.current?.('orders');
           }
         }
       })
       .catch((err) => {
         setAuthError(err instanceof Error ? err.message : 'Link de confirmação inválido ou expirado.');
+        onRequestOpenRef.current?.('orders');
       })
       .finally(() => {
         setAuthBusy(false);
@@ -275,7 +283,7 @@ export function ConsumerPortalDrawer({
         } else {
           setAuthMessage(
             data?.message ||
-              'Se o e-mail for elegível, enviamos as instruções para confirmar o cadastro.',
+            'Se o e-mail for elegível, enviamos as instruções para confirmar o cadastro.',
           );
           setAuthMode('login');
         }
@@ -312,10 +320,23 @@ export function ConsumerPortalDrawer({
     setPortalError('');
     setPortalNotice('');
     try {
-      await consumerBffAuth('update-password', { password: newPassword });
+      const payload = recoveryMode
+        ? { password: newPassword }
+        : { password: newPassword, currentPassword };
+      await consumerBffAuth('update-password', payload);
+      setCurrentPassword('');
       setNewPassword('');
       setRecoveryMode(false);
-      setPortalNotice('Senha atualizada com sucesso.');
+      onSessionChange(null);
+      setOrdersData(null);
+      setBenefitsData(null);
+      setFavoritesData([]);
+      setAddresses([]);
+      setAfterSalesList([]);
+      setProfile(null);
+      setSelectedOrderDetail(null);
+      setAuthMode('login');
+      setAuthMessage('Senha atualizada e sessões anteriores encerradas. Entre com sua nova senha.');
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Não foi possível atualizar a senha.');
     } finally {
@@ -728,7 +749,7 @@ export function ConsumerPortalDrawer({
 
                 <form className="portal-subform" onSubmit={(e) => void handleClaimGuestOrder(e)}>
                   <h4>Fez um pedido como visitante?</h4>
-                  <p className="hint">Vincule informando o código de rastreio (UUID) e o telefone cadastrado no pedido.</p>
+                  <p className="hint">Vincule informando o código de rastreio (UUID) e o telefone cadastrado no pedido. Comprova apenas a posse desses dados do pedido (não realiza verificação de telefone via OTP).</p>
                   <input
                     value={claimToken}
                     onChange={(e) => setClaimToken(e.target.value)}
@@ -741,7 +762,7 @@ export function ConsumerPortalDrawer({
                     placeholder="Telefone usado no pedido"
                     required
                   />
-                  <button type="submit" className="secondary">Vincular pedido verificado</button>
+                  <button type="submit" className="secondary">Vincular pedido por token e telefone</button>
                 </form>
               </div>
             )}
@@ -1100,6 +1121,15 @@ export function ConsumerPortalDrawer({
 
                 <form className="portal-subform" onSubmit={(e) => void handleUpdatePassword(e)}>
                   <h4>{recoveryMode ? 'Definir nova senha (recuperação)' : 'Alterar senha'}</h4>
+                  {!recoveryMode && (
+                    <input
+                      type="password"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      placeholder="Senha atual"
+                      required
+                    />
+                  )}
                   <input
                     type="password"
                     minLength={8}

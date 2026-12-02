@@ -1,10 +1,11 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 export const CONSUMER_ACCESS_COOKIE = 'pedehub_consumer_at';
 export const CONSUMER_REFRESH_COOKIE = 'pedehub_consumer_rt';
 export const CONSUMER_CSRF_COOKIE = 'pedehub_consumer_csrf';
+export const CONSUMER_ID_COOKIE = 'pedehub_consumer_cid';
 
 export function resolveBffApiBase(): string {
   const raw = (
@@ -91,6 +92,7 @@ export function attachConsumerCookies(
   tokens: {
     accessToken: string;
     refreshToken?: string | null;
+    consumerId?: string | null;
     csrfToken?: string;
   },
 ): void {
@@ -107,6 +109,25 @@ export function attachConsumerCookies(
 
   if (tokens.refreshToken) {
     res.cookies.set(CONSUMER_REFRESH_COOKIE, tokens.refreshToken, {
+      httpOnly: true,
+      secure,
+      sameSite: 'lax',
+      path: '/api/consumer',
+      maxAge: 60 * 60 * 24 * 30,
+    });
+  } else {
+    // Nunca preservar refresh token antigo caso uma sessão seja renovada/autenticada sem refreshToken novo.
+    res.cookies.set(CONSUMER_REFRESH_COOKIE, '', {
+      httpOnly: true,
+      secure,
+      sameSite: 'lax',
+      path: '/api/consumer',
+      maxAge: 0,
+    });
+  }
+
+  if (tokens.consumerId) {
+    res.cookies.set(CONSUMER_ID_COOKIE, tokens.consumerId, {
       httpOnly: true,
       secure,
       sameSite: 'lax',
@@ -140,6 +161,13 @@ export function clearConsumerCookies(res: NextResponse, req: Request): void {
     path: '/api/consumer',
     maxAge: 0,
   });
+  res.cookies.set(CONSUMER_ID_COOKIE, '', {
+    httpOnly: true,
+    secure,
+    sameSite: 'lax',
+    path: '/api/consumer',
+    maxAge: 0,
+  });
 }
 
 export function attachCsrfCookieIfMissing(
@@ -167,61 +195,59 @@ export function bffJson(body: unknown, status = 200): NextResponse {
   });
 }
 
-type RefreshResult =
+export type CoordinatedRefreshResult =
   | {
       ok: true;
       accessToken: string;
       refreshToken: string | null;
+      consumerId: string | null;
       consumer: Record<string, unknown>;
     }
   | { ok: false };
 
-const refreshSingleFlightMap = new Map<string, Promise<RefreshResult>>();
-
 /**
- * Executa refresh em single-flight no BFF por refreshToken para evitar corridas
- * com rotação de refresh token de uso único no GoTrue entre múltiplas abas/requisições.
+ * Delega a coordenação concorrente ao endpoint único do backend (`claim_consumer_refresh_slot` no PostgreSQL),
+ * garantindo segurança distribuída entre múltiplas abas e múltiplas instâncias serverless da Vercel.
  */
-export async function refreshWithSingleFlight(refreshToken: string): Promise<RefreshResult> {
-  const key = createHash('sha256').update(refreshToken, 'utf8').digest('hex');
-  const existing = refreshSingleFlightMap.get(key);
-  if (existing) {
-    return existing;
-  }
-
-  const promise = (async (): Promise<RefreshResult> => {
-    try {
-      const apiBase = resolveBffApiBase();
-      const res = await fetch(`${apiBase}/public/customer-auth/refresh`, {
-        method: 'POST',
-        cache: 'no-store',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!res.ok) return { ok: false };
-      const data = (await res.json().catch(() => null)) as {
-        accessToken?: string;
-        refreshToken?: string | null;
-        consumer?: Record<string, unknown>;
-      } | null;
-      if (!data?.accessToken || !data?.consumer) return { ok: false };
-      return {
-        ok: true,
-        accessToken: data.accessToken,
-        refreshToken: data.refreshToken ?? null,
-        consumer: data.consumer,
-      };
-    } catch {
-      return { ok: false };
-    }
-  })();
-
-  refreshSingleFlightMap.set(key, promise);
+export async function refreshWithCoordination(refreshToken: string): Promise<CoordinatedRefreshResult> {
   try {
-    return await promise;
-  } finally {
-    refreshSingleFlightMap.delete(key);
+    const apiBase = resolveBffApiBase();
+    const res = await fetch(`${apiBase}/public/customer-auth/refresh`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return { ok: false };
+    const data = (await res.json().catch(() => null)) as {
+      accessToken?: string;
+      refreshToken?: string | null;
+      consumer?: Record<string, unknown>;
+    } | null;
+    if (!data?.accessToken || !data?.consumer) return { ok: false };
+    const consumerId = typeof data.consumer.id === 'string' ? data.consumer.id : null;
+    return {
+      ok: true,
+      accessToken: data.accessToken,
+      refreshToken: data.refreshToken ?? null,
+      consumerId,
+      consumer: data.consumer,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function decodeJwtSub(token?: string | null): string | null {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: unknown };
+    return typeof payload.sub === 'string' ? payload.sub : null;
+  } catch {
+    return null;
   }
 }
 

@@ -2,7 +2,10 @@ import {
   bffJson,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
+  CONSUMER_ID_COOKIE,
+  CONSUMER_REFRESH_COOKIE,
   readCookieStore,
+  refreshWithCoordination,
   resolveBffApiBase,
   verifySameOriginAndCsrf,
 } from '@/lib/consumer-bff';
@@ -19,22 +22,74 @@ export async function POST(req: Request) {
   const body = await req.json().catch(() => ({}));
   const scope = body?.scope === 'global' ? 'global' : 'local';
   const accessToken = cookieStore.get(CONSUMER_ACCESS_COOKIE)?.value;
+  const refreshToken = cookieStore.get(CONSUMER_REFRESH_COOKIE)?.value;
+  const cookieConsumerId = cookieStore.get(CONSUMER_ID_COOKIE)?.value;
+  const hadSession = Boolean(accessToken || refreshToken || cookieConsumerId);
 
-  if (accessToken) {
-    const apiBase = resolveBffApiBase();
-    await fetch(`${apiBase}/public/customer-auth/logout`, {
+  if (!hadSession) {
+    const res = bffJson({ ok: true, localCleared: true, remoteRevoked: false, scope });
+    clearConsumerCookies(res, req);
+    return res;
+  }
+
+  const apiBase = resolveBffApiBase();
+  const callLogout = (token: string) =>
+    fetch(`${apiBase}/public/customer-auth/logout`, {
       method: 'POST',
       cache: 'no-store',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ scope }),
       signal: AbortSignal.timeout(5000),
-    }).catch(() => undefined);
+    });
+
+  let remoteRevoked = false;
+  let failureMessage = 'Cookies locais limpos, mas não foi possível confirmar a revogação remota.';
+  let activeToken = accessToken;
+  let alreadyRefreshed = false;
+
+  if (!activeToken && refreshToken) {
+    const refreshed = await refreshWithCoordination(refreshToken);
+    alreadyRefreshed = true;
+    if (refreshed.ok) {
+      activeToken = refreshed.accessToken;
+    }
   }
 
-  const res = bffJson({ ok: true, scope });
+  if (activeToken) {
+    try {
+      let upstream = await callLogout(activeToken);
+      if (upstream.status === 401 && refreshToken && !alreadyRefreshed) {
+        const refreshed = await refreshWithCoordination(refreshToken);
+        if (refreshed.ok) {
+          upstream = await callLogout(refreshed.accessToken);
+        }
+      }
+      const payload = await upstream.json().catch(() => null);
+      if (upstream.ok && payload?.remoteRevoked === true) {
+        remoteRevoked = true;
+      } else if (payload?.message) {
+        failureMessage = String(payload.message);
+      }
+    } catch {
+      remoteRevoked = false;
+    }
+  }
+
+  const res = remoteRevoked
+    ? bffJson({ ok: true, localCleared: true, remoteRevoked: true, scope }, 200)
+    : bffJson(
+        {
+          ok: false,
+          localCleared: true,
+          remoteRevoked: false,
+          scope,
+          message: failureMessage,
+        },
+        502,
+      );
   clearConsumerCookies(res, req);
   return res;
 }

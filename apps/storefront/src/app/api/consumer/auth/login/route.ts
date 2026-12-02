@@ -39,6 +39,7 @@ export async function POST(req: Request) {
   attachConsumerCookies(res, req, {
     accessToken: payload.accessToken,
     refreshToken: payload.refreshToken ?? null,
+    consumerId: typeof payload.consumer?.id === 'string' ? payload.consumer.id : null,
     csrfToken,
   });
   return res;

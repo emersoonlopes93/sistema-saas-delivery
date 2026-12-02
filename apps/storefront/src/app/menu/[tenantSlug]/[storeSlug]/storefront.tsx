@@ -246,20 +246,6 @@ export default function Menu({
   }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const url = new URL(window.location.href);
-    const hash = new URLSearchParams(url.hash.replace(/^#/, ""));
-    const hasCallback =
-      url.searchParams.has("code") ||
-      url.searchParams.has("token_hash") ||
-      hash.has("access_token");
-    if (hasCallback) {
-      setPortalTab("profile");
-      setPortalOpen(true);
-    }
-  }, []);
-
-  useEffect(() => {
     if (!consumerSession?.authenticated) {
       setFavoriteIds(new Set());
       setOnlyFavorites(false);
@@ -1243,6 +1229,10 @@ export default function Menu({
         initialTab={portalTab}
         session={consumerSession}
         onSessionChange={setConsumerSession}
+        onRequestOpen={(targetTab) => {
+          if (targetTab) setPortalTab(targetTab);
+          setPortalOpen(true);
+        }}
         onRebuyToCart={handleRebuyToCart}
         onOpenProduct={(pid) => void openProduct(pid)}
         onApplyCouponFromPortal={(code) => {

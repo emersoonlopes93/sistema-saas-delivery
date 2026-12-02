@@ -4,10 +4,11 @@ import {
   bffJson,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
+  CONSUMER_ID_COOKIE,
   CONSUMER_REFRESH_COOKIE,
   ensureCsrfTokenValue,
   readCookieStore,
-  refreshWithSingleFlight,
+  refreshWithCoordination,
   resolveBffApiBase,
 } from '@/lib/consumer-bff';
 
@@ -18,6 +19,7 @@ export async function GET(req: Request) {
   const csrfToken = ensureCsrfTokenValue(cookieStore);
   const accessToken = cookieStore.get(CONSUMER_ACCESS_COOKIE)?.value;
   const refreshToken = cookieStore.get(CONSUMER_REFRESH_COOKIE)?.value;
+  const cookieConsumerId = cookieStore.get(CONSUMER_ID_COOKIE)?.value;
   const apiBase = resolveBffApiBase();
 
   if (accessToken) {
@@ -30,17 +32,20 @@ export async function GET(req: Request) {
       });
       if (meRes.ok) {
         const consumer = await meRes.json();
-        const res = bffJson({ authenticated: true, consumer, csrfToken });
-        attachCsrfCookieIfMissing(res, req, csrfToken);
-        return res;
+        const resolvedId = typeof consumer?.id === 'string' ? consumer.id : null;
+        if (!cookieConsumerId || !resolvedId || cookieConsumerId === resolvedId) {
+          const res = bffJson({ authenticated: true, consumer, csrfToken });
+          attachCsrfCookieIfMissing(res, req, csrfToken);
+          return res;
+        }
       }
     } catch {
-      // Fall through to refresh attempt
+      // Fall through to coordinated refresh attempt
     }
   }
 
   if (refreshToken) {
-    const refreshed = await refreshWithSingleFlight(refreshToken);
+    const refreshed = await refreshWithCoordination(refreshToken);
     if (refreshed.ok) {
       const res = bffJson({
         authenticated: true,
@@ -50,6 +55,7 @@ export async function GET(req: Request) {
       attachConsumerCookies(res, req, {
         accessToken: refreshed.accessToken,
         refreshToken: refreshed.refreshToken,
+        consumerId: refreshed.consumerId,
         csrfToken,
       });
       return res;
@@ -57,7 +63,7 @@ export async function GET(req: Request) {
   }
 
   const res = bffJson({ authenticated: false, consumer: null, csrfToken });
-  if (accessToken || refreshToken) {
+  if (accessToken || refreshToken || cookieConsumerId) {
     clearConsumerCookies(res, req);
   }
   attachCsrfCookieIfMissing(res, req, csrfToken);

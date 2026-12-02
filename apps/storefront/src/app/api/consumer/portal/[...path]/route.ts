@@ -3,10 +3,11 @@ import {
   bffJson,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
+  CONSUMER_ID_COOKIE,
   CONSUMER_REFRESH_COOKIE,
   ensureCsrfTokenValue,
   readCookieStore,
-  refreshWithSingleFlight,
+  refreshWithCoordination,
   resolveBffApiBase,
   verifySameOriginAndCsrf,
 } from '@/lib/consumer-bff';
@@ -41,18 +42,35 @@ async function handleProxy(
     }
   }
 
+  const expectedCid = req.headers.get('x-consumer-id')?.trim();
+  const cookieCid = cookieStore.get(CONSUMER_ID_COOKIE)?.value;
+  if (expectedCid && cookieCid && expectedCid !== cookieCid) {
+    return bffJson({ message: 'Sessão alterada em outra guia ou janela. Atualizando…' }, 409);
+  }
+
   let accessToken = cookieStore.get(CONSUMER_ACCESS_COOKIE)?.value;
   const refreshToken = cookieStore.get(CONSUMER_REFRESH_COOKIE)?.value;
+  let refreshedTokens: { accessToken: string; refreshToken: string | null; consumerId: string | null } | null = null;
 
   if (!accessToken && refreshToken) {
-    const refreshed = await refreshWithSingleFlight(refreshToken);
+    const refreshed = await refreshWithCoordination(refreshToken);
     if (refreshed.ok) {
+      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
+        return bffJson({ message: 'Sessão alterada em outra guia ou janela. Atualizando…' }, 409);
+      }
       accessToken = refreshed.accessToken;
+      refreshedTokens = {
+        accessToken: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken,
+        consumerId: refreshed.consumerId,
+      };
     }
   }
 
   if (!accessToken) {
-    return bffJson({ message: 'Sessão de consumidor ausente. Faça login para continuar.' }, 401);
+    const res = bffJson({ message: 'Sessão de consumidor ausente. Faça login para continuar.' }, 401);
+    if (refreshToken || cookieCid) clearConsumerCookies(res, req);
+    return res;
   }
 
   const rawBody =
@@ -78,14 +96,17 @@ async function handleProxy(
     });
 
   let upstream = await exec(accessToken);
-  let refreshedTokens: { accessToken: string; refreshToken: string | null } | null = null;
 
-  if (upstream.status === 401 && refreshToken) {
-    const refreshed = await refreshWithSingleFlight(refreshToken);
+  if (upstream.status === 401 && refreshToken && !refreshedTokens) {
+    const refreshed = await refreshWithCoordination(refreshToken);
     if (refreshed.ok) {
+      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
+        return bffJson({ message: 'Sessão alterada em outra guia ou janela. Atualizando…' }, 409);
+      }
       refreshedTokens = {
         accessToken: refreshed.accessToken,
         refreshToken: refreshed.refreshToken,
+        consumerId: refreshed.consumerId,
       };
       upstream = await exec(refreshed.accessToken);
     }
