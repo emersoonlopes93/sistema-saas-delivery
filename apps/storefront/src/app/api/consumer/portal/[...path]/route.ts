@@ -1,14 +1,17 @@
 import {
   attachConsumerCookies,
   bffJson,
+  bffStaleConflict,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
   CONSUMER_ID_COOKIE,
   CONSUMER_REFRESH_COOKIE,
   ensureCsrfTokenValue,
+  parseJarCookie,
   readCookieStore,
   refreshWithCoordination,
   resolveBffApiBase,
+  verifyJarFenceRemote,
   verifySameOriginAndCsrf,
 } from '@/lib/consumer-bff';
 
@@ -44,8 +47,9 @@ async function handleProxy(
 
   const expectedCid = req.headers.get('x-consumer-id')?.trim();
   const cookieCid = cookieStore.get(CONSUMER_ID_COOKIE)?.value;
+  const jar = parseJarCookie(cookieStore);
   if (expectedCid && cookieCid && expectedCid !== cookieCid) {
-    return bffJson({ message: 'Sessão alterada em outra guia ou janela. Atualizando…' }, 409);
+    return bffStaleConflict();
   }
 
   let accessToken = cookieStore.get(CONSUMER_ACCESS_COOKIE)?.value;
@@ -53,10 +57,16 @@ async function handleProxy(
   let refreshedTokens: { accessToken: string; refreshToken: string | null; consumerId: string | null } | null = null;
 
   if (!accessToken && refreshToken) {
-    const refreshed = await refreshWithCoordination(refreshToken);
+    const refreshed = await refreshWithCoordination(refreshToken, jar);
+    if (!refreshed.ok && refreshed.stale) {
+      return bffStaleConflict();
+    }
     if (refreshed.ok) {
-      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
-        return bffJson({ message: 'Sessão alterada em outra guia ou janela. Atualizando…' }, 409);
+      if (
+        (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) ||
+        (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId)
+      ) {
+        return bffStaleConflict();
       }
       accessToken = refreshed.accessToken;
       refreshedTokens = {
@@ -68,6 +78,9 @@ async function handleProxy(
   }
 
   if (!accessToken) {
+    if (jar && !(await verifyJarFenceRemote(jar))) {
+      return bffStaleConflict();
+    }
     const res = bffJson({ message: 'Sessão de consumidor ausente. Faça login para continuar.' }, 401);
     if (refreshToken || cookieCid) clearConsumerCookies(res, req);
     return res;
@@ -98,10 +111,16 @@ async function handleProxy(
   let upstream = await exec(accessToken);
 
   if (upstream.status === 401 && refreshToken && !refreshedTokens) {
-    const refreshed = await refreshWithCoordination(refreshToken);
+    const refreshed = await refreshWithCoordination(refreshToken, jar);
+    if (!refreshed.ok && refreshed.stale) {
+      return bffStaleConflict();
+    }
     if (refreshed.ok) {
-      if (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) {
-        return bffJson({ message: 'Sessão alterada em outra guia ou janela. Atualizando…' }, 409);
+      if (
+        (expectedCid && refreshed.consumerId && expectedCid !== refreshed.consumerId) ||
+        (cookieCid && refreshed.consumerId && cookieCid !== refreshed.consumerId)
+      ) {
+        return bffStaleConflict();
       }
       refreshedTokens = {
         accessToken: refreshed.accessToken,
@@ -113,6 +132,9 @@ async function handleProxy(
   }
 
   const data = await upstream.json().catch(() => null);
+  if ((upstream.status === 401 || refreshedTokens) && jar && !(await verifyJarFenceRemote(jar))) {
+    return bffStaleConflict();
+  }
   const res = bffJson(data ?? { ok: upstream.ok }, upstream.status);
 
   if (upstream.status === 401 || (subpath === 'me/deactivate' && upstream.ok)) {

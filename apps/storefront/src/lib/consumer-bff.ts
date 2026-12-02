@@ -6,6 +6,29 @@ export const CONSUMER_ACCESS_COOKIE = 'pedehub_consumer_at';
 export const CONSUMER_REFRESH_COOKIE = 'pedehub_consumer_rt';
 export const CONSUMER_CSRF_COOKIE = 'pedehub_consumer_csrf';
 export const CONSUMER_ID_COOKIE = 'pedehub_consumer_cid';
+export const CONSUMER_JAR_COOKIE = 'pedehub_consumer_jar';
+
+const JAR_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface ConsumerJarCookie {
+  jarId: string;
+  jarGen: number;
+}
+
+export function parseJarCookie(
+  cookieMap: { get(name: string): { value: string } | undefined },
+): ConsumerJarCookie | null {
+  const raw = cookieMap.get(CONSUMER_JAR_COOKIE)?.value?.trim();
+  if (!raw) return null;
+  const parts = raw.split(':');
+  if (parts.length !== 2) return null;
+  const [jarId, genRaw] = parts;
+  const jarGen = Number(genRaw);
+  if (!jarId || !JAR_UUID_RE.test(jarId) || !Number.isInteger(jarGen) || jarGen < 1) {
+    return null;
+  }
+  return { jarId, jarGen };
+}
 
 export function resolveBffApiBase(): string {
   const raw = (
@@ -86,6 +109,23 @@ export function ensureCsrfTokenValue(
   return randomBytes(24).toString('hex');
 }
 
+export function attachJarCookie(
+  res: NextResponse,
+  req: Request,
+  jar?: ConsumerJarCookie | null,
+): void {
+  if (!jar || !JAR_UUID_RE.test(jar.jarId) || !Number.isInteger(jar.jarGen) || jar.jarGen < 1) {
+    return;
+  }
+  res.cookies.set(CONSUMER_JAR_COOKIE, `${jar.jarId}:${jar.jarGen}`, {
+    httpOnly: true,
+    secure: isHttpsRequest(req),
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 60 * 60 * 24 * 30,
+  });
+}
+
 export function attachConsumerCookies(
   res: NextResponse,
   req: Request,
@@ -94,6 +134,7 @@ export function attachConsumerCookies(
     refreshToken?: string | null;
     consumerId?: string | null;
     csrfToken?: string;
+    jar?: ConsumerJarCookie | null;
   },
 ): void {
   const secure = isHttpsRequest(req);
@@ -143,6 +184,10 @@ export function attachConsumerCookies(
     path: '/',
     maxAge: 60 * 60 * 24 * 30,
   });
+
+  if (tokens.jar) {
+    attachJarCookie(res, req, tokens.jar);
+  }
 }
 
 export function clearConsumerCookies(res: NextResponse, req: Request): void {
@@ -195,6 +240,36 @@ export function bffJson(body: unknown, status = 200): NextResponse {
   });
 }
 
+export function bffStaleConflict(): NextResponse {
+  return bffJson(
+    {
+      ok: false,
+      staleSession: true,
+      message: 'Sessão alterada ou encerrada em outra guia. Atualize antes de continuar.',
+    },
+    409,
+  );
+}
+
+export async function verifyJarFenceRemote(jar: ConsumerJarCookie | null): Promise<boolean> {
+  if (!jar) return true;
+  try {
+    const apiBase = resolveBffApiBase();
+    const res = await fetch(`${apiBase}/public/customer-auth/jar-check`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(jar),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { valid?: boolean } | null;
+    return data?.valid === true;
+  } catch {
+    return false;
+  }
+}
+
 export type CoordinatedRefreshResult =
   | {
       ok: true;
@@ -203,22 +278,29 @@ export type CoordinatedRefreshResult =
       consumerId: string | null;
       consumer: Record<string, unknown>;
     }
-  | { ok: false };
+  | { ok: false; stale?: boolean };
 
 /**
  * Delega a coordenação concorrente ao endpoint único do backend (`claim_consumer_refresh_slot` no PostgreSQL),
  * garantindo segurança distribuída entre múltiplas abas e múltiplas instâncias serverless da Vercel.
  */
-export async function refreshWithCoordination(refreshToken: string): Promise<CoordinatedRefreshResult> {
+export async function refreshWithCoordination(
+  refreshToken: string,
+  jar?: ConsumerJarCookie | null,
+): Promise<CoordinatedRefreshResult> {
   try {
     const apiBase = resolveBffApiBase();
     const res = await fetch(`${apiBase}/public/customer-auth/refresh`, {
       method: 'POST',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken }),
+      body: JSON.stringify({
+        refreshToken,
+        ...(jar ? { jarId: jar.jarId, jarGen: jar.jarGen } : {}),
+      }),
       signal: AbortSignal.timeout(7000),
     });
+    if (res.status === 409) return { ok: false, stale: true };
     if (!res.ok) return { ok: false };
     const data = (await res.json().catch(() => null)) as {
       accessToken?: string;

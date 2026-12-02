@@ -187,6 +187,7 @@ export function ConsumerPortalDrawer({
       .then((res) => {
         if (res?.consumer) {
           const nextSession: ConsumerSession = { authenticated: true, consumer: res.consumer };
+          saveConsumerSession(nextSession, { bumpEpoch: false, csrfToken: res.csrfToken });
           onSessionChange(nextSession);
           if (res.isRecovery === true) {
             setRecoveryMode(true);

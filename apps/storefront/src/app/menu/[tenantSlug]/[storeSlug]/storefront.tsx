@@ -234,7 +234,16 @@ export default function Menu({
       setConsumerSession(loadConsumerSession());
     };
     syncSession();
-    void hydrateConsumerSession();
+    const url = typeof window !== "undefined" ? new URL(window.location.href) : null;
+    const hashParams = url ? new URLSearchParams(url.hash.replace(/^#/, "")) : null;
+    const hasAuthCallback = Boolean(
+      url?.searchParams.has("code") ||
+        url?.searchParams.has("token_hash") ||
+        hashParams?.has("access_token"),
+    );
+    if (!hasAuthCallback) {
+      void hydrateConsumerSession();
+    }
     const unsubCrossTab = subscribeConsumerCrossTabSync(() => {
       void hydrateConsumerSession();
     });

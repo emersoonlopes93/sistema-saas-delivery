@@ -1,9 +1,11 @@
 import {
+  attachJarCookie,
   bffJson,
   clearConsumerCookies,
   CONSUMER_ACCESS_COOKIE,
   CONSUMER_ID_COOKIE,
   CONSUMER_REFRESH_COOKIE,
+  parseJarCookie,
   readCookieStore,
   refreshWithCoordination,
   resolveBffApiBase,
@@ -21,6 +23,7 @@ export async function POST(req: Request) {
 
   const body = await req.json().catch(() => ({}));
   const scope = body?.scope === 'global' ? 'global' : 'local';
+  const jar = parseJarCookie(cookieStore);
   const accessToken = cookieStore.get(CONSUMER_ACCESS_COOKIE)?.value;
   const refreshToken = cookieStore.get(CONSUMER_REFRESH_COOKIE)?.value;
   const cookieConsumerId = cookieStore.get(CONSUMER_ID_COOKIE)?.value;
@@ -41,17 +44,18 @@ export async function POST(req: Request) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ scope }),
+      body: JSON.stringify({ scope, ...(jar ? { jarId: jar.jarId } : {}) }),
       signal: AbortSignal.timeout(5000),
     });
 
   let remoteRevoked = false;
+  let nextJar: { jarId: string; jarGen: number } | null = null;
   let failureMessage = 'Cookies locais limpos, mas não foi possível confirmar a revogação remota.';
   let activeToken = accessToken;
   let alreadyRefreshed = false;
 
   if (!activeToken && refreshToken) {
-    const refreshed = await refreshWithCoordination(refreshToken);
+    const refreshed = await refreshWithCoordination(refreshToken, jar);
     alreadyRefreshed = true;
     if (refreshed.ok) {
       activeToken = refreshed.accessToken;
@@ -62,12 +66,15 @@ export async function POST(req: Request) {
     try {
       let upstream = await callLogout(activeToken);
       if (upstream.status === 401 && refreshToken && !alreadyRefreshed) {
-        const refreshed = await refreshWithCoordination(refreshToken);
+        const refreshed = await refreshWithCoordination(refreshToken, jar);
         if (refreshed.ok) {
           upstream = await callLogout(refreshed.accessToken);
         }
       }
       const payload = await upstream.json().catch(() => null);
+      if (payload?.jar && typeof payload.jar.jarId === 'string') {
+        nextJar = payload.jar;
+      }
       if (upstream.ok && payload?.remoteRevoked === true) {
         remoteRevoked = true;
       } else if (payload?.message) {
@@ -91,5 +98,6 @@ export async function POST(req: Request) {
         502,
       );
   clearConsumerCookies(res, req);
+  if (nextJar) attachJarCookie(res, req, nextJar);
   return res;
 }

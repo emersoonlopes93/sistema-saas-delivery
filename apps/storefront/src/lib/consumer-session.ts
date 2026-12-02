@@ -118,13 +118,21 @@ export function saveConsumerSession(
 export async function hydrateConsumerSession(): Promise<ConsumerSession | null> {
   if (hydrateInFlight) return hydrateInFlight;
   const startEpoch = sessionEpoch;
+  const expectedCid = inMemorySession?.consumer?.id;
+  const ctrl = new AbortController();
+  activeAbortControllers.add(ctrl);
   hydrateInFlight = (async () => {
     try {
       const res = await fetch('/api/consumer/session', {
         method: 'GET',
         credentials: 'same-origin',
         cache: 'no-store',
+        headers: expectedCid ? { 'x-consumer-id': expectedCid } : undefined,
+        signal: ctrl.signal,
       });
+      if (res.status === 409 || sessionEpoch !== startEpoch) {
+        return inMemorySession;
+      }
       const data = await res.json().catch(() => null);
       if (data?.csrfToken) {
         inMemoryCsrfToken = String(data.csrfToken);
@@ -142,6 +150,7 @@ export async function hydrateConsumerSession(): Promise<ConsumerSession | null> 
     } catch {
       return inMemorySession;
     } finally {
+      activeAbortControllers.delete(ctrl);
       hydrateInFlight = null;
     }
   })();
@@ -160,6 +169,9 @@ export async function consumerBffAuth<T = any>(
   body?: Record<string, unknown>,
 ): Promise<T> {
   const csrf = await ensureCsrfTokenReady();
+  if (endpoint === 'login' || endpoint === 'confirm' || endpoint === 'update-password' || endpoint === 'logout') {
+    abortInFlightSessionRequests();
+  }
   const startEpoch = sessionEpoch;
 
   const ctrl = new AbortController();

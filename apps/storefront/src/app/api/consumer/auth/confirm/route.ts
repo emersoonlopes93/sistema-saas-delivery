@@ -2,6 +2,7 @@ import {
   attachConsumerCookies,
   bffJson,
   ensureCsrfTokenValue,
+  parseJarCookie,
   readCookieStore,
   resolveBffApiBase,
   verifySameOriginAndCsrf,
@@ -16,13 +17,17 @@ export async function POST(req: Request) {
     return bffJson({ message: guard.message }, 403);
   }
 
+  const jar = parseJarCookie(cookieStore);
   const body = await req.json().catch(() => null);
   const apiBase = resolveBffApiBase();
   const upstream = await fetch(`${apiBase}/public/customer-auth/verify-callback`, {
     method: 'POST',
     cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body ?? {}),
+    body: JSON.stringify({
+      ...(body && typeof body === 'object' ? body : {}),
+      ...(jar ? { jarId: jar.jarId } : {}),
+    }),
     signal: AbortSignal.timeout(7000),
   });
 
@@ -48,6 +53,7 @@ export async function POST(req: Request) {
     refreshToken: payload.refreshToken ?? null,
     consumerId: typeof payload.consumer?.id === 'string' ? payload.consumer.id : null,
     csrfToken,
+    jar: payload.jar ?? null,
   });
   return res;
 }
