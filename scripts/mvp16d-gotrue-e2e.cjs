@@ -265,6 +265,9 @@ async function main() {
       return r.ok;
     }, 'PostgREST');
 
+    let injectLogoutFailure = false;
+    let injectDeleteUserFailure = false;
+
     // Reverse proxy translating Supabase URL paths (/auth/v1/* -> GoTrue, /rest/v1/* -> PostgREST)
     proxyServer = http.createServer(async (req, res) => {
       const rawUrl = req.url || '/';
@@ -274,6 +277,16 @@ async function main() {
 
       if (rawUrl.startsWith('/auth/v1') || rawUrl.startsWith('/verify')) {
         const subPath = rawUrl.startsWith('/auth/v1') ? (rawUrl.slice('/auth/v1'.length) || '/') : rawUrl;
+        if (injectLogoutFailure && req.method === 'POST' && subPath.startsWith('/logout')) {
+          res.statusCode = 500;
+          res.setHeader('content-type', 'application/json');
+          return res.end(JSON.stringify({ message: 'injected gotrue logout failure' }));
+        }
+        if (injectDeleteUserFailure && req.method === 'DELETE' && subPath.startsWith('/admin/users/')) {
+          res.statusCode = 500;
+          res.setHeader('content-type', 'application/json');
+          return res.end(JSON.stringify({ message: 'injected gotrue deleteUser failure' }));
+        }
         const fwdHeaders = { ...req.headers, host: `127.0.0.1:${PORT_GOTRUE}` };
         delete fwdHeaders['content-length'];
         const upstream = await fetch(`http://127.0.0.1:${PORT_GOTRUE}${subPath}`, {
@@ -396,10 +409,9 @@ async function main() {
       INSERT INTO public.coupons (
         tenant_id, store_id, code, name, discount_type, discount_value,
         min_order_cents, applies_to_fulfillment, first_order_only, max_total_uses, max_uses_per_customer, active
-      ) VALUES (
-        '${TENANT_ID}', '${STORE_ID}', 'PROMO10', '10% OFF E2E', 'percentage', 10,
-        2000, 'both', false, 100, 10, true
-      );
+      ) VALUES
+        ('${TENANT_ID}', '${STORE_ID}', 'PROMO10', '10% OFF E2E', 'percentage', 10, 2000, 'both', false, 100, 10, true),
+        ('${TENANT_ID}', '${STORE_ID}', 'PRIMEIRA10', '10% Primeira Compra', 'percentage', 10, 1000, 'both', true, 1, 1, true);
 
       INSERT INTO public.cashback_settings (
         tenant_id, store_id, enabled, percent_bps, min_order_cents, max_cashback_per_order_cents, allow_with_coupon
@@ -535,7 +547,7 @@ async function main() {
 
     const seenMailIds = new Set();
     const menuUrl = `${storefrontOrigin}/menu/demo-tenant/demo-store`;
-    await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
+    await page.goto(menuUrl, { waitUntil: 'networkidle' });
 
     // Confirm white-label storefront loaded
     try {
@@ -567,15 +579,17 @@ async function main() {
     assert.match(guestOrderToken, /^[0-9a-f-]{36}$/i, 'Guest checkout did not navigate to /order/:token');
     await page.getByText('Ana Visitante').waitFor({ timeout: 10000 }).catch(() => undefined);
 
-    // Return to storefront menu
-    await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
+    // Return to storefront menu and ensure React hydration completed before clicking portal trigger
+    await page.goto(menuUrl, { waitUntil: 'networkidle' });
+    await page.getByText('Smash Duplo E2E').first().waitFor({ timeout: 15000 });
 
     // 2) Register real consumer in GoTrue (autoconfirm=false -> email confirmation required)
     const consumerEmail = 'maria.consumidora@pedehub.local';
     const consumerPass1 = 'ConsumerPass!123';
     const consumerPass2 = 'ConsumerPass!999';
 
-    await page.getByRole('button', { name: 'Entrar', exact: true }).first().click();
+    await page.getByTestId('storefront-portal-trigger').click();
+    await page.getByRole('tab', { name: 'Criar conta' }).waitFor({ timeout: 15000 });
     await page.getByRole('tab', { name: 'Criar conta' }).click();
     await page.getByLabel(/Nome completo/i).fill('Maria Consumidora');
     await page.getByLabel(/Telefone/i).fill('11988887777');
@@ -599,8 +613,11 @@ async function main() {
     // Session authenticates automatically, strips hash tokens from URL, and displays Maria in banner
     await page.waitForFunction(() => !window.location.hash.includes('access_token'), { timeout: 10000 });
     await page.getByRole('banner').getByRole('button', { name: 'Maria' }).waitFor({ timeout: 10000 });
-    await page.getByRole('banner').getByRole('button', { name: 'Maria' }).click();
-    await page.getByRole('button', { name: 'Pedidos', exact: true }).waitFor({ timeout: 10000 });
+    const pedidosTab = page.getByRole('button', { name: 'Pedidos', exact: true });
+    if (!(await pedidosTab.isVisible())) {
+      await page.getByRole('banner').getByRole('button', { name: 'Maria' }).click();
+    }
+    await pedidosTab.waitFor({ timeout: 10000 });
 
     // Inspect cookies & storage: HttpOnly auth cookies MUST exist; localStorage/sessionStorage MUST NOT hold tokens
     const cookiesAfterConfirm = await context.cookies();
@@ -752,7 +769,7 @@ async function main() {
     // 2) Claim verified guest order via UI
     await page.getByPlaceholder(/Código UUID do pedido/i).fill(guestOrderToken);
     await page.getByPlaceholder(/Telefone usado no pedido/i).fill('11988887777');
-    await page.getByRole('button', { name: 'Vincular pedido verificado' }).click();
+    await page.getByRole('button', { name: 'Vincular pedido por token e telefone' }).click();
     await page.getByText(/Pedido vinculado à sua conta|vinculado/i).first().waitFor({ timeout: 10000 });
 
     const consumerRowId = psql(pgName, DB_NAME, `
@@ -818,7 +835,7 @@ async function main() {
     assert.ok(insertedCb, 'Expected cashback seed to insert 1 row for authenticated consumer customer');
 
     // Back to menu & open portal for cashback balance check, after-sales request + viewports
-    await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
+    await page.goto(menuUrl, { waitUntil: 'networkidle' });
     await page.getByRole('banner').getByRole('button', { name: /Maria|Portal/i }).click();
     await page.getByRole('button', { name: 'Cupons & Cashback' }).click();
     await page.getByText(/R\$\s*5,00/).first().waitFor({ timeout: 10000 });
@@ -858,10 +875,319 @@ async function main() {
     assert.deepEqual(cachedApiUrls, [], `Service worker must never cache /api/* responses, found: ${cachedApiUrls.join(', ')}`);
 
     // -------------------------------------------------------------------------
-    // PART D: Local Logout -> Forgot Password -> Mailpit Recovery -> Update Password -> Global Logout -> Anonymize
+    // PART D: Real HTTP Legacy Retrocompat Idempotency, BFF Refresh/Logout Edge Cases,
+    //         Recovery -> Password Change Immediate Session Revocation & Durable Deletion Fault
     // -------------------------------------------------------------------------
+    // D1. Real HTTP Retrocompatible Idempotency (Legacy guest fingerprint, single-use coupon & price change replay vs new order blocked)
+    const normalizeVal = (v) =>
+      Array.isArray(v)
+        ? v.map(normalizeVal)
+        : v && typeof v === 'object'
+          ? Object.keys(v)
+            .sort()
+            .reduce((out, k) => ({ ...out, [k]: normalizeVal(v[k]) }), {})
+          : v;
+    const legacyFingerprint = (v) =>
+      crypto.createHash('sha256').update(JSON.stringify(normalizeVal(v))).digest('hex');
+
+    const retroInput = {
+      idempotencyKey: '77777777-7777-4777-8777-777777777701',
+      expectedSubtotalCents: 3200,
+      customer: { name: 'Visitante Retro', phone: '11977770001' },
+      fulfillmentType: 'pickup',
+      paymentMethod: 'pix',
+      couponCode: 'PRIMEIRA10',
+      items: [{ productId: PROD_ID, variantId: VAR_ID, quantity: 1, selections: [] }],
+    };
+
+    const firstRetroRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/menu/demo-tenant/demo-store/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(retroInput),
+    });
+    assert.equal(
+      firstRetroRes.status,
+      201,
+      `Initial guest order with PRIMEIRA10 must succeed: ${await firstRetroRes.clone().text()}`,
+    );
+    const firstRetroOrder = await firstRetroRes.json();
+
+    // Verify stored request_hash equals legacy main@ea43b7f fingerprint(input)
+    const storedRetroHash = psql(pgName, DB_NAME, `
+      SELECT request_hash FROM public.orders WHERE id = '${firstRetroOrder.id}';
+    `).trim();
+    assert.equal(storedRetroHash, legacyFingerprint(retroInput), 'Guest order hash must match legacy ea43b7f fingerprint');
+
+    // Mutate catalog price AND pause availability AND PRIMEIRA10 is now exhausted (max_total_uses=1)!
+    psql(pgName, DB_NAME, `
+      UPDATE public.catalog_variants SET price_cents = 4900 WHERE id = '${VAR_ID}';
+      UPDATE public.catalog_store_variants SET available = false WHERE store_id = '${STORE_ID}' AND variant_id = '${VAR_ID}';
+    `);
+
+    // Retry SAME guest order against NEW API -> MUST return replay without failing on changed price/availability/coupon!
+    const retryRetroRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/menu/demo-tenant/demo-store/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(retroInput),
+    });
+    assert.equal(retryRetroRes.status, 201, 'Lost-response retry must succeed via authorized replay despite price/coupon/availability changes');
+    const retryRetroOrder = await retryRetroRes.json();
+    assert.equal(retryRetroOrder.replayed, true);
+    assert.equal(retryRetroOrder.orderNumber, firstRetroOrder.orderNumber);
+    assert.equal(retryRetroOrder.publicToken, firstRetroOrder.publicToken);
+
+    // New order with FRESH idempotencyKey MUST STILL FAIL under changed price/availability/coupon!
+    const newOrderBlockedRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/menu/demo-tenant/demo-store/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...retroInput, idempotencyKey: '77777777-7777-4777-8777-777777777702' }),
+    });
+    assert.equal(newOrderBlockedRes.ok, false, 'Replay mutable bypass must NEVER apply to new orders');
+
+    // Simulates a historical guest order created under migration #53 + ea43b7f API before #54 & new API, retried against NEW API
+    const oldApiInput = {
+      idempotencyKey: '77777777-7777-4777-8777-777777777799',
+      expectedSubtotalCents: 1800,
+      customer: { name: 'Cliente Historico', phone: '11966660000' },
+      fulfillmentType: 'pickup',
+      paymentMethod: 'cash',
+      items: [{ productId: PROD2_ID, variantId: VAR2_ID, quantity: 1, selections: [] }],
+    };
+    const oldApiHash = legacyFingerprint(oldApiInput);
+    const seededOldOrderToken = '88888888-8888-4888-8888-888888888899';
+    psql(pgName, DB_NAME, `
+      WITH c AS (
+        INSERT INTO public.customers (tenant_id, name, phone, consumer_account_id)
+        VALUES ('${TENANT_ID}', 'Cliente Historico', '11966660000', NULL)
+        RETURNING id
+      )
+      INSERT INTO public.orders (
+        id, tenant_id, store_id, customer_id, consumer_account_id, order_number, public_token,
+        idempotency_key, request_hash, customer_name, customer_phone, fulfillment_type,
+        subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method, payment_status, operational_status
+      )
+      SELECT
+        '88888888-8888-4888-8888-888888888801', '${TENANT_ID}', '${STORE_ID}', c.id, NULL, 998, '${seededOldOrderToken}',
+        '${oldApiInput.idempotencyKey}', '${oldApiHash}', 'Cliente Historico', '11966660000', 'pickup',
+        1800, 0, 0, 1800, 'cash', 'pending', 'pending'
+      FROM c;
+    `);
+    const oldApiHttpRetry = await fetch(`http://127.0.0.1:${PORT_API}/api/public/menu/demo-tenant/demo-store/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(oldApiInput),
+    });
+    assert.equal(oldApiHttpRetry.status, 201, 'Retry on NEW API for historical ea43b7f guest order must return 201');
+    const oldApiHttpRetryJson = await oldApiHttpRetry.json();
+    assert.equal(oldApiHttpRetryJson.replayed, true);
+    assert.equal(oldApiHttpRetryJson.publicToken, seededOldOrderToken);
+    assert.equal(oldApiHttpRetryJson.orderNumber, 998);
+
+    // Restore product price & availability
+    psql(pgName, DB_NAME, `
+      UPDATE public.catalog_variants SET price_cents = 3200 WHERE id = '${VAR_ID}';
+      UPDATE public.catalog_store_variants SET available = true WHERE store_id = '${STORE_ID}' AND variant_id = '${VAR_ID}';
+    `);
+
+    // Concurrent identical guest orders & identity/payload divergence checks
+    const concKey = '77777777-7777-4777-8777-777777777703';
+    const concPayload = { ...retroInput, idempotencyKey: concKey, couponCode: undefined };
+    const [cRes1, cRes2] = await Promise.all([
+      fetch(`http://127.0.0.1:${PORT_API}/api/public/menu/demo-tenant/demo-store/orders`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(concPayload),
+      }),
+      fetch(`http://127.0.0.1:${PORT_API}/api/public/menu/demo-tenant/demo-store/orders`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(concPayload),
+      }),
+    ]);
+    assert.equal(cRes1.status, 201);
+    assert.equal(cRes2.status, 201);
+    const [cOrd1, cOrd2] = await Promise.all([cRes1.json(), cRes2.json()]);
+    assert.equal(cOrd1.orderNumber, cOrd2.orderNumber);
+    assert.equal([Boolean(cOrd1.replayed), Boolean(cOrd2.replayed)].filter(Boolean).length, 1);
+
+    const divPayloadRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/menu/demo-tenant/demo-store/orders`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...concPayload, notes: 'Payload divergente' }),
+    });
+    assert.equal(divPayloadRes.status, 409, 'Divergent payload on existing idempotencyKey must return 409');
+
+    const crossIdentityReplayRes = await fetch(`http://127.0.0.1:${PORT_API}/api/customer-portal/menu/demo-tenant/demo-store/orders`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${consumerDirectSession.access_token}`,
+      },
+      body: JSON.stringify(concPayload),
+    });
+    assert.equal(crossIdentityReplayRes.status, 409, 'Authenticated consumer must not replay guest idempotencyKey');
+
+    // D2. Real BFF Cookie Refresh Persistence, Concurrent Multi-Instance Refresh, Cross-Account Guard & Logout with Missing AT + Injected Failure
+    const bffLoginRes = await fetch(`${storefrontOrigin}/api/consumer/auth/login`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_csrf=${csrfCookie.value}`,
+        'x-consumer-csrf': csrfCookie.value,
+      },
+      body: JSON.stringify({ email: consumerEmail, password: consumerPass1 }),
+    });
+    assert.equal(bffLoginRes.status, 200);
+    const getSetCookies = (res) => (typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : []);
+    const parseCookieVal = (setCookies, name) => {
+      const hit = setCookies.find((c) => c.startsWith(`${name}=`));
+      return hit ? hit.slice(name.length + 1).split(';')[0] : '';
+    };
+    const bffLoginCookies = getSetCookies(bffLoginRes);
+    const rt1 = parseCookieVal(bffLoginCookies, 'pedehub_consumer_rt');
+    const csrf1 = parseCookieVal(bffLoginCookies, 'pedehub_consumer_csrf') || csrfCookie.value;
+    assert.ok(rt1, 'Expected refresh cookie from BFF login');
+
+    // D2a. Initial refresh path on /api/consumer/portal/me MUST persist rotated AT2 & RT2 cookies!
+    const initRefreshRes = await fetch(`${storefrontOrigin}/api/consumer/portal/me`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_rt=${rt1}; pedehub_consumer_cid=${consumerRowId}`,
+      },
+    });
+    assert.equal(initRefreshRes.status, 200, 'Portal proxy must refresh when AT missing and RT valid');
+    const initRefreshCookies = getSetCookies(initRefreshRes);
+    const rt2 = parseCookieVal(initRefreshCookies, 'pedehub_consumer_rt');
+    const at2 = parseCookieVal(initRefreshCookies, 'pedehub_consumer_at');
+    assert.ok(at2 && rt2 && rt2 !== rt1, 'Initial refresh path MUST return rotated Set-Cookie RT2');
+
+    // D2b. Cross-account mismatch header x-consumer-id MUST return 409 without overwriting cookies
+    const mismatchRes = await fetch(`${storefrontOrigin}/api/consumer/portal/me`, {
+      method: 'GET',
+      headers: {
+        cookie: `pedehub_consumer_at=${at2}; pedehub_consumer_rt=${rt2}; pedehub_consumer_cid=${consumerRowId}`,
+        'x-consumer-id': '00000000-0000-4000-8000-999999999999',
+      },
+    });
+    assert.equal(mismatchRes.status, 409, 'Mismatched x-consumer-id must return 409');
+    assert.equal(getSetCookies(mismatchRes).length, 0, 'Mismatch 409 must not emit Set-Cookie overwriting newer session');
+
+    // D2c. 4 concurrent BFF /api/consumer/session refreshes with SAME RT2 must all succeed via Postgres coordination!
+    const concurrentSessions = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        fetch(`${storefrontOrigin}/api/consumer/session`, {
+          method: 'GET',
+          headers: { cookie: `pedehub_consumer_rt=${rt2}; pedehub_consumer_cid=${consumerRowId}` },
+        }),
+      ),
+    );
+    let rt3 = '';
+    for (const r of concurrentSessions) {
+      assert.equal(r.status, 200);
+      const j = await r.json();
+      assert.equal(j.authenticated, true, `Concurrent refresh failed: ${JSON.stringify(j)}`);
+      const candidateRt = parseCookieVal(getSetCookies(r), 'pedehub_consumer_rt');
+      if (candidateRt) rt3 = candidateRt;
+    }
+    assert.ok(rt3 && rt3 !== rt2, 'Expected rotated RT3 from coordinated concurrent refresh');
+
+    // D2d. Logout with missing AT cookie & valid RT3 MUST revoke remote GoTrue session + local cookies
+    const logoutWithRtRes = await fetch(`${storefrontOrigin}/api/consumer/auth/logout`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_rt=${rt3}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_csrf=${csrf1}`,
+        'x-consumer-csrf': csrf1,
+      },
+      body: JSON.stringify({ scope: 'local' }),
+    });
+    assert.equal(logoutWithRtRes.status, 200);
+    const logoutWithRtBody = await logoutWithRtRes.json();
+    assert.equal(logoutWithRtBody.remoteRevoked, true);
+    assert.equal(logoutWithRtBody.localCleared, true);
+
+    // Confirmed: RT3 is now revoked
+    const postLogoutRefresh = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/refresh`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refreshToken: rt3 }),
+    });
+    assert.equal(postLogoutRefresh.status, 401, 'Refresh token must be rejected after logout with RT-only');
+
+    // D2e. Injected remote GoTrue signOut failure -> honest 502 remoteRevoked=false while STILL clearing local cookies!
+    const bffLoginRes2 = await fetch(`${storefrontOrigin}/api/consumer/auth/login`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_csrf=${csrf1}`,
+        'x-consumer-csrf': csrf1,
+      },
+      body: JSON.stringify({ email: consumerEmail, password: consumerPass1 }),
+    });
+    assert.equal(bffLoginRes2.status, 200);
+    const bffLogin2Cookies = getSetCookies(bffLoginRes2);
+    const atForFailLogout = parseCookieVal(bffLogin2Cookies, 'pedehub_consumer_at');
+    const rtForFailLogout = parseCookieVal(bffLogin2Cookies, 'pedehub_consumer_rt');
+    injectLogoutFailure = true;
+    const failedRemoteLogoutRes = await fetch(`${storefrontOrigin}/api/consumer/auth/logout`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: storefrontOrigin,
+        referer: menuUrl,
+        cookie: `pedehub_consumer_at=${atForFailLogout}; pedehub_consumer_rt=${rtForFailLogout}; pedehub_consumer_cid=${consumerRowId}; pedehub_consumer_csrf=${csrf1}`,
+        'x-consumer-csrf': csrf1,
+      },
+      body: JSON.stringify({ scope: 'local' }),
+    });
+    injectLogoutFailure = false;
+    assert.equal(failedRemoteLogoutRes.status, 502, 'Logout must NOT falsely return 200 when GoTrue remote revocation fails');
+    const failedRemoteBody = await failedRemoteLogoutRes.json();
+    assert.equal(failedRemoteBody.remoteRevoked, false);
+    assert.equal(failedRemoteBody.localCleared, true);
+    assert.ok(getSetCookies(failedRemoteLogoutRes).some((c) => c.startsWith('pedehub_consumer_at=;') && /Max-Age=0/i.test(c)));
+
+    // D3. Browser Logout -> Recovery Mailpit -> Update Password -> Immediate Prior Session Rejection BEFORE Any Additional Logout
     await page.getByRole('button', { name: 'Sair deste dispositivo' }).click();
     await page.getByRole('button', { name: 'Entrar na minha conta' }).waitFor({ timeout: 10000 });
+
+    // Mint prior active session S_old BEFORE requesting recovery, AND verify bypasses are blocked:
+    const sOldBeforeRecovery = await signInPasswordDirect(consumerEmail, consumerPass1);
+    const bypassPwdRes = await callApi('/api/public/customer-auth/update-password', 'POST', sOldBeforeRecovery.access_token, {
+      password: consumerPass2,
+    });
+    assert.equal(bypassPwdRes.status, 403, 'Normal login session without currentPassword must NOT allow update-password');
+
+    const badCallbackRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/verify-callback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        accessToken: sOldBeforeRecovery.access_token,
+        refreshToken: 'invalid-or-foreign-rt',
+        type: 'recovery',
+      }),
+    });
+    assert.equal(badCallbackRes.status, 401, 'verify-callback must reject invalid/mismatched refreshToken pair');
+
+    const spoofPwdSession = await signInPasswordDirect(consumerEmail, consumerPass1);
+    const spoofCallbackRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/verify-callback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        accessToken: spoofPwdSession.access_token,
+        refreshToken: spoofPwdSession.refresh_token,
+        type: 'recovery',
+      }),
+    });
+    assert.equal(spoofCallbackRes.ok, true, `Expected 200/201 from verify-callback, got ${spoofCallbackRes.status}`);
+    const spoofCallbackJson = await spoofCallbackRes.json();
+    assert.equal(spoofCallbackJson.isRecovery, false, 'Password-authenticated session must NEVER escalate to isRecovery=true');
 
     // Recovery email flow via GoTrue + Mailpit
     await page.getByRole('tab', { name: 'Recuperar senha' }).click();
@@ -874,22 +1200,23 @@ async function main() {
     await page.goto(recoveryLink, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => !window.location.hash.includes('access_token'), { timeout: 10000 });
     await page.getByRole('banner').getByRole('button', { name: /Maria|Portal/i }).waitFor({ timeout: 10000 });
-    await page.getByRole('banner').getByRole('button', { name: /Maria|Portal/i }).click();
     await page.getByText(/Definir nova senha \(recuperação\)/i).waitFor({ timeout: 10000 });
 
     await page.getByPlaceholder(/Nova senha/i).fill(consumerPass2);
     await page.getByRole('button', { name: 'Atualizar senha' }).click();
-    await page.getByText(/Senha atualizada com sucesso/i).waitFor({ timeout: 10000 });
+    await page.getByText(/Senha atualizada e sessões anteriores encerradas/i).waitFor({ timeout: 10000 });
 
-    // Global logout revokes all sessions
-    await page.getByRole('button', { name: 'Encerrar todas as sessões' }).click();
-    await page.getByRole('button', { name: 'Entrar na minha conta' }).waitFor({ timeout: 10000 });
+    // IMMEDIATELY BEFORE ANY LOGOUT CALL: ALL previous sessions (S_old & direct) MUST fail with 401!
+    const sOldAfterPwdChange = await callApi('/api/customer-portal/me', 'GET', sOldBeforeRecovery.access_token);
+    assert.equal(sOldAfterPwdChange.status, 401, `Prior session MUST be rejected 401 immediately after password change, got ${sOldAfterPwdChange.status}`);
+    const sOldRefreshAfterPwd = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/refresh`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refreshToken: sOldBeforeRecovery.refresh_token }),
+    });
+    assert.equal(sOldRefreshAfterPwd.status, 401, 'Prior refresh token MUST be rejected immediately after password change');
 
-    // Verify previously issued bearer token fails closed after global logout
-    const revokedProfileRes = await callApi('/api/customer-portal/me', 'GET', consumerDirectSession.access_token);
-    assert.equal(revokedProfileRes.status, 401, `Revoked session must fail with 401, got ${revokedProfileRes.status}`);
-
-    // Re-login with NEW password (and confirm old password fails)
+    // Old password fails 401, new password succeeds, and logged-in password change requires Senha atual
     const oldPwdRes = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/login`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -903,16 +1230,65 @@ async function main() {
     await page.getByRole('button', { name: 'Perfil' }).waitFor({ timeout: 10000 });
     await page.getByRole('button', { name: 'Perfil' }).click();
 
-    // Account anonymization / deactivation preserving historical orders cleanly
+    // Verify logged-in password change requires Senha atual (reauthentication)
+    await page.getByPlaceholder('Senha atual').fill(consumerPass2);
+    const consumerPass3 = 'ConsumerPass!333';
+    await page.getByPlaceholder(/Nova senha/i).fill(consumerPass3);
+    await page.getByRole('button', { name: 'Atualizar senha' }).click();
+    await page.getByText(/Senha atualizada e sessões anteriores encerradas/i).waitFor({ timeout: 10000 });
+
+    await page.getByRole('textbox', { name: 'E-mail *' }).fill(consumerEmail);
+    await page.getByLabel(/Senha/i).fill(consumerPass3);
+    await page.getByRole('button', { name: 'Entrar na minha conta' }).click();
+    await page.getByRole('button', { name: 'Perfil' }).waitFor({ timeout: 10000 });
+    await page.getByRole('button', { name: 'Perfil' }).click();
+
+    // D4. Anonymization WITH Injected GoTrue deleteUser Failure -> Durable Operational Block & Recovery
+    const preDeleteSession = await signInPasswordDirect(consumerEmail, consumerPass3);
+    const consumerAuthUid = preDeleteSession.user.id;
+    injectDeleteUserFailure = true;
     await page.getByRole('button', { name: 'Excluir e anonimizar minha conta' }).click();
     await page.getByRole('button', { name: 'Confirmar exclusão definitiva' }).click();
     await page.getByRole('button', { name: 'Entrar na minha conta' }).waitFor({ timeout: 10000 });
+    injectDeleteUserFailure = false;
 
     const anonCheck = psql(pgName, DB_NAME, `
       SELECT status || '|' || COALESCE(auth_user_id::text, 'NULL') || '|' || full_name
       FROM public.consumer_accounts WHERE id = '${consumerRowId}';
     `).trim();
     assert.match(anonCheck, /^deleted\|NULL\|Conta removida/, `Expected anonymized consumer row, got: ${anonCheck}`);
+
+    const clsPending = psql(pgName, DB_NAME, `
+      SELECT identity_kind || '|' || status FROM public.identity_classifications WHERE auth_user_id = '${consumerAuthUid}';
+    `).trim();
+    assert.equal(clsPending, 'consumer|pending_deletion', 'Durable classification must stay pending_deletion on GoTrue deleteUser failure');
+
+    // Surviving GoTrue user CANNOT sign in to portal OR onboard as operational merchant!
+    const orphanPortalLogin = await fetch(`http://127.0.0.1:${PORT_API}/api/public/customer-auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: consumerEmail, password: consumerPass3 }),
+    });
+    assert.equal(orphanPortalLogin.status, 403, 'Anonymized user with failed GoTrue delete MUST stay blocked from portal');
+
+    const orphanDirectSession = await signInPasswordDirect(consumerEmail, consumerPass3);
+    const orphanOnbHttp = await callApi('/api/onboarding', 'POST', orphanDirectSession.access_token, {
+      tenant: { name: 'Orphan Hijack', slug: 'orphan-hijack-e2e' },
+      store: { name: 'Store', slug: 'store-e2e', phone: '11912345678' },
+    });
+    assert.equal(orphanOnbHttp.status, 403, 'Anonymized user with failed GoTrue delete MUST NEVER regain operational onboarding');
+
+    // Complete deletion recovery in GoTrue & confirm classification becomes consumer|deleted
+    const retryDelRes = await fetch(`${proxyOrigin}/auth/v1/admin/users/${consumerAuthUid}`, {
+      method: 'DELETE',
+      headers: { apikey: serviceJwt, authorization: `Bearer ${serviceJwt}` },
+    });
+    assert.equal(retryDelRes.ok, true, 'Retry GoTrue deleteUser must succeed once fault clears');
+    psql(pgName, DB_NAME, `SELECT public.confirm_consumer_auth_deleted('${consumerAuthUid}');`);
+    const clsDeleted = psql(pgName, DB_NAME, `
+      SELECT identity_kind || '|' || status FROM public.identity_classifications WHERE auth_user_id = '${consumerAuthUid}';
+    `).trim();
+    assert.equal(clsDeleted, 'consumer|deleted');
 
     const preservedOrders = psql(pgName, DB_NAME, `
       SELECT count(*) FROM public.orders WHERE consumer_account_id = '${consumerRowId}';
@@ -927,14 +1303,14 @@ async function main() {
   } finally {
     if (browser) await browser.close().catch(() => undefined);
     for (const p of procs) {
-      try { p.kill('SIGTERM'); } catch {}
+      try { p.kill('SIGTERM'); } catch { }
     }
     if (proxyServer) await new Promise((r) => proxyServer.close(r));
     for (const cname of [pgrstName, gotrueName, mailpitName]) {
-      try { docker(['rm', '-f', cname]); } catch {}
+      try { docker(['rm', '-f', cname]); } catch { }
     }
     stopDisposable(pgName);
-    try { docker(['network', 'rm', netName]); } catch {}
+    try { docker(['network', 'rm', netName]); } catch { }
   }
 }
 

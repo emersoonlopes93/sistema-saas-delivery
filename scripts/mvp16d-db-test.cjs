@@ -578,6 +578,109 @@ async function main() {
     assert.equal(cleanupBatch.length, 5);
     assert.ok(!cleanupBatch.some((p) => p.includes('/v2')), 'Active referenced v2 objects must NEVER appear in cleanup batch');
 
+    // 12. Residual Hardening: Retrocompatible Replay RPC, Durable Identity Classification & Concurrency
+    // A) Legacy unclaimed guest order replay via find_public_order_replay + mismatch rejection
+    const kRetroGuest = '00000000-0000-4000-8000-000000000108';
+    const retroGuestRes = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.create_public_order('${tA}', '${sA1}', '${kRetroGuest}', '${sha('guest-retro')}', '${guestPayload}'::jsonb);
+    `).trim());
+    const retroReplay = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.find_public_order_replay('${tA}', '${sA1}', '${kRetroGuest}', '${sha('guest-retro')}', NULL);
+    `).trim());
+    assert.equal(retroReplay.replayed, true);
+    assert.equal(retroReplay.publicToken, retroGuestRes.publicToken);
+    assert.throws(() => {
+      psql(name, 'mvp16d_audit', `
+        SELECT public.find_public_order_replay('${tA}', '${sA1}', '${kRetroGuest}', '${sha('guest-retro')}', '${ca2}');
+      `);
+    }, /idempotency_key_reused/);
+    // Claimed guest order (kGuest -> ca1) rejects anonymous guest replay
+    assert.throws(() => {
+      psql(name, 'mvp16d_audit', `
+        SELECT public.find_public_order_replay('${tA}', '${sA1}', '${kGuest}', '${sha('guest-1')}', NULL);
+      `);
+    }, /idempotency_key_reused/);
+
+    // B) Durable identity_classifications after anonymization BEFORE confirm_consumer_auth_deleted
+    const pendingCls = psql(name, 'mvp16d_audit', `
+      SELECT identity_kind || '|' || status FROM public.identity_classifications WHERE auth_user_id = '${uCons1}';
+    `).trim();
+    assert.equal(pendingCls, 'consumer|pending_deletion');
+    // Must stay permanently ineligible for onboarding, invite, and consumer re-registration even while GoTrue deletion is pending!
+    assert.equal(psql(name, 'mvp16d_audit', `SELECT public.is_operational_user_eligible('${uCons1}');`).trim(), 'f');
+    assert.throws(() => {
+      psql(name, 'mvp16d_audit', `
+        BEGIN;
+        SET LOCAL ROLE authenticated;
+        SET LOCAL request.jwt.claims = '{"sub":"${uCons1}","email":"c1@test.local","role":"authenticated"}';
+        SELECT public.complete_onboarding('{"tenant":{"name":"Bypass Pend","slug":"bypass-pend"},"store":{"name":"S","slug":"s","phone":"11999991111"}}'::jsonb);
+        COMMIT;
+      `);
+    }, /consumer_cannot_onboard/);
+    const regDeletedRes = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.register_consumer_account_atomic('${uCons1}', 'Tentativa Reativação', 'c1@test.local', NULL, true, false, false, false);
+    `).trim());
+    assert.equal(regDeletedRes.outcome, 'conflict_operational');
+
+    // Confirm GoTrue deletion -> transitions to deleted while preserving historical orders and operational block
+    psql(name, 'mvp16d_audit', `SELECT public.confirm_consumer_auth_deleted('${uCons1}');`);
+    assert.equal(
+      psql(name, 'mvp16d_audit', `SELECT identity_kind || '|' || status FROM public.identity_classifications WHERE auth_user_id = '${uCons1}';`).trim(),
+      'consumer|deleted',
+    );
+    assert.equal(psql(name, 'mvp16d_audit', `SELECT public.is_operational_user_eligible('${uCons1}');`).trim(), 'f');
+
+    // C) Race between register_consumer_account_atomic and accept_team_invitation on the same fresh auth_user_id
+    const uRace = '00000000-0000-4000-8000-0000000000e5';
+    const raceInvHash = sha('race-invite-token-0001');
+    psql(name, 'mvp16d_audit', `
+      INSERT INTO auth.users(id, email) VALUES ('${uRace}', 'race@test.local');
+      INSERT INTO public.team_invitations(tenant_id, email, role_id, store_ids, token_hash, status, expires_at, invited_by)
+      SELECT '${tA}', 'race@test.local', id, ARRAY['${sA1}'::uuid], '${raceInvHash}', 'pending', now() + interval '1 day', '${uMerch}'
+      FROM public.roles WHERE code = 'attendant';
+    `);
+    const [raceReg, raceInv] = await Promise.all([
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.register_consumer_account_atomic('${uRace}', 'Race User', 'race@test.local', NULL, true, false, false, false);`]),
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.accept_team_invitation('${raceInvHash}', '${uRace}', 'race@test.local', 'Race User');`]),
+    ]);
+    const raceRegJson = JSON.parse(raceReg.stdout.trim());
+    const raceInvJson = JSON.parse(raceInv.stdout.trim());
+    const regWon = raceRegJson.outcome === 'created' && raceInvJson.accepted === false;
+    const invWon = raceRegJson.outcome === 'conflict_operational' && raceInvJson.accepted === true;
+    assert.ok(regWon || invWon, `Identity race must be mutually exclusive: reg=${JSON.stringify(raceRegJson)} inv=${JSON.stringify(raceInvJson)}`);
+
+    // D) Durable local session revocation and distributed refresh coordination slot
+    const sessLocalRevoke = '00000000-0000-4000-8000-0000000000b2';
+    psql(name, 'mvp16d_audit', `
+      INSERT INTO auth.sessions(id, user_id, created_at) VALUES ('${sessLocalRevoke}', '${uCons2}', now());
+      INSERT INTO auth.refresh_tokens(session_id, token, revoked) VALUES ('${sessLocalRevoke}', 'rt-u2', false);
+    `);
+    assert.equal(psql(name, 'mvp16d_audit', `SELECT public.is_consumer_session_active('${uCons2}', '${sessLocalRevoke}');`).trim(), 't');
+    psql(name, 'mvp16d_audit', `SELECT public.revoke_consumer_sessions_atomic('${uCons2}', '${sessLocalRevoke}', 'local', 'logout_local');`);
+    assert.equal(psql(name, 'mvp16d_audit', `SELECT public.is_consumer_session_active('${uCons2}', '${sessLocalRevoke}');`).trim(), 'f');
+
+    const rtHash = sha('refresh-token-concurrent-1');
+    const [slotA, slotB] = await Promise.all([
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.claim_consumer_refresh_slot('${rtHash}', 'owner-a');`]),
+      execAsync('docker', ['exec', name, 'psql', '-U', 'supabase_admin', '-d', 'mvp16d_audit', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c',
+        `SELECT public.claim_consumer_refresh_slot('${rtHash}', 'owner-b');`]),
+    ]);
+    const actions = [JSON.parse(slotA.stdout.trim()).action, JSON.parse(slotB.stdout.trim()).action].sort();
+    assert.deepEqual(actions, ['acquired', 'wait']);
+
+    const winnerOwner = JSON.parse(slotA.stdout.trim()).action === 'acquired' ? 'owner-a' : 'owner-b';
+    psql(name, 'mvp16d_audit', `
+      SELECT public.complete_consumer_refresh_slot('${rtHash}', '${winnerOwner}', '${uCons2}', '${sessLocalRevoke}', 'enc-payload-xyz', true);
+    `);
+    const slotHit = JSON.parse(psql(name, 'mvp16d_audit', `
+      SELECT public.claim_consumer_refresh_slot('${rtHash}', 'owner-c');
+    `).trim());
+    assert.equal(slotHit.action, 'hit');
+    assert.equal(slotHit.encryptedPayload, 'enc-payload-xyz');
+
     console.log('MVP16D_DB_TEST_PASS');
   } finally {
     stopDisposable(name);

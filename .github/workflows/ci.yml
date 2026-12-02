@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -59,10 +59,13 @@ jobs:
       - name: Validate MVP-16B Web Push DB schema, RLS, ownership and fencing
         run: node scripts/mvp16b-db-test.cjs
 
+      - name: Validate MVP-16D schema, upgrade #53->#54, identity durability and concurrency on PostgreSQL 17.11
+        run: node scripts/mvp16d-db-test.cjs
+
       - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
         run: pnpm test
 
-      - name: Install browser for reconciliation regression
+      - name: Install browser for reconciliation and storefront regressions
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Verify reconciliation background refresh in browser
@@ -70,3 +73,9 @@ jobs:
 
       - name: Verify MVP-16B PWA manifests, SW cache policy and logout cleanup in browser
         run: node scripts/mvp16b-pwa-browser.cjs
+
+      - name: Verify MVP-16D Storefront redesign, white-label PWA icons and portal in browser
+        run: node scripts/mvp16d-storefront-e2e.cjs
+
+      - name: Verify MVP-16D full GoTrue + Mailpit + PostgREST + API + Storefront BFF E2E
+        run: node scripts/mvp16d-gotrue-e2e.cjs
