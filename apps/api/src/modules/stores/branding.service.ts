@@ -501,6 +501,52 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
     const shouldClearPwa =
       (slot === 'app_icon' && !current.logo_path) ||
       (slot === 'logo' && !current.app_icon_path);
+    const shouldRegeneratePwaFromLogo = slot === 'app_icon' && typeof current.logo_path === 'string' && current.logo_path.startsWith(`${tenantId}/${storeId}/`);
+
+    let pwaPathsMap: Record<'192' | '512' | 'maskable' | 'apple', string> | null = shouldClearPwa
+      ? { '192': '', '512': '', maskable: '', apple: '' }
+      : null;
+    const regeneratedUploadedPaths: string[] = [];
+
+    if (shouldRegeneratePwaFromLogo) {
+      const bucket = this.db.storage.from(BRANDING_BUCKET);
+      const { data: logoBlob, error: dlErr } = await bucket.download(current.logo_path);
+      if (dlErr || !logoBlob) {
+        throw new InternalServerErrorException('Não foi possível regenerar os ícones PWA a partir do logotipo principal.');
+      }
+      const logoBuffer = Buffer.from(await logoBlob.arrayBuffer());
+      const generated = await generatePwaIconVariants(logoBuffer, {
+        backgroundColor: current.surface_color || current.background_color || DEFAULT_STORE_BRANDING_COLORS.surfaceColor,
+        primaryColor: current.primary_color || DEFAULT_STORE_BRANDING_COLORS.primaryColor,
+      });
+      const fileId = randomUUID();
+      pwaPathsMap = {
+        '192': `${tenantId}/${storeId}/pwa/${fileId}-192.png`,
+        '512': `${tenantId}/${storeId}/pwa/${fileId}-512.png`,
+        maskable: `${tenantId}/${storeId}/pwa/${fileId}-maskable.png`,
+        apple: `${tenantId}/${storeId}/pwa/${fileId}-apple.png`,
+      };
+      await this.enqueuePendingCleanup(tenantId, storeId, Object.values(pwaPathsMap), 10 * 60_000);
+
+      try {
+        for (const [key, variantPath] of Object.entries(pwaPathsMap) as Array<['192' | '512' | 'maskable' | 'apple', string]>) {
+          const { error: varErr } = await bucket.upload(variantPath, generated[key], {
+            contentType: 'image/png',
+            cacheControl: '31536000',
+            upsert: false,
+          });
+          if (varErr) {
+            throw new InternalServerErrorException('Não foi possível salvar os ícones PWA derivados do logotipo.');
+          }
+          regeneratedUploadedPaths.push(variantPath);
+        }
+      } catch (err) {
+        for (const p of regeneratedUploadedPaths) {
+          await this.tryCleanupObject(tenantId, storeId, p);
+        }
+        throw err;
+      }
+    }
 
     const { data: rpcRes, error: rpcErr } = await this.db.rpc('set_store_branding_asset_atomic', {
       p_tenant_id: tenantId,
@@ -509,12 +555,13 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
       p_slot: slot,
       p_object_path: null,
       p_app_icon_mime: null,
-      p_pwa_paths: shouldClearPwa
-        ? { '192': '', '512': '', maskable: '', apple: '' }
-        : null,
+      p_pwa_paths: pwaPathsMap,
     });
 
     if (rpcErr) {
+      for (const p of regeneratedUploadedPaths) {
+        await this.tryCleanupObject(tenantId, storeId, p);
+      }
       throw new InternalServerErrorException('Não foi possível remover a imagem.');
     }
 

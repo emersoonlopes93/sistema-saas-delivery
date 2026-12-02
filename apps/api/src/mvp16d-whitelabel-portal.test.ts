@@ -1290,3 +1290,173 @@ test('MVP-16D Residual Hardening: explicit GoTrue error checks on logout, passwo
   );
   assert.equal(deleteUserCalled, 0, 'register persistence failure must NEVER delete GoTrue user');
 });
+
+test('MVP-16D.1 image upload validator preserves PNG/WebP transparency, accepts JPEG, and returns specific errors', async () => {
+  const transparentPng = await sharp({
+    create: { width: 160, height: 160, channels: 4, background: { r: 180, g: 35, b: 24, alpha: 0 } },
+  })
+    .png()
+    .toBuffer();
+  const sanitizedPng = await decodeAndSanitizeBrandingImage('logo', {
+    buffer: transparentPng,
+    originalname: 'logo-transparent.png',
+    mimetype: 'image/png',
+  });
+  assert.equal(sanitizedPng.format, 'png');
+  const pngMeta = await sharp(sanitizedPng.buffer).metadata();
+  assert.equal(pngMeta.hasAlpha, true, 'PNG alpha transparency must be preserved');
+
+  const transparentWebp = await sharp({
+    create: { width: 160, height: 160, channels: 4, background: { r: 2, g: 122, b: 72, alpha: 0.5 } },
+  })
+    .webp()
+    .toBuffer();
+  const sanitizedWebp = await decodeAndSanitizeBrandingImage('logo', {
+    buffer: transparentWebp,
+    originalname: 'logo.webp',
+    mimetype: 'image/webp',
+  });
+  assert.equal(sanitizedWebp.format, 'webp');
+  const webpMeta = await sharp(sanitizedWebp.buffer).metadata();
+  assert.equal(webpMeta.hasAlpha, true, 'WebP alpha transparency must be preserved');
+
+  const validJpeg = await sharp({
+    create: { width: 640, height: 240, channels: 3, background: { r: 20, g: 20, b: 20 } },
+  })
+    .jpeg()
+    .toBuffer();
+  const sanitizedJpeg = await decodeAndSanitizeBrandingImage('cover', {
+    buffer: validJpeg,
+    originalname: 'banner.jpg',
+    mimetype: 'image/jpeg',
+  });
+  assert.equal(sanitizedJpeg.format, 'jpeg');
+
+  assert.throws(
+    () =>
+      validateBrandingImageUpload('logo', {
+        buffer: transparentPng,
+        originalname: 'logo.png',
+        mimetype: 'image/jpeg',
+      }),
+    /divergente/i,
+  );
+  assert.throws(
+    () =>
+      validateBrandingImageUpload('logo', {
+        buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+        originalname: 'logo.svg',
+        mimetype: 'image/svg+xml',
+      }),
+    /conteúdo não permitido/i,
+  );
+  await assert.rejects(
+    () =>
+      decodeAndSanitizeBrandingImage('logo', {
+        buffer: transparentPng.subarray(0, 40),
+        originalname: 'truncated.png',
+        mimetype: 'image/png',
+      }),
+    BadRequestException,
+  );
+});
+
+test('MVP-16D.1 removing app_icon regenerates PWA variants from main logo; replacing logo preserves app_icon override', async () => {
+  const tenantId = '11111111-1111-4111-8111-111111111111';
+  const storeId = '22222222-2222-4222-8222-222222222222';
+  const logoBuffer = await sharp({
+    create: { width: 160, height: 160, channels: 4, background: { r: 180, g: 35, b: 24, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+
+  const uploadedPaths: string[] = [];
+  const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+  let currentRow: Record<string, unknown> = {
+    tenant_id: tenantId,
+    store_id: storeId,
+    logo_path: `${tenantId}/${storeId}/logo/main-logo.png`,
+    app_icon_path: `${tenantId}/${storeId}/app_icon/custom-icon.png`,
+    background_color: '#FFFBF7',
+    surface_color: '#FFFFFF',
+    primary_color: '#B42318',
+    updated_at: '2026-12-02T00:00:00.000Z',
+  };
+
+  const chain = (res: unknown) => {
+    const q: any = {
+      select: () => q,
+      eq: () => q,
+      is: () => q,
+      or: () => q,
+      limit: () => q,
+      upsert: async () => res,
+      insert: async () => res,
+      update: () => q,
+      maybeSingle: async () => res,
+      then: (resolve: (v: unknown) => void) => Promise.resolve(res).then(resolve),
+    };
+    return q;
+  };
+
+  const service = new BrandingService({
+    getAdminClient: () => ({
+      storage: {
+        from: () => ({
+          download: async () => ({
+            data: new Blob([new Uint8Array(logoBuffer)], { type: 'image/png' }),
+            error: null,
+          }),
+          upload: async (path: string) => {
+            uploadedPaths.push(path);
+            return { error: null };
+          },
+          remove: async () => ({ error: null }),
+          getPublicUrl: (p: string) => ({ data: { publicUrl: `https://cdn.example/${p}` } }),
+        }),
+      },
+      from: (table: string) => {
+        if (table === 'tenants') {
+          return chain({ data: { id: tenantId, name: 'Biz', slug: 'biz', status: 'active' }, error: null });
+        }
+        if (table === 'stores') {
+          return chain({ data: { id: storeId, tenant_id: tenantId, name: 'Store', slug: 'store', status: 'active' }, error: null });
+        }
+        if (table === 'store_branding') {
+          return chain({ data: currentRow, error: null });
+        }
+        return chain({ data: null, error: null });
+      },
+      rpc: async (fn: string, params: Record<string, unknown>) => {
+        rpcCalls.push({ fn, params });
+        if (fn === 'set_store_branding_asset_atomic') {
+          const slot = params.p_slot as string;
+          if (slot === 'app_icon' && params.p_object_path === null) {
+            currentRow = { ...currentRow, app_icon_path: null };
+          }
+          return { data: { obsoletePaths: [] }, error: null };
+        }
+        return { data: null, error: null };
+      },
+    }),
+  } as never);
+
+  // 1) Replacing logo while app_icon override exists MUST NOT regenerate PWA paths (p_pwa_paths === null)
+  await service.uploadAsset(tenantId, storeId, 'u-1', 'logo', {
+    buffer: logoBuffer,
+    originalname: 'new-logo.png',
+    mimetype: 'image/png',
+  });
+  const logoRpc = rpcCalls.find((c) => c.fn === 'set_store_branding_asset_atomic' && c.params.p_slot === 'logo');
+  assert.ok(logoRpc);
+  assert.equal(logoRpc.params.p_pwa_paths, null, 'Replacing logo must preserve existing app_icon override');
+
+  // 2) Removing app_icon while logo_path exists MUST regenerate all 4 PWA variants from logo_path
+  uploadedPaths.length = 0;
+  await service.removeAsset(tenantId, storeId, 'u-1', 'app_icon');
+  const removeRpc = rpcCalls.find((c) => c.fn === 'set_store_branding_asset_atomic' && c.params.p_slot === 'app_icon');
+  assert.ok(removeRpc);
+  const pwaPaths = removeRpc.params.p_pwa_paths as Record<string, string>;
+  assert.ok(pwaPaths && pwaPaths['192'] && pwaPaths['512'] && pwaPaths.maskable && pwaPaths.apple);
+  assert.equal(uploadedPaths.length, 4, 'Must upload 4 regenerated PNG PWA variants from main logo');
+});

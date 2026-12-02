@@ -1051,9 +1051,12 @@ export class OrderAlertController {
       this.state = 'off';
       return this.state;
     }
-    const ctx = this.ensureContext();
-    if (!ctx) return this.state;
-    this.state = ctx.state === 'running' ? 'ready' : 'blocked';
+    if (!this.ctx || this.ctx.state === 'closed') {
+      // Do not instantiate AudioContext outside a user gesture; wait for unlock/testSound.
+      this.state = 'blocked';
+      return this.state;
+    }
+    this.state = this.ctx.state === 'running' ? 'ready' : 'blocked';
     return this.state;
   }
 
@@ -1202,6 +1205,16 @@ export class OrderAlertController {
   ): Promise<{ played: boolean; state: OrderAlertAudioState }> {
     if (!this.enabled) {
       return { played: false, state: this.getAudioState() };
+    }
+    if (
+      !this.ctx &&
+      typeof navigator !== 'undefined' &&
+      navigator.userActivation &&
+      !navigator.userActivation.hasBeenActive &&
+      !navigator.userActivation.isActive
+    ) {
+      this.state = 'blocked';
+      return { played: false, state: 'blocked' };
     }
     const ctx = this.ensureContext();
     if (!ctx) {
@@ -1397,6 +1410,16 @@ export class OrderAlertController {
     if (isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())) {
       return { played: false, state: this.getAudioState(), deduplicated: false };
     }
+    if (
+      !this.ctx &&
+      typeof navigator !== 'undefined' &&
+      navigator.userActivation &&
+      !navigator.userActivation.hasBeenActive &&
+      !navigator.userActivation.isActive
+    ) {
+      this.state = 'blocked';
+      return { played: false, state: 'blocked' };
+    }
     const ctx = this.ensureContext();
     if (!ctx) {
       return { played: false, state: 'unsupported' };
@@ -1535,7 +1558,7 @@ export class OrderAlertController {
     this.detachGestureListener = null;
 
     if (typeof window === 'undefined') {
-      return () => {};
+      return () => { };
     }
 
     let cleaned = false;
@@ -1585,7 +1608,7 @@ export class OrderAlertController {
     }
     this.channel = null;
     if (this.ctx && this.ctx.state !== 'closed') {
-      void this.ctx.close().catch(() => {});
+      void this.ctx.close().catch(() => { });
     }
     this.ctx = null;
   }

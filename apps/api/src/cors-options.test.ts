@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get, Headers, Module, Param, Post } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { createCorsOptions } from './core/cors-options.js';
 
-@Controller('health')
+@Controller()
 class CorsProbeHealthController {
-  @Get()
+  @Get('health')
   check() {
     return { status: 'ok' };
+  }
+
+  @Post('catalog/products/:productId/image')
+  uploadProbe(
+    @Param('productId') productId: string,
+    @Headers('x-expected-updated-at') expectedUpdatedAt?: string,
+  ) {
+    return { ok: true, productId, expectedUpdatedAt: expectedUpdatedAt ?? null };
   }
 }
 
@@ -78,14 +86,24 @@ test('HTTP runtime enforces CORS preflight, credentials, custom headers and clea
       headers: {
         Origin: 'https://merchant.dev.example',
         'Access-Control-Request-Method': 'POST',
-        'Access-Control-Request-Headers': 'Content-Type, Authorization, x-tenant-id, x-store-id, Idempotency-Key, x-idempotency-key',
+        'Access-Control-Request-Headers':
+          'Content-Type, Authorization, x-tenant-id, x-store-id, Idempotency-Key, x-idempotency-key, x-correlation-id, x-expected-updated-at',
       },
     });
     assert.equal(preflightAllowed.status, 204);
     assert.equal(preflightAllowed.headers.get('access-control-allow-origin'), 'https://merchant.dev.example');
     assert.equal(preflightAllowed.headers.get('access-control-allow-credentials'), 'true');
     const allowedHeaders = (preflightAllowed.headers.get('access-control-allow-headers') || '').toLowerCase();
-    for (const expectedHeader of ['content-type', 'authorization', 'x-tenant-id', 'x-store-id', 'idempotency-key', 'x-idempotency-key']) {
+    for (const expectedHeader of [
+      'content-type',
+      'authorization',
+      'x-tenant-id',
+      'x-store-id',
+      'idempotency-key',
+      'x-idempotency-key',
+      'x-correlation-id',
+      'x-expected-updated-at',
+    ]) {
       assert.ok(allowedHeaders.includes(expectedHeader), `Missing header ${expectedHeader} in preflight`);
     }
 
@@ -109,6 +127,43 @@ test('HTTP runtime enforces CORS preflight, credentials, custom headers and clea
     assert.equal(noOriginHealth.status, 200);
     assert.deepEqual(await noOriginHealth.json(), { status: 'ok' });
     assert.equal(noOriginHealth.headers.get('access-control-allow-origin'), null);
+
+    // Product image upload preflight + POST with x-expected-updated-at from https://pedehub.vercel.app
+    const productPreflight = await fetch(`${baseUrl}/catalog/products/11111111-1111-4111-8111-111111111111/image`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://merchant.dev.example',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization,x-tenant-id,x-store-id,x-expected-updated-at',
+      },
+    });
+    assert.equal(productPreflight.status, 204);
+    assert.ok(
+      (productPreflight.headers.get('access-control-allow-headers') || '')
+        .toLowerCase()
+        .includes('x-expected-updated-at'),
+    );
+
+    const form = new FormData();
+    form.append('image', new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], { type: 'image/png' }), 'test.png');
+    const productPost = await fetch(`${baseUrl}/catalog/products/11111111-1111-4111-8111-111111111111/image`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://merchant.dev.example',
+        Authorization: 'Bearer test-token',
+        'x-tenant-id': '22222222-2222-4222-8222-222222222222',
+        'x-store-id': '33333333-3333-4333-8333-333333333333',
+        'x-expected-updated-at': '2026-12-02T00:00:00.000Z',
+      },
+      body: form,
+    });
+    assert.equal(productPost.status, 201);
+    assert.equal(productPost.headers.get('access-control-allow-origin'), 'https://merchant.dev.example');
+    assert.deepEqual(await productPost.json(), {
+      ok: true,
+      productId: '11111111-1111-4111-8111-111111111111',
+      expectedUpdatedAt: '2026-12-02T00:00:00.000Z',
+    });
   } finally {
     await app.close();
   }
