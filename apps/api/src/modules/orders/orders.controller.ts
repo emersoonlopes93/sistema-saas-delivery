@@ -1,5 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Optional, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
-import { checkoutInputSchema, dashboardQuerySchema, deliveryAddressAutocompleteQuerySchema, deliveryQuoteInputSchema, merchantAfterSalesUpdateSchema, orderStatusTransitionSchema, updateOrderDeliveryOwnershipSchema, validateCouponInputSchema } from '@saas/contracts';
+import { BadRequestException, Body, Controller, Get, Logger, Optional, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { checkoutInputSchema, dashboardQuerySchema, deliveryAddressAutocompleteQuerySchema, deliveryQuoteInputSchema, formatCheckoutZodError, merchantAfterSalesUpdateSchema, orderStatusTransitionSchema, updateOrderDeliveryOwnershipSchema, validateCouponInputSchema } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
@@ -12,12 +13,22 @@ import { OrdersService } from './orders.service.js';
 
 @Controller('public/menu/:tenantSlug/:storeSlug') @UseGuards(PublicRateGuard)
 export class PublicOrdersController {
+  private readonly logger = new Logger(PublicOrdersController.name);
   constructor(private readonly orders: OrdersService) {}
   @Get('checkout') checkout(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string) { return this.orders.checkoutConfig(tenant, store); }
   @Post('address-autocomplete') autocomplete(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryAddressAutocompleteQuerySchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Consulta de endereço inválida'); return this.orders.autocompletePublicDeliveryAddress(tenant, store, parsed.data); }
   @Post('delivery-quote') quote(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryQuoteInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Endereço ou solicitação de cotação inválida'); return this.orders.quotePublicDelivery(tenant, store, parsed.data); }
   @Post('coupons/validate') validateCoupon(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = validateCouponInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Dados inválidos para validar cupom'); return this.orders.validatePublicCoupon(tenant, store, parsed.data); }
-  @Post('orders') create(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = checkoutInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Dados de checkout inválidos'); return this.orders.createPublicOrder(tenant, store, parsed.data); }
+  @Post('orders') create(@Req() req: any, @Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) {
+    const requestId = String(req?.headers?.['x-request-id'] || req?.headers?.['x-correlation-id'] || randomUUID());
+    const parsed = checkoutInputSchema.safeParse(body);
+    if (!parsed.success) {
+      const paths = parsed.error.issues.map((i) => i.path.join('.') || i.code).join(', ');
+      this.logger.warn(`Checkout validation failed [${requestId}] store=${tenant}/${store} issues=[${paths}]`);
+      throw new BadRequestException(formatCheckoutZodError(parsed.error));
+    }
+    return this.orders.createPublicOrder(tenant, store, parsed.data, undefined, requestId);
+  }
 }
 @Controller('public/orders') @UseGuards(PublicRateGuard)
 export class PublicOrderTrackingController {

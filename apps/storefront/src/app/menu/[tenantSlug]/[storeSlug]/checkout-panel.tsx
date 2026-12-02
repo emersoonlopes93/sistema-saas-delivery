@@ -639,8 +639,26 @@ export function CheckoutPanel({
         })),
       })),
     };
-    if (payment === "cash" && values.get("changeForCents"))
-      payload.changeForCents = Number(values.get("changeForCents"));
+    const rawChange = String(values.get("changeForCents") || "").trim();
+    if (payment === "cash" && rawChange) {
+      let parsedChange: number | null = null;
+      if (/^\d+$/.test(rawChange)) {
+        parsedChange = Number(rawChange);
+      } else {
+        const cleaned = rawChange.replace(/[R$\s]/g, "").replace(",", ".");
+        if (/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+          parsedChange = Math.round(Number(cleaned) * 100);
+        }
+      }
+      if (parsedChange === null || !Number.isInteger(parsedChange) || parsedChange < total) {
+        setSaving(false);
+        setError(
+          `Informe um valor de troco válido (maior ou igual a ${money(total)}).`,
+        );
+        return;
+      }
+      payload.changeForCents = parsedChange;
+    }
     if (fulfillment === "delivery") {
       if (isGeoQuoteFlow) {
         if (!activeGeoQuote) {
@@ -651,9 +669,19 @@ export function CheckoutPanel({
         payload.deliveryQuoteId = activeGeoQuote.quoteId;
         payload.expectedDeliveryFeeCents = activeGeoQuote.feeCents;
       } else {
+        if (!zone) {
+          setSaving(false);
+          setError("Selecione a região de entrega antes de confirmar o pedido.");
+          return;
+        }
         payload.deliveryZoneId = zone;
       }
       const stateVal = String(values.get("state") || "").trim().toUpperCase();
+      if (stateVal && !/^[A-Z]{2}$/.test(stateVal)) {
+        setSaving(false);
+        setError("UF inválida. Informe exatamente 2 letras (ex.: SP).");
+        return;
+      }
       payload.deliveryAddress = {
         zipCode: String(values.get("zipCode") || "").trim(),
         street: String(values.get("street") || "").trim(),
@@ -1237,11 +1265,11 @@ export function CheckoutPanel({
                         )}
                         {payment === "cash" && (
                           <label>
-                            Troco para (em centavos, opcional)
+                            Troco para (opcional — R$ ou centavos)
                             <input
                               name="changeForCents"
-                              inputMode="numeric"
-                              placeholder="Ex.: 5000"
+                              inputMode="decimal"
+                              placeholder="Ex.: 50,00 ou 5000"
                             />
                           </label>
                         )}

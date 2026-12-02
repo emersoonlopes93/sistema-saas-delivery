@@ -376,6 +376,7 @@ export class OrdersService {
     storeSlug: string,
     input: CheckoutInput | AuthenticatedCheckoutInput,
     authenticatedConsumer?: { consumerAccountId: string },
+    requestId?: string,
   ) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     // Retrocompatível com visitantes da main anterior (fingerprint(input)), mantendo
@@ -598,10 +599,35 @@ export class OrdersService {
     if (error?.message?.includes('store_not_accepting_orders')) {
       throw new ConflictException('A loja não está aceitando pedidos neste momento. Atualize o checkout para consultar o estado atual.');
     }
+    if (error?.message?.includes('invalid_change_amount')) {
+      throw new BadRequestException('O valor informado para troco deve ser maior ou igual ao total do pedido.');
+    }
+    if (error?.message?.includes('payment_method_not_available')) {
+      throw new BadRequestException('A forma de pagamento selecionada não está disponível nesta loja.');
+    }
+    if (error?.message?.includes('pickup_not_available')) {
+      throw new BadRequestException('Retirada na loja não está disponível no momento.');
+    }
+    if (error?.message?.includes('delivery_not_available')) {
+      throw new BadRequestException('Entrega não está disponível ou o endereço está incompleto.');
+    }
+    if (error?.message?.includes('delivery_zone_not_available')) {
+      throw new BadRequestException('Selecione uma região de entrega válida e ativa.');
+    }
+    if (error?.message?.includes('checkout_not_configured')) {
+      throw new ServiceUnavailableException('O checkout desta loja ainda não foi configurado.');
+    }
+    if (error?.message?.includes('invalid_item_snapshot') || error?.message?.includes('invalid_order_payload')) {
+      throw new BadRequestException('Os itens do carrinho são inválidos ou estão desatualizados. Revise o carrinho e tente novamente.');
+    }
     if (error) {
-      console.error('[OrdersService] create_public_order RPC error:', error.message, error.details, error.hint);
+      console.error(
+        `[OrdersService] create_public_order RPC error [${requestId || 'no-req-id'}] store=${tenantSlug}/${storeSlug}:`,
+        error.code,
+        error.message,
+      );
       throw new BadRequestException(
-        'Não foi possível confirmar o pedido. Revise o carrinho e tente novamente.',
+        'Não foi possível confirmar o pedido. Revise os dados informados e tente novamente.',
       );
     }
     if (this.notifications && data && !(data as any).replayed && (data as any).id) {

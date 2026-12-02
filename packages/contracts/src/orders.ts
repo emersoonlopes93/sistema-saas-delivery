@@ -232,6 +232,38 @@ export const checkoutInputSchema = z.object({
 });
 export type CheckoutInput = z.infer<typeof checkoutInputSchema>;
 
+const CHECKOUT_FIELD_LABELS: Record<string, string> = {
+  'customer.name': 'Nome do cliente (mínimo 2 caracteres)',
+  'customer.phone': 'Telefone válido (mínimo 8 dígitos)',
+  deliveryZoneId: 'Região de entrega',
+  deliveryQuoteId: 'Cotação de entrega',
+  expectedDeliveryFeeCents: 'Taxa de entrega cotada',
+  'deliveryAddress.zipCode': 'CEP do endereço',
+  'deliveryAddress.street': 'Rua/logradouro',
+  'deliveryAddress.number': 'Número do endereço',
+  'deliveryAddress.neighborhood': 'Bairro',
+  'deliveryAddress.city': 'Cidade',
+  'deliveryAddress.state': 'UF (2 letras, ex.: SP)',
+  changeForCents: 'Valor para troco',
+  couponCode: 'Cupom promocional',
+  notes: 'Observações',
+  items: 'Itens do carrinho',
+};
+
+export function formatCheckoutZodError(error: z.ZodError): string {
+  const first = error.issues[0];
+  if (!first) return 'Dados de checkout inválidos. Revise os campos e tente novamente.';
+  const path = first.path.join('.');
+  const label = CHECKOUT_FIELD_LABELS[path];
+  if (label) {
+    return `Revise o campo "${label}": ${first.message}.`;
+  }
+  if (first.code === 'custom' && first.message) {
+    return first.message;
+  }
+  return first.message || 'Dados de checkout inválidos. Revise os campos e tente novamente.';
+}
+
 export const ORDER_OPERATIONAL_STATUSES = [
   'pending',
   'accepted',

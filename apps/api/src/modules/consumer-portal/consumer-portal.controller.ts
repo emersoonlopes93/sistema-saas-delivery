@@ -20,6 +20,7 @@ import {
   consumerDeactivateAccountSchema,
   consumerProfileUpdateSchema,
   consumerReviewInputSchema,
+  formatCheckoutZodError,
   validateCouponInputSchema,
 } from '@saas/contracts';
 import { PublicRateGuard } from '../catalog/public-catalog.controller.js';
@@ -263,7 +264,7 @@ export class ConsumerPortalController {
   ) {
     const parsed = authenticatedCheckoutInputSchema.safeParse(body);
     if (!parsed.success) {
-      throw new BadRequestException(parsed.error.issues[0]?.message || 'Dados de checkout inválidos');
+      throw new BadRequestException(formatCheckoutZodError(parsed.error));
     }
     return this.portal.createAuthenticatedOrder(req.consumer.id, tenantSlug, storeSlug, parsed.data);
   }
