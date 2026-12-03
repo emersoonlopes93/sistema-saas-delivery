@@ -96,9 +96,10 @@ Desconto do combo já está incorporado ao preço comercial; cupons gerais usam 
   - **Abandono de checkout** = sessões com checkout iniciado sem confirmação / sessões com checkout iniciado;
   - **Pedidos por sessão** = quantidade de pedidos confirmados / sessões elegíveis.
 - **Fechamento de janelas:** apenas sessões cuja janela de inatividade já encerrou são contabilizadas como abandonadas.
-- **Atribuição por item e valores reais:** receita atribuída por item comprado (nunca dupla contabilização entre regras), validando aceite, contexto, loja e item correspondente, derivada exclusivamente das colunas reais de `orders`/`order_items` (com tratamento explícito de descontos proporcionais, cancelamentos e estornos totais/parciais).
-- **Receita atribuída ≠ incremental:** a central rotula como “atribuída”; não afirma causalidade sem experimentação controlada.
-- **Proteção:** rate limit por IP+loja, tamanho máximo de lote, esquema estrito, sem PII/tokens; falha de telemetria nunca bloqueia compra; retenção inicial de 90 dias.
+- **Atribuição por item e valores reais:** receita atribuída por item comprado (invariante `UNIQUE (tenant_id, order_item_id)`, nunca dupla contabilização entre regras), validando aceite, contexto, loja e item correspondente via `record_order_conversion_attribution`, derivada exclusivamente das colunas reais de `orders`/`order_items` e `payment_charges.refunded_cents` (tratando descontos proporcionais em `orders.discount_cents`, cancelamentos e estornos totais/parciais).
+- **Receita atribuída ≠ incremental:** a central (`conversion_store_overview`) rotula como “atribuída”; não afirma causalidade sem experimentação controlada.
+- **Proteção:** rate limit por IP+loja (`PublicConversionRateGuard`: 60 req/min em `/events`, 120 req/min em `/recommendations`), lote máximo de 25 eventos, esquema `.strict()`, rejeição de `order_confirmed` público, zero PII; falha de telemetria nunca bloqueia compra (`recordOrderAttributionSafe` isolado fora do `requestHash`); retenção de 90 dias via `cleanup_old_conversion_events`.
+- **Implementação Fase 4:** Seção 10 da migration #56 (`conversion_rules`, `conversion_rule_stores`, `conversion_events`, `conversion_order_attributions`, 6 RPCs), contratos em `packages/contracts/src/conversion.ts`, `ConversionModule` (`/conversion/*` e `/public/menu/:tenantSlug/:storeSlug/conversion/*`), recomendações determinísticas + co-compra real (`>= 2` pedidos válidos), incentivos factuais de carrinho e integração isolada em `OrdersService`.
 
 ## 3. Limitações documentadas (decididas na Fase 1)
 - Conversão automática de produto avulso em combo **fica fora** do incremento (não há garantia de equivalência com preservação integral das escolhas).
@@ -107,7 +108,7 @@ Desconto do combo já está incorporado ao preço comercial; cupons gerais usam 
 ## 4. Plano de fases
 1. ✅ Auditoria, lacunas e modelo (este documento).
 2. ✅ Migration #56, contratos e backend de combos/vitrines/etiquetas (`ccfd8c78`).
-3. ✅ Checkout, snapshots, estoque, locks fantasma, KDS, impressão, histórico, recompra e bloqueio PDV.
-4. Recomendações, upsell/cross-sell, telemetria, atribuição e indicadores.
+3. ✅ Checkout, snapshots, estoque, locks fantasma, KDS, impressão, histórico, recompra e bloqueio PDV (`84f3995b`).
+4. ✅ Recomendações, upsell/cross-sell, conversão no carrinho, telemetria pseudônima, atribuição e indicadores (`ConversionModule`, Seção 10 da #56).
 5. Merchant Web, Storefront e modais.
 6. Testes consolidados, PostgreSQL 17.11 (instalação limpa e upgrade #55→#56), documentação final e Draft PR.

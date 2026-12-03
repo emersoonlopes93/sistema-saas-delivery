@@ -2065,3 +2065,779 @@ $$;
 
 REVOKE ALL ON FUNCTION public.apply_order_inventory_consumption(uuid, uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.apply_order_inventory_consumption(uuid, uuid, uuid, uuid) TO service_role;
+
+
+-- ============================================================================
+-- 10. Conversão: regras de upsell/cross-sell, telemetria, atribuição e visão geral (Fase 4)
+-- ============================================================================
+CREATE TABLE public.conversion_rules (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.tenants(id) ON DELETE RESTRICT,
+  name text NOT NULL CHECK (length(trim(name)) BETWEEN 2 AND 140),
+  description text CHECK (description IS NULL OR length(description) <= 500),
+  kind text NOT NULL CHECK (kind IN ('upsell', 'cross_sell')),
+  placement text NOT NULL CHECK (placement IN ('product_detail', 'post_add', 'cart')),
+  status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'paused', 'archived')),
+  priority integer NOT NULL DEFAULT 100 CHECK (priority BETWEEN 0 AND 10000),
+  trigger_product_id uuid,
+  trigger_variant_id uuid,
+  trigger_category_id uuid,
+  trigger_cart_product_ids uuid[] NOT NULL DEFAULT '{}'::uuid[],
+  trigger_min_cart_cents integer CHECK (trigger_min_cart_cents IS NULL OR (trigger_min_cart_cents >= 0 AND trigger_min_cart_cents <= 100000000)),
+  trigger_max_cart_cents integer CHECK (trigger_max_cart_cents IS NULL OR (trigger_max_cart_cents >= 0 AND trigger_max_cart_cents <= 100000000)),
+  target_product_id uuid NOT NULL,
+  target_variant_id uuid,
+  action_mode text NOT NULL DEFAULT 'add' CHECK (action_mode IN ('add', 'replace')),
+  preserve_modifiers boolean NOT NULL DEFAULT true,
+  headline text CHECK (headline IS NULL OR length(trim(headline)) <= 120),
+  valid_from timestamptz,
+  valid_until timestamptz,
+  days_of_week smallint[],
+  time_start time,
+  time_end time,
+  revision integer NOT NULL DEFAULT 1 CHECK (revision >= 1),
+  created_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+  updated_by uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, id),
+  FOREIGN KEY (tenant_id, trigger_product_id) REFERENCES public.catalog_products(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, trigger_product_id, trigger_variant_id) REFERENCES public.catalog_variants(tenant_id, product_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, trigger_category_id) REFERENCES public.catalog_categories(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, target_product_id) REFERENCES public.catalog_products(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, target_product_id, target_variant_id) REFERENCES public.catalog_variants(tenant_id, product_id, id) ON DELETE RESTRICT,
+  CHECK (trigger_variant_id IS NULL OR trigger_product_id IS NOT NULL),
+  CHECK (trigger_max_cart_cents IS NULL OR trigger_min_cart_cents IS NULL OR trigger_max_cart_cents >= trigger_min_cart_cents),
+  CHECK (kind = 'upsell' OR action_mode = 'add'),
+  CHECK (action_mode <> 'replace' OR trigger_product_id IS DISTINCT FROM target_product_id OR trigger_variant_id IS DISTINCT FROM target_variant_id),
+  CHECK (valid_until IS NULL OR valid_from IS NULL OR valid_until > valid_from),
+  CHECK (days_of_week IS NULL OR (cardinality(days_of_week) BETWEEN 1 AND 7 AND days_of_week <@ ARRAY[1,2,3,4,5,6,7]::smallint[])),
+  CHECK ((time_start IS NULL) = (time_end IS NULL)),
+  CHECK (time_start IS NULL OR time_start <> time_end)
+);
+CREATE INDEX conversion_rules_lookup_idx ON public.conversion_rules (tenant_id, status, placement, priority ASC, id ASC);
+CREATE TRIGGER conversion_rules_updated BEFORE UPDATE ON public.conversion_rules
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+CREATE TABLE public.conversion_rule_stores (
+  tenant_id uuid NOT NULL,
+  rule_id uuid NOT NULL,
+  store_id uuid NOT NULL,
+  PRIMARY KEY (tenant_id, rule_id, store_id),
+  FOREIGN KEY (tenant_id, rule_id) REFERENCES public.conversion_rules(tenant_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE CASCADE
+);
+CREATE INDEX conversion_rule_stores_store_idx ON public.conversion_rule_stores (tenant_id, store_id, rule_id);
+
+CREATE TABLE public.conversion_events (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL,
+  store_id uuid NOT NULL,
+  session_hash text NOT NULL CHECK (session_hash ~ '^[a-f0-9]{16,64}$'),
+  attribution_token text CHECK (attribution_token IS NULL OR attribution_token ~ '^[a-f0-9]{16,64}$'),
+  event_key text NOT NULL CHECK (length(event_key) BETWEEN 8 AND 160),
+  event_type text NOT NULL CHECK (event_type IN (
+    'session_start', 'showcase_view', 'product_view',
+    'recommendation_impression', 'recommendation_click', 'recommendation_accept',
+    'cart_add', 'cart_remove', 'checkout_start', 'order_confirmed'
+  )),
+  placement text CHECK (placement IS NULL OR placement IN ('menu', 'showcase', 'product_detail', 'post_add', 'cart', 'checkout')),
+  source_kind text CHECK (source_kind IS NULL OR source_kind IN ('manual_rule', 'co_purchase', 'showcase', 'direct')),
+  rule_id uuid,
+  showcase_id uuid,
+  product_id uuid,
+  variant_id uuid,
+  item_kind text CHECK (item_kind IS NULL OR item_kind IN ('simple', 'combo')),
+  order_id uuid,
+  occurred_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (tenant_id, store_id) REFERENCES public.stores(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, rule_id) REFERENCES public.conversion_rules(tenant_id, id) ON DELETE SET NULL (rule_id),
+  FOREIGN KEY (tenant_id, showcase_id) REFERENCES public.catalog_showcases(tenant_id, id) ON DELETE SET NULL (showcase_id),
+  FOREIGN KEY (tenant_id, product_id) REFERENCES public.catalog_products(tenant_id, id) ON DELETE SET NULL (product_id),
+  FOREIGN KEY (tenant_id, store_id, order_id) REFERENCES public.orders(tenant_id, store_id, id) ON DELETE SET NULL (order_id)
+);
+CREATE UNIQUE INDEX conversion_events_dedupe_uidx ON public.conversion_events (tenant_id, store_id, session_hash, event_key);
+CREATE INDEX conversion_events_store_time_idx ON public.conversion_events (tenant_id, store_id, occurred_at DESC);
+CREATE INDEX conversion_events_token_idx ON public.conversion_events (tenant_id, store_id, attribution_token, occurred_at DESC)
+  WHERE attribution_token IS NOT NULL;
+CREATE INDEX conversion_events_rule_idx ON public.conversion_events (tenant_id, store_id, rule_id, event_type, occurred_at DESC)
+  WHERE rule_id IS NOT NULL;
+
+CREATE TABLE public.conversion_order_attributions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL,
+  store_id uuid NOT NULL,
+  order_id uuid NOT NULL,
+  order_item_id uuid NOT NULL,
+  session_hash text CHECK (session_hash IS NULL OR session_hash ~ '^[a-f0-9]{16,64}$'),
+  attribution_token text NOT NULL CHECK (attribution_token ~ '^[a-f0-9]{16,64}$'),
+  accept_event_id uuid NOT NULL REFERENCES public.conversion_events(id) ON DELETE RESTRICT,
+  source_kind text NOT NULL CHECK (source_kind IN ('manual_rule', 'co_purchase')),
+  rule_id uuid,
+  placement text NOT NULL CHECK (placement IN ('product_detail', 'post_add', 'cart')),
+  product_id uuid NOT NULL,
+  item_kind text NOT NULL CHECK (item_kind IN ('simple', 'combo')),
+  gross_item_cents integer NOT NULL CHECK (gross_item_cents >= 0),
+  attributed_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, order_item_id),
+  FOREIGN KEY (tenant_id, store_id, order_id) REFERENCES public.orders(tenant_id, store_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, order_item_id) REFERENCES public.order_items(tenant_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, rule_id) REFERENCES public.conversion_rules(tenant_id, id) ON DELETE SET NULL (rule_id),
+  FOREIGN KEY (tenant_id, product_id) REFERENCES public.catalog_products(tenant_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX conversion_order_attributions_store_idx ON public.conversion_order_attributions (tenant_id, store_id, attributed_at DESC);
+CREATE INDEX conversion_order_attributions_rule_idx ON public.conversion_order_attributions (tenant_id, store_id, rule_id)
+  WHERE rule_id IS NOT NULL;
+
+DO $$
+DECLARE
+  t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY[
+    'conversion_rules', 'conversion_rule_stores', 'conversion_events', 'conversion_order_attributions'
+  ] LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated', t);
+    EXECUTE format('GRANT ALL ON public.%I TO service_role', t);
+  END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.save_conversion_rule(
+  p_tenant_id uuid, p_rule_id uuid, p_expected_revision integer, p_actor_id uuid, p_fields jsonb, p_store_ids uuid[]
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  v_row public.conversion_rules%ROWTYPE;
+  v_id uuid := p_rule_id;
+  v_kind text := p_fields->>'kind';
+  v_placement text := p_fields->>'placement';
+  v_action_mode text := COALESCE(p_fields->>'actionMode', 'add');
+  v_trig_prod uuid := (p_fields->>'triggerProductId')::uuid;
+  v_trig_var uuid := (p_fields->>'triggerVariantId')::uuid;
+  v_trig_cat uuid := (p_fields->>'triggerCategoryId')::uuid;
+  v_targ_prod uuid := (p_fields->>'targetProductId')::uuid;
+  v_targ_var uuid := (p_fields->>'targetVariantId')::uuid;
+  v_cart_prods uuid[] := '{}'::uuid[];
+  v_days smallint[];
+  v_sched jsonb := COALESCE(p_fields->'schedule', '{}'::jsonb);
+  v_sid uuid;
+  v_pid uuid;
+BEGIN
+  IF v_kind = 'cross_sell' AND v_action_mode <> 'add' THEN
+    RAISE EXCEPTION 'rule_invalid_action_mode' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_action_mode = 'replace'
+     AND v_trig_prod IS NOT NULL
+     AND v_trig_prod = v_targ_prod
+     AND COALESCE(v_trig_var::text, '') = COALESCE(v_targ_var::text, '') THEN
+    RAISE EXCEPTION 'rule_self_replace' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_trig_var IS NOT NULL AND v_trig_prod IS NULL THEN
+    RAISE EXCEPTION 'rule_invalid_trigger' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.catalog_products p WHERE p.tenant_id = p_tenant_id AND p.id = v_targ_prod AND p.status <> 'archived') THEN
+    RAISE EXCEPTION 'rule_invalid_target' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_targ_var IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.catalog_variants v WHERE v.tenant_id = p_tenant_id AND v.product_id = v_targ_prod AND v.id = v_targ_var
+  ) THEN
+    RAISE EXCEPTION 'rule_invalid_target' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_trig_prod IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.catalog_products p WHERE p.tenant_id = p_tenant_id AND p.id = v_trig_prod) THEN
+    RAISE EXCEPTION 'rule_invalid_trigger' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_trig_var IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.catalog_variants v WHERE v.tenant_id = p_tenant_id AND v.product_id = v_trig_prod AND v.id = v_trig_var
+  ) THEN
+    RAISE EXCEPTION 'rule_invalid_trigger' USING ERRCODE = 'P0001';
+  END IF;
+  IF v_trig_cat IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.catalog_categories c WHERE c.tenant_id = p_tenant_id AND c.id = v_trig_cat) THEN
+    RAISE EXCEPTION 'rule_invalid_trigger' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF pg_catalog.jsonb_typeof(p_fields->'triggerCartProductIds') = 'array' THEN
+    SELECT COALESCE(pg_catalog.array_agg(DISTINCT x::uuid), '{}'::uuid[]) INTO v_cart_prods
+    FROM pg_catalog.jsonb_array_elements_text(p_fields->'triggerCartProductIds') x;
+    FOREACH v_pid IN ARRAY v_cart_prods LOOP
+      IF NOT EXISTS (SELECT 1 FROM public.catalog_products p WHERE p.tenant_id = p_tenant_id AND p.id = v_pid) THEN
+        RAISE EXCEPTION 'rule_invalid_trigger' USING ERRCODE = 'P0001';
+      END IF;
+    END LOOP;
+  END IF;
+
+  IF pg_catalog.jsonb_typeof(v_sched->'daysOfWeek') = 'array' THEN
+    SELECT pg_catalog.array_agg(DISTINCT x::smallint ORDER BY x::smallint) INTO v_days
+    FROM pg_catalog.jsonb_array_elements_text(v_sched->'daysOfWeek') x;
+  END IF;
+
+  IF p_store_ids IS NOT NULL THEN
+    FOREACH v_sid IN ARRAY p_store_ids LOOP
+      IF NOT EXISTS (SELECT 1 FROM public.stores s WHERE s.tenant_id = p_tenant_id AND s.id = v_sid) THEN
+        RAISE EXCEPTION 'rule_invalid_store' USING ERRCODE = 'P0001';
+      END IF;
+    END LOOP;
+  END IF;
+
+  IF v_id IS NULL THEN
+    INSERT INTO public.conversion_rules (
+      tenant_id, name, description, kind, placement, priority,
+      trigger_product_id, trigger_variant_id, trigger_category_id, trigger_cart_product_ids,
+      trigger_min_cart_cents, trigger_max_cart_cents,
+      target_product_id, target_variant_id, action_mode, preserve_modifiers, headline,
+      valid_from, valid_until, days_of_week, time_start, time_end, created_by, updated_by
+    ) VALUES (
+      p_tenant_id, p_fields->>'name', p_fields->>'description', v_kind, v_placement,
+      COALESCE((p_fields->>'priority')::integer, 100),
+      v_trig_prod, v_trig_var, v_trig_cat, v_cart_prods,
+      (p_fields->>'triggerMinCartCents')::integer, (p_fields->>'triggerMaxCartCents')::integer,
+      v_targ_prod, v_targ_var, v_action_mode, COALESCE((p_fields->>'preserveModifiers')::boolean, true),
+      NULLIF(pg_catalog.btrim(COALESCE(p_fields->>'headline', '')), ''),
+      (v_sched->>'validFrom')::timestamptz, (v_sched->>'validUntil')::timestamptz,
+      v_days, (v_sched->>'timeStart')::time, (v_sched->>'timeEnd')::time, p_actor_id, p_actor_id
+    ) RETURNING id INTO v_id;
+
+    FOREACH v_sid IN ARRAY COALESCE(p_store_ids, '{}'::uuid[]) LOOP
+      INSERT INTO public.conversion_rule_stores (tenant_id, rule_id, store_id)
+      VALUES (p_tenant_id, v_id, v_sid) ON CONFLICT DO NOTHING;
+    END LOOP;
+  ELSE
+    SELECT * INTO v_row FROM public.conversion_rules WHERE tenant_id = p_tenant_id AND id = v_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'rule_not_found' USING ERRCODE = 'P0001'; END IF;
+    IF v_row.status = 'archived' THEN RAISE EXCEPTION 'rule_archived' USING ERRCODE = 'P0001'; END IF;
+    IF p_expected_revision IS NULL OR v_row.revision <> p_expected_revision THEN
+      RAISE EXCEPTION 'rule_revision_conflict' USING ERRCODE = 'P0001';
+    END IF;
+
+    UPDATE public.conversion_rules SET
+      name = p_fields->>'name',
+      description = p_fields->>'description',
+      kind = v_kind,
+      placement = v_placement,
+      priority = COALESCE((p_fields->>'priority')::integer, 100),
+      trigger_product_id = v_trig_prod,
+      trigger_variant_id = v_trig_var,
+      trigger_category_id = v_trig_cat,
+      trigger_cart_product_ids = v_cart_prods,
+      trigger_min_cart_cents = (p_fields->>'triggerMinCartCents')::integer,
+      trigger_max_cart_cents = (p_fields->>'triggerMaxCartCents')::integer,
+      target_product_id = v_targ_prod,
+      target_variant_id = v_targ_var,
+      action_mode = v_action_mode,
+      preserve_modifiers = COALESCE((p_fields->>'preserveModifiers')::boolean, true),
+      headline = NULLIF(pg_catalog.btrim(COALESCE(p_fields->>'headline', '')), ''),
+      valid_from = (v_sched->>'validFrom')::timestamptz,
+      valid_until = (v_sched->>'validUntil')::timestamptz,
+      days_of_week = v_days,
+      time_start = (v_sched->>'timeStart')::time,
+      time_end = (v_sched->>'timeEnd')::time,
+      revision = revision + 1,
+      updated_by = p_actor_id
+    WHERE tenant_id = p_tenant_id AND id = v_id;
+
+    IF p_store_ids IS NOT NULL THEN
+      DELETE FROM public.conversion_rule_stores WHERE tenant_id = p_tenant_id AND rule_id = v_id;
+      FOREACH v_sid IN ARRAY p_store_ids LOOP
+        INSERT INTO public.conversion_rule_stores (tenant_id, rule_id, store_id)
+        VALUES (p_tenant_id, v_id, v_sid) ON CONFLICT DO NOTHING;
+      END LOOP;
+    END IF;
+  END IF;
+
+  SELECT * INTO v_row FROM public.conversion_rules WHERE tenant_id = p_tenant_id AND id = v_id;
+  RETURN pg_catalog.jsonb_build_object('id', v_id, 'revision', v_row.revision, 'status', v_row.status);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.conversion_rules_for_store(
+  p_tenant_id uuid, p_store_id uuid, p_placement text, p_at timestamptz DEFAULT pg_catalog.clock_timestamp()
+) RETURNS SETOF public.conversion_rules
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT r.*
+  FROM public.conversion_rules r
+  JOIN public.conversion_rule_stores rs ON rs.tenant_id = r.tenant_id AND rs.rule_id = r.id AND rs.store_id = p_store_id
+  WHERE r.tenant_id = p_tenant_id
+    AND r.status = 'active'
+    AND r.placement = p_placement
+    AND public.mvp17_schedule_ok(
+      r.valid_from, r.valid_until, r.days_of_week, r.time_start, r.time_end,
+      public.mvp17_store_timezone(p_tenant_id, p_store_id), p_at
+    )
+  ORDER BY r.priority ASC, r.id ASC;
+$$;
+
+-- Co-compra real baseada no histórico recente da própria unidade (exige co-ocorrência em >= 2 pedidos válidos).
+CREATE OR REPLACE FUNCTION public.conversion_co_purchase_candidates(
+  p_tenant_id uuid, p_store_id uuid, p_seed_product_ids uuid[], p_exclude_product_ids uuid[], p_limit integer DEFAULT 6
+) RETURNS TABLE (product_id uuid, co_orders bigint, total_qty bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  WITH sellable_combos AS (
+    SELECT (el->>'productId')::uuid AS combo_product_id
+    FROM pg_catalog.jsonb_array_elements(public.combo_storefront_summary(p_tenant_id, p_store_id)) el
+  ),
+  seed_orders AS (
+    SELECT DISTINCT o.id AS order_id
+    FROM public.orders o
+    JOIN public.order_items oi ON oi.tenant_id = o.tenant_id AND oi.order_id = o.id
+    WHERE o.tenant_id = p_tenant_id
+      AND o.store_id = p_store_id
+      AND o.created_at >= pg_catalog.clock_timestamp() - interval '90 days'
+      AND o.operational_status <> 'canceled'
+      AND o.payment_status NOT IN ('canceled', 'refunded')
+      AND oi.product_id = ANY(COALESCE(p_seed_product_ids, '{}'::uuid[]))
+      AND NOT oi.is_unmapped
+  )
+  SELECT
+    oi.product_id,
+    pg_catalog.count(DISTINCT oi.order_id)::bigint AS co_orders,
+    pg_catalog.sum(oi.quantity)::bigint AS total_qty
+  FROM seed_orders so
+  JOIN public.order_items oi ON oi.tenant_id = p_tenant_id AND oi.order_id = so.order_id
+  JOIN public.catalog_products p ON p.tenant_id = p_tenant_id AND p.id = oi.product_id
+  JOIN public.catalog_categories c ON c.tenant_id = p.tenant_id AND c.id = p.category_id AND c.active
+  WHERE oi.product_id IS NOT NULL
+    AND NOT oi.is_unmapped
+    AND NOT (oi.product_id = ANY(COALESCE(p_seed_product_ids, '{}'::uuid[])))
+    AND NOT (oi.product_id = ANY(COALESCE(p_exclude_product_ids, '{}'::uuid[])))
+    AND (
+      (p.product_kind = 'simple' AND p.status = 'active' AND EXISTS (
+        SELECT 1
+        FROM public.catalog_store_variants sv
+        JOIN public.catalog_variants v ON v.tenant_id = sv.tenant_id AND v.product_id = sv.product_id AND v.id = sv.variant_id
+        WHERE sv.tenant_id = p_tenant_id AND sv.store_id = p_store_id AND sv.product_id = p.id AND sv.available AND v.active
+      ))
+      OR (p.product_kind = 'combo' AND EXISTS (SELECT 1 FROM sellable_combos sc WHERE sc.combo_product_id = p.id))
+    )
+  GROUP BY oi.product_id
+  HAVING pg_catalog.count(DISTINCT oi.order_id) >= 2
+  ORDER BY 2 DESC, 3 DESC, oi.product_id ASC
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 6), 1), 12);
+$$;
+
+-- Atribuição last-touch por item derivada exclusivamente no backend sobre o pedido e itens gravados.
+CREATE OR REPLACE FUNCTION public.record_order_conversion_attribution(
+  p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_session_hash text, p_attribution_token text
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  v_order record;
+  v_item record;
+  v_accept record;
+  v_session text := NULLIF(pg_catalog.btrim(COALESCE(p_session_hash, '')), '');
+  v_token text := NULLIF(pg_catalog.btrim(COALESCE(p_attribution_token, '')), '');
+  v_recorded_order boolean := false;
+  v_attributed integer := 0;
+BEGIN
+  SELECT id, created_at, operational_status, payment_status INTO v_order
+  FROM public.orders
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_order_id;
+
+  IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('recordedOrderEvent', false, 'attributedItems', 0);
+  END IF;
+
+  IF v_session IS NOT NULL AND v_session !~ '^[a-f0-9]{16,64}$' THEN
+    v_session := NULL;
+  END IF;
+  IF v_token IS NOT NULL AND v_token !~ '^[a-f0-9]{16,64}$' THEN
+    v_token := NULL;
+  END IF;
+
+  IF v_session IS NOT NULL THEN
+    INSERT INTO public.conversion_events (
+      tenant_id, store_id, session_hash, attribution_token, event_key,
+      event_type, placement, source_kind, order_id, occurred_at
+    ) VALUES (
+      p_tenant_id, p_store_id, v_session, v_token, 'order_confirmed:' || p_order_id::text,
+      'order_confirmed', 'checkout', 'direct', p_order_id, v_order.created_at
+    ) ON CONFLICT (tenant_id, store_id, session_hash, event_key) DO NOTHING;
+    v_recorded_order := true;
+  END IF;
+
+  IF v_token IS NOT NULL THEN
+    FOR v_item IN
+      SELECT oi.id, oi.product_id, oi.variant_id, oi.item_kind, oi.total_cents
+      FROM public.order_items oi
+      WHERE oi.tenant_id = p_tenant_id
+        AND oi.order_id = p_order_id
+        AND oi.product_id IS NOT NULL
+        AND NOT oi.is_unmapped
+      ORDER BY oi.id
+    LOOP
+      SELECT ev.id, ev.session_hash, ev.source_kind, ev.rule_id, ev.placement
+      INTO v_accept
+      FROM public.conversion_events ev
+      WHERE ev.tenant_id = p_tenant_id
+        AND ev.store_id = p_store_id
+        AND ev.attribution_token = v_token
+        AND ev.event_type = 'recommendation_accept'
+        AND ev.placement IN ('product_detail', 'post_add', 'cart')
+        AND ev.source_kind IN ('manual_rule', 'co_purchase')
+        AND ev.product_id = v_item.product_id
+        AND (v_item.item_kind = 'combo' OR ev.variant_id IS NULL OR ev.variant_id = v_item.variant_id)
+        AND ev.occurred_at >= v_order.created_at - interval '24 hours'
+        AND ev.occurred_at <= v_order.created_at + interval '10 seconds'
+      ORDER BY ev.occurred_at DESC, ev.id DESC
+      LIMIT 1;
+
+      IF FOUND THEN
+        INSERT INTO public.conversion_order_attributions (
+          tenant_id, store_id, order_id, order_item_id, session_hash, attribution_token,
+          accept_event_id, source_kind, rule_id, placement, product_id, item_kind,
+          gross_item_cents, attributed_at
+        ) VALUES (
+          p_tenant_id, p_store_id, p_order_id, v_item.id, v_accept.session_hash, v_token,
+          v_accept.id, v_accept.source_kind, v_accept.rule_id, v_accept.placement,
+          v_item.product_id, v_item.item_kind, v_item.total_cents, v_order.created_at
+        ) ON CONFLICT (tenant_id, order_item_id) DO NOTHING;
+
+        IF FOUND THEN
+          v_attributed := v_attributed + 1;
+        END IF;
+      END IF;
+    END LOOP;
+  END IF;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'recordedOrderEvent', v_recorded_order,
+    'attributedItems', v_attributed
+  );
+END;
+$$;
+
+-- Central de Conversão: métricas formais (P1 #5), janelas fechadas, descontos/estornos reais e zero causalidade fictícia.
+CREATE OR REPLACE FUNCTION public.conversion_store_overview(
+  p_tenant_id uuid, p_store_id uuid, p_from timestamptz, p_to timestamptz, p_inactivity_minutes integer DEFAULT 30
+) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  v_cutoff timestamptz := pg_catalog.clock_timestamp() - pg_catalog.make_interval(mins => GREATEST(COALESCE(p_inactivity_minutes, 30), 1));
+  v_sess record;
+  v_orders record;
+  v_combos record;
+  v_funnel record;
+  v_attr record;
+  v_rules jsonb;
+BEGIN
+  WITH per_session AS (
+    SELECT
+      e.session_hash,
+      pg_catalog.max(e.occurred_at) AS last_event_at,
+      bool_or(e.event_type = 'cart_add') AS had_cart,
+      bool_or(e.event_type = 'checkout_start') AS had_checkout,
+      bool_or(
+        e.event_type = 'order_confirmed'
+        AND o.id IS NOT NULL
+        AND o.operational_status <> 'canceled'
+        AND o.payment_status NOT IN ('canceled', 'refunded')
+      ) AS has_valid_order,
+      pg_catalog.count(DISTINCT CASE
+        WHEN e.event_type = 'order_confirmed'
+             AND o.id IS NOT NULL
+             AND o.operational_status <> 'canceled'
+             AND o.payment_status NOT IN ('canceled', 'refunded')
+        THEN e.order_id
+      END) AS valid_orders_count
+    FROM public.conversion_events e
+    LEFT JOIN public.orders o ON o.tenant_id = e.tenant_id AND o.store_id = e.store_id AND o.id = e.order_id
+    WHERE e.tenant_id = p_tenant_id
+      AND e.store_id = p_store_id
+      AND e.occurred_at >= p_from
+      AND e.occurred_at <= p_to
+    GROUP BY e.session_hash
+  )
+  SELECT
+    pg_catalog.count(*)::integer AS eligible_sessions,
+    pg_catalog.count(*) FILTER (WHERE has_valid_order)::integer AS sessions_with_confirmed_order,
+    COALESCE(pg_catalog.sum(valid_orders_count), 0)::integer AS session_confirmed_orders,
+    pg_catalog.count(*) FILTER (WHERE had_cart AND last_event_at <= v_cutoff)::integer AS closed_cart_sessions,
+    pg_catalog.count(*) FILTER (WHERE had_cart AND last_event_at <= v_cutoff AND NOT has_valid_order)::integer AS abandoned_cart_sessions,
+    pg_catalog.count(*) FILTER (WHERE had_cart AND last_event_at > v_cutoff AND NOT has_valid_order)::integer AS open_cart_sessions,
+    pg_catalog.count(*) FILTER (WHERE had_checkout AND last_event_at <= v_cutoff)::integer AS closed_checkout_sessions,
+    pg_catalog.count(*) FILTER (WHERE had_checkout AND last_event_at <= v_cutoff AND NOT has_valid_order)::integer AS abandoned_checkout_sessions,
+    pg_catalog.count(*) FILTER (WHERE had_checkout AND last_event_at > v_cutoff AND NOT has_valid_order)::integer AS open_checkout_sessions
+  INTO v_sess
+  FROM per_session;
+
+  WITH valid_orders AS (
+    SELECT
+      o.id,
+      o.total_cents,
+      COALESCE((
+        SELECT pg_catalog.sum(COALESCE(pc.refunded_cents, 0))
+        FROM public.payment_charges pc
+        WHERE pc.tenant_id = o.tenant_id AND pc.order_id = o.id
+      ), 0) AS refunded_cents
+    FROM public.orders o
+    WHERE o.tenant_id = p_tenant_id
+      AND o.store_id = p_store_id
+      AND o.source = 'storefront'
+      AND o.created_at >= p_from
+      AND o.created_at <= p_to
+      AND o.operational_status <> 'canceled'
+      AND o.payment_status NOT IN ('canceled', 'refunded')
+  )
+  SELECT
+    pg_catalog.count(*)::integer AS order_count,
+    COALESCE(pg_catalog.sum(GREATEST(0, total_cents - LEAST(refunded_cents, total_cents))), 0)::bigint AS net_total_cents
+  INTO v_orders
+  FROM valid_orders;
+
+  WITH combo_lines AS (
+    SELECT
+      oi.quantity,
+      oi.total_cents AS gross_cents,
+      GREATEST(0::bigint, (
+        oi.total_cents::bigint
+        - ((oi.total_cents::bigint * LEAST(o.discount_cents, o.subtotal_cents)::bigint) / GREATEST(o.subtotal_cents, 1)::bigint)
+      ) - (
+        ((oi.total_cents::bigint - ((oi.total_cents::bigint * LEAST(o.discount_cents, o.subtotal_cents)::bigint) / GREATEST(o.subtotal_cents, 1)::bigint))
+          * LEAST(COALESCE((
+              SELECT pg_catalog.sum(COALESCE(pc.refunded_cents, 0))
+              FROM public.payment_charges pc WHERE pc.tenant_id = o.tenant_id AND pc.order_id = o.id
+            ), 0)::bigint, o.total_cents::bigint))
+        / GREATEST(o.total_cents, 1)::bigint
+      )) AS net_cents
+    FROM public.order_items oi
+    JOIN public.orders o ON o.tenant_id = oi.tenant_id AND o.id = oi.order_id
+    WHERE o.tenant_id = p_tenant_id
+      AND o.store_id = p_store_id
+      AND o.source = 'storefront'
+      AND o.created_at >= p_from
+      AND o.created_at <= p_to
+      AND o.operational_status <> 'canceled'
+      AND o.payment_status NOT IN ('canceled', 'refunded')
+      AND oi.item_kind = 'combo'
+  )
+  SELECT
+    COALESCE(pg_catalog.sum(quantity), 0)::integer AS units,
+    COALESCE(pg_catalog.sum(gross_cents), 0)::bigint AS gross_cents,
+    COALESCE(pg_catalog.sum(net_cents), 0)::bigint AS net_cents
+  INTO v_combos
+  FROM combo_lines;
+
+  SELECT
+    pg_catalog.count(*) FILTER (WHERE event_type = 'showcase_view')::integer AS showcase_views,
+    pg_catalog.count(*) FILTER (WHERE event_type = 'product_view')::integer AS product_views,
+    pg_catalog.count(*) FILTER (WHERE event_type = 'recommendation_impression')::integer AS recommendation_impressions,
+    pg_catalog.count(*) FILTER (WHERE event_type = 'recommendation_click')::integer AS recommendation_clicks,
+    pg_catalog.count(*) FILTER (WHERE event_type = 'recommendation_accept')::integer AS recommendation_accepts,
+    pg_catalog.count(*) FILTER (WHERE event_type = 'cart_add')::integer AS cart_adds,
+    pg_catalog.count(*) FILTER (WHERE event_type = 'cart_remove')::integer AS cart_removes,
+    pg_catalog.count(*) FILTER (WHERE event_type = 'checkout_start')::integer AS checkout_starts,
+    pg_catalog.count(DISTINCT order_id) FILTER (
+      WHERE event_type = 'order_confirmed'
+        AND EXISTS (
+          SELECT 1 FROM public.orders o
+          WHERE o.tenant_id = p_tenant_id AND o.store_id = p_store_id AND o.id = order_id
+            AND o.operational_status <> 'canceled' AND o.payment_status NOT IN ('canceled', 'refunded')
+        )
+    )::integer AS confirmed_orders
+  INTO v_funnel
+  FROM public.conversion_events
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+    AND occurred_at >= p_from AND occurred_at <= p_to;
+
+  WITH attr_lines AS (
+    SELECT
+      a.id,
+      a.order_id,
+      a.source_kind,
+      a.rule_id,
+      a.gross_item_cents,
+      (o.operational_status <> 'canceled' AND o.payment_status NOT IN ('canceled', 'refunded')) AS is_valid,
+      CASE
+        WHEN o.operational_status = 'canceled' OR o.payment_status IN ('canceled', 'refunded') THEN 0::bigint
+        ELSE GREATEST(0::bigint, (
+          oi.total_cents::bigint
+          - ((oi.total_cents::bigint * LEAST(o.discount_cents, o.subtotal_cents)::bigint) / GREATEST(o.subtotal_cents, 1)::bigint)
+        ) - (
+          ((oi.total_cents::bigint - ((oi.total_cents::bigint * LEAST(o.discount_cents, o.subtotal_cents)::bigint) / GREATEST(o.subtotal_cents, 1)::bigint))
+            * LEAST(COALESCE((
+                SELECT pg_catalog.sum(COALESCE(pc.refunded_cents, 0))
+                FROM public.payment_charges pc WHERE pc.tenant_id = o.tenant_id AND pc.order_id = o.id
+              ), 0)::bigint, o.total_cents::bigint))
+          / GREATEST(o.total_cents, 1)::bigint
+        ))
+      END AS net_cents
+    FROM public.conversion_order_attributions a
+    JOIN public.orders o ON o.tenant_id = a.tenant_id AND o.store_id = a.store_id AND o.id = a.order_id
+    JOIN public.order_items oi ON oi.tenant_id = a.tenant_id AND oi.id = a.order_item_id
+    WHERE a.tenant_id = p_tenant_id AND a.store_id = p_store_id
+      AND o.created_at >= p_from AND o.created_at <= p_to
+  )
+  SELECT
+    pg_catalog.count(DISTINCT CASE WHEN is_valid THEN order_id END)::integer AS attributed_orders,
+    pg_catalog.count(*) FILTER (WHERE is_valid)::integer AS attributed_items,
+    COALESCE(pg_catalog.sum(gross_item_cents) FILTER (WHERE is_valid), 0)::bigint AS attributed_gross_cents,
+    COALESCE(pg_catalog.sum(net_cents) FILTER (WHERE is_valid), 0)::bigint AS attributed_net_cents,
+    pg_catalog.count(*) FILTER (WHERE NOT is_valid)::integer AS canceled_or_refunded_items,
+    COALESCE(pg_catalog.sum(net_cents) FILTER (WHERE is_valid AND source_kind = 'manual_rule'), 0)::bigint AS manual_rule_net_cents,
+    COALESCE(pg_catalog.sum(net_cents) FILTER (WHERE is_valid AND source_kind = 'co_purchase'), 0)::bigint AS co_purchase_net_cents
+  INTO v_attr
+  FROM attr_lines;
+
+  WITH store_rules AS (
+    SELECT DISTINCT r.id, r.name, r.kind, r.placement, r.status
+    FROM public.conversion_rules r
+    LEFT JOIN public.conversion_rule_stores rs ON rs.tenant_id = r.tenant_id AND rs.rule_id = r.id AND rs.store_id = p_store_id
+    WHERE r.tenant_id = p_tenant_id
+      AND (
+        (rs.store_id IS NOT NULL AND r.status <> 'archived')
+        OR EXISTS (
+          SELECT 1 FROM public.conversion_events ev
+          WHERE ev.tenant_id = p_tenant_id AND ev.store_id = p_store_id AND ev.rule_id = r.id
+            AND ev.occurred_at >= p_from AND ev.occurred_at <= p_to
+        )
+        OR EXISTS (
+          SELECT 1 FROM public.conversion_order_attributions a
+          JOIN public.orders o ON o.tenant_id = a.tenant_id AND o.id = a.order_id
+          WHERE a.tenant_id = p_tenant_id AND a.store_id = p_store_id AND a.rule_id = r.id
+            AND o.created_at >= p_from AND o.created_at <= p_to
+        )
+      )
+  ),
+  ev_stats AS (
+    SELECT
+      ev.rule_id,
+      pg_catalog.count(*) FILTER (WHERE ev.event_type = 'recommendation_impression')::integer AS impressions,
+      pg_catalog.count(*) FILTER (WHERE ev.event_type = 'recommendation_click')::integer AS clicks,
+      pg_catalog.count(*) FILTER (WHERE ev.event_type = 'recommendation_accept')::integer AS accepts
+    FROM public.conversion_events ev
+    WHERE ev.tenant_id = p_tenant_id AND ev.store_id = p_store_id AND ev.rule_id IS NOT NULL
+      AND ev.occurred_at >= p_from AND ev.occurred_at <= p_to
+    GROUP BY ev.rule_id
+  ),
+  attr_stats AS (
+    SELECT
+      a.rule_id,
+      pg_catalog.count(*)::integer AS items,
+      pg_catalog.count(DISTINCT a.order_id)::integer AS orders,
+      COALESCE(pg_catalog.sum(oi.total_cents), 0)::bigint AS gross_cents,
+      COALESCE(pg_catalog.sum(
+        GREATEST(0::bigint, (
+          oi.total_cents::bigint
+          - ((oi.total_cents::bigint * LEAST(o.discount_cents, o.subtotal_cents)::bigint) / GREATEST(o.subtotal_cents, 1)::bigint)
+        ) - (
+          ((oi.total_cents::bigint - ((oi.total_cents::bigint * LEAST(o.discount_cents, o.subtotal_cents)::bigint) / GREATEST(o.subtotal_cents, 1)::bigint))
+            * LEAST(COALESCE((
+                SELECT pg_catalog.sum(COALESCE(pc.refunded_cents, 0))
+                FROM public.payment_charges pc WHERE pc.tenant_id = o.tenant_id AND pc.order_id = o.id
+              ), 0)::bigint, o.total_cents::bigint))
+          / GREATEST(o.total_cents, 1)::bigint
+        ))
+      ), 0)::bigint AS net_cents
+    FROM public.conversion_order_attributions a
+    JOIN public.orders o ON o.tenant_id = a.tenant_id AND o.store_id = a.store_id AND o.id = a.order_id
+    JOIN public.order_items oi ON oi.tenant_id = a.tenant_id AND oi.id = a.order_item_id
+    WHERE a.tenant_id = p_tenant_id AND a.store_id = p_store_id AND a.rule_id IS NOT NULL
+      AND o.created_at >= p_from AND o.created_at <= p_to
+      AND o.operational_status <> 'canceled'
+      AND o.payment_status NOT IN ('canceled', 'refunded')
+    GROUP BY a.rule_id
+  )
+  SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+    'ruleId', sr.id,
+    'ruleName', sr.name,
+    'kind', sr.kind,
+    'placement', sr.placement,
+    'status', sr.status,
+    'impressions', COALESCE(es.impressions, 0),
+    'clicks', COALESCE(es.clicks, 0),
+    'accepts', COALESCE(es.accepts, 0),
+    'clickThroughRatePct', COALESCE(ROUND((COALESCE(es.clicks, 0)::numeric / NULLIF(es.impressions, 0)) * 100, 2), 0)::double precision,
+    'acceptRatePct', COALESCE(ROUND((COALESCE(es.accepts, 0)::numeric / NULLIF(es.impressions, 0)) * 100, 2), 0)::double precision,
+    'attributedItems', COALESCE(ast.items, 0),
+    'attributedOrders', COALESCE(ast.orders, 0),
+    'attributedGrossCents', COALESCE(ast.gross_cents, 0),
+    'attributedNetCents', COALESCE(ast.net_cents, 0)
+  ) ORDER BY COALESCE(ast.net_cents, 0) DESC, COALESCE(es.accepts, 0) DESC, COALESCE(es.impressions, 0) DESC, sr.name ASC), '[]'::jsonb)
+  INTO v_rules
+  FROM store_rules sr
+  LEFT JOIN ev_stats es ON es.rule_id = sr.id
+  LEFT JOIN attr_stats ast ON ast.rule_id = sr.id;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'sessions', pg_catalog.jsonb_build_object(
+      'eligibleSessions', v_sess.eligible_sessions,
+      'sessionsWithConfirmedOrder', v_sess.sessions_with_confirmed_order,
+      'sessionConfirmedOrders', v_sess.session_confirmed_orders,
+      'closedCartSessions', v_sess.closed_cart_sessions,
+      'abandonedCartSessions', v_sess.abandoned_cart_sessions,
+      'openCartSessions', v_sess.open_cart_sessions,
+      'closedCheckoutSessions', v_sess.closed_checkout_sessions,
+      'abandonedCheckoutSessions', v_sess.abandoned_checkout_sessions,
+      'openCheckoutSessions', v_sess.open_checkout_sessions,
+      'conversionRatePct', COALESCE(ROUND((v_sess.sessions_with_confirmed_order::numeric / NULLIF(v_sess.eligible_sessions, 0)) * 100, 2), 0)::double precision,
+      'cartAbandonmentRatePct', COALESCE(ROUND((v_sess.abandoned_cart_sessions::numeric / NULLIF(v_sess.closed_cart_sessions, 0)) * 100, 2), 0)::double precision,
+      'checkoutAbandonmentRatePct', COALESCE(ROUND((v_sess.abandoned_checkout_sessions::numeric / NULLIF(v_sess.closed_checkout_sessions, 0)) * 100, 2), 0)::double precision,
+      'ordersPerSession', COALESCE(ROUND((v_sess.session_confirmed_orders::numeric / NULLIF(v_sess.eligible_sessions, 0)), 4), 0)::double precision
+    ),
+    'orders', pg_catalog.jsonb_build_object(
+      'storefrontValidOrders', v_orders.order_count,
+      'storefrontNetRevenueCents', v_orders.net_total_cents,
+      'averageTicketCents', COALESCE(pg_catalog.floor(v_orders.net_total_cents::numeric / NULLIF(v_orders.order_count, 0))::bigint, 0)
+    ),
+    'combos', pg_catalog.jsonb_build_object(
+      'unitsSold', v_combos.units,
+      'grossRevenueCents', v_combos.gross_cents,
+      'netRevenueCents', v_combos.net_cents
+    ),
+    'funnel', pg_catalog.jsonb_build_object(
+      'showcaseViews', v_funnel.showcase_views,
+      'productViews', v_funnel.product_views,
+      'recommendationImpressions', v_funnel.recommendation_impressions,
+      'recommendationClicks', v_funnel.recommendation_clicks,
+      'recommendationAccepts', v_funnel.recommendation_accepts,
+      'cartAdds', v_funnel.cart_adds,
+      'cartRemoves', v_funnel.cart_removes,
+      'checkoutStarts', v_funnel.checkout_starts,
+      'confirmedOrders', v_funnel.confirmed_orders
+    ),
+    'attribution', pg_catalog.jsonb_build_object(
+      'attributedOrders', v_attr.attributed_orders,
+      'attributedItems', v_attr.attributed_items,
+      'attributedGrossCents', v_attr.attributed_gross_cents,
+      'attributedNetCents', v_attr.attributed_net_cents,
+      'canceledOrRefundedItems', v_attr.canceled_or_refunded_items,
+      'manualRuleNetCents', v_attr.manual_rule_net_cents,
+      'coPurchaseNetCents', v_attr.co_purchase_net_cents
+    ),
+    'rulePerformance', v_rules
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.cleanup_old_conversion_events(p_retention_days integer DEFAULT 90) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  v_deleted integer := 0;
+  v_days integer := GREATEST(COALESCE(p_retention_days, 90), 30);
+BEGIN
+  DELETE FROM public.conversion_events e
+  WHERE e.occurred_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => v_days)
+    AND NOT EXISTS (
+      SELECT 1 FROM public.conversion_order_attributions a WHERE a.accept_event_id = e.id
+    );
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  RETURN v_deleted;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION
+  public.save_conversion_rule(uuid, uuid, integer, uuid, jsonb, uuid[]),
+  public.conversion_rules_for_store(uuid, uuid, text, timestamptz),
+  public.conversion_co_purchase_candidates(uuid, uuid, uuid[], uuid[], integer),
+  public.record_order_conversion_attribution(uuid, uuid, uuid, text, text),
+  public.conversion_store_overview(uuid, uuid, timestamptz, timestamptz, integer),
+  public.cleanup_old_conversion_events(integer)
+FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION
+  public.save_conversion_rule(uuid, uuid, integer, uuid, jsonb, uuid[]),
+  public.conversion_rules_for_store(uuid, uuid, text, timestamptz),
+  public.conversion_co_purchase_candidates(uuid, uuid, uuid[], uuid[], integer),
+  public.record_order_conversion_attribution(uuid, uuid, uuid, text, text),
+  public.conversion_store_overview(uuid, uuid, timestamptz, timestamptz, integer),
+  public.cleanup_old_conversion_events(integer)
+TO service_role;

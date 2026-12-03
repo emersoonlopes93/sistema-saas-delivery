@@ -44,6 +44,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { CombosService } from '../catalog/combos.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
+import { ConversionService } from '../conversion/conversion.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
 import { getRequestContext } from '../../core/observability/request-context.js';
@@ -208,6 +209,7 @@ export class OrdersService {
     @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
     @Optional() @Inject(PrintingService) private readonly printing?: PrintingService,
     @Optional() @Inject(CombosService) private readonly combos?: CombosService,
+    @Optional() @Inject(ConversionService) private readonly conversion?: ConversionService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -385,14 +387,17 @@ export class OrdersService {
   ) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     // Retrocompatível com visitantes da main anterior (fingerprint(input)), mantendo
-    // vínculo explícito de identidade para consumidores autenticados.
+    // vínculo explícito de identidade para consumidores autenticados e isolando o contexto de telemetria.
+    const { conversion: conversionContext, ...fingerprintInput } = input as (CheckoutInput | AuthenticatedCheckoutInput) & {
+      conversion?: { sessionHash?: string; attributionToken?: string };
+    };
     const requestHash = authenticatedConsumer
       ? fingerprint({
           authMode: 'consumer',
           consumerAccountId: authenticatedConsumer.consumerAccountId,
-          input,
+          input: fingerprintInput,
         })
-      : fingerprint(input);
+      : fingerprint(fingerprintInput);
 
     const tryFindAuthorizedReplay = async () => {
       const replayRes = await this.db.rpc('find_public_order_replay', {
@@ -706,6 +711,19 @@ export class OrdersService {
         orderId: String((data as any).id),
         trigger: 'auto_order_created',
       });
+    }
+    if (this.conversion && conversionContext && data && !(data as any).replayed && (data as any).id) {
+      try {
+        await this.conversion.recordOrderAttributionSafe(
+          tenant.id,
+          store.id,
+          String((data as any).id),
+          conversionContext.sessionHash,
+          conversionContext.attributionToken,
+        );
+      } catch {
+        new Logger(OrdersService.name).warn(`conversion attribution skipped order=${String((data as any).id)}`);
+      }
     }
     return data;
   }

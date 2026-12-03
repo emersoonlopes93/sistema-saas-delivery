@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BRAZILIAN_UFS, normalizeBrazilianPhone, normalizeCEP } from './br-validators.js';
+import { checkoutConversionContextSchema } from './conversion.js';
 import { checkoutItemInputSchema } from './orders.js';
 
 export const BRANDING_ASSET_SLOTS = ['logo', 'cover', 'app_icon', 'share_image'] as const;
@@ -322,6 +323,7 @@ export const authenticatedCheckoutInputSchema = z
     pointsRewardId: uuidSchema.optional(),
     notes: z.string().trim().max(1000).optional(),
     items: z.array(checkoutItemInputSchema).min(1).max(30),
+    conversion: checkoutConversionContextSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

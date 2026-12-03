@@ -35,3 +35,4 @@ export * from './assisted-catalog-edit.js';
 export * from './release-report.js';
 export * from './whitelabel-portal.js';
 export * from './combos.js';
+export * from './conversion.js';

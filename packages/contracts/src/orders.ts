@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { checkoutComboItemSchema } from './combos.js';
+import { checkoutConversionContextSchema } from './conversion.js';
 
 const uuid = z.string().uuid();
 const cents = z.number().int().min(0).max(100_000_000);
@@ -230,6 +231,7 @@ export const checkoutInputSchema = z.object({
   couponCode: z.string().trim().min(3).max(32).optional(),
   notes: z.string().trim().max(1000).optional(),
   items: z.array(checkoutItemInputSchema).min(1).max(30),
+  conversion: checkoutConversionContextSchema.optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.fulfillmentType === 'delivery' && (!value.deliveryAddress || (!value.deliveryZoneId && !value.deliveryQuoteId))) {
     ctx.addIssue({ code: 'custom', message: 'Entrega exige zona e endereço' });
