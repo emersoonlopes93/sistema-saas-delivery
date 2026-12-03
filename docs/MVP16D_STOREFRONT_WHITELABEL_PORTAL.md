@@ -1,6 +1,6 @@
 # MVP-16D — Storefront Profissional, White-label e Portal do Cliente
 
-> **Estado oficial:** **Publicado em homologação (`main@f6ddb6f5dd1423d25f065a574bfafa86527fb605`, PR #57 integrada, Migration `#54` aplicada no Supabase Cloud DEV `zuysaglsyixtxszmrlex` `54/54`) + Hotfix MVP-16D.1 na branch `fix/mvp16d1-branding-and-upload-regressions`** (prepara Migration local `#55` `20261202140000_mvp16d1_branding_asset_cas.sql` compatível com a API publicada, não aplicada remotamente; flags `WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false` e `APP_ENV=dev` preservadas).
+> **Estado oficial:** **Integrado, publicado e homologado (`main@ba3365fd21db732be45208edfbebdf51e3e6a749`, PR #57 + PR #58 integradas, Migrations `#54` e `#55` aplicadas no Supabase Cloud DEV `zuysaglsyixtxszmrlex` `55/55`, homologação humana `47/47` em 03/12/2026; flags `WEB_PUSH_ENABLED=false`, `WEB_PUSH_WORKER_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false` e `APP_ENV=dev` preservadas).** Ver [MVP16D1_RELATORIO_FINAL.md](MVP16D1_RELATORIO_FINAL.md).
 
 ---
 
