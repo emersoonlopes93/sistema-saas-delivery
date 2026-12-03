@@ -11,14 +11,17 @@ import {
   consumerApiFetch,
   type ConsumerSession,
 } from "@/lib/consumer-session";
+import { getCheckoutConversionContext, trackConversionEvent } from "@/lib/conversion-telemetry";
 import { parseBrlReaisToCents } from "@saas/utils";
 
 type Line = {
+  itemKind?: "simple" | "combo";
   productId: string;
   name: string;
   variantId: string;
   variantName: string;
   selections: { optionId: string; quantity: number; name: string }[];
+  combo?: { comboVersion: number; picks: { groupId: string; itemId: string; selections: { optionId: string; quantity: number }[] }[] };
   quantity: number;
   price: number;
   valid: boolean;
@@ -233,8 +236,16 @@ export function CheckoutPanel({
     setSavedAddresses([]);
     setConsumerBenefits(null);
     key.current = crypto.randomUUID();
+    if (tenantSlug && storeSlug) {
+      trackConversionEvent(path, tenantSlug, storeSlug, {
+        eventKey: `chk-start:${key.current}`,
+        eventType: "checkout_start",
+        placement: "checkout",
+        sourceKind: "direct",
+      });
+    }
     void refreshAvailability(false, true);
-  }, [open, refreshAvailability, preselectedCoupon]);
+  }, [open, refreshAvailability, preselectedCoupon, path, tenantSlug, storeSlug]);
 
   useEffect(() => {
     if (!open || !consumerSession?.authenticated || !tenantSlug || !storeSlug) return;
@@ -632,15 +643,28 @@ export function CheckoutPanel({
         ? { pointsRewardId: selectedReward.id }
         : {}),
       notes: String(values.get("notes") || "").trim() || undefined,
-      items: cart.map((line) => ({
-        productId: line.productId,
-        variantId: line.variantId,
-        quantity: line.quantity,
-        selections: line.selections.map((item) => ({
-          optionId: item.optionId,
-          quantity: item.quantity,
-        })),
-      })),
+      items: cart.map((line) =>
+        line.itemKind === "combo" && line.combo
+          ? {
+              itemKind: "combo" as const,
+              productId: line.productId,
+              variantId: line.variantId,
+              quantity: line.quantity,
+              combo: line.combo,
+            }
+          : {
+              productId: line.productId,
+              variantId: line.variantId,
+              quantity: line.quantity,
+              selections: line.selections.map((item) => ({
+                optionId: item.optionId,
+                quantity: item.quantity,
+              })),
+            },
+      ),
+      ...(tenantSlug && storeSlug && getCheckoutConversionContext(tenantSlug, storeSlug)
+        ? { conversion: getCheckoutConversionContext(tenantSlug, storeSlug) }
+        : {}),
     };
     const rawChange = (changeInput || String(values.get("changeForCents") || "")).trim();
     if (payment === "cash" && rawChange) {

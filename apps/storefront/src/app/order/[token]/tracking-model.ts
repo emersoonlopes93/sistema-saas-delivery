@@ -28,6 +28,15 @@ export interface PublicOrderTrackingItem {
   variant_name: string;
   quantity: number;
   total_cents: number;
+  item_kind?: 'simple' | 'combo';
+  comboComponents?: Array<{
+    productName: string;
+    variantName: string;
+    modifiers?: Array<{
+      optionName: string;
+      quantity: number;
+    }>;
+  }>;
   modifiers?: Array<{
     option_name: string;
     quantity: number;

@@ -5,6 +5,7 @@ import { Badge, Button, Input, Label, ModalForm } from '@saas/ui';
 import {
   canAssignDriverToOrder,
   getMarketplaceProviderLabel,
+  parseComboCompositionSnapshot,
   resolveOrderDeliveryOwnership,
   DELIVERY_AVAILABILITY_LABELS,
   type DeliveryDriverSummary,
@@ -215,41 +216,58 @@ export function OrderDetailModal({
             )}
 
             <div className="space-y-2">
-              {detail.order_items?.map((item, idx) => (
-                <div
-                  key={item.id ?? `${detail.id}-item-${idx}`}
-                  className="border-b border-border/50 pb-2 last:border-b-0 last:pb-0"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="font-medium text-foreground">
-                        {item.quantity}× {item.product_name}
-                        {item.variant_name ? ` · ${item.variant_name}` : ''}
-                      </p>
-                      {item.is_unmapped && (
-                        <span className="inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:text-amber-200">
-                          Aguardando associação no cardápio
+              {detail.order_items?.map((item, idx) => {
+                const comboSnap =
+                  item.item_kind === 'combo' ? parseComboCompositionSnapshot(item.composition_snapshot) : null;
+                return (
+                  <div
+                    key={item.id ?? `${detail.id}-item-${idx}`}
+                    className="border-b border-border/50 pb-2 last:border-b-0 last:pb-0"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="font-medium text-foreground">
+                          {item.quantity}× {item.product_name}
+                          {item.variant_name ? ` · ${item.variant_name}` : ''}
+                        </p>
+                        {item.is_unmapped && (
+                          <span className="inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:text-amber-200">
+                            Aguardando associação no cardápio
+                          </span>
+                        )}
+                      </div>
+                      {typeof item.total_cents === 'number' && (
+                        <span className="shrink-0 font-medium text-foreground">
+                          {formatMoney(item.total_cents)}
                         </span>
                       )}
                     </div>
-                    {typeof item.total_cents === 'number' && (
-                      <span className="shrink-0 font-medium text-foreground">
-                        {formatMoney(item.total_cents)}
-                      </span>
+                    {comboSnap && (
+                      <ul className="mt-1 space-y-0.5 border-l-2 border-primary/40 pl-3 text-xs text-muted-foreground">
+                        {comboSnap.components.map((comp, cIdx) => (
+                          <li key={`${comp.itemId}-${cIdx}`}>
+                            • {comp.productName}
+                            {comp.variantName ? ` (${comp.variantName})` : ''}
+                            {comp.modifiers.length > 0
+                              ? ` — ${comp.modifiers.map((m) => `${m.quantity}× ${m.optionName}`).join(', ')}`
+                              : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {item.order_item_modifiers?.map((modifier) => (
+                      <p key={modifier.id} className="pl-3 text-xs text-muted-foreground">
+                        + {modifier.quantity || 1} {modifier.modifier_name || modifier.name}
+                      </p>
+                    ))}
+                    {item.notes && (
+                      <p className="pl-3 text-xs italic text-amber-700 dark:text-amber-400">
+                        Obs: {item.notes}
+                      </p>
                     )}
                   </div>
-                  {item.order_item_modifiers?.map((modifier) => (
-                    <p key={modifier.id} className="pl-3 text-xs text-muted-foreground">
-                      + {modifier.quantity || 1} {modifier.modifier_name || modifier.name}
-                    </p>
-                  ))}
-                  {item.notes && (
-                    <p className="pl-3 text-xs italic text-amber-700 dark:text-amber-400">
-                      Obs: {item.notes}
-                    </p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

@@ -109,6 +109,6 @@ Desconto do combo já está incorporado ao preço comercial; cupons gerais usam 
 1. ✅ Auditoria, lacunas e modelo (este documento).
 2. ✅ Migration #56, contratos e backend de combos/vitrines/etiquetas (`ccfd8c78`).
 3. ✅ Checkout, snapshots, estoque, locks fantasma, KDS, impressão, histórico, recompra e bloqueio PDV (`84f3995b`).
-4. ✅ Recomendações, upsell/cross-sell, conversão no carrinho, telemetria pseudônima, atribuição e indicadores (`ConversionModule`, Seção 10 da #56).
-5. Merchant Web, Storefront e modais.
+4. ✅ Recomendações, upsell/cross-sell, conversão no carrinho, telemetria pseudônima, atribuição e indicadores (`b91a8c1d`).
+5. ✅ Merchant Web (modais em todo o catálogo, `/catalog/combos`, `/catalog/showcases`, etiquetas, `/marketing/conversion`, leitores em Pedidos/KDS — `9d49877d`) e Storefront (vitrines, etiquetas, configurador de combos com cotação ao vivo, recomendações/incentivos com consentimento explícito, telemetria fail-safe, rastreio público e recompra de combo).
 6. Testes consolidados, PostgreSQL 17.11 (instalação limpa e upgrade #55→#56), documentação final e Draft PR.

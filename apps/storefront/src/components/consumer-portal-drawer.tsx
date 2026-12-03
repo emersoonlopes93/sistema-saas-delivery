@@ -17,11 +17,19 @@ type AuthMode = 'login' | 'register' | 'forgot';
 
 export interface RebuyCartLine {
   key: string;
+  itemKind?: 'simple' | 'combo';
   productId: string;
   name: string;
   variantId: string;
   variantName: string;
   selections: { optionId: string; quantity: number; name: string }[];
+  combo?: { comboVersion: number; picks: { groupId: string; itemId: string; selections: { optionId: string; quantity: number }[] }[] };
+  comboComponents?: Array<{
+    productName: string;
+    variantName: string;
+    modifiers?: Array<{ optionName: string; quantity: number }>;
+  }>;
+  componentsSummary?: string[];
   quantity: number;
   price: number;
   previousUnitTotalCents: number;
@@ -106,6 +114,16 @@ export function ConsumerPortalDrawer({
   // Orders
   const [ordersData, setOrdersData] = useState<{ activeOrders: any[]; historyOrders: any[] } | null>(null);
   const [selectedOrderDetail, setSelectedOrderDetail] = useState<any | null>(null);
+  const [rebuyBlockedItems, setRebuyBlockedItems] = useState<
+    Array<{
+      productName: string;
+      variantName: string;
+      reason: string;
+      productKind?: 'simple' | 'combo';
+      productId?: string | null;
+      reconfigurable?: boolean;
+    }>
+  >([]);
   const [claimToken, setClaimToken] = useState('');
   const [claimPhone, setClaimPhone] = useState('');
   const [reviewRating, setReviewRating] = useState(5);
@@ -365,6 +383,7 @@ export function ConsumerPortalDrawer({
     setLoadingTab(true);
     setPortalError('');
     setPortalNotice('');
+    setRebuyBlockedItems([]);
     try {
       const detail = await consumerApiFetch<any>(`${storePrefix}/orders/${orderId}`);
       setSelectedOrderDetail(detail);
@@ -379,25 +398,48 @@ export function ConsumerPortalDrawer({
     setLoadingTab(true);
     setPortalError('');
     setPortalNotice('');
+    setRebuyBlockedItems([]);
     try {
       const res = await consumerApiFetch<{
         items: RebuyCartLine[];
-        unavailableItems: { productName: string; variantName: string; reason: string }[];
+        unavailableItems: {
+          productName: string;
+          variantName: string;
+          reason: string;
+          productKind?: 'simple' | 'combo';
+          productId?: string | null;
+          reconfigurable?: boolean;
+        }[];
         priceChangedCount: number;
         notice: string;
       }>(`${storePrefix}/orders/${orderId}/rebuy`, { method: 'POST' });
 
-      if (res.items.length === 0) {
-        setPortalError('Nenhum item deste pedido está disponível no cardápio atual.');
+      const normalizedItems: RebuyCartLine[] = (res.items ?? []).map((it) => ({
+        ...it,
+        ...(it.itemKind === 'combo' && Array.isArray(it.comboComponents)
+          ? {
+              componentsSummary: it.comboComponents.map((c) => {
+                const mods = c.modifiers?.length
+                  ? ` (${c.modifiers.map((m) => `${m.quantity}× ${m.optionName}`).join(', ')})`
+                  : '';
+                return `${c.productName}${c.variantName ? ` · ${c.variantName}` : ''}${mods}`;
+              }),
+            }
+          : {}),
+      }));
+
+      if (normalizedItems.length === 0) {
+        setRebuyBlockedItems(res.unavailableItems ?? []);
+        setPortalError('Nenhum item deste pedido pôde ser adicionado automaticamente ao carrinho.');
         return;
       }
       const unavailMsg =
         res.unavailableItems.length > 0
-          ? ` Indisponíveis ignorados: ${res.unavailableItems.map((u) => u.productName).join(', ')}.`
+          ? ` Indisponíveis/alterados: ${res.unavailableItems.map((u) => `${u.productName} (${u.reason})`).join('; ')}.`
           : '';
       const priceMsg =
         res.priceChangedCount > 0 ? ` ${res.priceChangedCount} item(ns) tiveram preço atualizado.` : '';
-      onRebuyToCart(res.items, `${res.notice}${priceMsg}${unavailMsg}`);
+      onRebuyToCart(normalizedItems, `${res.notice}${priceMsg}${unavailMsg}`);
       onClose();
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Não foi possível refazer o pedido.');
@@ -785,12 +827,51 @@ export function ConsumerPortalDrawer({
                   </p>
                   <ul className="portal-items-list">
                     {selectedOrderDetail.items.map((it: any) => (
-                      <li key={it.id}>
-                        <span>{it.quantity}× {it.productName} ({it.variantName})</span>
+                      <li key={it.id} className="portal-order-item-row">
+                        <div>
+                          <span>{it.quantity}× {it.productName} ({it.variantName})</span>
+                          {Array.isArray(it.comboComponents) && it.comboComponents.length > 0 && (
+                            <div className="hint">
+                              {it.comboComponents.map((c: any, ci: number) => (
+                                <div key={ci}>
+                                  • {c.productName}{c.variantName ? ` (${c.variantName})` : ''}
+                                  {Array.isArray(c.modifiers) && c.modifiers.length > 0
+                                    ? ` — ${c.modifiers.map((m: any) => `${m.quantity}× ${m.optionName}`).join(', ')}`
+                                    : ''}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                         <strong>{money(it.totalCents)}</strong>
                       </li>
                     ))}
                   </ul>
+                  {rebuyBlockedItems.length > 0 && (
+                    <div className="portal-card">
+                      <strong>Itens que exigem nova configuração ou estão indisponíveis:</strong>
+                      {rebuyBlockedItems.map((u, ui) => (
+                        <div key={ui} className="portal-card-head">
+                          <div>
+                            <p><strong>{u.productName}</strong></p>
+                            <small className="hint">{u.reason}</small>
+                          </div>
+                          {u.reconfigurable && u.productId && (
+                            <button
+                              type="button"
+                              className="secondary"
+                              onClick={() => {
+                                onOpenProduct(u.productId!);
+                                onClose();
+                              }}
+                            >
+                              Configurar novamente
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="portal-totals">
                     <div><span>Subtotal</span><span>{money(selectedOrderDetail.subtotalCents)}</span></div>
                     {selectedOrderDetail.deliveryFeeCents > 0 && (

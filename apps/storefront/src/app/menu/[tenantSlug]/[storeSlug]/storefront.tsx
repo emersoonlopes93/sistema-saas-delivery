@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   DEFAULT_STORE_BRANDING_COLORS,
+  type ConversionRecommendationItem,
   type StoreBrandingPublic,
   type StorePublicIdentityResponse,
 } from "@saas/contracts";
@@ -11,6 +12,8 @@ import {
   describeStoreOperatingState,
   type PublicStoreOperatingState,
 } from "./operating-status";
+import { ComboConfiguratorModal, type ComboCartLine, type ComboPickPayload } from "@/components/combo-configurator-modal";
+import { ConversionRecommendations } from "@/components/conversion-recommendations";
 import { ShareQrModal } from "@/components/share-qr-modal";
 import {
   ConsumerPortalDrawer,
@@ -23,7 +26,9 @@ import {
   subscribeConsumerCrossTabSync,
   type ConsumerSession,
 } from "@/lib/consumer-session";
+import { trackConversionEvent } from "@/lib/conversion-telemetry";
 
+type LabelBadge = { id: string; name: string; tone: string };
 type Item = {
   id: string;
   name: string;
@@ -32,6 +37,41 @@ type Item = {
   available: boolean;
   minPriceCents: number | null;
   imageUrl: string | null;
+  labels?: LabelBadge[];
+};
+type ComboCardItem = {
+  id: string;
+  productKind: "combo";
+  name: string;
+  description: string | null;
+  categoryId: string;
+  comboVariantId: string;
+  version: number;
+  minPriceCents: number;
+  referenceCents: number;
+  savingsCents: number;
+  imageUrl: string | null;
+  labels?: LabelBadge[];
+};
+type ShowcaseItem = {
+  id: string;
+  productKind: "simple" | "combo";
+  name: string;
+  description: string | null;
+  categoryId: string;
+  minPriceCents: number;
+  originalPriceCents: number | null;
+  savingsCents: number;
+  comboVersion: number | null;
+  imageUrl: string | null;
+  labels?: LabelBadge[];
+};
+type ShowcaseSection = {
+  id: string;
+  name: string;
+  kind: string;
+  label?: LabelBadge | null;
+  items: ShowcaseItem[];
 };
 type Group = {
   id: string;
@@ -58,11 +98,14 @@ type Product = {
 };
 type Line = {
   key: string;
+  itemKind?: "simple" | "combo";
   productId: string;
   name: string;
   variantId: string;
   variantName: string;
   selections: { optionId: string; quantity: number; name: string }[];
+  combo?: { comboVersion: number; picks: ComboPickPayload[] };
+  componentsSummary?: string[];
   quantity: number;
   price: number;
   valid: boolean;
@@ -79,6 +122,8 @@ type MenuData = {
   branding?: StoreBrandingPublic;
   categories: { id: string; name: string; description?: string | null }[];
   products: Item[];
+  combos?: ComboCardItem[];
+  showcases?: ShowcaseSection[];
   nextOffset: number | null;
 };
 
@@ -106,6 +151,8 @@ export default function Menu({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(!initialMenu);
   const [product, setProduct] = useState<Product | null>(null);
+  const [comboModalProductId, setComboModalProductId] = useState<string | null>(null);
+  const [postAddBanner, setPostAddBanner] = useState<{ productId: string; variantId?: string; key: number } | null>(null);
   const [variant, setVariant] = useState("");
   const [selected, setSelected] = useState<Record<string, number>>({});
   const [qty, setQty] = useState(1);
@@ -230,6 +277,25 @@ export default function Menu({
   }, [load]);
 
   useEffect(() => {
+    if (!data) return;
+    trackConversionEvent(path, tenantSlug, storeSlug, {
+      eventKey: `session-start:${tenantSlug}:${storeSlug}`,
+      eventType: "session_start",
+      placement: "menu",
+      sourceKind: "direct",
+    });
+    for (const sc of data.showcases ?? []) {
+      trackConversionEvent(path, tenantSlug, storeSlug, {
+        eventKey: `showcase-view:${sc.id}`,
+        eventType: "showcase_view",
+        placement: "showcase",
+        sourceKind: "showcase",
+        showcaseId: sc.id,
+      });
+    }
+  }, [data, path, tenantSlug, storeSlug]);
+
+  useEffect(() => {
     const syncSession = () => {
       setConsumerSession(loadConsumerSession());
     };
@@ -301,7 +367,9 @@ export default function Menu({
                   x &&
                   x.productId &&
                   x.variantId &&
-                  Array.isArray(x.selections) &&
+                  (x.itemKind === "combo"
+                    ? Boolean(x.combo && Number.isInteger(x.combo.comboVersion) && Array.isArray(x.combo.picks))
+                    : Array.isArray(x.selections)) &&
                   Number.isInteger(x.quantity) &&
                   x.quantity > 0 &&
                   x.quantity <= 99,
@@ -380,8 +448,37 @@ export default function Menu({
       setVariant(p.variants[0]?.id || "");
       setSelected({});
       setQty(1);
+      trackConversionEvent(path, tenantSlug, storeSlug, {
+        eventKey: `pv:${id}:${Date.now()}`,
+        eventType: "product_view",
+        placement: "product_detail",
+        sourceKind: "direct",
+        productId: id,
+        itemKind: "simple",
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Produto indisponível.");
+    }
+  }
+
+  function openCombo(id: string) {
+    setProduct(null);
+    setComboModalProductId(id);
+    trackConversionEvent(path, tenantSlug, storeSlug, {
+      eventKey: `cv:${id}:${Date.now()}`,
+      eventType: "product_view",
+      placement: "product_detail",
+      sourceKind: "direct",
+      productId: id,
+      itemKind: "combo",
+    });
+  }
+
+  function openAnyProduct(id: string) {
+    if ((data?.combos ?? []).some((c) => c.id === id)) {
+      openCombo(id);
+    } else {
+      void openProduct(id);
     }
   }
 
@@ -417,6 +514,16 @@ export default function Menu({
       await Promise.all(
         cart.map(async (line) => {
           try {
+            if (line.itemKind === "combo" && line.combo) {
+              const p = await read(`${path}/combos/${line.productId}/price`, {
+                method: "POST",
+                body: JSON.stringify({
+                  comboVersion: line.combo.comboVersion,
+                  picks: line.combo.picks,
+                }),
+              });
+              return { ...line, price: p.unitTotalCents, valid: true };
+            }
             const p = await read(`${path}/products/${line.productId}/price`, {
               method: "POST",
               body: JSON.stringify({
@@ -475,14 +582,127 @@ export default function Menu({
         },
       ];
     });
+    trackConversionEvent(path, tenantSlug, storeSlug, {
+      eventKey: `add:${product.id}:${variant}:${Date.now()}`,
+      eventType: "cart_add",
+      placement: "product_detail",
+      sourceKind: "direct",
+      productId: product.id,
+      variantId: variant,
+      itemKind: "simple",
+    });
+    setPostAddBanner({ productId: product.id, variantId: variant, key: Date.now() });
     setCartNotice("");
     setProduct(null);
+  }
+
+  function addComboLine(comboLine: ComboCartLine) {
+    setCart((current) => {
+      const match = current.find((x) => x.key === comboLine.key);
+      if (match) {
+        return current.map((x) =>
+          x.key === comboLine.key
+            ? { ...x, quantity: Math.min(50, x.quantity + comboLine.quantity), price: comboLine.price, valid: true }
+            : x,
+        );
+      }
+      return [...current, comboLine];
+    });
+    trackConversionEvent(path, tenantSlug, storeSlug, {
+      eventKey: `add-combo:${comboLine.productId}:${Date.now()}`,
+      eventType: "cart_add",
+      placement: "product_detail",
+      sourceKind: "direct",
+      productId: comboLine.productId,
+      variantId: comboLine.variantId,
+      itemKind: "combo",
+    });
+    setPostAddBanner({ productId: comboLine.productId, key: Date.now() });
+    setCartNotice("");
+    setComboModalProductId(null);
+  }
+
+  async function handleAcceptDirectAdd(rec: ConversionRecommendationItem) {
+    try {
+      const priced = await read(`${path}/products/${rec.productId}/price`, {
+        method: "POST",
+        body: JSON.stringify({ variantId: rec.variantId, selections: [] }),
+      });
+      const itemKey = JSON.stringify([rec.productId, rec.variantId, []]);
+      setCart((current) => {
+        const match = current.find((x) => x.key === itemKey);
+        if (match) {
+          return current.map((x) =>
+            x.key === itemKey ? { ...x, quantity: Math.min(99, x.quantity + 1), price: priced.totalCents } : x,
+          );
+        }
+        return [
+          ...current,
+          {
+            key: itemKey,
+            productId: rec.productId,
+            name: rec.name,
+            variantId: rec.variantId,
+            variantName: rec.variantName,
+            selections: [],
+            quantity: 1,
+            price: priced.totalCents,
+            valid: true,
+          },
+        ];
+      });
+      trackConversionEvent(path, tenantSlug, storeSlug, {
+        eventKey: `add-rec:${rec.productId}:${Date.now()}`,
+        eventType: "cart_add",
+        placement: rec.placement,
+        sourceKind: rec.sourceKind,
+        ...(rec.ruleId ? { ruleId: rec.ruleId } : {}),
+        productId: rec.productId,
+        variantId: rec.variantId,
+        itemKind: rec.productKind,
+      });
+      setCartNotice(`${rec.name} adicionado ao carrinho.`);
+    } catch {
+      void openAnyProduct(rec.productId);
+    }
+  }
+
+  async function handleAcceptReplace(rec: ConversionRecommendationItem) {
+    if (product) {
+      try {
+        const nextProd: Product = await read(`${path}/products/${rec.productId}`);
+        const preservedSet = new Set(rec.modifierCompatibility.preservedOptionIds);
+        const nextSelected: Record<string, number> = {};
+        for (const g of nextProd.groups) {
+          for (const o of g.options) {
+            const q = selected[o.id] ?? 0;
+            if (preservedSet.has(o.id) && q > 0) {
+              nextSelected[o.id] = q;
+            }
+          }
+        }
+        const matchedVariant = nextProd.variants.find((v) => v.id === rec.variantId) ?? nextProd.variants[0];
+        setProduct(nextProd);
+        setVariant(matchedVariant?.id || "");
+        setSelected(nextSelected);
+        return;
+      } catch {
+        setError("Não foi possível carregar o item sugerido.");
+        return;
+      }
+    }
+    if (rec.requiresConfiguration) {
+      openAnyProduct(rec.productId);
+    } else {
+      await handleAcceptDirectAdd(rec);
+    }
   }
 
   const handleRebuyToCart = (lines: RebuyCartLine[], notice: string) => {
     setCart(
       lines.map((l) => ({
         key: l.key,
+        ...(l.itemKind === "combo" ? { itemKind: "combo" as const, combo: l.combo, componentsSummary: l.componentsSummary } : {}),
         productId: l.productId,
         name: l.name,
         variantId: l.variantId,
@@ -527,6 +747,19 @@ export default function Menu({
       return true;
     });
   }, [data?.products, onlyFavorites, favoriteIds, activeCategory, normalizedSearch]);
+
+  const filteredCombos = useMemo(() => {
+    const list = data?.combos ?? [];
+    return list.filter((item) => {
+      if (onlyFavorites && !favoriteIds.has(item.id)) return false;
+      if (activeCategory !== "all" && item.categoryId !== activeCategory) return false;
+      if (normalizedSearch) {
+        const hay = `${item.name} ${item.description ?? ""}`.toLowerCase();
+        if (!hay.includes(normalizedSearch)) return false;
+      }
+      return true;
+    });
+  }, [data?.combos, onlyFavorites, favoriteIds, activeCategory, normalizedSearch]);
 
   const visibleCategories = useMemo(() => {
     const cats = data?.categories ?? [];
@@ -793,7 +1026,60 @@ export default function Menu({
               </p>
             )}
 
-            {data.categories.length > 0 && filteredProducts.length === 0 && (
+            {!normalizedSearch &&
+              !onlyFavorites &&
+              activeCategory === "all" &&
+              (data.showcases ?? []).map((showcase) =>
+                showcase.items.length > 0 ? (
+                  <section key={showcase.id} className="showcase-section">
+                    <div className="showcase-head">
+                      <h2>{showcase.name}</h2>
+                      {showcase.label && (
+                        <span className={`label-pill tone-${showcase.label.tone}`}>{showcase.label.name}</span>
+                      )}
+                    </div>
+                    <div className="showcase-row">
+                      {showcase.items.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="showcase-card"
+                          onClick={() =>
+                            item.productKind === "combo" ? openCombo(item.id) : void openProduct(item.id)
+                          }
+                        >
+                          {item.imageUrl ? (
+                            <img src={item.imageUrl} alt={item.name} loading="lazy" />
+                          ) : (
+                            <span className="placeholder" aria-hidden="true">
+                              {displayName.slice(0, 1).toUpperCase()}
+                            </span>
+                          )}
+                          <div className="showcase-card-copy">
+                            <div className="label-row">
+                              {item.productKind === "combo" && <span className="combo-pill">Combo</span>}
+                              {(item.labels ?? []).slice(0, 2).map((lbl) => (
+                                <span key={lbl.id} className={`label-pill tone-${lbl.tone}`}>
+                                  {lbl.name}
+                                </span>
+                              ))}
+                            </div>
+                            <strong>{item.name}</strong>
+                            <div className="price-row">
+                              <b>{money(item.minPriceCents)}</b>
+                              {item.savingsCents > 0 && item.originalPriceCents != null && (
+                                <small className="price-original">{money(item.originalPriceCents)}</small>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ) : null,
+              )}
+
+            {data.categories.length > 0 && filteredProducts.length === 0 && filteredCombos.length === 0 && (
               <div className="empty-filter-box">
                 <p className="state">Nenhum produto encontrado para os filtros selecionados.</p>
                 <button
@@ -812,7 +1098,12 @@ export default function Menu({
 
             {visibleCategories.map((c) => {
               const catProducts = filteredProducts.filter((p) => p.categoryId === c.id);
-              if (catProducts.length === 0 && (normalizedSearch || onlyFavorites || activeCategory !== "all")) {
+              const catCombos = filteredCombos.filter((cb) => cb.categoryId === c.id);
+              if (
+                catProducts.length === 0 &&
+                catCombos.length === 0 &&
+                (normalizedSearch || onlyFavorites || activeCategory !== "all")
+              ) {
                 return null;
               }
               return (
@@ -822,6 +1113,56 @@ export default function Menu({
                     {c.description && <p className="hint">{c.description}</p>}
                   </div>
                   <div className="grid">
+                    {catCombos.map((cb) => {
+                      const isFav = favoriteIds.has(cb.id);
+                      return (
+                        <div key={cb.id} className="product-wrap">
+                          <button
+                            type="button"
+                            className="product"
+                            onClick={() => openCombo(cb.id)}
+                          >
+                            <span className="product-copy">
+                              <span className="label-row">
+                                <span className="combo-pill">Combo</span>
+                                {cb.savingsCents > 0 && (
+                                  <span className="savings-pill">Economize {money(cb.savingsCents)}</span>
+                                )}
+                                {(cb.labels ?? []).slice(0, 2).map((lbl) => (
+                                  <span key={lbl.id} className={`label-pill tone-${lbl.tone}`}>
+                                    {lbl.name}
+                                  </span>
+                                ))}
+                              </span>
+                              <strong>{cb.name}</strong>
+                              <span className="product-desc">{cb.description}</span>
+                              <b>
+                                A partir de {money(cb.minPriceCents)}
+                                {cb.savingsCents > 0 && cb.referenceCents > cb.minPriceCents ? (
+                                  <small className="price-original"> {money(cb.referenceCents)}</small>
+                                ) : null}
+                              </b>
+                            </span>
+                            {cb.imageUrl ? (
+                              <img src={cb.imageUrl} alt={cb.name} loading="lazy" />
+                            ) : (
+                              <span className="placeholder" aria-hidden="true">
+                                {displayName.slice(0, 1).toUpperCase()}
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className={isFav ? "fav-btn active" : "fav-btn"}
+                            aria-label={isFav ? `Remover ${cb.name} dos favoritos` : `Favoritar ${cb.name}`}
+                            aria-pressed={isFav}
+                            onClick={() => void toggleFavorite(cb.id)}
+                          >
+                            {isFav ? "♥" : "♡"}
+                          </button>
+                        </div>
+                      );
+                    })}
                     {catProducts.map((p) => {
                       const isFav = favoriteIds.has(p.id);
                       return (
@@ -833,6 +1174,15 @@ export default function Menu({
                             onClick={() => void openProduct(p.id)}
                           >
                             <span className="product-copy">
+                              {p.labels && p.labels.length > 0 && (
+                                <span className="label-row">
+                                  {p.labels.slice(0, 2).map((lbl) => (
+                                    <span key={lbl.id} className={`label-pill tone-${lbl.tone}`}>
+                                      {lbl.name}
+                                    </span>
+                                  ))}
+                                </span>
+                              )}
                               <strong>{p.name}</strong>
                               <span className="product-desc">{p.description}</span>
                               <b>
@@ -862,9 +1212,10 @@ export default function Menu({
                       );
                     })}
                   </div>
-                  {!data.products.some((p) => p.categoryId === c.id) && (
-                    <p className="empty">Nenhum produto nesta página.</p>
-                  )}
+                  {!data.products.some((p) => p.categoryId === c.id) &&
+                    !(data.combos ?? []).some((cb) => cb.categoryId === c.id) && (
+                      <p className="empty">Nenhum produto nesta página.</p>
+                    )}
                 </section>
               );
             })}
@@ -1046,6 +1397,28 @@ export default function Menu({
                   {quoteError}
                 </p>
               )}
+              <ConversionRecommendations
+                path={path}
+                tenantSlug={tenantSlug}
+                storeSlug={storeSlug}
+                placement="product_detail"
+                productId={product.id}
+                variantId={variant || undefined}
+                selectedModifierOptionIds={Object.entries(selected)
+                  .filter(([, q]) => q > 0)
+                  .map(([id]) => id)}
+                cartItems={cart.map((c) => ({
+                  productId: c.productId,
+                  variantId: c.variantId,
+                  quantity: c.quantity,
+                  itemKind: c.itemKind === "combo" ? "combo" : "simple",
+                }))}
+                cartSubtotalCents={total}
+                onOpenProduct={(pid) => void openProduct(pid)}
+                onOpenCombo={openCombo}
+                onAcceptDirectAdd={handleAcceptDirectAdd}
+                onAcceptReplace={handleAcceptReplace}
+              />
               <div className="sheet-footer">
                 <div className="step">
                   <button
@@ -1121,6 +1494,9 @@ export default function Menu({
                     .map((s) => ` · ${s.quantity}× ${s.name}`)
                     .join("")}
                 </p>
+                {line.componentsSummary && line.componentsSummary.length > 0 && (
+                  <small className="combo-cart-summary">{line.componentsSummary.join(" · ")}</small>
+                )}
                 <b>
                   {line.valid
                     ? money(line.price)
@@ -1166,9 +1542,18 @@ export default function Menu({
                 type="button"
                 className="link"
                 disabled={cartBusy}
-                onClick={() =>
-                  setCart((c) => c.filter((x) => x.key !== line.key))
-                }
+                onClick={() => {
+                  trackConversionEvent(path, tenantSlug, storeSlug, {
+                    eventKey: `rm:${line.productId}:${Date.now()}`,
+                    eventType: "cart_remove",
+                    placement: "cart",
+                    sourceKind: "direct",
+                    productId: line.productId,
+                    variantId: line.variantId,
+                    itemKind: line.itemKind === "combo" ? "combo" : "simple",
+                  });
+                  setCart((c) => c.filter((x) => x.key !== line.key));
+                }}
               >
                 Remover
               </button>
@@ -1176,6 +1561,30 @@ export default function Menu({
           ))}
           {!!cart.length && (
             <>
+              <ConversionRecommendations
+                path={path}
+                tenantSlug={tenantSlug}
+                storeSlug={storeSlug}
+                placement="cart"
+                cartItems={cart.map((c) => ({
+                  productId: c.productId,
+                  variantId: c.variantId,
+                  quantity: c.quantity,
+                  itemKind: c.itemKind === "combo" ? "combo" : "simple",
+                }))}
+                cartSubtotalCents={total}
+                couponCode={preselectedCoupon || undefined}
+                onOpenProduct={(pid) => {
+                  setCartOpen(false);
+                  void openProduct(pid);
+                }}
+                onOpenCombo={(pid) => {
+                  setCartOpen(false);
+                  openCombo(pid);
+                }}
+                onAcceptDirectAdd={handleAcceptDirectAdd}
+                onAcceptReplace={handleAcceptReplace}
+              />
               <div className="subtotal">
                 <span>Subtotal dos itens disponíveis</span>
                 <strong>{money(total)}</strong>
@@ -1243,13 +1652,59 @@ export default function Menu({
           setPortalOpen(true);
         }}
         onRebuyToCart={handleRebuyToCart}
-        onOpenProduct={(pid) => void openProduct(pid)}
+        onOpenProduct={(pid) => openAnyProduct(pid)}
         onApplyCouponFromPortal={(code) => {
           setPreselectedCoupon(code);
           if (cart.length > 0) setCheckoutOpen(true);
         }}
         onFavoritesChanged={(ids) => setFavoriteIds(new Set(ids))}
       />
+
+      <ComboConfiguratorModal
+        open={comboModalProductId !== null}
+        productId={comboModalProductId}
+        path={path}
+        onClose={() => setComboModalProductId(null)}
+        onAddToCart={addComboLine}
+      />
+
+      {postAddBanner && !product && !comboModalProductId && !checkoutOpen && !cartOpen && (
+        <aside className="post-add-banner" role="region" aria-label="Sugestões após adicionar">
+          <div className="post-add-head">
+            <strong>Adicionado ao carrinho!</strong>
+            <button type="button" className="icon" aria-label="Fechar sugestões" onClick={() => setPostAddBanner(null)}>
+              ✕
+            </button>
+          </div>
+          <ConversionRecommendations
+            path={path}
+            tenantSlug={tenantSlug}
+            storeSlug={storeSlug}
+            placement="post_add"
+            productId={postAddBanner.productId}
+            variantId={postAddBanner.variantId}
+            cartItems={cart.map((c) => ({
+              productId: c.productId,
+              variantId: c.variantId,
+              quantity: c.quantity,
+              itemKind: c.itemKind === "combo" ? "combo" : "simple",
+            }))}
+            cartSubtotalCents={total}
+            onOpenProduct={(pid) => {
+              setPostAddBanner(null);
+              void openProduct(pid);
+            }}
+            onOpenCombo={(pid) => {
+              setPostAddBanner(null);
+              openCombo(pid);
+            }}
+            onAcceptDirectAdd={async (rec) => {
+              await handleAcceptDirectAdd(rec);
+              setPostAddBanner(null);
+            }}
+          />
+        </aside>
+      )}
     </div>
   );
 }
