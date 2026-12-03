@@ -7,16 +7,18 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
-import type {
-  AuthenticatedCheckoutInput,
-  ClaimGuestOrderInput,
-  ConsumerAddressInput,
-  ConsumerAfterSalesCreateInput,
-  ConsumerProfileUpdateInput,
-  ConsumerReviewInput,
+import {
+  parseComboCompositionSnapshot,
+  type AuthenticatedCheckoutInput,
+  type ClaimGuestOrderInput,
+  type ConsumerAddressInput,
+  type ConsumerAfterSalesCreateInput,
+  type ConsumerProfileUpdateInput,
+  type ConsumerReviewInput,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
+import { CombosService } from '../catalog/combos.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { MarketingService } from '../marketing/marketing.service.js';
@@ -31,6 +33,7 @@ export class ConsumerPortalService {
     private readonly ordersService: OrdersService,
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
     @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
+    @Optional() @Inject(CombosService) private readonly combos?: CombosService,
   ) {}
 
   private get db() {
@@ -217,7 +220,7 @@ export class ConsumerPortalService {
     const [productsRes, availRes] = await Promise.all([
       this.db
         .from('catalog_products')
-        .select('id, name, description, category_id, status, image_path')
+        .select('id, name, description, category_id, status, product_kind, image_path')
         .eq('tenant_id', tenant.id)
         .in('id', productIds),
       this.db
@@ -263,10 +266,37 @@ export class ConsumerPortalService {
       }
     }
 
+    const hasComboFavorites = (productsRes.data ?? []).some((p: any) => p.product_kind === 'combo');
+    const comboSummaryMap = new Map<string, any>();
+    if (hasComboFavorites) {
+      const summaryRes = await this.db.rpc('combo_storefront_summary', { p_tenant_id: tenant.id, p_store_id: store.id });
+      if (!summaryRes.error) {
+        for (const s of (summaryRes.data as any[]) ?? []) {
+          comboSummaryMap.set(String(s.productId), s);
+        }
+      }
+    }
+
     const items = (favs ?? [])
       .map((fav: any) => {
         const p: any = productsMap.get(fav.product_id);
         if (!p) return null;
+        if (p.product_kind === 'combo') {
+          const cs = comboSummaryMap.get(String(p.id));
+          return {
+            favoriteId: String(fav.id),
+            productId: String(p.id),
+            productKind: 'combo' as const,
+            comboVersion: cs ? Number(cs.version) : null,
+            savingsCents: cs ? Number(cs.savingsCents ?? 0) : 0,
+            name: String(p.name),
+            description: p.description ?? null,
+            available: Boolean(cs),
+            minPriceCents: cs ? Number(cs.minPriceCents) : null,
+            imageUrl: p.image_path ? signedMap.get(p.image_path) ?? null : null,
+            addedAt: String(fav.created_at),
+          };
+        }
         const prices = pricesByProduct.get(p.id) ?? [];
         const available = p.status === 'active' && prices.length > 0;
         return {
@@ -289,14 +319,27 @@ export class ConsumerPortalService {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     const { data: prod, error: prodErr } = await this.db
       .from('catalog_products')
-      .select('id')
+      .select('id, status, product_kind')
       .eq('tenant_id', tenant.id)
       .eq('id', productId)
-      .eq('status', 'active')
       .maybeSingle();
 
     if (prodErr) throw new InternalServerErrorException('Erro ao validar produto.');
     if (!prod) throw new NotFoundException('Produto não encontrado nesta loja.');
+    if (prod.product_kind === 'combo') {
+      const def = await this.db
+        .from('catalog_combo_definitions')
+        .select('status')
+        .eq('tenant_id', tenant.id)
+        .eq('product_id', productId)
+        .maybeSingle();
+      if (def.error) throw new InternalServerErrorException('Erro ao validar combo.');
+      if (!def.data || def.data.status !== 'published') {
+        throw new NotFoundException('Produto não encontrado nesta loja.');
+      }
+    } else if (prod.status !== 'active') {
+      throw new NotFoundException('Produto não encontrado nesta loja.');
+    }
 
     const { error } = await this.db.from('consumer_favorites').upsert(
       {
@@ -329,7 +372,7 @@ export class ConsumerPortalService {
     const { data, error } = await this.db
       .from('orders')
       .select(
-        'id, public_token, order_number, fulfillment_type, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, coupon_code, cashback_redeemed_cents, points_redeemed, payment_method, payment_status, operational_status, created_at, updated_at, order_items(id, product_name, variant_name, quantity, total_cents)',
+        'id, public_token, order_number, fulfillment_type, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, coupon_code, cashback_redeemed_cents, points_redeemed, payment_method, payment_status, operational_status, created_at, updated_at, order_items(id, product_name, variant_name, quantity, total_cents, item_kind, combo_version, composition_snapshot)',
       )
       .eq('tenant_id', tenant.id)
       .eq('store_id', store.id)
@@ -385,13 +428,29 @@ export class ConsumerPortalService {
         isActive: activeStatuses.has(row.operational_status),
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at),
-        items: (row.order_items ?? []).map((it: any) => ({
-          id: String(it.id),
-          productName: String(it.product_name),
-          variantName: String(it.variant_name),
-          quantity: Number(it.quantity),
-          totalCents: Number(it.total_cents),
-        })),
+        items: (row.order_items ?? []).map((it: any) => {
+          const parsedCombo =
+            it.item_kind === 'combo' ? parseComboCompositionSnapshot(it.composition_snapshot) : null;
+          return {
+            id: String(it.id),
+            productName: String(it.product_name),
+            variantName: String(it.variant_name),
+            quantity: Number(it.quantity),
+            totalCents: Number(it.total_cents),
+            ...(parsedCombo
+              ? {
+                  itemKind: 'combo' as const,
+                  comboVersion: it.combo_version != null ? Number(it.combo_version) : parsedCombo.comboVersion,
+                  comboComponents: parsedCombo.components.map((c) => ({
+                    groupName: c.groupName,
+                    productName: c.productName,
+                    variantName: c.variantName,
+                    modifiers: c.modifiers.map((m) => ({ optionName: m.optionName, quantity: m.quantity })),
+                  })),
+                }
+              : {}),
+          };
+        }),
         review: review
           ? { rating: Number(review.rating), comment: review.comment ?? null, createdAt: String(review.created_at) }
           : null,
@@ -413,7 +472,7 @@ export class ConsumerPortalService {
     const { data: order, error } = await this.db
       .from('orders')
       .select(
-        'id, public_token, order_number, fulfillment_type, delivery_zone_name, delivery_address, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, coupon_code, cashback_redeemed_cents, points_redeemed, promotion_snapshot, payment_method, payment_status, operational_status, change_for_cents, notes, created_at, updated_at, order_items(id, product_id, product_name, variant_id, variant_name, quantity, unit_price_cents, extras_cents, total_cents, order_item_modifiers(option_name, quantity, total_cents)), order_status_history(previous_status, new_status, reason, created_at)',
+        'id, public_token, order_number, fulfillment_type, delivery_zone_name, delivery_address, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, coupon_code, cashback_redeemed_cents, points_redeemed, promotion_snapshot, payment_method, payment_status, operational_status, change_for_cents, notes, created_at, updated_at, order_items(id, product_id, product_name, variant_id, variant_name, quantity, unit_price_cents, extras_cents, total_cents, item_kind, combo_version, composition_snapshot, order_item_modifiers(option_name, quantity, total_cents)), order_status_history(previous_status, new_status, reason, created_at)',
       )
       .eq('tenant_id', tenant.id)
       .eq('store_id', store.id)
@@ -506,22 +565,38 @@ export class ConsumerPortalService {
       notes: order.notes ?? null,
       createdAt: String(order.created_at),
       updatedAt: String(order.updated_at),
-      items: (order.order_items ?? []).map((it: any) => ({
-        id: String(it.id),
-        productId: it.product_id ?? null,
-        productName: String(it.product_name),
-        variantId: it.variant_id ?? null,
-        variantName: String(it.variant_name),
-        quantity: Number(it.quantity),
-        unitPriceCents: Number(it.unit_price_cents),
-        extrasCents: Number(it.extras_cents),
-        totalCents: Number(it.total_cents),
-        modifiers: (it.order_item_modifiers ?? []).map((m: any) => ({
-          optionName: String(m.option_name),
-          quantity: Number(m.quantity),
-          totalCents: Number(m.total_cents),
-        })),
-      })),
+      items: (order.order_items ?? []).map((it: any) => {
+        const parsedCombo =
+          it.item_kind === 'combo' ? parseComboCompositionSnapshot(it.composition_snapshot) : null;
+        return {
+          id: String(it.id),
+          productId: it.product_id ?? null,
+          productName: String(it.product_name),
+          variantId: it.variant_id ?? null,
+          variantName: String(it.variant_name),
+          quantity: Number(it.quantity),
+          unitPriceCents: Number(it.unit_price_cents),
+          extrasCents: Number(it.extras_cents),
+          totalCents: Number(it.total_cents),
+          ...(parsedCombo
+            ? {
+                itemKind: 'combo' as const,
+                comboVersion: it.combo_version != null ? Number(it.combo_version) : parsedCombo.comboVersion,
+                comboComponents: parsedCombo.components.map((c) => ({
+                  groupName: c.groupName,
+                  productName: c.productName,
+                  variantName: c.variantName,
+                  modifiers: c.modifiers.map((m) => ({ optionName: m.optionName, quantity: m.quantity })),
+                })),
+              }
+            : {}),
+          modifiers: (it.order_item_modifiers ?? []).map((m: any) => ({
+            optionName: String(m.option_name),
+            quantity: Number(m.quantity),
+            totalCents: Number(m.total_cents),
+          })),
+        };
+      }),
       statusHistory: (order.order_status_history ?? []).map((h: any) => ({
         previousStatus: h.previous_status ?? null,
         newStatus: h.new_status,
@@ -609,7 +684,7 @@ export class ConsumerPortalService {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     const { data: order, error } = await this.db
       .from('orders')
-      .select('id, order_items(id, product_id, product_name, variant_id, variant_name, quantity, total_cents, order_item_modifiers(option_id, option_name, quantity))')
+      .select('id, order_items(id, product_id, product_name, variant_id, variant_name, quantity, total_cents, item_kind, combo_version, composition_snapshot, order_item_modifiers(option_id, option_name, quantity))')
       .eq('tenant_id', tenant.id)
       .eq('store_id', store.id)
       .eq('id', orderId)
@@ -621,20 +696,156 @@ export class ConsumerPortalService {
 
     const items: Array<{
       key: string;
+      itemKind?: 'simple' | 'combo';
       productId: string;
       name: string;
       variantId: string;
       variantName: string;
       selections: { optionId: string; quantity: number; name: string }[];
+      combo?: { comboVersion: number; picks: Array<{ groupId: string; itemId: string; selections: { optionId: string; quantity: number }[] }> };
+      comboComponents?: any[];
       quantity: number;
       price: number;
       previousUnitTotalCents: number;
       priceChanged: boolean;
       valid: boolean;
     }> = [];
-    const unavailableItems: Array<{ productName: string; variantName: string; reason: string }> = [];
+    const unavailableItems: Array<{
+      productName: string;
+      variantName: string;
+      reason: string;
+      productKind?: 'simple' | 'combo';
+      productId?: string | null;
+      reconfigurable?: boolean;
+    }> = [];
 
     for (const item of (order.order_items ?? []) as any[]) {
+      if (item.item_kind === 'combo') {
+        const parsedSnap = parseComboCompositionSnapshot(item.composition_snapshot);
+        if (!parsedSnap || !item.product_id) {
+          unavailableItems.push({
+            productName: String(item.product_name),
+            variantName: String(item.variant_name),
+            productKind: 'combo',
+            productId: item.product_id ? String(item.product_id) : null,
+            reconfigurable: false,
+            reason: 'Composição histórica do combo indisponível.',
+          });
+          continue;
+        }
+        if (!this.combos) {
+          unavailableItems.push({
+            productName: String(item.product_name),
+            variantName: String(item.variant_name),
+            productKind: 'combo',
+            productId: String(item.product_id),
+            reconfigurable: false,
+            reason: 'Configurador de combos indisponível no momento.',
+          });
+          continue;
+        }
+
+        let liveDetail: Awaited<ReturnType<CombosService['getPublicDetail']>>;
+        try {
+          liveDetail = await this.combos.getPublicDetail(tenant.id, store.id, String(item.product_id));
+        } catch {
+          unavailableItems.push({
+            productName: String(item.product_name),
+            variantName: String(item.variant_name),
+            productKind: 'combo',
+            productId: String(item.product_id),
+            reconfigurable: false,
+            reason: 'Combo indisponível ou fora do período de venda nesta unidade.',
+          });
+          continue;
+        }
+
+        const prevQty = Math.max(1, Number(item.quantity));
+        const previousUnitTotalCents = Math.round(Number(item.total_cents) / prevQty);
+        const snapVersion = item.combo_version != null ? Number(item.combo_version) : parsedSnap.comboVersion;
+        let picks: Array<{ groupId: string; itemId: string; selections: { optionId: string; quantity: number }[] }> | null = null;
+
+        if (liveDetail.version === snapVersion) {
+          picks = parsedSnap.components.map((c) => ({
+            groupId: c.groupId,
+            itemId: c.itemId,
+            selections: c.modifiers.map((m) => ({ optionId: m.optionId, quantity: m.quantity })),
+          }));
+        } else {
+          // Tentativa estrita sem substituição silenciosa: casa apenas se grupos e variantes forem equivalentes 1:1.
+          const mapped: Array<{ groupId: string; itemId: string; selections: { optionId: string; quantity: number }[] }> = [];
+          let exactMatch = true;
+          for (const c of parsedSnap.components) {
+            const matchingGroups = liveDetail.groups.filter((g) => g.name === c.groupName);
+            if (matchingGroups.length !== 1) {
+              exactMatch = false;
+              break;
+            }
+            const targetGroup = matchingGroups[0]!;
+            const matchingItem = targetGroup.items.find(
+              (gi) => gi.componentProductId === c.productId && gi.componentVariantId === c.variantId && gi.available,
+            );
+            if (!matchingItem) {
+              exactMatch = false;
+              break;
+            }
+            mapped.push({
+              groupId: targetGroup.id,
+              itemId: matchingItem.id,
+              selections: c.modifiers.map((m) => ({ optionId: m.optionId, quantity: m.quantity })),
+            });
+          }
+          if (exactMatch) picks = mapped;
+        }
+
+        if (!picks) {
+          unavailableItems.push({
+            productName: String(item.product_name),
+            variantName: String(item.variant_name),
+            productKind: 'combo',
+            productId: liveDetail.id,
+            reconfigurable: true,
+            reason: 'A composição deste combo foi atualizada. Reconfigure o combo para adicionar ao carrinho.',
+          });
+          continue;
+        }
+
+        try {
+          const quote = await this.combos.quote(tenant.id, store.id, {
+            comboProductId: liveDetail.id,
+            comboVersion: liveDetail.version,
+            picks,
+          });
+          const livePrice = Number(quote.unitTotalCents);
+          items.push({
+            key: `combo:${liveDetail.id}:${liveDetail.version}:${String(quote.compositionHash)}`,
+            itemKind: 'combo',
+            productId: liveDetail.id,
+            name: liveDetail.name,
+            variantId: liveDetail.comboVariantId,
+            variantName: String(quote.comboVariantName ?? item.variant_name),
+            selections: [],
+            combo: { comboVersion: liveDetail.version, picks },
+            comboComponents: Array.isArray(quote.components) ? quote.components : [],
+            quantity: prevQty,
+            price: livePrice,
+            previousUnitTotalCents,
+            priceChanged: livePrice !== previousUnitTotalCents,
+            valid: true,
+          });
+        } catch {
+          unavailableItems.push({
+            productName: String(item.product_name),
+            variantName: String(item.variant_name),
+            productKind: 'combo',
+            productId: liveDetail.id,
+            reconfigurable: true,
+            reason: 'Um ou mais componentes ou complementos deste combo mudaram ou estão indisponíveis. Reconfigure para continuar.',
+          });
+        }
+        continue;
+      }
+
       if (!item.product_id || !item.variant_id) {
         unavailableItems.push({
           productName: String(item.product_name),

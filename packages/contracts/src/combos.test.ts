@@ -9,8 +9,12 @@ import {
   comboStoreConfigSchema,
   commercialScheduleSchema,
   labelInputSchema,
+  parseComboCompositionSnapshot,
   showcaseInputSchema,
 } from './combos.js';
+import { renderEscPosDocument } from './escpos.js';
+import { checkoutInputSchema } from './orders.js';
+import { authenticatedCheckoutInputSchema } from './whitelabel-portal.js';
 
 const UUID_1 = '11111111-1111-4111-8111-111111111111';
 const UUID_2 = '22222222-2222-4222-8222-222222222222';
@@ -179,4 +183,134 @@ test('showcaseInputSchema, labelInputSchema, metadata, storeConfig, quote and ch
     }).success,
     true,
   );
+});
+
+test('checkoutInputSchema & authenticatedCheckoutInputSchema preserve legacy simple shape and accept combos', () => {
+  const legacyPayload = {
+    idempotencyKey: UUID_1,
+    expectedSubtotalCents: 2500,
+    customer: { name: 'Cliente Teste', phone: '11999990000' },
+    fulfillmentType: 'pickup',
+    paymentMethod: 'pix',
+    items: [{ productId: UUID_2, variantId: UUID_3, quantity: 1, selections: [] }],
+  };
+  const parsedLegacy = checkoutInputSchema.parse(legacyPayload);
+  assert.equal('itemKind' in parsedLegacy.items[0]!, false, 'legacy payload must not gain itemKind so fingerprint stays bit-identical');
+
+  const comboPayload = {
+    ...legacyPayload,
+    items: [
+      {
+        itemKind: 'combo',
+        productId: UUID_1,
+        variantId: UUID_2,
+        quantity: 1,
+        combo: { comboVersion: 2, picks: [{ groupId: UUID_3, itemId: UUID_4, selections: [] }] },
+      },
+    ],
+  };
+  assert.equal(checkoutInputSchema.safeParse(comboPayload).success, true);
+  assert.equal(authenticatedCheckoutInputSchema.safeParse(comboPayload).success, true);
+});
+
+test('parseComboCompositionSnapshot and renderEscPosDocument handle combo composition without duplicating prices', () => {
+  assert.equal(parseComboCompositionSnapshot(null), null);
+  assert.equal(parseComboCompositionSnapshot({}), null);
+  const parsed = parseComboCompositionSnapshot({
+    comboVersion: 1,
+    pricingMode: 'fixed_plus_surcharges',
+    savingsCents: 1000,
+    components: [
+      {
+        groupId: UUID_1,
+        groupName: 'Burgers',
+        itemId: UUID_2,
+        productId: UUID_3,
+        productName: 'Smash Burger',
+        variantId: UUID_4,
+        variantName: 'Duplo',
+        unitPriceCents: 2500,
+        surchargeCents: 0,
+        modifiersIncluded: false,
+        modifiers: [{ groupId: UUID_1, groupName: 'Molhos', optionId: UUID_2, optionName: 'Cheddar', quantity: 1, unitPriceCents: 400, chargedCents: 400 }],
+        extrasCents: 400,
+        waivedCents: 0,
+      },
+    ],
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.components.length, 1);
+  assert.equal(parsed.components[0]!.modifiers[0]!.optionName, 'Cheddar');
+
+  const kitchen = renderEscPosDocument({
+    documentType: 'kitchen_ticket',
+    destination: 'kitchen',
+    paperWidth: '58mm',
+    order: {
+      storeName: 'PedeHub',
+      orderNumber: 42,
+      source: 'storefront',
+      fulfillmentType: 'pickup',
+      customerName: 'Ana',
+      paymentMethod: 'pix',
+      paymentStatus: 'paid',
+      subtotalCents: 4500,
+      deliveryFeeCents: 0,
+      discountCents: 0,
+      totalCents: 4500,
+      createdAtIso: '2026-12-03T12:00:00Z',
+      items: [
+        {
+          productName: 'Combo Duplo',
+          variantName: 'Combo',
+          quantity: 1,
+          unitPriceCents: 4500,
+          totalPriceCents: 4500,
+          itemKind: 'combo',
+          comboComponents: [
+            { groupName: 'Burgers', productName: 'Smash Burger', variantName: 'Duplo', modifiers: [{ optionName: 'Cheddar', quantity: 1 }] },
+          ],
+        },
+      ],
+    },
+  });
+  assert.ok(kitchen.renderedText.includes('1x Combo Duplo (Combo)'));
+  assert.ok(kitchen.renderedText.includes('  - Smash Burger (Duplo)'));
+  assert.ok(kitchen.renderedText.includes('    + Cheddar'));
+  assert.equal(kitchen.renderedText.includes('R$ 45,00'), false);
+
+  const counter = renderEscPosDocument({
+    documentType: 'counter_receipt',
+    destination: 'counter',
+    paperWidth: '80mm',
+    order: {
+      storeName: 'PedeHub',
+      orderNumber: 42,
+      source: 'storefront',
+      fulfillmentType: 'pickup',
+      customerName: 'Ana',
+      paymentMethod: 'pix',
+      paymentStatus: 'paid',
+      subtotalCents: 4500,
+      deliveryFeeCents: 0,
+      discountCents: 0,
+      totalCents: 4500,
+      createdAtIso: '2026-12-03T12:00:00Z',
+      items: [
+        {
+          productName: 'Combo Duplo',
+          variantName: 'Combo',
+          quantity: 1,
+          unitPriceCents: 4500,
+          totalPriceCents: 4500,
+          itemKind: 'combo',
+          comboComponents: [
+            { groupName: 'Burgers', productName: 'Smash Burger', variantName: 'Duplo', modifiers: [{ optionName: 'Cheddar', quantity: 1 }] },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(counter.renderedText.split('R$ 45,00').length - 1, 3, 'price appears on item line, subtotal and total only');
+  assert.ok(counter.renderedText.includes('  - Smash Burger (Duplo)'));
 });

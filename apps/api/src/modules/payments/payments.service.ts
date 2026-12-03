@@ -12,6 +12,7 @@ import {
 import * as crypto from 'node:crypto';
 import {
   ConfirmPaymentInput,
+  parseComboCompositionSnapshot,
   PaymentDetail,
   PaymentListItem,
   PaymentsListResponse,
@@ -244,7 +245,7 @@ export class PaymentsService {
         operational_status,
         created_at,
         updated_at,
-        order_items(id, product_name, variant_name, quantity, unit_price_cents, total_cents),
+        order_items(id, product_name, variant_name, quantity, unit_price_cents, total_cents, item_kind, composition_snapshot),
         payment_records(id, status, amount_cents)
       `)
       .eq('tenant_id', tenantId)
@@ -338,14 +339,28 @@ export class PaymentsService {
         customerPhone: order.customer_phone ?? '',
         deliveryZoneName: order.delivery_zone_name || null,
         createdAt: order.created_at,
-        items: (order.order_items || []).map((it: any) => ({
-          id: it.id,
-          productName: it.product_name,
-          variantName: it.variant_name,
-          quantity: it.quantity,
-          unitPriceCents: it.unit_price_cents,
-          totalCents: it.total_cents,
-        })),
+        items: (order.order_items || []).map((it: any) => {
+          const parsedCombo = it.item_kind === 'combo' ? parseComboCompositionSnapshot(it.composition_snapshot) : null;
+          return {
+            id: it.id,
+            productName: it.product_name,
+            variantName: it.variant_name,
+            quantity: it.quantity,
+            unitPriceCents: it.unit_price_cents,
+            totalCents: it.total_cents,
+            ...(parsedCombo
+              ? {
+                  itemKind: 'combo' as const,
+                  comboComponents: parsedCombo.components.map((c) => ({
+                    groupName: c.groupName,
+                    productName: c.productName,
+                    variantName: c.variantName,
+                    modifiers: c.modifiers.map((m) => ({ optionName: m.optionName, quantity: m.quantity })),
+                  })),
+                }
+              : {}),
+          };
+        }),
       },
       events: formattedEvents,
     };

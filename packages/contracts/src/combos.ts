@@ -132,6 +132,88 @@ export const checkoutComboItemSchema = z
   })
   .strict();
 
+export interface ComboOrderComponentModifierView {
+  groupId: string;
+  groupName: string;
+  optionId: string;
+  optionName: string;
+  quantity: number;
+  unitPriceCents: number;
+  chargedCents: number;
+}
+
+export interface ComboOrderComponentView {
+  groupId: string;
+  groupName: string;
+  itemId: string;
+  productId: string;
+  productName: string;
+  variantId: string;
+  variantName: string;
+  unitPriceCents: number;
+  surchargeCents: number;
+  modifiersIncluded: boolean;
+  modifiers: ComboOrderComponentModifierView[];
+  extrasCents: number;
+  waivedCents: number;
+}
+
+export interface ComboCompositionSnapshotView {
+  comboVersion: number;
+  pricingMode: string;
+  savingsCents: number;
+  components: ComboOrderComponentView[];
+}
+
+export function parseComboCompositionSnapshot(raw: unknown): ComboCompositionSnapshotView | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.components)) return null;
+  const comboVersion = Number(obj.comboVersion ?? 0);
+  if (!Number.isInteger(comboVersion) || comboVersion < 1) return null;
+  const components: ComboOrderComponentView[] = [];
+  for (const c of obj.components) {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+    const comp = c as Record<string, unknown>;
+    const rawMods = Array.isArray(comp.modifiers) ? comp.modifiers : [];
+    const modifiers: ComboOrderComponentModifierView[] = [];
+    for (const m of rawMods) {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+      const mod = m as Record<string, unknown>;
+      modifiers.push({
+        groupId: String(mod.groupId ?? ''),
+        groupName: String(mod.groupName ?? ''),
+        optionId: String(mod.optionId ?? ''),
+        optionName: String(mod.optionName ?? ''),
+        quantity: Number(mod.quantity ?? 1),
+        unitPriceCents: Number(mod.unitPriceCents ?? 0),
+        chargedCents: Number(mod.chargedCents ?? 0),
+      });
+    }
+    components.push({
+      groupId: String(comp.groupId ?? ''),
+      groupName: String(comp.groupName ?? ''),
+      itemId: String(comp.itemId ?? ''),
+      productId: String(comp.productId ?? ''),
+      productName: String(comp.productName ?? ''),
+      variantId: String(comp.variantId ?? ''),
+      variantName: String(comp.variantName ?? ''),
+      unitPriceCents: Number(comp.unitPriceCents ?? 0),
+      surchargeCents: Number(comp.surchargeCents ?? 0),
+      modifiersIncluded: Boolean(comp.modifiersIncluded),
+      modifiers,
+      extrasCents: Number(comp.extrasCents ?? 0),
+      waivedCents: Number(comp.waivedCents ?? 0),
+    });
+  }
+  return {
+    comboVersion,
+    pricingMode: String(obj.pricingMode ?? ''),
+    savingsCents: Number(obj.savingsCents ?? 0),
+    components,
+  };
+}
+
 // -- Etiquetas e vitrines ----------------------------------------------------
 export const labelInputSchema = z
   .object({

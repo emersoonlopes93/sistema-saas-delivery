@@ -9,6 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   DESTINATION_DEFAULT_DOCUMENT_TYPE,
   PAPER_WIDTH_DEFAULT_COLUMNS,
+  parseComboCompositionSnapshot,
   renderEscPosDocument,
   type AgentClaimJobsInput,
   type AgentCompleteJobInput,
@@ -566,7 +567,7 @@ export class PrintingService {
     const [orderRes, storeRes] = await Promise.all([
       this.db
         .from('orders')
-        .select('id,order_number,source,external_display_id,fulfillment_type,customer_name,customer_phone,delivery_address,delivery_zone_name,notes,payment_method,payment_status,collection_responsibility,subtotal_cents,delivery_fee_cents,discount_cents,total_cents,change_for_cents,created_at,order_items(product_name,variant_name,quantity,unit_price_cents,total_price_cents,notes,order_item_modifiers(group_name,option_name,quantity,unit_price_cents))')
+        .select('id,order_number,source,external_display_id,fulfillment_type,customer_name,customer_phone,delivery_address,delivery_zone_name,notes,payment_method,payment_status,collection_responsibility,subtotal_cents,delivery_fee_cents,discount_cents,total_cents,change_for_cents,created_at,order_items(product_name,variant_name,quantity,unit_price_cents,total_cents,item_kind,composition_snapshot,notes,order_item_modifiers(group_name,option_name,quantity,unit_price_cents))')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('id', orderId)
@@ -609,22 +610,40 @@ export class PrintingService {
       totalCents: Number(row.total_cents ?? 0),
       changeForCents: row.change_for_cents != null ? Number(row.change_for_cents) : null,
       createdAtIso: String(row.created_at),
-      items: rawItems.map((item: any) => ({
-        productName: String(item.product_name),
-        variantName: item.variant_name ?? null,
-        quantity: Number(item.quantity ?? 1),
-        unitPriceCents: Number(item.unit_price_cents ?? 0),
-        totalPriceCents: Number(item.total_price_cents ?? 0),
-        notes: item.notes ?? null,
-        modifiers: (Array.isArray(item.order_item_modifiers) ? item.order_item_modifiers : []).map(
-          (mod: any) => ({
-            groupName: String(mod.group_name ?? ''),
-            optionName: String(mod.option_name ?? ''),
-            quantity: Number(mod.quantity ?? 1),
-            unitPriceCents: Number(mod.unit_price_cents ?? 0),
-          }),
-        ),
-      })),
+      items: rawItems.map((item: any) => {
+        const parsedCombo =
+          item.item_kind === 'combo' ? parseComboCompositionSnapshot(item.composition_snapshot) : null;
+        return {
+          productName: String(item.product_name),
+          variantName: item.variant_name ?? null,
+          quantity: Number(item.quantity ?? 1),
+          unitPriceCents: Number(item.unit_price_cents ?? 0),
+          totalPriceCents: Number(item.total_cents ?? item.total_price_cents ?? 0),
+          notes: item.notes ?? null,
+          modifiers: (Array.isArray(item.order_item_modifiers) ? item.order_item_modifiers : []).map(
+            (mod: any) => ({
+              groupName: String(mod.group_name ?? ''),
+              optionName: String(mod.option_name ?? ''),
+              quantity: Number(mod.quantity ?? 1),
+              unitPriceCents: Number(mod.unit_price_cents ?? 0),
+            }),
+          ),
+          ...(parsedCombo
+            ? {
+                itemKind: 'combo' as const,
+                comboComponents: parsedCombo.components.map((c) => ({
+                  groupName: c.groupName,
+                  productName: c.productName,
+                  variantName: c.variantName,
+                  modifiers: c.modifiers.map((m) => ({
+                    optionName: m.optionName,
+                    quantity: m.quantity,
+                  })),
+                })),
+              }
+            : {}),
+        };
+      }),
     };
   }
 

@@ -69,7 +69,7 @@
 
 ### 2.4 Integridade transacional, compatibilidade entre versões, POS e marketplaces (P0)
 - **Fonte autoritativa e paridade:** `resolve_combo_sale` (SQL) é a **única fonte autoritativa** de precificação e validação de combos; o TypeScript consulta essa função para cotação/pré-visualização, e `price_component_modifiers` mantém paridade exata com `calculateCatalogPrice` (`catalog-pricing.ts`), coberta por testes automatizados.
-- **Locks determinísticos (`lock_combo_rows`):** dentro de `create_public_order` (somente **após** a checagem e retorno de replays idempotentes), adquire `FOR SHARE` em ordem crescente de `id` na cadeia `catalog_combo_definitions -> catalog_products -> catalog_categories -> catalog_variants -> catalog_store_variants -> catalog_modifier_groups -> catalog_modifier_options`, prevenindo alterações concorrentes e deadlocks evitáveis.
+- **Locks determinísticos e proteção contra inserções fantasma (`lock_combo_rows` + triggers):** dentro de `create_public_order` (somente **após** a checagem e retorno de replays idempotentes), adquire em ordem hierárquica crescente: `catalog_combo_definitions` (`FOR SHARE`) → `catalog_products` → `catalog_categories` (`FOR SHARE`) → `pg_advisory_xact_lock_shared('mvp17_prod:...')` (serializa `INSERT/UPDATE/DELETE` em `catalog_product_groups`, `catalog_variants` e `catalog_store_variants`) → `catalog_modifier_groups` (`FOR SHARE`) → `pg_advisory_xact_lock_shared('mvp17_mgrp:...')` (serializa `INSERT/UPDATE/DELETE` em `catalog_modifier_options`) → `catalog_variants` → `catalog_store_variants` → `catalog_modifier_options` (`FOR SHARE`), prevenindo alterações concorrentes, inserções/exclusões fantasma e deadlocks evitáveis.
 - **Integração cirúrgica na RPC (`resolve_combo_order_items`):** acoplada à `create_public_order` sem reescrever sua lógica de entrega/benefícios/fidelidade; valida versão publicada, agendamento no fuso da loja, cardinalidade, limites, disponibilidade e preços, gravando `item_kind`, `combo_version`, `composition_snapshot` e `composition_hash` imutáveis em `order_items`.
 - **Rejeição de combo como item simples:** `resolve_combo_order_items` e a trigger `order_items_combo_guard` rejeitam qualquer item `simple` (ou payload sem composição) que aponte para `product_kind = 'combo'`.
 - **Compatibilidade entre versões (API antiga x banco novo / rollback):** `catalog_products_combo_guard` impede `product_kind = 'combo'` com `status = 'active'` (APIs antigas só listam/vendem `status = 'active'`), `catalog_search_products` filtra `product_kind = 'simple'`, e `order_items_combo_guard` bloqueia gravação sem composição validada mesmo após criação de combos reais.
@@ -79,6 +79,13 @@
 
 ### 2.5 Benefícios comerciais (política aprovada)
 Desconto do combo já está incorporado ao preço comercial; cupons gerais usam a base elegível existente; cupons por produto/categoria avaliam o produto-combo vendido; componentes internos **não** geram desconto/cashback/pontos adicionais; nenhum ledger novo.
+
+### 2.5.1 Estoque, leitores operacionais, recompra e bloqueio no PDV (Fase 3)
+- **Estoque (`apply_order_inventory_consumption`):** para `item_kind = 'combo'`, expande exclusivamente `composition_snapshot->'components'` e respectivos `modifiers`, multiplicando pela quantidade do combo e aplicando as fichas técnicas existentes (`variant` e `modifier_option`); receitas eventualmente associadas ao produto/variante pai do combo nunca são consumidas. A reversão (`reverse_order_inventory_consumption`) lê exclusivamente `order_inventory_consumptions.snapshot_json` com idempotência.
+- **Checkout (`OrdersService.createPublicOrder` + contratos):** `checkoutItemInputSchema` aceita itens simples legados (sem adicionar `itemKind`, preservando o hash exato) e itens `combo` validados via `CombosService.quote` + `resolve_combo_order_items`; combos enviados como item simples são rejeitados antes da RPC.
+- **Leitores operacionais e financeiros:** `OrdersService` (`listAdmin`, `publicTracking`), `KdsService`, `PrintingService` (`renderEscPosDocument` em `escpos.ts`), `PaymentsService` e `ConsumerPortalService` (`listOrders`, `getOrderDetail`) expõem a composição de cada combo sem duplicar receita, descontos ou totais.
+- **Favoritos e recompra (`ConsumerPortalService`):** `addFavorite` e `listFavorites` reconhecem combos publicados (`product_kind = 'combo'`, `catalog_combo_definitions.status = 'published'`, vendabilidade via `combo_storefront_summary`); `rebuyOrder` reconstrói os picks pelo snapshot histórico e revalida integralmente contra `getPublicDetail` e `resolve_combo_sale`, nunca reutilizando preços antigos e nunca substituindo componentes silenciosamente (`reconfigurable: true` quando alterado; `reconfigurable: false` quando indisponível).
+- **PDV (`PosService`):** `buildPricedSnapshots` rejeita explicitamente itens `combo` em cotação e venda (`BadRequestException`), mantendo a barreira de banco em `order_items_combo_guard`.
 
 ### 2.6 Telemetria e métricas — definições formais (Fase 4)
 - **Sessão e janela de atribuição:** identificador pseudônimo de navegação (`sessionHash`, janela de 30 min de inatividade) e token pseudônimo de atribuição *last-touch* de até 24 h no navegador (`localStorage`/cookie próprio sem PII), vinculados à loja.
@@ -99,8 +106,8 @@ Desconto do combo já está incorporado ao preço comercial; cupons gerais usam 
 
 ## 4. Plano de fases
 1. ✅ Auditoria, lacunas e modelo (este documento).
-2. Migration #56, contratos e backend de combos/vitrines/etiquetas.
-3. Checkout, snapshots, estoque, KDS, impressão, histórico e recompra.
+2. ✅ Migration #56, contratos e backend de combos/vitrines/etiquetas (`ccfd8c78`).
+3. ✅ Checkout, snapshots, estoque, locks fantasma, KDS, impressão, histórico, recompra e bloqueio PDV.
 4. Recomendações, upsell/cross-sell, telemetria, atribuição e indicadores.
 5. Merchant Web, Storefront e modais.
 6. Testes consolidados, PostgreSQL 17.11 (instalação limpa e upgrade #55→#56), documentação final e Draft PR.

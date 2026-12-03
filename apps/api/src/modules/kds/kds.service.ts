@@ -4,12 +4,13 @@ import {
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
-import type {
-  KdsOrderCard,
-  KdsOrdersQuery,
-  KdsOrdersResponse,
-  KdsTransitionInput,
-  OrderOperationalStatus,
+import {
+  parseComboCompositionSnapshot,
+  type KdsOrderCard,
+  type KdsOrdersQuery,
+  type KdsOrdersResponse,
+  type KdsTransitionInput,
+  type OrderOperationalStatus,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { OrdersService } from '../orders/orders.service.js';
@@ -46,21 +47,40 @@ function mapOrderRowToKdsCard(row: any): KdsOrderCard {
       (row.operational_status === 'accepted' ? String(row.created_at) : null),
     preparingStartedAt: findTimestamp('preparing'),
     readyAt: findTimestamp('ready'),
-    items: rawItems.map((item: any) => ({
-      id: String(item.id),
-      productName: String(item.product_name),
-      variantName: String(item.variant_name),
-      quantity: Number(item.quantity),
-      notes: item.notes ?? null,
-      modifiers: (Array.isArray(item.order_item_modifiers) ? item.order_item_modifiers : []).map(
-        (mod: any) => ({
-          id: String(mod.id),
-          groupName: String(mod.group_name || ''),
-          optionName: String(mod.option_name || ''),
-          quantity: Number(mod.quantity || 1),
-        }),
-      ),
-    })),
+    items: rawItems.map((item: any) => {
+      const parsedCombo =
+        item.item_kind === 'combo' ? parseComboCompositionSnapshot(item.composition_snapshot) : null;
+      return {
+        id: String(item.id),
+        productName: String(item.product_name),
+        variantName: String(item.variant_name),
+        quantity: Number(item.quantity),
+        notes: item.notes ?? null,
+        modifiers: (Array.isArray(item.order_item_modifiers) ? item.order_item_modifiers : []).map(
+          (mod: any) => ({
+            id: String(mod.id),
+            groupName: String(mod.group_name || ''),
+            optionName: String(mod.option_name || ''),
+            quantity: Number(mod.quantity || 1),
+          }),
+        ),
+        ...(parsedCombo
+          ? {
+              itemKind: 'combo' as const,
+              comboComponents: parsedCombo.components.map((c) => ({
+                groupName: c.groupName,
+                productName: c.productName,
+                variantName: c.variantName,
+                modifiers: c.modifiers.map((m) => ({
+                  groupName: m.groupName,
+                  optionName: m.optionName,
+                  quantity: m.quantity,
+                })),
+              })),
+            }
+          : {}),
+      };
+    }),
     statusHistory: rawHistory.map((entry: any) => ({
       id: String(entry.id),
       previousStatus: (entry.previous_status ?? null) as OrderOperationalStatus | null,
@@ -90,7 +110,7 @@ export class KdsService {
     let listQuery = this.db
       .from('orders')
       .select(
-        'id,order_number,source,external_display_id,has_unmapped_items,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
+        'id,order_number,source,external_display_id,has_unmapped_items,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,item_kind,composition_snapshot,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId);
@@ -153,7 +173,7 @@ export class KdsService {
     const { data, error } = await this.db
       .from('orders')
       .select(
-        'id,order_number,source,external_display_id,has_unmapped_items,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
+        'id,order_number,source,external_display_id,has_unmapped_items,fulfillment_type,customer_name,operational_status,payment_method,payment_status,notes,created_at,updated_at,order_items(id,product_name,variant_name,quantity,notes,item_kind,composition_snapshot,order_item_modifiers(id,group_name,option_name,quantity)),order_status_history(id,previous_status,new_status,created_at,reason)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)

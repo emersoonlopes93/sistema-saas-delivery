@@ -392,6 +392,11 @@ export class PosService {
 
     for (const item of items) {
       const product = await this.catalog.get('catalog_products', tenantId, item.productId);
+      if (product.product_kind === 'combo') {
+        throw new BadRequestException(
+          `O item "${product.name}" é um combo e ainda não é suportado no PDV.`,
+        );
+      }
       const variants = await this.catalog.variantsForStore(
         tenantId,
         storeId,
@@ -756,6 +761,9 @@ export class PosService {
     }
     if (error?.message?.includes('coupon_')) {
       throw new ConflictException('O cupom informado não está mais disponível ou atingiu o limite.');
+    }
+    if (error?.message?.includes('combo_requires_composition')) {
+      throw new BadRequestException('Combos ainda não são suportados no PDV.');
     }
     if (error?.message?.includes('insufficient_inventory')) {
       const detail = error.message.split('insufficient_inventory:')[1]?.trim();

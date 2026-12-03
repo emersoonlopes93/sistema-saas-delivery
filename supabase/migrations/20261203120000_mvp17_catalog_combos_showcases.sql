@@ -715,9 +715,51 @@ $$;
 -- ============================================================================
 -- 6. Integridade transacional: locks determinísticos, resolução autoritativa e preço de combos
 -- ============================================================================
--- Ordem global de bloqueio (FOR SHARE, sempre crescente por id dentro de cada nível):
---   definições -> produtos -> categorias -> variantes -> variantes por loja -> grupos de complementos -> opções.
--- Escritores (merchant) alteram uma linha por vez; FOR SHARE bloqueia UPDATE concorrente até o commit do pedido.
+-- Ordem global hierárquica de bloqueio (sem deadlocks evitáveis; protege contra inserções/exclusões fantasma):
+--   1) catalog_combo_definitions (FOR SHARE)
+--   2) catalog_products -> catalog_categories (FOR SHARE)
+--   3) advisory shared 'mvp17_prod' por produto (serializa INSERT/UPDATE/DELETE em product_groups/variants/store_variants)
+--   4) catalog_modifier_groups (FOR SHARE) -> advisory shared 'mvp17_mgrp' (serializa INSERT/UPDATE/DELETE em options)
+--   5) catalog_variants -> catalog_store_variants -> catalog_modifier_options (FOR SHARE, id crescente).
+CREATE OR REPLACE FUNCTION public.mvp17_lock_product_relation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  v_tenant uuid := COALESCE(NEW.tenant_id, OLD.tenant_id);
+  v_prod uuid := COALESCE(NEW.product_id, OLD.product_id);
+BEGIN
+  IF v_tenant IS NOT NULL AND v_prod IS NOT NULL THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('mvp17_prod:' || v_tenant::text || ':' || v_prod::text, 0)
+    );
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.mvp17_lock_modifier_group_relation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  v_tenant uuid := COALESCE(NEW.tenant_id, OLD.tenant_id);
+  v_group uuid := COALESCE(NEW.group_id, OLD.group_id);
+BEGIN
+  IF v_tenant IS NOT NULL AND v_group IS NOT NULL THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('mvp17_mgrp:' || v_tenant::text || ':' || v_group::text, 0)
+    );
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE TRIGGER mvp17_lock_product_groups_rel BEFORE INSERT OR UPDATE OR DELETE ON public.catalog_product_groups
+  FOR EACH ROW EXECUTE FUNCTION public.mvp17_lock_product_relation();
+CREATE TRIGGER mvp17_lock_store_variants_rel BEFORE INSERT OR UPDATE OR DELETE ON public.catalog_store_variants
+  FOR EACH ROW EXECUTE FUNCTION public.mvp17_lock_product_relation();
+CREATE TRIGGER mvp17_lock_variants_rel BEFORE INSERT OR UPDATE OR DELETE ON public.catalog_variants
+  FOR EACH ROW EXECUTE FUNCTION public.mvp17_lock_product_relation();
+CREATE TRIGGER mvp17_lock_modifier_options_rel BEFORE INSERT OR UPDATE OR DELETE ON public.catalog_modifier_options
+  FOR EACH ROW EXECUTE FUNCTION public.mvp17_lock_modifier_group_relation();
+
 CREATE OR REPLACE FUNCTION public.lock_combo_rows(p_tenant_id uuid, p_store_id uuid, p_items jsonb) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
@@ -725,6 +767,7 @@ DECLARE
   v_prods uuid[];
   v_vars uuid[];
   v_groups uuid[];
+  v_id uuid;
 BEGIN
   SELECT COALESCE(pg_catalog.array_agg(DISTINCT (e.value->>'productId')::uuid), '{}') INTO v_combo_ids
   FROM pg_catalog.jsonb_array_elements(p_items) e
@@ -750,13 +793,26 @@ BEGIN
   PERFORM 1 FROM public.catalog_categories c
     WHERE c.tenant_id = p_tenant_id AND c.id IN (SELECT p.category_id FROM public.catalog_products p WHERE p.tenant_id = p_tenant_id AND p.id = ANY(v_prods))
     ORDER BY c.id FOR SHARE;
-  PERFORM 1 FROM public.catalog_variants v WHERE v.tenant_id = p_tenant_id AND v.id = ANY(v_vars) ORDER BY v.id FOR SHARE;
-  PERFORM 1 FROM public.catalog_store_variants sv
-    WHERE sv.tenant_id = p_tenant_id AND sv.store_id = p_store_id AND sv.variant_id = ANY(v_vars) ORDER BY sv.variant_id FOR SHARE;
+
+  FOR v_id IN SELECT pg_catalog.unnest(v_prods) ORDER BY 1 LOOP
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+      pg_catalog.hashtextextended('mvp17_prod:' || p_tenant_id::text || ':' || v_id::text, 0)
+    );
+  END LOOP;
 
   SELECT COALESCE(pg_catalog.array_agg(DISTINCT pg.group_id), '{}') INTO v_groups
   FROM public.catalog_product_groups pg WHERE pg.tenant_id = p_tenant_id AND pg.product_id = ANY(v_prods);
   PERFORM 1 FROM public.catalog_modifier_groups g WHERE g.tenant_id = p_tenant_id AND g.id = ANY(v_groups) ORDER BY g.id FOR SHARE;
+
+  FOR v_id IN SELECT pg_catalog.unnest(v_groups) ORDER BY 1 LOOP
+    PERFORM pg_catalog.pg_advisory_xact_lock_shared(
+      pg_catalog.hashtextextended('mvp17_mgrp:' || p_tenant_id::text || ':' || v_id::text, 0)
+    );
+  END LOOP;
+
+  PERFORM 1 FROM public.catalog_variants v WHERE v.tenant_id = p_tenant_id AND v.id = ANY(v_vars) ORDER BY v.id FOR SHARE;
+  PERFORM 1 FROM public.catalog_store_variants sv
+    WHERE sv.tenant_id = p_tenant_id AND sv.store_id = p_store_id AND sv.variant_id = ANY(v_vars) ORDER BY sv.variant_id FOR SHARE;
   PERFORM 1 FROM public.catalog_modifier_options o WHERE o.tenant_id = p_tenant_id AND o.group_id = ANY(v_groups) ORDER BY o.id FOR SHARE;
 END;
 $$;
@@ -1193,6 +1249,7 @@ BEGIN
     'public.publish_combo(uuid,uuid,integer,uuid)', 'public.set_combo_status(uuid,uuid,text)',
     'public.duplicate_combo(uuid,uuid,text)', 'public.mvp17_combo_summary(uuid,uuid)',
     'public.lock_combo_rows(uuid,uuid,jsonb)', 'public.resolve_combo_sale(uuid,uuid,jsonb,timestamptz)',
+    'public.mvp17_lock_product_relation()', 'public.mvp17_lock_modifier_group_relation()',
     'public.resolve_combo_order_items(uuid,uuid,jsonb)', 'public.combo_storefront_summary(uuid,uuid,timestamptz)',
     'public.showcase_best_sellers(uuid,uuid,timestamptz,integer,integer)',
     'public.save_showcase(uuid,uuid,integer,jsonb,uuid[])', 'public.showcases_for_store(uuid,uuid,timestamptz)',
@@ -1805,3 +1862,206 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.create_public_order(uuid, uuid, uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.create_public_order(uuid, uuid, uuid, text, jsonb) TO service_role;
+
+-- ============================================================================
+-- 9. Estoque: consumo de componentes e complementos de combos (sem duplicar no produto pai)
+--    Reversão (reverse_order_inventory_consumption) já consome exclusivamente snapshot_json.
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.apply_order_inventory_consumption(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_order_id uuid,
+  p_actor_id uuid DEFAULT NULL
+) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_block_on_insufficient boolean := false;
+  v_row record;
+  v_bal public.inventory_store_balances%ROWTYPE;
+  v_new_qty bigint;
+  v_unit_factor bigint;
+  v_item_cost_cents bigint;
+  v_total_cost_cents bigint := 0;
+  v_snapshot jsonb := '[]'::jsonb;
+  v_has_items boolean := false;
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended('inv_order:' || p_order_id::text, 0)
+  );
+
+  IF EXISTS (
+    SELECT 1 FROM public.order_inventory_consumptions
+    WHERE order_id = p_order_id
+  ) THEN
+    RETURN;
+  END IF;
+
+  SELECT COALESCE(sos.inventory_block_on_insufficient, false)
+  INTO v_block_on_insufficient
+  FROM public.store_order_settings sos
+  WHERE sos.tenant_id = p_tenant_id
+    AND sos.store_id = p_store_id;
+
+  v_block_on_insufficient := COALESCE(v_block_on_insufficient, false);
+
+  FOR v_row IN
+    WITH required AS (
+      -- Itens simples: variantes
+      SELECT
+        ri.ingredient_id,
+        SUM(oi.quantity::bigint * ri.quantity_milli)::bigint AS req_qty_milli
+      FROM public.order_items oi
+      JOIN public.inventory_recipes r
+        ON r.tenant_id = p_tenant_id
+       AND r.target_type = 'variant'
+       AND r.variant_id = oi.variant_id
+      JOIN public.inventory_recipe_items ri
+        ON ri.recipe_id = r.id
+      WHERE oi.order_id = p_order_id
+        AND oi.tenant_id = p_tenant_id
+        AND oi.item_kind = 'simple'
+        AND oi.variant_id IS NOT NULL
+      GROUP BY ri.ingredient_id
+
+      UNION ALL
+
+      -- Itens simples: complementos
+      SELECT
+        ri.ingredient_id,
+        SUM(oi.quantity::bigint * COALESCE(oim.quantity, 1)::bigint * ri.quantity_milli)::bigint AS req_qty_milli
+      FROM public.order_items oi
+      JOIN public.order_item_modifiers oim
+        ON oim.order_item_id = oi.id
+       AND oim.tenant_id = p_tenant_id
+      JOIN public.inventory_recipes r
+        ON r.tenant_id = p_tenant_id
+       AND r.target_type = 'modifier_option'
+       AND r.modifier_option_id = oim.option_id
+      JOIN public.inventory_recipe_items ri
+        ON ri.recipe_id = r.id
+      WHERE oi.order_id = p_order_id
+        AND oi.tenant_id = p_tenant_id
+        AND oi.item_kind = 'simple'
+        AND oim.option_id IS NOT NULL
+      GROUP BY ri.ingredient_id
+
+      UNION ALL
+
+      -- Combos: variantes dos componentes reais (nunca consome receita do produto pai do combo)
+      SELECT
+        ri.ingredient_id,
+        SUM(oi.quantity::bigint * ri.quantity_milli)::bigint AS req_qty_milli
+      FROM public.order_items oi
+      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(oi.composition_snapshot->'components', '[]'::jsonb)) AS comp
+      JOIN public.inventory_recipes r
+        ON r.tenant_id = p_tenant_id
+       AND r.target_type = 'variant'
+       AND public.mvp17_is_uuid(comp.value->>'variantId')
+       AND r.variant_id = (comp.value->>'variantId')::uuid
+      JOIN public.inventory_recipe_items ri
+        ON ri.recipe_id = r.id
+      WHERE oi.order_id = p_order_id
+        AND oi.tenant_id = p_tenant_id
+        AND oi.item_kind = 'combo'
+      GROUP BY ri.ingredient_id
+
+      UNION ALL
+
+      -- Combos: complementos dos componentes reais
+      SELECT
+        ri.ingredient_id,
+        SUM(oi.quantity::bigint * COALESCE((mod.value->>'quantity')::bigint, 1) * ri.quantity_milli)::bigint AS req_qty_milli
+      FROM public.order_items oi
+      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(oi.composition_snapshot->'components', '[]'::jsonb)) AS comp
+      CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(comp.value->'modifiers', '[]'::jsonb)) AS mod
+      JOIN public.inventory_recipes r
+        ON r.tenant_id = p_tenant_id
+       AND r.target_type = 'modifier_option'
+       AND public.mvp17_is_uuid(mod.value->>'optionId')
+       AND r.modifier_option_id = (mod.value->>'optionId')::uuid
+      JOIN public.inventory_recipe_items ri
+        ON ri.recipe_id = r.id
+      WHERE oi.order_id = p_order_id
+        AND oi.tenant_id = p_tenant_id
+        AND oi.item_kind = 'combo'
+      GROUP BY ri.ingredient_id
+    )
+    SELECT
+      req.ingredient_id,
+      SUM(req.req_qty_milli)::bigint AS total_qty_milli,
+      ing.name AS ingredient_name,
+      ing.unit AS ingredient_unit,
+      ing.unit_cost_cents
+    FROM required req
+    JOIN public.inventory_ingredients ing
+      ON ing.id = req.ingredient_id
+     AND ing.tenant_id = p_tenant_id
+    GROUP BY req.ingredient_id, ing.name, ing.unit, ing.unit_cost_cents
+    HAVING SUM(req.req_qty_milli) > 0
+    ORDER BY req.ingredient_id
+  LOOP
+    v_has_items := true;
+
+    INSERT INTO public.inventory_store_balances (
+      tenant_id, store_id, ingredient_id, current_qty_milli, min_qty_milli
+    ) VALUES (
+      p_tenant_id, p_store_id, v_row.ingredient_id, 0, 0
+    )
+    ON CONFLICT (store_id, ingredient_id) DO NOTHING;
+
+    SELECT * INTO v_bal
+    FROM public.inventory_store_balances
+    WHERE store_id = p_store_id
+      AND ingredient_id = v_row.ingredient_id
+    FOR UPDATE;
+
+    IF v_block_on_insufficient AND v_bal.current_qty_milli < v_row.total_qty_milli THEN
+      RAISE EXCEPTION 'insufficient_inventory:%', v_row.ingredient_name USING ERRCODE = 'P0001';
+    END IF;
+
+    v_new_qty := v_bal.current_qty_milli - v_row.total_qty_milli;
+    v_unit_factor := public.inventory_unit_factor_milli(v_row.ingredient_unit);
+    v_item_cost_cents := ROUND((v_row.total_qty_milli::numeric * v_row.unit_cost_cents::numeric) / v_unit_factor::numeric)::bigint;
+    v_total_cost_cents := v_total_cost_cents + v_item_cost_cents;
+
+    UPDATE public.inventory_store_balances
+    SET current_qty_milli = v_new_qty, updated_at = now()
+    WHERE id = v_bal.id;
+
+    INSERT INTO public.inventory_movements (
+      tenant_id, store_id, ingredient_id, movement_type,
+      qty_delta_milli, balance_after_milli, unit_cost_cents, total_cost_cents,
+      reason, order_id, actor_user_id
+    ) VALUES (
+      p_tenant_id, p_store_id, v_row.ingredient_id, 'order_consumption',
+      -v_row.total_qty_milli, v_new_qty, v_row.unit_cost_cents, v_item_cost_cents,
+      'Baixa automática por confirmação do pedido', p_order_id, p_actor_id
+    );
+
+    v_snapshot := v_snapshot || pg_catalog.jsonb_build_array(
+      pg_catalog.jsonb_build_object(
+        'ingredientId', v_row.ingredient_id,
+        'ingredientName', v_row.ingredient_name,
+        'unit', v_row.ingredient_unit,
+        'quantityMilli', v_row.total_qty_milli,
+        'unitCostCents', v_row.unit_cost_cents,
+        'totalCostCents', v_item_cost_cents
+      )
+    );
+  END LOOP;
+
+  IF v_has_items THEN
+    INSERT INTO public.order_inventory_consumptions (
+      tenant_id, store_id, order_id, status, consumed_at, snapshot_json, total_cost_cents
+    ) VALUES (
+      p_tenant_id, p_store_id, p_order_id, 'consumed', now(), v_snapshot, v_total_cost_cents
+    );
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.apply_order_inventory_consumption(uuid, uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.apply_order_inventory_consumption(uuid, uuid, uuid, uuid) TO service_role;

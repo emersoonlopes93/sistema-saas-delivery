@@ -45,6 +45,13 @@ export interface KdsOrderItem {
   quantity: number;
   notes: string | null;
   modifiers: KdsOrderItemModifier[];
+  itemKind?: 'simple' | 'combo';
+  comboComponents?: Array<{
+    groupName: string;
+    productName: string;
+    variantName: string;
+    modifiers: Array<{ groupName: string; optionName: string; quantity: number }>;
+  }>;
 }
 
 export interface KdsOrderStatusHistoryEntry {
