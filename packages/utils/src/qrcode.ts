@@ -14,7 +14,7 @@ export async function generateQrCodeSvg(
   return QRCode.toString(text, {
     type: 'svg',
     errorCorrectionLevel: 'M',
-    margin: 2,
+    margin: 4,
     width: options?.width ?? 240,
     color: {
       dark: safeDark,
@@ -36,7 +36,7 @@ export async function generateQrCodeDataUrl(
 
   return QRCode.toDataURL(text, {
     errorCorrectionLevel: 'M',
-    margin: 2,
+    margin: 4,
     width: options?.width ?? 320,
     color: {
       dark: safeDark,

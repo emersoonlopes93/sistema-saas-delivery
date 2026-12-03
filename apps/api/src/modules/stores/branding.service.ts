@@ -362,6 +362,15 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private isBrandingCasConflict(err: { message?: string } | null | undefined): boolean {
+    const msg = String(err?.message || '');
+    return (
+      msg.includes('branding_version_conflict') ||
+      msg.includes('branding_logo_conflict') ||
+      msg.includes('branding_app_icon_conflict')
+    );
+  }
+
   async uploadAsset(
     tenantId: string,
     storeId: string,
@@ -370,95 +379,119 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
     file?: { buffer?: Buffer; originalname?: string; mimetype?: string },
   ) {
     const sanitized = await decodeAndSanitizeBrandingImage(slot, file);
+    const maxAttempts = 4;
 
-    const { data: current, error: currentErr } = await this.db
-      .from('store_branding')
-      .select('app_icon_path, background_color, surface_color, primary_color')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .maybeSingle();
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const { data: current, error: currentErr } = await this.db
+        .from('store_branding')
+        .select('app_icon_path, updated_at, background_color, surface_color, primary_color')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .maybeSingle();
 
-    if (currentErr) {
-      throw new InternalServerErrorException('Erro ao consultar branding da loja.');
-    }
-
-    const fileId = randomUUID();
-    const objectPath = `${tenantId}/${storeId}/${slot}/${fileId}.${sanitized.ext}`;
-    const shouldGeneratePwa = slot === 'app_icon' || (slot === 'logo' && !current?.app_icon_path);
-
-    let pwaUploads: Array<{ key: '192' | '512' | 'maskable' | 'apple'; path: string; buffer: Buffer }> = [];
-    let pwaPathsMap: Record<'192' | '512' | 'maskable' | 'apple', string> | null = null;
-    if (shouldGeneratePwa) {
-      const generated = await generatePwaIconVariants(sanitized.buffer, {
-        backgroundColor: current?.surface_color || current?.background_color || DEFAULT_STORE_BRANDING_COLORS.surfaceColor,
-        primaryColor: current?.primary_color || DEFAULT_STORE_BRANDING_COLORS.primaryColor,
-      });
-      pwaPathsMap = {
-        '192': `${tenantId}/${storeId}/pwa/${fileId}-192.png`,
-        '512': `${tenantId}/${storeId}/pwa/${fileId}-512.png`,
-        maskable: `${tenantId}/${storeId}/pwa/${fileId}-maskable.png`,
-        apple: `${tenantId}/${storeId}/pwa/${fileId}-apple.png`,
-      };
-      pwaUploads = [
-        { key: '192', path: pwaPathsMap['192'], buffer: generated['192'] },
-        { key: '512', path: pwaPathsMap['512'], buffer: generated['512'] },
-        { key: 'maskable', path: pwaPathsMap.maskable, buffer: generated.maskable },
-        { key: 'apple', path: pwaPathsMap.apple, buffer: generated.apple },
-      ];
-    }
-
-    const stagedPaths = [objectPath, ...pwaUploads.map((p) => p.path)];
-    await this.enqueuePendingCleanup(tenantId, storeId, stagedPaths, 10 * 60_000);
-
-    const bucket = this.db.storage.from(BRANDING_BUCKET);
-    const uploadedPaths: string[] = [];
-
-    try {
-      const { error: uploadError } = await bucket.upload(objectPath, sanitized.buffer, {
-        contentType: sanitized.mimeType,
-        cacheControl: '31536000',
-        upsert: false,
-      });
-      if (uploadError) {
-        throw new InternalServerErrorException('Não foi possível armazenar a imagem enviada.');
+      if (currentErr) {
+        throw new InternalServerErrorException('Erro ao consultar branding da loja.');
       }
-      uploadedPaths.push(objectPath);
 
-      for (const variant of pwaUploads) {
-        const { error: varErr } = await bucket.upload(variant.path, variant.buffer, {
-          contentType: 'image/png',
+      const fileId = randomUUID();
+      const objectPath = `${tenantId}/${storeId}/${slot}/${fileId}.${sanitized.ext}`;
+      const shouldGeneratePwa = slot === 'app_icon' || (slot === 'logo' && !current?.app_icon_path);
+
+      let pwaUploads: Array<{ key: '192' | '512' | 'maskable' | 'apple'; path: string; buffer: Buffer }> = [];
+      let pwaPathsMap: Record<'192' | '512' | 'maskable' | 'apple', string> | null = null;
+      if (shouldGeneratePwa) {
+        const generated = await generatePwaIconVariants(sanitized.buffer, {
+          backgroundColor: current?.surface_color || current?.background_color || DEFAULT_STORE_BRANDING_COLORS.surfaceColor,
+          primaryColor: current?.primary_color || DEFAULT_STORE_BRANDING_COLORS.primaryColor,
+        });
+        pwaPathsMap = {
+          '192': `${tenantId}/${storeId}/pwa/${fileId}-192.png`,
+          '512': `${tenantId}/${storeId}/pwa/${fileId}-512.png`,
+          maskable: `${tenantId}/${storeId}/pwa/${fileId}-maskable.png`,
+          apple: `${tenantId}/${storeId}/pwa/${fileId}-apple.png`,
+        };
+        pwaUploads = [
+          { key: '192', path: pwaPathsMap['192'], buffer: generated['192'] },
+          { key: '512', path: pwaPathsMap['512'], buffer: generated['512'] },
+          { key: 'maskable', path: pwaPathsMap.maskable, buffer: generated.maskable },
+          { key: 'apple', path: pwaPathsMap.apple, buffer: generated.apple },
+        ];
+      }
+
+      const stagedPaths = [objectPath, ...pwaUploads.map((p) => p.path)];
+      await this.enqueuePendingCleanup(tenantId, storeId, stagedPaths, 10 * 60_000);
+
+      const bucket = this.db.storage.from(BRANDING_BUCKET);
+      const uploadedPaths: string[] = [];
+      let casConflict = false;
+
+      try {
+        const { error: uploadError } = await bucket.upload(objectPath, sanitized.buffer, {
+          contentType: sanitized.mimeType,
           cacheControl: '31536000',
           upsert: false,
         });
-        if (varErr) {
-          throw new InternalServerErrorException('Não foi possível gerar e armazenar os ícones PWA da loja.');
+        if (uploadError) {
+          throw new InternalServerErrorException('Não foi possível armazenar a imagem enviada.');
         }
-        uploadedPaths.push(variant.path);
-      }
+        uploadedPaths.push(objectPath);
 
-      const { data: rpcRes, error: saveErr } = await this.db.rpc('set_store_branding_asset_atomic', {
-        p_tenant_id: tenantId,
-        p_store_id: storeId,
-        p_actor_user_id: actorUserId,
-        p_slot: slot,
-        p_object_path: objectPath,
-        p_app_icon_mime: slot === 'app_icon' ? sanitized.mimeType : null,
-        p_pwa_paths: pwaPathsMap,
-      });
+        for (const variant of pwaUploads) {
+          const { error: varErr } = await bucket.upload(variant.path, variant.buffer, {
+            contentType: 'image/png',
+            cacheControl: '31536000',
+            upsert: false,
+          });
+          if (varErr) {
+            throw new InternalServerErrorException('Não foi possível gerar e armazenar os ícones PWA da loja.');
+          }
+          uploadedPaths.push(variant.path);
+        }
 
-      if (saveErr) {
-        throw new InternalServerErrorException('Não foi possível vincular a imagem ao estabelecimento.');
-      }
+        const { data: rpcRes, error: saveErr } = await this.db.rpc('set_store_branding_asset_cas', {
+          p_tenant_id: tenantId,
+          p_store_id: storeId,
+          p_actor_user_id: actorUserId,
+          p_slot: slot,
+          p_object_path: objectPath,
+          p_app_icon_mime: slot === 'app_icon' ? sanitized.mimeType : null,
+          p_pwa_paths: pwaPathsMap,
+          p_check_updated_at: slot === 'logo',
+          p_expected_updated_at: slot === 'logo' ? (current?.updated_at ?? null) : null,
+          p_check_logo_path: false,
+          p_expected_logo_path: null,
+          p_check_app_icon_path: slot === 'logo',
+          p_expected_app_icon_path: slot === 'logo' ? (current?.app_icon_path ?? null) : null,
+          p_pwa_only: false,
+        });
 
-      const obsoletePaths: string[] = Array.isArray(rpcRes?.obsoletePaths) ? rpcRes.obsoletePaths : [];
-      for (const oldPath of obsoletePaths) {
-        await this.tryCleanupObject(tenantId, storeId, oldPath);
+        if (saveErr) {
+          if (this.isBrandingCasConflict(saveErr)) {
+            casConflict = true;
+            for (const p of uploadedPaths) {
+              await this.tryCleanupObject(tenantId, storeId, p);
+            }
+            if (attempt === maxAttempts) {
+              throw new ConflictException('A identidade visual foi alterada simultaneamente. Tente enviar a imagem novamente.');
+            }
+            continue;
+          }
+          throw new InternalServerErrorException('Não foi possível vincular a imagem ao estabelecimento.');
+        }
+
+        const obsoletePaths: string[] = Array.isArray(rpcRes?.obsoletePaths) ? rpcRes.obsoletePaths : [];
+        for (const oldPath of obsoletePaths) {
+          await this.tryCleanupObject(tenantId, storeId, oldPath);
+        }
+        break;
+      } catch (err) {
+        if (!casConflict) {
+          for (const p of uploadedPaths) {
+            await this.tryCleanupObject(tenantId, storeId, p);
+          }
+        }
+        throw err;
       }
-    } catch (err) {
-      for (const p of uploadedPaths) {
-        await this.tryCleanupObject(tenantId, storeId, p);
-      }
-      throw err;
     }
 
     await this.db
@@ -476,6 +509,56 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
     return this.getStoreIdentityAndBrandingByIds(tenantId, storeId);
   }
 
+  private async generateAndUploadPwaFromLogoPath(
+    tenantId: string,
+    storeId: string,
+    logoPath: string,
+    surfaceColor: string,
+    primaryColor: string,
+  ): Promise<{
+    pwaPathsMap: Record<'192' | '512' | 'maskable' | 'apple', string>;
+    uploadedPaths: string[];
+  }> {
+    const bucket = this.db.storage.from(BRANDING_BUCKET);
+    const { data: logoBlob, error: dlErr } = await bucket.download(logoPath);
+    if (dlErr || !logoBlob) {
+      throw new InternalServerErrorException('Não foi possível regenerar os ícones PWA a partir do logotipo principal.');
+    }
+    const logoBuffer = Buffer.from(await logoBlob.arrayBuffer());
+    const generated = await generatePwaIconVariants(logoBuffer, {
+      backgroundColor: surfaceColor,
+      primaryColor,
+    });
+    const fileId = randomUUID();
+    const pwaPathsMap = {
+      '192': `${tenantId}/${storeId}/pwa/${fileId}-192.png`,
+      '512': `${tenantId}/${storeId}/pwa/${fileId}-512.png`,
+      maskable: `${tenantId}/${storeId}/pwa/${fileId}-maskable.png`,
+      apple: `${tenantId}/${storeId}/pwa/${fileId}-apple.png`,
+    };
+    await this.enqueuePendingCleanup(tenantId, storeId, Object.values(pwaPathsMap), 10 * 60_000);
+    const uploadedPaths: string[] = [];
+    try {
+      for (const [key, variantPath] of Object.entries(pwaPathsMap) as Array<['192' | '512' | 'maskable' | 'apple', string]>) {
+        const { error: varErr } = await bucket.upload(variantPath, generated[key], {
+          contentType: 'image/png',
+          cacheControl: '31536000',
+          upsert: false,
+        });
+        if (varErr) {
+          throw new InternalServerErrorException('Não foi possível salvar os ícones PWA derivados do logotipo.');
+        }
+        uploadedPaths.push(variantPath);
+      }
+    } catch (err) {
+      for (const p of uploadedPaths) {
+        await this.tryCleanupObject(tenantId, storeId, p);
+      }
+      throw err;
+    }
+    return { pwaPathsMap, uploadedPaths };
+  }
+
   async removeAsset(
     tenantId: string,
     storeId: string,
@@ -483,44 +566,99 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
     slot: BrandingAssetSlot,
   ) {
     const column = SLOT_COLUMN_MAP[slot];
-    const { data: current, error: currentErr } = await this.db
-      .from('store_branding')
-      .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .maybeSingle();
+    const maxAttempts = 4;
+    let expectedTargetObjectPath: string | null = null;
 
-    if (currentErr) {
-      throw new InternalServerErrorException('Erro ao consultar branding da loja.');
-    }
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const { data: current, error: currentErr } = await this.db
+        .from('store_branding')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .maybeSingle();
 
-    if (!current || !current[column]) {
-      return this.getStoreIdentityAndBrandingByIds(tenantId, storeId);
-    }
+      if (currentErr) {
+        throw new InternalServerErrorException('Erro ao consultar branding da loja.');
+      }
 
-    const shouldClearPwa =
-      (slot === 'app_icon' && !current.logo_path) ||
-      (slot === 'logo' && !current.app_icon_path);
+      if (!current || !current[column]) {
+        return this.getStoreIdentityAndBrandingByIds(tenantId, storeId);
+      }
 
-    const { data: rpcRes, error: rpcErr } = await this.db.rpc('set_store_branding_asset_atomic', {
-      p_tenant_id: tenantId,
-      p_store_id: storeId,
-      p_actor_user_id: actorUserId,
-      p_slot: slot,
-      p_object_path: null,
-      p_app_icon_mime: null,
-      p_pwa_paths: shouldClearPwa
+      const currentTargetPath = String(current[column]);
+      if (expectedTargetObjectPath === null) {
+        expectedTargetObjectPath = currentTargetPath;
+      } else if (currentTargetPath !== expectedTargetObjectPath) {
+        throw new ConflictException(
+          'A imagem selecionada foi substituída simultaneamente. Recarregue a página antes de remover.',
+        );
+      }
+
+      const shouldClearPwa =
+        (slot === 'app_icon' && !current.logo_path) ||
+        (slot === 'logo' && !current.app_icon_path);
+      const shouldRegeneratePwaFromLogo =
+        slot === 'app_icon' &&
+        typeof current.logo_path === 'string' &&
+        current.logo_path.startsWith(`${tenantId}/${storeId}/`);
+
+      const sourceLogoPath = shouldRegeneratePwaFromLogo ? String(current.logo_path) : null;
+      const sourceSurface =
+        current.surface_color || current.background_color || DEFAULT_STORE_BRANDING_COLORS.surfaceColor;
+      const sourcePrimary = current.primary_color || DEFAULT_STORE_BRANDING_COLORS.primaryColor;
+
+      let pwaPathsMap: Record<'192' | '512' | 'maskable' | 'apple', string> | null = shouldClearPwa
         ? { '192': '', '512': '', maskable: '', apple: '' }
-        : null,
-    });
+        : null;
+      let regeneratedUploadedPaths: string[] = [];
 
-    if (rpcErr) {
-      throw new InternalServerErrorException('Não foi possível remover a imagem.');
-    }
+      if (shouldRegeneratePwaFromLogo && sourceLogoPath) {
+        const gen = await this.generateAndUploadPwaFromLogoPath(
+          tenantId,
+          storeId,
+          sourceLogoPath,
+          sourceSurface,
+          sourcePrimary,
+        );
+        pwaPathsMap = gen.pwaPathsMap;
+        regeneratedUploadedPaths = gen.uploadedPaths;
+      }
 
-    const obsoletePaths: string[] = Array.isArray(rpcRes?.obsoletePaths) ? rpcRes.obsoletePaths : [];
-    for (const oldPath of obsoletePaths) {
-      await this.tryCleanupObject(tenantId, storeId, oldPath);
+      const { data: rpcRes, error: rpcErr } = await this.db.rpc('set_store_branding_asset_cas', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_actor_user_id: actorUserId,
+        p_slot: slot,
+        p_object_path: null,
+        p_app_icon_mime: null,
+        p_pwa_paths: pwaPathsMap,
+        p_check_updated_at: true,
+        p_expected_updated_at: current.updated_at ?? null,
+        p_check_logo_path: true,
+        p_expected_logo_path: current.logo_path ?? null,
+        p_check_app_icon_path: true,
+        p_expected_app_icon_path: current.app_icon_path ?? null,
+        p_pwa_only: false,
+      });
+
+      if (rpcErr) {
+        for (const p of regeneratedUploadedPaths) {
+          await this.tryCleanupObject(tenantId, storeId, p);
+        }
+        if (this.isBrandingCasConflict(rpcErr)) {
+          if (attempt === maxAttempts) {
+            throw new ConflictException('A identidade visual foi alterada simultaneamente. Tente remover a imagem novamente.');
+          }
+          continue;
+        }
+        throw new InternalServerErrorException('Não foi possível remover a imagem.');
+      }
+
+      const obsoletePaths: string[] = Array.isArray(rpcRes?.obsoletePaths) ? rpcRes.obsoletePaths : [];
+      for (const oldPath of obsoletePaths) {
+        await this.tryCleanupObject(tenantId, storeId, oldPath);
+      }
+      break;
     }
 
     await this.db

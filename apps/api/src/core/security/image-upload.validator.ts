@@ -129,11 +129,16 @@ export function validateBrandingImageUpload(
     throw new BadRequestException(`${rule.label}: arquivo de imagem obrigatório.`);
   }
   if (file.buffer.length > rule.maxBytes) {
-    const mb = Math.round(rule.maxBytes / (1024 * 1024));
-    throw new BadRequestException(`${rule.label}: tamanho máximo permitido é ${mb} MB.`);
+    const mb = (rule.maxBytes / (1024 * 1024)).toFixed(0);
+    const actualMb = (file.buffer.length / (1024 * 1024)).toFixed(2);
+    throw new BadRequestException(
+      `${rule.label}: arquivo com ${actualMb} MB excede o limite máximo de ${mb} MB.`,
+    );
   }
   if (hasExecutableOrMarkupSignature(file.buffer)) {
-    throw new BadRequestException(`${rule.label}: conteúdo não permitido. Envie apenas PNG, JPEG ou WebP.`);
+    throw new BadRequestException(
+      `${rule.label}: conteúdo não permitido (SVG, HTML ou executáveis são bloqueados). Envie apenas PNG, JPEG ou WebP.`,
+    );
   }
 
   const ext = String(file.originalname || '')
@@ -141,6 +146,14 @@ export function validateBrandingImageUpload(
     .split('.')
     .pop();
   const mime = String(file.mimetype || '').toLowerCase();
+
+  const supportedExt = ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp';
+  const supportedMime = mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp';
+  if (!supportedExt || !supportedMime) {
+    throw new BadRequestException(
+      `${rule.label}: formato inválido (.${ext || 'desconhecido'} / ${mime || 'sem MIME'}). Envie apenas PNG, JPEG ou WebP.`,
+    );
+  }
 
   const isPng =
     ext === 'png' &&
@@ -160,7 +173,9 @@ export function validateBrandingImageUpload(
     file.buffer.subarray(8, 12).toString('ascii') === 'WEBP';
 
   if (!isPng && !isJpeg && !isWebp) {
-    throw new BadRequestException(`${rule.label}: use uma imagem PNG, JPEG ou WebP válida.`);
+    throw new BadRequestException(
+      `${rule.label}: tipo MIME ou assinatura do arquivo divergente (extensão .${ext}, MIME ${mime}).`,
+    );
   }
 
   const dimensions = isPng
@@ -170,7 +185,9 @@ export function validateBrandingImageUpload(
       : parseWebpDimensions(file.buffer);
 
   if (!dimensions || dimensions.width <= 0 || dimensions.height <= 0) {
-    throw new BadRequestException(`${rule.label}: não foi possível ler as dimensões reais da imagem.`);
+    throw new BadRequestException(
+      `${rule.label}: arquivo corrompido ou truncado (não foi possível ler as dimensões reais).`,
+    );
   }
   if (
     dimensions.width > MAX_DIMENSION ||
