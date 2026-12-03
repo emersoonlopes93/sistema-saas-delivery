@@ -1,8 +1,7 @@
 # MVP-17 — Catálogo e Conversão Avançada
 
-> **Estado:** em implementação local (branch `feat/mvp17-catalog-conversion`, baseline `main@31ef2a64`, árvore `2039fd4c`).
-> Nada deste documento significa banco implantado, aplicação publicada, homologação ou ativação comercial.
-> As seções de evidências e relatório final serão preenchidas na Fase 6 apenas com resultados reais.
+> **Estado:** **implementado e validado localmente na branch `feat/mvp17-catalog-conversion`** (`56` migrations locais · baseline remoto em Cloud DEV `zuysaglsyixtxszmrlex` preservado em `55/55`; base `main@31ef2a64`, árvore `2039fd4c`, último SHA funcional homologado `ba3365fd`).
+> **Atenção:** este documento descreve **código implementado e validado em ambiente local descartável**. Não significa banco implantado no DEV/Produção, aplicação publicada, homologação humana/externa ou ativação comercial. Os 4 gates do `AGENTS.md` seguem independentes e pendentes de autorização explícita.
 
 ## 1. Fase 1 — Inventário confirmado
 
@@ -111,4 +110,60 @@ Desconto do combo já está incorporado ao preço comercial; cupons gerais usam 
 3. ✅ Checkout, snapshots, estoque, locks fantasma, KDS, impressão, histórico, recompra e bloqueio PDV (`84f3995b`).
 4. ✅ Recomendações, upsell/cross-sell, conversão no carrinho, telemetria pseudônima, atribuição e indicadores (`b91a8c1d`).
 5. ✅ Merchant Web (modais em todo o catálogo, `/catalog/combos`, `/catalog/showcases`, etiquetas, `/marketing/conversion`, leitores em Pedidos/KDS — `9d49877d`) e Storefront (vitrines, etiquetas, configurador de combos com cotação ao vivo, recomendações/incentivos com consentimento explícito, telemetria fail-safe, rastreio público e recompra de combo).
-6. Testes consolidados, PostgreSQL 17.11 (instalação limpa e upgrade #55→#56), documentação final e Draft PR.
+6. ✅ Testes consolidados, validação em PostgreSQL 17.11 descartável (instalação limpa `0 → 56`, upgrade `#55 → #56` e regressões `#54`/`#55`), integração na CI e documentação oficial.
+
+## 5. Migration #56 — Metadados, compatibilidade e segurança
+
+- **Arquivo:** `supabase/migrations/20261203120000_mvp17_catalog_combos_showcases.sql`
+- **Formato e integridade:** **143.582 bytes**, terminação **LF** exclusiva (`2.843` linhas LF, `0` CRLF), SHA-256 `4c34f385b34d723037812c5a8f1cf4cebee66e68361dc77512d21a40333e0b78`.
+- **Caráter aditivo e zero-downtime:**
+  - Novas colunas em `catalog_products` (`product_kind`, `published_snapshot` via `catalog_combo_definitions`) e `order_items` (`item_kind`, `combo_version`, `composition_snapshot`, `composition_hash`) possuem valores padrão legados (`'simple'`), preservando integralmente pedidos e replays anteriores.
+  - **13 novas tabelas** criadas com isolamento por `tenant_id`, FKs compostas, **RLS habilitada**, `REVOKE ALL` para `PUBLIC`/`anon`/`authenticated` e `GRANT ALL` restrito a `service_role`: `catalog_combo_definitions`, `catalog_combo_groups`, `catalog_combo_group_items`, `catalog_combo_publications`, `catalog_showcases`, `catalog_showcase_items`, `catalog_showcase_stores`, `catalog_labels`, `catalog_product_labels`, `conversion_rules`, `conversion_rule_stores`, `conversion_events`, `conversion_order_attributions`.
+  - Triggers e RPCs SECURITY DEFINER com `SET search_path = ''` garantem segurança entre versões (`catalog_products_combo_guard`, `order_items_combo_guard`, `integration_mappings_combo_guard`), rejeição de combo como item simples, locks determinísticos com serialização de inserções/exclusões fantasma (`mvp17_lock_product_relation`, `mvp17_lock_modifier_group_relation`), expansão de estoque para `composition_snapshot->'components'` e deduplicação/atribuição por `UNIQUE (tenant_id, order_item_id)`.
+
+## 6. Evidências de validação (Fase 6 — após correções)
+
+Todas as execuções abaixo ocorreram em `C:\Projetos\Sistema-SaaS-MVP17` sem consultar nem modificar bancos ou ambientes remotos:
+
+- **Dependências e Build completo (`pnpm.cmd install --frozen-lockfile && pnpm.cmd -r run build`):** exit code `0` — todos os pacotes (`@saas/database`, `@saas/ui`, `@saas/utils`, `@saas/contracts`, `@saas/auth`, `@saas/permissions`, `@saas/tenant`) e aplicações (`apps/print-agent`, `apps/api`, `apps/storefront` `5/5` páginas, `apps/merchant-web` `66/66` páginas, `apps/platform-admin` `16/16` páginas) compilados com sucesso.
+- **Suíte offline consolidada (`pnpm.cmd test`):** exit code `0`:
+  - `@saas/utils`: `7/7` aprovados
+  - `@saas/contracts`: `100/100` aprovados
+  - `@saas/permissions`: `13/13` aprovados
+  - `apps/print-agent`: `4/4` aprovados
+  - `apps/api`: `441/441` aprovados
+  - Scripts raiz (`migration-gate.test.cjs` `7/7`, `check-env-docs.test.cjs` `3/3`, `backup-manifest.test.cjs` + `security-headers-sync.test.cjs` + `run-offline-tests.test.cjs` `8/8`)
+- **Telemetria do Storefront (`apps/storefront/src/lib/conversion-telemetry.test.ts`):** `2/2` aprovados (sessão 30 min, atribuição last-touch 24 h sem PII, falha de rede silenciosa sem bloquear checkout).
+- **Variáveis de ambiente (`node scripts/check-env-docs.cjs`):** `ENV_DOCS_CHECK_PASS files=5 dynamic_accesses=0` (nenhuma nova variável de ambiente adicionada pelo MVP-17).
+- **Auditoria limpa em PostgreSQL 17.11 descartável (`0 → 56` via `node scripts/db-security-audit.cjs --json`):** `DB_SECURITY_AUDIT_PASS PostgreSQL 17.11, 56 migrations` (`newFindings: []`, `rls_disabled_tables: 0`, `anon_table_privileges: 0`, `authenticated_without_rls: 0`, `security_definer_without_search_path: 0`, `views_without_security_invoker: 0`, `permissive_true_policies: 0`).
+- **Suíte funcional Migration #56 (`node scripts/mvp17-catalog-pg-test.cjs`):** `PASSED` — upgrade `#55 → #56`, compatibilidade retroativa, CAS/publicação, 4 modalidades de preço + `modifiers_included`, paridade SQL × `calculateCatalogPrice`, picks repetidos independentes, agendamento por fuso horário da loja, integridade transacional, bloqueio PDV/marketplace e vitrines/etiquetas.
+- **Suíte Fase 3 PG 17.11 (`node scripts/mvp17-phase3-pg-test.cjs`):** `PASSED` — cupons, fidelidade, locks de inserção/exclusão fantasma em 2 sessões concorrentes, baixa/reversão de estoque com fichas técnicas sem duplicar no produto pai, replays idempotentes e recompra com revalidação.
+- **Suíte Fase 4 PG 17.11 (`node scripts/mvp17-phase4-pg-test.cjs`):** `PASSED` — regras de upsell/cross-sell, co-compra em histórico real (`>= 2` pedidos válidos), atribuição *last-touch* sem dupla contagem, métricas P1 #5 (desconto proporcional sem subtração dupla de cashback, estorno parcial, janelas fechadas) e retenção de 90 dias.
+- **Regressões PostgreSQL 17.11:** `node scripts/mvp16d1-branding-cas-pg-test.cjs` (`MVP16D1_BRANDING_CAS_PG_TEST_PASS migrations=55`) e `node scripts/mvp16d-db-test.cjs` (`MVP16D_DB_TEST_PASS`) aprovadas; zero containers Docker remanescentes.
+
+## 7. Validação dos modais e UX no catálogo
+
+- **`packages/ui/src/modal-form.tsx`:** estendido para suportar larguras até `6xl`, rodapé customizável (`footer` / `hideFooter`) e confirmação de saída com alterações não salvas (`onBeforeClose`), mantendo padrão visual consistente nos modais do painel.
+- **Produtos em modal no Merchant Web (`catalog-view.tsx`, `ProductEditorModal`, `ProductEditor`):** criação (*"Novo produto"*) e edição (*"Editar produto"*) passam a abrir em modal sobre a listagem, preservando filtros, busca, paginação e rolagem; as rotas legadas `/catalog/products/new` e `/catalog/products/[id]/edit` continuam funcionando e abrem diretamente o fluxo em modal sem quebrar links antigos; gerenciamento de etiquetas comerciais em modal próprio.
+- **Combos, vitrines, etiquetas e conversão:**
+  - `/catalog/combos`: `ComboEditorModal` em 4 abas (Dados e preço, Grupos e itens, Agendamento e resumo comercial, Prévia comercial), modais de configuração de unidade e duplicação.
+  - `/catalog/showcases`: `ShowcaseEditorModal`, `LabelsManagerModal` e modal de pré-visualização da vitrine ao vivo.
+  - `/marketing/conversion`: `ConversionRuleModal`, aviso explícito de que receita atribuída não afirma causalidade incremental, métricas P1 #5 e alternância por unidade.
+- **Storefront (`ComboConfiguratorModal` e `ConversionRecommendations`):** configurador nativo em `<dialog className="sheet">`, escolha independente de complementos para picks repetidos, destaque explícito quando `modifiersIncluded = true`, cotação debounced autoritativa no servidor, economia exibida apenas quando `savingsCents > 0`, e recomendações não intrusivas com consentimento explícito e confirmação quando `replace` alterar compatibilidade de complementos.
+
+## 8. Decisões técnicas, riscos residuais e gates independentes
+
+- **Decisões e desvios justificados:**
+  - `resolve_combo_sale` em PostgreSQL foi definida como única fonte autoritativa para evitar divergências de arredondamento e estado concorrente entre NestJS e banco, mantendo paridade comprovada em teste com `calculateCatalogPrice`.
+  - Bloqueio explícito de combos no PDV (`PosService` + guard em SQL) enquanto o módulo de PDV não possuir configurador interativo de grupos/componentes — decisão documentada e segura para não vender combos sem composição.
+  - Combos proibidos em mapeamento automático de marketplaces (`combo_not_mappable`); pedidos externos que chegam com vínculo legado permanecem preservados como itens não associados.
+  - `scripts/mvp16d1-checkout-matrix-e2e.cjs` ajustado de `assert.equal(migFiles.length, 55)` para `>= 55` para não quebrar após a adição da Migration #56, e os 3 testes PG 17.11 do MVP-17 foram integrados a `.github/workflows/ci.yml`.
+- **Riscos residuais e limitações conhecidas:**
+  - Os testes E2E completos com navegador Playwright/GoTrue do `ci.yml` (`h6-ui-test.cjs`, `mvp16b-pwa-browser.cjs`, `mvp16d-storefront-e2e.cjs`, `mvp16d-gotrue-e2e.cjs`, `mvp16d1-branding-editor-e2e.cjs`, `mvp16d1-checkout-matrix-e2e.cjs`) rodarão integralmente na esteira remota da CI após a abertura da PR; localmente foram validados todos os builds Next.js, testes unitários/contrato/telemetria e as 6 auditorias/suítes em PostgreSQL 17.11 descartável.
+  - Não existem testes automatizados dedicados em DOM/Playwright exclusivos para os novos fluxos de combos/vitrines na UI nesta branch além do build estrito TypeScript/Next.js; a homologação visual interativa ponta a ponta fica como etapa recomendada após deploy controlado em DEV.
+  - A retenção de 90 dias (`cleanup_old_conversion_events`) está implementada em banco; sua execução recorrente em produção dependerá de agendamento operacional quando o recurso for promovido.
+- **Gates independentes (todos pendentes de autorização explícita):**
+  1. Revisão e merge da branch `feat/mvp17-catalog-conversion` na `main` (com CI verde).
+  2. Backup lógico novo testado por restauração + `scripts/migration-gate.cjs --target=dev` + autorização explícita para aplicar Migration `#56` no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`, atualmente `55/55`).
+  3. Deploy coordenado no Dokploy (`apps/api`) e Vercel (`merchant-web`, `storefront`, `platform-admin`).
+  4. Homologação humana/funcional em DEV e decisão comercial sobre uso pelos lojistas (sem alteração das flags financeiras/notificações existentes; zero novas flags ou segredos necessários no `.env`).
