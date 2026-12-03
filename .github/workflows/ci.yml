@@ -98,6 +98,9 @@ jobs:
       - name: Verify MVP-16D.1 Checkout Matrix (HTTP + PG 17.11 + Storefront + Playwright)
         run: node scripts/mvp16d1-checkout-matrix-e2e.cjs
 
+      - name: Verify MVP-17 Combos, Showcases, Upsell Replace & Attribution E2E (PG 17.11 + Playwright)
+        run: node scripts/mvp17-e2e.cjs
+
       - name: Upload MVP-16D.1 branding screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

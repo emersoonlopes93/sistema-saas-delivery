@@ -115,7 +115,7 @@ Desconto do combo já está incorporado ao preço comercial; cupons gerais usam 
 ## 5. Migration #56 — Metadados, compatibilidade e segurança
 
 - **Arquivo:** `supabase/migrations/20261203120000_mvp17_catalog_combos_showcases.sql`
-- **Formato e integridade:** **143.582 bytes**, terminação **LF** exclusiva (`2.843` linhas LF, `0` CRLF), SHA-256 `4c34f385b34d723037812c5a8f1cf4cebee66e68361dc77512d21a40333e0b78`.
+- **Formato e integridade:** **147.072 bytes**, terminação **LF** exclusiva (`2.917` linhas LF, `0` CRLF), SHA-256 `1276af4e85fc56f0e48510d6c30fac395ed62305654cff523468bf3092484d2e`.
 - **Caráter aditivo e zero-downtime:**
   - Novas colunas em `catalog_products` (`product_kind`, `published_snapshot` via `catalog_combo_definitions`) e `order_items` (`item_kind`, `combo_version`, `composition_snapshot`, `composition_hash`) possuem valores padrão legados (`'simple'`), preservando integralmente pedidos e replays anteriores.
   - **13 novas tabelas** criadas com isolamento por `tenant_id`, FKs compostas, **RLS habilitada**, `REVOKE ALL` para `PUBLIC`/`anon`/`authenticated` e `GRANT ALL` restrito a `service_role`: `catalog_combo_definitions`, `catalog_combo_groups`, `catalog_combo_group_items`, `catalog_combo_publications`, `catalog_showcases`, `catalog_showcase_items`, `catalog_showcase_stores`, `catalog_labels`, `catalog_product_labels`, `conversion_rules`, `conversion_rule_stores`, `conversion_events`, `conversion_order_attributions`.
@@ -131,7 +131,7 @@ Todas as execuções abaixo ocorreram em `C:\Projetos\Sistema-SaaS-MVP17` sem co
   - `@saas/contracts`: `100/100` aprovados
   - `@saas/permissions`: `13/13` aprovados
   - `apps/print-agent`: `4/4` aprovados
-  - `apps/api`: `441/441` aprovados
+  - `apps/api`: `445/445` aprovados (após hardening pré-PR: matriz de compatibilidade, degradação pré-#56, auth negativa de imagem de combo e eventos forjados)
   - Scripts raiz (`migration-gate.test.cjs` `7/7`, `check-env-docs.test.cjs` `3/3`, `backup-manifest.test.cjs` + `security-headers-sync.test.cjs` + `run-offline-tests.test.cjs` `8/8`)
 - **Telemetria do Storefront (`apps/storefront/src/lib/conversion-telemetry.test.ts`):** `2/2` aprovados (sessão 30 min, atribuição last-touch 24 h sem PII, falha de rede silenciosa sem bloquear checkout).
 - **Variáveis de ambiente (`node scripts/check-env-docs.cjs`):** `ENV_DOCS_CHECK_PASS files=5 dynamic_accesses=0` (nenhuma nova variável de ambiente adicionada pelo MVP-17).
@@ -140,6 +140,8 @@ Todas as execuções abaixo ocorreram em `C:\Projetos\Sistema-SaaS-MVP17` sem co
 - **Suíte Fase 3 PG 17.11 (`node scripts/mvp17-phase3-pg-test.cjs`):** `PASSED` — cupons, fidelidade, locks de inserção/exclusão fantasma em 2 sessões concorrentes, baixa/reversão de estoque com fichas técnicas sem duplicar no produto pai, replays idempotentes e recompra com revalidação.
 - **Suíte Fase 4 PG 17.11 (`node scripts/mvp17-phase4-pg-test.cjs`):** `PASSED` — regras de upsell/cross-sell, co-compra em histórico real (`>= 2` pedidos válidos), atribuição *last-touch* sem dupla contagem, métricas P1 #5 (desconto proporcional sem subtração dupla de cashback, estorno parcial, janelas fechadas) e retenção de 90 dias.
 - **Regressões PostgreSQL 17.11:** `node scripts/mvp16d1-branding-cas-pg-test.cjs` (`MVP16D1_BRANDING_CAS_PG_TEST_PASS migrations=55`) e `node scripts/mvp16d-db-test.cjs` (`MVP16D_DB_TEST_PASS`) aprovadas; zero containers Docker remanescentes.
+- **E2E completo em navegador (`node scripts/mvp17-e2e.cjs`):** `MVP17_PLAYWRIGHT_E2E_PASS orders=2 attributed_items=2` — PostgreSQL 17.11 + PostgREST `v12.2.3` + API NestJS + `merchant-web` + `storefront` em Chromium Playwright (preservação de filtros, modal de produto com guarda `A -> B -> A`, criação/composição/disponibilização/publicação de combo, etiquetas/vitrines, regras upsell `replace` + cross-sell `add`, mobile `390x844` + desktop `1280x800` sem overflow, checkout combo + substituição real sem duplicação + pedido convencional, rastreio, `/orders` e atribuição persistida em banco); integrado a `.github/workflows/ci.yml`.
+- **Hardening pré-PR consolidado:** negociação de capacidade `capabilities.conversion` no menu público para compatibilidade retroativa com `31ef2a64`, degradação graciosa pré-#56, substituição real `handleAcceptReplace` sem duplicação, separação entre `recommendation_click` / `recommendation_config_start` / `recommendation_accept` com `flushConversionTelemetry` antes do checkout, `acceptedItems` validado no servidor com retry único em `recordOrderAttributionSafe`, validação estrita em `ingestPublicEvents`, bloqueio de combos em `/catalog/products/:id/image` + rotas `/catalog/combos/:id/image` sob `CATALOG_COMMERCIAL_MANAGE`, `BrandingContextGuard` com `openingEpoch` (`A -> B -> A`) em todos os modais do catálogo/conversão, `IntersectionObserver` para impressões visuais, janela de pedidos estendida em `conversion_store_overview` e retenção de 365 dias para atribuições em `cleanup_old_conversion_events`.
 
 ## 7. Validação dos modais e UX no catálogo
 
@@ -159,8 +161,8 @@ Todas as execuções abaixo ocorreram em `C:\Projetos\Sistema-SaaS-MVP17` sem co
   - Combos proibidos em mapeamento automático de marketplaces (`combo_not_mappable`); pedidos externos que chegam com vínculo legado permanecem preservados como itens não associados.
   - `scripts/mvp16d1-checkout-matrix-e2e.cjs` ajustado de `assert.equal(migFiles.length, 55)` para `>= 55` para não quebrar após a adição da Migration #56, e os 3 testes PG 17.11 do MVP-17 foram integrados a `.github/workflows/ci.yml`.
 - **Riscos residuais e limitações conhecidas:**
-  - Os testes E2E completos com navegador Playwright/GoTrue do `ci.yml` (`h6-ui-test.cjs`, `mvp16b-pwa-browser.cjs`, `mvp16d-storefront-e2e.cjs`, `mvp16d-gotrue-e2e.cjs`, `mvp16d1-branding-editor-e2e.cjs`, `mvp16d1-checkout-matrix-e2e.cjs`) rodarão integralmente na esteira remota da CI após a abertura da PR; localmente foram validados todos os builds Next.js, testes unitários/contrato/telemetria e as 6 auditorias/suítes em PostgreSQL 17.11 descartável.
-  - Não existem testes automatizados dedicados em DOM/Playwright exclusivos para os novos fluxos de combos/vitrines na UI nesta branch além do build estrito TypeScript/Next.js; a homologação visual interativa ponta a ponta fica como etapa recomendada após deploy controlado em DEV.
+  - Os testes E2E completos com navegador Playwright/GoTrue do `ci.yml` (`h6-ui-test.cjs`, `mvp16b-pwa-browser.cjs`, `mvp16d-storefront-e2e.cjs`, `mvp16d-gotrue-e2e.cjs`, `mvp16d1-branding-editor-e2e.cjs`, `mvp16d1-checkout-matrix-e2e.cjs`) rodarão integralmente na esteira remota da CI após a abertura da PR; localmente foram validados todos os builds Next.js, testes unitários/contrato/telemetria, `scripts/mvp17-e2e.cjs` em Chromium Playwright e as 6 auditorias/suítes em PostgreSQL 17.11 descartável.
+  - A homologação visual humana em ambiente publicado DEV permanece como gate independente após revisão/CI/merge e promoção controlada da Migration #56.
   - A retenção de 90 dias (`cleanup_old_conversion_events`) está implementada em banco; sua execução recorrente em produção dependerá de agendamento operacional quando o recurso for promovido.
 - **Gates independentes (todos pendentes de autorização explícita):**
   1. Revisão e merge da branch `feat/mvp17-catalog-conversion` na `main` (com CI verde).

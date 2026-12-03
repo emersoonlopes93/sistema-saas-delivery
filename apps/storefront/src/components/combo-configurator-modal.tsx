@@ -133,12 +133,16 @@ export function ComboConfiguratorModal({
   open,
   productId,
   path,
+  initialQuantity = 1,
+  replaceNotice = null,
   onClose,
   onAddToCart,
 }: {
   open: boolean;
   productId: string | null;
   path: string;
+  initialQuantity?: number;
+  replaceNotice?: string | null;
   onClose: () => void;
   onAddToCart: (line: ComboCartLine) => void;
 }) {
@@ -182,7 +186,7 @@ export function ComboConfiguratorModal({
     setLoading(true);
     setLoadError('');
     setQuote(null);
-    setQty(1);
+    setQty(Math.max(1, Math.min(50, initialQuantity || 1)));
     fetch(`${path}/combos/${encodeURIComponent(productId)}`, { cache: 'no-store' })
       .then(async (res) => {
         if (!res.ok) {
@@ -341,6 +345,7 @@ export function ComboConfiguratorModal({
 
         {detail && !loading && (
           <>
+            {replaceNotice && <p className="rec-warn" role="status">{replaceNotice}</p>}
             {detail.imageUrl && (
               <div className="detail-image-wrap">
                 <img className="detail-image" src={detail.imageUrl} alt={detail.name} />

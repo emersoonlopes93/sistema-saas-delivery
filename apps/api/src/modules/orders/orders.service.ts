@@ -389,7 +389,7 @@ export class OrdersService {
     // Retrocompatível com visitantes da main anterior (fingerprint(input)), mantendo
     // vínculo explícito de identidade para consumidores autenticados e isolando o contexto de telemetria.
     const { conversion: conversionContext, ...fingerprintInput } = input as (CheckoutInput | AuthenticatedCheckoutInput) & {
-      conversion?: { sessionHash?: string; attributionToken?: string };
+      conversion?: { sessionHash?: string; attributionToken?: string; acceptedItems?: unknown[] };
     };
     const requestHash = authenticatedConsumer
       ? fingerprint({
@@ -720,6 +720,7 @@ export class OrdersService {
           String((data as any).id),
           conversionContext.sessionHash,
           conversionContext.attributionToken,
+          conversionContext.acceptedItems,
         );
       } catch {
         new Logger(OrdersService.name).warn(`conversion attribution skipped order=${String((data as any).id)}`);

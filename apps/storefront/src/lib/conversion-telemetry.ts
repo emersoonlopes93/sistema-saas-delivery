@@ -39,19 +39,16 @@ const sentKeys = new Set<string>();
 const pendingQueue: PendingPayload[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function generatePseudonymousHex(byteLength = 16): string {
+export function generatePseudonymousHex(byteLength = 16): string | null {
   try {
-    const bytes = new Uint8Array(byteLength);
-    if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
-      globalThis.crypto.getRandomValues(bytes);
-    } else {
-      for (let i = 0; i < byteLength; i++) {
-        bytes[i] = Math.floor(Math.random() * 256);
-      }
+    if (typeof globalThis.crypto === 'undefined' || typeof globalThis.crypto.getRandomValues !== 'function') {
+      return null;
     }
+    const bytes = new Uint8Array(byteLength);
+    globalThis.crypto.getRandomValues(bytes);
     return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   } catch {
-    return `${Date.now().toString(16).padStart(16, '0')}0123456789abcdef`;
+    return null;
   }
 }
 
@@ -76,8 +73,8 @@ function safeWriteStorage(key: string, value: string): void {
 export function resolveSessionState(
   existing: SessionRecord | null,
   nowMs = Date.now(),
-  gen: () => string = () => generatePseudonymousHex(16),
-): SessionRecord {
+  gen: () => string | null = () => generatePseudonymousHex(16),
+): SessionRecord | null {
   if (
     existing &&
     typeof existing.id === 'string' &&
@@ -87,14 +84,16 @@ export function resolveSessionState(
   ) {
     return { id: existing.id, lastActivityAt: nowMs };
   }
-  return { id: gen(), lastActivityAt: nowMs };
+  const generated = gen();
+  if (!generated || !/^[a-f0-9]{16,64}$/.test(generated)) return null;
+  return { id: generated, lastActivityAt: nowMs };
 }
 
 export function resolveAttributionState(
   existing: AttributionRecord | null,
   nowMs = Date.now(),
   createNew = false,
-  gen: () => string = () => generatePseudonymousHex(16),
+  gen: () => string | null = () => generatePseudonymousHex(16),
 ): AttributionRecord | null {
   if (
     existing &&
@@ -106,7 +105,9 @@ export function resolveAttributionState(
     return existing;
   }
   if (!createNew) return null;
-  return { token: gen(), expiresAt: nowMs + ATTRIBUTION_TTL_MS };
+  const generated = gen();
+  if (!generated || !/^[a-f0-9]{16,64}$/.test(generated)) return null;
+  return { token: generated, expiresAt: nowMs + ATTRIBUTION_TTL_MS };
 }
 
 function sessionStorageKey(tenantSlug: string, storeSlug: string) {
@@ -117,7 +118,7 @@ function attrStorageKey(tenantSlug: string, storeSlug: string) {
   return `conv_attr:${tenantSlug}:${storeSlug}`;
 }
 
-export function getOrTouchSessionHash(tenantSlug: string, storeSlug: string, nowMs = Date.now()): string {
+export function getOrTouchSessionHash(tenantSlug: string, storeSlug: string, nowMs = Date.now()): string | null {
   const key = sessionStorageKey(tenantSlug, storeSlug);
   let parsed: SessionRecord | null = memorySessions.get(key) ?? null;
   const raw = safeReadStorage(key);
@@ -129,6 +130,10 @@ export function getOrTouchSessionHash(tenantSlug: string, storeSlug: string, now
     }
   }
   const next = resolveSessionState(parsed, nowMs);
+  if (!next) {
+    memorySessions.delete(key);
+    return null;
+  }
   memorySessions.set(key, next);
   safeWriteStorage(key, JSON.stringify(next));
   return next.id;
@@ -160,10 +165,21 @@ export function getActiveAttributionToken(
   return next.token;
 }
 
+export interface CheckoutAcceptedItemInput {
+  productId: string;
+  variantId?: string;
+  itemKind: 'simple' | 'combo';
+  sourceKind: 'manual_rule' | 'co_purchase';
+  ruleId?: string | null;
+  placement: 'product_detail' | 'post_add' | 'cart';
+  acceptEventKey?: string;
+}
+
 export function getCheckoutConversionContext(
   tenantSlug: string,
   storeSlug: string,
-): { sessionHash?: string; attributionToken?: string } | undefined {
+  acceptedItems?: CheckoutAcceptedItemInput[],
+): { sessionHash?: string; attributionToken?: string; acceptedItems?: CheckoutAcceptedItemInput[] } | undefined {
   try {
     const sessionHash = getOrTouchSessionHash(tenantSlug, storeSlug);
     const attributionToken = getActiveAttributionToken(tenantSlug, storeSlug, false);
@@ -171,6 +187,9 @@ export function getCheckoutConversionContext(
     return {
       ...(sessionHash ? { sessionHash } : {}),
       ...(attributionToken ? { attributionToken } : {}),
+      ...(attributionToken && acceptedItems && acceptedItems.length > 0
+        ? { acceptedItems: acceptedItems.slice(0, 30) }
+        : {}),
     };
   } catch {
     return undefined;
@@ -211,6 +230,7 @@ export function trackConversionEvent(
 ): void {
   try {
     const sessionHash = getOrTouchSessionHash(tenantSlug, storeSlug);
+    if (!sessionHash) return;
     const dedupeKey = `${tenantSlug}:${storeSlug}:${sessionHash}:${event.eventKey}`;
     if (sentKeys.has(dedupeKey)) return;
     if (sentKeys.size >= MAX_DEDUPE_CACHE) sentKeys.clear();
@@ -219,6 +239,7 @@ export function trackConversionEvent(
     const needsAttrToken =
       event.eventType === 'recommendation_impression' ||
       event.eventType === 'recommendation_click' ||
+      event.eventType === 'recommendation_config_start' ||
       event.eventType === 'recommendation_accept' ||
       event.eventType === 'checkout_start';
     const attributionToken = getActiveAttributionToken(
@@ -226,6 +247,7 @@ export function trackConversionEvent(
       storeSlug,
       event.eventType === 'recommendation_accept',
     );
+    if (event.eventType === 'recommendation_accept' && !attributionToken) return;
 
     pendingQueue.push({
       apiBasePath,
@@ -236,7 +258,7 @@ export function trackConversionEvent(
       },
     });
 
-    if (pendingQueue.length >= MAX_BATCH) {
+    if (pendingQueue.length >= MAX_BATCH || event.eventType === 'recommendation_accept') {
       if (flushTimer) {
         clearTimeout(flushTimer);
         flushTimer = null;

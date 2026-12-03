@@ -10,14 +10,6 @@ export const pseudonymousHexSchema = z
   .trim()
   .regex(/^[a-f0-9]{16,64}$/, 'Identificador pseudônimo inválido');
 
-export const checkoutConversionContextSchema = z
-  .object({
-    sessionHash: pseudonymousHexSchema.optional(),
-    attributionToken: pseudonymousHexSchema.optional(),
-  })
-  .strict();
-export type CheckoutConversionContext = z.infer<typeof checkoutConversionContextSchema>;
-
 export const CONVERSION_RULE_KINDS = ['upsell', 'cross_sell'] as const;
 export const conversionRuleKindSchema = z.enum(CONVERSION_RULE_KINDS);
 export type ConversionRuleKind = z.infer<typeof conversionRuleKindSchema>;
@@ -25,6 +17,28 @@ export type ConversionRuleKind = z.infer<typeof conversionRuleKindSchema>;
 export const CONVERSION_PLACEMENTS = ['product_detail', 'post_add', 'cart'] as const;
 export const conversionPlacementSchema = z.enum(CONVERSION_PLACEMENTS);
 export type ConversionPlacement = z.infer<typeof conversionPlacementSchema>;
+
+export const checkoutAcceptedConversionItemSchema = z
+  .object({
+    productId: uuid,
+    variantId: uuid.optional(),
+    itemKind: z.enum(['simple', 'combo']),
+    sourceKind: z.enum(['manual_rule', 'co_purchase']),
+    ruleId: uuid.nullable().optional(),
+    placement: conversionPlacementSchema,
+    acceptEventKey: z.string().trim().min(8).max(160).optional(),
+  })
+  .strict();
+export type CheckoutAcceptedConversionItem = z.infer<typeof checkoutAcceptedConversionItemSchema>;
+
+export const checkoutConversionContextSchema = z
+  .object({
+    sessionHash: pseudonymousHexSchema.optional(),
+    attributionToken: pseudonymousHexSchema.optional(),
+    acceptedItems: z.array(checkoutAcceptedConversionItemSchema).max(30).optional(),
+  })
+  .strict();
+export type CheckoutConversionContext = z.infer<typeof checkoutConversionContextSchema>;
 
 export const CONVERSION_RULE_STATUSES = ['draft', 'active', 'paused', 'archived'] as const;
 export const conversionRuleStatusSchema = z.enum(CONVERSION_RULE_STATUSES);
@@ -175,6 +189,7 @@ export const PUBLIC_CONVERSION_EVENT_TYPES = [
   'product_view',
   'recommendation_impression',
   'recommendation_click',
+  'recommendation_config_start',
   'recommendation_accept',
   'cart_add',
   'cart_remove',

@@ -44,8 +44,8 @@ export function ConversionRecommendations({
   deliveryZoneId?: string;
   couponCode?: string;
   title?: string;
-  onOpenProduct: (productId: string) => void;
-  onOpenCombo: (productId: string) => void;
+  onOpenProduct: (productId: string, rec?: ConversionRecommendationItem) => void;
+  onOpenCombo: (productId: string, rec?: ConversionRecommendationItem) => void;
   onAcceptDirectAdd: (item: ConversionRecommendationItem) => void;
   onAcceptReplace?: (item: ConversionRecommendationItem) => void;
 }) {
@@ -54,6 +54,8 @@ export function ConversionRecommendations({
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const [pendingConfirmId, setPendingConfirmId] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const containerRef = useRef<HTMLElement | null>(null);
+  const impressionRecordedRef = useRef<Set<string>>(new Set());
 
   const payloadKey = JSON.stringify({
     placement,
@@ -65,7 +67,7 @@ export function ConversionRecommendations({
     fulfillmentType,
     deliveryZoneId,
     couponCode,
-    dismissedIds,
+    dismissedProductIds: dismissedIds,
   });
 
   useEffect(() => {
@@ -84,18 +86,6 @@ export function ConversionRecommendations({
         if (seq !== seqRef.current || !data) return;
         setItems(data.items ?? []);
         setIncentives(data.incentives ?? []);
-        for (const rec of data.items ?? []) {
-          trackConversionEvent(path, tenantSlug, storeSlug, {
-            eventKey: `imp:${placement}:${rec.ruleId ?? 'co'}:${rec.productId}`,
-            eventType: 'recommendation_impression',
-            placement,
-            sourceKind: rec.sourceKind,
-            ...(rec.ruleId ? { ruleId: rec.ruleId } : {}),
-            productId: rec.productId,
-            variantId: rec.variantId,
-            itemKind: rec.productKind,
-          });
-        }
       })
       .catch(() => {
         // Recomendações fail-safe nunca bloqueiam o cardápio ou checkout
@@ -104,15 +94,50 @@ export function ConversionRecommendations({
     return () => controller.abort();
   }, [path, tenantSlug, storeSlug, placement, payloadKey]);
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || items.length === 0) return;
+    const recordVisible = () => {
+      for (const rec of items) {
+        const k = `imp:${placement}:${rec.ruleId ?? 'co'}:${rec.productId}`;
+        if (impressionRecordedRef.current.has(k)) continue;
+        impressionRecordedRef.current.add(k);
+        trackConversionEvent(path, tenantSlug, storeSlug, {
+          eventKey: k,
+          eventType: 'recommendation_impression',
+          placement,
+          sourceKind: rec.sourceKind,
+          ...(rec.ruleId ? { ruleId: rec.ruleId } : {}),
+          productId: rec.productId,
+          variantId: rec.variantId,
+          itemKind: rec.productKind,
+        });
+      }
+    };
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          recordVisible();
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [items, path, tenantSlug, storeSlug, placement]);
+
   function handleDismiss(pid: string) {
     setDismissedIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
     setItems((prev) => prev.filter((item) => item.productId !== pid));
     if (pendingConfirmId === pid) setPendingConfirmId(null);
   }
 
-  function recordClickAndAccept(item: ConversionRecommendationItem, accepted: boolean) {
+  function recordClick(item: ConversionRecommendationItem, configStarted: boolean) {
+    const ts = Date.now();
     trackConversionEvent(path, tenantSlug, storeSlug, {
-      eventKey: `clk:${placement}:${item.ruleId ?? 'co'}:${item.productId}:${Date.now()}`,
+      eventKey: `clk:${placement}:${item.ruleId ?? 'co'}:${item.productId}:${ts}`,
       eventType: 'recommendation_click',
       placement,
       sourceKind: item.sourceKind,
@@ -121,10 +146,10 @@ export function ConversionRecommendations({
       variantId: item.variantId,
       itemKind: item.productKind,
     });
-    if (accepted) {
+    if (configStarted) {
       trackConversionEvent(path, tenantSlug, storeSlug, {
-        eventKey: `acc:${placement}:${item.ruleId ?? 'co'}:${item.productId}:${Date.now()}`,
-        eventType: 'recommendation_accept',
+        eventKey: `cfg:${placement}:${item.ruleId ?? 'co'}:${item.productId}:${ts}`,
+        eventType: 'recommendation_config_start',
         placement,
         sourceKind: item.sourceKind,
         ...(item.ruleId ? { ruleId: item.ruleId } : {}),
@@ -138,39 +163,39 @@ export function ConversionRecommendations({
   function handleAction(item: ConversionRecommendationItem) {
     if (item.actionMode === 'replace' && onAcceptReplace) {
       if (item.productKind === 'combo') {
-        recordClickAndAccept(item, true);
-        onOpenCombo(item.productId);
+        recordClick(item, true);
+        onAcceptReplace(item);
         return;
       }
       if (item.modifierCompatibility.requiresConfirmation && pendingConfirmId !== item.productId) {
-        recordClickAndAccept(item, false);
+        recordClick(item, true);
         setPendingConfirmId(item.productId);
         return;
       }
-      recordClickAndAccept(item, true);
+      recordClick(item, item.requiresConfiguration);
       setPendingConfirmId(null);
       onAcceptReplace(item);
       return;
     }
 
     if (item.productKind === 'combo') {
-      recordClickAndAccept(item, true);
-      onOpenCombo(item.productId);
+      recordClick(item, true);
+      onOpenCombo(item.productId, item);
       return;
     }
     if (item.requiresConfiguration) {
-      recordClickAndAccept(item, true);
-      onOpenProduct(item.productId);
+      recordClick(item, true);
+      onOpenProduct(item.productId, item);
       return;
     }
-    recordClickAndAccept(item, true);
+    recordClick(item, false);
     onAcceptDirectAdd(item);
   }
 
   if (!items.length && !incentives.length) return null;
 
   return (
-    <section className="rec-box" aria-label={title || 'Sugestões para o seu pedido'}>
+    <section ref={containerRef} className="rec-box" aria-label={title || 'Sugestões para o seu pedido'}>
       {incentives.length > 0 && (
         <div className="incentive-list">
           {incentives.map((inc) => (

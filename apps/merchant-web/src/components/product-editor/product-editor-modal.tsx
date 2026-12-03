@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { ModalForm } from '@saas/ui';
+import { BrandingContextGuard } from '@saas/utils';
 import { ProductEditor } from './product-editor';
 
 export interface ProductEditorModalProps {
@@ -28,28 +29,48 @@ export function ProductEditorModal({
   onSaved,
 }: ProductEditorModalProps) {
   const [dirty, setDirty] = React.useState(false);
-  const openingStoreRef = React.useRef(storeId);
+  const [busy, setBusy] = React.useState(false);
+  const guardRef = React.useRef(new BrandingContextGuard());
+  const wasOpenRef = React.useRef(false);
+  const [openingCtx, setOpeningCtx] = React.useState(() => ({
+    tenantId,
+    storeId,
+    productId: productId ?? 'new',
+    epoch: 0,
+  }));
 
   React.useEffect(() => {
-    if (open) {
-      openingStoreRef.current = storeId;
-    } else {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const epoch = guardRef.current.switchContext(tenantId, storeId);
+      setOpeningCtx({ tenantId, storeId, productId: productId ?? 'new', epoch });
       setDirty(false);
+      setBusy(false);
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      guardRef.current.switchContext('', '');
+      setDirty(false);
+      setBusy(false);
+    } else if (open && (openingCtx.tenantId !== tenantId || openingCtx.storeId !== storeId)) {
+      // Invalida operações em voo caso ocorra troca A -> B -> A enquanto o modal permanece aberto.
+      guardRef.current.switchContext(tenantId, storeId);
     }
-  }, [open, storeId]);
+  }, [open, tenantId, storeId, productId, openingCtx.tenantId, openingCtx.storeId]);
+
+  const contextMismatch =
+    open && !guardRef.current.isContextActive(openingCtx.epoch, `${openingCtx.tenantId}:${openingCtx.storeId}`);
 
   const canClose = React.useCallback(() => {
+    if (busy) return false;
     if (dirty && !window.confirm('Descartar as alterações não salvas deste produto?')) {
       return false;
     }
     return true;
-  }, [dirty]);
+  }, [busy, dirty]);
 
   const requestClose = React.useCallback(() => {
     if (canClose()) onOpenChange(false);
   }, [canClose, onOpenChange]);
-
-  const storeMismatch = open && openingStoreRef.current !== storeId;
 
   return (
     <ModalForm
@@ -62,16 +83,17 @@ export function ProductEditorModal({
       disableDirtyGuard
       onBeforeClose={canClose}
     >
-      {storeMismatch ? (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-foreground">
-          A unidade ativa mudou enquanto o formulário estava aberto. Feche este modal e abra novamente na nova unidade.
+      {contextMismatch && (
+        <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-foreground">
+          A unidade ou empresa ativa mudou enquanto o formulário estava aberto. Feche este modal e abra novamente na nova unidade para continuar com segurança.
         </div>
-      ) : (
-        open && (
+      )}
+      {open && (
+        <div className={contextMismatch ? 'hidden' : undefined}>
           <ProductEditor
-            key={`${storeId}:${productId ?? 'new'}`}
-            tenantId={tenantId}
-            storeId={storeId}
+            key={`${openingCtx.tenantId}:${openingCtx.storeId}:${openingCtx.productId}`}
+            tenantId={openingCtx.tenantId}
+            storeId={openingCtx.storeId}
             storeName={storeName}
             productId={productId}
             userId={userId}
@@ -79,11 +101,12 @@ export function ProductEditorModal({
             embeddedInModal
             onRequestClose={requestClose}
             onSaved={() => {
-              void onSaved?.();
+              if (!contextMismatch) void onSaved?.();
             }}
             onDirtyChange={setDirty}
+            onBusyChange={setBusy}
           />
-        )
+        </div>
       )}
     </ModalForm>
   );

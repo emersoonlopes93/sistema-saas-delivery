@@ -27,6 +27,7 @@ export interface ProductEditorProps {
   onRequestClose?: () => void;
   onSaved?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export function ProductEditor({
@@ -40,6 +41,7 @@ export function ProductEditor({
   onRequestClose,
   onSaved,
   onDirtyChange,
+  onBusyChange,
 }: ProductEditorProps) {
   const router = useRouter();
   const [currentProductId, setCurrentProductId] = React.useState<string | undefined>(
@@ -70,6 +72,10 @@ export function ProductEditor({
   const [publishing, setPublishing] = React.useState(false);
   const [globalError, setGlobalError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+
+  React.useEffect(() => {
+    onBusyChange?.(savingDraft || publishing);
+  }, [savingDraft, publishing, onBusyChange]);
 
   // Local draft autosave hook
   const {

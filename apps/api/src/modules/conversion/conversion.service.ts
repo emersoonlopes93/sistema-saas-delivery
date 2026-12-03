@@ -950,38 +950,161 @@ export class ConversionService {
     const ruleIds = [...new Set(batch.events.map((e) => e.ruleId).filter((id): id is string => Boolean(id)))];
     const showcaseIds = [...new Set(batch.events.map((e) => e.showcaseId).filter((id): id is string => Boolean(id)))];
     const productIds = [...new Set(batch.events.map((e) => e.productId).filter((id): id is string => Boolean(id)))];
+    const variantIds = [...new Set(batch.events.map((e) => e.variantId).filter((id): id is string => Boolean(id)))];
 
-    const [validRules, validShowcases, validProducts] = await Promise.all([
-      ruleIds.length
-        ? this.db.from('conversion_rules').select('id').eq('tenant_id', tenant.id).in('id', ruleIds)
-        : Promise.resolve({ data: [], error: null }),
-      showcaseIds.length
-        ? this.db.from('catalog_showcases').select('id').eq('tenant_id', tenant.id).in('id', showcaseIds)
-        : Promise.resolve({ data: [], error: null }),
-      productIds.length
-        ? this.db.from('catalog_products').select('id').eq('tenant_id', tenant.id).in('id', productIds)
-        : Promise.resolve({ data: [], error: null }),
-    ]);
+    const [validRules, validRuleStores, validShowcases, validShowcaseStores, validProducts, validVariants, validStoreVariants] =
+      await Promise.all([
+        ruleIds.length
+          ? this.db
+              .from('conversion_rules')
+              .select('id,status,placement,target_product_id,target_variant_id')
+              .eq('tenant_id', tenant.id)
+              .in('id', ruleIds)
+          : Promise.resolve({ data: [], error: null }),
+        ruleIds.length
+          ? this.db
+              .from('conversion_rule_stores')
+              .select('rule_id')
+              .eq('tenant_id', tenant.id)
+              .eq('store_id', store.id)
+              .in('rule_id', ruleIds)
+          : Promise.resolve({ data: [], error: null }),
+        showcaseIds.length
+          ? this.db.from('catalog_showcases').select('id,status').eq('tenant_id', tenant.id).in('id', showcaseIds)
+          : Promise.resolve({ data: [], error: null }),
+        showcaseIds.length
+          ? this.db
+              .from('catalog_showcase_stores')
+              .select('showcase_id')
+              .eq('tenant_id', tenant.id)
+              .eq('store_id', store.id)
+              .in('showcase_id', showcaseIds)
+          : Promise.resolve({ data: [], error: null }),
+        productIds.length
+          ? this.db
+              .from('catalog_products')
+              .select('id,product_kind,status')
+              .eq('tenant_id', tenant.id)
+              .in('id', productIds)
+          : Promise.resolve({ data: [], error: null }),
+        variantIds.length
+          ? this.db
+              .from('catalog_variants')
+              .select('id,product_id,active')
+              .eq('tenant_id', tenant.id)
+              .in('id', variantIds)
+          : Promise.resolve({ data: [], error: null }),
+        variantIds.length
+          ? this.db
+              .from('catalog_store_variants')
+              .select('variant_id,available')
+              .eq('tenant_id', tenant.id)
+              .eq('store_id', store.id)
+              .in('variant_id', variantIds)
+          : Promise.resolve({ data: [], error: null }),
+      ]);
 
-    const ruleSet = new Set(((validRules.data ?? []) as any[]).map((r) => String(r.id)));
-    const showcaseSet = new Set(((validShowcases.data ?? []) as any[]).map((s) => String(s.id)));
-    const productSet = new Set(((validProducts.data ?? []) as any[]).map((p) => String(p.id)));
+    const ruleStoreSet = new Set(((validRuleStores.data ?? []) as any[]).map((r) => String(r.rule_id)));
+    const ruleMap = new Map<string, any>(
+      ((validRules.data ?? []) as any[])
+        .filter((r) => ruleStoreSet.has(String(r.id)))
+        .map((r) => [String(r.id), r]),
+    );
+    const showcaseStoreSet = new Set(((validShowcaseStores.data ?? []) as any[]).map((s) => String(s.showcase_id)));
+    const showcaseMap = new Map<string, any>(
+      ((validShowcases.data ?? []) as any[])
+        .filter((s) => showcaseStoreSet.has(String(s.id)))
+        .map((s) => [String(s.id), s]),
+    );
+    const productMap = new Map<string, any>(((validProducts.data ?? []) as any[]).map((p) => [String(p.id), p]));
+    const variantMap = new Map<string, any>(((validVariants.data ?? []) as any[]).map((v) => [String(v.id), v]));
+    const storeVarAvail = new Map<string, boolean>(
+      ((validStoreVariants.data ?? []) as any[]).map((sv) => [String(sv.variant_id), Boolean(sv.available)]),
+    );
 
-    const rows = batch.events.map((ev) => ({
-      tenant_id: tenant.id,
-      store_id: store.id,
-      session_hash: ev.sessionHash,
-      attribution_token: ev.attributionToken ?? null,
-      event_key: ev.eventKey,
-      event_type: ev.eventType,
-      placement: ev.placement ?? null,
-      source_kind: ev.sourceKind ?? null,
-      rule_id: ev.ruleId && ruleSet.has(ev.ruleId) ? ev.ruleId : null,
-      showcase_id: ev.showcaseId && showcaseSet.has(ev.showcaseId) ? ev.showcaseId : null,
-      product_id: ev.productId && productSet.has(ev.productId) ? ev.productId : null,
-      variant_id: ev.variantId && UUID_RE.test(ev.variantId) ? ev.variantId : null,
-      item_kind: ev.itemKind ?? null,
-    }));
+    const rows = [];
+    for (const ev of batch.events) {
+      if (ev.productId) {
+        const prod = productMap.get(ev.productId);
+        if (!prod) {
+          throw new BadRequestException('Produto do evento não pertence ao catálogo desta loja.');
+        }
+        if (ev.itemKind && prod.product_kind !== ev.itemKind) {
+          throw new BadRequestException('Tipo de item incompatível com o produto informado.');
+        }
+      }
+      if (ev.variantId) {
+        const variant = variantMap.get(ev.variantId);
+        if (!variant || (ev.productId && String(variant.product_id) !== ev.productId) || !variant.active) {
+          throw new BadRequestException('Variante inválida para o produto informado.');
+        }
+        if (storeVarAvail.get(ev.variantId) !== true) {
+          throw new BadRequestException('Variante indisponível nesta unidade.');
+        }
+      }
+
+      const isRecEvent =
+        ev.eventType === 'recommendation_impression' ||
+        ev.eventType === 'recommendation_click' ||
+        ev.eventType === 'recommendation_config_start' ||
+        ev.eventType === 'recommendation_accept';
+
+      if (isRecEvent) {
+        if (!ev.placement || !['product_detail', 'post_add', 'cart'].includes(ev.placement)) {
+          throw new BadRequestException('Posicionamento inválido para evento de recomendação.');
+        }
+        if (!ev.sourceKind || !['manual_rule', 'co_purchase'].includes(ev.sourceKind)) {
+          throw new BadRequestException('Origem inválida para evento de recomendação.');
+        }
+        if (!ev.productId) {
+          throw new BadRequestException('Produto obrigatório em evento de recomendação.');
+        }
+        if (ev.sourceKind === 'manual_rule') {
+          if (!ev.ruleId) {
+            throw new BadRequestException('Regra obrigatória para recomendação manual.');
+          }
+          const rule = ruleMap.get(ev.ruleId);
+          if (!rule || rule.status !== 'active') {
+            throw new BadRequestException('Regra de conversão inválida ou inativa nesta unidade.');
+          }
+          if (String(rule.placement) !== ev.placement) {
+            throw new BadRequestException('Posicionamento incompatível com a regra de conversão.');
+          }
+          if (String(rule.target_product_id) !== ev.productId) {
+            throw new BadRequestException('Produto alvo incompatível com a regra de conversão.');
+          }
+          if (rule.target_variant_id && ev.variantId && String(rule.target_variant_id) !== ev.variantId) {
+            throw new BadRequestException('Variante alvo incompatível com a regra de conversão.');
+          }
+        } else if (ev.ruleId) {
+          throw new BadRequestException('Recomendação por co-compra não aceita identificador de regra.');
+        }
+      } else if (ev.eventType === 'showcase_view') {
+        if (!ev.showcaseId) {
+          throw new BadRequestException('Vitrine obrigatória em visualização de vitrine.');
+        }
+        const sc = showcaseMap.get(ev.showcaseId);
+        if (!sc || sc.status !== 'active') {
+          throw new BadRequestException('Vitrine inválida ou indisponível nesta unidade.');
+        }
+      }
+
+      rows.push({
+        tenant_id: tenant.id,
+        store_id: store.id,
+        session_hash: ev.sessionHash,
+        attribution_token: ev.attributionToken ?? null,
+        event_key: ev.eventKey,
+        event_type: ev.eventType,
+        placement: ev.placement ?? null,
+        source_kind: ev.sourceKind ?? null,
+        rule_id: ev.ruleId ?? null,
+        showcase_id: ev.showcaseId ?? null,
+        product_id: ev.productId ?? null,
+        variant_id: ev.variantId ?? null,
+        item_kind: ev.itemKind ?? null,
+      });
+    }
 
     const { error } = await this.db.from('conversion_events').upsert(rows, {
       onConflict: 'tenant_id,store_id,session_hash,event_key',
@@ -999,24 +1122,37 @@ export class ConversionService {
     orderId: string,
     sessionHash?: string,
     attributionToken?: string,
+    acceptedItems?: unknown[],
   ): Promise<void> {
     const cleanSession = sessionHash && HEX_TOKEN_RE.test(sessionHash) ? sessionHash : null;
     const cleanToken = attributionToken && HEX_TOKEN_RE.test(attributionToken) ? attributionToken : null;
     if (!cleanSession && !cleanToken) return;
-    try {
-      const { error } = await this.db.rpc('record_order_conversion_attribution', {
-        p_tenant_id: tenantId,
-        p_store_id: storeId,
-        p_order_id: orderId,
-        p_session_hash: cleanSession,
-        p_attribution_token: cleanToken,
-      });
-      if (error) {
+    const rpcArgs = {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_session_hash: cleanSession,
+      p_attribution_token: cleanToken,
+      p_accepted_items: Array.isArray(acceptedItems) && acceptedItems.length > 0 ? acceptedItems : null,
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { error } = await this.db.rpc('record_order_conversion_attribution', rpcArgs);
+        if (!error) return;
         const safeCode = String(error.code ?? 'unknown').replace(/[^A-Za-z0-9_]/g, '').slice(0, 32);
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
         this.logger.warn(`conversion attribution skipped order=${orderId} code=${safeCode}`);
+        return;
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        this.logger.warn(`conversion attribution exception order=${orderId}`);
       }
-    } catch {
-      this.logger.warn(`conversion attribution exception order=${orderId}`);
     }
   }
 }

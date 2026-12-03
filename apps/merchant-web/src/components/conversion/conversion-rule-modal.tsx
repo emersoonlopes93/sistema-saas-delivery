@@ -7,7 +7,7 @@ import type {
   ConversionRuleKind,
   ConversionRuleView,
 } from '@saas/contracts';
-import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
+import { BrandingContextGuard, formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { Input, Label, ModalForm } from '@saas/ui';
 import { apiClient } from '@/lib/api-client';
 import {
@@ -53,7 +53,11 @@ export function ConversionRuleModal({
   const [loadingRefs, setLoadingRefs] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState('');
-  const openingStoreRef = React.useRef(storeId);
+  const [openingStoreId, setOpeningStoreId] = React.useState(storeId);
+  const [openingEpoch, setOpeningEpoch] = React.useState(0);
+  const guardRef = React.useRef(new BrandingContextGuard());
+  const wasOpenRef = React.useRef(false);
+  const inFlightRef = React.useRef(false);
 
   const [products, setProducts] = React.useState<ProductChoice[]>([]);
   const [categories, setCategories] = React.useState<CategoryChoice[]>([]);
@@ -91,8 +95,25 @@ export function ConversionRuleModal({
   }, [products, variantsMap]);
 
   React.useEffect(() => {
-    if (!open) return;
-    openingStoreRef.current = storeId;
+    if (!open) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        guardRef.current.switchContext('', '');
+      }
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const ep = guardRef.current.switchContext('tenant', storeId);
+      setOpeningStoreId(storeId);
+      setOpeningEpoch(ep);
+    } else {
+      if (openingStoreId !== storeId) {
+        guardRef.current.switchContext('tenant', storeId);
+      }
+      return;
+    }
+    const op = guardRef.current.beginOperation('tenant', storeId);
     setError('');
     setLoadingRefs(true);
     Promise.all([
@@ -101,6 +122,7 @@ export function ConversionRuleModal({
       apiClient<{ items: CategoryChoice[] }>('/catalog/categories?limit=100'),
     ])
       .then(([prods, combos, cats]) => {
+        if (!guardRef.current.isOperationActive(op)) return;
         const allProds: ProductChoice[] = [
           ...(prods.items ?? []).map((p) => ({ id: p.id, name: p.name, kind: 'simple' as const })),
           ...(combos.items ?? []).map((c) => ({ id: c.productId, name: `${c.name} (Combo)`, kind: 'combo' as const })),
@@ -150,7 +172,9 @@ export function ConversionRuleModal({
       setStoreIds(storeId ? [storeId] : []);
       setSchedule(fromApiSchedule(null));
     }
-  }, [open, storeId, rule]);
+  }, [open, storeId, rule, openingStoreId]);
+
+  const storeMismatch = open && !guardRef.current.isContextActive(openingEpoch, `tenant:${openingStoreId}`);
 
   React.useEffect(() => {
     if (open && triggerProductId) void ensureVariants(triggerProductId);
@@ -162,11 +186,13 @@ export function ConversionRuleModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (saving) return;
-    if (openingStoreRef.current !== storeId) {
+    if (saving || inFlightRef.current) return;
+    if (storeMismatch) {
       setError('A loja ativa mudou. Feche este modal e abra novamente.');
       return;
     }
+    const op = guardRef.current.beginOperation('tenant', openingStoreId);
+    inFlightRef.current = true;
     setSaving(true);
     setError('');
     try {
@@ -201,11 +227,15 @@ export function ConversionRuleModal({
         method: rule ? 'PATCH' : 'POST',
         body: JSON.stringify(payload),
       });
+      if (!guardRef.current.isOperationActive(op)) return;
       onOpenChange(false);
       await onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao salvar regra.');
+      if (guardRef.current.isOperationActive(op)) {
+        setError(err instanceof Error ? err.message : 'Falha ao salvar regra.');
+      }
     } finally {
+      inFlightRef.current = false;
       setSaving(false);
     }
   }
@@ -217,6 +247,7 @@ export function ConversionRuleModal({
     <ModalForm
       open={open}
       onOpenChange={onOpenChange}
+      onBeforeClose={() => !saving}
       title={rule ? `Editar regra: ${rule.name}` : 'Nova regra de upsell ou cross-sell'}
       description="Sugestões determinísticas com consentimento explícito do cliente e atribuição sem dupla contagem."
       submitLabel={rule ? 'Salvar alterações' : 'Criar regra'}

@@ -1,6 +1,7 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, InternalServerErrorException, Logger, NotFoundException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import type { ComboDefinitionInput, ComboMetadataUpdate, ComboSelection, CommercialSchedule } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { CatalogService } from './catalog.service.js';
 import { CommercialActor, CommercialScopeService, mapComboError } from './commercial-scope.js';
 
 function scheduleColumns(schedule: CommercialSchedule | undefined) {
@@ -17,7 +18,11 @@ function scheduleColumns(schedule: CommercialSchedule | undefined) {
 @Injectable()
 export class CombosService {
   private readonly logger = new Logger(CombosService.name);
-  constructor(private readonly supabase: SupabaseService, private readonly scope: CommercialScopeService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    private readonly scope: CommercialScopeService,
+    @Optional() @Inject(CatalogService) private readonly catalog?: CatalogService,
+  ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
   private async rpc<T = any>(fn: string, args: Record<string, unknown>): Promise<T> {
@@ -374,6 +379,22 @@ export class CombosService {
         }),
       })),
     };
+  }
+
+  async uploadImage(
+    actor: CommercialActor,
+    productId: string,
+    file?: { buffer: Buffer; originalname: string; mimetype: string },
+  ) {
+    await this.scope.assertTenantWide(actor);
+    if (!this.catalog) throw new InternalServerErrorException('Serviço de imagens indisponível.');
+    return this.catalog.uploadComboImage(actor.tenantId, productId, file);
+  }
+
+  async removeImage(actor: CommercialActor, productId: string) {
+    await this.scope.assertTenantWide(actor);
+    if (!this.catalog) throw new InternalServerErrorException('Serviço de imagens indisponível.');
+    return this.catalog.removeComboImage(actor.tenantId, productId);
   }
 
   async assertNotCombo(tenantId: string, productId: string) {

@@ -2138,7 +2138,7 @@ CREATE TABLE public.conversion_events (
   event_key text NOT NULL CHECK (length(event_key) BETWEEN 8 AND 160),
   event_type text NOT NULL CHECK (event_type IN (
     'session_start', 'showcase_view', 'product_view',
-    'recommendation_impression', 'recommendation_click', 'recommendation_accept',
+    'recommendation_impression', 'recommendation_click', 'recommendation_config_start', 'recommendation_accept',
     'cart_add', 'cart_remove', 'checkout_start', 'order_confirmed'
   )),
   placement text CHECK (placement IS NULL OR placement IN ('menu', 'showcase', 'product_detail', 'post_add', 'cart', 'checkout')),
@@ -2416,7 +2416,8 @@ $$;
 
 -- Atribuição last-touch por item derivada exclusivamente no backend sobre o pedido e itens gravados.
 CREATE OR REPLACE FUNCTION public.record_order_conversion_attribution(
-  p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_session_hash text, p_attribution_token text
+  p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_session_hash text, p_attribution_token text,
+  p_accepted_items jsonb DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
@@ -2427,12 +2428,25 @@ DECLARE
   v_token text := NULLIF(pg_catalog.btrim(COALESCE(p_attribution_token, '')), '');
   v_recorded_order boolean := false;
   v_attributed integer := 0;
+  v_has_accepted_filter boolean := p_accepted_items IS NOT NULL AND pg_catalog.jsonb_typeof(p_accepted_items) = 'array';
+  v_matched_accept jsonb;
 BEGIN
   SELECT id, created_at, operational_status, payment_status INTO v_order
   FROM public.orders
   WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_order_id;
 
   IF NOT FOUND THEN
+    RETURN pg_catalog.jsonb_build_object('recordedOrderEvent', false, 'attributedItems', 0);
+  END IF;
+
+  -- Proteção contra reatribuição de pedido já processado (ex.: replay com contexto alterado).
+  IF EXISTS (
+    SELECT 1 FROM public.conversion_order_attributions a
+    WHERE a.tenant_id = p_tenant_id AND a.order_id = p_order_id
+  ) OR EXISTS (
+    SELECT 1 FROM public.conversion_events e
+    WHERE e.tenant_id = p_tenant_id AND e.store_id = p_store_id AND e.order_id = p_order_id AND e.event_type = 'order_confirmed'
+  ) THEN
     RETURN pg_catalog.jsonb_build_object('recordedOrderEvent', false, 'attributedItems', 0);
   END IF;
 
@@ -2464,6 +2478,20 @@ BEGIN
         AND NOT oi.is_unmapped
       ORDER BY oi.id
     LOOP
+      v_matched_accept := NULL;
+      IF v_has_accepted_filter THEN
+        SELECT elem INTO v_matched_accept
+        FROM pg_catalog.jsonb_array_elements(p_accepted_items) elem
+        WHERE elem->>'productId' = v_item.product_id::text
+          AND elem->>'itemKind' = v_item.item_kind
+          AND (v_item.item_kind = 'combo' OR NULLIF(elem->>'variantId', '') IS NULL OR elem->>'variantId' = v_item.variant_id::text)
+        LIMIT 1;
+
+        IF v_matched_accept IS NULL THEN
+          CONTINUE;
+        END IF;
+      END IF;
+
       SELECT ev.id, ev.session_hash, ev.source_kind, ev.rule_id, ev.placement
       INTO v_accept
       FROM public.conversion_events ev
@@ -2475,6 +2503,37 @@ BEGIN
         AND ev.source_kind IN ('manual_rule', 'co_purchase')
         AND ev.product_id = v_item.product_id
         AND (v_item.item_kind = 'combo' OR ev.variant_id IS NULL OR ev.variant_id = v_item.variant_id)
+        AND (
+          NOT v_has_accepted_filter
+          OR (
+            ev.placement = COALESCE(NULLIF(v_matched_accept->>'placement', ''), ev.placement)
+            AND ev.source_kind = COALESCE(NULLIF(v_matched_accept->>'sourceKind', ''), ev.source_kind)
+            AND (
+              NULLIF(v_matched_accept->>'acceptEventKey', '') IS NULL
+              OR ev.event_key = v_matched_accept->>'acceptEventKey'
+            )
+            AND (
+              ev.source_kind <> 'manual_rule'
+              OR ev.rule_id::text = NULLIF(v_matched_accept->>'ruleId', '')
+            )
+          )
+        )
+        AND (
+          ev.source_kind <> 'manual_rule'
+          OR (
+            ev.rule_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1
+              FROM public.conversion_rules r
+              JOIN public.conversion_rule_stores rs ON rs.tenant_id = r.tenant_id AND rs.rule_id = r.id
+              WHERE r.tenant_id = p_tenant_id
+                AND r.id = ev.rule_id
+                AND rs.store_id = p_store_id
+                AND r.target_product_id = v_item.product_id
+                AND (r.target_variant_id IS NULL OR v_item.item_kind = 'combo' OR r.target_variant_id = v_item.variant_id)
+            )
+          )
+        )
         AND ev.occurred_at >= v_order.created_at - interval '24 hours'
         AND ev.occurred_at <= v_order.created_at + interval '10 seconds'
       ORDER BY ev.occurred_at DESC, ev.id DESC
@@ -2519,12 +2578,20 @@ DECLARE
   v_attr record;
   v_rules jsonb;
 BEGIN
-  WITH per_session AS (
+  WITH period_sessions AS (
+    SELECT DISTINCT e.session_hash
+    FROM public.conversion_events e
+    WHERE e.tenant_id = p_tenant_id
+      AND e.store_id = p_store_id
+      AND e.occurred_at >= p_from
+      AND e.occurred_at <= p_to
+  ),
+  per_session AS (
     SELECT
       e.session_hash,
-      pg_catalog.max(e.occurred_at) AS last_event_at,
-      bool_or(e.event_type = 'cart_add') AS had_cart,
-      bool_or(e.event_type = 'checkout_start') AS had_checkout,
+      pg_catalog.max(e.occurred_at) FILTER (WHERE e.occurred_at >= p_from AND e.occurred_at <= p_to) AS last_event_at,
+      bool_or(e.event_type = 'cart_add' AND e.occurred_at >= p_from AND e.occurred_at <= p_to) AS had_cart,
+      bool_or(e.event_type = 'checkout_start' AND e.occurred_at >= p_from AND e.occurred_at <= p_to) AS had_checkout,
       bool_or(
         e.event_type = 'order_confirmed'
         AND o.id IS NOT NULL
@@ -2533,17 +2600,17 @@ BEGIN
       ) AS has_valid_order,
       pg_catalog.count(DISTINCT CASE
         WHEN e.event_type = 'order_confirmed'
+             AND e.occurred_at >= p_from AND e.occurred_at <= p_to
              AND o.id IS NOT NULL
              AND o.operational_status <> 'canceled'
              AND o.payment_status NOT IN ('canceled', 'refunded')
         THEN e.order_id
       END) AS valid_orders_count
-    FROM public.conversion_events e
+    FROM period_sessions ps
+    JOIN public.conversion_events e ON e.tenant_id = p_tenant_id AND e.store_id = p_store_id AND e.session_hash = ps.session_hash
     LEFT JOIN public.orders o ON o.tenant_id = e.tenant_id AND o.store_id = e.store_id AND o.id = e.order_id
-    WHERE e.tenant_id = p_tenant_id
-      AND e.store_id = p_store_id
-      AND e.occurred_at >= p_from
-      AND e.occurred_at <= p_to
+    WHERE e.occurred_at >= p_from
+      AND e.occurred_at <= p_to + pg_catalog.make_interval(mins => GREATEST(COALESCE(p_inactivity_minutes, 30), 1))
     GROUP BY e.session_hash
   )
   SELECT
@@ -2808,12 +2875,19 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.cleanup_old_conversion_events(p_retention_days integer DEFAULT 90) RETURNS integer
+CREATE OR REPLACE FUNCTION public.cleanup_old_conversion_events(
+  p_retention_days integer DEFAULT 90,
+  p_attribution_retention_days integer DEFAULT 365
+) RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
   v_deleted integer := 0;
   v_days integer := GREATEST(COALESCE(p_retention_days, 90), 30);
+  v_attr_days integer := GREATEST(COALESCE(p_attribution_retention_days, 365), v_days);
 BEGIN
+  DELETE FROM public.conversion_order_attributions a
+  WHERE a.attributed_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => v_attr_days);
+
   DELETE FROM public.conversion_events e
   WHERE e.occurred_at < pg_catalog.clock_timestamp() - pg_catalog.make_interval(days => v_days)
     AND NOT EXISTS (
@@ -2828,16 +2902,16 @@ REVOKE ALL ON FUNCTION
   public.save_conversion_rule(uuid, uuid, integer, uuid, jsonb, uuid[]),
   public.conversion_rules_for_store(uuid, uuid, text, timestamptz),
   public.conversion_co_purchase_candidates(uuid, uuid, uuid[], uuid[], integer),
-  public.record_order_conversion_attribution(uuid, uuid, uuid, text, text),
+  public.record_order_conversion_attribution(uuid, uuid, uuid, text, text, jsonb),
   public.conversion_store_overview(uuid, uuid, timestamptz, timestamptz, integer),
-  public.cleanup_old_conversion_events(integer)
+  public.cleanup_old_conversion_events(integer, integer)
 FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
   public.save_conversion_rule(uuid, uuid, integer, uuid, jsonb, uuid[]),
   public.conversion_rules_for_store(uuid, uuid, text, timestamptz),
   public.conversion_co_purchase_candidates(uuid, uuid, uuid[], uuid[], integer),
-  public.record_order_conversion_attribution(uuid, uuid, uuid, text, text),
+  public.record_order_conversion_attribution(uuid, uuid, uuid, text, text, jsonb),
   public.conversion_store_overview(uuid, uuid, timestamptz, timestamptz, integer),
-  public.cleanup_old_conversion_events(integer)
+  public.cleanup_old_conversion_events(integer, integer)
 TO service_role;

@@ -21,6 +21,19 @@ function formatAddressSummary(address: unknown): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+function isMissingCommercialSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = String((error as any).code ?? '');
+  const msg = String((error as any).message ?? '');
+  return (
+    code === '42P01' ||
+    code === '42883' ||
+    code === 'PGRST202' ||
+    code === 'PGRST205' ||
+    /does not exist|Could not find the (table|function)/i.test(msg)
+  );
+}
+
 /** Public responses deliberately enumerate fields; no administrative rows or object paths escape. */
 @Injectable()
 export class PublicCatalogService {
@@ -122,6 +135,11 @@ export class PublicCatalogService {
           addressSummary: identity.store.addressSummary,
         },
         branding: identity.branding,
+        capabilities: {
+          combos: Boolean(this.combosService),
+          showcases: Boolean(this.showcasesService),
+          conversion: true,
+        },
         categories: [],
         products: [],
         nextOffset: null,
@@ -145,21 +163,56 @@ export class PublicCatalogService {
       const batch = await this.db.storage.from('catalog-images').createSignedUrls(imagePaths, 600);
       if (!batch.error) for (const item of batch.data ?? []) if (!item.error && item.path && item.signedUrl) signed.set(item.path, item.signedUrl);
     }
-    const labelsByProduct = this.labelsService && productIds.length
-      ? await this.labelsService.getLabelsByProducts(tenant.id, productIds, true)
-      : null;
+    let labelsByProduct: Map<string, any[]> | null = null;
+    let schemaReady = true;
+    if (this.labelsService && productIds.length) {
+      try {
+        labelsByProduct = await this.labelsService.getLabelsByProducts(tenant.id, productIds, true);
+      } catch (err) {
+        if (isMissingCommercialSchemaError(err) || (err instanceof InternalServerErrorException)) {
+          schemaReady = false;
+          labelsByProduct = null;
+        } else {
+          throw err;
+        }
+      }
+    }
     const result = rows.map(p => {
       const prices = pricesByProduct.get(p.id) ?? [];
       const imageUrl = p.image_path ? signed.get(p.image_path) ?? null : null;
       const base = { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, available: prices.length > 0, minPriceCents: prices.length ? Math.min(...prices) : null, imageUrl };
       return labelsByProduct ? { ...base, labels: labelsByProduct.get(p.id) ?? [] } : base;
     });
-    const [combos, showcases] = offset === 0
-      ? await Promise.all([
-          this.combosService ? this.loadPublicCombos(tenant.id, store.id) : Promise.resolve(undefined),
-          this.showcasesService ? this.showcasesService.resolveShowcasesForStore(tenant.id, store.id) : Promise.resolve(undefined),
-        ])
-      : [undefined, undefined];
+    let combos: any[] | undefined;
+    let showcases: any[] | undefined;
+    let combosReady = Boolean(this.combosService);
+    let showcasesReady = Boolean(this.showcasesService);
+    if (offset === 0) {
+      const [combosRes, showcasesRes] = await Promise.all([
+        this.combosService
+          ? this.loadPublicCombos(tenant.id, store.id).catch((err) => {
+              if (isMissingCommercialSchemaError(err) || err instanceof InternalServerErrorException) {
+                combosReady = false;
+                schemaReady = false;
+                return undefined;
+              }
+              throw err;
+            })
+          : Promise.resolve(undefined),
+        this.showcasesService
+          ? this.showcasesService.resolveShowcasesForStore(tenant.id, store.id).catch((err) => {
+              if (isMissingCommercialSchemaError(err) || err instanceof InternalServerErrorException) {
+                showcasesReady = false;
+                schemaReady = false;
+                return undefined;
+              }
+              throw err;
+            })
+          : Promise.resolve(undefined),
+      ]);
+      combos = combosRes;
+      showcases = showcasesRes;
+    }
     return {
       store: {
         name: store.name,
@@ -170,6 +223,11 @@ export class PublicCatalogService {
         addressSummary: identity.store.addressSummary,
       },
       branding: identity.branding,
+      capabilities: {
+        combos: combosReady,
+        showcases: showcasesReady,
+        conversion: schemaReady,
+      },
       categories: categories.data ?? [],
       products: result,
       ...(combos !== undefined ? { combos } : {}),
@@ -179,7 +237,10 @@ export class PublicCatalogService {
   }
   private async loadPublicCombos(tenantId: string, storeId: string) {
     const summaryRes = await this.db.rpc('combo_storefront_summary', { p_tenant_id: tenantId, p_store_id: storeId });
-    this.check(summaryRes.error);
+    if (summaryRes.error) {
+      if (isMissingCommercialSchemaError(summaryRes.error)) throw summaryRes.error;
+      this.check(summaryRes.error);
+    }
     const summaries = (summaryRes.data as any[]) ?? [];
     if (!summaries.length) return [];
     const comboIds = summaries.map((s) => s.productId);

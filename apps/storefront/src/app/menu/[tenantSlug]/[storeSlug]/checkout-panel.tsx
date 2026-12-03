@@ -11,7 +11,7 @@ import {
   consumerApiFetch,
   type ConsumerSession,
 } from "@/lib/consumer-session";
-import { getCheckoutConversionContext, trackConversionEvent } from "@/lib/conversion-telemetry";
+import { flushConversionTelemetry, getCheckoutConversionContext, trackConversionEvent, type CheckoutAcceptedItemInput } from "@/lib/conversion-telemetry";
 import { parseBrlReaisToCents } from "@saas/utils";
 
 type Line = {
@@ -25,6 +25,12 @@ type Line = {
   quantity: number;
   price: number;
   valid: boolean;
+  conversionOrigin?: {
+    sourceKind: "manual_rule" | "co_purchase";
+    ruleId?: string | null;
+    placement: "product_detail" | "post_add" | "cart";
+    acceptEventKey?: string;
+  };
 };
 type Config = {
   deliveryEnabled: boolean;
@@ -67,6 +73,7 @@ export function CheckoutPanel({
   consumerSession,
   preselectedCoupon,
   onOpenPortal,
+  conversionSupported = false,
 }: {
   open: boolean;
   onClose: () => void;
@@ -80,6 +87,7 @@ export function CheckoutPanel({
   consumerSession?: ConsumerSession | null;
   preselectedCoupon?: string;
   onOpenPortal?: () => void;
+  conversionSupported?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [config, setConfig] = useState<Config | null>(null);
@@ -662,9 +670,22 @@ export function CheckoutPanel({
               })),
             },
       ),
-      ...(tenantSlug && storeSlug && getCheckoutConversionContext(tenantSlug, storeSlug)
-        ? { conversion: getCheckoutConversionContext(tenantSlug, storeSlug) }
-        : {}),
+      ...(() => {
+        if (!conversionSupported || !tenantSlug || !storeSlug) return {};
+        const acceptedItems: CheckoutAcceptedItemInput[] = cart
+          .filter((l) => Boolean(l.conversionOrigin))
+          .map((l) => ({
+            productId: l.productId,
+            variantId: l.variantId,
+            itemKind: l.itemKind === "combo" ? "combo" : "simple",
+            sourceKind: l.conversionOrigin!.sourceKind,
+            ...(l.conversionOrigin!.ruleId !== undefined ? { ruleId: l.conversionOrigin!.ruleId } : {}),
+            placement: l.conversionOrigin!.placement,
+            ...(l.conversionOrigin!.acceptEventKey ? { acceptEventKey: l.conversionOrigin!.acceptEventKey } : {}),
+          }));
+        const ctx = getCheckoutConversionContext(tenantSlug, storeSlug, acceptedItems);
+        return ctx ? { conversion: ctx } : {};
+      })(),
     };
     const rawChange = (changeInput || String(values.get("changeForCents") || "")).trim();
     if (payment === "cash" && rawChange) {
@@ -720,6 +741,9 @@ export function CheckoutPanel({
       };
     }
     try {
+      if (conversionSupported) {
+        await flushConversionTelemetry().catch(() => undefined);
+      }
       const useAuthenticatedEndpoint =
         Boolean(consumerSession?.authenticated) && Boolean(tenantSlug) && Boolean(storeSlug);
       let data: any;

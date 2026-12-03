@@ -344,9 +344,13 @@ test('PublicConversionRateGuard rate limits per IP + store and ingestPublicEvent
     from: (table: string) =>
       createTableBuilder(
         () => {
-          if (table === 'conversion_rules') return []; // rule estrangeira descartada
+          if (table === 'conversion_rules') return []; // rule estrangeira rejeitada
+          if (table === 'conversion_rule_stores') return [];
           if (table === 'catalog_showcases') return [];
-          if (table === 'catalog_products') return [{ id: P_BURGER }];
+          if (table === 'catalog_showcase_stores') return [];
+          if (table === 'catalog_products') return [{ id: P_BURGER, product_kind: 'simple', status: 'active' }];
+          if (table === 'catalog_variants') return [{ id: V_BURGER, product_id: P_BURGER, active: true }];
+          if (table === 'catalog_store_variants') return [{ variant_id: V_BURGER, available: true }];
           return [];
         },
         (_t, rows) => {
@@ -362,23 +366,42 @@ test('PublicConversionRateGuard rate limits per IP + store and ingestPublicEvent
     { assertTenantWide: async () => {}, assertStoreScope: async () => {} } as any,
   );
 
-  const out = await service.ingestPublicEvents('t1', 's1', {
+  await assert.rejects(
+    () =>
+      service.ingestPublicEvents('t1', 's1', {
+        events: [
+          {
+            eventKey: 'evt-12345678',
+            eventType: 'recommendation_accept',
+            sessionHash: '0123456789abcdef',
+            attributionToken: 'fedcba9876543210',
+            placement: 'cart',
+            sourceKind: 'manual_rule',
+            ruleId: RULE_CROSS, // não existe neste tenant -> rejeitado explicitamente
+            productId: P_BURGER,
+          },
+        ],
+      }),
+    /Regra de conversão inválida/,
+  );
+
+  const validOut = await service.ingestPublicEvents('t1', 's1', {
     events: [
       {
-        eventKey: 'evt-12345678',
-        eventType: 'recommendation_accept',
+        eventKey: 'evt-12345679',
+        eventType: 'cart_add',
         sessionHash: '0123456789abcdef',
-        attributionToken: 'fedcba9876543210',
-        placement: 'cart',
-        sourceKind: 'manual_rule',
-        ruleId: RULE_CROSS, // não existe neste tenant -> vira null
+        placement: 'product_detail',
+        sourceKind: 'direct',
         productId: P_BURGER,
+        variantId: V_BURGER,
+        itemKind: 'simple',
       },
     ],
   });
-  assert.equal(out.accepted, 1);
-  assert.equal(insertedRows[0].rule_id, null);
+  assert.equal(validOut.accepted, 1);
   assert.equal(insertedRows[0].product_id, P_BURGER);
+  assert.equal(insertedRows[0].variant_id, V_BURGER);
 });
 
 test('OrdersService preserves legacy requestHash when conversion context is passed and never fails checkout if attribution fails', async () => {

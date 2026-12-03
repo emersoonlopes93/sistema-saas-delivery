@@ -98,8 +98,10 @@ export function LabelsManagerModal({
       title="Etiquetas comerciais"
       description="Crie badges reutilizáveis (ex.: Mais pedido, Novo, Oferta) para destacar produtos e combos."
       maxWidth="xl"
+      isLoading={saving}
       hideFooter
       disableDirtyGuard
+      onBeforeClose={() => !saving}
     >
       {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
 

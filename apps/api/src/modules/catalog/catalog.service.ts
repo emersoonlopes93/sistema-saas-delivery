@@ -467,6 +467,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return this.cleanupImage(tenantId, data.id, true);
   }
   async uploadImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
+    await this.assertSimpleProduct(tenantId, productId);
+    return this.uploadProductImageInternal(tenantId, productId, file);
+  }
+  async uploadComboImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
+    const product = await this.get('catalog_products', tenantId, productId);
+    if (product.product_kind !== 'combo') {
+      throw new UnprocessableEntityException('Este item não é um combo.');
+    }
+    return this.uploadProductImageInternal(tenantId, productId, file);
+  }
+  private async uploadProductImageInternal(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
     const product = await this.get('catalog_products', tenantId, productId);
     const { stagedPath: path } = await this.stageCatalogImage(tenantId, productId, file);
     let swapped: { id: string; updated_at?: string } | undefined;
@@ -488,6 +499,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
   async removeImage(tenantId: string, productId: string) {
+    await this.assertSimpleProduct(tenantId, productId);
+    return this.removeProductImageInternal(tenantId, productId);
+  }
+  async removeComboImage(tenantId: string, productId: string) {
+    const product = await this.get('catalog_products', tenantId, productId);
+    if (product.product_kind !== 'combo') {
+      throw new UnprocessableEntityException('Este item não é um combo.');
+    }
+    return this.removeProductImageInternal(tenantId, productId);
+  }
+  private async removeProductImageInternal(tenantId: string, productId: string) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (!product.image_path) return { removed: true, cleanupPending: false };
     const swapped = await this.swapImage(tenantId, productId, product.image_path, null);

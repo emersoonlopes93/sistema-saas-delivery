@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   DEFAULT_STORE_BRANDING_COLORS,
+  type ConversionPlacement,
   type ConversionRecommendationItem,
   type StoreBrandingPublic,
   type StorePublicIdentityResponse,
@@ -96,6 +97,12 @@ type Product = {
   variants: { id: string; name: string; priceCents: number }[];
   groups: Group[];
 };
+type ConversionOrigin = {
+  sourceKind: "manual_rule" | "co_purchase";
+  ruleId?: string | null;
+  placement: ConversionPlacement;
+  acceptEventKey?: string;
+};
 type Line = {
   key: string;
   itemKind?: "simple" | "combo";
@@ -109,6 +116,13 @@ type Line = {
   quantity: number;
   price: number;
   valid: boolean;
+  conversionOrigin?: ConversionOrigin;
+};
+type PendingReplace = {
+  sourceLineKey: string;
+  sourceName: string;
+  sourceQuantity: number;
+  rec: ConversionRecommendationItem;
 };
 type MenuData = {
   store: {
@@ -120,6 +134,11 @@ type MenuData = {
     addressSummary?: string | null;
   };
   branding?: StoreBrandingPublic;
+  capabilities?: {
+    combos?: boolean;
+    showcases?: boolean;
+    conversion?: boolean;
+  };
   categories: { id: string; name: string; description?: string | null }[];
   products: Item[];
   combos?: ComboCardItem[];
@@ -152,7 +171,9 @@ export default function Menu({
   const [loading, setLoading] = useState(!initialMenu);
   const [product, setProduct] = useState<Product | null>(null);
   const [comboModalProductId, setComboModalProductId] = useState<string | null>(null);
-  const [postAddBanner, setPostAddBanner] = useState<{ productId: string; variantId?: string; key: number } | null>(null);
+  const [postAddBanner, setPostAddBanner] = useState<{ productId: string; variantId?: string; cartLineKey?: string; key: number } | null>(null);
+  const [pendingRecOrigin, setPendingRecOrigin] = useState<ConversionRecommendationItem | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
   const [variant, setVariant] = useState("");
   const [selected, setSelected] = useState<Record<string, number>>({});
   const [qty, setQty] = useState(1);
@@ -437,7 +458,7 @@ export default function Menu({
     return () => clearTimeout(timer);
   }, [path, product, variant, selected, read]);
 
-  async function openProduct(id: string) {
+  async function openProduct(id: string, rec?: ConversionRecommendationItem, initialQty = 1) {
     setError("");
     setQuote(null);
     setQuotedKey("");
@@ -445,9 +466,11 @@ export default function Menu({
     try {
       const p: Product = await read(`${path}/products/${id}`);
       setProduct(p);
-      setVariant(p.variants[0]?.id || "");
+      setVariant((rec?.variantId && p.variants.some((v) => v.id === rec.variantId) ? rec.variantId : p.variants[0]?.id) || "");
       setSelected({});
-      setQty(1);
+      setQty(Math.max(1, Math.min(99, initialQty)));
+      setPendingRecOrigin(rec ?? null);
+      if (!rec) setPendingReplace(null);
       trackConversionEvent(path, tenantSlug, storeSlug, {
         eventKey: `pv:${id}:${Date.now()}`,
         eventType: "product_view",
@@ -461,8 +484,10 @@ export default function Menu({
     }
   }
 
-  function openCombo(id: string) {
+  function openCombo(id: string, rec?: ConversionRecommendationItem) {
     setProduct(null);
+    setPendingRecOrigin(rec ?? null);
+    if (!rec) setPendingReplace(null);
     setComboModalProductId(id);
     trackConversionEvent(path, tenantSlug, storeSlug, {
       eventKey: `cv:${id}:${Date.now()}`,
@@ -544,6 +569,21 @@ export default function Menu({
     setCartBusy(false);
   }
 
+  function emitRecommendationAccept(rec: ConversionRecommendationItem, itemKind: "simple" | "combo", variantId?: string): string {
+    const acceptEventKey = `acc:${rec.placement}:${rec.ruleId ?? "co"}:${rec.productId}:${Date.now()}`;
+    trackConversionEvent(path, tenantSlug, storeSlug, {
+      eventKey: acceptEventKey,
+      eventType: "recommendation_accept",
+      placement: rec.placement,
+      sourceKind: rec.sourceKind,
+      ...(rec.ruleId ? { ruleId: rec.ruleId } : {}),
+      productId: rec.productId,
+      ...(variantId ? { variantId } : rec.variantId ? { variantId: rec.variantId } : {}),
+      itemKind,
+    });
+    return acceptEventKey;
+  }
+
   function add() {
     if (!product || quote === null || quotedKey !== selectionKey) return;
     const picked = product.variants.find((v) => v.id === variant);
@@ -559,66 +599,163 @@ export default function Menu({
         name: optionMap.get(optionId) || "",
       }));
     const itemKey = JSON.stringify([product.id, variant, selections]);
-    setCart((current) => {
-      const match = current.find((x) => x.key === itemKey);
-      if (match)
-        return current.map((x) =>
-          x.key === itemKey
-            ? { ...x, quantity: Math.min(99, x.quantity + qty), price: quote }
-            : x,
-        );
-      return [
-        ...current,
-        {
-          key: itemKey,
-          productId: product.id,
-          name: product.name,
-          variantId: variant,
-          variantName: picked.name,
-          selections,
-          quantity: qty,
-          price: quote,
-          valid: true,
-        },
-      ];
-    });
+    const activeRec = pendingReplace?.rec ?? pendingRecOrigin;
+    const acceptEventKey = activeRec ? emitRecommendationAccept(activeRec, "simple", variant) : undefined;
+    const conversionOrigin: ConversionOrigin | undefined = activeRec
+      ? {
+          sourceKind: activeRec.sourceKind,
+          ...(activeRec.ruleId !== undefined ? { ruleId: activeRec.ruleId } : {}),
+          placement: activeRec.placement,
+          ...(acceptEventKey ? { acceptEventKey } : {}),
+        }
+      : undefined;
+
+    if (pendingReplace) {
+      const replaceSourceKey = pendingReplace.sourceLineKey;
+      setCart((current) => {
+        const withoutSource = current.filter((x) => x.key !== replaceSourceKey);
+        const match = withoutSource.find((x) => x.key === itemKey);
+        if (match) {
+          return withoutSource.map((x) =>
+            x.key === itemKey
+              ? { ...x, quantity: Math.min(99, x.quantity + qty), price: quote, valid: true, ...(conversionOrigin ? { conversionOrigin } : {}) }
+              : x,
+          );
+        }
+        return [
+          ...withoutSource,
+          {
+            key: itemKey,
+            productId: product.id,
+            name: product.name,
+            variantId: variant,
+            variantName: picked.name,
+            selections,
+            quantity: qty,
+            price: quote,
+            valid: true,
+            ...(conversionOrigin ? { conversionOrigin } : {}),
+          },
+        ];
+      });
+      setCartNotice(`${pendingReplace.sourceName} substituído por ${product.name}.`);
+      setPendingReplace(null);
+      setPendingRecOrigin(null);
+    } else {
+      setCart((current) => {
+        const match = current.find((x) => x.key === itemKey);
+        if (match)
+          return current.map((x) =>
+            x.key === itemKey
+              ? { ...x, quantity: Math.min(99, x.quantity + qty), price: quote, ...(conversionOrigin ? { conversionOrigin } : {}) }
+              : x,
+          );
+        return [
+          ...current,
+          {
+            key: itemKey,
+            productId: product.id,
+            name: product.name,
+            variantId: variant,
+            variantName: picked.name,
+            selections,
+            quantity: qty,
+            price: quote,
+            valid: true,
+            ...(conversionOrigin ? { conversionOrigin } : {}),
+          },
+        ];
+      });
+      setPostAddBanner({ productId: product.id, variantId: variant, cartLineKey: itemKey, key: Date.now() });
+      setCartNotice("");
+      setPendingRecOrigin(null);
+    }
+
     trackConversionEvent(path, tenantSlug, storeSlug, {
       eventKey: `add:${product.id}:${variant}:${Date.now()}`,
       eventType: "cart_add",
-      placement: "product_detail",
-      sourceKind: "direct",
+      placement: activeRec?.placement ?? "product_detail",
+      sourceKind: activeRec?.sourceKind ?? "direct",
+      ...(activeRec?.ruleId ? { ruleId: activeRec.ruleId } : {}),
       productId: product.id,
       variantId: variant,
       itemKind: "simple",
     });
-    setPostAddBanner({ productId: product.id, variantId: variant, key: Date.now() });
-    setCartNotice("");
     setProduct(null);
   }
 
   function addComboLine(comboLine: ComboCartLine) {
-    setCart((current) => {
-      const match = current.find((x) => x.key === comboLine.key);
-      if (match) {
-        return current.map((x) =>
-          x.key === comboLine.key
-            ? { ...x, quantity: Math.min(50, x.quantity + comboLine.quantity), price: comboLine.price, valid: true }
-            : x,
-        );
-      }
-      return [...current, comboLine];
-    });
+    const activeRec = pendingReplace?.rec ?? pendingRecOrigin;
+    const acceptEventKey = activeRec ? emitRecommendationAccept(activeRec, "combo", comboLine.variantId) : undefined;
+    const conversionOrigin: ConversionOrigin | undefined = activeRec
+      ? {
+          sourceKind: activeRec.sourceKind,
+          ...(activeRec.ruleId !== undefined ? { ruleId: activeRec.ruleId } : {}),
+          placement: activeRec.placement,
+          ...(acceptEventKey ? { acceptEventKey } : {}),
+        }
+      : undefined;
+    const enrichedLine: Line = {
+      ...comboLine,
+      ...(conversionOrigin ? { conversionOrigin } : {}),
+    };
+
+    if (pendingReplace) {
+      const replaceSourceKey = pendingReplace.sourceLineKey;
+      setCart((current) => {
+        const withoutSource = current.filter((x) => x.key !== replaceSourceKey);
+        const match = withoutSource.find((x) => x.key === enrichedLine.key);
+        if (match) {
+          return withoutSource.map((x) =>
+            x.key === enrichedLine.key
+              ? {
+                  ...x,
+                  quantity: Math.min(50, x.quantity + enrichedLine.quantity),
+                  price: enrichedLine.price,
+                  valid: true,
+                  ...(conversionOrigin ? { conversionOrigin } : {}),
+                }
+              : x,
+          );
+        }
+        return [...withoutSource, enrichedLine];
+      });
+      setCartNotice(`${pendingReplace.sourceName} substituído por ${comboLine.name}.`);
+      setPendingReplace(null);
+      setPendingRecOrigin(null);
+    } else {
+      setCart((current) => {
+        const match = current.find((x) => x.key === enrichedLine.key);
+        if (match) {
+          return current.map((x) =>
+            x.key === enrichedLine.key
+              ? {
+                  ...x,
+                  quantity: Math.min(50, x.quantity + enrichedLine.quantity),
+                  price: enrichedLine.price,
+                  valid: true,
+                  ...(conversionOrigin ? { conversionOrigin } : {}),
+                }
+              : x,
+          );
+        }
+        return [...current, enrichedLine];
+      });
+      setPostAddBanner({ productId: comboLine.productId, cartLineKey: enrichedLine.key, key: Date.now() });
+      setCartNotice("");
+      setPendingRecOrigin(null);
+    }
+
     trackConversionEvent(path, tenantSlug, storeSlug, {
       eventKey: `add-combo:${comboLine.productId}:${Date.now()}`,
       eventType: "cart_add",
-      placement: "product_detail",
-      sourceKind: "direct",
+      placement: activeRec?.placement ?? "product_detail",
+      sourceKind: activeRec?.sourceKind ?? "direct",
+      ...(activeRec?.ruleId ? { ruleId: activeRec.ruleId } : {}),
       productId: comboLine.productId,
       variantId: comboLine.variantId,
       itemKind: "combo",
     });
-    setPostAddBanner({ productId: comboLine.productId, key: Date.now() });
-    setCartNotice("");
     setComboModalProductId(null);
   }
 
@@ -629,11 +766,20 @@ export default function Menu({
         body: JSON.stringify({ variantId: rec.variantId, selections: [] }),
       });
       const itemKey = JSON.stringify([rec.productId, rec.variantId, []]);
+      const acceptEventKey = emitRecommendationAccept(rec, rec.productKind, rec.variantId);
+      const conversionOrigin: ConversionOrigin = {
+        sourceKind: rec.sourceKind,
+        ...(rec.ruleId !== undefined ? { ruleId: rec.ruleId } : {}),
+        placement: rec.placement,
+        acceptEventKey,
+      };
       setCart((current) => {
         const match = current.find((x) => x.key === itemKey);
         if (match) {
           return current.map((x) =>
-            x.key === itemKey ? { ...x, quantity: Math.min(99, x.quantity + 1), price: priced.totalCents } : x,
+            x.key === itemKey
+              ? { ...x, quantity: Math.min(99, x.quantity + 1), price: priced.totalCents, conversionOrigin }
+              : x,
           );
         }
         return [
@@ -648,6 +794,7 @@ export default function Menu({
             quantity: 1,
             price: priced.totalCents,
             valid: true,
+            conversionOrigin,
           },
         ];
       });
@@ -667,8 +814,14 @@ export default function Menu({
     }
   }
 
-  async function handleAcceptReplace(rec: ConversionRecommendationItem) {
-    if (product) {
+  async function handleAcceptReplace(rec: ConversionRecommendationItem, explicitSourceLineKey?: string) {
+    // Caso 1: modal de detalhe de produto simples aberto (ainda não está no carrinho)
+    if (product && !explicitSourceLineKey) {
+      if (rec.productKind === "combo") {
+        setPendingReplace(null);
+        openCombo(rec.productId, rec);
+        return;
+      }
       try {
         const nextProd: Product = await read(`${path}/products/${rec.productId}`);
         const preservedSet = new Set(rec.modifierCompatibility.preservedOptionIds);
@@ -685,16 +838,133 @@ export default function Menu({
         setProduct(nextProd);
         setVariant(matchedVariant?.id || "");
         setSelected(nextSelected);
+        setPendingRecOrigin(rec);
         return;
       } catch {
         setError("Não foi possível carregar o item sugerido.");
         return;
       }
     }
+
+    // Caso 2: substituição de linha existente no carrinho (post_add ou cart)
+    const sourceLine =
+      (explicitSourceLineKey ? cart.find((l) => l.key === explicitSourceLineKey) : undefined) ??
+      cart.find((l) => l.itemKind !== "combo" && l.productId !== rec.productId);
+    if (!sourceLine) return;
+
+    const replacePayload: PendingReplace = {
+      sourceLineKey: sourceLine.key,
+      sourceName: sourceLine.name,
+      sourceQuantity: sourceLine.quantity,
+      rec,
+    };
+
+    if (rec.productKind === "combo") {
+      setCartOpen(false);
+      setPendingReplace(replacePayload);
+      openCombo(rec.productId, rec);
+      return;
+    }
+
+    const preservedSet = new Set(rec.modifierCompatibility.preservedOptionIds);
+    const preservedSelections = sourceLine.selections.filter((s) => preservedSet.has(s.optionId) && s.quantity > 0);
+    const preservedMap: Record<string, number> = {};
+    for (const s of preservedSelections) {
+      preservedMap[s.optionId] = s.quantity;
+    }
+
     if (rec.requiresConfiguration) {
-      openAnyProduct(rec.productId);
-    } else {
-      await handleAcceptDirectAdd(rec);
+      try {
+        const nextProd: Product = await read(`${path}/products/${rec.productId}`);
+        const matchedVariant = nextProd.variants.find((v) => v.id === rec.variantId) ?? nextProd.variants[0];
+        setCartOpen(false);
+        setPendingReplace(replacePayload);
+        setPendingRecOrigin(rec);
+        setProduct(nextProd);
+        setVariant(matchedVariant?.id || "");
+        setSelected(preservedMap);
+        setQty(sourceLine.quantity);
+      } catch {
+        setError("Não foi possível carregar o item sugerido.");
+      }
+      return;
+    }
+
+    try {
+      const priced = await read(`${path}/products/${rec.productId}/price`, {
+        method: "POST",
+        body: JSON.stringify({
+          variantId: rec.variantId,
+          selections: preservedSelections.map((s) => ({ optionId: s.optionId, quantity: s.quantity })),
+        }),
+      });
+      const targetKey = JSON.stringify([rec.productId, rec.variantId, preservedSelections]);
+      const acceptEventKey = emitRecommendationAccept(rec, "simple", rec.variantId);
+      const conversionOrigin: ConversionOrigin = {
+        sourceKind: rec.sourceKind,
+        ...(rec.ruleId !== undefined ? { ruleId: rec.ruleId } : {}),
+        placement: rec.placement,
+        acceptEventKey,
+      };
+      setCart((current) => {
+        if (!current.some((x) => x.key === sourceLine.key)) return current;
+        const withoutSource = current.filter((x) => x.key !== sourceLine.key);
+        const existingTarget = withoutSource.find((x) => x.key === targetKey);
+        if (existingTarget) {
+          return withoutSource.map((x) =>
+            x.key === targetKey
+              ? {
+                  ...x,
+                  quantity: Math.min(99, x.quantity + sourceLine.quantity),
+                  price: priced.totalCents,
+                  valid: true,
+                  conversionOrigin,
+                }
+              : x,
+          );
+        }
+        return [
+          ...withoutSource,
+          {
+            key: targetKey,
+            productId: rec.productId,
+            name: rec.name,
+            variantId: rec.variantId,
+            variantName: rec.variantName,
+            selections: preservedSelections,
+            quantity: sourceLine.quantity,
+            price: priced.totalCents,
+            valid: true,
+            conversionOrigin,
+          },
+        ];
+      });
+      trackConversionEvent(path, tenantSlug, storeSlug, {
+        eventKey: `add-rec:${rec.productId}:${Date.now()}`,
+        eventType: "cart_add",
+        placement: rec.placement,
+        sourceKind: rec.sourceKind,
+        ...(rec.ruleId ? { ruleId: rec.ruleId } : {}),
+        productId: rec.productId,
+        variantId: rec.variantId,
+        itemKind: "simple",
+      });
+      setCartNotice(`${sourceLine.name} substituído por ${rec.name}.`);
+    } catch {
+      // Se cotação direta falhar, abre configurador preservando a linha original até confirmar
+      try {
+        const nextProd: Product = await read(`${path}/products/${rec.productId}`);
+        const matchedVariant = nextProd.variants.find((v) => v.id === rec.variantId) ?? nextProd.variants[0];
+        setCartOpen(false);
+        setPendingReplace(replacePayload);
+        setPendingRecOrigin(rec);
+        setProduct(nextProd);
+        setVariant(matchedVariant?.id || "");
+        setSelected(preservedMap);
+        setQty(sourceLine.quantity);
+      } catch {
+        setError("Não foi possível carregar o item sugerido.");
+      }
     }
   }
 
@@ -1288,7 +1558,7 @@ export default function Menu({
         </button>
       </nav>
 
-      <dialog ref={dialog} onClose={() => setProduct(null)} className="sheet">
+      <dialog ref={dialog} onClose={() => { setProduct(null); setPendingReplace(null); setPendingRecOrigin(null); }} className="sheet">
         <div className="sheet-inner">
           {product && (
             <>
@@ -1300,12 +1570,17 @@ export default function Menu({
                 <button
                   type="button"
                   className="icon"
-                  onClick={() => setProduct(null)}
+                  onClick={() => { setProduct(null); setPendingReplace(null); setPendingRecOrigin(null); }}
                   aria-label="Fechar"
                 >
                   ✕
                 </button>
               </div>
+              {pendingReplace && (
+                <p className="rec-warn" role="status">
+                  Substituindo: {pendingReplace.sourceName}. Se fechar sem confirmar, o item original permanece no carrinho.
+                </p>
+              )}
               {product.imageUrl && (
                 <div className="detail-image-wrap">
                   <img className="detail-image" src={product.imageUrl} alt={product.name} />
@@ -1414,8 +1689,8 @@ export default function Menu({
                   itemKind: c.itemKind === "combo" ? "combo" : "simple",
                 }))}
                 cartSubtotalCents={total}
-                onOpenProduct={(pid) => void openProduct(pid)}
-                onOpenCombo={openCombo}
+                onOpenProduct={(pid, rec) => void openProduct(pid, rec)}
+                onOpenCombo={(pid, rec) => openCombo(pid, rec)}
                 onAcceptDirectAdd={handleAcceptDirectAdd}
                 onAcceptReplace={handleAcceptReplace}
               />
@@ -1574,16 +1849,16 @@ export default function Menu({
                 }))}
                 cartSubtotalCents={total}
                 couponCode={preselectedCoupon || undefined}
-                onOpenProduct={(pid) => {
+                onOpenProduct={(pid, rec) => {
                   setCartOpen(false);
-                  void openProduct(pid);
+                  void openProduct(pid, rec);
                 }}
-                onOpenCombo={(pid) => {
+                onOpenCombo={(pid, rec) => {
                   setCartOpen(false);
-                  openCombo(pid);
+                  openCombo(pid, rec);
                 }}
                 onAcceptDirectAdd={handleAcceptDirectAdd}
-                onAcceptReplace={handleAcceptReplace}
+                onAcceptReplace={(rec) => void handleAcceptReplace(rec, cart.find((c) => c.itemKind !== "combo" && c.productId !== rec.productId)?.key)}
               />
               <div className="subtotal">
                 <span>Subtotal dos itens disponíveis</span>
@@ -1623,6 +1898,7 @@ export default function Menu({
         onOperatingUpdate={handleOperatingUpdate}
         consumerSession={consumerSession}
         preselectedCoupon={preselectedCoupon}
+        conversionSupported={Boolean(data?.capabilities?.conversion)}
         onOpenPortal={() => {
           setCheckoutOpen(false);
           setPortalTab("orders");
@@ -1664,7 +1940,17 @@ export default function Menu({
         open={comboModalProductId !== null}
         productId={comboModalProductId}
         path={path}
-        onClose={() => setComboModalProductId(null)}
+        initialQuantity={pendingReplace?.sourceQuantity ?? 1}
+        replaceNotice={
+          pendingReplace
+            ? `Substituindo: ${pendingReplace.sourceName}. Se fechar sem confirmar, o item original permanece no carrinho.`
+            : null
+        }
+        onClose={() => {
+          setComboModalProductId(null);
+          setPendingReplace(null);
+          setPendingRecOrigin(null);
+        }}
         onAddToCart={addComboLine}
       />
 
@@ -1690,17 +1976,22 @@ export default function Menu({
               itemKind: c.itemKind === "combo" ? "combo" : "simple",
             }))}
             cartSubtotalCents={total}
-            onOpenProduct={(pid) => {
+            onOpenProduct={(pid, rec) => {
               setPostAddBanner(null);
-              void openProduct(pid);
+              void openProduct(pid, rec);
             }}
-            onOpenCombo={(pid) => {
+            onOpenCombo={(pid, rec) => {
               setPostAddBanner(null);
-              openCombo(pid);
+              openCombo(pid, rec);
             }}
             onAcceptDirectAdd={async (rec) => {
               await handleAcceptDirectAdd(rec);
               setPostAddBanner(null);
+            }}
+            onAcceptReplace={async (rec) => {
+              const srcKey = postAddBanner.cartLineKey;
+              setPostAddBanner(null);
+              await handleAcceptReplace(rec, srcKey);
             }}
           />
         </aside>

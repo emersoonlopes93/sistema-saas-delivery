@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
 import {
   comboBasePriceSchema,
@@ -135,5 +136,22 @@ export class CombosController {
       comboVersion: input.comboVersion,
       picks: input.picks,
     });
+  }
+
+  @Post(':id/image')
+  @RequirePermissions(Permissions.CATALOG_COMMERCIAL_MANAGE)
+  @UseInterceptors(FileInterceptor('image', { limits: { fileSize: 5 * 1024 * 1024, files: 1 } }))
+  uploadImage(
+    @Req() req: any,
+    @Param('id', uuid) id: string,
+    @UploadedFile() file: { buffer: Buffer; originalname: string; mimetype: string } | undefined,
+  ) {
+    return this.combos.uploadImage(actorOf(req), id, file);
+  }
+
+  @Delete(':id/image')
+  @RequirePermissions(Permissions.CATALOG_COMMERCIAL_MANAGE)
+  removeImage(@Req() req: any, @Param('id', uuid) id: string) {
+    return this.combos.removeImage(actorOf(req), id);
   }
 }

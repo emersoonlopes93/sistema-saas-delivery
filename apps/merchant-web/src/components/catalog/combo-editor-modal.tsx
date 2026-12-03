@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import type { ComboPricingMode } from '@saas/contracts';
-import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
+import { BrandingContextGuard, formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { Button, Input, Label, ModalForm } from '@saas/ui';
 import { apiClient } from '@/lib/api-client';
 import {
@@ -112,7 +112,11 @@ export function ComboEditorModal({
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [dirty, setDirty] = React.useState(false);
-  const openingStoreRef = React.useRef(storeId);
+  const [openingStoreId, setOpeningStoreId] = React.useState(storeId);
+  const [openingEpoch, setOpeningEpoch] = React.useState(0);
+  const guardRef = React.useRef(new BrandingContextGuard());
+  const wasOpenRef = React.useRef(false);
+  const inFlightRef = React.useRef(false);
   const loadSeqRef = React.useRef(0);
 
   const [categories, setCategories] = React.useState<CategoryOption[]>([]);
@@ -259,16 +263,25 @@ export function ComboEditorModal({
   }, [loadVariantsForProducts]);
 
   React.useEffect(() => {
-    if (open) {
-      openingStoreRef.current = storeId;
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const ep = guardRef.current.switchContext('tenant', storeId);
+      setOpeningStoreId(storeId);
+      setOpeningEpoch(ep);
       setTab('general');
       setNotice('');
       setError('');
       void hydrateFromServer(initialProductId);
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      guardRef.current.switchContext('', '');
+      setDirty(false);
+    } else if (open && openingStoreId !== storeId) {
+      guardRef.current.switchContext('tenant', storeId);
     }
-  }, [open, initialProductId, storeId, hydrateFromServer]);
+  }, [open, initialProductId, storeId, openingStoreId, hydrateFromServer]);
 
-  const storeMismatch = open && openingStoreRef.current !== storeId;
+  const storeMismatch = open && !guardRef.current.isContextActive(openingEpoch, `tenant:${openingStoreId}`);
 
   const canClose = () => {
     if (saving) return false;
@@ -299,11 +312,13 @@ export function ComboEditorModal({
   }
 
   async function saveGeneralTab() {
-    if (saving) return;
+    if (saving || inFlightRef.current) return;
     if (storeMismatch) {
       setError('A unidade ativa mudou. Feche este modal e abra novamente.');
       return;
     }
+    const op = guardRef.current.beginOperation('tenant', openingStoreId);
+    inFlightRef.current = true;
     setSaving(true);
     setError('');
     setNotice('');
@@ -322,6 +337,7 @@ export function ComboEditorModal({
             discountValue,
           }),
         });
+        setComboId(created.productId);
         setNotice('Rascunho do combo criado. Continue configurando grupos e publicação.');
         setDirty(false);
         await hydrateFromServer(created.productId);
@@ -351,17 +367,22 @@ export function ComboEditorModal({
       if (imageFile) {
         const fd = new FormData();
         fd.append('image', imageFile);
-        await apiClient(`/catalog/products/${comboId}/image`, { method: 'POST', body: fd });
+        await apiClient(`/catalog/combos/${comboId}/image`, { method: 'POST', body: fd });
+        if (!guardRef.current.isOperationActive(op)) return;
         setImageFile(null);
       }
 
+      if (!guardRef.current.isOperationActive(op)) return;
       setNotice('Dados gerais do combo salvos.');
       setDirty(false);
       await hydrateFromServer(comboId);
       await onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao salvar dados gerais.');
+      if (guardRef.current.isOperationActive(op)) {
+        setError(err instanceof Error ? err.message : 'Falha ao salvar dados gerais.');
+      }
     } finally {
+      inFlightRef.current = false;
       setSaving(false);
     }
   }
