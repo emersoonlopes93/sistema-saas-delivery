@@ -16,9 +16,12 @@ export interface ModalFormProps {
   cancelLabel?: string;
   onSubmit?: (e: React.FormEvent) => void | Promise<void>;
   isLoading?: boolean;
-  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '4xl' | '5xl' | '6xl';
   trigger?: React.ReactNode;
   hideCancelButton?: boolean;
+  hideFooter?: boolean;
+  footer?: React.ReactNode;
+  onBeforeClose?: () => boolean;
   disableDirtyGuard?: boolean;
 }
 
@@ -35,13 +38,20 @@ export function ModalForm({
   maxWidth = 'md',
   trigger,
   hideCancelButton = false,
+  hideFooter = false,
+  footer,
+  onBeforeClose,
   disableDirtyGuard = false,
 }: ModalFormProps) {
   const dirty = React.useRef(false);
   React.useEffect(() => { if (!open) dirty.current = false; }, [open]);
 
   const requestOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && (isLoading || (!disableDirtyGuard && dirty.current && !window.confirm('Descartar as alterações não salvas?')))) return;
+    if (!nextOpen) {
+      if (isLoading) return;
+      if (onBeforeClose && !onBeforeClose()) return;
+      if (!disableDirtyGuard && dirty.current && !window.confirm('Descartar as alterações não salvas?')) return;
+    }
     onOpenChange(nextOpen);
   };
   const maxWidthClasses = {
@@ -50,6 +60,9 @@ export function ModalForm({
     lg: 'max-w-lg',
     xl: 'max-w-xl',
     '2xl': 'max-w-2xl',
+    '4xl': 'max-w-4xl',
+    '5xl': 'max-w-5xl',
+    '6xl': 'max-w-6xl',
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -110,21 +123,27 @@ export function ModalForm({
                 {children}
               </div>
 
-              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/60 bg-card px-4 py-3 sm:gap-3 sm:px-6 sm:py-4">
-                {!hideCancelButton && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => requestOpenChange(false)}
-                    disabled={isLoading}
-                  >
-                    {cancelLabel}
-                  </Button>
-                )}
-                <Button type="submit" variant="primary" isLoading={isLoading} disabled={isLoading}>
-                  {submitLabel}
-                </Button>
-              </div>
+              {!hideFooter && (
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/60 bg-card px-4 py-3 sm:gap-3 sm:px-6 sm:py-4">
+                  {footer ?? (
+                    <>
+                      {!hideCancelButton && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => requestOpenChange(false)}
+                          disabled={isLoading}
+                        >
+                          {cancelLabel}
+                        </Button>
+                      )}
+                      <Button type="submit" variant="primary" isLoading={isLoading} disabled={isLoading}>
+                        {submitLabel}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              )}
             </form>
           </DialogPrimitive.Content>
         </div>

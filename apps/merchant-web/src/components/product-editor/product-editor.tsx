@@ -23,6 +23,10 @@ export interface ProductEditorProps {
   productId?: string; // undefined if new
   userId?: string;
   isAssistedEdit?: boolean;
+  embeddedInModal?: boolean;
+  onRequestClose?: () => void;
+  onSaved?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function ProductEditor({
@@ -32,6 +36,10 @@ export function ProductEditor({
   productId: initialProductId,
   userId,
   isAssistedEdit = false,
+  embeddedInModal = false,
+  onRequestClose,
+  onSaved,
+  onDirtyChange,
 }: ProductEditorProps) {
   const router = useRouter();
   const [currentProductId, setCurrentProductId] = React.useState<string | undefined>(
@@ -92,6 +100,10 @@ export function ProductEditor({
 
   const [serverReadiness, setServerReadiness] = React.useState<ReadinessCheckItem[] | null>(null);
   const [serverIsPublishable, setServerIsPublishable] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   // Load initial catalog data (categories, existing modifier groups)
   const loadInitialData = React.useCallback(async () => {
@@ -375,6 +387,7 @@ export function ProductEditor({
       markServerSynced();
       setNotice('Alterações salvas com sucesso no servidor.');
       if (savedId) void fetchServerReadiness(savedId);
+      onSaved?.();
       setTimeout(() => setNotice(''), 4000);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Falha ao salvar rascunho';
@@ -427,9 +440,16 @@ export function ProductEditor({
       setStatus('active');
       markServerSynced();
       setNotice('Produto publicado com sucesso no cardápio!');
-      setTimeout(() => {
-        router.push('/catalog/products');
-      }, 1500);
+      onSaved?.();
+      if (embeddedInModal) {
+        setTimeout(() => {
+          onRequestClose?.();
+        }, 500);
+      } else {
+        setTimeout(() => {
+          router.push('/catalog/products');
+        }, 1500);
+      }
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : 'Falha ao publicar produto');
     } finally {
@@ -613,13 +633,24 @@ export function ProductEditor({
       {/* Top Bar with Back Link, Title, Status & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
         <div className="flex items-center gap-3">
-          <Link
-            href="/catalog/products"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-            aria-label="Voltar para a lista de produtos"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Link>
+          {embeddedInModal ? (
+            <button
+              type="button"
+              onClick={() => onRequestClose?.()}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+              aria-label="Fechar editor de produto"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          ) : (
+            <Link
+              href="/catalog/products"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+              aria-label="Voltar para a lista de produtos"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+          )}
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">

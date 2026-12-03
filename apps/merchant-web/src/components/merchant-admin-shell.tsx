@@ -50,6 +50,7 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/marketing/segments', label: 'Segmentos e campanhas' },
   { href: '/marketing/loyalty', label: 'Cashback e pontos' },
   { href: '/marketing/coupons', label: 'Cupons' },
+  { href: '/marketing/conversion', label: 'Conversão e recomendações' },
   { href: '/marketing', label: 'Marketing e fidelidade' },
   { href: '/finance/profitability', label: 'Rentabilidade multicanal' },
   { href: '/finance/dre', label: 'DRE gerencial' },
@@ -72,6 +73,8 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/orders', label: 'Central de pedidos' },
   { href: '/catalog/products/new', label: 'Novo produto' },
   { href: '/catalog/products', label: 'Produtos' },
+  { href: '/catalog/combos', label: 'Combos' },
+  { href: '/catalog/showcases', label: 'Vitrines e destaques' },
   { href: '/catalog/categories', label: 'Categorias' },
   { href: '/catalog/modifiers', label: 'Complementos' },
   { href: '/catalog/maintenance', label: 'Manutenção' },
@@ -348,6 +351,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       title: 'Cardápio',
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/combos', label: 'Combos', icon: Layers, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
       ],
@@ -389,6 +394,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       id: 'marketing',
       title: 'Marketing & Fidelidade',
       items: [
+        { href: '/marketing/conversion', label: 'Conversão', icon: TrendingUp, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/marketing', label: 'Visão geral', icon: Sparkles, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/coupons', label: 'Cupons', icon: TicketPercent, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/loyalty', label: 'Cashback e pontos', icon: Award, show: crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW) },
