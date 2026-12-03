@@ -46,7 +46,7 @@
 |---|---|
 | `catalog_combo_definitions` | 1:1 com produto combo. `pricing_mode` (`fixed`, `fixed_plus_surcharges`, `sum_discount_fixed`, `sum_discount_percent`), `discount_value`, `published_version`, `draft_revision`, agendamento (`valid_from/until`, `days_of_week`, `time_start/end`), `published_snapshot jsonb`. |
 | `catalog_combo_groups` | Grupos de escolha/componentes fixos: `kind` (`fixed`,`choice`), `min_quantity`, `max_quantity`, posição. |
-| `catalog_combo_group_items` | Itens elegíveis: `component_product_id`, `component_variant_id`, `quantity_per_pick`, `surcharge_cents`, `is_default`, `modifiers_included`. Trigger bloqueia componente `combo` (sem aninhamento). |
+| `catalog_combo_group_items` | Itens elegíveis: `component_product_id`, `component_variant_id`, `quantity`, `surcharge_cents`, `max_picks`, `is_default`, `modifiers_included`. Trigger bloqueia componente `combo` (sem aninhamento) e quantidade `<> 1` em grupos `choice`. |
 | `catalog_combo_publications` | Histórico imutável (`version`, `snapshot jsonb`, `published_at`, `published_by`). |
 | `catalog_showcases` | Vitrines: `kind` (`manual`,`featured`,`best_sellers`,`new_arrivals`,`combos`,`offers`,`recommended`,`custom`), `status` (`draft`,`active`,`paused`,`archived`), `max_items`, ordenação, agendamento, `label_id`. |
 | `catalog_showcase_items` | Itens manuais (referência a produto; **nunca duplica produto**). |
@@ -58,32 +58,40 @@
 
 `order_items` ganha colunas aditivas: `item_kind` (`'simple'|'combo'`, default `'simple'`), `combo_version`, `composition_snapshot jsonb`, `composition_hash`. Pedidos legados permanecem válidos.
 
-### 2.3 Preço e disponibilidade por unidade
-- Preço fixo/fixo+acréscimos: `catalog_store_variants.price_override_cents` da variante do combo.
-- Soma com desconto: soma dos preços efetivos da loja dos componentes escolhidos, menos desconto (fixo ou percentual, arredondado para baixo em centavos, nunca abaixo de zero).
-- Disponibilidade: combo vende somente se, na loja, a variante do combo está disponível **e** os componentes disponíveis satisfazem os grupos obrigatórios (`min_quantity`).
-- “Preço mínimo” e “economia real” são calculados do mesmo motor; economia só é exibida se a soma de referência for maior que o preço de venda.
+### 2.3 Publicação, efeito imediato e precificação por unidade
+- **Exigem nova publicação (`published_snapshot`):** grupos, componentes, limites (`min_quantity`/`max_quantity`/`max_picks`), modalidade de preço (`pricing_mode`), desconto (`discount_value`), acréscimos (`surcharge_cents`) e semântica de `modifiers_included`.
+- **Efeito imediato:** pausa/arquivamento do combo, agendamento comercial, disponibilidade por loja (`catalog_store_variants`), preço base da variante do combo e override por loja, disponibilidade/preço/estado dos componentes e status/preço dos complementos.
+- **Semântica de `modifiers_included`:** quando `true`, os preços dos complementos daquele componente são cobertos pelo combo (`extrasCents` cobrado = `0`, registrando `waivedCents` no snapshot); todos os limites estruturais (`min_quantity`, `max_quantity`, `max_per_option`, `active`) continuam sendo validados, evitando dupla cobrança e inclusão indevida.
+- **Preço efetivo:** `fixed` e `fixed_plus_surcharges` usam `COALESCE(price_override_cents, price_cents)` da variante do combo; `sum_discount_fixed` e `sum_discount_percent` somam os preços efetivos na unidade dos componentes escolhidos mais acréscimos e aplicam o desconto (percentual truncado em centavos, piso `0`).
+- **Disponibilidade:** combo só vende se a variante do combo estiver disponível na loja **e** os componentes ativos/disponíveis satisfizerem os grupos obrigatórios (`min_quantity`) e seus complementos obrigatórios.
+- **Preço mínimo e economia (`combo_storefront_summary`):** ordenação ciente da modalidade sobre composições realmente válidas (considerando escolhas obrigatórias e menor custo de complementos obrigatórios); economia real exibida apenas quando `referenceCents > unitPrice`.
+- **Configurações independentes:** picks repetidos do mesmo componente preservam seleções independentes de complementos e entradas próprias no snapshot.
 
-### 2.4 Integridade transacional (decisão)
-- Cálculo de preço de combo implementado **uma única vez**, no servidor (TypeScript reutilizando `calculateCatalogPrice` para complementos), sobre o `published_snapshot` (edições em rascunho não afetam vendas até a publicação).
-- A RPC `create_public_order` (nova versão, `CREATE OR REPLACE` aditivo; payload legado inalterado) passa a, para itens `item_kind='combo'`:
-  1. travar `catalog_combo_definitions` `FOR SHARE` (bloqueia publicação concorrente);
-  2. exigir `comboVersion = published_version` e combo ativo/dentro do agendamento no fuso da loja;
-  3. revalidar no banco cada componente (tenant, produto/variante pertencentes, não-combo, ativo, disponível na loja, preço efetivo igual ao do snapshot) e a aritmética da composição;
-  4. gravar `composition_snapshot`/`composition_hash` imutáveis.
-- Fingerprints e replays de pedidos legados **não mudam** (campos novos só entram no hash quando presentes).
-- Canais sem suporte à composição (POS atual, importação 99Food) **rejeitam** itens `combo` explicitamente (erro de domínio), nunca os tratam como produto simples.
+### 2.4 Integridade transacional, compatibilidade entre versões, POS e marketplaces (P0)
+- **Fonte autoritativa e paridade:** `resolve_combo_sale` (SQL) é a **única fonte autoritativa** de precificação e validação de combos; o TypeScript consulta essa função para cotação/pré-visualização, e `price_component_modifiers` mantém paridade exata com `calculateCatalogPrice` (`catalog-pricing.ts`), coberta por testes automatizados.
+- **Locks determinísticos (`lock_combo_rows`):** dentro de `create_public_order` (somente **após** a checagem e retorno de replays idempotentes), adquire `FOR SHARE` em ordem crescente de `id` na cadeia `catalog_combo_definitions -> catalog_products -> catalog_categories -> catalog_variants -> catalog_store_variants -> catalog_modifier_groups -> catalog_modifier_options`, prevenindo alterações concorrentes e deadlocks evitáveis.
+- **Integração cirúrgica na RPC (`resolve_combo_order_items`):** acoplada à `create_public_order` sem reescrever sua lógica de entrega/benefícios/fidelidade; valida versão publicada, agendamento no fuso da loja, cardinalidade, limites, disponibilidade e preços, gravando `item_kind`, `combo_version`, `composition_snapshot` e `composition_hash` imutáveis em `order_items`.
+- **Rejeição de combo como item simples:** `resolve_combo_order_items` e a trigger `order_items_combo_guard` rejeitam qualquer item `simple` (ou payload sem composição) que aponte para `product_kind = 'combo'`.
+- **Compatibilidade entre versões (API antiga x banco novo / rollback):** `catalog_products_combo_guard` impede `product_kind = 'combo'` com `status = 'active'` (APIs antigas só listam/vendem `status = 'active'`), `catalog_search_products` filtra `product_kind = 'simple'`, e `order_items_combo_guard` bloqueia gravação sem composição validada mesmo após criação de combos reais.
+- **POS e marketplaces:** POS bloqueia venda de combos explicitamente enquanto não suportar composição; `integration_mappings_combo_guard` bloqueia associação (`integration_product_mappings`) de produto externo a combo (`combo_not_mappable`); pedidos legítimos recebidos de marketplaces com `external_item_id` apontando para combo são preservados automaticamente como itens **não associados** (`product_id = NULL`, `variant_id = NULL`, `is_unmapped = true`, `orders.has_unmapped_items = true`).
+- **Autorização multi-loja:** `Permissions.CATALOG_COMMERCIAL_MANAGE` + `CommercialScopeService.assertTenantWide` (owner/admin ou vínculo ativo em todas as lojas ativas do tenant) para definições globais (combos, vitrines, etiquetas); `Permissions.CATALOG_STORE_COMMERCIAL_MANAGE` + `CommercialScopeService.assertStoreScope` para configurações exclusivas da unidade ativa.
+- **Fingerprints legados:** pedidos simples/legados mantêm exatamente o mesmo `requestHash` e fluxo de replay.
 
 ### 2.5 Benefícios comerciais (política aprovada)
 Desconto do combo já está incorporado ao preço comercial; cupons gerais usam a base elegível existente; cupons por produto/categoria avaliam o produto-combo vendido; componentes internos **não** geram desconto/cashback/pontos adicionais; nenhum ledger novo.
 
-### 2.6 Telemetria e métricas — definições formais
-- **Sessão:** identificador pseudônimo aleatório gerado no navegador (`sessionHash`, 128 bits, `sessionStorage`), janela de 30 min de inatividade, por loja.
-- **Dedupe:** chave `event_key` (tipo + sessão + alvo + janela) única; reenvio é idempotente.
-- **Atribuição:** *last-touch*, janela de 24 h, um pedido atribui no máximo uma vez por regra; receita = soma de `order_items.total_cents` dos itens aceitos/relacionados em pedidos **não cancelados e sem estorno** (cancelamento/estorno revertem a atribuição).
-- **Receita atribuída ≠ incremental:** a central rotula como “atribuída”; não afirma causalidade (sem experimento controlado).
-- **Denominadores:** taxa de abandono = sessões com checkout iniciado sem pedido confirmado / sessões com checkout iniciado; conversão = pedidos confirmados / sessões elegíveis.
-- **Proteção:** rate limit por IP+loja, tamanho máximo de lote, esquema estrito, sem PII/tokens; falha de telemetria nunca bloqueia compra; retenção de 90 dias.
+### 2.6 Telemetria e métricas — definições formais (Fase 4)
+- **Sessão e janela de atribuição:** identificador pseudônimo de navegação (`sessionHash`, janela de 30 min de inatividade) e token pseudônimo de atribuição *last-touch* de até 24 h no navegador (`localStorage`/cookie próprio sem PII), vinculados à loja.
+- **Dedupe:** chave `event_key` (tipo + sessão + alvo + janela) única por `(tenant_id, store_id, session_hash, event_key)`.
+- **Métricas corrigidas:**
+  - **Conversão** = sessões distintas com pelo menos um pedido confirmado / sessões elegíveis;
+  - **Abandono de carrinho** = sessões com carrinho sem pedido confirmado / sessões com carrinho;
+  - **Abandono de checkout** = sessões com checkout iniciado sem confirmação / sessões com checkout iniciado;
+  - **Pedidos por sessão** = quantidade de pedidos confirmados / sessões elegíveis.
+- **Fechamento de janelas:** apenas sessões cuja janela de inatividade já encerrou são contabilizadas como abandonadas.
+- **Atribuição por item e valores reais:** receita atribuída por item comprado (nunca dupla contabilização entre regras), validando aceite, contexto, loja e item correspondente, derivada exclusivamente das colunas reais de `orders`/`order_items` (com tratamento explícito de descontos proporcionais, cancelamentos e estornos totais/parciais).
+- **Receita atribuída ≠ incremental:** a central rotula como “atribuída”; não afirma causalidade sem experimentação controlada.
+- **Proteção:** rate limit por IP+loja, tamanho máximo de lote, esquema estrito, sem PII/tokens; falha de telemetria nunca bloqueia compra; retenção inicial de 90 dias.
 
 ## 3. Limitações documentadas (decididas na Fase 1)
 - Conversão automática de produto avulso em combo **fica fora** do incremento (não há garantia de equivalência com preservação integral das escolhas).

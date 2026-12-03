@@ -58,7 +58,8 @@ function main() {
 
     const migDir = path.join(root, 'supabase', 'migrations');
     const files = fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort();
-    assert.ok(files.length === 55, `Expected 55 migrations, found ${files.length}`);
+    assert.ok(files.length >= 55, `Expected at least 55 migrations, found ${files.length}`);
+    assert.ok(files[54].includes('20261202140000_mvp16d1_branding_asset_cas.sql'), `Expected migration #55 to be branding CAS, got ${files[54]}`);
 
     // 1. Apply migrations 1..54 first (simulating DEV at 54/54)
     for (const f of files.slice(0, 54)) {

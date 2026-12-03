@@ -1,5 +1,5 @@
 import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, Get, Header, HttpException, Injectable, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
-import { pricingRequestSchema } from '@saas/contracts';
+import { comboQuoteRequestSchema, pricingRequestSchema } from '@saas/contracts';
 import { PublicCatalogService } from './public-catalog.service.js';
 
 /** Per-process fallback. A distributed edge limiter is required for multi-instance deployments. */
@@ -33,5 +33,12 @@ export class PublicCatalogController {
   @Post('products/:productId/price') @Header('Cache-Control', 'no-store') price(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Param('productId', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const parsed = pricingRequestSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Seleção inválida');
     return this.publicCatalog.price(tenant, store, id, parsed.data.variantId, parsed.data.selections);
+  }
+  @Get('combos/:productId') @Header('Cache-Control', 'no-store') combo(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Param('productId', ParseUUIDPipe) id: string) {
+    return this.publicCatalog.combo(tenant, store, id);
+  }
+  @Post('combos/:productId/price') @Header('Cache-Control', 'no-store') comboPrice(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Param('productId', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const parsed = comboQuoteRequestSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Seleção de combo inválida');
+    return this.publicCatalog.comboPrice(tenant, store, id, parsed.data);
   }
 }
