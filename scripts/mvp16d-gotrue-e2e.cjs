@@ -20,8 +20,15 @@ const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 const { chromium } = require('@playwright/test');
-const { IMAGE, docker, applyRepositoryMigrations, psql, stopDisposable } = require('./lib/disposable-db.cjs');
+const { IMAGE, docker, applyRepositoryMigrations, psql: rawPsql, stopDisposable } = require('./lib/disposable-db.cjs');
 
+function psql(...args) {
+  try { return rawPsql(...args); } catch (err) {
+    const constraint = String(err.stderr || '').match(/violates [^\r\n]*constraint "([a-z0-9_]+)"/i)?.[1];
+    if (constraint) console.error('DISPOSABLE_SQL_CONSTRAINT', constraint);
+    throw err;
+  }
+}
 const root = path.resolve(__dirname, '..');
 const JWT_SECRET = 'mvp16d-gotrue-e2e-jwt-secret-32-chars-min';
 const DB_NAME = 'pedehub_gotrue_e2e';
@@ -90,7 +97,10 @@ async function waitReady(checkFn, label, timeoutMs = 45000) {
     }
     await new Promise((r) => setTimeout(r, 400));
   }
-  throw new Error(`Timed out waiting for ${label}${lastErr ? `: ${lastErr.message}` : ''}`);
+  const error = new Error(`Timed out waiting for ${label}${lastErr ? `: ${lastErr.message}` : ''}`);
+  error.readinessService = label.split(' (')[0];
+  error.readinessCode = /^[A-Z_]+$/.test(lastErr?.cause?.code || '') ? lastErr.cause.code : null;
+  throw error;
 }
 
 async function waitForMailpitMessage(mailpitBaseUrl, toEmail, subjectRegex, knownIds) {
@@ -426,7 +436,8 @@ async function main() {
       INSERT INTO public.catalog_store_variants (tenant_id, store_id, product_id, variant_id, available)
       VALUES
         ('${TENANT_ID}', '${STORE_ID}', '${PROD_ID}', '${VAR_ID}', true),
-        ('${TENANT_ID}', '${STORE_ID}', '${PROD2_ID}', '${VAR2_ID}', true);
+        ('${TENANT_ID}', '${STORE_ID}', '${PROD2_ID}', '${VAR2_ID}', true)
+      ON CONFLICT (tenant_id, store_id, variant_id) DO UPDATE SET available = EXCLUDED.available;
 
       INSERT INTO public.coupons (
         tenant_id, store_id, code, name, discount_type, discount_value,
@@ -552,10 +563,16 @@ async function main() {
     diagnosticPage = page;
     const pageErrors = [];
     const server5xx = [];
+    let accountDeletionConfirmed = false;
     page.on('pageerror', (err) => { pageErrors.push('JavaScript runtime error'); diagnostics.push({ phase, kind: 'pageerror', name: safeErrorName(err.name) }); });
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         const text = msg.text();
+        // A profile refresh already in flight can finish after successful anonymization.
+        // Scope this expected missing account to this exact endpoint and deletion response.
+        if (accountDeletionConfirmed && phase === 'anonymization' &&
+            new URL(msg.location().url || 'http://invalid').pathname === '/api/consumer/portal/me' &&
+            /^Failed to load resource: the server responded with a status of 404\b/i.test(text)) return;
         // Browser logs network 401/403 to console during deliberate negative CSRF/auth checks
         if (!/Failed to load resource: the server responded with a status of 40[13]/i.test(text)) {
           const location = msg.location();
@@ -566,6 +583,8 @@ async function main() {
       }
     });
     page.on('response', (res) => {
+      if (phase === 'anonymization' && res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/api/consumer/portal/me/deactivate' && res.ok()) accountDeletionConfirmed = true;
       if (res.status() >= 400) {
         const req = res.request();
         let frame = '[unavailable]';
@@ -1544,7 +1563,7 @@ async function main() {
   } catch (err) {
     fs.mkdirSync(diagDir, { recursive: true });
     const location = String(err?.stack || '').match(/mvp16d-gotrue-e2e\.cjs:\d+:\d+/)?.[0] || null;
-    fs.writeFileSync(path.join(diagDir, 'diagnostics.json'), JSON.stringify({ phase, errorName: safeErrorName(err?.name), location, events: diagnostics.slice(-1000) }, null, 2));
+    fs.writeFileSync(path.join(diagDir, 'diagnostics.json'), JSON.stringify({ phase, errorName: safeErrorName(err?.name), location, readinessService: err?.readinessService || null, readinessCode: err?.readinessCode || null, events: diagnostics.slice(-1000) }, null, 2));
     // Mask the entire page to avoid retaining account data, recovery tokens or other sensitive content.
     if (diagnosticPage && !diagnosticPage.isClosed()) await diagnosticPage.screenshot({ path: path.join(diagDir, 'failure-masked.png'), mask: [diagnosticPage.locator('html')], animations: 'disabled' }).catch(() => undefined);
     throw err;

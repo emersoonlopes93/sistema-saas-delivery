@@ -323,7 +323,7 @@ function main() {
     assert.equal(psql(`SELECT count(*) FROM public.catalog_combo_publications WHERE product_id='${C_ID}'`), '1', 'temporary preview publication rolled back');
     const defJson = JSON.parse(psql(`SELECT published_snapshot FROM public.catalog_combo_definitions WHERE product_id = '${C_ID}'`));
     const maximum = Number(psql(`SELECT public.catalog_combo_max_price('${T}','${S_SP}','${JSON.stringify(defJson)}',4500)`));
-    assert.equal(maximum,6300,'maximum includes two independent premium modifier charges and the side surcharge');
+    assert.equal(maximum,4700,'commercial maximum includes the side surcharge, excluding optional premium charges');
     const freeSnapshot = structuredClone(defJson);
     for(const group of freeSnapshot.groups) for(const item of group.items) item.modifiersIncluded=true;
     freeSnapshot.pricingMode='sum_discount_percent'; freeSnapshot.discountValue=100;

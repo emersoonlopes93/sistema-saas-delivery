@@ -30,7 +30,7 @@ Nenhum merge, migration remota, deploy manual, configuração Vercel, flag, segr
 
 `catalog_search_products` mantém sua assinatura e execução invoker com `search_path=''`. A consulta administrativa conserva a semântica original: preço de variantes ativas, mesmo quando uma delas está indisponível na loja; `available_in_store` informa disponibilidade configurada, sem prometer vendabilidade de categoria/status/agendamento. O cardápio público usa somente opções vendáveis e inclui o custo mínimo de complementos obrigatórios. Essa diferença é intencional.
 
-O mínimo do combo continua sendo calculado por `combo_storefront_summary`, usando as publicações e o motor existente. A extensão de faixa máxima considera preços da unidade, capacidade de escolhas, limites por item, gratuidade das opções mais baratas e os quatro modos comerciais. Desconto de 100% sem complementos pagos não é tratado como preço variável. Adicionais opcionais não aumentam o mínimo anunciado.
+O mínimo do combo continua sendo calculado por `combo_storefront_summary`, usando as publicações e o motor existente. A extensão de faixa máxima considera preços da unidade, capacidade de escolhas, limites por item, gratuidade das opções mais baratas e os quatro modos comerciais. Desconto de 100% sem complementos pagos não é tratado como preço variável. Adicionais puramente opcionais não aumentam o mínimo nem determinam a variabilidade anunciada. O máximo comercial usa somente a quantidade obrigatória de complementos, inclusive suas escolhas de valores diferentes. A quantidade comercial de componentes permitida continua sendo considerada.
 
 A cotação mantém os totais e o hash imutável do motor existente. A resposta adiciona `commercialComparison`, derivada exclusivamente dos valores já calculados pelo motor: a referência avulsa inclui os mesmos adicionais pagos e os valores cobertos pelo combo. Por exemplo, R$ 40 em produtos + R$ 5 em premium avulso = R$ 45 de referência; o combo de R$ 30 + R$ 5 em premium custa R$ 35 e economiza R$ 10. Essa comparação não reimplementa a precificação nem altera os snapshots. A economia é vinculada à composição efetivamente avaliada; a revisão não anuncia economia para uma composição variável sem identificar uma referência válida. Uma oferta de variante diferente da opção de menor preço não é apresentada como desconto sobre o preço inicial da vitrine.
 
@@ -61,8 +61,8 @@ A imagem privada é baixada no backend e enviada a um novo caminho sob o novo pr
 ## Migration #57
 
 - Arquivo: `supabase/migrations/20261204083356_mvp17d1_catalog_ux.sql`.
-- Tamanho canônico LF: **25.227 bytes**.
-- SHA-256: `2d47ffa0ecebcaf460ed8eb7f9a66f180817c37dd22852e1c66202eef4b189a0`.
+- Tamanho canônico LF: **29.372 bytes**.
+- SHA-256: `c0a5bd0dbb486c79072f1c28fd89f77628545217df5849ca18f073938006291e`.
 - Migration #56 conferida contra o blob de `origin/main`: conteúdo preservado, **147.574 bytes LF**, SHA-256 `741b644d9403ac8d8c8f71b439fef38c71cf5ba8667aa82b6877f50e447b540e`.
 - Nenhuma das 56 migrations anteriores foi editada. A migration #57 **não foi aplicada remotamente**.
 
@@ -72,7 +72,7 @@ Registro final da execução local em 04/12/2026:
 
 - `pnpm.cmd install --frozen-lockfile`: aprovado.
 - `pnpm.cmd -r run build`: aprovado após correção dos tipos dos componentes alterados.
-- `pnpm.cmd test`: aprovado, exit 0; API **453/453**, contratos **103/103**, utils **7/7**, permissões **13/13**, print-agent **4/4** e scripts raiz **18/18**, com rede remota bloqueada na suíte offline.
+- `pnpm.cmd test`: aprovado, exit 0; API **453/453**, contratos **103/103**, utils **8/8**, permissões **13/13**, print-agent **4/4** e scripts raiz **18/18**, com rede remota bloqueada na suíte offline.
 - PostgreSQL 17.11 Docker: instalação limpa 0→57 e auditoria sem novos achados; upgrade 56→57 com pedidos legados, RPC, RLS/grants, preço único, duplicação e disponibilidade inicial aprovado.
 - Suítes MVP-17 fase 3 e fase 4: aprovadas, incluindo estoque/reversão, cupons, fidelidade, replays, atribuição e métricas.
 - Playwright: aprovado, exit 0; criação, edição CAS e publicação de preço único, unidade única real e multi-loja, duplicação, saída cancelada sem perda de dados, cliques repetidos sem duplicação, quatro etapas de combo, Combo Casal com escolhas independentes e premium separado, três copos, duas composições no carrinho, checkout e acompanhamento. **2 pedidos confirmados, 2 itens atribuídos**, paridade de preços para **5 itens** entre vitrines/categorias, **6 combinações de imagem** em **2 temas**, desktop e mobile.
@@ -81,6 +81,24 @@ Registro final da execução local em 04/12/2026:
 Evidências visuais sanitizadas com dados locais de teste: [produto desktop](evidence/mvp17d1/product-desktop.png), [produto mobile](evidence/mvp17d1/product-mobile.png), [Combo Casal](evidence/mvp17d1/combo-casal.png) e [componentes independentes](evidence/mvp17d1/combo-mobile.png).
 
 Scripts principais: `scripts/mvp17-catalog-pg-test.cjs`, `scripts/mvp17d1-pg-cases.cjs`, `scripts/mvp17-e2e.cjs`, `scripts/db-security-audit.cjs` e testes `catalog-ux.test.ts`. Asserções operacionais anteriores foram mantidas; apenas as interações do editor foram adaptadas ao novo fluxo.
+
+## Revisão corretiva da Draft PR #61
+
+O artefato 15872146320 da CI 47391114315 foi baixado antes das alterações: fase setup, carga SQL da fixture. A reprodução local identificou catalog_store_variants_pkey: o INSERT das variantes passou a criar disponibilidade automaticamente e o INSERT posterior da fixture repetia as mesmas chaves. O seed agora faz upsert de disponibilidade nessas chaves, preservando a asserção de vendabilidade. O diagnóstico sanitizado registra nome de constraint e serviço/código de prontidão sem mensagens SQL ou credenciais.
+
+A tentativa anterior de inicialização deixou apenas uma localização em waitReady, sem serviço ou porta no artefato; não é possível atribuí-la retrospectivamente a um serviço com segurança. Na execução atual após o build obrigatório, todos os serviços iniciaram e API/health e cardápio retornaram 200. Não havia containers residuais GoTrue; containers de outras tarefas foram preservados. Não houve aumento de timeout. A execução alcançou a anonimização e localizou ainda um refresh GET /api/consumer/portal/me retornando 404 após exclusão confirmada; apenas esse retorno esperado, nessa fase e após POST de exclusão bem-sucedido, é reconhecido pelo harness. Outras respostas/erros continuam diagnosticados e erros JavaScript/5xx continuam reprovando. As verificações de conta removida, identidade bloqueada, recuperação e histórico são mantidas.
+
+Para sum_discount_fixed, catalog_fixed_discount_min usa programação dinâmica esparsa por contagem no grupo e subtotal elegível limitado ao desconto. Para o mesmo estado mantém a composição válida de menor custo; acima do desconto o custo futuro é linear. Preserva os totais originais da composição escolhida para referência e economia. O piso zero é aplicado uma vez ao subtotal do combo inteiro, antes dos complementos. O motor resolve_combo_sale e os snapshots persistidos não foram alterados.
+
+O processamento tem orçamento explícito de 100.000 transições por resumo. Se esse orçamento for excedido, o resumo desse combo é omitido: nunca publica uma aproximação ou limite inferior inalcançável. Esse limite é um risco residual para configurações extremas, a homologar antes da promoção; não afeta a cotação autoritativa de uma composição enviada.
+
+Regressões novas comparam o resumo com cotações reais das composições A (1000 + 500 obrigatório) e B (2000 + 0): descontos 500, 1000, 1500, 2000 e 2500; em 2000 o mínimo correto é zero pela composição B. Em 1500 ambas custam 500 e a etiqueta é fixa. Incluem dois grupos independentes e piso global, premium opcional, obrigatório com valores distintos, capacidade opcional além do mínimo, variantes iguais/diferentes e combo fixo com premium: resumo 3000 fixo, cotação com premium 4000.
+
+A função compartilhada catalogPriceLabel diferencia true, false e null/undefined; informações ausentes usam “A partir de” sobre um mínimo válido. Preços ausentes/inválidos exibem indisponibilidade, nunca zero/NaN. Vitrines, produtos e combos usam essa mesma função. Oito testes de utils passaram; o E2E Storefront com fixture da API anterior, sem priceFrom, aprovou a etiqueta conservadora.
+
+Validações corretivas já concluídas: instalação de dependências congelada, build completo, pnpm test (utils 8), upgrade 56→57 com novas regressões de preço, instalação limpa 0→57 e auditoria sem novos achados, ENV_DOCS_CHECK_PASS, Branding, Checkout Matrix e Storefront legado. GoTrue final (57 migrations, 2 pedidos preservados), MVP-17 (2 pedidos, 2 itens atribuídos, paridade 5 itens) e fases 3/4 também aprovados, todos com exit 0. Evidências visuais locais foram atualizadas e inspecionadas. A nova execução remota da CI será vinculada na mesma Draft PR #61 após o único push corretivo; o HEAD completo e a URL da execução são registrados no relatório de entrega da PR, evitando autorreferência do SHA no próprio commit.
+
+Registro remoto da revisão: [Draft PR #61](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/61), com HEAD e link exato da nova CI na descrição; [execuções da branch](https://github.com/emersoonlopes93/sistema-saas-delivery/actions?query=branch%3Afix%2Fmvp17d1-catalog-ux-and-regressions). Nenhuma reexecução da CI anterior foi disparada. Artefatos temporários locais não integram o commit.
 
 ## Roteiro de homologação humana
 

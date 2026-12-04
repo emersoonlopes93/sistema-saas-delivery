@@ -1,5 +1,7 @@
 # Gate Permanente de Migrations e Procedimento Operacional
 
+> **Revisão corretiva da #57:** 29.372 bytes LF, SHA-256 `c0a5bd0dbb486c79072f1c28fd89f77628545217df5849ca18f073938006291e`. Instalação limpa 0→57, upgrade 56→57, preços, auditoria e E2E aprovados localmente. Continua sem aplicação remota; backup/restauração, pré-check e autorização permanecem necessários.
+
 > **04/12/2026 — MVP-17.1, correções de homologação:** baseline confirmada em `main@4a05e985` (PR #60). Conforme homologação informada pelo responsável, o **MVP-17 está publicado integralmente no DEV (56/56)**, com homologação humana parcial **14/28**. O **MVP-17.1 está implementado localmente**, com migration **#57 ainda não aplicada remotamente**; push/Draft PR e homologação final são registrados em [MVP17D1_HOMOLOGACAO_CATALOGO_UX.md](MVP17D1_HOMOLOGACAO_CATALOGO_UX.md). Inclui contrato enriquecido da listagem, editor de combos em quatro etapas, componentes independentes, preço único explícito, duplicação segura, disponibilidade inicial para tenant com uma unidade e vitrines sem cortes/preços coerentes. Este registro prevalece sobre os estados históricos anteriores. Merge, banco remoto, deploy e ativação continuam gates independentes.
 
 

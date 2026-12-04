@@ -185,8 +185,8 @@ END; $$;
 REVOKE ALL ON FUNCTION public.catalog_single_option_guard() FROM PUBLIC,anon,authenticated;
 CREATE TRIGGER catalog_single_option_guard BEFORE INSERT OR UPDATE OF product_id ON public.catalog_variants FOR EACH ROW EXECUTE FUNCTION public.catalog_single_option_guard();
 
--- Largest permitted modifier charge: paid units are the highest priced selected
--- units, because the existing engine gives the cheapest selected units for free.
+-- Maximum charge among REQUIRED modifier selections only. Optional additions remain
+-- charged by resolve_combo_sale, but do not determine advertised price variability.
 CREATE FUNCTION public.catalog_max_modifier_cost(p_tenant_id uuid,p_product_id uuid,p_included boolean)
 RETURNS bigint LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $$
 DECLARE g record; o record; capacity integer; paid integer; take integer; total bigint:=0;
@@ -196,7 +196,7 @@ BEGIN
     SELECT coalesce(sum(least(g.max_per_option,coalesce(mo.max_quantity,g.max_per_option))),0) INTO capacity
       FROM public.catalog_modifier_options mo WHERE mo.tenant_id=p_tenant_id AND mo.group_id=g.id AND mo.active;
     IF capacity<g.min_quantity THEN RETURN NULL; END IF;
-    paid:=greatest(0,least(g.max_quantity,capacity)-g.free_quantity);
+    paid:=greatest(0,g.min_quantity-g.free_quantity);
     FOR o IN SELECT * FROM public.catalog_modifier_options WHERE tenant_id=p_tenant_id AND group_id=g.id AND active ORDER BY price_cents DESC,id LOOP
       take:=least(paid,g.max_per_option,coalesce(o.max_quantity,g.max_per_option));
       total:=total+take::bigint*o.price_cents; paid:=paid-take;
@@ -254,7 +254,62 @@ END; $$;
 REVOKE ALL ON FUNCTION public.catalog_combo_max_price(uuid,uuid,jsonb,integer) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.catalog_combo_max_price(uuid,uuid,jsonb,integer) TO service_role;
 
--- Enrich the existing authoritative minimum; preserve its selection algorithm.
+-- Sparse exact DP: states with the same capped eligible subtotal and group count
+-- retain the cheapest valid composition. Above the discount all future costs are
+-- linear. Original totals are retained for reference/savings from that composition.
+-- A bounded work budget fails closed (no advertised summary), never estimates.
+CREATE FUNCTION public.catalog_fixed_discount_min(p_tenant_id uuid,p_store_id uuid,p_snapshot jsonb)
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = '' AS $$
+DECLARE states jsonb:='{"0:0":{"sum":0,"sur":0,"mods":0,"ref":0,"count":0,"cost":0}}';
+  next_states jsonb; g jsonb; item jsonb; state jsonb; candidate jsonb; existing jsonb;
+  discount bigint:=(p_snapshot->>'discountValue')::bigint;
+  price bigint; mods bigint; reference_mods bigint; sur bigint;
+  need integer; cap integer; n integer; taken integer; sum_value bigint; sur_value bigint; mods_value bigint;
+  key text; work integer:=0;
+BEGIN
+  FOR g IN SELECT value FROM jsonb_array_elements(p_snapshot->'groups') LOOP
+    need:=CASE WHEN g->>'kind'='fixed' THEN 0 ELSE (g->>'minQuantity')::integer END;
+    FOR item IN SELECT value FROM jsonb_array_elements(g->'items') ORDER BY value->>'id' LOOP
+      price:=public.mvp17_component_price(p_tenant_id,p_store_id,(item->>'componentVariantId')::uuid);
+      mods:=public.mvp17_min_modifier_cost(p_tenant_id,(item->>'componentProductId')::uuid,coalesce((item->>'modifiersIncluded')::boolean,false));
+      reference_mods:=public.mvp17_min_modifier_cost(p_tenant_id,(item->>'componentProductId')::uuid,false);
+      sur:=(item->>'surchargeCents')::bigint;
+      IF g->>'kind'='fixed' AND (price IS NULL OR mods IS NULL OR reference_mods IS NULL) THEN RETURN NULL; END IF;
+      cap:=CASE WHEN g->>'kind'='fixed' THEN (item->>'quantity')::integer
+        WHEN price IS NULL OR mods IS NULL OR reference_mods IS NULL THEN 0
+        ELSE least(need,coalesce((item->>'maxPicks')::integer,(g->>'maxQuantity')::integer)) END;
+      next_states:='{}';
+      FOR state IN SELECT value FROM jsonb_each(states) LOOP
+        FOR n IN (CASE WHEN g->>'kind'='fixed' THEN cap ELSE 0 END)..cap LOOP
+          taken:=CASE WHEN g->>'kind'='fixed' THEN 0 ELSE (state->>'count')::integer+n END;
+          CONTINUE WHEN taken>need;
+          work:=work+1; IF work>100000 THEN RETURN NULL; END IF;
+          sum_value:=(state->>'sum')::bigint+n*coalesce(price,0);
+          sur_value:=(state->>'sur')::bigint+n*sur;
+          mods_value:=(state->>'mods')::bigint+n*coalesce(mods,0);
+          key:=taken::text||':'||least(discount,sum_value+sur_value)::text;
+          candidate:=jsonb_build_object('sum',sum_value,'sur',sur_value,'mods',mods_value,
+            'ref',(state->>'ref')::bigint+n*coalesce(reference_mods,0),'count',taken,
+            'cost',greatest(0,sum_value+sur_value-discount)+mods_value);
+          existing:=next_states->key;
+          IF existing IS NULL OR (candidate->>'cost')::bigint<(existing->>'cost')::bigint THEN
+            next_states:=jsonb_set(next_states,ARRAY[key],candidate);
+          END IF;
+        END LOOP;
+      END LOOP;
+      states:=next_states;
+    END LOOP;
+    SELECT coalesce(jsonb_object_agg('0:'||least(discount,(value->>'sum')::bigint+(value->>'sur')::bigint)::text,
+      jsonb_set(value,'{count}','0')), '{}'::jsonb) INTO states FROM jsonb_each(states) WHERE (value->>'count')::integer=need;
+    IF states='{}'::jsonb THEN RETURN NULL; END IF;
+  END LOOP;
+  SELECT e.value INTO candidate FROM jsonb_each(states) e ORDER BY (e.value->>'cost')::bigint,e.key LIMIT 1;
+  RETURN candidate;
+END; $$;
+REVOKE ALL ON FUNCTION public.catalog_fixed_discount_min(uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.catalog_fixed_discount_min(uuid,uuid,jsonb) TO service_role;
+
+-- Advertise a minimum reached by one valid composition.
 CREATE OR REPLACE FUNCTION public.combo_storefront_summary(
   p_tenant_id uuid, p_store_id uuid, p_at timestamptz DEFAULT pg_catalog.clock_timestamp()
 ) RETURNS jsonb
@@ -280,6 +335,7 @@ DECLARE
   v_mod_cost integer;
   v_price integer;
   v_surcharge integer;
+  v_minimum jsonb;
 BEGIN
   FOR v_def IN
     SELECT d.* FROM public.catalog_combo_definitions d
@@ -298,6 +354,12 @@ BEGIN
     v_mode := v_def.published_snapshot->>'pricingMode';
     v_discount := (v_def.published_snapshot->>'discountValue')::integer;
     v_ok := true; v_sum := 0; v_sur := 0; v_mods := 0; v_reference_mods := 0;
+    IF v_mode='sum_discount_fixed' THEN
+      v_minimum:=public.catalog_fixed_discount_min(p_tenant_id,p_store_id,v_def.published_snapshot);
+      CONTINUE WHEN v_minimum IS NULL;
+      v_sum:=(v_minimum->>'sum')::bigint; v_sur:=(v_minimum->>'sur')::bigint;
+      v_mods:=(v_minimum->>'mods')::bigint; v_reference_mods:=(v_minimum->>'ref')::bigint;
+    ELSE
     FOR v_group IN SELECT value FROM pg_catalog.jsonb_array_elements(v_def.published_snapshot->'groups') LOOP
       v_need := CASE WHEN v_group->>'kind' = 'fixed' THEN NULL ELSE (v_group->>'minQuantity')::integer END;
       FOR v_item IN
@@ -337,6 +399,7 @@ BEGIN
       END LOOP;
       IF NOT v_ok OR (v_group->>'kind' = 'choice' AND v_need > 0) THEN v_ok := false; EXIT; END IF;
     END LOOP;
+    END IF;
     CONTINUE WHEN NOT v_ok;
 
     v_unit := CASE v_mode

@@ -79,5 +79,6 @@ module.exports = function ({ psql, psqlExec, expectPgError, T, S_SP, S_MAO, P_BU
     ROLLBACK;`);
   const createOnce = () => JSON.parse(psql(`SELECT public.catalog_create_combo_once('${T}','de000000-0000-4000-8000-000000000005','${CAT}','Combo idempotente',NULL,1000,'fixed',0)`));
   assert.equal(createOnce().productId, createOnce().productId, 'automatic draft creation is durable and idempotent');
+  require('./mvp17d1-price-regressions.cjs')({ psqlExec, T, S_SP, S_MAO, CAT });
   console.log('MVP17D1_SQL_CASES_PASS copy/retry/isolation/single-price/CAS/default-store');
 };

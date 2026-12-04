@@ -1,5 +1,7 @@
 "use client";
 
+import { catalogPriceLabel } from '@saas/utils';
+
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   DEFAULT_STORE_BRANDING_COLORS,
@@ -39,7 +41,7 @@ type Item = {
   categoryId: string;
   available: boolean;
   minPriceCents: number | null;
-  priceFrom?: boolean;
+  priceFrom?: boolean | null;
   imageUrl: string | null;
   labels?: LabelBadge[];
 };
@@ -52,7 +54,7 @@ type ComboCardItem = {
   comboVariantId: string;
   version: number;
   minPriceCents: number;
-  priceFrom?: boolean;
+  priceFrom?: boolean | null;
   referenceCents: number;
   savingsCents: number;
   imageUrl: string | null;
@@ -65,7 +67,7 @@ type ShowcaseItem = {
   description: string | null;
   categoryId: string;
   minPriceCents: number;
-  priceFrom?: boolean;
+  priceFrom?: boolean | null;
   originalPriceCents: number | null;
   savingsCents: number;
   comboVersion: number | null;
@@ -1343,7 +1345,7 @@ export default function Menu({
                             </div>
                             <strong>{item.name}</strong>
                             <div className="price-row">
-                              <b>{item.priceFrom ? 'A partir de ' : ''}{money(item.minPriceCents)}</b>
+                              <b>{catalogPriceLabel(item.minPriceCents, item.priceFrom)}</b>
                               {item.savingsCents > 0 && item.originalPriceCents != null && (
                                 <small className="price-original">{money(item.originalPriceCents)}</small>
                               )}
@@ -1414,7 +1416,7 @@ export default function Menu({
                               <strong>{cb.name}</strong>
                               <span className="product-desc">{cb.description}</span>
                               <b>
-                                {cb.priceFrom ? 'A partir de ' : ''}{money(cb.minPriceCents)}
+                                {catalogPriceLabel(cb.minPriceCents, cb.priceFrom)}
                                 {cb.savingsCents > 0 && cb.referenceCents > cb.minPriceCents ? (
                                   <small className="price-original"> {money(cb.referenceCents)}</small>
                                 ) : null}
@@ -1464,7 +1466,7 @@ export default function Menu({
                               <span className="product-desc">{p.description}</span>
                               <b>
                                 {p.available && p.minPriceCents !== null
-                                  ? `${p.priceFrom ? 'A partir de ' : ''}${money(p.minPriceCents)}`
+                                  ? catalogPriceLabel(p.minPriceCents, p.priceFrom)
                                   : "Indisponível nesta loja"}
                               </b>
                             </span>
