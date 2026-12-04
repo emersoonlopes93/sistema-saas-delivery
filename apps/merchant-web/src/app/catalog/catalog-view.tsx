@@ -1,10 +1,10 @@
 'use client';
 
 import * as React from 'react';
-import { useRouter } from 'next/navigation';
 import { Button, Card, CardContent, Input, Label, ModalForm } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { ProductEditorModal } from '@/components/product-editor/product-editor-modal';
 import { apiClient } from '@/lib/api-client';
 import { slugify } from '@saas/utils';
 import { CatalogManagement } from './management';
@@ -13,11 +13,25 @@ import { CategoriesList, GroupsList, PageHeading, ProductsList, type Category, t
 
 type List<T> = { items: T[]; total: number };
 type Variant = { id: string; name: string; availability: { available: boolean; price_override_cents: number | null } | null };
-type FormKind = 'category' | 'product' | 'variant' | 'group' | 'option' | 'association' | 'availability' | 'image';
+type LabelOption = { id: string; name: string; tone: string; active: boolean };
+type FormKind = 'category' | 'product' | 'variant' | 'group' | 'option' | 'association' | 'availability' | 'image' | 'labels';
 const selectClass = 'w-full rounded-md border border-input bg-background px-3 py-2 text-foreground';
-export function CatalogView({ section }: { section: 'products' | 'categories' | 'modifiers' }) {
-  const router = useRouter();
-  const { storeId, catalogEnabled, assistedEdit, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
+export function CatalogView({
+  section,
+  initialProductModal,
+}: {
+  section: 'products' | 'categories' | 'modifiers';
+  initialProductModal?: { mode: 'new' } | { mode: 'edit'; productId: string };
+}) {
+  const { tenantId, storeId, stores, userId, catalogEnabled, assistedEdit, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
+  const activeStore = stores.find(s => s.id === storeId);
+  const [productEditorModal, setProductEditorModal] = React.useState<{ open: boolean; productId?: string }>(() =>
+    initialProductModal
+      ? { open: true, productId: initialProductModal.mode === 'edit' ? initialProductModal.productId : undefined }
+      : { open: false },
+  );
+  const [availableLabels, setAvailableLabels] = React.useState<LabelOption[]>([]);
+  const [selectedLabelIds, setSelectedLabelIds] = React.useState<string[]>([]);
   const isAssistedEdit = !!assistedEdit;
   const [managedProduct, setManagedProduct] = React.useState<Product | null>(null);
   const [managedGroup, setManagedGroup] = React.useState<Group | null>(null);
@@ -112,6 +126,25 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
     apiClient<{ url: string | null }>(`/catalog/products/${productId}/image`).then(result => { if (current) setCurrentImage(result.url ?? ''); }).catch(err => { if (current) setError(err instanceof Error ? err.message : 'Falha ao carregar imagem'); });
     return () => { current = false; };
   }, [kind, productId]);
+  React.useEffect(() => {
+    if (kind !== 'labels' || !productId) return;
+    let current = true;
+    setAvailableLabels([]);
+    setSelectedLabelIds([]);
+    Promise.all([
+      apiClient<{ items: LabelOption[] }>('/catalog/labels?activeOnly=true'),
+      apiClient<{ items: { id: string }[] }>(`/catalog/labels/products/${productId}`),
+    ])
+      .then(([allLabels, prodLabels]) => {
+        if (!current) return;
+        setAvailableLabels(allLabels.items ?? []);
+        setSelectedLabelIds((prodLabels.items ?? []).map(item => item.id));
+      })
+      .catch(err => {
+        if (current) setError(err instanceof Error ? err.message : 'Falha ao carregar etiquetas');
+      });
+    return () => { current = false; };
+  }, [kind, productId]);
   async function removeImage() {
     if (!productId || saving || !window.confirm('Remover a imagem deste produto?')) return;
     setSaving(true); setError('');
@@ -170,6 +203,7 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
       if (kind === 'group') { endpoint = '/catalog/modifier-groups'; payload = { name: name.trim(), min_quantity: Number(min), max_quantity: Number(max), free_quantity: Number(free), max_per_option: Number(perOption), active: true, position: 0 }; }
       if (kind === 'option') { endpoint = `/catalog/modifier-groups/${groupId}/options`; payload = { name: name.trim(), price_cents: cents(), active: true, position: 0 }; }
       if (kind === 'association') { endpoint = `/catalog/products/${productId}/modifier-groups/${groupId}`; }
+      if (kind === 'labels') { endpoint = `/catalog/labels/products/${productId}`; method = 'PUT'; payload = { labelIds: selectedLabelIds }; }
       if (kind === 'availability') { endpoint = `/catalog/products/${productId}/variants/${variantId}/availability`; method = 'PUT'; payload = { available, price_override_cents: price ? cents() : null }; }
       if (kind === 'image') {
         if (!file) throw new Error('Escolha uma imagem.');
@@ -195,7 +229,7 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
     } catch (err) { setError(err instanceof Error ? err.message : 'Falha ao salvar'); }
     finally { savingRef.current = false; setSaving(false); }
   }
-  const titles: Record<FormKind, string> = { category: 'Categoria', product: 'Produto', variant: 'Variação', group: 'Grupo de complementos', option: 'Complemento', association: 'Associar grupo ao produto', availability: 'Disponibilidade na loja', image: 'Imagem do produto' };
+  const titles: Record<FormKind, string> = { category: 'Categoria', product: 'Produto', variant: 'Variação', group: 'Grupo de complementos', option: 'Complemento', association: 'Associar grupo ao produto', availability: 'Disponibilidade na loja', image: 'Imagem do produto', labels: 'Etiquetas comerciais' };
   async function toggleCategory(item: Category) {
     setError('');
     try { await apiClient(`/catalog/categories/${item.id}`, { method: 'PUT', body: JSON.stringify({ name: item.name, slug: item.slug, description: item.description, position: item.position, active: !item.active }) }); setNotice('Categoria atualizada.'); await load(); }
@@ -209,8 +243,9 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
   const canCreate = can(Permissions.CATALOG_CREATE);
   const canUpdate = can(Permissions.CATALOG_UPDATE);
   const canModifiers = can(Permissions.CATALOG_MANAGE_MODIFIERS);
+  const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
   const labels = { products: ['Produtos', 'Gerencie os itens e preços disponíveis para suas lojas.'], categories: ['Categorias', 'Organize os produtos para facilitar a navegação no cardápio.'], modifiers: ['Complementos', 'Configure grupos de escolhas para seus produtos.'] } as const;
-  const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => router.push('/catalog/products/new') : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => open('group') : undefined)) : undefined;
+  const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => setProductEditorModal({ open: true }) : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => open('group') : undefined)) : undefined;
   return <div className="space-y-6">
     <PageHeading eyebrow="Cardápio" title={labels[section][0]} description={labels[section][1]} action={primary} actionLabel={section === 'products' ? 'Novo produto' : section === 'categories' ? 'Nova categoria' : 'Novo grupo'} />
     {(error || contextError) && !kind && <p role="alert" className="rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error || contextError}</p>}
@@ -223,25 +258,56 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
     {!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId && !loading && loadedStoreId === storeId && <>
       {section === 'categories' && <CategoriesList items={categoryResults} total={categoryTotal} offset={categoryOffset} onOffset={setCategoryOffset} search={categorySearch} onSearch={value => { setCategoryOffset(0); setCategorySearch(value); }} active={categoryActive} onActive={value => { setCategoryOffset(0); setCategoryActive(value); }} actions={item => canUpdate ? [{ label: 'Editar categoria', run: () => open('category', item) }, ...(!isAssistedEdit ? [{ label: item.active ? 'Desativar categoria' : 'Ativar categoria', run: () => void toggleCategory(item) }] : [])] : []} />}
       {section === 'products' && <ProductsList items={products} total={productTotal} offset={offset} onOffset={setOffset} search={search} onSearch={value => { setOffset(0); setSearch(value); }} status={filterStatus} onStatus={value => { setOffset(0); setFilterStatus(value); }} category={filterCategory} onCategory={value => { setOffset(0); setFilterCategory(value); }} availability={filterAvailability} onAvailability={value => { setOffset(0); setFilterAvailability(value); }} revision={dataRevision} storeId={storeId} imageRevision={imageRevision} actions={item => [
-        ...(canUpdate ? [{ label: 'Editar produto', run: () => router.push(`/catalog/products/${item.id}/edit`) }] : []),
+        ...(canUpdate ? [{ label: 'Editar produto', run: () => setProductEditorModal({ open: true, productId: item.id }) }] : []),
         { label: 'Tamanhos e complementos', run: () => { setManagedProduct(item); setManagedGroup(null); } },
         ...(canCreate ? [{ label: 'Adicionar tamanho', run: () => open('variant', item) }] : []),
         ...(canModifiers && !isAssistedEdit ? [{ label: 'Associar complementos', run: () => open('association', item) }] : []),
+        ...(canCommercial && !isAssistedEdit ? [{ label: 'Etiquetas comerciais', run: () => open('labels', item) }] : []),
         ...(canUpdate ? [{ label: 'Gerenciar imagem', run: () => open('image', item) }, ...(!isAssistedEdit ? [{ label: 'Disponibilidade na loja', run: () => open('availability', item) }, { label: item.status === 'active' ? 'Desativar produto' : 'Ativar produto', run: () => void toggleProduct(item) }] : [])] : []),
       ]} />}
       {section === 'modifiers' && <GroupsList items={groups} total={groupTotal} offset={groupOffset} onOffset={setGroupOffset} revision={dataRevision} actions={item => [{ label: 'Ver opções', run: () => { setManagedGroup(item); setManagedProduct(null); } }, ...(canModifiers ? [{ label: 'Adicionar complemento', run: () => open('option', item) }] : [])]} />}
       {section === 'products' && managedProduct && <Card id="product-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Produto</p><h2 className="mt-1 text-xl font-semibold">{managedProduct.name}</h2><p className="mt-1 text-sm text-muted-foreground">Configure tamanhos e grupos para este produto.</p></div><div className="flex flex-wrap gap-2">{canCreate && <Button variant="outline" size="sm" onClick={() => open('variant', managedProduct)}>Adicionar tamanho</Button>}{canModifiers && <Button variant="outline" size="sm" onClick={() => open('association', managedProduct)}>Associar grupo</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedProduct(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedProduct.id} mode="product" productId={managedProduct.id} canEdit={canUpdate} canManageLinks={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
       {section === 'modifiers' && managedGroup && <Card id="group-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Grupo de complementos</p><h2 className="mt-1 text-xl font-semibold">{managedGroup.name}</h2><p className="mt-1 text-sm text-muted-foreground">Organize as opções disponíveis neste grupo.</p></div><div className="flex gap-2">{canModifiers && <Button variant="outline" size="sm" onClick={() => open('option', managedGroup)}>Adicionar complemento</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedGroup(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedGroup.id} mode="group" groupId={managedGroup.id} canEdit={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
     </>}
-    <ModalForm open={kind !== null} onOpenChange={openState => { if (!openState) close(); }} title={kind ? `${editId ? 'Editar' : 'Adicionar'} ${titles[kind]}` : ''} description={kind === 'product' ? 'Preencha as informações básicas. Depois de salvar, configure tamanhos, complementos e imagem nas ações do produto.' : undefined} maxWidth={kind === 'product' ? 'xl' : 'md'} isLoading={saving} onSubmit={save}>
+    <ModalForm open={kind !== null} onOpenChange={openState => { if (!openState) close(); }} title={kind ? (kind === 'labels' ? 'Etiquetas comerciais' : `${editId ? 'Editar' : 'Adicionar'} ${titles[kind]}`) : ''} description={kind === 'product' ? 'Preencha as informações básicas. Depois de salvar, configure tamanhos, complementos e imagem nas ações do produto.' : undefined} maxWidth={kind === 'product' ? 'xl' : 'md'} isLoading={saving} onSubmit={save}>
       {error && <p role="alert" className="text-destructive">{error}</p>}
       {kind === 'product' && <div><p className="text-sm font-semibold">Informações básicas</p><p className="mt-1 text-xs text-muted-foreground">Identifique o produto para sua equipe e seus clientes.</p></div>}
-      {kind !== 'association' && kind !== 'availability' && kind !== 'image' && <div><Label htmlFor="catalog-name" required>Nome</Label><Input id="catalog-name" value={name} onChange={e => setName(e.target.value)} required minLength={2} maxLength={120} /></div>}
+      {kind !== 'association' && kind !== 'availability' && kind !== 'image' && kind !== 'labels' && <div><Label htmlFor="catalog-name" required>Nome</Label><Input id="catalog-name" value={name} onChange={e => setName(e.target.value)} required minLength={2} maxLength={120} /></div>}
       {(kind === 'category' || kind === 'product') && <div><Label htmlFor="catalog-description">Descrição</Label><Input id="catalog-description" value={description} onChange={e => setDescription(e.target.value)} /></div>}
       {(kind === 'category' || kind === 'product') && <div><Label htmlFor="catalog-position">Ordem</Label><Input id="catalog-position" type="number" min="0" max="1000000" value={position} onChange={e => setPosition(Number(e.target.value))} /></div>}
       {kind === 'category' && <label className="flex gap-2"><input type="checkbox" checked={active} disabled={isAssistedEdit && !!editId} onChange={e => setActive(e.target.checked)} /> Categoria ativa {isAssistedEdit && !!editId ? '(alteração restrita ao lojista)' : ''}</label>}
       {kind === 'product' && <><div className="border-t border-border pt-4"><p className="text-sm font-semibold">Organização e publicação</p><p className="mt-1 text-xs text-muted-foreground">Escolha a categoria e a situação inicial do produto.</p></div><RemoteSelector id="category" label="Categoria" endpoint="categories" value={categoryId} onChange={setCategoryId} required /><Label htmlFor="status">Situação</Label><select id="status" className={selectClass} value={status} disabled={isAssistedEdit} onChange={e => setStatus(e.target.value as Product['status'])}><option value="draft">Rascunho</option><option value="active">Ativo</option><option value="inactive">Inativo</option><option value="archived">Arquivado</option></select></>}
-      {(kind === 'variant' || kind === 'association' || kind === 'availability' || kind === 'image') && (modalProductName ? <p className="rounded-lg bg-muted p-3 text-sm">Produto: <strong>{modalProductName}</strong></p> : <RemoteSelector id="product" label="Produto" endpoint="products" value={productId} onChange={id => { setProductId(id); setVariantId(''); setVariantOffset(0); }} required />)}
+      {(kind === 'variant' || kind === 'association' || kind === 'availability' || kind === 'image' || kind === 'labels') && (modalProductName ? <p className="rounded-lg bg-muted p-3 text-sm">Produto: <strong>{modalProductName}</strong></p> : <RemoteSelector id="product" label="Produto" endpoint="products" value={productId} onChange={id => { setProductId(id); setVariantId(''); setVariantOffset(0); }} required />)}
+      {kind === 'labels' && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">Selecione até 5 etiquetas ativas para destacar este produto nas vitrines e cardápio.</p>
+          {availableLabels.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-border p-3 text-xs text-muted-foreground">Nenhuma etiqueta ativa cadastrada. Crie etiquetas na tela de Vitrines e destaques.</p>
+          ) : (
+            <div className="space-y-1.5">
+              {availableLabels.map(lbl => {
+                const checked = selectedLabelIds.includes(lbl.id);
+                return (
+                  <label key={lbl.id} className="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-muted/40">
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!checked && selectedLabelIds.length >= 5}
+                        onChange={e => {
+                          setSelectedLabelIds(prev => e.target.checked ? [...prev, lbl.id].slice(0, 5) : prev.filter(id => id !== lbl.id));
+                        }}
+                      />
+                      <span>{lbl.name}</span>
+                    </span>
+                    <span className="text-xs text-muted-foreground">{lbl.tone}</span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
       {kind === 'availability' && <><Label htmlFor="variant">Variação</Label><select id="variant" className={selectClass} value={variantId} onChange={e => { const selected = variants.find(v => v.id === e.target.value); setVariantId(e.target.value); setAvailable(selected?.availability?.available ?? true); const override = selected?.availability?.price_override_cents; setPrice(override == null ? '' : (override / 100).toFixed(2).replace('.', ',')); }} required><option value="">Selecione</option>{variants.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}</select><label className="flex gap-2"><input type="checkbox" checked={available} onChange={e => setAvailable(e.target.checked)} /> Disponível nesta loja</label><Label htmlFor="override">Preço específico em reais (opcional)</Label><Input id="override" inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} placeholder="Usar preço da variação" /></>}
       {kind === 'image' && <>{currentImage && <><p>Imagem atual</p><img src={currentImage} alt="Imagem atual do produto" className="max-h-48 rounded-md object-contain" /><Button type="button" variant="outline" onClick={removeImage} disabled={saving}>Remover imagem</Button></>}<Label htmlFor="image">Imagem PNG, JPEG ou WebP (até 5 MB)</Label><Input id="image" type="file" accept="image/png,image/jpeg,image/webp" onChange={e => setFile(e.target.files?.[0] ?? null)} required />{preview && <img src={preview} alt="Prévia da imagem selecionada" className="max-h-48 rounded-md object-contain" />}</>}
       {kind === 'availability' && productId && <div className="flex flex-wrap gap-2 items-center"><Button type="button" variant="outline" size="sm" disabled={variantOffset === 0} onClick={() => { setVariantId(''); setVariantOffset(Math.max(0, variantOffset - 20)); }}>Variações anteriores</Button><span>{variantTotal ? variantOffset + 1 : 0}–{Math.min(variantOffset + 20, variantTotal)} de {variantTotal}</span><Button type="button" variant="outline" size="sm" disabled={variantOffset + 20 >= variantTotal} onClick={() => { setVariantId(''); setVariantOffset(variantOffset + 20); }}>Próximas variações</Button></div>}
@@ -249,5 +315,20 @@ export function CatalogView({ section }: { section: 'products' | 'categories' | 
       {(kind === 'variant' || kind === 'option') && <div><Label htmlFor="price" required>Preço em reais</Label><Input id="price" inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} placeholder="0,00" required /></div>}
       {kind === 'group' && <div className="grid grid-cols-2 gap-3">{[['Mínimo', min, setMin], ['Máximo', max, setMax], ['Unidades grátis', free, setFree], ['Máximo por opção', perOption, setPerOption]].map(([label, value, setter]) => <div key={label as string}><Label htmlFor={`group-${label}`}>{label as string}</Label><Input id={`group-${label}`} type="number" min="0" max="100" value={value as string} onChange={e => (setter as (value: string) => void)(e.target.value)} required /></div>)}</div>}
     </ModalForm>
+    {section === 'products' && storeId && (
+      <ProductEditorModal
+        open={productEditorModal.open}
+        onOpenChange={openState => {
+          if (!openState) setProductEditorModal({ open: false });
+        }}
+        tenantId={tenantId}
+        storeId={storeId}
+        storeName={activeStore?.name || 'Loja selecionada'}
+        productId={productEditorModal.productId}
+        userId={userId}
+        isAssistedEdit={isAssistedEdit}
+        onSaved={() => load()}
+      />
+    )}
   </div>;
 }

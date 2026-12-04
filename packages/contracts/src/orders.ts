@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { checkoutComboItemSchema } from './combos.js';
+import { checkoutConversionContextSchema } from './conversion.js';
 
 const uuid = z.string().uuid();
 const cents = z.number().int().min(0).max(100_000_000);
@@ -198,6 +200,17 @@ export function normalizeDeliveryAddressForHash(address: {
   };
 }
 
+export const checkoutSimpleItemSchema = z.object({
+  itemKind: z.literal('simple').optional(),
+  productId: uuid,
+  variantId: uuid,
+  quantity: z.number().int().min(1).max(50),
+  selections: z.array(z.object({ optionId: uuid, quantity: z.number().int().min(1).max(100) }).strict()).max(100),
+}).strict();
+
+export const checkoutItemInputSchema = z.union([checkoutSimpleItemSchema, checkoutComboItemSchema]);
+export type CheckoutItemInput = z.infer<typeof checkoutItemInputSchema>;
+
 export const checkoutInputSchema = z.object({
   idempotencyKey: uuid,
   expectedSubtotalCents: cents,
@@ -217,7 +230,8 @@ export const checkoutInputSchema = z.object({
   changeForCents: cents.optional(),
   couponCode: z.string().trim().min(3).max(32).optional(),
   notes: z.string().trim().max(1000).optional(),
-  items: z.array(z.object({ productId: uuid, variantId: uuid, quantity: z.number().int().min(1).max(50), selections: z.array(z.object({ optionId: uuid, quantity: z.number().int().min(1).max(100) }).strict()).max(100) }).strict()).min(1).max(30),
+  items: z.array(checkoutItemInputSchema).min(1).max(30),
+  conversion: checkoutConversionContextSchema.optional(),
 }).strict().superRefine((value, ctx) => {
   if (value.fulfillmentType === 'delivery' && (!value.deliveryAddress || (!value.deliveryZoneId && !value.deliveryQuoteId))) {
     ctx.addIssue({ code: 'custom', message: 'Entrega exige zona e endereço' });
@@ -452,6 +466,14 @@ export interface PublicOrderTrackingItem {
   variant_name: string;
   quantity: number;
   total_cents: number;
+  item_kind?: 'simple' | 'combo';
+  combo_version?: number | null;
+  combo_components?: Array<{
+    group_name: string;
+    product_name: string;
+    variant_name: string;
+    modifiers: Array<{ option_name: string; quantity: number }>;
+  }>;
   modifiers?: Array<{
     option_name: string;
     quantity: number;

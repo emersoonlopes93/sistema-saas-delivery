@@ -65,6 +65,15 @@ jobs:
       - name: Validate MVP-16D.1 Migration #55 (54->55) & Atomic Branding CAS on PostgreSQL 17.11
         run: node scripts/mvp16d1-branding-cas-pg-test.cjs
 
+      - name: Validate MVP-17 Migration #56 (55->56), Combos, Parity, Locks & Showcases on PostgreSQL 17.11
+        run: node scripts/mvp17-catalog-pg-test.cjs
+
+      - name: Validate MVP-17 Phase 3 Inventory, Phantom Locks & Checkout on PostgreSQL 17.11
+        run: node scripts/mvp17-phase3-pg-test.cjs
+
+      - name: Validate MVP-17 Phase 4 Conversion Rules, Attribution & Metrics on PostgreSQL 17.11
+        run: node scripts/mvp17-phase4-pg-test.cjs
+
       - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
         run: pnpm test
 
@@ -81,13 +90,24 @@ jobs:
         run: node scripts/mvp16d-storefront-e2e.cjs
 
       - name: Verify MVP-16D full GoTrue + Mailpit + PostgREST + API + Storefront BFF E2E
-        run: node scripts/mvp16d-gotrue-e2e.cjs
+        run: node scripts/mvp16d-gotrue-e2e.cjs --diagnostic-dir /tmp/mvp16d-gotrue-diagnostics
+
+      - name: Upload sanitized MVP-16D GoTrue failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp16d-gotrue-diagnostics
+          path: /tmp/mvp16d-gotrue-diagnostics
+          if-no-files-found: ignore
 
       - name: Verify MVP-16D.1 Branding Editor, QR decode, AudioContext and responsive preview in browser
         run: node scripts/mvp16d1-branding-editor-e2e.cjs --screenshot-dir /tmp/mvp16d1-branding-screenshots
 
       - name: Verify MVP-16D.1 Checkout Matrix (HTTP + PG 17.11 + Storefront + Playwright)
         run: node scripts/mvp16d1-checkout-matrix-e2e.cjs
+
+      - name: Verify MVP-17 Combos, Showcases, Upsell Replace & Attribution E2E (PG 17.11 + Playwright)
+        run: node scripts/mvp17-e2e.cjs
 
       - name: Upload MVP-16D.1 branding screenshots
         if: always()

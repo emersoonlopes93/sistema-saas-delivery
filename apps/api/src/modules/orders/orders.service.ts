@@ -32,6 +32,7 @@ import {
   ORDER_OPERATIONAL_STATUSES,
   OrderOperationalStatus,
   OrderStatusTransition,
+  parseComboCompositionSnapshot,
   PublicOrderStatusHistoryItem,
   PublicOrderTrackingResponse,
   sanitizeDriverPublicDisplayName,
@@ -41,7 +42,9 @@ import {
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
+import { CombosService } from '../catalog/combos.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
+import { ConversionService } from '../conversion/conversion.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { IntegrationsService } from '../integrations/integrations.service.js';
 import { getRequestContext } from '../../core/observability/request-context.js';
@@ -205,6 +208,8 @@ export class OrdersService {
     @Optional() @Inject(IntegrationsService) private readonly integrations?: IntegrationsService,
     @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
     @Optional() @Inject(PrintingService) private readonly printing?: PrintingService,
+    @Optional() @Inject(CombosService) private readonly combos?: CombosService,
+    @Optional() @Inject(ConversionService) private readonly conversion?: ConversionService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -382,14 +387,17 @@ export class OrdersService {
   ) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     // Retrocompatível com visitantes da main anterior (fingerprint(input)), mantendo
-    // vínculo explícito de identidade para consumidores autenticados.
+    // vínculo explícito de identidade para consumidores autenticados e isolando o contexto de telemetria.
+    const { conversion: conversionContext, ...fingerprintInput } = input as (CheckoutInput | AuthenticatedCheckoutInput) & {
+      conversion?: { sessionHash?: string; attributionToken?: string; acceptedItems?: unknown[] };
+    };
     const requestHash = authenticatedConsumer
       ? fingerprint({
           authMode: 'consumer',
           consumerAccountId: authenticatedConsumer.consumerAccountId,
-          input,
+          input: fingerprintInput,
         })
-      : fingerprint(input);
+      : fingerprint(fingerprintInput);
 
     const tryFindAuthorizedReplay = async () => {
       const replayRes = await this.db.rpc('find_public_order_replay', {
@@ -445,7 +453,37 @@ export class OrdersService {
 
       snapshots = [] as any[];
       for (const item of input.items) {
+        if ('itemKind' in item && item.itemKind === 'combo') {
+          if (!this.combos) {
+            throw new ServiceUnavailableException('Combos indisponíveis no momento.');
+          }
+          const resolved = await this.combos.quote(tenant.id, store.id, {
+            comboProductId: item.productId,
+            comboVersion: item.combo.comboVersion,
+            picks: item.combo.picks,
+          });
+          if (item.variantId !== resolved.comboVariantId) {
+            throw new BadRequestException('Variação de combo inválida.');
+          }
+          snapshots.push({
+            itemKind: 'combo',
+            productId: resolved.comboProductId,
+            productName: resolved.comboName,
+            variantId: resolved.comboVariantId,
+            variantName: resolved.comboVariantName,
+            quantity: item.quantity,
+            unitPriceCents: Number(resolved.baseCents),
+            extrasCents: Number(resolved.extrasCents),
+            totalCents: Number(resolved.unitTotalCents) * item.quantity,
+            modifiers: [],
+            combo: { comboVersion: item.combo.comboVersion, picks: item.combo.picks },
+          });
+          continue;
+        }
         const product = await this.catalog.get('catalog_products', tenant.id, item.productId);
+        if (product.product_kind === 'combo') {
+          throw new BadRequestException('Combos devem ser configurados antes da compra.');
+        }
         const variants = await this.catalog.variantsForStore(tenant.id, store.id, item.productId, 100, 0);
         const variant = variants.items.find((row: any) => row.id === item.variantId && row.active && row.availability?.available);
         if (!variant) throw new BadRequestException('Uma variação do carrinho não está disponível');
@@ -619,6 +657,26 @@ export class OrdersService {
     if (error?.message?.includes('checkout_not_configured')) {
       throw new ServiceUnavailableException('O checkout desta loja ainda não foi configurado.');
     }
+    if (
+      error?.message?.includes('combo_price_changed') ||
+      error?.message?.includes('combo_version_changed') ||
+      error?.message?.includes('combo_unavailable') ||
+      error?.message?.includes('combo_unavailable_in_store') ||
+      error?.message?.includes('combo_outside_schedule') ||
+      error?.message?.includes('combo_component_unavailable')
+    ) {
+      throw new ConflictException('A disponibilidade ou o preço do combo mudou. Revise o combo no carrinho antes de confirmar.');
+    }
+    if (
+      error?.message?.includes('combo_requires_composition') ||
+      error?.message?.includes('combo_invalid_variant') ||
+      error?.message?.includes('combo_invalid_pick') ||
+      error?.message?.includes('combo_group_cardinality') ||
+      error?.message?.includes('combo_item_limit') ||
+      error?.message?.includes('combo_invalid_selection')
+    ) {
+      throw new BadRequestException('A seleção do combo é inválida ou está desatualizada. Reconfigure o item e tente novamente.');
+    }
     if (error?.message?.includes('invalid_item_snapshot') || error?.message?.includes('invalid_order_payload')) {
       throw new BadRequestException('Os itens do carrinho são inválidos ou estão desatualizados. Revise o carrinho e tente novamente.');
     }
@@ -654,6 +712,20 @@ export class OrdersService {
         trigger: 'auto_order_created',
       });
     }
+    if (this.conversion && conversionContext && data && !(data as any).replayed && (data as any).id) {
+      try {
+        await this.conversion.recordOrderAttributionSafe(
+          tenant.id,
+          store.id,
+          String((data as any).id),
+          conversionContext.sessionHash,
+          conversionContext.attributionToken,
+          conversionContext.acceptedItems,
+        );
+      } catch {
+        new Logger(OrdersService.name).warn(`conversion attribution skipped order=${String((data as any).id)}`);
+      }
+    }
     return data;
   }
 
@@ -682,7 +754,7 @@ export class OrdersService {
     const { data, error } = await this.db
       .from('orders')
       .select(
-        'public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
+        'public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents,item_kind,combo_version,composition_snapshot,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
       )
       .eq('public_token', token)
       .maybeSingle();
@@ -722,20 +794,39 @@ export class OrdersService {
     ];
 
     const rawItems = Array.isArray(data.order_items) ? data.order_items : [];
-    const items = rawItems.map((item: any) => ({
-      product_name: String(item.product_name),
-      variant_name: String(item.variant_name),
-      quantity: Number(item.quantity),
-      total_cents: Number(item.total_cents),
-      ...(Array.isArray(item.order_item_modifiers) && item.order_item_modifiers.length > 0
-        ? {
-            modifiers: item.order_item_modifiers.map((mod: any) => ({
-              option_name: String(mod.option_name),
-              quantity: Number(mod.quantity),
-            })),
-          }
-        : {}),
-    }));
+    const items = rawItems.map((item: any) => {
+      const parsedCombo =
+        item.item_kind === 'combo' ? parseComboCompositionSnapshot(item.composition_snapshot) : null;
+      return {
+        product_name: String(item.product_name),
+        variant_name: String(item.variant_name),
+        quantity: Number(item.quantity),
+        total_cents: Number(item.total_cents),
+        ...(parsedCombo
+          ? {
+              item_kind: 'combo' as const,
+              combo_version: item.combo_version != null ? Number(item.combo_version) : parsedCombo.comboVersion,
+              combo_components: parsedCombo.components.map((c) => ({
+                group_name: c.groupName,
+                product_name: c.productName,
+                variant_name: c.variantName,
+                modifiers: c.modifiers.map((m) => ({
+                  option_name: m.optionName,
+                  quantity: m.quantity,
+                })),
+              })),
+            }
+          : {}),
+        ...(Array.isArray(item.order_item_modifiers) && item.order_item_modifiers.length > 0
+          ? {
+              modifiers: item.order_item_modifiers.map((mod: any) => ({
+                option_name: String(mod.option_name),
+                quantity: Number(mod.quantity),
+              })),
+            }
+          : {}),
+      };
+    });
 
     return {
       publicToken: String(data.public_token),
@@ -769,7 +860,7 @@ export class OrdersService {
   async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean; canViewFinance?: boolean }) {
     const canViewFinance = input.canViewFinance === true;
     const baseColumns =
-      'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped)';
+      'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped,item_kind,combo_version,composition_snapshot)';
     const financeColumns =
       ',financial_reconciliation_status,platform_fee_cents,platform_net_cents,service_fee_cents,platform_commission_cents,platform_logistics_cost_cents,payment_processing_fee_cents,platform_adjustments_cents,merchant_item_discount_cents,platform_item_discount_cents,merchant_delivery_subsidy_cents,platform_delivery_subsidy_cents,store_charged_delivery_price_cents,expected_payout_cents,demonstrated_payout_cents,confirmed_payout_cents,merchant_funded_discount_cents,platform_funded_discount_cents,financial_provenance,settlement_batch_ref,settled_at';
     let query = this.db

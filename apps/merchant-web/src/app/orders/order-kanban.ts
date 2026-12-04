@@ -26,6 +26,9 @@ export type OrderItemSummary = {
   variant_id?: string | null;
   external_item_id?: string | null;
   is_unmapped?: boolean;
+  item_kind?: 'simple' | 'combo';
+  combo_version?: number | null;
+  composition_snapshot?: unknown;
   quantity: number;
   product_name: string;
   variant_name?: string;

@@ -33,6 +33,13 @@ export type PrintableOrderModifier = {
   unitPriceCents?: number;
 };
 
+export type PrintableOrderComboComponent = {
+  groupName: string;
+  productName: string;
+  variantName?: string | null;
+  modifiers?: Array<{ optionName: string; quantity: number }>;
+};
+
 export type PrintableOrderItem = {
   productName: string;
   variantName?: string | null;
@@ -41,6 +48,8 @@ export type PrintableOrderItem = {
   totalPriceCents: number;
   notes?: string | null;
   modifiers?: PrintableOrderModifier[];
+  itemKind?: 'simple' | 'combo';
+  comboComponents?: PrintableOrderComboComponent[];
 };
 
 export type PrintableOrderPayload = {
@@ -374,6 +383,17 @@ function buildDocumentSegments(options: RenderPrintTemplateOptions): {
     for (const mod of item.modifiers ?? []) {
       const modText = `+ ${mod.quantity > 1 ? `${mod.quantity}x ` : ''}${mod.optionName}`;
       pushLines(wrapLine(modText, columns, '  '));
+    }
+
+    for (const comp of item.comboComponents ?? []) {
+      const compTitle = comp.variantName
+        ? `- ${comp.productName} (${comp.variantName})`
+        : `- ${comp.productName}`;
+      pushLines(wrapLine(compTitle, columns, '  '));
+      for (const mod of comp.modifiers ?? []) {
+        const modText = `+ ${mod.quantity > 1 ? `${mod.quantity}x ` : ''}${mod.optionName}`;
+        pushLines(wrapLine(modText, columns, '    '));
+      }
     }
 
     if (item.notes) {

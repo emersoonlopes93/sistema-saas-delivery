@@ -157,3 +157,19 @@ test('RBAC - Thermal printing permissions isolation', () => {
   assert.equal(hasPermission('driver', Permissions.PRINTING_PRINT), false);
   assert.equal(hasPermission('driver', Permissions.PRINTING_MANAGE), false);
 });
+
+test('RBAC - Commercial multi-store permissions separate tenant-wide vs active-store management', () => {
+  for (const role of ['super_admin', 'owner', 'admin'] as const) {
+    assert.equal(hasPermission(role, Permissions.CATALOG_COMMERCIAL_MANAGE), true);
+    assert.equal(hasPermission(role, Permissions.CATALOG_STORE_COMMERCIAL_MANAGE), true);
+  }
+
+  // Manager can configure active store commercial settings, never tenant-wide definitions
+  assert.equal(hasPermission('manager', Permissions.CATALOG_COMMERCIAL_MANAGE), false);
+  assert.equal(hasPermission('manager', Permissions.CATALOG_STORE_COMMERCIAL_MANAGE), true);
+
+  for (const role of ['cashier', 'attendant', 'kitchen', 'driver'] as const) {
+    assert.equal(hasPermission(role, Permissions.CATALOG_COMMERCIAL_MANAGE), false);
+    assert.equal(hasPermission(role, Permissions.CATALOG_STORE_COMMERCIAL_MANAGE), false);
+  }
+});

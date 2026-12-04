@@ -38,19 +38,14 @@ pnpm db:check-migrations -- --target=local
 
 ---
 
-## 3. Estado Atual das Migrations no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`)
+## 3. Estado Atual Documentado no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`)
 
-Auditoria confirmada em 28/11/2026 após aplicação exclusiva e autorizada da #49:
-- **Total de migrations no repositório:** 49
-- **Total de migrations aplicadas no DEV:** 49 (histórico de migrations sincronizado)
-- **Total de migrations pendentes no DEV:** 0
-- **Drift / Migrations não rastreadas:** 0
-- **Status do Gate:** histórico sincronizado **49/49**, exit code `0`. [Backup restaurado, teste na cópia e pós-validação](H6_MIGRATION49_DEV_20261128.md). Deploy e ativação financeira não executados.
+Conforme o último fechamento homologado documentado ([STATUS_DO_PROJETO.md](../STATUS_DO_PROJETO.md) e [MVP16D1_RELATORIO_FINAL.md](MVP16D1_RELATORIO_FINAL.md) de 03/12/2026; **nenhuma nova consulta remota foi executada durante o desenvolvimento local do MVP-17**):
+- **Total de migrations na `main@ba3365fd`:** 55 (sincronizadas no DEV em `55/55`, até `20261202140000_mvp16d1_branding_asset_cas.sql`, backup `MVP16D1-55-20261202-223410`).
+- **Branch `feat/mvp17-catalog-conversion` (somente local / pré-gate):** adiciona a Migration `#56` (`20261203120000_mvp17_catalog_combos_showcases.sql`), validada apenas em PostgreSQL 17.11 descartável via Docker — **não promovida nem autorizada no Supabase Cloud DEV**.
 
-### Histórico das últimas migrations promovidas ao DEV:
-1. `20261112010000_team_invitations_and_management.sql` (P3A — Gestão de Equipe, Convites e Proteção de Último Proprietário)
-2. `20261112020000_driver_assignments_and_delivery_ops.sql` (P3B — Gestão de Entregadores e Atribuições Operacionais)
-3. `20261112120000_geographic_checkout_foundation.sql` (03C.5A — Fundação do Checkout Geográfico e Cotações PostGIS)
+### Observação sobre `proposals/` em `supabase/migrations/`
+- O diretório `supabase/migrations/proposals/` contém rascunhos não versionados; o `scripts/migration-gate.cjs` filtra apenas arquivos `*.sql` na raiz de `supabase/migrations/` que atendem `/^([0-9]+)_(.*)\.sql$/` (`55` na `main`, `56` na branch do MVP-17).
 
 ---
 
@@ -76,16 +71,13 @@ A promoção de migrations para o ambiente DEV ou Produção deve seguir rigoros
   - A lista exata dos arquivos SQL a serem promovidos e sua ordem sequencial.
 
 ### Passo 4 — Aplicação Sequencial Transacional
-- Aplicar as migrations na ordem estrita de timestamps:
-  1. `20261112010000_team_invitations_and_management.sql`
-  2. `20261112020000_driver_assignments_and_delivery_ops.sql`
-  3. `20261112120000_geographic_checkout_foundation.sql`
-- Inserir os registros correspondentes na tabela `supabase_migrations.schema_migrations`.
+- Aplicar exatamente as migrations aprovadas na ordem estrita de timestamps (ex.: `#56`: `20261203120000_mvp17_catalog_combos_showcases.sql`, somente após autorização explícita do responsável humano).
+- Garantir o registro correspondente na tabela `supabase_migrations.schema_migrations`.
 
 ### Passo 5 — Verificação Imediata Pós-Aplicação
 - Executar novamente o gate:
   ```bash
   node scripts/migration-gate.cjs --target=dev
   ```
-- O gate deve retornar `[OK] STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (22/22).` (exit code 0).
+- O gate deve retornar `[OK] STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (<N>/<N>).` (exit code 0).
 

@@ -554,6 +554,19 @@ export default function Tracking({ token }: { token: string }) {
                           {item.quantity}× {item.product_name} · {item.variant_name} —{' '}
                           {money(item.total_cents)}
                         </p>
+                        {Array.isArray(item.comboComponents) && item.comboComponents.length > 0 ? (
+                          <div className="tracking-item-modifiers">
+                            {item.comboComponents.map((comp, cIdx) => (
+                              <div key={cIdx}>
+                                • {comp.productName}
+                                {comp.variantName ? ` (${comp.variantName})` : ''}
+                                {Array.isArray(comp.modifiers) && comp.modifiers.length > 0
+                                  ? ` — ${comp.modifiers.map((m) => `${m.quantity}× ${m.optionName}`).join(', ')}`
+                                  : ''}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
                         {Array.isArray(item.modifiers) && item.modifiers.length > 0 ? (
                           <small className="tracking-item-modifiers">
                             Adicionais:{' '}

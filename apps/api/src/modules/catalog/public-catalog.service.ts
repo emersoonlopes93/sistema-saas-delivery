@@ -1,9 +1,12 @@
-import { Inject, Injectable, InternalServerErrorException, NotFoundException, Optional } from '@nestjs/common';
-import { DEFAULT_STORE_BRANDING_COLORS, type StoreBrandingPublic, type StorePublicIdentityResponse } from '@saas/contracts';
+import { Inject, Injectable, InternalServerErrorException, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { DEFAULT_STORE_BRANDING_COLORS, type ComboQuoteRequest, type StoreBrandingPublic, type StorePublicIdentityResponse } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { BrandingService } from '../stores/branding.service.js';
 import { CatalogService } from './catalog.service.js';
+import { CombosService } from './combos.service.js';
+import { LabelsService } from './labels.service.js';
+import { ShowcasesService } from './showcases.service.js';
 
 function formatAddressSummary(address: unknown): string | null {
   if (!address || typeof address !== 'object' || Array.isArray(address)) return null;
@@ -18,6 +21,19 @@ function formatAddressSummary(address: unknown): string | null {
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
+function isMissingCommercialSchemaError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = String((error as any).code ?? '');
+  const msg = String((error as any).message ?? '');
+  return (
+    code === '42P01' ||
+    code === '42883' ||
+    code === 'PGRST202' ||
+    code === 'PGRST205' ||
+    /does not exist|Could not find the (table|function)/i.test(msg)
+  );
+}
+
 /** Public responses deliberately enumerate fields; no administrative rows or object paths escape. */
 @Injectable()
 export class PublicCatalogService {
@@ -26,6 +42,9 @@ export class PublicCatalogService {
     private readonly entitlements: EntitlementsService,
     private readonly catalog: CatalogService,
     @Optional() @Inject(BrandingService) private readonly brandingService?: BrandingService,
+    @Optional() @Inject(CombosService) private readonly combosService?: CombosService,
+    @Optional() @Inject(ShowcasesService) private readonly showcasesService?: ShowcasesService,
+    @Optional() @Inject(LabelsService) private readonly labelsService?: LabelsService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
   private check(error: unknown) { if (error) throw new InternalServerErrorException('Não foi possível carregar o cardápio'); }
@@ -116,6 +135,11 @@ export class PublicCatalogService {
           addressSummary: identity.store.addressSummary,
         },
         branding: identity.branding,
+        capabilities: {
+          combos: Boolean(this.combosService),
+          showcases: Boolean(this.showcasesService),
+          conversion: true,
+        },
         categories: [],
         products: [],
         nextOffset: null,
@@ -139,11 +163,56 @@ export class PublicCatalogService {
       const batch = await this.db.storage.from('catalog-images').createSignedUrls(imagePaths, 600);
       if (!batch.error) for (const item of batch.data ?? []) if (!item.error && item.path && item.signedUrl) signed.set(item.path, item.signedUrl);
     }
+    let labelsByProduct: Map<string, any[]> | null = null;
+    let schemaReady = true;
+    if (this.labelsService && productIds.length) {
+      try {
+        labelsByProduct = await this.labelsService.getLabelsByProducts(tenant.id, productIds, true);
+      } catch (err) {
+        if (isMissingCommercialSchemaError(err) || (err instanceof InternalServerErrorException)) {
+          schemaReady = false;
+          labelsByProduct = null;
+        } else {
+          throw err;
+        }
+      }
+    }
     const result = rows.map(p => {
       const prices = pricesByProduct.get(p.id) ?? [];
       const imageUrl = p.image_path ? signed.get(p.image_path) ?? null : null;
-      return { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, available: prices.length > 0, minPriceCents: prices.length ? Math.min(...prices) : null, imageUrl };
+      const base = { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, available: prices.length > 0, minPriceCents: prices.length ? Math.min(...prices) : null, imageUrl };
+      return labelsByProduct ? { ...base, labels: labelsByProduct.get(p.id) ?? [] } : base;
     });
+    let combos: any[] | undefined;
+    let showcases: any[] | undefined;
+    let combosReady = Boolean(this.combosService);
+    let showcasesReady = Boolean(this.showcasesService);
+    if (offset === 0) {
+      const [combosRes, showcasesRes] = await Promise.all([
+        this.combosService
+          ? this.loadPublicCombos(tenant.id, store.id).catch((err) => {
+              if (isMissingCommercialSchemaError(err) || err instanceof InternalServerErrorException) {
+                combosReady = false;
+                schemaReady = false;
+                return undefined;
+              }
+              throw err;
+            })
+          : Promise.resolve(undefined),
+        this.showcasesService
+          ? this.showcasesService.resolveShowcasesForStore(tenant.id, store.id).catch((err) => {
+              if (isMissingCommercialSchemaError(err) || err instanceof InternalServerErrorException) {
+                showcasesReady = false;
+                schemaReady = false;
+                return undefined;
+              }
+              throw err;
+            })
+          : Promise.resolve(undefined),
+      ]);
+      combos = combosRes;
+      showcases = showcasesRes;
+    }
     return {
       store: {
         name: store.name,
@@ -154,10 +223,69 @@ export class PublicCatalogService {
         addressSummary: identity.store.addressSummary,
       },
       branding: identity.branding,
+      capabilities: {
+        combos: combosReady,
+        showcases: showcasesReady,
+        conversion: schemaReady,
+      },
       categories: categories.data ?? [],
       products: result,
+      ...(combos !== undefined ? { combos } : {}),
+      ...(showcases !== undefined ? { showcases } : {}),
       nextOffset: rows.length === 50 ? offset + 50 : null,
     };
+  }
+  private async loadPublicCombos(tenantId: string, storeId: string) {
+    const summaryRes = await this.db.rpc('combo_storefront_summary', { p_tenant_id: tenantId, p_store_id: storeId });
+    if (summaryRes.error) {
+      if (isMissingCommercialSchemaError(summaryRes.error)) throw summaryRes.error;
+      this.check(summaryRes.error);
+    }
+    const summaries = (summaryRes.data as any[]) ?? [];
+    if (!summaries.length) return [];
+    const comboIds = summaries.map((s) => s.productId);
+    const prodsRes = await this.db.from('catalog_products').select('id,name,description,category_id,image_path').eq('tenant_id', tenantId).in('id', comboIds);
+    this.check(prodsRes.error);
+    const pMap = new Map((prodsRes.data ?? []).map((p: any) => [p.id, p]));
+    const imagePaths = (prodsRes.data ?? []).filter((p: any) => p.image_path?.startsWith(`${tenantId}/${p.id}/`)).map((p: any) => p.image_path as string);
+    const signed = new Map<string, string>();
+    if (imagePaths.length) {
+      const batch = await this.db.storage.from('catalog-images').createSignedUrls(imagePaths, 600);
+      if (!batch.error) for (const item of batch.data ?? []) if (!item.error && item.path && item.signedUrl) signed.set(item.path, item.signedUrl);
+    }
+    const labelsByCombo = this.labelsService ? await this.labelsService.getLabelsByProducts(tenantId, comboIds, true) : new Map();
+    return summaries
+      .map((s) => {
+        const p: any = pMap.get(s.productId);
+        if (!p) return null;
+        return {
+          id: p.id,
+          productKind: 'combo' as const,
+          name: p.name,
+          description: p.description ?? null,
+          categoryId: p.category_id,
+          comboVariantId: s.variantId,
+          version: s.version,
+          minPriceCents: s.minPriceCents,
+          referenceCents: s.referenceCents,
+          savingsCents: s.savingsCents,
+          imageUrl: p.image_path ? signed.get(p.image_path) ?? null : null,
+          labels: labelsByCombo.get(p.id) ?? [],
+        };
+      })
+      .filter(Boolean);
+  }
+  async combo(tenantSlug: string, storeSlug: string, productId: string) {
+    if (!this.combosService) throw new ServiceUnavailableException('Configurador de combos indisponível.');
+    const { tenant, store } = await this.resolve(tenantSlug, storeSlug);
+    const detail = await this.combosService.getPublicDetail(tenant.id, store.id, productId);
+    const labelsByProduct = this.labelsService ? await this.labelsService.getLabelsByProducts(tenant.id, [productId], true) : new Map();
+    return { ...detail, labels: labelsByProduct.get(productId) ?? [] };
+  }
+  async comboPrice(tenantSlug: string, storeSlug: string, productId: string, input: ComboQuoteRequest) {
+    if (!this.combosService) throw new ServiceUnavailableException('Cotação de combos indisponível.');
+    const { tenant, store } = await this.resolve(tenantSlug, storeSlug);
+    return this.combosService.quote(tenant.id, store.id, { comboProductId: productId, comboVersion: input.comboVersion, picks: input.picks });
   }
   async product(tenantSlug: string, storeSlug: string, productId: string) {
     const { tenant, store } = await this.resolve(tenantSlug, storeSlug);

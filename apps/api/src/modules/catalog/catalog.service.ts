@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { calculateCatalogPrice, InvalidCatalogSelection, PricedGroup, Selection } from './catalog-pricing.js';
 import { randomUUID } from 'node:crypto';
@@ -193,8 +193,23 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
     return data;
   }
+  private async assertSimpleProduct(tenantId: string, productId: string) {
+    const { data, error } = await this.db
+      .from('catalog_products')
+      .select('product_kind')
+      .eq('tenant_id', tenantId)
+      .eq('id', productId)
+      .maybeSingle();
+    if (error) this.fail(error);
+    if (data?.product_kind === 'combo') {
+      throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
+    }
+  }
   async updateProduct(tenantId: string, storeId: string, id: string, value: { name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number; expectedUpdatedAt?: string }) {
     const current = await this.get('catalog_products', tenantId, id);
+    if (current.product_kind === 'combo') {
+      throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
+    }
     if (current.status === 'archived') {
       throw new BadRequestException('Produtos arquivados não podem ser alterados.');
     }
@@ -245,7 +260,10 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     productId: string,
     value: { name: string; sku?: string | null; price_cents: number; active: boolean; position: number },
   ) {
-    await this.get('catalog_products', tenantId, productId);
+    const product = await this.get('catalog_products', tenantId, productId);
+    if (product.product_kind === 'combo') {
+      throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
+    }
     const normalizedSku = this.normalizeCatalogCode(value.sku);
     if (normalizedSku) {
       await this.assertUniqueVariantSku(tenantId, productId, normalizedSku);
@@ -262,6 +280,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     value: { name: string; sku?: string | null; price_cents: number; active: boolean; position: number },
   ) {
     const current = await this.get('catalog_variants', tenantId, id);
+    await this.assertSimpleProduct(tenantId, String(current.product_id));
     const normalizedSku = this.normalizeCatalogCode(value.sku);
     if (normalizedSku) {
       await this.assertUniqueVariantSku(tenantId, String(current.product_id), normalizedSku, id);
@@ -448,6 +467,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return this.cleanupImage(tenantId, data.id, true);
   }
   async uploadImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
+    await this.assertSimpleProduct(tenantId, productId);
+    return this.uploadProductImageInternal(tenantId, productId, file);
+  }
+  async uploadComboImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
+    const product = await this.get('catalog_products', tenantId, productId);
+    if (product.product_kind !== 'combo') {
+      throw new UnprocessableEntityException('Este item não é um combo.');
+    }
+    return this.uploadProductImageInternal(tenantId, productId, file);
+  }
+  private async uploadProductImageInternal(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
     const product = await this.get('catalog_products', tenantId, productId);
     const { stagedPath: path } = await this.stageCatalogImage(tenantId, productId, file);
     let swapped: { id: string; updated_at?: string } | undefined;
@@ -469,6 +499,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return { uploaded: true, cleanupPending: !!cleanup && cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
   async removeImage(tenantId: string, productId: string) {
+    await this.assertSimpleProduct(tenantId, productId);
+    return this.removeProductImageInternal(tenantId, productId);
+  }
+  async removeComboImage(tenantId: string, productId: string) {
+    const product = await this.get('catalog_products', tenantId, productId);
+    if (product.product_kind !== 'combo') {
+      throw new UnprocessableEntityException('Este item não é um combo.');
+    }
+    return this.removeProductImageInternal(tenantId, productId);
+  }
+  private async removeProductImageInternal(tenantId: string, productId: string) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (!product.image_path) return { removed: true, cleanupPending: false };
     const swapped = await this.swapImage(tenantId, productId, product.image_path, null);
@@ -476,6 +517,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return { removed: true, cleanupPending: cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
   async associate(tenantId: string, productId: string, groupId: string) {
+    await this.assertSimpleProduct(tenantId, productId);
     const { data, error } = await this.db.from('catalog_product_groups').insert({ tenant_id: tenantId, product_id: productId, group_id: groupId }).select().single();
     if (error || !data) this.fail(error);
     return data;
@@ -491,6 +533,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return { items: data.map(row => ({ ...row, name: names.get(row.group_id) ?? '' })) };
   }
   async disassociate(tenantId: string, productId: string, groupId: string) {
+    await this.assertSimpleProduct(tenantId, productId);
     const { data, error } = await this.db.from('catalog_product_groups').delete().eq('tenant_id', tenantId).eq('product_id', productId).eq('group_id', groupId).select('group_id').maybeSingle();
     if (error) this.fail(error);
     if (!data) throw new NotFoundException('Associação não encontrada');
@@ -506,12 +549,16 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return { ...variants, items: variants.items.map(variant => ({ ...variant, availability: availability.get(variant.id) ?? null })) };
   }
   async availability(tenantId: string, storeId: string, productId: string, variantId: string, value: Record<string, unknown>) {
+    await this.assertSimpleProduct(tenantId, productId);
     const { data, error } = await this.db.from('catalog_store_variants').upsert({ ...value, tenant_id: tenantId, store_id: storeId, product_id: productId, variant_id: variantId }, { onConflict: 'tenant_id,store_id,variant_id' }).select().single();
     if (error || !data) this.fail(error);
     return data;
   }
   async price(tenantId: string, storeId: string, productId: string, variantId: string, selections: Selection[]) {
     const product = await this.get('catalog_products', tenantId, productId);
+    if (product.product_kind === 'combo') {
+      throw new UnprocessableEntityException('Este item é um combo. Use a cotação de combos.');
+    }
     if (product.status !== 'active') throw new BadRequestException('Produto indisponível');
     const category = await this.get('catalog_categories', tenantId, product.category_id);
     if (!category.active) throw new BadRequestException('Categoria indisponível');
@@ -669,6 +716,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
 
   async publishProduct(tenantId: string, storeId: string, productId: string, options?: { expectedUpdatedAt?: string }) {
+    await this.assertSimpleProduct(tenantId, productId);
     const maxAttempts = CatalogService.PUBLISH_RPC_MAX_ATTEMPTS;
     let rpcData: unknown = null;
     let rpcError: any = null;

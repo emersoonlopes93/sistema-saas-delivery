@@ -21,6 +21,10 @@ export const Permissions = {
   CATALOG_UPDATE: 'catalog:update',
   CATALOG_MANAGE_MODIFIERS: 'catalog:manage_modifiers',
   CATALOG_STORAGE_MAINTAIN: 'catalog:storage_maintain',
+  // MVP-17: definições GLOBAIS do tenant (combos, vitrines, etiquetas) exigem escopo tenant-wide (owner/admin ou todas as lojas).
+  CATALOG_COMMERCIAL_MANAGE: 'catalog:commercial_manage',
+  // MVP-17: configuração comercial da UNIDADE ativa (disponibilidade, preço da loja, aplicabilidade de vitrines).
+  CATALOG_STORE_COMMERCIAL_MANAGE: 'catalog:store_commercial_manage',
 
   // Pedidos
   ORDERS_VIEW: 'orders:view',
@@ -100,6 +104,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.CATALOG_UPDATE,
     Permissions.CATALOG_MANAGE_MODIFIERS,
     Permissions.CATALOG_STORAGE_MAINTAIN,
+    Permissions.CATALOG_COMMERCIAL_MANAGE,
+    Permissions.CATALOG_STORE_COMMERCIAL_MANAGE,
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
@@ -144,6 +150,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.CATALOG_UPDATE,
     Permissions.CATALOG_MANAGE_MODIFIERS,
     Permissions.CATALOG_STORAGE_MAINTAIN,
+    Permissions.CATALOG_COMMERCIAL_MANAGE,
+    Permissions.CATALOG_STORE_COMMERCIAL_MANAGE,
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
@@ -182,6 +190,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.CATALOG_CREATE,
     Permissions.CATALOG_UPDATE,
     Permissions.CATALOG_MANAGE_MODIFIERS,
+    Permissions.CATALOG_STORE_COMMERCIAL_MANAGE,
     Permissions.ORDERS_VIEW,
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,

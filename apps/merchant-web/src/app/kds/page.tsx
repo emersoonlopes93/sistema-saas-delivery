@@ -606,6 +606,26 @@ export default function KdsPage() {
                                     </div>
                                   </div>
 
+                                  {item.comboComponents && item.comboComponents.length > 0 && (
+                                    <ul className="mt-1.5 space-y-1 border-l-2 border-primary/50 pl-2.5 text-sm text-foreground">
+                                      {item.comboComponents.map((comp, cIdx) => (
+                                        <li key={`${item.id}-c-${cIdx}`}>
+                                          <span className="font-semibold">• {comp.productName}</span>
+                                          {comp.variantName ? ` (${comp.variantName})` : ''}
+                                          {comp.modifiers && comp.modifiers.length > 0 && (
+                                            <ul className="pl-3 text-xs text-muted-foreground">
+                                              {comp.modifiers.map((m, mIdx) => (
+                                                <li key={`${item.id}-m-${cIdx}-${mIdx}`}>
+                                                  + {m.quantity}× {m.optionName}
+                                                </li>
+                                              ))}
+                                            </ul>
+                                          )}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )}
+
                                   {item.modifiers.length > 0 && (
                                     <ul className="mt-1.5 space-y-0.5 border-l-2 border-primary/40 pl-2.5 text-sm text-foreground/90">
                                       {item.modifiers.map((mod) => (
