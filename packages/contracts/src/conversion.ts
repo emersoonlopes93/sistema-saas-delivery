@@ -20,13 +20,14 @@ export type ConversionPlacement = z.infer<typeof conversionPlacementSchema>;
 
 export const checkoutAcceptedConversionItemSchema = z
   .object({
+    lineIndex: z.number().int().min(0).max(99),
     productId: uuid,
     variantId: uuid.optional(),
     itemKind: z.enum(['simple', 'combo']),
     sourceKind: z.enum(['manual_rule', 'co_purchase']),
     ruleId: uuid.nullable().optional(),
     placement: conversionPlacementSchema,
-    acceptEventKey: z.string().trim().min(8).max(160).optional(),
+    acceptEventKey: z.string().trim().min(8).max(160),
   })
   .strict();
 export type CheckoutAcceptedConversionItem = z.infer<typeof checkoutAcceptedConversionItemSchema>;

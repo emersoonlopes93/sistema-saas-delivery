@@ -1133,7 +1133,7 @@ export class ConversionService {
       p_order_id: orderId,
       p_session_hash: cleanSession,
       p_attribution_token: cleanToken,
-      p_accepted_items: Array.isArray(acceptedItems) && acceptedItems.length > 0 ? acceptedItems : null,
+      p_accepted_items: Array.isArray(acceptedItems) ? acceptedItems : [],
     };
     for (let attempt = 0; attempt < 2; attempt++) {
       try {

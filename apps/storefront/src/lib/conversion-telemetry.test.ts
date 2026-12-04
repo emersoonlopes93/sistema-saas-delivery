@@ -65,3 +65,42 @@ test('telemetry tracking swallows network errors and never blocks checkout conte
     globalThis.fetch = prevFetch;
   }
 });
+
+test('checkout flush waits for an already in-flight accept and tolerates HTTP errors', async () => {
+  const previous = globalThis.fetch;
+  let complete!: (response: Response) => void;
+  globalThis.fetch = () => new Promise<Response>((resolve) => { complete = resolve; });
+  try {
+    trackConversionEvent('/test', 'flight', 'store', {
+      eventKey: 'accept-in-flight-123', eventType: 'recommendation_accept',
+      placement: 'cart', sourceKind: 'co_purchase',
+    });
+    let finished = false;
+    const waiting = flushConversionTelemetry().then(() => { finished = true; });
+    await Promise.resolve();
+    assert.equal(finished, false);
+    complete(new Response(null, { status: 503 }));
+    await waiting;
+    assert.equal(finished, true);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test('checkout flush stops waiting when telemetry does not respond', async () => {
+  const previous = globalThis.fetch;
+  let complete!: (response: Response) => void;
+  globalThis.fetch = () => new Promise<Response>((resolve) => { complete = resolve; });
+  try {
+    trackConversionEvent('/timeout', 'timeout', 'store', {
+      eventKey: 'accept-timeout-123', eventType: 'recommendation_accept',
+      placement: 'cart', sourceKind: 'co_purchase',
+    });
+    const start = Date.now();
+    await flushConversionTelemetry();
+    assert.ok(Date.now() - start < 3000);
+    complete(new Response(null, { status: 200 }));
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

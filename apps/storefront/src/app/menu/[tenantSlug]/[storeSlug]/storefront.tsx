@@ -27,7 +27,9 @@ import {
   subscribeConsumerCrossTabSync,
   type ConsumerSession,
 } from "@/lib/consumer-session";
-import { trackConversionEvent } from "@/lib/conversion-telemetry";
+import { generatePseudonymousHex, trackConversionEvent } from "@/lib/conversion-telemetry";
+
+let acceptSequence = 0;
 
 type LabelBadge = { id: string; name: string; tone: string };
 type Item = {
@@ -570,7 +572,7 @@ export default function Menu({
   }
 
   function emitRecommendationAccept(rec: ConversionRecommendationItem, itemKind: "simple" | "combo", variantId?: string): string {
-    const acceptEventKey = `acc:${rec.placement}:${rec.ruleId ?? "co"}:${rec.productId}:${Date.now()}`;
+    const acceptEventKey = `acc:${generatePseudonymousHex() ?? `${Date.now()}:${++acceptSequence}`}`;
     trackConversionEvent(path, tenantSlug, storeSlug, {
       eventKey: acceptEventKey,
       eventType: "recommendation_accept",
@@ -598,9 +600,9 @@ export default function Menu({
         quantity,
         name: optionMap.get(optionId) || "",
       }));
-    const itemKey = JSON.stringify([product.id, variant, selections]);
     const activeRec = pendingReplace?.rec ?? pendingRecOrigin;
     const acceptEventKey = activeRec ? emitRecommendationAccept(activeRec, "simple", variant) : undefined;
+    const itemKey = JSON.stringify([product.id, variant, selections, acceptEventKey ?? null]);
     const conversionOrigin: ConversionOrigin | undefined = activeRec
       ? {
           sourceKind: activeRec.sourceKind,
@@ -697,6 +699,7 @@ export default function Menu({
       : undefined;
     const enrichedLine: Line = {
       ...comboLine,
+      key: conversionOrigin ? JSON.stringify([comboLine.key, acceptEventKey]) : comboLine.key,
       ...(conversionOrigin ? { conversionOrigin } : {}),
     };
 
@@ -765,8 +768,8 @@ export default function Menu({
         method: "POST",
         body: JSON.stringify({ variantId: rec.variantId, selections: [] }),
       });
-      const itemKey = JSON.stringify([rec.productId, rec.variantId, []]);
       const acceptEventKey = emitRecommendationAccept(rec, rec.productKind, rec.variantId);
+      const itemKey = JSON.stringify([rec.productId, rec.variantId, [], acceptEventKey]);
       const conversionOrigin: ConversionOrigin = {
         sourceKind: rec.sourceKind,
         ...(rec.ruleId !== undefined ? { ruleId: rec.ruleId } : {}),
@@ -898,8 +901,8 @@ export default function Menu({
           selections: preservedSelections.map((s) => ({ optionId: s.optionId, quantity: s.quantity })),
         }),
       });
-      const targetKey = JSON.stringify([rec.productId, rec.variantId, preservedSelections]);
       const acceptEventKey = emitRecommendationAccept(rec, "simple", rec.variantId);
+      const targetKey = JSON.stringify([rec.productId, rec.variantId, preservedSelections, acceptEventKey]);
       const conversionOrigin: ConversionOrigin = {
         sourceKind: rec.sourceKind,
         ...(rec.ruleId !== undefined ? { ruleId: rec.ruleId } : {}),

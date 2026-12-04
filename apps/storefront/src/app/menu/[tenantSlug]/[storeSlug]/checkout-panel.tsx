@@ -673,15 +673,17 @@ export function CheckoutPanel({
       ...(() => {
         if (!conversionSupported || !tenantSlug || !storeSlug) return {};
         const acceptedItems: CheckoutAcceptedItemInput[] = cart
-          .filter((l) => Boolean(l.conversionOrigin))
-          .map((l) => ({
+          .map((line, lineIndex) => ({ line, lineIndex }))
+          .filter(({ line }) => Boolean(line.conversionOrigin?.acceptEventKey))
+          .map(({ line: l, lineIndex }) => ({
+            lineIndex,
             productId: l.productId,
             variantId: l.variantId,
             itemKind: l.itemKind === "combo" ? "combo" : "simple",
             sourceKind: l.conversionOrigin!.sourceKind,
             ...(l.conversionOrigin!.ruleId !== undefined ? { ruleId: l.conversionOrigin!.ruleId } : {}),
             placement: l.conversionOrigin!.placement,
-            ...(l.conversionOrigin!.acceptEventKey ? { acceptEventKey: l.conversionOrigin!.acceptEventKey } : {}),
+            acceptEventKey: l.conversionOrigin!.acceptEventKey!,
           }));
         const ctx = getCheckoutConversionContext(tenantSlug, storeSlug, acceptedItems);
         return ctx ? { conversion: ctx } : {};

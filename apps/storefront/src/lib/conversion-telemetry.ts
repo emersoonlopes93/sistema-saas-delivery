@@ -38,6 +38,8 @@ const memoryAttributions = new Map<string, AttributionRecord>();
 const sentKeys = new Set<string>();
 const pendingQueue: PendingPayload[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const inFlight = new Set<Promise<void>>();
+const CHECKOUT_FLUSH_TIMEOUT_MS = 1500;
 
 export function generatePseudonymousHex(byteLength = 16): string | null {
   try {
@@ -166,13 +168,14 @@ export function getActiveAttributionToken(
 }
 
 export interface CheckoutAcceptedItemInput {
+  lineIndex: number;
   productId: string;
   variantId?: string;
   itemKind: 'simple' | 'combo';
   sourceKind: 'manual_rule' | 'co_purchase';
   ruleId?: string | null;
   placement: 'product_detail' | 'post_add' | 'cart';
-  acceptEventKey?: string;
+  acceptEventKey: string;
 }
 
 export function getCheckoutConversionContext(
@@ -187,9 +190,7 @@ export function getCheckoutConversionContext(
     return {
       ...(sessionHash ? { sessionHash } : {}),
       ...(attributionToken ? { attributionToken } : {}),
-      ...(attributionToken && acceptedItems && acceptedItems.length > 0
-        ? { acceptedItems: acceptedItems.slice(0, 30) }
-        : {}),
+      acceptedItems: attributionToken ? (acceptedItems ?? []).slice(0, 30) : [],
     };
   } catch {
     return undefined;
@@ -197,7 +198,6 @@ export function getCheckoutConversionContext(
 }
 
 export async function flushConversionTelemetry(): Promise<void> {
-  if (!pendingQueue.length) return;
   const byBase = new Map<string, PendingPayload['event'][]>();
   const batch = pendingQueue.splice(0, pendingQueue.length);
   for (const entry of batch) {
@@ -208,17 +208,30 @@ export async function flushConversionTelemetry(): Promise<void> {
   for (const [basePath, events] of byBase) {
     for (let i = 0; i < events.length; i += MAX_BATCH) {
       const slice = events.slice(i, i + MAX_BATCH);
-      try {
-        await fetch(`${basePath}/conversion/events`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ events: slice }),
-          keepalive: true,
-        });
-      } catch {
-        // Telemetria fail-safe: nunca propaga erro nem bloqueia fluxo de compra
-      }
+      const request = (async () => {
+        try {
+          const response = await fetch(`${basePath}/conversion/events`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ events: slice }),
+            keepalive: true,
+          });
+          if (!response.ok) throw new Error('Conversion telemetry request failed');
+        } catch {
+          // Telemetria fail-safe: nunca propaga erro nem bloqueia fluxo de compra
+        }
+      })();
+      inFlight.add(request);
+      void request.finally(() => inFlight.delete(request));
     }
+  }
+  if (inFlight.size) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(Array.from(inFlight)),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, CHECKOUT_FLUSH_TIMEOUT_MS); }),
+    ]);
+    if (timer) clearTimeout(timer);
   }
 }
 

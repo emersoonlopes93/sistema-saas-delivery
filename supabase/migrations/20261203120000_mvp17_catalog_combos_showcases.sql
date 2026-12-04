@@ -35,6 +35,7 @@ $$;
 CREATE TRIGGER catalog_products_combo_guard BEFORE INSERT OR UPDATE ON public.catalog_products
   FOR EACH ROW EXECUTE FUNCTION public.catalog_products_combo_guard();
 
+ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS checkout_line_index integer;
 ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS item_kind text NOT NULL DEFAULT 'simple';
 ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS combo_version integer;
 ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS composition_snapshot jsonb;
@@ -1295,6 +1296,7 @@ DECLARE
   v_customer_id uuid;
   v_order_id uuid;
   v_item_id uuid;
+  v_checkout_line_index integer := 0;
   v_number integer;
   v_item jsonb;
   v_modifier jsonb;
@@ -1825,13 +1827,14 @@ BEGIN
 
   FOR v_item IN SELECT value FROM jsonb_array_elements(v_items) LOOP
     INSERT INTO public.order_items (tenant_id, order_id, product_id, product_name, variant_id, variant_name, quantity, unit_price_cents, extras_cents, total_cents,
-      item_kind, combo_version, composition_snapshot, composition_hash)
+      item_kind, combo_version, composition_snapshot, composition_hash, checkout_line_index)
     VALUES (
       p_tenant_id, v_order_id, (v_item->>'productId')::uuid, v_item->>'productName',
       (v_item->>'variantId')::uuid, v_item->>'variantName', (v_item->>'quantity')::integer,
       (v_item->>'unitPriceCents')::integer, (v_item->>'extrasCents')::integer, (v_item->>'totalCents')::integer,
-      COALESCE(v_item->>'itemKind', 'simple'), (v_item->>'comboVersion')::integer, v_item->'composition', v_item->>'compositionHash'
+      COALESCE(v_item->>'itemKind', 'simple'), (v_item->>'comboVersion')::integer, v_item->'composition', v_item->>'compositionHash', v_checkout_line_index
     ) RETURNING id INTO v_item_id;
+    v_checkout_line_index := v_checkout_line_index + 1;
 
     FOR v_modifier IN SELECT value FROM jsonb_array_elements(COALESCE(v_item->'modifiers', '[]'::jsonb)) LOOP
       INSERT INTO public.order_item_modifiers (tenant_id, order_item_id, group_id, group_name, option_id, option_name, quantity, unit_price_cents, total_cents)
@@ -2180,6 +2183,7 @@ CREATE TABLE public.conversion_order_attributions (
   gross_item_cents integer NOT NULL CHECK (gross_item_cents >= 0),
   attributed_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, order_item_id),
+  UNIQUE (accept_event_id),
   FOREIGN KEY (tenant_id, store_id, order_id) REFERENCES public.orders(tenant_id, store_id, id) ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, order_item_id) REFERENCES public.order_items(tenant_id, id) ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, rule_id) REFERENCES public.conversion_rules(tenant_id, id) ON DELETE SET NULL (rule_id),
@@ -2468,9 +2472,9 @@ BEGIN
     v_recorded_order := true;
   END IF;
 
-  IF v_token IS NOT NULL THEN
+  IF v_token IS NOT NULL AND v_session IS NOT NULL AND v_has_accepted_filter THEN
     FOR v_item IN
-      SELECT oi.id, oi.product_id, oi.variant_id, oi.item_kind, oi.total_cents
+      SELECT oi.id, oi.product_id, oi.variant_id, oi.item_kind, oi.total_cents, oi.checkout_line_index
       FROM public.order_items oi
       WHERE oi.tenant_id = p_tenant_id
         AND oi.order_id = p_order_id
@@ -2479,17 +2483,24 @@ BEGIN
       ORDER BY oi.id
     LOOP
       v_matched_accept := NULL;
-      IF v_has_accepted_filter THEN
-        SELECT elem INTO v_matched_accept
+      SELECT elem INTO v_matched_accept
         FROM pg_catalog.jsonb_array_elements(p_accepted_items) elem
-        WHERE elem->>'productId' = v_item.product_id::text
+        WHERE elem->>'lineIndex' = v_item.checkout_line_index::text
+          AND elem->>'productId' = v_item.product_id::text
           AND elem->>'itemKind' = v_item.item_kind
-          AND (v_item.item_kind = 'combo' OR NULLIF(elem->>'variantId', '') IS NULL OR elem->>'variantId' = v_item.variant_id::text)
+          AND elem->>'variantId' = v_item.variant_id::text
+          AND NULLIF(elem->>'acceptEventKey', '') IS NOT NULL
         LIMIT 1;
 
-        IF v_matched_accept IS NULL THEN
-          CONTINUE;
-        END IF;
+      IF v_matched_accept IS NULL THEN
+        CONTINUE;
+      END IF;
+      -- Ambiguidade no contexto fornecido pelo cliente falha fechada para ambas as linhas.
+      IF (SELECT count(*) FROM pg_catalog.jsonb_array_elements(p_accepted_items) elem
+          WHERE elem->>'lineIndex' = v_matched_accept->>'lineIndex') <> 1
+         OR (SELECT count(*) FROM pg_catalog.jsonb_array_elements(p_accepted_items) elem
+             WHERE elem->>'acceptEventKey' = v_matched_accept->>'acceptEventKey') <> 1 THEN
+        CONTINUE;
       END IF;
 
       SELECT ev.id, ev.session_hash, ev.source_kind, ev.rule_id, ev.placement
@@ -2498,25 +2509,19 @@ BEGIN
       WHERE ev.tenant_id = p_tenant_id
         AND ev.store_id = p_store_id
         AND ev.attribution_token = v_token
+        AND ev.session_hash = v_session
+        AND ev.event_key = v_matched_accept->>'acceptEventKey'
+        AND ev.item_kind = v_item.item_kind
         AND ev.event_type = 'recommendation_accept'
         AND ev.placement IN ('product_detail', 'post_add', 'cart')
         AND ev.source_kind IN ('manual_rule', 'co_purchase')
         AND ev.product_id = v_item.product_id
-        AND (v_item.item_kind = 'combo' OR ev.variant_id IS NULL OR ev.variant_id = v_item.variant_id)
+        AND ev.variant_id = v_item.variant_id
+        AND ev.placement = v_matched_accept->>'placement'
+        AND ev.source_kind = v_matched_accept->>'sourceKind'
         AND (
-          NOT v_has_accepted_filter
-          OR (
-            ev.placement = COALESCE(NULLIF(v_matched_accept->>'placement', ''), ev.placement)
-            AND ev.source_kind = COALESCE(NULLIF(v_matched_accept->>'sourceKind', ''), ev.source_kind)
-            AND (
-              NULLIF(v_matched_accept->>'acceptEventKey', '') IS NULL
-              OR ev.event_key = v_matched_accept->>'acceptEventKey'
-            )
-            AND (
-              ev.source_kind <> 'manual_rule'
-              OR ev.rule_id::text = NULLIF(v_matched_accept->>'ruleId', '')
-            )
-          )
+          ev.source_kind <> 'manual_rule'
+          OR ev.rule_id::text = NULLIF(v_matched_accept->>'ruleId', '')
         )
         AND (
           ev.source_kind <> 'manual_rule'
@@ -2548,7 +2553,7 @@ BEGIN
           p_tenant_id, p_store_id, p_order_id, v_item.id, v_accept.session_hash, v_token,
           v_accept.id, v_accept.source_kind, v_accept.rule_id, v_accept.placement,
           v_item.product_id, v_item.item_kind, v_item.total_cents, v_order.created_at
-        ) ON CONFLICT (tenant_id, order_item_id) DO NOTHING;
+        ) ON CONFLICT DO NOTHING;
 
         IF FOUND THEN
           v_attributed := v_attributed + 1;

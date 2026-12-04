@@ -253,6 +253,8 @@ async function main() {
         ('${ITEM_PAID_SODA}', '${T}', '${ORD_PAID}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000),
         ('${ITEM_SECOND_FRIES}', '${T}', '${ORD_SECOND}', '${P_FRIES}', 'Batata', '${V_FRIES}', 'Média', 1, 1000, 0, 1000),
         ('d0000000-0000-4000-8000-000000000005', '${T}', '${ORD_REFUNDED}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000);
+      UPDATE public.order_items SET checkout_line_index = CASE WHEN id = '${ITEM_PAID_SODA}' THEN 1 ELSE 0 END
+      WHERE order_id IN ('${ORD_PAID}', '${ORD_SECOND}', '${ORD_REFUNDED}');
 
       INSERT INTO public.payment_records (id, tenant_id, order_id, method, status, amount_cents)
       VALUES ('${PR_PAID}', '${T}', '${ORD_PAID}', 'pix', 'paid', 3200);
@@ -272,6 +274,7 @@ async function main() {
         -- Aceite anterior por co_purchase, depois substituído por manual_rule (last-touch)
         ('${T}', '${S1}', '${SESS_MULTI}', '${TOK_1}', 'acc-old-12345', 'recommendation_accept', 'cart', 'co_purchase', NULL, '${P_SODA}', '${V_SODA}', 'simple', now() - interval '71 minutes'),
         ('${T}', '${S1}', '${SESS_MULTI}', '${TOK_1}', 'acc-new-12345', 'recommendation_accept', 'cart', 'manual_rule', '${rule1.id}', '${P_SODA}', '${V_SODA}', 'simple', now() - interval '70 minutes'),
+        ('${T}', '${S1}', '${SESS_ABANDON_CLOSED}', '${TOK_1}', 'acc-refund-123', 'recommendation_accept', 'cart', 'manual_rule', '${rule1.id}', '${P_SODA}', '${V_SODA}', 'simple', now() - interval '45 minutes'),
         ('${T}', '${S1}', '${SESS_MULTI}', '${TOK_1}', 'cart-add-multi', 'cart_add', 'cart', 'manual_rule', '${rule1.id}', '${P_SODA}', '${V_SODA}', 'simple', now() - interval '68 minutes'),
         ('${T}', '${S1}', '${SESS_MULTI}', '${TOK_2}', 'acc-fries-1234', 'recommendation_accept', 'product_detail', 'manual_rule', '${rule2.id}', '${P_FRIES}', '${V_FRIES}', 'simple', now() - interval '55 minutes'),
         -- Aceite > 24h (não deve ser atribuído)
@@ -293,7 +296,7 @@ async function main() {
     `);
 
     const attrPaid = JSON.parse(psql(`
-      SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${ORD_PAID}', '${SESS_MULTI}', '${TOK_1}');
+      SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${ORD_PAID}', '${SESS_MULTI}', '${TOK_1}', '[{"lineIndex":1,"productId":"${P_SODA}","variantId":"${V_SODA}","itemKind":"simple","placement":"cart","sourceKind":"manual_rule","ruleId":"${rule1.id}","acceptEventKey":"acc-new-12345"}]');
     `));
     assert.equal(attrPaid.recordedOrderEvent, true);
     assert.equal(attrPaid.attributedItems, 1);
@@ -306,14 +309,14 @@ async function main() {
 
     // Mesma sessão faz o segundo pedido (com TOK_2)
     const attrSecond = JSON.parse(psql(`
-      SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${ORD_SECOND}', '${SESS_MULTI}', '${TOK_2}');
+      SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${ORD_SECOND}', '${SESS_MULTI}', '${TOK_2}', '[{"lineIndex":0,"productId":"${P_FRIES}","variantId":"${V_FRIES}","itemKind":"simple","placement":"product_detail","sourceKind":"manual_rule","ruleId":"${rule2.id}","acceptEventKey":"acc-fries-1234"}]');
     `));
     assert.equal(attrSecond.attributedItems, 1);
 
     // Pedido estornado com TOK_1 (será contabilizado apenas como canceledOrRefundedItems, receita líquida 0)
     await new Promise((r) => setTimeout(r, 10));
     const attrRef = JSON.parse(psql(`
-      SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${ORD_REFUNDED}', '${SESS_ABANDON_CLOSED}', '${TOK_1}');
+      SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${ORD_REFUNDED}', '${SESS_ABANDON_CLOSED}', '${TOK_1}', '[{"lineIndex":0,"productId":"${P_SODA}","variantId":"${V_SODA}","itemKind":"simple","placement":"cart","sourceKind":"manual_rule","ruleId":"${rule1.id}","acceptEventKey":"acc-refund-123"}]');
     `));
     // SESS_ABANDON_CLOSED + TOK_1 tem SODA aceita há 70min, e ORD_REFUNDED é canceled/refunded -> entra com net=0 e NÃO conta como pedido válido!
     assert.equal(attrRef.attributedItems, 1);
@@ -346,6 +349,44 @@ async function main() {
     assert.equal(overview.attribution.canceledOrRefundedItems, 1);
     assert.equal(overview.attribution.manualRuleNetCents, 1600);
     assert.equal(overview.attribution.coPurchaseNetCents, 0);
+
+    // Mesmo produto: três unidades diretas e uma recomendada; somente a linha de aceite gera receita.
+    const mixed = 'c0000000-0000-4000-8000-000000000010';
+    const removed = 'c0000000-0000-4000-8000-000000000011';
+    const reused = 'c0000000-0000-4000-8000-000000000012';
+    const absent = 'c0000000-0000-4000-8000-000000000013';
+    const ambiguous = 'c0000000-0000-4000-8000-000000000014';
+    psqlExec(`
+      INSERT INTO public.orders (id, tenant_id, store_id, customer_id, order_number, idempotency_key, request_hash, source, fulfillment_type, customer_name, customer_phone, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, payment_method, payment_status, operational_status)
+      SELECT id, '${T}', '${S1}', '${CUST}', n, gen_random_uuid(), repeat('f', 64), 'storefront', 'pickup', 'Cli', '11999991111', 4000, 0, 0, 4000, 'pix', 'paid', 'delivered'
+      FROM (VALUES ('${mixed}'::uuid, 2010), ('${removed}'::uuid, 2011), ('${reused}'::uuid, 2012), ('${absent}'::uuid, 2013), ('${ambiguous}'::uuid, 2014)) x(id,n);
+      INSERT INTO public.order_items (tenant_id, order_id, product_id, product_name, variant_id, variant_name, quantity, unit_price_cents, extras_cents, total_cents, checkout_line_index)
+      VALUES ('${T}', '${mixed}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 3, 1000, 0, 3000, 0),
+             ('${T}', '${mixed}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000, 1),
+             ('${T}', '${removed}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000, 0),
+             ('${T}', '${reused}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000, 0),
+             ('${T}', '${absent}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000, 0),
+             ('${T}', '${ambiguous}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000, 0),
+             ('${T}', '${ambiguous}', '${P_SODA}', 'Refri', '${V_SODA}', 'Lata', 1, 1000, 0, 1000, 1);
+      INSERT INTO public.conversion_events (tenant_id, store_id, session_hash, attribution_token, event_key, event_type, placement, source_kind, rule_id, product_id, variant_id, item_kind)
+      VALUES ('${T}', '${S1}', '${SESS_MULTI}', '${TOK_1}', 'acc-mixed-123', 'recommendation_accept', 'cart', 'manual_rule', '${rule1.id}', '${P_SODA}', '${V_SODA}', 'simple'),
+             ('${T}', '${S1}', '${SESS_MULTI}', '${TOK_1}', 'acc-ambiguous-123', 'recommendation_accept', 'cart', 'manual_rule', '${rule1.id}', '${P_SODA}', '${V_SODA}', 'simple');
+    `);
+    const accepted = (index) => JSON.stringify([{ lineIndex: index, productId: P_SODA, variantId: V_SODA, itemKind: 'simple', placement: 'cart', sourceKind: 'manual_rule', ruleId: rule1.id, acceptEventKey: 'acc-mixed-123' }]);
+    const mixedResult = JSON.parse(psql(`SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${mixed}', '${SESS_MULTI}', '${TOK_1}', '${accepted(1)}');`));
+    assert.equal(mixedResult.attributedItems, 1);
+    assert.equal(Number(psql(`SELECT sum(gross_item_cents) FROM public.conversion_order_attributions WHERE order_id='${mixed}'`)), 1000);
+    const removedResult = JSON.parse(psql(`SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${removed}', '${SESS_MULTI}', '${TOK_1}', '[]');`));
+    assert.equal(removedResult.recordedOrderEvent, true);
+    assert.equal(removedResult.attributedItems, 0);
+    const absentResult = JSON.parse(psql(`SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${absent}', '${SESS_MULTI}', '${TOK_1}');`));
+    assert.equal(absentResult.recordedOrderEvent, true);
+    assert.equal(absentResult.attributedItems, 0);
+    const reusedResult = JSON.parse(psql(`SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${reused}', '${SESS_MULTI}', '${TOK_1}', '${accepted(0)}');`));
+    assert.equal(reusedResult.attributedItems, 0);
+    const duplicateEvent = [0, 1].map(lineIndex => ({ ...JSON.parse(accepted(lineIndex))[0], acceptEventKey: 'acc-ambiguous-123' }));
+    const ambiguousResult = JSON.parse(psql(`SELECT public.record_order_conversion_attribution('${T}', '${S1}', '${ambiguous}', '${SESS_MULTI}', '${TOK_1}', '${JSON.stringify(duplicateEvent)}');`));
+    assert.equal(ambiguousResult.attributedItems, 0);
 
     // 5. Retenção de 90 dias preserva eventos referenciados e apaga antigos não referenciados
     psqlExec(`

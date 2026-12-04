@@ -600,6 +600,14 @@ async function main() {
     // Cross-sell add: Batata Frita
     await sfPage.getByRole('button', { name: /\+ Adicionar/i }).first().click();
     await sfPage.getByText(/Batata Frita adicionado ao carrinho/i).waitFor({ state: 'visible' });
+    await sfPage.getByRole('button', { name: 'Fechar carrinho' }).click();
+    await sfPage.locator('button.product', { hasText: 'Batata Frita' }).first().click();
+    await sfPage.locator('dialog.sheet[open]').getByRole('button', { name: /Adicionar/i }).click();
+    await sfPage.getByRole('button', { name: /Sacola|Carrinho/i }).first().click();
+    const friesLines = sfPage.locator('dialog.sheet[open] .cart-line', { hasText: 'Batata Frita' });
+    assert.equal(await friesLines.count(), 2, 'direct and recommended additions must remain separate');
+    await friesLines.last().getByRole('button', { name: /Aumentar Batata Frita/i }).click();
+    await friesLines.last().getByRole('button', { name: /Aumentar Batata Frita/i }).click();
 
     // 4. Finalizar pedido com combo + upsell + cross-sell (retirada em dinheiro)
     await sfPage.getByRole('button', { name: /Finalizar pedido/i }).click();
@@ -630,6 +638,13 @@ async function main() {
     await sfPage.waitForTimeout(300);
     await sfPage.locator('dialog.sheet[open]').getByRole('button', { name: /Adicionar/i }).click();
     await sfPage.getByRole('button', { name: /Sacola|Carrinho/i }).first().click();
+    await sfPage.getByRole('button', { name: /\+ Adicionar/i }).first().click();
+    await sfPage.getByText(/Batata Frita adicionado ao carrinho/i).waitFor({ state: 'visible' });
+    await sfPage.locator('dialog.sheet[open] .cart-line', { hasText: 'Batata Frita' }).getByRole('button', { name: 'Remover' }).click();
+    await sfPage.getByRole('button', { name: 'Fechar carrinho' }).click();
+    await sfPage.locator('button.product', { hasText: 'Batata Frita' }).first().click();
+    await sfPage.locator('dialog.sheet[open]').getByRole('button', { name: /Adicionar/i }).click();
+    await sfPage.getByRole('button', { name: /Sacola|Carrinho/i }).first().click();
     await sfPage.getByRole('button', { name: /Finalizar pedido/i }).click();
     await sfPage.locator('dialog.sheet[open] input[name="name"]').fill('Cliente Simples');
     await sfPage.locator('dialog.sheet[open] input[name="phone"]').fill('11988887777');
@@ -646,6 +661,8 @@ async function main() {
 
     const attrCount = Number(psql(`SELECT count(*) FROM public.conversion_order_attributions WHERE tenant_id = '${T}' AND store_id = '${S1}';`).trim());
     assert.ok(attrCount >= 2, `Expected >= 2 attributed items (upsell + cross_sell), got ${attrCount}`);
+    assert.equal(Number(psql(`SELECT count(*) FROM public.conversion_order_attributions a JOIN public.orders o ON o.id=a.order_id WHERE o.customer_name='Cliente Simples'`).trim()), 0);
+    assert.equal(Number(psql(`SELECT sum(a.gross_item_cents) FROM public.conversion_order_attributions a JOIN public.orders o ON o.id=a.order_id WHERE o.customer_name='Cliente E2E' AND a.product_id='${P_FRIES}'`).trim()), 1200);
     const orderEventsCount = Number(psql(`SELECT count(*) FROM public.conversion_events WHERE tenant_id = '${T}' AND store_id = '${S1}' AND event_type = 'order_confirmed';`).trim());
     assert.equal(orderEventsCount, 2, `Expected 2 order_confirmed events, got ${orderEventsCount}`);
 

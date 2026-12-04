@@ -115,13 +115,15 @@ Desconto do combo já está incorporado ao preço comercial; cupons gerais usam 
 ## 5. Migration #56 — Metadados, compatibilidade e segurança
 
 - **Arquivo:** `supabase/migrations/20261203120000_mvp17_catalog_combos_showcases.sql`
-- **Formato e integridade:** **147.072 bytes**, terminação **LF** exclusiva (`2.917` linhas LF, `0` CRLF), SHA-256 `1276af4e85fc56f0e48510d6c30fac395ed62305654cff523468bf3092484d2e`.
-- **Caráter aditivo e zero-downtime:**
+- **Formato e integridade:** **147.574 bytes**, terminação **LF** exclusiva (`2.922` quebras LF, `0` CRLF), SHA-256 `741b644d9403ac8d8c8f71b439fef38c71cf5ba8667aa82b6877f50e447b540e`.
+- **Compatibilidade parcial:** a API nova não é integralmente compatível com o schema #55; é obrigatório coordenar migration e deploy. Os padrões legados preservam pedidos e replays existentes.
   - Novas colunas em `catalog_products` (`product_kind`, `published_snapshot` via `catalog_combo_definitions`) e `order_items` (`item_kind`, `combo_version`, `composition_snapshot`, `composition_hash`) possuem valores padrão legados (`'simple'`), preservando integralmente pedidos e replays anteriores.
   - **13 novas tabelas** criadas com isolamento por `tenant_id`, FKs compostas, **RLS habilitada**, `REVOKE ALL` para `PUBLIC`/`anon`/`authenticated` e `GRANT ALL` restrito a `service_role`: `catalog_combo_definitions`, `catalog_combo_groups`, `catalog_combo_group_items`, `catalog_combo_publications`, `catalog_showcases`, `catalog_showcase_items`, `catalog_showcase_stores`, `catalog_labels`, `catalog_product_labels`, `conversion_rules`, `conversion_rule_stores`, `conversion_events`, `conversion_order_attributions`.
   - Triggers e RPCs SECURITY DEFINER com `SET search_path = ''` garantem segurança entre versões (`catalog_products_combo_guard`, `order_items_combo_guard`, `integration_mappings_combo_guard`), rejeição de combo como item simples, locks determinísticos com serialização de inserções/exclusões fantasma (`mvp17_lock_product_relation`, `mvp17_lock_modifier_group_relation`), expansão de estoque para `composition_snapshot->'components'` e deduplicação/atribuição por `UNIQUE (tenant_id, order_item_id)`.
 
 ## 6. Evidências de validação (Fase 6 — após correções)
+
+Na correção residual, `mvp17-phase4-pg-test.cjs` passou em PostgreSQL 17.11 descartável com lista vazia ou ausente, três unidades diretas e uma recomendada, rejeição de aceites duplicados e reutilização entre pedidos. `mvp17-e2e.cjs` passou com remoção de recomendação e adição direta posterior e com três unidades diretas mais uma recomendada; os quatro testes de telemetria passaram, inclusive falha HTTP e timeout. Build e testes offline também passaram. O schema #56 não foi aplicado remotamente.
 
 Todas as execuções abaixo ocorreram em `C:\Projetos\Sistema-SaaS-MVP17` sem consultar nem modificar bancos ou ambientes remotos:
 
