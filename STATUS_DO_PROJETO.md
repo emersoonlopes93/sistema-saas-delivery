@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **PR #60 — diagnóstico de CI:** a execução `47253586265` superou o timeout original e falhou na asserção final por 404 sem URL; causa não identificada. O E2E GoTrue registra respostas e falhas de rede com rotas sanitizadas e fase funcional e, em falha, gera diagnóstico e screenshot mascarada para publicação na CI. A captura de falha e a espera de hidratação foram validadas localmente; E2E GoTrue passou com 56 migrations. A nova CI permanece pendente.
+
 > **CI PR #60:** o E2E MVP-16D aguardava `networkidle` enquanto o POST de telemetria permanecia pendente no navegador após resposta 201; o roteiro passa a aguardar o documento e os elementos e interações do cardápio. GoTrue, Branding, Checkout Matrix e MVP-17 E2E passaram localmente; CI da revisão atual pendente.
 
 > **MVP-17, correção residual local:** atribuição exige linha persistida e aceite único validado, sem fallback por produto; telemetria aguarda envios em voo por até 1,5 s. Migration #56: 147.574 bytes LF, SHA-256 `741b644d9403ac8d8c8f71b439fef38c71cf5ba8667aa82b6877f50e447b540e`; PG 17.11 descartável (fase 4), E2E ampliado, build e testes offline aprovados. A API nova requer deploy coordenado com #56; DEV permanece no baseline documentado 55/55. Gates remotos permanecem independentes.

@@ -26,6 +26,20 @@ const root = path.resolve(__dirname, '..');
 const JWT_SECRET = 'mvp16d-gotrue-e2e-jwt-secret-32-chars-min';
 const DB_NAME = 'pedehub_gotrue_e2e';
 
+// Preserve route names for diagnosis while excluding query strings, identifiers and user data.
+const SAFE_SEGMENTS = new Set('api public menu demo-tenant demo-store conversion events recommendations checkout customer-auth consumer portal auth login logout register session confirm forgot-password update-password me addresses order orders favorites products price image images branding pwa-icon 192 512 apple maskable manifest.webmanifest icons icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.ico sw.js offline.html _next static chunks app'.split(' '));
+function safeUrl(raw) {
+  try {
+    const u = new URL(raw);
+    const host = ['localhost', '127.0.0.1', '::1'].includes(u.hostname) ? u.hostname : '<external>';
+    const path = u.pathname.split('/').map((part) => SAFE_SEGMENTS.has(part) ? part : part ? '[redacted]' : '').join('/');
+    return `${u.protocol}//${host}${path}${u.search ? '?[redacted]' : ''}`;
+  } catch { return '[unavailable]'; }
+}
+function safeErrorName(name) {
+  return ['Error', 'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError', 'TimeoutError', 'AssertionError'].includes(name) ? name : 'Error';
+}
+
 function getArg(name) {
   const idx = process.argv.indexOf(name);
   if (idx !== -1 && process.argv[idx + 1]) return process.argv[idx + 1];
@@ -139,6 +153,10 @@ async function main() {
   const procs = [];
   let proxyServer;
   let browser;
+  let diagnosticPage;
+  let phase = 'setup';
+  const diagnostics = [];
+  const diagDir = getArg('--diagnostic-dir') || path.join(root, 'tmp', 'mvp16d-gotrue-diagnostics');
 
   try {
     docker(['network', 'create', netName]);
@@ -319,7 +337,7 @@ async function main() {
       });
       const buf = Buffer.from(await upstream.arrayBuffer());
       if (upstream.status >= 400) {
-        console.error('[Proxy PGRST ERR]', upstream.status, restPath, buf.toString('utf8'));
+        console.error('[Proxy PGRST ERR]', upstream.status, safeUrl(`http://127.0.0.1${restPath}`));
       }
       res.statusCode = upstream.status;
       upstream.headers.forEach((v, k) => {
@@ -531,26 +549,49 @@ async function main() {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
+    diagnosticPage = page;
     const pageErrors = [];
     const server5xx = [];
-    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('pageerror', (err) => { pageErrors.push('JavaScript runtime error'); diagnostics.push({ phase, kind: 'pageerror', name: safeErrorName(err.name) }); });
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         const text = msg.text();
         // Browser logs network 401/403 to console during deliberate negative CSRF/auth checks
         if (!/Failed to load resource: the server responded with a status of 40[13]/i.test(text)) {
-          pageErrors.push(`[console.error] ${text}`);
+          const location = msg.location();
+          const detail = { phase, page: 'storefront', kind: 'console.error', location: safeUrl(location.url), line: location.lineNumber, column: location.columnNumber, status: text.match(/status of (\d{3})/)?.[1] || null };
+          diagnostics.push(detail);
+          pageErrors.push(`[console.error] ${JSON.stringify(detail)}`);
         }
       }
     });
     page.on('response', (res) => {
+      if (res.status() >= 400) {
+        const req = res.request();
+        let frame = '[unavailable]';
+        try { frame = safeUrl(req.frame().url()); } catch {}
+        const entry = { phase, page: 'storefront', kind: 'http', status: res.status(), method: req.method(), url: safeUrl(res.url()), resourceType: req.resourceType(), frame, serviceWorker: Boolean(res.fromServiceWorker()) };
+        diagnostics.push(entry);
+        if (res.status() === 404) console.error('[E2E HTTP]', JSON.stringify(entry));
+      }
       if (res.status() >= 500) {
-        server5xx.push(`${res.status()} ${res.url()}`);
+        server5xx.push(`${res.status()} ${safeUrl(res.url())}`);
       }
     });
+    page.on('requestfailed', (req) => {
+      let frame = '[unavailable]';
+      try { frame = safeUrl(req.frame().url()); } catch {}
+      const failure = req.failure()?.errorText || '';
+      diagnostics.push({ phase, page: 'storefront', kind: 'requestfailed', method: req.method(), url: safeUrl(req.url()), resourceType: req.resourceType(), frame, failure: /^net::ERR_[A-Z_]+$/.test(failure) ? failure : '[redacted]' });
+    });
 
+    phase = 'menu_guest_checkout';
     const seenMailIds = new Set();
     const menuUrl = `${storefrontOrigin}/menu/demo-tenant/demo-store`;
+    const waitPortalHydration = () => page.waitForFunction(() => {
+      const trigger = document.querySelector('[data-testid="storefront-portal-trigger"]');
+      return trigger && Object.keys(trigger).some((key) => key.startsWith('__reactProps$'));
+    });
     // A telemetria keepalive pode continuar em voo após o cardápio estar utilizável.
     await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
 
@@ -587,8 +628,11 @@ async function main() {
     // Return to storefront menu and ensure React hydration completed before clicking portal trigger
     await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
     await page.getByText('Smash Duplo E2E').first().waitFor({ timeout: 15000 });
+    // A visibilidade do HTML renderizado no servidor não garante que o clique já esteja hidratado.
+    await waitPortalHydration();
 
     // 2) Register real consumer in GoTrue (autoconfirm=false -> email confirmation required)
+    phase = 'registration';
     const consumerEmail = 'maria.consumidora@pedehub.local';
     const consumerPass1 = 'ConsumerPass!123';
     const consumerPass2 = 'ConsumerPass!999';
@@ -612,6 +656,7 @@ async function main() {
     assert.equal(storageBeforeConfirm.lsKeys.some((k) => k.includes('token') || k.includes('consumer')), false);
 
     // 3) Read real confirmation email from Mailpit & follow verification link
+    phase = 'email_confirmation';
     const confirmMsg = await waitForMailpitMessage(mailpitUrl, consumerEmail, /Confirm/i, seenMailIds);
     const confirmLink = extractVerifyLink(confirmMsg);
     await page.goto(confirmLink, { waitUntil: 'domcontentloaded' });
@@ -644,6 +689,7 @@ async function main() {
 
     // -------------------------------------------------------------------------
     // PART B: Negative P0.1 Real HTTP & SQL Identity Separation checks using live GoTrue tokens
+    phase = 'identity_negative_checks';
     // -------------------------------------------------------------------------
     // Mint a direct GoTrue consumer token for backend negative tests (in addition to browser HttpOnly cookie)
     const consumerDirectSession = await signInPasswordDirect(consumerEmail, consumerPass1);
@@ -750,6 +796,7 @@ async function main() {
 
     // -------------------------------------------------------------------------
     // PART C: Browser CSRF Fail-Closed, Claim Guest Order, Rebuy, Saved Address, Coupon + Cashback
+    phase = 'portal_claim_rebuy';
     // -------------------------------------------------------------------------
     // 1) CSRF fail-closed without header on same-origin BFF mutation
     const csrfBlockedStatus = await page.evaluate(async () => {
@@ -842,6 +889,7 @@ async function main() {
     // Back to menu & open portal for cashback balance check, after-sales request + viewports
     await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
     await page.getByText('Smash Duplo E2E').first().waitFor({ timeout: 15000 });
+    await waitPortalHydration();
     await page.getByRole('banner').getByRole('button', { name: /Maria|Portal/i }).click();
     await page.getByRole('button', { name: 'Cupons & Cashback' }).click();
     await page.getByText(/R\$\s*5,00/).first().waitFor({ timeout: 10000 });
@@ -882,6 +930,7 @@ async function main() {
 
     // -------------------------------------------------------------------------
     // PART D: Real HTTP Legacy Retrocompat Idempotency, BFF Refresh/Logout Edge Cases,
+    phase = 'idempotency_refresh_logout';
     //         Recovery -> Password Change Immediate Session Revocation & Durable Deletion Fault
     // -------------------------------------------------------------------------
     // D1. Real HTTP Retrocompatible Idempotency (Legacy guest fingerprint, single-use coupon & price change replay vs new order blocked)
@@ -1340,6 +1389,7 @@ async function main() {
     assert.ok(partialLoginJson.consumer.privacyAcceptedAt);
 
     // D3. Browser Logout -> Recovery Mailpit -> Update Password -> Immediate Prior Session Rejection BEFORE Any Additional Logout
+    phase = 'logout_recovery';
     await page.getByRole('button', { name: 'Sair deste dispositivo' }).click();
     await page.getByRole('button', { name: 'Entrar na minha conta' }).waitFor({ timeout: 10000 });
 
@@ -1434,6 +1484,7 @@ async function main() {
     await page.getByRole('button', { name: 'Perfil' }).click();
 
     // D4. Anonymization WITH Injected GoTrue deleteUser Failure -> Durable Operational Block & Recovery
+    phase = 'anonymization';
     const preDeleteSession = await signInPasswordDirect(consumerEmail, consumerPass3);
     const consumerAuthUid = preDeleteSession.user.id;
     injectDeleteUserFailure = true;
@@ -1490,6 +1541,13 @@ async function main() {
     console.log(
       `MVP16D_GOTRUE_E2E_PASS migrations=${migrationCount} orders=${preservedOrders} screenshots=${screenshotDir}`,
     );
+  } catch (err) {
+    fs.mkdirSync(diagDir, { recursive: true });
+    const location = String(err?.stack || '').match(/mvp16d-gotrue-e2e\.cjs:\d+:\d+/)?.[0] || null;
+    fs.writeFileSync(path.join(diagDir, 'diagnostics.json'), JSON.stringify({ phase, errorName: safeErrorName(err?.name), location, events: diagnostics.slice(-1000) }, null, 2));
+    // Mask the entire page to avoid retaining account data, recovery tokens or other sensitive content.
+    if (diagnosticPage && !diagnosticPage.isClosed()) await diagnosticPage.screenshot({ path: path.join(diagDir, 'failure-masked.png'), mask: [diagnosticPage.locator('html')], animations: 'disabled' }).catch(() => undefined);
+    throw err;
   } finally {
     if (browser) await browser.close().catch(() => undefined);
     for (const p of procs) {
@@ -1505,6 +1563,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('MVP16D_GOTRUE_E2E_FAIL:', err);
+  console.error('MVP16D_GOTRUE_E2E_FAIL:', safeErrorName(err?.name), '(details in sanitized diagnostics artifact)');
   process.exit(1);
 });

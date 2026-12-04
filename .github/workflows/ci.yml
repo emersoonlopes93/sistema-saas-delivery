@@ -90,7 +90,15 @@ jobs:
         run: node scripts/mvp16d-storefront-e2e.cjs
 
       - name: Verify MVP-16D full GoTrue + Mailpit + PostgREST + API + Storefront BFF E2E
-        run: node scripts/mvp16d-gotrue-e2e.cjs
+        run: node scripts/mvp16d-gotrue-e2e.cjs --diagnostic-dir /tmp/mvp16d-gotrue-diagnostics
+
+      - name: Upload sanitized MVP-16D GoTrue failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp16d-gotrue-diagnostics
+          path: /tmp/mvp16d-gotrue-diagnostics
+          if-no-files-found: ignore
 
       - name: Verify MVP-16D.1 Branding Editor, QR decode, AudioContext and responsive preview in browser
         run: node scripts/mvp16d1-branding-editor-e2e.cjs --screenshot-dir /tmp/mvp16d1-branding-screenshots

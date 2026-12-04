@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> PR #60: diagnóstico sanitizado do E2E GoTrue preparado para identificar 404 ainda não localizado; nova CI pendente.
+
 > PR #60: corrigida localmente a espera do E2E GoTrue pelo cardápio; GoTrue, Branding, Checkout Matrix e MVP-17 E2E passaram localmente. CI da revisão atual pendente.
 
 > MVP-17: atualização local de atribuição por linha e aceite único, sem fallback por produto. Migration #56: 147.574 bytes, SHA-256 `741b644d9403ac8d8c8f71b439fef38c71cf5ba8667aa82b6877f50e447b540e`; a API nova requer deploy coordenado com #56. DEV preservado no baseline documentado 55/55.

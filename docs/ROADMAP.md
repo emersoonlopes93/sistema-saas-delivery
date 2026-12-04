@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> PR #60: instrumentação sanitizada para identificar o 404 da CI `47253586265`; origem ainda desconhecida e nova CI pendente.
+
 > PR #60: o E2E GoTrue aguarda conteúdo e interações do cardápio em vez de `networkidle`, que ficava bloqueado pela telemetria. GoTrue, Branding, Checkout Matrix e MVP-17 E2E passaram localmente; CI da revisão atual pendente.
 
 > MVP-17: correção residual local correlaciona cada linha persistida a um aceite único e remove o fallback; telemetria aguarda até 1,5 s. Migration #56: 147.574 bytes, SHA-256 `741b644d9403ac8d8c8f71b439fef38c71cf5ba8667aa82b6877f50e447b540e`, validada na suíte fase 4 em PG 17.11 descartável. A API nova requer deploy coordenado com #56; DEV permanece no baseline documentado 55/55.
