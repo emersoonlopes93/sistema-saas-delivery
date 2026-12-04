@@ -87,7 +87,7 @@ async function main() {
       'docker',
       ['exec', '-i', pgContainer, 'psql', '-U', 'supabase_admin', '-d', db, '-X', '-qAt', '-v', 'ON_ERROR_STOP=1'],
       { input: sql },
-    );
+    ).trim();
 
   try {
     exec('docker', ['network', 'create', netName]);
@@ -377,11 +377,13 @@ async function main() {
       if (res.status() >= 400) console.error('[E2E mwPage HTTP]', res.status(), res.url());
     });
     mwPage.on('pageerror', (err) => console.error('[E2E mwPage PAGEERROR]', err.message));
+    let dismissNextDialog = false;
     mwPage.on('dialog', async (d) => {
       // Aceita confirmação de descarte quando testado
-      await d.accept();
+      if (dismissNextDialog) { dismissNextDialog = false; await d.dismiss(); } else await d.accept();
     });
 
+    psql(`UPDATE public.stores SET status='inactive' WHERE id='${S2}'`);
     // 1. Produtos: filtro preservado + criar e editar por modal + troca de unidade enquanto modal aberto
     await mwPage.goto(`${mwOrigin}/catalog/products`, { waitUntil: 'domcontentloaded', timeout: 150000 });
     const searchInput = mwPage.locator('#search');
@@ -392,22 +394,77 @@ async function main() {
       console.error('API LOGS:', apiLogs.slice(-2000));
       throw e;
     }
+    assert.equal(await mwPage.getByText(/NaN/).count(),0);
+    await mwPage.route('**/api/catalog/products?**',async route => {
+      const response=await route.fetch(); const result=await response.json();
+      if(result.items?.[0]) { delete result.items[0].min_price_cents; delete result.items[0].max_price_cents; delete result.items[0].available_in_store; }
+      await route.fulfill({response,json:result});
+    },{times:1});
+    await searchInput.fill('Burger');
+    await mwPage.getByText('Disponibilidade não informada',{exact:false}).waitFor({state:'visible'});
+    assert.ok(await mwPage.getByText('Preço indisponível',{exact:false}).count()>0);
+    assert.equal(await mwPage.getByText(/NaN/).count(),0);
+    await searchInput.fill('');
+    await mwPage.getByText('Disponibilidade não informada',{exact:false}).waitFor({state:'hidden'});
     await searchInput.fill('Burger');
     await mwPage.waitForTimeout(300);
 
     await mwPage.getByRole('button', { name: /Novo produto/i }).click();
     await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
     await mwPage.getByRole('dialog').locator('input:not([type="file"])').first().fill('Refrigerante Lata');
+    await mwPage.locator('#product-category').selectOption(CAT);
+    dismissNextDialog = true;
+    const [closeConfirmation] = await Promise.all([mwPage.waitForEvent('dialog'), mwPage.getByRole('dialog').getByRole('button',{name:/Fechar/i}).first().click()]);
+    assert.match(closeConfirmation.message(),/Descartar/i);
+    assert.equal(await mwPage.getByRole('dialog').isVisible(),true,'canceling the exit keeps the modal open');
+    assert.equal(await mwPage.getByRole('dialog').locator('input:not([type="file"])').first().inputValue(),'Refrigerante Lata','canceling exit preserves entered data');
     await mwPage.getByRole('button', { name: /Salvar rascunho/i }).click();
     await mwPage.waitForTimeout(600);
-    await mwPage.getByRole('dialog').getByRole('button', { name: /Fechar/i }).first().click();
+    await mwPage.getByRole('button', { name: /Preço e opções/i }).click();
+    await mwPage.locator('#single-product-price').fill('7,50');
+    await Promise.all([mwPage.waitForResponse(r => r.url().endsWith('/sales-mode') && r.request().method() === 'PUT'), mwPage.waitForResponse(r => r.url().includes('/variants?') && r.request().method() === 'GET'), mwPage.getByRole('button', { name: /^Salvar preço$/i }).click()]);
+    assert.equal(psql("SELECT sales_mode FROM public.catalog_products WHERE name='Refrigerante Lata'").trim(), 'single');
+    assert.equal(psql("SELECT price_cents FROM public.catalog_variants WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Refrigerante Lata')").trim(), '750');
+    await mwPage.locator('#single-product-price').fill('8,00');
+    await Promise.all([mwPage.waitForResponse(r => r.url().endsWith('/sales-mode') && r.request().method() === 'PUT'), mwPage.waitForResponse(r => r.url().includes('/variants?') && r.request().method() === 'GET'), mwPage.getByRole('button', { name: /^Salvar preço$/i }).click()]);
+    assert.equal(psql("SELECT price_cents FROM public.catalog_variants WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Refrigerante Lata')").trim(), '800','editing a saved single price preserves variant CAS');
+    assert.equal(psql("SELECT count(*) FROM public.catalog_store_variants WHERE store_id='"+S1+"' AND product_id=(SELECT id FROM public.catalog_products WHERE name='Refrigerante Lata') AND available"),'1','a real single-store tenant needs no availability form');
+    await mwPage.getByRole('dialog').getByRole('button',{name:/^Publicar$/i}).click();
     await mwPage.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.equal(psql("SELECT status FROM public.catalog_products WHERE name='Refrigerante Lata'"),'active');
     assert.equal(await searchInput.inputValue(), 'Burger', 'Search filter must be preserved after closing product modal');
+
+    psql(`UPDATE public.stores SET status='active' WHERE id='${S2}'`);
+    await mwPage.reload({waitUntil:'domcontentloaded'});
+    await searchInput.waitFor({state:'visible'});
+    assert.equal(psql("SELECT count(*) FROM public.catalog_store_variants WHERE store_id='"+S2+"' AND product_id=(SELECT id FROM public.catalog_products WHERE name='Refrigerante Lata')"),'0','reactivating another store never publishes the existing catalog there');
+    // Duplicate directly into the editor; edit options without changing the source.
+    await searchInput.fill('Burger');
+    await mwPage.getByLabel('Ações de Burger Classico', { exact: true }).click();
+    await mwPage.getByRole('button', { name: /^Duplicar produto$/i }).click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
+    await mwPage.waitForFunction(() => Array.from(document.querySelectorAll('[role="dialog"] input')).some(i => i.value === 'Burger Classico (cópia)'));
+    assert.equal(psql("SELECT status FROM public.catalog_products WHERE name='Burger Classico (cópia)'").trim(), 'draft');
+    await mwPage.getByRole('button', { name: /Preço e opções/i }).click();
+    await mwPage.getByRole('button', { name: /Adicionar opção/i }).first().click();
+    await mwPage.locator('#variant-name').fill('Família');
+    await mwPage.locator('#variant-price').fill('49,90');
+    await mwPage.getByRole('dialog').last().getByRole('button', { name: /^Salvar$/i }).click();
+    await mwPage.locator('#variant-name').waitFor({ state: 'hidden' });
+    assert.equal(psql("SELECT count(*) FROM public.catalog_variants WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Burger Classico (cópia)')").trim(), '2');
+    assert.equal(psql(`SELECT count(*) FROM public.catalog_variants WHERE product_id='${P_CLASSIC}'`), '1');
+    fs.mkdirSync(path.join(root,'docs/evidence/mvp17d1'), { recursive: true });
+    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/product-desktop.png') });
+    await mwPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await mwPage.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false);
+    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/product-mobile.png') });
+    await mwPage.getByRole('dialog').getByRole('button', { name: /Fechar/i }).first().click();
+    await mwPage.setViewportSize({ width: 1280, height: 860 });
 
     // Editar produto por modal + simular troca de unidade A -> B -> A enquanto modal aberto
     await searchInput.fill('');
     await mwPage.waitForTimeout(400);
-    await mwPage.getByLabel('Ações de Burger Classico').click();
+    await mwPage.getByLabel('Ações de Burger Classico', { exact: true }).click();
     await mwPage.getByRole('button', { name: /Editar produto/i }).first().click();
     await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
     // Simula troca de loja no cabeçalho (#shell-store) enquanto o modal permanece aberto (disparo React-compatível)
@@ -428,59 +485,38 @@ async function main() {
     await mwPage.getByRole('dialog').getByRole('button', { name: /Fechar/i }).first().click();
     await mwPage.getByRole('dialog').waitFor({ state: 'hidden' });
 
+    console.log('MVP17D1_E2E_PRODUCTS_PASS');
     // 2. Combos por modal (/catalog/combos): criar combo personalizável, publicar e disponibilizar
     await mwPage.goto(`${mwOrigin}/catalog/combos`, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await mwPage.getByRole('button', { name: /Novo combo/i }).waitFor({ state: 'visible', timeout: 45000 });
     await mwPage.getByRole('button', { name: /Novo combo/i }).click();
     await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
     await mwPage.locator('#combo-name').fill('Combo Duplo E2E');
-    await mwPage.locator('#combo-pricing-mode').selectOption('fixed_plus_surcharges');
-    await mwPage.locator('#combo-base-price').fill('45,00');
-    await mwPage.getByRole('button', { name: /Criar rascunho|Salvar dados gerais/i }).click();
-    await mwPage.getByText(/Dados gerais do combo salvos|Rascunho do combo criado/i).waitFor({ state: 'visible', timeout: 15000 });
-
-    // Aba Grupos e itens
-    const tabGroupsBtn = mwPage.getByRole('button', { name: /2\. Grupos & Componentes/i });
-    try {
-      await mwPage.waitForFunction(
-        () => {
-          const btns = Array.from(document.querySelectorAll('[role="dialog"] button'));
-          const b = btns.find((el) => /2\.\s*Grupos/i.test(el.textContent || ''));
-          return Boolean(b && !b.hasAttribute('disabled'));
-        },
-        { timeout: 15000 },
-      );
-    } catch (e) {
-      console.error('[E2E COMBO DIALOG TEXT]', await mwPage.getByRole('dialog').innerText().catch(() => 'no-dialog'));
-      throw e;
-    }
-    await tabGroupsBtn.click();
+    assert.equal(await mwPage.getByRole('button', { name: /Criar rascunho/i }).count(), 0);
+    await mwPage.getByRole('button', { name: /^Continuar$/i }).click();
     await mwPage.getByRole('dialog').locator('input[id^="g-min-"]').first().fill('2');
     await mwPage.getByRole('dialog').locator('input[id^="g-max-"]').first().fill('2');
-    await mwPage.getByRole('button', { name: /Adicionar componente ao grupo/i }).first().click();
-    const compProdSelect = mwPage.getByRole('dialog').locator('select').filter({ hasText: /Burger Classico/i }).first();
+    await mwPage.getByRole('button', { name: /Adicionar produto/i }).first().click();
+    const compProdSelect = mwPage.getByRole('dialog').locator('select[id^="combo-product-"]').first();
     await compProdSelect.selectOption(P_CLASSIC);
-    await mwPage.waitForTimeout(400);
     const compVarSelect = mwPage.getByRole('dialog').locator('select').filter({ hasText: /Padrao/i }).first();
     await compVarSelect.selectOption(V_CLASSIC);
-    await mwPage.getByRole('button', { name: /Salvar composição/i }).click();
-    await mwPage.getByText(/Composição salva no rascunho/i).waitFor({ state: 'visible', timeout: 15000 });
-
-    // Disponibilizar na unidade ativa (aba 3. Agendamento & Loja)
-    await mwPage.getByRole('button', { name: /3\. Agendamento & Loja/i }).click();
-    const availCheckbox = mwPage.getByRole('dialog').locator('input[type="checkbox"]').first();
-    if (!(await availCheckbox.isChecked())) {
-      await availCheckbox.check();
-    }
-    await mwPage.getByRole('button', { name: /Aplicar agendamento e unidade/i }).click();
-    await mwPage.getByText(/Agendamento e configuração da unidade aplicados/i).waitFor({ state: 'visible', timeout: 15000 });
-
-    // Publicar combo na aba Publicação
-    await mwPage.getByRole('button', { name: /4\. Publicação/i }).click();
-    await mwPage.getByRole('button', { name: /Publicar nova versão/i }).click();
-    await mwPage.getByText(/Combo publicado/i).waitFor({ state: 'visible', timeout: 15000 });
+    assert.equal(Number(psql(`SELECT count(*) FROM public.catalog_products WHERE name='Combo Duplo E2E'`)), 0, 'steps one and two must stay local');
+    await mwPage.getByRole('button', { name: /^Continuar$/i }).click();
+    await mwPage.locator('#combo-pricing-mode').selectOption('fixed_plus_surcharges');
+    await mwPage.locator('#combo-base-price').fill('45,00');
+    await mwPage.getByRole('button', { name: /^Continuar$/i }).evaluate(el => { el.click(); el.click(); });
+    await mwPage.getByText(/Combo salvo para continuar depois/i).waitFor({ state: 'visible', timeout: 15000 });
+    assert.equal(psql("SELECT count(*) FROM public.catalog_products WHERE name='Combo Duplo E2E'"),'1','rapid repeated clicks create one draft');
+    assert.equal(psql("SELECT draft_revision FROM public.catalog_combo_definitions WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Combo Duplo E2E')"),'2','repeated clicks do not submit the same definition twice');
+    const availCheckbox = mwPage.getByRole('dialog').getByRole('checkbox', { name: /Combo disponível/i });
+    assert.equal(await availCheckbox.isChecked(),false,'multi-store availability remains explicit');
+    await availCheckbox.check();
+    await mwPage.getByRole('button', { name: /^Publicar combo$/i }).click();
+    await mwPage.getByText(/Combo publicado no cardápio/i).waitFor({ state: 'visible', timeout: 15000 });
     await mwPage.getByRole('dialog').getByRole('button', { name: /Fechar/i }).first().click();
 
+    console.log('MVP17D1_E2E_COMBO_EDITOR_PASS');
     // 3. Criar etiqueta e vitrine (/catalog/showcases)
     await mwPage.goto(`${mwOrigin}/catalog/showcases`, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await mwPage.getByRole('button', { name: /^Etiquetas$/i }).waitFor({ state: 'visible', timeout: 45000 });
@@ -541,6 +577,25 @@ async function main() {
     await mwPage.getByRole('button', { name: /^Ativar$/i }).first().click();
     await mwPage.waitForTimeout(400);
 
+    // Required homologation fixture: free allowance per cup + separately paid premium.
+    const ACAI='aa000000-0000-4000-8000-000000000001', ACAIV='aa000000-0000-4000-8000-000000000002';
+    const FREEG='aa000000-0000-4000-8000-000000000003', PREMIUMG='aa000000-0000-4000-8000-000000000004';
+    psql(`INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES('${ACAI}','${T}','${CAT}','Açaí 330 ml','active');
+      INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents) VALUES('${ACAIV}','${T}','${ACAI}','330 ml',2000);
+      INSERT INTO public.catalog_store_variants(tenant_id,store_id,product_id,variant_id,available) VALUES('${T}','${S1}','${ACAI}','${ACAIV}',true);
+      INSERT INTO public.catalog_modifier_groups(id,tenant_id,name,min_quantity,max_quantity,free_quantity,max_per_option) VALUES
+        ('${FREEG}','${T}','Complementos',0,4,4,1),('${PREMIUMG}','${T}','Adicionais premium',0,1,0,1);
+      INSERT INTO public.catalog_product_groups(tenant_id,product_id,group_id) VALUES('${T}','${ACAI}','${FREEG}'),('${T}','${ACAI}','${PREMIUMG}');`);
+    for(const [i,name] of ['Banana','Granola','Leite em pó','Morango','Paçoca','Creme premium'].entries()) psql(`INSERT INTO public.catalog_modifier_options(tenant_id,group_id,name,price_cents) VALUES('${T}','${i===5?PREMIUMG:FREEG}','${name}',${i===5?500:100})`);
+    for(const count of [2,3]) {
+      const c=JSON.parse(psql(`SELECT public.create_combo_draft('${T}','${CAT}','${count===2?'Combo Casal':'Combo Três Copos'}',NULL,${count*1500},'fixed',0)`));
+      const definition={pricingMode:'fixed',discountValue:0,groups:[{name:'Açaís inclusos',kind:'fixed',minQuantity:0,maxQuantity:1,items:[{componentProductId:ACAI,componentVariantId:ACAIV,quantity:count,surchargeCents:0,modifiersIncluded:false}]}]};
+      psql(`SELECT public.save_combo_draft('${T}','${c.productId}',1,'${JSON.stringify(definition)}'); SELECT public.publish_combo('${T}','${c.productId}',2,'${OWNER}'); INSERT INTO public.catalog_store_variants(tenant_id,store_id,product_id,variant_id,available) VALUES('${T}','${S1}','${c.productId}','${c.variantId}',true);`);
+    }
+
+    const simpleShowcase=JSON.parse(psql(`SELECT public.save_showcase('${T}',NULL,NULL,'{"name":"Produtos E2E","kind":"manual","maxItems":12,"sortMode":"manual","periodDays":30,"minEvidence":5,"position":1,"schedule":{}}',ARRAY['${P_CLASSIC}'::uuid,'${P_FRIES}'::uuid])`));
+    psql(`INSERT INTO public.catalog_showcase_stores(tenant_id,showcase_id,store_id) VALUES('${T}','${simpleShowcase.id}','${S1}'); UPDATE public.catalog_showcases SET status='active' WHERE id='${simpleShowcase.id}';`);
+
     // =========================================================================
     // PART 2: STOREFRONT E2E (Mobile 390x844 + Desktop 1280x800, Combo, Replace, Checkout)
     // =========================================================================
@@ -560,20 +615,61 @@ async function main() {
 
     const mobileOverflow = await sfPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
     assert.equal(mobileOverflow, false, 'Storefront mobile viewport must have no horizontal overflow');
+    await require('./mvp17d1-browser-cases.cjs')({ page: sfPage, apiOrigin: `http://127.0.0.1:${PORT_API}` });
+
+    await sfPage.locator('button.product',{hasText:'Refrigerante Lata'}).first().click();
+    const singleDlg=sfPage.locator('dialog.sheet[open]');
+    await singleDlg.getByRole('button',{name:/Adicionar/}).waitFor({state:'visible'});
+    assert.equal(await singleDlg.locator('fieldset').filter({hasText:'Escolha o tamanho ou opção'}).isVisible(),false,'single-price products have no unnecessary option selector');
+    await singleDlg.getByRole('button',{name:/Fechar/i}).first().click();
+
+    // Two equal cups carry independent free allowances and paid premium selections.
+    await sfPage.locator('button.showcase-card', { hasText: 'Combo Casal' }).first().click();
+    const casalDlg=sfPage.locator('dialog[aria-label="Configurar combo"][open]');
+    await casalDlg.locator('details.combo-pick-card').first().waitFor({state:'visible'});
+    const cups=casalDlg.locator('details.combo-pick-card');
+    assert.equal(await cups.count(),2);
+    for(const name of ['Banana','Granola','Leite em pó']) await cups.nth(0).getByRole('button',{name:`Aumentar ${name}`,exact:true}).click();
+    await cups.nth(1).locator('summary').click();
+    for(const name of ['Morango','Paçoca']) await cups.nth(1).getByRole('button',{name:`Aumentar ${name}`,exact:true}).click();
+    await cups.nth(0).getByRole('button',{name:'Aumentar Creme premium',exact:true}).click();
+    await casalDlg.getByRole('button',{name:/Adicionar combo.*35,00/}).waitFor({state:'visible'});
+    await casalDlg.getByTestId('combo-real-savings').filter({hasText:/45,00/}).waitFor({state:'visible'});
+    assert.match(await casalDlg.getByTestId('combo-real-savings').innerText(),/10,00/);
+    await sfPage.screenshot({path:path.join(root,'docs/evidence/mvp17d1/combo-casal.png')});
+    await casalDlg.getByRole('button',{name:/Adicionar combo/}).click();
+    await casalDlg.waitFor({state:'hidden'});
+    // Same combo, different composition: must become another cart line.
+    await sfPage.locator('button.showcase-card', { hasText: 'Combo Casal' }).first().click();
+    await sfPage.locator('dialog[aria-label="Configurar combo"][open]').getByRole('button',{name:/Adicionar combo.*30,00/}).click();
+    await sfPage.locator('button.showcase-card', { hasText: 'Combo Três Copos' }).first().click();
+    const threeDlg=sfPage.locator('dialog[aria-label="Configurar combo"][open]');
+    await threeDlg.locator('details.combo-pick-card').first().waitFor({state:'visible'});
+    assert.equal(await threeDlg.locator('details.combo-pick-card').count(),3);
+    await threeDlg.getByRole('button',{name:'Fechar combo',exact:true}).click();
 
     // 1. Configurar Combo Duplo E2E com complementos independentes
     await sfPage.locator('button.showcase-card', { hasText: 'Combo Duplo E2E' }).first().click();
     const comboDlg = sfPage.locator('dialog.sheet[aria-label="Configurar combo"][open]');
     await comboDlg.waitFor({ state: 'visible' });
+    await comboDlg.locator('details.combo-pick-card').first().waitFor({ state: 'visible' });
     // Se faltar pick, garante 2 unidades; adiciona Bacon Extra apenas na unidade #1
     const addBaconButtons = comboDlg.getByRole('button', { name: /Aumentar Bacon Extra/i });
-    if ((await addBaconButtons.count()) >= 1) {
-      await addBaconButtons.first().click();
-    }
+    assert.equal(await comboDlg.locator('button[aria-label="Aumentar Bacon Extra"]').count(), 2, 'both components retain independent modifiers, including the collapsed card');
+    await addBaconButtons.first().click();
+    assert.equal(await comboDlg.locator('.combo-pick-card').count(), 2);
+    const componentCards = comboDlg.locator('details.combo-pick-card');
+    assert.equal(await componentCards.first().getByText('1 escolha(s)', { exact: false }).count() > 0, true);
+    await componentCards.nth(1).locator('summary').click();
+    assert.equal(await componentCards.nth(1).getByText('0 escolha(s)', { exact: false }).count() > 0, true);
+    await componentCards.nth(1).getByRole('button', { name: /Aumentar Bacon Extra/i }).click();
+    await componentCards.nth(1).getByRole('button', { name: /Diminuir Bacon Extra/i }).click();
+    await sfPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/combo-mobile.png') });
     await sfPage.waitForTimeout(350);
     await comboDlg.getByRole('button', { name: /Adicionar/i }).click();
     await comboDlg.waitFor({ state: 'hidden' });
 
+    console.log('MVP17D1_E2E_COMPONENTS_PASS');
     // 2. Adicionar Burger Classico com Bacon Extra ao carrinho
     await sfPage.getByRole('button', { name: /Burger Classico/i }).first().click();
     await sfPage.locator('dialog.sheet[open]').waitFor({ state: 'visible' });
@@ -659,6 +755,7 @@ async function main() {
     await mwPage.getByText('Combo Duplo E2E').first().click();
     await mwPage.getByText('Cliente E2E').first().waitFor({ state: 'visible', timeout: 15000 });
 
+    assert.equal(Number(psql(`SELECT count(*) FROM public.order_items oi JOIN public.orders o ON o.id=oi.order_id WHERE o.customer_name='Cliente E2E' AND oi.product_name='Combo Casal'`)),2);
     const attrCount = Number(psql(`SELECT count(*) FROM public.conversion_order_attributions WHERE tenant_id = '${T}' AND store_id = '${S1}';`).trim());
     assert.ok(attrCount >= 2, `Expected >= 2 attributed items (upsell + cross_sell), got ${attrCount}`);
     assert.equal(Number(psql(`SELECT count(*) FROM public.conversion_order_attributions a JOIN public.orders o ON o.id=a.order_id WHERE o.customer_name='Cliente Simples'`).trim()), 0);

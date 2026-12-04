@@ -13,6 +13,14 @@ export function RemoteSelector({ id, label, endpoint, value, onChange, required 
   const [offset, setOffset] = React.useState(0);
   const [page, setPage] = React.useState<Page>({ items: [], total: 0 });
   const [selected, setSelected] = React.useState<Item | null>(null);
+  const [imageUrl, setImageUrl] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    let active = true; setImageUrl(null);
+    if (endpoint === 'products' && value) {
+      apiClient<{ url: string | null }>(`/catalog/products/${value}/image`).then(image => { if (active) setImageUrl(image.url); }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [endpoint, value]);
   const [error, setError] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   React.useEffect(() => {
@@ -34,6 +42,7 @@ export function RemoteSelector({ id, label, endpoint, value, onChange, required 
   }, [endpoint, page.items, value]);
   const items = selected && !page.items.some(item => item.id === selected.id) ? [selected, ...page.items] : page.items;
   return <div className="space-y-2">
+    {imageUrl && <img src={imageUrl} alt={selected?.name || label} className="h-16 w-16 rounded-lg border border-border object-contain" />}
     <Label htmlFor={`${id}-lookup`}>Buscar {label.toLocaleLowerCase('pt-BR')}</Label><Input id={`${id}-lookup`} value={search} onChange={e => { setOffset(0); setSearch(e.target.value); }} maxLength={100} />
     <Label htmlFor={id}>{label}</Label><select id={id} className={selectClass} value={value} onChange={e => onChange(e.target.value)} required={required}><option value="">Selecione</option>{value && !items.some(item => item.id === value) && <option value={value}>Carregando seleção...</option>}{items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
     {error && <p role="alert" className="text-destructive">{error}</p>}

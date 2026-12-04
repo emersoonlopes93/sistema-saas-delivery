@@ -39,6 +39,7 @@ type Item = {
   categoryId: string;
   available: boolean;
   minPriceCents: number | null;
+  priceFrom?: boolean;
   imageUrl: string | null;
   labels?: LabelBadge[];
 };
@@ -51,6 +52,7 @@ type ComboCardItem = {
   comboVariantId: string;
   version: number;
   minPriceCents: number;
+  priceFrom?: boolean;
   referenceCents: number;
   savingsCents: number;
   imageUrl: string | null;
@@ -63,6 +65,7 @@ type ShowcaseItem = {
   description: string | null;
   categoryId: string;
   minPriceCents: number;
+  priceFrom?: boolean;
   originalPriceCents: number | null;
   savingsCents: number;
   comboVersion: number | null;
@@ -96,6 +99,7 @@ type Product = {
   name: string;
   description: string | null;
   imageUrl: string | null;
+  salesMode?: 'single' | 'options';
   variants: { id: string; name: string; priceCents: number }[];
   groups: Group[];
 };
@@ -1339,7 +1343,7 @@ export default function Menu({
                             </div>
                             <strong>{item.name}</strong>
                             <div className="price-row">
-                              <b>{money(item.minPriceCents)}</b>
+                              <b>{item.priceFrom ? 'A partir de ' : ''}{money(item.minPriceCents)}</b>
                               {item.savingsCents > 0 && item.originalPriceCents != null && (
                                 <small className="price-original">{money(item.originalPriceCents)}</small>
                               )}
@@ -1410,7 +1414,7 @@ export default function Menu({
                               <strong>{cb.name}</strong>
                               <span className="product-desc">{cb.description}</span>
                               <b>
-                                A partir de {money(cb.minPriceCents)}
+                                {cb.priceFrom ? 'A partir de ' : ''}{money(cb.minPriceCents)}
                                 {cb.savingsCents > 0 && cb.referenceCents > cb.minPriceCents ? (
                                   <small className="price-original"> {money(cb.referenceCents)}</small>
                                 ) : null}
@@ -1460,7 +1464,7 @@ export default function Menu({
                               <span className="product-desc">{p.description}</span>
                               <b>
                                 {p.available && p.minPriceCents !== null
-                                  ? `A partir de ${money(p.minPriceCents)}`
+                                  ? `${p.priceFrom ? 'A partir de ' : ''}${money(p.minPriceCents)}`
                                   : "Indisponível nesta loja"}
                               </b>
                             </span>
@@ -1590,8 +1594,8 @@ export default function Menu({
                 </div>
               )}
               {product.description && <p className="detail-description">{product.description}</p>}
-              <fieldset>
-                <legend>Escolha o tamanho</legend>
+              <fieldset hidden={product.salesMode === 'single'}>
+                <legend>Escolha o tamanho ou opção</legend>
                 {product.variants.map((v) => (
                   <label className="choice" key={v.id}>
                     <span>

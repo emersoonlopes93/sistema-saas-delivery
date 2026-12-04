@@ -117,6 +117,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     }
   }
   private fail(error: any): never {
+    if (error?.message === 'duplicate_request_conflict') throw new ConflictException('Esta tentativa pertence a outro produto ou unidade.');
+    if (error?.message === 'product_not_found') throw new NotFoundException('Produto não encontrado.');
     if (error?.code === '23505') throw new ConflictException('Já existe um registro com este identificador');
     if (error?.code === '23503' || error?.code === '23514') throw new BadRequestException('Relacionamento ou dados de catálogo inválidos');
     throw new InternalServerErrorException('Não foi possível acessar o catálogo');
@@ -139,6 +141,46 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const { data, error } = await this.db.rpc('catalog_search_products', { p_tenant_id: tenantId, p_store_id: storeId, p_status: input.status ?? null, p_category_id: input.categoryId ?? null, p_search: input.search, p_availability: input.availability ?? null, p_limit: input.limit, p_offset: input.offset });
     if (error) this.fail(error);
     return data;
+  }
+  async creationContext(tenantId: string, storeId: string) {
+    const result = await this.db.from('stores').select('id').eq('tenant_id', tenantId).eq('status', 'active').limit(2);
+    if (result.error) this.fail(result.error);
+    return { singleStore: result.data?.length === 1 && result.data[0].id === storeId };
+  }
+  async setSalesMode(tenantId: string, productId: string, input: { mode: string; priceCents: number | null; expectedUpdatedAt: string; expectedVariantUpdatedAt?: string | null }) {
+    const { data, error } = await this.db.rpc('catalog_set_sales_mode', { p_tenant_id: tenantId, p_product_id: productId, p_mode: input.mode, p_price: input.priceCents, p_expected_updated_at: input.expectedUpdatedAt, p_expected_variant_updated_at: input.expectedVariantUpdatedAt ?? null });
+    if (error?.message?.includes('revision_conflict')) throw new ConflictException('O produto foi alterado. Reabra o editor.');
+    if (error?.message?.includes('requires_one_option')) throw new BadRequestException('Preço único exige uma única opção. As opções existentes e seus vínculos foram preservados.');
+    if (error) this.fail(error);
+    return data;
+  }
+  async duplicateProduct(tenantId: string, storeId: string, actorId: string, sourceId: string, requestId: string) {
+    const prior = await this.db.from('catalog_product_copies').select('source_id,product_id,store_id').eq('tenant_id', tenantId).eq('request_id', requestId).maybeSingle();
+    if (prior.error) this.fail(prior.error);
+    if (prior.data) {
+      if (prior.data.source_id !== sourceId || prior.data.store_id !== storeId) throw new ConflictException('Esta tentativa pertence a outro produto ou unidade.');
+      return { id: prior.data.product_id };
+    }
+    await this.assertSimpleProduct(tenantId, sourceId);
+    const source = await this.get('catalog_products', tenantId, sourceId);
+    const id = randomUUID();
+    let imagePath: string | null = null;
+    if (source.image_path) {
+      if (!source.image_path.startsWith(`${tenantId}/${sourceId}/`)) throw new BadRequestException('Imagem original inválida.');
+      const downloaded = await this.db.storage.from('catalog-images').download(source.image_path);
+      if (downloaded.error || !downloaded.data) throw new ServiceUnavailableException('Não foi possível copiar a imagem. Tente novamente.');
+      const ext = source.image_path.split('.').pop()!.toLowerCase();
+      const staged = await this.stageCatalogImage(tenantId, id, { buffer: Buffer.from(await downloaded.data.arrayBuffer()), originalname: `copy.${ext}`, mimetype: ext === 'jpg' ? 'image/jpeg' : `image/${ext}` });
+      imagePath = staged.stagedPath;
+    }
+    try {
+      const { data, error } = await this.db.rpc('catalog_duplicate_product', { p_tenant_id: tenantId, p_store_id: storeId, p_source_id: sourceId, p_request_id: requestId, p_product_id: id, p_image_path: imagePath, p_actor_id: actorId });
+      if (error) this.fail(error);
+      return data;
+    } finally {
+      // Durable staging queue retains compensation even if the process terminates here.
+      if (imagePath) await this.runCleanupForPath(tenantId, imagePath);
+    }
   }
   async create(table: Table, tenantId: string, value: Record<string, unknown>) {
     const { expectedUpdatedAt: _ignored, ...insertValue } = value;

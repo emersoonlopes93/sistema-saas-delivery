@@ -26,6 +26,7 @@ export type CommercialSchedule = z.infer<typeof commercialScheduleSchema>;
 
 export const comboDraftCreateSchema = z
   .object({
+    requestId: uuid.optional(),
     name: z.string().trim().min(2).max(120),
     categoryId: uuid,
     description: z.string().max(4000).nullable().optional(),

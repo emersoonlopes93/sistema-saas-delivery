@@ -13,6 +13,7 @@ interface EligibleEntry {
   imagePath: string | null;
   createdAt: string;
   minPriceCents: number;
+  priceFrom?: boolean;
   originalPriceCents: number | null;
   hasRealOffer: boolean;
   savingsCents: number;
@@ -26,6 +27,7 @@ export interface ShowcaseItemView {
   description: string | null;
   categoryId: string;
   minPriceCents: number;
+  priceFrom?: boolean;
   originalPriceCents: number | null;
   savingsCents: number;
   comboVersion: number | null;
@@ -290,6 +292,9 @@ export class ShowcasesService {
       if (simpleRes.error) throw new InternalServerErrorException('Não foi possível carregar os produtos elegíveis.');
       const simpleProds = simpleRes.data ?? [];
       const simpleIds = simpleProds.map((p: any) => p.id);
+      const commercial = simpleIds.length ? await this.db.rpc('catalog_public_price_summaries', { p_tenant_id: tenantId, p_store_id: storeId, p_product_ids: simpleIds }) : { data: [], error: null };
+      if (commercial.error) throw new InternalServerErrorException('Não foi possível consultar os preços.');
+      const commercialById = new Map<string, any>(((commercial.data as any[]) ?? []).map(p => [p.id,p]));
       const [availRes, varRes] = await Promise.all([
         simpleIds.length
           ? this.db.from('catalog_store_variants').select('product_id,variant_id,price_override_cents').eq('tenant_id', tenantId).eq('store_id', storeId).eq('available', true).in('product_id', simpleIds)
@@ -312,10 +317,10 @@ export class ShowcasesService {
       }
       for (const p of simpleProds) {
         const offers = byProd.get(p.id);
-        if (!offers?.length) continue;
+        if (!offers?.length || !commercialById.has(p.id)) continue;
         offers.sort((a, b) => a.price - b.price);
         const best = offers[0];
-        const discounted = offers.find((o) => o.original !== null);
+        const discounted = best.original !== null && commercialById.get(p.id).minPriceCents === best.price ? best : null;
         eligibleMap.set(p.id, {
           id: p.id,
           productKind: 'simple',
@@ -324,7 +329,8 @@ export class ShowcasesService {
           categoryId: p.category_id,
           imagePath: p.image_path ?? null,
           createdAt: p.created_at,
-          minPriceCents: best.price,
+          minPriceCents: commercialById.get(p.id).minPriceCents,
+          priceFrom: commercialById.get(p.id).priceFrom,
           originalPriceCents: discounted ? discounted.original : null,
           hasRealOffer: Boolean(discounted),
           savingsCents: discounted && discounted.original ? Math.max(0, discounted.original - discounted.price) : 0,
@@ -355,6 +361,7 @@ export class ShowcasesService {
           imagePath: cp.image_path ?? null,
           createdAt: cp.created_at,
           minPriceCents: cs.minPriceCents,
+          priceFrom: Boolean(cs.priceFrom),
           originalPriceCents: cs.savingsCents > 0 ? cs.referenceCents : null,
           hasRealOffer: cs.savingsCents > 0,
           savingsCents: cs.savingsCents ?? 0,
@@ -479,6 +486,7 @@ export class ShowcasesService {
         description: e.description,
         categoryId: e.categoryId,
         minPriceCents: e.minPriceCents,
+        priceFrom: e.priceFrom,
         originalPriceCents: e.originalPriceCents,
         savingsCents: e.savingsCents,
         comboVersion: e.comboVersion,

@@ -1,10 +1,13 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowDown, ArrowUp, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import type { ComboPricingMode } from '@saas/contracts';
+import { comboDefinitionInputSchema } from '@saas/contracts';
 import { BrandingContextGuard, formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { Button, Input, Label, ModalForm } from '@saas/ui';
+import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { RemoteSelector } from '@/app/catalog/remote-selector';
 import { apiClient } from '@/lib/api-client';
 import {
   CommercialScheduleFields,
@@ -13,7 +16,7 @@ import {
   type ScheduleDraft,
 } from './commercial-schedule-fields';
 
-type ComboTab = 'general' | 'groups' | 'schedule' | 'publish';
+type ComboTab = 'general' | 'groups' | 'price' | 'publish';
 type CategoryOption = { id: string; name: string; active: boolean };
 type ProductOption = { id: string; name: string; status: string };
 type VariantOption = { id: string; name: string; price_cents: number; active: boolean };
@@ -105,6 +108,11 @@ export function ComboEditorModal({
   canStoreOnly: boolean;
   onSaved: () => void | Promise<void>;
 }) {
+  const { tenantId } = useMerchantAdmin();
+  const [singleStore, setSingleStore] = React.useState(false);
+  const [preview, setPreview] = React.useState<{ minPriceCents: number; referenceCents: number; savingsCents: number; priceFrom?: boolean; minSurchargesCents?: number; minModifiersCents?: number } | null>(null);
+  const createRequestRef = React.useRef(newKey());
+  const persistedIdRef = React.useRef(initialProductId);
   const [comboId, setComboId] = React.useState<string | undefined>(initialProductId);
   const [tab, setTab] = React.useState<ComboTab>('general');
   const [loading, setLoading] = React.useState(false);
@@ -144,6 +152,12 @@ export function ComboEditorModal({
   const [storePriceOverride, setStorePriceOverride] = React.useState('');
   const [imageUrl, setImageUrl] = React.useState<string | null>(null);
   const [imageFile, setImageFile] = React.useState<File | null>(null);
+  const [localImageUrl, setLocalImageUrl] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!imageFile) { setLocalImageUrl(null); return; }
+    const url = URL.createObjectURL(imageFile); setLocalImageUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile]);
 
   const loadVariantsForProducts = React.useCallback(async (productIds: string[]) => {
     const missing = [...new Set(productIds)].filter((pid) => pid && !variantsCache[pid]);
@@ -176,6 +190,9 @@ export function ComboEditorModal({
         apiClient<{ items: LabelOption[] }>('/catalog/labels?activeOnly=true'),
       ]);
       if (seq !== loadSeqRef.current) return;
+      const creation = await apiClient<{ singleStore: boolean }>('/catalog/creation-context');
+      if (seq !== loadSeqRef.current) return;
+      setSingleStore(creation.singleStore);
       setCategories(catsRes.items ?? []);
       setSimpleProducts(prodsRes.items ?? []);
       setLabels(labelsRes.items ?? []);
@@ -248,7 +265,7 @@ export function ComboEditorModal({
         setDiscountInput('0');
         setGroups([{ key: newKey(), name: 'Principais', kind: 'choice', minQuantity: 1, maxQuantity: 1, items: [] }]);
         setSchedule(fromApiSchedule(null));
-        setStoreAvailable(true);
+        setStoreAvailable(creation.singleStore);
         setStorePriceOverride('');
         setSelectedLabelIds([]);
         setImageUrl(null);
@@ -265,10 +282,13 @@ export function ComboEditorModal({
   React.useEffect(() => {
     if (open && !wasOpenRef.current) {
       wasOpenRef.current = true;
-      const ep = guardRef.current.switchContext('tenant', storeId);
+      const ep = guardRef.current.switchContext(tenantId, storeId);
+      createRequestRef.current = newKey();
+      persistedIdRef.current = initialProductId;
       setOpeningStoreId(storeId);
       setOpeningEpoch(ep);
       setTab('general');
+      setPreview(null);
       setNotice('');
       setError('');
       void hydrateFromServer(initialProductId);
@@ -277,11 +297,24 @@ export function ComboEditorModal({
       guardRef.current.switchContext('', '');
       setDirty(false);
     } else if (open && openingStoreId !== storeId) {
-      guardRef.current.switchContext('tenant', storeId);
+      guardRef.current.switchContext(tenantId, storeId);
     }
-  }, [open, initialProductId, storeId, openingStoreId, hydrateFromServer]);
+  }, [open, initialProductId, tenantId, storeId, openingStoreId, hydrateFromServer]);
 
-  const storeMismatch = open && !guardRef.current.isContextActive(openingEpoch, `tenant:${openingStoreId}`);
+  const storeMismatch = open && !guardRef.current.isContextActive(openingEpoch, `${tenantId}:${openingStoreId}`);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirty || saving) { event.preventDefault(); event.returnValue = ''; }
+    };
+    const beforeContext = (event: Event) => {
+      if (saving || (dirty && !window.confirm('Descartar as alterações não salvas antes de trocar de unidade ou empresa?'))) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    window.addEventListener('saas:before-context-change', beforeContext);
+    return () => { window.removeEventListener('beforeunload', beforeUnload); window.removeEventListener('saas:before-context-change', beforeContext); };
+  }, [open, dirty, saving]);
 
   const canClose = () => {
     if (saving) return false;
@@ -311,194 +344,100 @@ export function ComboEditorModal({
     return parseCentsField(discountInput || '0,00', 'Desconto em reais');
   }
 
-  async function saveGeneralTab() {
-    if (saving || inFlightRef.current) return;
-    if (storeMismatch) {
-      setError('A unidade ativa mudou. Feche este modal e abra novamente.');
-      return;
-    }
-    const op = guardRef.current.beginOperation('tenant', openingStoreId);
+  function definitionPayload() {
+    return { expectedRevision: draftRevision, pricingMode, discountValue: parseDiscountField(),
+      groups: groups.map(g => ({ name: g.name.trim(), kind: g.kind,
+        minQuantity: g.kind === 'fixed' ? 0 : Number(g.minQuantity),
+        maxQuantity: g.kind === 'fixed' ? 1 : Number(g.maxQuantity),
+        items: g.items.map(it => ({ componentProductId: it.componentProductId, componentVariantId: it.componentVariantId,
+          quantity: g.kind === 'choice' ? 1 : Number(it.quantity),
+          surchargeCents: pricingMode === 'fixed' ? 0 : parseCentsField(it.surchargeReais || '0,00', 'Acréscimo'),
+          maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : null, isDefault: it.isDefault, modifiersIncluded: it.modifiersIncluded })) })) };
+  }
+  async function saveWizard(publish = false, showReview = false) {
+    if (inFlightRef.current || storeMismatch) return;
+    const op = guardRef.current.beginOperation(tenantId, openingStoreId);
+    const active = () => guardRef.current.isOperationActive(op);
+    const context = { tenantId, storeId: openingStoreId };
+    const request = async <T,>(url: string, method: string, body: unknown): Promise<T> => {
+      if (!active()) throw new Error('A empresa ou unidade ativa mudou. Reabra o editor.');
+      const result = await apiClient<T>(url, { ...context, method, body: JSON.stringify(body) });
+      if (!active()) throw new Error('A empresa ou unidade ativa mudou. Reabra o editor.');
+      return result;
+    };
+    inFlightRef.current = true; setSaving(true); setPreview(null); setError(''); setNotice('');
+    try {
+      if (name.trim().length < 2 || !categoryId) throw new Error('Informe o nome e a categoria do combo.');
+      const validated = comboDefinitionInputSchema.safeParse(definitionPayload());
+      if (!validated.success) throw new Error('Adicione um produto em cada conjunto e confira as opções e os limites de escolha.');
+      const payload = validated.data;
+      const apiSchedule = toApiSchedule(schedule);
+      const basePriceCents = parseCentsField(basePriceReais, 'Preço');
+      let id = persistedIdRef.current;
+      if (!id) {
+        const created = await request<{ productId: string }>('/catalog/combos', 'POST', {
+          requestId: createRequestRef.current, name: name.trim(), categoryId, description: description.trim() || null,
+          basePriceCents, pricingMode, discountValue: parseDiscountField() });
+        id = created.productId; persistedIdRef.current = id; setComboId(id);
+      } else {
+        await request(`/catalog/combos/${id}`, 'PUT', { name: name.trim(), categoryId, description: description.trim() || null });
+        await request(`/catalog/combos/${id}/base-price`, 'PUT', { basePriceCents });
+      }
+      const result = await request<{ draftRevision: number }>(`/catalog/combos/${id}/definition`, 'PUT', payload);
+      const revision = result.draftRevision;
+      setDraftRevision(revision); setHasUnpublishedChanges(true);
+      await request(`/catalog/labels/products/${id}`, 'PUT', { labelIds: selectedLabelIds });
+      await request(`/catalog/combos/${id}/schedule`, 'PUT', apiSchedule);
+      if (canStoreOnly) await request(`/catalog/combos/${id}/store`, 'PUT', {
+        available: storeAvailable, priceOverrideCents: storePriceOverride.trim() ? parseCentsField(storePriceOverride, 'Preço na unidade') : null });
+      if (imageFile) {
+        const body = new FormData(); body.append('image', imageFile);
+        await apiClient(`/catalog/combos/${id}/image`, { ...context, method: 'POST', body });
+        if (!active()) return;
+        const image = await apiClient<{ url: string | null }>(`/catalog/products/${id}/image`, context);
+        if (!active()) return;
+        setImageUrl(image.url);
+        setImageFile(null);
+      }
+      setDirty(false);
+      if (publish) {
+        await request(`/catalog/combos/${id}/publish`, 'POST', { expectedRevision: revision });
+        setStatus('published'); setPublishedVersion(v => v + 1); setHasUnpublishedChanges(false);
+        setNotice('Combo publicado no cardápio.');
+      } else {
+        setNotice('Combo salvo para continuar depois.');
+      }
+      if (showReview || publish) {
+        const commercial = await request<NonNullable<typeof preview> | null>(`/catalog/combos/${id}/preview`, 'POST', { expectedRevision: revision });
+        setPreview(commercial); setTab('publish');
+      }
+      if (active()) await onSaved();
+    } catch (err) { if (active()) setError(err instanceof Error ? err.message : 'Não foi possível salvar o combo.'); }
+    finally { inFlightRef.current = false; setSaving(false); }
+  }
+
+  async function changeStatus(nextStatus: 'published' | 'paused' | 'archived') {
+    if (!comboId || saving || inFlightRef.current || storeMismatch) return;
+    if (nextStatus === 'archived' && !window.confirm('Arquivar este combo? Pedidos históricos serão preservados.')) return;
+    const op = guardRef.current.beginOperation(tenantId, openingStoreId);
     inFlightRef.current = true;
     setSaving(true);
     setError('');
     setNotice('');
     try {
-      const basePriceCents = parseCentsField(basePriceReais, 'Preço base');
-      const discountValue = parseDiscountField();
-      if (!comboId) {
-        const created = await apiClient<{ productId: string }>('/catalog/combos', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: name.trim(),
-            categoryId,
-            description: description.trim() || null,
-            basePriceCents,
-            pricingMode,
-            discountValue,
-          }),
-        });
-        setComboId(created.productId);
-        setNotice('Rascunho do combo criado. Continue configurando grupos e publicação.');
-        setDirty(false);
-        await hydrateFromServer(created.productId);
-        await onSaved();
-        return;
-      }
-
-      await Promise.all([
-        apiClient(`/catalog/combos/${comboId}`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            name: name.trim(),
-            categoryId,
-            description: description.trim() || null,
-          }),
-        }),
-        apiClient(`/catalog/combos/${comboId}/base-price`, {
-          method: 'PUT',
-          body: JSON.stringify({ basePriceCents }),
-        }),
-        apiClient(`/catalog/labels/products/${comboId}`, {
-          method: 'PUT',
-          body: JSON.stringify({ labelIds: selectedLabelIds }),
-        }),
-      ]);
-
-      if (imageFile) {
-        const fd = new FormData();
-        fd.append('image', imageFile);
-        await apiClient(`/catalog/combos/${comboId}/image`, { method: 'POST', body: fd });
-        if (!guardRef.current.isOperationActive(op)) return;
-        setImageFile(null);
-      }
-
-      if (!guardRef.current.isOperationActive(op)) return;
-      setNotice('Dados gerais do combo salvos.');
-      setDirty(false);
-      await hydrateFromServer(comboId);
-      await onSaved();
-    } catch (err) {
-      if (guardRef.current.isOperationActive(op)) {
-        setError(err instanceof Error ? err.message : 'Falha ao salvar dados gerais.');
-      }
-    } finally {
-      inFlightRef.current = false;
-      setSaving(false);
-    }
-  }
-
-  async function saveDefinitionTab() {
-    if (!comboId || saving) return;
-    setSaving(true);
-    setError('');
-    setNotice('');
-    try {
-      const discountValue = parseDiscountField();
-      const payload = {
-        expectedRevision: draftRevision,
-        pricingMode,
-        discountValue,
-        groups: groups.map((g) => ({
-          name: g.name.trim(),
-          kind: g.kind,
-          minQuantity: Number(g.minQuantity),
-          maxQuantity: Number(g.maxQuantity),
-          items: g.items.map((it) => ({
-            componentProductId: it.componentProductId,
-            componentVariantId: it.componentVariantId,
-            quantity: g.kind === 'choice' ? 1 : Number(it.quantity),
-            surchargeCents: pricingMode === 'fixed' ? 0 : parseCentsField(it.surchargeReais || '0,00', 'Acréscimo'),
-            maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : null,
-            isDefault: Boolean(it.isDefault),
-            modifiersIncluded: Boolean(it.modifiersIncluded),
-          })),
-        })),
-      };
-      await apiClient(`/catalog/combos/${comboId}/definition`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      });
-      setNotice('Composição salva no rascunho. Publique na aba “Publicação” para refletir nas vendas.');
-      setDirty(false);
-      await hydrateFromServer(comboId);
-      await onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao salvar composição do combo.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function saveScheduleAndStoreTab() {
-    if (!comboId || saving) return;
-    setSaving(true);
-    setError('');
-    setNotice('');
-    try {
-      const apiSched = toApiSchedule(schedule);
-      const overrideCents = storePriceOverride.trim()
-        ? parseCentsField(storePriceOverride, 'Preço da unidade')
-        : null;
-      await Promise.all([
-        apiClient(`/catalog/combos/${comboId}/schedule`, {
-          method: 'PUT',
-          body: JSON.stringify(apiSched),
-        }),
-        canStoreOnly
-          ? apiClient(`/catalog/combos/${comboId}/store`, {
-              method: 'PUT',
-              body: JSON.stringify({ available: storeAvailable, priceOverrideCents: overrideCents }),
-            })
-          : Promise.resolve(),
-      ]);
-      setNotice('Agendamento e configuração da unidade aplicados imediatamente.');
-      setDirty(false);
-      await hydrateFromServer(comboId);
-      await onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao salvar agendamento ou disponibilidade.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function publishNow() {
-    if (!comboId || saving) return;
-    setSaving(true);
-    setError('');
-    setNotice('');
-    try {
-      await apiClient(`/catalog/combos/${comboId}/publish`, {
-        method: 'POST',
-        body: JSON.stringify({ expectedRevision: draftRevision }),
-      });
-      setNotice('Combo publicado! Uma nova versão imutável está ativa para vendas.');
-      await hydrateFromServer(comboId);
-      await onSaved();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao publicar combo.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function changeStatus(nextStatus: 'published' | 'paused' | 'archived') {
-    if (!comboId || saving) return;
-    if (nextStatus === 'archived' && !window.confirm('Arquivar este combo? Pedidos históricos serão preservados.')) return;
-    setSaving(true);
-    setError('');
-    setNotice('');
-    try {
       await apiClient(`/catalog/combos/${comboId}/status`, {
+        tenantId, storeId: openingStoreId,
         method: 'PUT',
         body: JSON.stringify({ status: nextStatus }),
       });
+      if (!guardRef.current.isOperationActive(op)) return;
       setNotice('Status do combo atualizado.');
       await hydrateFromServer(comboId);
       await onSaved();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Falha ao alterar status.');
+      if (guardRef.current.isOperationActive(op)) setError(err instanceof Error ? err.message : 'Falha ao alterar status.');
     } finally {
+      inFlightRef.current = false;
       setSaving(false);
     }
   }
@@ -556,34 +495,23 @@ export function ComboEditorModal({
       open={open}
       onOpenChange={onOpenChange}
       title={comboId ? `Combo: ${name || 'Configurar'}` : 'Novo combo comercial'}
-      description={`Unidade ativa: ${storeName} · Revisão ${draftRevision} · Versão publicada ${publishedVersion > 0 ? `v${publishedVersion}` : 'ainda não publicado'}`}
+      description={`Unidade ativa: ${storeName}`}
       maxWidth="5xl"
       isLoading={saving}
       disableDirtyGuard
       onBeforeClose={canClose}
       footer={
-        <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <Button type="button" variant="outline" onClick={requestClose} disabled={saving}>
-            Fechar
-          </Button>
-          {tab === 'general' && (
-            <Button type="button" isLoading={saving} disabled={saving || storeMismatch} onClick={() => void saveGeneralTab()}>
-              <Save className="mr-1.5 h-4 w-4" />
-              {comboId ? 'Salvar dados gerais' : 'Criar rascunho'}
-            </Button>
-          )}
-          {tab === 'groups' && comboId && (
-            <Button type="button" isLoading={saving} disabled={saving || storeMismatch} onClick={() => void saveDefinitionTab()}>
-              <Save className="mr-1.5 h-4 w-4" />
-              Salvar composição (rascunho)
-            </Button>
-          )}
-          {tab === 'schedule' && comboId && (
-            <Button type="button" isLoading={saving} disabled={saving || storeMismatch} onClick={() => void saveScheduleAndStoreTab()}>
-              <Save className="mr-1.5 h-4 w-4" />
-              Aplicar agendamento e unidade
-            </Button>
-          )}
+        <div className="flex w-full flex-wrap justify-between gap-2">
+          <Button type="button" variant="outline" onClick={() => tab === 'general' ? requestClose() : setTab(tab === 'groups' ? 'general' : tab === 'price' ? 'groups' : 'price')} disabled={saving}>Voltar</Button>
+          {tab === 'publish' ? <>
+            <Button type="button" variant="outline" onClick={() => void saveWizard()} disabled={saving || storeMismatch}>Salvar para depois</Button>
+            <Button type="button" onClick={() => void saveWizard(true)} disabled={saving || storeMismatch || status === 'archived'}>Publicar combo</Button>
+          </> : <Button type="button" disabled={saving || loading || storeMismatch} isLoading={saving} onClick={() => {
+            if (tab === 'general' && (name.trim().length < 2 || !categoryId)) { setError('Informe nome e categoria para continuar.'); return; }
+            setError('');
+            if (tab === 'price') void saveWizard(false, true);
+            else setTab(tab === 'general' ? 'groups' : 'price');
+          }}>Continuar</Button>}
         </div>
       }
     >
@@ -591,13 +519,13 @@ export function ComboEditorModal({
       <div className="-mx-4 -mt-4 mb-2 flex flex-wrap gap-1 border-b border-border bg-muted/30 px-4 py-2 sm:-mx-6 sm:px-6">
         {(
           [
-            ['general', '1. Dados & Preço'],
-            ['groups', '2. Grupos & Componentes'],
-            ['schedule', '3. Agendamento & Loja'],
-            ['publish', '4. Publicação'],
+            ['general', '1. Informações'],
+            ['groups', '2. Itens do combo'],
+            ['price', '3. Preço'],
+            ['publish', '4. Revisão e publicação'],
           ] as const
         ).map(([id, label]) => {
-          const disabledTab = id !== 'general' && !comboId;
+          const disabledTab = saving || (id === 'publish' && !preview);
           return (
             <button
               key={id}
@@ -618,7 +546,7 @@ export function ComboEditorModal({
         })}
       </div>
 
-      <div className="space-y-4">
+      <fieldset disabled={saving || loading || storeMismatch} className="min-w-0 space-y-4 border-0 p-0">
               {storeMismatch && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm">
                   A unidade ativa mudou. Feche este modal e abra novamente na loja desejada.
@@ -685,51 +613,12 @@ export function ComboEditorModal({
                         />
                       </div>
 
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                        <div>
-                          <Label htmlFor="combo-pricing-mode" required>Modalidade de preço</Label>
-                          <select
-                            id="combo-pricing-mode"
-                            className={selectClass}
-                            value={pricingMode}
-                            onChange={(e) => { setDirty(true); setPricingMode(e.target.value as ComboPricingMode); }}
-                          >
-                            <option value="fixed">Preço fixo (sem acréscimos)</option>
-                            <option value="fixed_plus_surcharges">Preço base + acréscimos das escolhas</option>
-                            <option value="sum_discount_fixed">Soma dos itens − desconto fixo (R$)</option>
-                            <option value="sum_discount_percent">Soma dos itens − desconto (%)</option>
-                          </select>
-                        </div>
-                        <div>
-                          <Label htmlFor="combo-base-price" required>Preço base (R$)</Label>
-                          <Input
-                            id="combo-base-price"
-                            inputMode="decimal"
-                            value={basePriceReais}
-                            onChange={(e) => { setDirty(true); setBasePriceReais(e.target.value); }}
-                          />
-                        </div>
-                        {(pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent') && (
-                          <div>
-                            <Label htmlFor="combo-discount">
-                              {pricingMode === 'sum_discount_percent' ? 'Desconto (%)' : 'Desconto fixo (R$)'}
-                            </Label>
-                            <Input
-                              id="combo-discount"
-                              inputMode="decimal"
-                              value={discountInput}
-                              onChange={(e) => { setDirty(true); setDiscountInput(e.target.value); }}
-                            />
-                          </div>
-                        )}
-                      </div>
-
-                      {comboId && (
+                      {(
                         <div className="grid grid-cols-1 gap-4 rounded-xl border border-border p-4 sm:grid-cols-2">
                           <div className="space-y-2">
                             <Label htmlFor="combo-image">Imagem do combo (PNG, JPEG ou WebP)</Label>
-                            {imageUrl && (
-                              <img src={imageUrl} alt={name} className="h-28 w-28 rounded-lg border border-border object-cover" />
+                            {(localImageUrl || imageUrl) && (
+                              <img src={localImageUrl || imageUrl!} alt={name} className="h-28 w-28 rounded-lg border border-border object-contain" />
                             )}
                             <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted">
                               <Upload className="h-3.5 w-3.5" />
@@ -790,7 +679,7 @@ export function ComboEditorModal({
                           Monte grupos fixos (componentes incluídos) ou de escolha do cliente. Combos não podem conter outros combos.
                         </p>
                         <Button type="button" size="sm" variant="outline" onClick={addGroup}>
-                          <Plus className="mr-1.5 h-3.5 w-3.5" /> Adicionar grupo
+                          <Plus className="mr-1.5 h-3.5 w-3.5" /> Adicionar conjunto de itens
                         </Button>
                       </div>
 
@@ -798,7 +687,7 @@ export function ComboEditorModal({
                         <div key={group.key} className="space-y-3 rounded-xl border border-border bg-muted/15 p-4">
                           <div className="flex flex-wrap items-end gap-2">
                             <div className="min-w-40 flex-1">
-                              <Label htmlFor={`g-name-${group.key}`}>Nome do grupo</Label>
+                              <Label htmlFor={`g-name-${group.key}`}>Título para o cliente</Label>
                               <Input
                                 id={`g-name-${group.key}`}
                                 value={group.name}
@@ -826,11 +715,11 @@ export function ComboEditorModal({
                                   );
                                 }}
                               >
-                                <option value="choice">Escolha</option>
-                                <option value="fixed">Fixo</option>
+                                <option value="choice">Cliente escolhe</option>
+                                <option value="fixed">Itens definidos por você</option>
                               </select>
                             </div>
-                            <div className="w-20">
+                            <div className={group.kind === 'fixed' ? 'hidden' : 'w-20'}>
                               <Label htmlFor={`g-min-${group.key}`}>Mín</Label>
                               <Input
                                 id={`g-min-${group.key}`}
@@ -845,7 +734,7 @@ export function ComboEditorModal({
                                 }}
                               />
                             </div>
-                            <div className="w-20">
+                            <div className={group.kind === 'fixed' ? 'hidden' : 'w-20'}>
                               <Label htmlFor={`g-max-${group.key}`}>Máx</Label>
                               <Input
                                 id={`g-max-${group.key}`}
@@ -890,11 +779,7 @@ export function ComboEditorModal({
                                 <div key={item.key} className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-card p-3 sm:grid-cols-12 sm:items-end">
                                   <div className="sm:col-span-3">
                                     <Label>Produto</Label>
-                                    <select
-                                      className={selectClass}
-                                      value={item.componentProductId}
-                                      onChange={(e) => {
-                                        const pid = e.target.value;
+                                    <RemoteSelector id={`combo-product-${item.key}`} label="Produto" endpoint="products" value={item.componentProductId} onChange={pid => {
                                         setDirty(true);
                                         void loadVariantsForProducts([pid]);
                                         setGroups((prev) =>
@@ -915,16 +800,10 @@ export function ComboEditorModal({
                                               : g,
                                           ),
                                         );
-                                      }}
-                                    >
-                                      <option value="">Selecione</option>
-                                      {simpleProducts.map((p) => (
-                                        <option key={p.id} value={p.id}>{p.name}</option>
-                                      ))}
-                                    </select>
+                                      }} />
                                   </div>
                                   <div className="sm:col-span-3">
-                                    <Label>Variante</Label>
+                                    <Label>Tamanho ou opção</Label>
                                     <select
                                       className={selectClass}
                                       value={item.componentVariantId}
@@ -954,7 +833,7 @@ export function ComboEditorModal({
                                     </select>
                                   </div>
                                   <div className="sm:col-span-2">
-                                    <Label>{group.kind === 'fixed' ? 'Qtd' : 'Máx rep.'}</Label>
+                                    <Label>{group.kind === 'fixed' ? 'Qtd' : 'Limite por item'}</Label>
                                     {group.kind === 'fixed' ? (
                                       <Input
                                         type="number"
@@ -994,7 +873,7 @@ export function ComboEditorModal({
                                       />
                                     )}
                                   </div>
-                                  <div className="sm:col-span-2">
+                                  <div className={pricingMode === 'fixed' ? 'hidden' : 'sm:col-span-2'}>
                                     <Label>Acréscimo (R$)</Label>
                                     <Input
                                       inputMode="decimal"
@@ -1014,7 +893,7 @@ export function ComboEditorModal({
                                     />
                                   </div>
                                   <div className="flex items-center justify-between gap-2 sm:col-span-2">
-                                    <label className="flex items-center gap-1.5 text-xs" title="Complementos do componente cobertos pelo preço do combo">
+                                    <label className="flex items-center gap-1.5 text-xs" title="Desmarcado: manter as regras normais do produto. Gratuitos continuam gratuitos nos limites; adicionais pagos continuam cobrados. Marcado: todos os complementos permitidos ficam cobertos pelo preço do combo.">
                                       <input
                                         type="checkbox"
                                         checked={item.modifiersIncluded}
@@ -1030,7 +909,7 @@ export function ComboEditorModal({
                                           );
                                         }}
                                       />
-                                      <span>Compl. inclusos</span>
+                                      <span>Incluir todos os complementos permitidos no preço do combo<small className="block text-muted-foreground">{item.modifiersIncluded ? 'Todos os adicionais permitidos estão cobertos pelo combo, respeitando os limites do produto.' : 'Manter as regras normais do produto: gratuitos dentro dos limites e adicionais pagos cobrados separadamente.'}</small></span>
                                     </label>
                                     <button
                                       type="button"
@@ -1052,7 +931,7 @@ export function ComboEditorModal({
                               );
                             })}
                             <Button type="button" size="sm" variant="outline" onClick={() => addItemToGroup(gIdx)}>
-                              <Plus className="mr-1.5 h-3.5 w-3.5" /> Adicionar componente ao grupo
+                              <Plus className="mr-1.5 h-3.5 w-3.5" /> Adicionar produto
                             </Button>
                           </div>
                         </div>
@@ -1060,8 +939,52 @@ export function ComboEditorModal({
                     </div>
                   )}
 
-                  {tab === 'schedule' && (
+                  {tab === 'price' && <div className="space-y-4">                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                        <div>
+                          <Label htmlFor="combo-pricing-mode" required>Como calcular o preço</Label>
+                          <select
+                            id="combo-pricing-mode"
+                            className={selectClass}
+                            value={pricingMode}
+                            onChange={(e) => { setDirty(true); setPricingMode(e.target.value as ComboPricingMode); }}
+                          >
+                            <option value="fixed">Preço fixo (sem acréscimos)</option>
+                            <option value="fixed_plus_surcharges">Preço base + acréscimos das escolhas</option>
+                            <option value="sum_discount_fixed">Soma dos itens − desconto fixo (R$)</option>
+                            <option value="sum_discount_percent">Soma dos itens − desconto (%)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <Label htmlFor="combo-base-price" required>Preço base (R$)</Label>
+                          <Input
+                            id="combo-base-price"
+                            inputMode="decimal"
+                            value={basePriceReais}
+                            onChange={(e) => { setDirty(true); setBasePriceReais(e.target.value); }}
+                          />
+                        </div>
+                        {(pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent') && (
+                          <div>
+                            <Label htmlFor="combo-discount">
+                              {pricingMode === 'sum_discount_percent' ? 'Desconto (%)' : 'Desconto fixo (R$)'}
+                            </Label>
+                            <Input
+                              id="combo-discount"
+                              inputMode="decimal"
+                              value={discountInput}
+                              onChange={(e) => { setDirty(true); setDiscountInput(e.target.value); }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+
+                    <p className="text-sm text-muted-foreground">Preço fixo: dois açaís por R$ 30. Com acréscimos: escolha premium soma ao valor. Desconto em reais ou percentual: aplicado sobre os produtos escolhidos.</p>
+                    <p className="text-sm text-muted-foreground">Ao continuar, o preço mínimo é validado para esta unidade. Complementos pagos e escolhas podem alterar o total.</p>
+                  </div>}
+                  {tab === 'publish' && (
                     <div className="space-y-4">
+                      <Button type="button" variant="outline" onClick={() => void saveWizard(false, true)} disabled={saving || storeMismatch}>Atualizar prévia</Button>
                       <CommercialScheduleFields
                         idPrefix="combo-sched"
                         value={schedule}
@@ -1085,7 +1008,7 @@ export function ComboEditorModal({
                           />
                           <span>Combo disponível para venda nesta unidade</span>
                         </label>
-                        <div>
+                        <div hidden={singleStore}>
                           <Label htmlFor="combo-store-override">Preço específico desta unidade em reais (opcional)</Label>
                           <Input
                             id="combo-store-override"
@@ -1105,11 +1028,21 @@ export function ComboEditorModal({
 
                   {tab === 'publish' && (
                     <div className="space-y-4">
+                      <article className="rounded-xl border border-border bg-card p-4 space-y-2" aria-label="Prévia do combo no cardápio">
+                        {imageUrl && <img src={localImageUrl || imageUrl!} alt={name} className="h-32 w-full object-contain" />}
+                        <h3 className="text-lg font-semibold">{name}</h3><p>{description}</p>
+                        {groups.map(g => <div key={g.key}><strong>{g.name}</strong><p>{g.kind === 'choice' ? `Escolha de ${g.minQuantity} a ${g.maxQuantity}: ` : ''}{g.items.map(i => `${g.kind === 'fixed' ? i.quantity + '? ' : ''}${simpleProducts.find(p => p.id === i.componentProductId)?.name || 'Produto selecionado'}`).join(', ')}</p></div>)}
+                        {preview && !dirty ? <><p className="font-semibold">{preview.priceFrom ? 'A partir de ' : ''}{formatCurrencyCentsBRL(preview.minPriceCents)}</p>
+                        {preview.minSurchargesCents != null && preview.minSurchargesCents > 0 && <p>Acréscimos nas escolhas incluídos no valor inicial: {formatCurrencyCentsBRL(preview.minSurchargesCents)}</p>}
+                        {preview.minModifiersCents != null && preview.minModifiersCents > 0 && <p>Complementos obrigatórios incluídos no valor inicial: {formatCurrencyCentsBRL(preview.minModifiersCents)}</p>}
+                        {groups.every(g => g.kind === 'fixed') && preview.savingsCents > 0 && <p>Itens separadamente: {formatCurrencyCentsBRL(preview.referenceCents)} · Economia: {formatCurrencyCentsBRL(preview.savingsCents)}</p>}</> : <p>Atualize a prévia para conferir o preço com as informações atuais. Todos os itens precisam estar disponíveis nesta unidade.</p>}
+                        <p>{storeAvailable ? 'Disponível nesta unidade após publicação' : 'Vendas pausadas nesta unidade'}</p>
+                      </article>
                       <div className="rounded-xl border border-border bg-muted/20 p-4 text-sm space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-semibold">Situação comercial</span>
                           <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
-                            {status}
+                            {{ draft: 'Não publicado', published: 'Publicado', paused: 'Pausado', archived: 'Arquivado' }[status]}
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground">
@@ -1117,15 +1050,12 @@ export function ComboEditorModal({
                         </p>
                         {hasUnpublishedChanges && (
                           <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-300">
-                            Há alterações de rascunho ainda não publicadas (revisão {draftRevision}). Publique para aplicar ao cardápio.
+                            As alterações nos itens e descontos ainda não estão no cardápio. A publicação anterior continua disponível até você publicar.
                           </p>
                         )}
                       </div>
 
                       <div className="flex flex-wrap gap-2">
-                        <Button type="button" onClick={() => void publishNow()} disabled={saving || dirty || status === 'archived'}>
-                          Publicar nova versão
-                        </Button>
                         {publishedVersion > 0 && status === 'paused' && (
                           <Button type="button" variant="outline" onClick={() => void changeStatus('published')} disabled={saving}>
                             Reativar combo
@@ -1146,7 +1076,7 @@ export function ComboEditorModal({
                   )}
                 </>
           )}
-      </div>
+      </fieldset>
     </ModalForm>
   );
 }

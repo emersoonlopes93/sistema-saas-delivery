@@ -173,6 +173,10 @@ function main() {
     // 2. Apply migration #56
     psqlExec(fs.readFileSync(path.join(migDir, files[55]), 'utf8'));
 
+    // Upgrade the existing schema to #57 before testing the catalogue contract.
+    assert.ok(files[56]?.includes('mvp17d1_catalog_ux.sql'), 'Expected MVP-17.1 migration #57');
+    psqlExec(fs.readFileSync(path.join(migDir, files[56]), 'utf8'));
+
     // Test 1: Legacy order replay still works after #56
     const legacyReplay = JSON.parse(psql(`
       SELECT public.create_public_order(
@@ -201,6 +205,44 @@ function main() {
     );
     const simpleSearch = JSON.parse(psql(`SELECT public.catalog_search_products('${T}'::uuid, '${S_SP}'::uuid, null, null, '', null, 50, 0);`));
     assert.equal(simpleSearch.items.some((p) => p.id === C_ID), false, 'catalog_search_products must exclude combos');
+    const soda = simpleSearch.items.find((p) => p.id === P_SODA);
+    assert.equal(soda.category_name, 'Lanches');
+    assert.equal(soda.min_price_cents, 700);
+    assert.equal(soda.max_price_cents, 700);
+    assert.equal(soda.available_in_store, true);
+    const otherStore = JSON.parse(psql(`SELECT public.catalog_search_products('${T}'::uuid, '${S_MAO}'::uuid, null, null, 'Refrigerante', null, 1, 0);`));
+    assert.equal(otherStore.total, 1);
+    assert.equal(otherStore.items[0].min_price_cents, 800);
+    assert.equal(JSON.parse(psql(`SELECT public.catalog_search_products('${T}'::uuid, '${S_SP}'::uuid, null, null, '', null, 1, 1);`)).items.length, 1);
+    assert.equal(psql(`SELECT has_function_privilege('anon', 'public.catalog_search_products(uuid,uuid,text,uuid,text,text,integer,integer)', 'EXECUTE');`), 'f');
+    assert.equal(psql(`SELECT has_function_privilege('authenticated', 'public.catalog_search_products(uuid,uuid,text,uuid,text,text,integer,integer)', 'EXECUTE');`), 'f');
+    assert.equal(psql(`SELECT has_function_privilege('service_role', 'public.catalog_search_products(uuid,uuid,text,uuid,text,text,integer,integer)', 'EXECUTE');`), 't');
+    const foreignTenant = JSON.parse(psql(`SELECT public.catalog_search_products('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid, '${S_SP}'::uuid, null, null, '', null, 50, 0);`));
+    assert.equal(foreignTenant.total, 0);
+    psqlExec(`UPDATE public.catalog_store_variants SET available = false WHERE tenant_id = '${T}' AND store_id = '${S_SP}' AND variant_id = '${V_SODA}';`);
+    const unavailable = JSON.parse(psql(`SELECT public.catalog_search_products('${T}'::uuid, '${S_SP}'::uuid, null, '${CAT}'::uuid, 'Refrigerante', 'unavailable', 50, 0);`));
+    assert.equal(unavailable.total, 1);
+    assert.equal(unavailable.items[0].available_in_store, false);
+    psqlExec(`UPDATE public.catalog_store_variants SET available = true WHERE tenant_id = '${T}' AND store_id = '${S_SP}' AND variant_id = '${V_SODA}';`);
+    const inactiveVariant = '66666666-6666-4666-8666-666666666664';
+    const freeVariant = '66666666-6666-4666-8666-666666666665';
+    psqlExec(`
+      INSERT INTO public.catalog_variants(id, tenant_id, product_id, name, price_cents, active, position) VALUES
+        ('${inactiveVariant}', '${T}', '${P_SODA}', 'Inativa', 99999, false, 1),
+        ('${freeVariant}', '${T}', '${P_SODA}', 'Gratuita', 0, true, 2);
+      INSERT INTO public.catalog_store_variants(tenant_id, store_id, product_id, variant_id, available) VALUES
+        ('${T}', '${S_SP}', '${P_SODA}', '${inactiveVariant}', true),
+        ('${T}', '${S_SP}', '${P_SODA}', '${freeVariant}', true);
+    `);
+    const priced = JSON.parse(psql(`SELECT public.catalog_search_products('${T}'::uuid, '${S_SP}'::uuid, 'active', '${CAT}'::uuid, 'Refrigerante', 'available', 50, 0);`));
+    assert.equal(priced.total, 1);
+    assert.equal(priced.items[0].min_price_cents, 0);
+    assert.equal(priced.items[0].max_price_cents, 700);
+    const wrongStatus = JSON.parse(psql(`SELECT public.catalog_search_products('${T}'::uuid, '${S_SP}'::uuid, 'draft', '${CAT}'::uuid, 'Refrigerante', 'available', 50, 0);`));
+    assert.equal(wrongStatus.total, 0);
+    psqlExec(`DELETE FROM public.catalog_store_variants WHERE variant_id IN ('${inactiveVariant}', '${freeVariant}'); DELETE FROM public.catalog_variants WHERE id IN ('${inactiveVariant}', '${freeVariant}');`);
+
+    require('./mvp17d1-pg-cases.cjs')({ psql, psqlExec, expectPgError, T, S_SP, S_MAO, P_BURGER, P_SODA, CAT });
 
     // Test 3: Archiving an unpublished draft works (checks CHECK constraint fix)
     const draftToArchive = JSON.parse(psql(`SELECT public.create_combo_draft('${T}'::uuid, '${CAT}'::uuid, 'Combo Rascunho', null, 1000, 'fixed', 0);`));
@@ -274,7 +316,22 @@ function main() {
       VALUES ('${T}', '${S_SP}', '${C_ID}', '${C_VAR}', true, 4500);
     `);
 
+    const publishedBeforePreview = psql(`SELECT row_to_json(d) FROM public.catalog_combo_definitions d WHERE product_id='${C_ID}'`);
+    const previewSummary = JSON.parse(psql(`SELECT public.catalog_preview_combo('${T}','${S_SP}','${C_ID}',2)`));
+    assert.equal(previewSummary.minPriceCents, 4500);
+    assert.equal(psql(`SELECT row_to_json(d) FROM public.catalog_combo_definitions d WHERE product_id='${C_ID}'`), publishedBeforePreview, 'preview never changes the existing publication');
+    assert.equal(psql(`SELECT count(*) FROM public.catalog_combo_publications WHERE product_id='${C_ID}'`), '1', 'temporary preview publication rolled back');
     const defJson = JSON.parse(psql(`SELECT published_snapshot FROM public.catalog_combo_definitions WHERE product_id = '${C_ID}'`));
+    const maximum = Number(psql(`SELECT public.catalog_combo_max_price('${T}','${S_SP}','${JSON.stringify(defJson)}',4500)`));
+    assert.equal(maximum,6300,'maximum includes two independent premium modifier charges and the side surcharge');
+    const freeSnapshot = structuredClone(defJson);
+    for(const group of freeSnapshot.groups) for(const item of group.items) item.modifiersIncluded=true;
+    freeSnapshot.pricingMode='sum_discount_percent'; freeSnapshot.discountValue=100;
+    assert.equal(Number(psql(`SELECT public.catalog_combo_max_price('${T}','${S_SP}','${JSON.stringify(freeSnapshot)}',4500)`)),0,'100 percent discount with covered modifiers has a fixed zero price');
+    freeSnapshot.pricingMode='sum_discount_fixed'; freeSnapshot.discountValue=1000000;
+    assert.equal(Number(psql(`SELECT public.catalog_combo_max_price('${T}','${S_SP}','${JSON.stringify(freeSnapshot)}',4500)`)),0,'a discount covering every feasible composition cannot advertise price variation');
+    const sodaPublic=JSON.parse(psql(`SELECT public.catalog_public_price_summaries('${T}','${S_SP}',ARRAY['${P_SODA}'::uuid])`));
+    assert.equal(sodaPublic[0].minPriceCents,700); assert.equal(sodaPublic[0].priceFrom,false);
     const G_BURGER = defJson.groups[0].id;
     const I_BURGER = defJson.groups[0].items[0].id;
     const G_SIDE = defJson.groups[1].id;

@@ -1,5 +1,8 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **04/12/2026 — MVP-17.1, correções de homologação:** baseline confirmada em `main@4a05e985` (PR #60). Conforme homologação informada pelo responsável, o **MVP-17 está publicado integralmente no DEV (56/56)**, com homologação humana parcial **14/28**. O **MVP-17.1 está implementado localmente**, com migration **#57 ainda não aplicada remotamente**; push/Draft PR e homologação final são registrados em [MVP17D1_HOMOLOGACAO_CATALOGO_UX.md](docs/MVP17D1_HOMOLOGACAO_CATALOGO_UX.md). Inclui contrato enriquecido da listagem, editor de combos em quatro etapas, componentes independentes, preço único explícito, duplicação segura, disponibilidade inicial para tenant com uma unidade e vitrines sem cortes/preços coerentes. Este registro prevalece sobre os estados históricos anteriores. Merge, banco remoto, deploy e ativação continuam gates independentes.
+
+
 > **PR #60 — diagnóstico de CI:** a execução `47253586265` superou o timeout original e falhou na asserção final por 404 sem URL; causa não identificada. O E2E GoTrue registra respostas e falhas de rede com rotas sanitizadas e fase funcional e, em falha, gera diagnóstico e screenshot mascarada para publicação na CI. A captura de falha e a espera de hidratação foram validadas localmente; E2E GoTrue passou com 56 migrations. A nova CI permanece pendente.
 
 > **CI PR #60:** o E2E MVP-16D aguardava `networkidle` enquanto o POST de telemetria permanecia pendente no navegador após resposta 201; o roteiro passa a aguardar o documento e os elementos e interações do cardápio. GoTrue, Branding, Checkout Matrix e MVP-17 E2E passaram localmente; CI da revisão atual pendente.

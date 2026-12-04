@@ -1,5 +1,8 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **04/12/2026 — MVP-17.1, correções de homologação:** baseline confirmada em `main@4a05e985` (PR #60). Conforme homologação informada pelo responsável, o **MVP-17 está publicado integralmente no DEV (56/56)**, com homologação humana parcial **14/28**. O **MVP-17.1 está implementado localmente**, com migration **#57 ainda não aplicada remotamente**; push/Draft PR e homologação final são registrados em [MVP17D1_HOMOLOGACAO_CATALOGO_UX.md](MVP17D1_HOMOLOGACAO_CATALOGO_UX.md). Inclui contrato enriquecido da listagem, editor de combos em quatro etapas, componentes independentes, preço único explícito, duplicação segura, disponibilidade inicial para tenant com uma unidade e vitrines sem cortes/preços coerentes. Este registro prevalece sobre os estados históricos anteriores. Merge, banco remoto, deploy e ativação continuam gates independentes.
+
+
 > PR #60: instrumentação sanitizada para identificar o 404 da CI `47253586265`; origem ainda desconhecida e nova CI pendente.
 
 > PR #60: o E2E GoTrue aguarda conteúdo e interações do cardápio em vez de `networkidle`, que ficava bloqueado pela telemetria. GoTrue, Branding, Checkout Matrix e MVP-17 E2E passaram localmente; CI da revisão atual pendente.

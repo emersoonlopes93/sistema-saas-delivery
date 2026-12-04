@@ -22,7 +22,7 @@ function fixture(productCount: number) {
     id: `p${i}`, name: `P${i}`, description: null, category_id: 'c1',
     image_path: i % 2 === 0 ? `${T}/p${i}/img.webp` : null,
   }));
-  const calls = { single: 0, batch: 0, batchPaths: [] as string[] };
+  const calls = { single: 0, batch: 0, prices: 0, batchPaths: [] as string[] };
   const tables: Record<string, unknown> = {
     tenants: { data: { id: T, name: 'Biz' }, error: null },
     stores: { data: { id: S, name: 'Store' }, error: null },
@@ -32,6 +32,13 @@ function fixture(productCount: number) {
     catalog_variants: { data: products.map((p, i) => ({ id: `v${i}`, product_id: p.id, price_cents: 1000 + i })), error: null },
   };
   const db = {
+    rpc: async (name: string, args: any) => {
+      assert.equal(name, 'catalog_public_price_summaries');
+      assert.equal(args.p_tenant_id, T); assert.equal(args.p_store_id, S);
+      assert.deepEqual(args.p_product_ids, products.map(p => p.id));
+      calls.prices++;
+      return { data: products.map((p,i) => ({ id: p.id, minPriceCents: i === 1 ? 900 : 1000+i, priceFrom: false })), error: null };
+    },
     from: (name: string) => builder(tables[name]),
     storage: { from: () => ({
       createSignedUrl: async () => { calls.single++; return { data: { signedUrl: 'x' }, error: null }; },
@@ -47,6 +54,7 @@ test('public menu signs all product images in a single Storage call and keeps th
   const menu = await service.menu('biz', 'store', 0);
   assert.equal(calls.single, 0, 'no per-product signing calls');
   assert.equal(calls.batch, 1, 'exactly one batch call for the page');
+  assert.equal(calls.prices, 1, 'one authoritative price query per page, never per product');
   assert.equal(calls.batchPaths.length, 25, 'only products that have an owned image path');
   assert.equal(menu.products.length, 50);
   assert.equal(menu.products[0]!.imageUrl, `https://signed.test/${T}/p0/img.webp`);
@@ -54,7 +62,7 @@ test('public menu signs all product images in a single Storage call and keeps th
   assert.equal(menu.products[1]!.minPriceCents, 900, 'price override wins');
   assert.equal(menu.products[2]!.minPriceCents, 1002);
   assert.equal(menu.nextOffset, 50);
-  assert.deepEqual(Object.keys(menu.products[0]!).sort(), ['available', 'categoryId', 'description', 'id', 'imageUrl', 'minPriceCents', 'name']);
+  assert.deepEqual(Object.keys(menu.products[0]!).sort(), ['available', 'categoryId', 'description', 'id', 'imageUrl', 'minPriceCents', 'name', 'priceFrom']);
 });
 
 test('public menu skips signing entirely when no image is eligible', async () => {

@@ -62,6 +62,7 @@ export function ProductEditor({
   // Entities
   const [categories, setCategories] = React.useState<CategoryOption[]>([]);
   const [variants, setVariants] = React.useState<VariantItem[]>([]);
+  const [variantPriceDirty, setVariantPriceDirty] = React.useState(false);
   const [associatedGroups, setAssociatedGroups] = React.useState<ModifierGroupSummary[]>([]);
   const [allTenantGroups, setAllTenantGroups] = React.useState<ModifierGroupSummary[]>([]);
   const [availability, setAvailability] = React.useState<Record<string, StoreVariantAvailability>>({});
@@ -108,8 +109,13 @@ export function ProductEditor({
   const [serverIsPublishable, setServerIsPublishable] = React.useState<boolean>(false);
 
   React.useEffect(() => {
-    onDirtyChange?.(isDirty);
-  }, [isDirty, onDirtyChange]);
+    onDirtyChange?.(isDirty || variantPriceDirty);
+  }, [isDirty, variantPriceDirty, onDirtyChange]);
+  React.useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => { if (variantPriceDirty) { event.preventDefault(); event.returnValue = ''; } };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, [variantPriceDirty]);
 
   // Load initial catalog data (categories, existing modifier groups)
   const loadInitialData = React.useCallback(async () => {
@@ -343,6 +349,7 @@ export function ProductEditor({
 
   // Step navigation
   async function handleGoToStep(targetStep: StepId) {
+    if (variantPriceDirty && targetStep !== 'variants') { setGlobalError('Salve o preço ou confirme o modo de venda antes de continuar.'); return; }
     if (targetStep !== 'basics' && !currentProductId) {
       const id = await ensureProductPersisted();
       if (!id) return;
@@ -353,6 +360,7 @@ export function ProductEditor({
 
   // Explicit Save Draft action
   async function handleSaveDraft() {
+    if (variantPriceDirty) { setGlobalError('Salve o preço ou confirme o modo de venda antes de continuar.'); setActiveStep('variants'); return; }
     if (!name.trim()) {
       setGlobalError('Informe o nome do produto para salvar o rascunho.');
       setActiveStep('basics');
@@ -406,6 +414,7 @@ export function ProductEditor({
 
   // Atomic Publication action
   async function handlePublish() {
+    if (variantPriceDirty) { setGlobalError('Salve o preço ou confirme o modo de venda antes de publicar.'); setActiveStep('variants'); return; }
     let pid = currentProductId;
     if (!pid) {
       pid = (await ensureProductPersisted()) ?? undefined;
@@ -541,7 +550,7 @@ export function ProductEditor({
       if (allPricesValid) {
         list.push({
           id: 'variants',
-          label: 'Tamanhos e preços',
+          label: 'Opções e preços',
           section: 'variants',
           status: 'ok',
           message: `${activeVariants.length} tamanho(s) ativo(s) com preço definido.`,
@@ -618,7 +627,7 @@ export function ProductEditor({
 
   const steps: { id: StepId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'basics', label: 'Básicos', icon: Utensils },
-    { id: 'variants', label: 'Tamanhos & Preços', icon: ListOrdered },
+    { id: 'variants', label: 'Preço e opções', icon: ListOrdered },
     { id: 'modifiers', label: 'Complementos', icon: ShoppingBag },
     { id: 'availability', label: 'Disponibilidade', icon: Store },
     { id: 'review', label: 'Revisão & Publicar', icon: Globe },
@@ -710,7 +719,7 @@ export function ProductEditor({
               type="button"
               size="sm"
               onClick={handlePublish}
-              disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
+              disabled={!effectiveIsPublishable || isDirty || variantPriceDirty || publishing || savingDraft}
               className="gap-1.5"
             >
               <Globe className="h-4 w-4" />
@@ -852,6 +861,9 @@ export function ProductEditor({
               <SectionVariants
                 productId={currentProductId}
                 variants={variants}
+                onProductSaved={ts => { setVariantPriceDirty(false); syncUpdatedAt(ts); void loadInitialData(); void fetchServerReadiness(currentProductId!); }}
+                onBusyChange={setSavingDraft}
+                onDirtyChange={setVariantPriceDirty}
                 isAssistedEdit={isAssistedEdit}
                 onVariantsChange={newVariants => {
                   setVariants(newVariants);
