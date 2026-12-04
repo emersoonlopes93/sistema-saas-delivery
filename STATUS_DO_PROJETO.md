@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **CI PR #60:** o E2E MVP-16D aguardava `networkidle` enquanto o POST de telemetria permanecia pendente no navegador após resposta 201; o roteiro passa a aguardar o documento e os elementos e interações do cardápio. GoTrue, Branding, Checkout Matrix e MVP-17 E2E passaram localmente; CI da revisão atual pendente.
+
 > **MVP-17, correção residual local:** atribuição exige linha persistida e aceite único validado, sem fallback por produto; telemetria aguarda envios em voo por até 1,5 s. Migration #56: 147.574 bytes LF, SHA-256 `741b644d9403ac8d8c8f71b439fef38c71cf5ba8667aa82b6877f50e447b540e`; PG 17.11 descartável (fase 4), E2E ampliado, build e testes offline aprovados. A API nova requer deploy coordenado com #56; DEV permanece no baseline documentado 55/55. Gates remotos permanecem independentes.
 
 > **03/12/2026 — MVP-17 (Catálogo e Conversão Avançada) Implementado e Validado Localmente na Branch (`feat/mvp17-catalog-conversion` · `56` local · `55/55` DEV preservado):**

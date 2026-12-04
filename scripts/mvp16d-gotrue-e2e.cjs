@@ -551,7 +551,8 @@ async function main() {
 
     const seenMailIds = new Set();
     const menuUrl = `${storefrontOrigin}/menu/demo-tenant/demo-store`;
-    await page.goto(menuUrl, { waitUntil: 'networkidle' });
+    // A telemetria keepalive pode continuar em voo após o cardápio estar utilizável.
+    await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
 
     // Confirm white-label storefront loaded
     try {
@@ -584,7 +585,7 @@ async function main() {
     await page.getByText('Ana Visitante').waitFor({ timeout: 10000 }).catch(() => undefined);
 
     // Return to storefront menu and ensure React hydration completed before clicking portal trigger
-    await page.goto(menuUrl, { waitUntil: 'networkidle' });
+    await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
     await page.getByText('Smash Duplo E2E').first().waitFor({ timeout: 15000 });
 
     // 2) Register real consumer in GoTrue (autoconfirm=false -> email confirmation required)
@@ -839,7 +840,8 @@ async function main() {
     assert.ok(insertedCb, 'Expected cashback seed to insert 1 row for authenticated consumer customer');
 
     // Back to menu & open portal for cashback balance check, after-sales request + viewports
-    await page.goto(menuUrl, { waitUntil: 'networkidle' });
+    await page.goto(menuUrl, { waitUntil: 'domcontentloaded' });
+    await page.getByText('Smash Duplo E2E').first().waitFor({ timeout: 15000 });
     await page.getByRole('banner').getByRole('button', { name: /Maria|Portal/i }).click();
     await page.getByRole('button', { name: 'Cupons & Cashback' }).click();
     await page.getByText(/R\$\s*5,00/).first().waitFor({ timeout: 10000 });
