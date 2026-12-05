@@ -14,6 +14,7 @@
  *    replays idempotentes preservados mesmo após pausa/alteração de preço, imutabilidade de snapshot);
  *  - Bloqueio explícito no POS e mapeamento de marketplace + preservação de pedido externo como não associado;
  *  - Vitrines, best_sellers com evidência mínima e isolamento RLS/grants (anon/authenticated negados).
+ *  - Replays de criação de variante serializados pela chave UUID existente.
  */
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -243,6 +244,21 @@ function main() {
     psqlExec(`DELETE FROM public.catalog_store_variants WHERE variant_id IN ('${inactiveVariant}', '${freeVariant}'); DELETE FROM public.catalog_variants WHERE id IN ('${inactiveVariant}', '${freeVariant}');`);
 
     require('./mvp17d1-pg-cases.cjs')({ psql, psqlExec, expectPgError, T, S_SP, S_MAO, P_BURGER, P_SODA, CAT });
+
+    // The existing UUID primary key serializes variant creation replays without a schema change.
+    const replayVariant = '66666666-6666-4666-8666-666666666666';
+    psqlExec(`
+      INSERT INTO public.catalog_variants(id, tenant_id, product_id, name, sku, price_cents, active, position)
+      VALUES ('${replayVariant}', '${T}', '${P_BURGER}', 'Replay seguro', 'REPLAY-SAFE', 1500, true, 5);
+    `);
+    expectPgError(
+      () => psql(`
+        INSERT INTO public.catalog_variants(id, tenant_id, product_id, name, sku, price_cents, active, position)
+        VALUES ('${replayVariant}', '${T}', '${P_BURGER}', 'Replay seguro', 'REPLAY-SAFE', 1500, true, 5);
+      `),
+      'duplicate key value violates unique constraint',
+    );
+    assert.equal(psql(`SELECT count(*) FROM public.catalog_variants WHERE id = '${replayVariant}';`), '1');
 
     // Test 3: Archiving an unpublished draft works (checks CHECK constraint fix)
     const draftToArchive = JSON.parse(psql(`SELECT public.create_combo_draft('${T}'::uuid, '${CAT}'::uuid, 'Combo Rascunho', null, 1000, 'fixed', 0);`));

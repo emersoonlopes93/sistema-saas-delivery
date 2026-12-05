@@ -451,6 +451,7 @@ export function ProductEditor({
       singlePriceCents: parsedSingle.ok ? parsedSingle.cents ?? null : null,
       variants: variants.map(v => ({
         id: v.id,
+        clientId: v.clientId,
         name: v.name,
         sku: v.sku ?? null,
         priceCents: v.priceCents,

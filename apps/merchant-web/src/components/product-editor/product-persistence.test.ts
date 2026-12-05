@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  PersistenceError,
   createProgress,
   persistProduct,
   type ApiFn,
@@ -11,7 +10,7 @@ import {
 type Variant = { id: string; name: string; sku: string | null; price_cents: number; active: boolean; position: number; updated_at: string; availability: { available: boolean; price_override_cents: number | null } | null };
 type Product = { id: string; name: string; category_id: string; description: string | null; internal_code: string | null; status: 'draft' | 'active' | 'inactive'; sales_mode: 'single' | 'options'; image_path: string | null; updated_at: string };
 
-/** Servidor em memória com a semântica dos contratos reais (CAS por updated_at, POST de variante sem id). */
+/** Servidor em memória com a semântica dos contratos reais (CAS por updated_at, POST idempotente por UUID). */
 function fakeServer() {
   let clock = 1;
   const stamp = () => `2026-12-05T00:00:${String(clock++).padStart(2, '0')}.000Z`;
@@ -59,7 +58,15 @@ function fakeServer() {
         const pid = m[1]!;
         if (method === 'GET') return { items: variants.filter(v => v.product_id === pid) };
         if (method === 'POST') {
-          const v = { id: newId(), product_id: pid, name: body.name, sku: body.sku, price_cents: body.price_cents, active: body.active, position: body.position, updated_at: stamp(), availability: null };
+          const existing = body.id && variants.find(v => v.id === body.id);
+          if (existing) {
+            const sameRequest = existing.product_id === pid && existing.name === body.name &&
+              existing.sku === body.sku && existing.price_cents === body.price_cents &&
+              existing.active === body.active && existing.position === body.position;
+            if (sameRequest) return existing;
+            throw Object.assign(new Error('409 identificador de variante conflitante'), { status: 409 });
+          }
+          const v = { id: body.id ?? newId(), product_id: pid, name: body.name, sku: body.sku, price_cents: body.price_cents, active: body.active, position: body.position, updated_at: stamp(), availability: null };
           variants.push(v);
           return v; // NÃO altera updated_at do produto
         }
@@ -111,14 +118,19 @@ function fakeServer() {
 
 const CATEGORY = '11111111-1111-4111-8111-111111111111';
 const CLIENT_ID = '22222222-2222-4222-8222-222222222222';
+const CLIENT_VARIANT_IDS = [
+  '33333333-3333-4333-8333-333333333331',
+  '33333333-3333-4333-8333-333333333332',
+  '33333333-3333-4333-8333-333333333333',
+];
 const baseInput = (over: Partial<PersistInput> = {}): PersistInput => ({
   basics: { name: 'Pizza Casa', categoryId: CATEGORY, description: 'Descrição', internalCode: '' },
   salesMode: 'options',
   singlePriceCents: null,
   variants: [
-    { id: 'temp-a', name: 'Pequena', sku: 'PQ', priceCents: 3000, active: true, position: 0 },
-    { id: 'temp-b', name: 'Média', sku: null, priceCents: 4000, active: true, position: 1 },
-    { id: 'temp-c', name: 'Grande', sku: null, priceCents: 5000, active: true, position: 2 },
+    { id: 'temp-a', clientId: CLIENT_VARIANT_IDS[0], name: 'Pequena', sku: 'PQ', priceCents: 3000, active: true, position: 0 },
+    { id: 'temp-b', clientId: CLIENT_VARIANT_IDS[1], name: 'Média', sku: null, priceCents: 4000, active: true, position: 1 },
+    { id: 'temp-c', clientId: CLIENT_VARIANT_IDS[2], name: 'Grande', sku: null, priceCents: 5000, active: true, position: 2 },
   ],
   groupIds: ['g-1', 'g-2'],
   availability: { 'temp-a': { available: true, priceOverrideCents: 3200 }, 'temp-b': { available: false, priceOverrideCents: null } },
@@ -145,7 +157,7 @@ test('2. falha na segunda criação de variante e retry sem duplicar', async () 
   const s = fakeServer();
   const p = createProgress(CLIENT_ID);
   let posts = 0;
-  s.failWith(c => c === `POST /catalog/products/${CLIENT_ID}/variants` && ++posts === 2, 'before');
+  s.failWith(c => c === `POST /catalog/products/${CLIENT_ID}/variants` && ++posts >= 2 && posts <= 3, 'before', 2);
   await assert.rejects(() => persistProduct(baseInput(), p, s.api), /antes/);
   assert.equal(s.variants.length, 1);
   assert.equal(s.products.get(CLIENT_ID)!.status, 'draft', 'publicação incompleta é impedida');
@@ -158,59 +170,42 @@ test('2. falha na segunda criação de variante e retry sem duplicar', async () 
   assert.equal(s.products.get(CLIENT_ID)!.status, 'active');
 });
 
-test('3. resposta perdida após persistência efetiva da variante é reconciliada sem duplicar', async () => {
+test('3. resposta perdida após commit é repetida com a mesma identidade', async () => {
   const s = fakeServer();
   const p = createProgress(CLIENT_ID);
   let posts = 0;
   s.failWith(c => c === `POST /catalog/products/${CLIENT_ID}/variants` && ++posts === 3, 'after');
   await persistProduct(baseInput(), p, s.api);
-  assert.equal(s.variants.length, 3, 'a variante persistida cuja resposta se perdeu foi adotada, não recriada');
+  assert.equal(s.variants.length, 3, 'a variante cuja resposta se perdeu foi recuperada por replay');
   assert.equal(Object.keys(p.variantIdMap).length, 3);
-  assert.equal(p.inFlightVariant, null);
 });
 
-test('3b. resposta perdida + listagem indisponível: próxima execução reconcilia antes de criar', async () => {
+test('3b. timeout após commit repetido mantém a identidade para retry posterior', async () => {
   const s = fakeServer();
   const p = createProgress(CLIENT_ID);
-  let posts = 0;
-  s.failWith(c => c === `POST /catalog/products/${CLIENT_ID}/variants` && ++posts === 2, 'after');
-  let listings = 0;
-  // Após o POST perdido, a reconciliação imediata (3ª listagem: 1ª antes de A, 2ª antes de B... ) também falha.
-  s.failWith(c => c === `GET /catalog/products/${CLIENT_ID}/variants` && ++listings === 3, 'before');
+  s.failWith(c => c === `POST /catalog/products/${CLIENT_ID}/variants`, 'after', 2);
   await assert.rejects(() => persistProduct(baseInput(), p, s.api));
-  assert.ok(p.inFlightVariant, 'marcador de operação em voo preservado');
-  assert.equal(s.variants.length, 2);
+  assert.equal(s.variants.length, 1);
   await persistProduct(baseInput(), p, s.api);
-  assert.equal(s.variants.length, 3, 'sem duplicação da variante cuja resposta foi perdida');
+  assert.equal(s.variants.length, 3, 'sem duplicação após duas respostas perdidas e novo retry');
 });
 
-test('3c. estado ambíguo falha fechado e bloqueia novas gravações', async () => {
+test('3c. reutilização da identidade com conteúdo alterado é rejeitada e impede publicação', async () => {
   const s = fakeServer();
   const p = createProgress(CLIENT_ID);
-  let posts = 0;
-  s.failWith(c => c === `POST /catalog/products/${CLIENT_ID}/variants` && ++posts === 2, 'after');
-  // Outro agente cria uma variante extra durante a janela ambígua.
-  const original = s.api;
-    const api: ApiFn = async (url, init) => {
-    const injectIntruder = init?.method === 'POST' && url.endsWith('/variants') && posts === 1;
-    try {
-      return await original(url, init);
-    } finally {
-      if (injectIntruder) {
-        s.variants.push({ id: 'intruder', product_id: CLIENT_ID, name: 'Intrusa', sku: null, price_cents: 1, active: true, position: 9, updated_at: 'x', availability: null });
-      }
-    }
-  };
-  await assert.rejects(() => persistProduct(baseInput(), p, api), PersistenceError);
-  assert.ok(p.blocked);
-  await assert.rejects(() => persistProduct(baseInput(), p, original), /rascunho/);
+  s.failWith(c => c === `POST /catalog/products/${CLIENT_ID}/variants`, 'after', 2);
+  await assert.rejects(() => persistProduct(baseInput(), p, s.api));
+  const changed = baseInput();
+  changed.variants[0] = { ...changed.variants[0]!, priceCents: 3100 };
+  await assert.rejects(() => persistProduct(changed, p, s.api), /409/);
   assert.equal(s.products.get(CLIENT_ID)!.status, 'draft');
+  assert.equal(s.variants.length, 1, 'a identidade não cria uma segunda variante');
 });
 
 test('4. falha após criar o produto, antes das dependências, preserva progresso e conclui no retry', async () => {
   const s = fakeServer();
   const p = createProgress(CLIENT_ID);
-  s.failWith(c => c === `GET /catalog/products/${CLIENT_ID}/variants`, 'before');
+  s.failWith(c => c === `GET /catalog/products/${CLIENT_ID}/modifier-groups`, 'before');
   await assert.rejects(() => persistProduct(baseInput(), p, s.api));
   assert.equal(p.productId, CLIENT_ID);
   assert.equal(s.products.size, 1);

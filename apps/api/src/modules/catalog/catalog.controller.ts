@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
-import { categoryInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, publishProductInputSchema, storeVariantInputSchema, updateProductInputSchema, variantInputSchema } from '@saas/contracts';
+import { categoryInputSchema, createVariantInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, publishProductInputSchema, storeVariantInputSchema, updateProductInputSchema, variantInputSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
@@ -82,7 +82,7 @@ export class CatalogController {
   @Get('products/:id/variants') @RequirePermissions(Permissions.CATALOG_VIEW)
   variants(@Req() req: any, @Param('id', uuid) id: string, @Query() query: any) { const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0) }), query); return this.catalog.variantsForStore(req.tenant.id, req.store.id, id, input.limit, input.offset); }
   @Post('products/:id/variants') @RequirePermissions(Permissions.CATALOG_CREATE)
-  createVariant(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.createVariant(req.tenant.id, id, parse(variantInputSchema, body)); }
+  createVariant(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.createVariant(req.tenant.id, id, parse(createVariantInputSchema, body)); }
   @Put('variants/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
   updateVariant(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.updateVariant(req.tenant.id, id, parse(variantInputSchema, body)); }
   @Put('products/:id/variants/:variantId/availability') @RequirePermissions(Permissions.CATALOG_UPDATE)

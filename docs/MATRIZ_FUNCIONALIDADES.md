@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **05/12/2026 — Adendo Draft PR #62:** POST de variante recebe UUID opcional e faz replay idempotente sob verificação de tenant, produto e conteúdo; clientes sem UUID mantêm compatibilidade. Build, testes gerais, verificação de documentação de ambiente e PostgreSQL 17.11 descartável aprovados; não requer migration nem alteração remota. Aguarda CI e revisão independente.
+
 > **05/12/2026 — MVP-17.1 publicado em DEV (`main@77515bfd`, `57/57` DEV, `34/34` homologado) + MVP-17.1.1 (`fix/mvp17d1.1-catalog-ux-polish`):** PR #61 integrada, Migration `#57` aplicada no DEV (`57/57`), frontends Vercel e Dokploy API (`AKT_26v0LdQfGV6voYosW`) publicados e homologados em `34/34`; refinamentos de UX no `merchant-web` (produto sem rascunho obrigatório, `ProductCombobox` + cards compactos em Itens do combo e fechamento automático pós-publicação) prontos para revisão/Draft PR sem alteração de banco ou API. Ver [MVP17D1_HOMOLOGACAO_CATALOGO_UX.md](MVP17D1_HOMOLOGACAO_CATALOGO_UX.md).
 
 > **Revisão corretiva PR #61 (04/12/2026):** migration #57 revisada para variabilidade comercial sem opcionais e mínimo válido com desconto fixo; compatibilidade defensiva de preços e fixture GoTrue corrigidas. SQL 0→57/56→57, build e testes locais aprovados. GoTrue, Branding, Checkout Matrix, Storefront legado e MVP-17 E2E aprovados; correção consolidada na mesma Draft PR #61, CI remota a conferir na PR. Banco remoto permanece 56/56. Ver relatório MVP17D1_HOMOLOGACAO_CATALOGO_UX.md.

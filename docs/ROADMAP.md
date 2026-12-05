@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **05/12/2026 — Adendo Draft PR #62:** criação de variantes usa idempotência por UUID primário já existente, compara tenant/produto/conteúdo e preserva clientes legados; build, testes gerais, verificação de documentação de ambiente e PostgreSQL 17.11 descartável aprovados. Sem migration ou alteração remota; aguarda CI e revisão independente.
+
 > **05/12/2026 — MVP-17.1 publicado em DEV (`main@77515bfd`, `57/57` DEV, `34/34` homologado) + MVP-17.1.1 (`fix/mvp17d1.1-catalog-ux-polish`):** refinamentos finais de UX do catálogo no `merchant-web` sem alteração de banco ou backend, pendentes de revisão/merge/deploy antes do MVP-17.2. Ver [MVP17D1_HOMOLOGACAO_CATALOGO_UX.md](MVP17D1_HOMOLOGACAO_CATALOGO_UX.md).
 
 > **Revisão corretiva PR #61 (04/12/2026):** migration #57 revisada para variabilidade comercial sem opcionais e mínimo válido com desconto fixo; compatibilidade defensiva de preços e fixture GoTrue corrigidas. SQL 0→57/56→57, build e testes locais aprovados. GoTrue, Branding, Checkout Matrix, Storefront legado e MVP-17 E2E aprovados; correção consolidada na mesma Draft PR #61, CI remota a conferir na PR. Banco remoto permanece 56/56. Ver relatório MVP17D1_HOMOLOGACAO_CATALOGO_UX.md.

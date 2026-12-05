@@ -5,16 +5,15 @@
  * não oferece idempotência para todas as operações dependentes, esta camada:
  *  - registra o progresso CONFIRMADO de cada etapa em um objeto mutável mantido pelo chamador;
  *  - nunca recria o que já foi confirmado (identificadores locais -> definitivos);
- *  - reconcilia respostas ambíguas com o estado autoritativo do servidor (leitura), nunca por nome;
- *  - falha fechado quando o estado autoritativo não permite provar o resultado de uma gravação;
+ *  - usa a identidade UUID da variante local para repetir com segurança criações ambíguas;
+ *  - mantém falhas explícitas quando uma identidade já está associada a conteúdo divergente;
  *  - mantém revisões (updated_at) separadas por entidade: produto, variante.
  *
- * Idempotência disponível nos contratos: POST /catalog/products aceita `id` (retorna o existente);
+ * Idempotência disponível nos contratos: POST /catalog/products e POST de variantes aceitam `id`
+ * (retornam o existente somente quando tenant, produto e conteúdo coincidem);
  * PUT de disponibilidade, de modo de venda, de produto e de variante são definições de estado com CAS;
- * a associação de complementos é reconciliada por listagem. O POST de variantes NÃO aceita
- * identificador: a única prova segura de que uma resposta perdida criou a variante é a diferença entre
- * a listagem autoritativa anterior e posterior à chamada (exatamente uma variante nova com os mesmos
- * atributos). Qualquer outro resultado interrompe a operação sem novas tentativas automáticas.
+ * a associação de complementos é reconciliada por listagem. A identidade é mantida na variante local,
+ * de modo que retries e chamadas concorrentes usem o mesmo UUID.
  */
 
 export type DesiredStatus = 'draft' | 'active' | 'inactive';
@@ -29,6 +28,7 @@ export type ApiFn = <T = unknown>(url: string, init?: ApiInit) => Promise<T>;
 
 export interface LocalVariant {
   id: string;
+  clientId?: string;
   name: string;
   sku?: string | null;
   priceCents: number;
@@ -66,7 +66,7 @@ export interface PersistProgress {
   variantIdMap: Record<string, string>;
   variantRevisions: Record<string, string>;
   variantFingerprints: Record<string, string>;
-  inFlightVariant: { localId: string; beforeIds: string[] } | null;
+  variantCreateIds: Record<string, string>;
   groupsAssociated: string[];
   availabilityApplied: Record<string, string>;
   blocked: string | null;
@@ -137,7 +137,7 @@ export function createProgress(
     variantIdMap: {},
     variantRevisions: {},
     variantFingerprints: {},
-    inFlightVariant: null,
+    variantCreateIds: {},
     groupsAssociated: [],
     availabilityApplied: {},
     blocked: null,
@@ -158,6 +158,13 @@ function serverMatchesLocal(s: ServerVariant, v: LocalVariant): boolean {
     s.position === v.position &&
     norm(s.sku) === norm(v.sku)
   );
+}
+function variantCreateId(p: PersistProgress, local: LocalVariant): string {
+  if (local.clientId) return local.clientId;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(local.id)) {
+    return local.id;
+  }
+  return (p.variantCreateIds[local.id] ??= globalThis.crypto.randomUUID());
 }
 
 async function tryGetProduct(api: ApiFn, id: string): Promise<ServerProduct | null> {
@@ -281,33 +288,6 @@ function adoptVariant(p: PersistProgress, localId: string, server: ServerVariant
   p.variantFingerprints[server.id] = variantFingerprint(local);
 }
 
-async function reconcileInFlightVariant(
-  p: PersistProgress,
-  api: ApiFn,
-  locals: Map<string, LocalVariant>,
-): Promise<void> {
-  const flight = p.inFlightVariant;
-  if (!flight) return;
-  const productId = requireProductId(p);
-  const now = await listVariants(api, productId);
-  const created = now.filter(v => !flight.beforeIds.includes(v.id));
-  if (created.length === 0) {
-    p.inFlightVariant = null;
-    return;
-  }
-  const local = locals.get(flight.localId);
-  const only = created[0];
-  if (created.length === 1 && only && local && serverMatchesLocal(only, local)) {
-    adoptVariant(p, flight.localId, only, local);
-    p.inFlightVariant = null;
-    return;
-  }
-  p.blocked =
-    'Não foi possível confirmar com segurança uma opção enviada ao servidor. O produto foi mantido como rascunho; ' +
-    'feche este formulário e reabra o produto na lista para conferir as opções antes de continuar.';
-  throw new PersistenceError(p.blocked, 'variants', true);
-}
-
 async function syncSingleMode(input: PersistInput, p: PersistProgress, api: ApiFn): Promise<void> {
   const productId = requireProductId(p);
   const price = input.singlePriceCents;
@@ -349,8 +329,6 @@ async function syncSingleMode(input: PersistInput, p: PersistProgress, api: ApiF
 
 async function syncOptions(input: PersistInput, p: PersistProgress, api: ApiFn): Promise<void> {
   const productId = requireProductId(p);
-  const locals = new Map(input.variants.map(v => [v.id, v] as const));
-  await reconcileInFlightVariant(p, api, locals);
   const ordered = [...input.variants].sort((a, b) => a.position - b.position);
   for (const local of ordered) {
     const serverId =
@@ -364,26 +342,21 @@ async function syncOptions(input: PersistInput, p: PersistProgress, api: ApiFn):
       position: local.position,
     };
     if (!serverId) {
-      const beforeIds = (await listVariants(api, productId)).map(v => v.id);
-      p.inFlightVariant = { localId: local.id, beforeIds };
+      const requestId = variantCreateId(p, local);
+      let created: ServerVariant;
       try {
-        const created = await api<ServerVariant>(`/catalog/products/${productId}/variants`, {
+        created = await api<ServerVariant>(`/catalog/products/${productId}/variants`, {
           method: 'POST',
-          body: JSON.stringify(body),
+          body: JSON.stringify({ ...body, id: requestId }),
         });
-        adoptVariant(p, local.id, created, local);
-        p.inFlightVariant = null;
       } catch (err) {
         if (isDefinitiveRejection(err)) throw err;
-        // Reconciliação com a listagem autoritativa. Se a própria listagem falhar, o marcador permanece
-        // e a próxima execução reconcilia antes de qualquer nova criação.
-        try {
-          await reconcileInFlightVariant(p, api, locals);
-        } catch (reconcileErr) {
-          if (reconcileErr instanceof PersistenceError) throw reconcileErr;
-        }
-        if (!p.variantIdMap[local.id]) throw err;
+        created = await api<ServerVariant>(`/catalog/products/${productId}/variants`, {
+          method: 'POST',
+          body: JSON.stringify({ ...body, id: requestId }),
+        });
       }
+      adoptVariant(p, local.id, created, local);
       continue;
     }
     if (p.variantFingerprints[serverId] === variantFingerprint(local)) continue;
