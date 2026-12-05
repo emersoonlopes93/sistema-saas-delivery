@@ -4,12 +4,15 @@ import * as React from 'react';
 import { Button, Card, CardContent, Input, Label, ModalForm } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
-import { ProductEditorModal } from '@/components/product-editor/product-editor-modal';
+import dynamic from 'next/dynamic';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantQuery } from '@/components/merchant-query-provider';
 import { slugify } from '@saas/utils';
 import { CatalogManagement } from './management';
 import { RemoteSelector } from './remote-selector';
 import { CategoriesList, GroupsList, PageHeading, ProductsList, type Category, type Product, type Group } from './catalog-lists';
+
+const ProductEditorModal = dynamic(() => import('@/components/product-editor/product-editor-modal').then(module => module.ProductEditorModal), { loading: () => <p role="status">Carregando editor...</p> });
 
 type List<T> = { items: T[]; total: number };
 type Variant = { id: string; name: string; availability: { available: boolean; price_override_cents: number | null } | null };
@@ -35,15 +38,10 @@ export function CatalogView({
   const isAssistedEdit = !!assistedEdit;
   const [managedProduct, setManagedProduct] = React.useState<Product | null>(null);
   const [managedGroup, setManagedGroup] = React.useState<Group | null>(null);
-  const [categoryResults, setCategoryResults] = React.useState<Category[]>([]);
-  const [categoryTotal, setCategoryTotal] = React.useState(0);
   const [categorySearch, setCategorySearch] = React.useState('');
   const [categoryActive, setCategoryActive] = React.useState('');
   const [categoryOffset, setCategoryOffset] = React.useState(0);
-  const [products, setProducts] = React.useState<Product[]>([]);
-  const [groups, setGroups] = React.useState<Group[]>([]);
   const [groupOffset, setGroupOffset] = React.useState(0);
-  const [groupTotal, setGroupTotal] = React.useState(0);
   const [kind, setKind] = React.useState<FormKind | null>(null);
   const [modalStore, setModalStore] = React.useState('');
   const [modalProductName, setModalProductName] = React.useState('');
@@ -73,7 +71,6 @@ export function CatalogView({
   const [active, setActive] = React.useState(true);
   const [description, setDescription] = React.useState('');
   const [position, setPosition] = React.useState(0);
-  const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const savingRef = React.useRef(false);
   const [error, setError] = React.useState('');
@@ -83,31 +80,26 @@ export function CatalogView({
   const [filterCategory, setFilterCategory] = React.useState('');
   const [filterAvailability, setFilterAvailability] = React.useState('');
   const [offset, setOffset] = React.useState(0);
-  const [productTotal, setProductTotal] = React.useState(0);
-  const [dataRevision, setDataRevision] = React.useState(0);
-  const [loadedStoreId, setLoadedStoreId] = React.useState('');
-  const requestId = React.useRef(0);
   React.useEffect(() => { const id = managedProduct ? 'product-management' : managedGroup ? 'group-management' : ''; if (id) document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [managedProduct, managedGroup]);
 
-  const load = React.useCallback(async () => {
-    const current = ++requestId.current; setError('');
-    try {
-      if (section === 'categories') {
-        const result = await apiClient<List<Category>>(`/catalog/categories?${new URLSearchParams({ limit: '20', offset: String(categoryOffset), ...(categorySearch ? { search: categorySearch } : {}), ...(categoryActive ? { active: categoryActive } : {}) })}`);
-        if (current === requestId.current) { setCategoryResults(result.items); setCategoryTotal(result.total); }
-      } else if (section === 'products') {
-        const result = await apiClient<List<Product>>(`/catalog/products?${new URLSearchParams({ limit: '20', offset: String(offset), ...(search ? { search } : {}), ...(filterStatus ? { status: filterStatus } : {}), ...(filterCategory ? { categoryId: filterCategory } : {}), ...(filterAvailability ? { availability: filterAvailability } : {}) })}`);
-        if (current === requestId.current) { setProducts(result.items); setProductTotal(result.total); }
-      } else {
-        const result = await apiClient<List<Group>>(`/catalog/modifier-groups?limit=20&offset=${groupOffset}`);
-        if (current === requestId.current) { setGroups(result.items); setGroupTotal(result.total); }
-      }
-      if (current === requestId.current) { setLoadedStoreId(storeId); setDataRevision(value => value + 1); }
-    } catch (err) { if (current === requestId.current) setError(err instanceof Error ? err.message : 'Falha ao carregar catálogo'); }
-    finally { if (current === requestId.current) setLoading(false); }
-  }, [section, search, filterStatus, filterCategory, filterAvailability, offset, categorySearch, categoryActive, categoryOffset, groupOffset, storeId]);
-  React.useEffect(() => { setLoading(true); setProducts([]); setCategoryResults([]); setGroups([]); setManagedProduct(null); setManagedGroup(null); }, [storeId]);
-  React.useEffect(() => { if (!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && storeId) void load(); }, [catalogEnabled, contextLoading, can, load, storeId]);
+  const endpoint = section === 'categories'
+    ? `/catalog/categories?${new URLSearchParams({ limit: '20', offset: String(categoryOffset), ...(categorySearch ? { search: categorySearch } : {}), ...(categoryActive ? { active: categoryActive } : {}) })}`
+    : section === 'products'
+      ? `/catalog/products?${new URLSearchParams({ limit: '20', offset: String(offset), ...(search ? { search } : {}), ...(filterStatus ? { status: filterStatus } : {}), ...(filterCategory ? { categoryId: filterCategory } : {}), ...(filterAvailability ? { availability: filterAvailability } : {}) })}`
+      : `/catalog/modifier-groups?limit=20&offset=${groupOffset}`;
+  const query = useMerchantQuery<List<Category | Product | Group>>(endpoint, !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId);
+  const categoryResults = section === 'categories' ? (query.data?.items ?? []) as Category[] : [];
+  const products = section === 'products' ? (query.data?.items ?? []) as Product[] : [];
+  const groups = section === 'modifiers' ? (query.data?.items ?? []) as Group[] : [];
+  const categoryTotal = query.data?.total ?? 0;
+  const productTotal = categoryTotal;
+  const groupTotal = categoryTotal;
+  const loading = query.isLoading;
+  const loadedStoreId = query.isSuccess ? storeId : '';
+  const dataRevision = query.dataUpdatedAt;
+  const load = async () => { await query.refetch(); };
+  React.useEffect(() => { if (query.error) setError(query.error.message); }, [query.error]);
+  React.useEffect(() => { setManagedProduct(null); setManagedGroup(null); }, [storeId]);
   React.useEffect(() => {
     if (kind !== 'availability' || !productId) { setVariants([]); return; }
     let current = true;
@@ -338,7 +330,7 @@ export function CatalogView({
       {(kind === 'variant' || kind === 'option') && <div><Label htmlFor="price" required>Preço em reais</Label><Input id="price" inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} placeholder="0,00" required /></div>}
       {kind === 'group' && <div className="grid grid-cols-2 gap-3">{[['Mínimo', min, setMin], ['Máximo', max, setMax], ['Unidades grátis', free, setFree], ['Máximo por opção', perOption, setPerOption]].map(([label, value, setter]) => <div key={label as string}><Label htmlFor={`group-${label}`}>{label as string}</Label><Input id={`group-${label}`} type="number" min="0" max="100" value={value as string} onChange={e => (setter as (value: string) => void)(e.target.value)} required /></div>)}</div>}
     </ModalForm>
-    {section === 'products' && storeId && (
+    {section === 'products' && storeId && productEditorModal.open && (
       <ProductEditorModal
         open={productEditorModal.open}
         onOpenChange={openState => {

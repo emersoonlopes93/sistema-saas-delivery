@@ -1,4 +1,5 @@
 import { getAccessToken } from './auth';
+import { getSessionContext, invalidateSessionContext, notifyDataChanged, sessionContextVersion } from './session-context';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
 
@@ -10,6 +11,29 @@ export interface RequestOptions extends RequestInit {
 }
 
 export async function apiClient<T>(
+  endpoint: string,
+  options: RequestOptions = {}
+): Promise<T> {
+  const browser = typeof window !== 'undefined';
+  const version = browser ? sessionContextVersion() : '';
+  const tenantId = options.tenantId ?? (browser ? localStorage.getItem('saas_tenant_id') ?? undefined : undefined);
+  const storeId = options.storeId ?? (browser ? localStorage.getItem('saas_store_id') ?? undefined : undefined);
+  try {
+    const result = await request<T>(endpoint, { ...options, tenantId, storeId });
+    if (browser && version !== sessionContextVersion()) throw new DOMException('Contexto alterado', 'AbortError');
+    if ((options.method || 'GET').toUpperCase() !== 'GET') notifyDataChanged(endpoint);
+    return result;
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (browser && (status === 401 || status === 403)) {
+      invalidateSessionContext();
+      window.dispatchEvent(new Event('pedehub:access-denied'));
+    }
+    throw error;
+  }
+}
+
+async function request<T>(
   endpoint: string,
   options: RequestOptions = {}
 ): Promise<T> {
@@ -25,10 +49,8 @@ export async function apiClient<T>(
   // Assisted access is independent of the merchant's Supabase Auth session.
   // Never forward a browser-supplied tenant id, store id or privileged token.
   if (typeof window !== 'undefined') {
-    const assisted = await fetch('/api/assistance/context', {
-      method: 'GET', credentials: 'same-origin', cache: 'no-store',
-    });
-    if (assisted.status === 200) {
+    const session = await getSessionContext();
+    if (session.mode === 'read') {
       if ((rest.method || 'GET').toUpperCase() !== 'GET') {
         const denied = new Error('Modo assistido: alterações são proibidas.') as Error & { status?: number };
         denied.status = 403;
@@ -48,16 +70,7 @@ export async function apiClient<T>(
       }
       return data as T;
     }
-    if (assisted.status !== 204) {
-      const error = new Error('Sessão assistida expirada ou indisponível. Saia do acesso e inicie novamente.') as Error & { status?: number };
-      error.status = assisted.status;
-      throw error;
-    }
-
-    const editCtx = await fetch('/api/assistance/edit-context', {
-      method: 'GET', credentials: 'same-origin', cache: 'no-store',
-    });
-    if (editCtx.status === 200) {
+    if (session.mode === 'edit') {
       const method = (rest.method || 'GET').toUpperCase();
       if (method === 'GET') {
         const response = await fetch(
@@ -142,11 +155,6 @@ export async function apiClient<T>(
       const denied = new Error('Modo de edição assistida: operação fora do escopo autorizado.') as Error & { status?: number };
       denied.status = 403;
       throw denied;
-    }
-    if (editCtx.status !== 204) {
-      const error = new Error('Sessão de edição assistida expirada ou indisponível. Saia da edição e inicie novamente.') as Error & { status?: number };
-      error.status = editCtx.status;
-      throw error;
     }
   }
 

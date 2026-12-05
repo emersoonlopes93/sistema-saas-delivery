@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **05/12/2026 — MVP-17.1.2 implementado e validado localmente:** branch `feat/mvp17.1.2-performance` sobre `main@198391f`; contexto compartilhado, TanStack Query em memória e isolado, catálogo/dashboard, polling operacional preservado, prefetch por intenção e Server-Timing. Build, 463 testes API, nove testes novos de sessão/cache e E2E PostgreSQL 17.11 aprovados. Ensaio sintético de produção: revisita p50 66–67 ms e p95 82–112 ms; produtos frio 126→42 chamadas. Sem migration, merge, deploy, alteração remota de variáveis ou cutover. Evidências e limitações em [MVP17D1_2_PERFORMANCE.md](MVP17D1_2_PERFORMANCE.md). Draft PR/CI vinculadas na entrega; validação definitiva Self-Hosted após INFRA-DEV-01/PR #63 e autorização de publicação. MVP-17.2 não iniciado.
+
 > **05/12/2026 — Adendo Draft PR #62:** criação de variantes usa idempotência por UUID primário já existente, compara tenant/produto/conteúdo e preserva clientes legados; build, testes gerais, verificação de documentação de ambiente e PostgreSQL 17.11 descartável aprovados. Sem migration ou alteração remota; aguarda CI e revisão independente.
 
 > **05/12/2026 — MVP-17.1 publicado em DEV (`main@77515bfd`, `57/57` DEV, `34/34` homologado) + MVP-17.1.1 (`fix/mvp17d1.1-catalog-ux-polish`):** refinamentos finais de UX do catálogo no `merchant-web` sem alteração de banco ou backend, pendentes de revisão/merge/deploy antes do MVP-17.2. Ver [MVP17D1_HOMOLOGACAO_CATALOGO_UX.md](MVP17D1_HOMOLOGACAO_CATALOGO_UX.md).

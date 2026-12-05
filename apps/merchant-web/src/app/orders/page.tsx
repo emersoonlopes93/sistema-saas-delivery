@@ -27,6 +27,7 @@ import { Permissions } from '@saas/permissions';
 import type { DeliveryDriverSummary, OrderOperationalStatus } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantFetch } from '@/components/merchant-query-provider';
 import { PageHeader } from '@/components/page-header';
 import {
   DEFAULT_ORDER_CENTER_PREFERENCES,
@@ -257,6 +258,7 @@ export default function OrdersPage() {
     void loadStoreDrivers();
   }, [loadStoreDrivers]);
 
+  const fetchQuery = useMerchantFetch();
   const loadOrders = React.useCallback(
     async (silent = false) => {
       if (!tenantId || !storeId || !canViewOrders) {
@@ -290,7 +292,7 @@ export default function OrdersPage() {
               ...(appliedSearch ? { search: appliedSearch } : {}),
             }).toString();
 
-          const activeRequest = apiClient<{ items: OrderRecord[]; total: number }>(
+          const activeRequest = fetchQuery<{ items: OrderRecord[]; total: number }>(
             `/orders?${buildQuery({ active: 'true', limit: '100', offset: '0' })}`,
             { tenantId, storeId, signal: controller.signal },
           );
@@ -298,11 +300,11 @@ export default function OrdersPage() {
           if (showClosed) {
             const [activeData, deliveredData, canceledData] = await Promise.all([
               activeRequest,
-              apiClient<{ items: OrderRecord[]; total: number }>(
+              fetchQuery<{ items: OrderRecord[]; total: number }>(
                 `/orders?${buildQuery({ status: 'delivered', limit: '10', offset: '0' })}`,
                 { tenantId, storeId, signal: controller.signal },
               ),
-              apiClient<{ items: OrderRecord[]; total: number }>(
+              fetchQuery<{ items: OrderRecord[]; total: number }>(
                 `/orders?${buildQuery({ status: 'canceled', limit: '10', offset: '0' })}`,
                 { tenantId, storeId, signal: controller.signal },
               ),
@@ -326,7 +328,7 @@ export default function OrdersPage() {
             ...(fulfillmentFilter ? { fulfillment: fulfillmentFilter } : {}),
             ...(appliedSearch ? { search: appliedSearch } : {}),
           });
-          const data = await apiClient<{ items: OrderRecord[]; total: number }>(
+          const data = await fetchQuery<{ items: OrderRecord[]; total: number }>(
             `/orders?${query}`,
             { tenantId, storeId, signal: controller.signal },
           );
@@ -391,6 +393,7 @@ export default function OrdersPage() {
       }
     },
     [
+      fetchQuery,
       tenantId,
       storeId,
       canViewOrders,

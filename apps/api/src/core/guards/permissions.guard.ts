@@ -1,3 +1,4 @@
+import { measureSync } from '../observability/server-timing.js';
 import {
   Injectable,
   CanActivate,
@@ -17,32 +18,34 @@ export class PermissionsGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
   canActivate(context: ExecutionContext): boolean {
-    const requiredPermissions = this.reflector.getAllAndOverride<PermissionCode[]>(
-      PERMISSIONS_KEY,
-      [context.getHandler(), context.getClass()]
-    );
-
-    if (!requiredPermissions || requiredPermissions.length === 0) {
-      return true;
-    }
-
-    const request = context.switchToHttp().getRequest();
-    const tenant = request.tenant;
-
-    if (!tenant || !tenant.role) {
-      throw new ForbiddenException('Perfil/Papel não identificado no contexto do Tenant');
-    }
-
-    const hasAll = requiredPermissions.every((perm) =>
-      hasPermission(tenant.role, perm)
-    );
-
-    if (!hasAll) {
-      throw new ForbiddenException(
-        `Permissão insuficiente. Requer: ${requiredPermissions.join(', ')}`
+    return measureSync('guard.permissions', () => {
+      const requiredPermissions = this.reflector.getAllAndOverride<PermissionCode[]>(
+        PERMISSIONS_KEY,
+        [context.getHandler(), context.getClass()]
       );
-    }
 
-    return true;
+      if (!requiredPermissions || requiredPermissions.length === 0) {
+        return true;
+      }
+
+      const request = context.switchToHttp().getRequest();
+      const tenant = request.tenant;
+
+      if (!tenant || !tenant.role) {
+        throw new ForbiddenException('Perfil/Papel não identificado no contexto do Tenant');
+      }
+
+      const hasAll = requiredPermissions.every((perm) =>
+        hasPermission(tenant.role, perm)
+      );
+
+      if (!hasAll) {
+        throw new ForbiddenException(
+          `Permissão insuficiente. Requer: ${requiredPermissions.join(', ')}`
+        );
+      }
+
+      return true;
+    });
   }
 }

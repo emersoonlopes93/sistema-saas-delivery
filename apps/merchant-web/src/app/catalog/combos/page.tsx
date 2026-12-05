@@ -7,8 +7,11 @@ import { Permissions } from '@saas/permissions';
 import { Button, Input, Label, ModalForm } from '@saas/ui';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
-import { ComboEditorModal } from '@/components/catalog/combo-editor-modal';
+import dynamic from 'next/dynamic';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantQuery } from '@/components/merchant-query-provider';
+
+const ComboEditorModal = dynamic(() => import('@/components/catalog/combo-editor-modal').then(module => module.ComboEditorModal), { loading: () => <p role="status">Carregando editor...</p> });
 
 interface ComboListItem {
   productId: string;
@@ -38,16 +41,11 @@ export default function CombosPage() {
   const { storeId, stores, catalogEnabled, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
   const activeStore = stores.find((s) => s.id === storeId);
 
-  const [items, setItems] = React.useState<ComboListItem[]>([]);
-  const [total, setTotal] = React.useState(0);
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('');
   const [offset, setOffset] = React.useState(0);
-  const [loading, setLoading] = React.useState(true);
-  const [loadedStoreId, setLoadedStoreId] = React.useState('');
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
-  const reqSeq = React.useRef(0);
 
   const [editorModal, setEditorModal] = React.useState<{ open: boolean; productId?: string }>({ open: false });
   const [storeConfigModal, setStoreConfigModal] = React.useState<ComboListItem | null>(null);
@@ -60,38 +58,14 @@ export default function CombosPage() {
   const canGlobal = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
   const canStore = can(Permissions.CATALOG_STORE_COMMERCIAL_MANAGE);
 
-  const load = React.useCallback(async () => {
-    const seq = ++reqSeq.current;
-    setError('');
-    try {
-      const qs = new URLSearchParams({
-        limit: '20',
-        offset: String(offset),
-        ...(search ? { search } : {}),
-        ...(statusFilter ? { status: statusFilter } : {}),
-      });
-      const res = await apiClient<{ items: ComboListItem[]; total: number }>(`/catalog/combos?${qs}`);
-      if (seq !== reqSeq.current) return;
-      setItems(res.items ?? []);
-      setTotal(res.total ?? 0);
-      setLoadedStoreId(storeId);
-    } catch (err) {
-      if (seq === reqSeq.current) setError(err instanceof Error ? err.message : 'Não foi possível carregar os combos.');
-    } finally {
-      if (seq === reqSeq.current) setLoading(false);
-    }
-  }, [storeId, offset, search, statusFilter]);
-
-  React.useEffect(() => {
-    setLoading(true);
-    setItems([]);
-  }, [storeId]);
-
-  React.useEffect(() => {
-    if (!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && storeId) {
-      void load();
-    }
-  }, [contextLoading, catalogEnabled, can, storeId, load]);
+  const qs = new URLSearchParams({ limit: '20', offset: String(offset), ...(search ? { search } : {}), ...(statusFilter ? { status: statusFilter } : {}) });
+  const query = useMerchantQuery<{ items: ComboListItem[]; total: number }>(`/catalog/combos?${qs}`, !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId);
+  const items = query.data?.items ?? [];
+  const total = query.data?.total ?? 0;
+  const loading = query.isLoading;
+  const loadedStoreId = query.isSuccess ? storeId : '';
+  const load = async () => { await query.refetch(); };
+  React.useEffect(() => { if (query.error) setError(query.error.message); }, [query.error]);
 
   async function saveStoreConfig(e: React.FormEvent) {
     e.preventDefault();
@@ -299,7 +273,7 @@ export default function CombosPage() {
         </section>
       )}
 
-      {storeId && (
+      {storeId && editorModal.open && (
         <ComboEditorModal
           open={editorModal.open}
           onOpenChange={(next) => { if (!next) setEditorModal({ open: false }); }}

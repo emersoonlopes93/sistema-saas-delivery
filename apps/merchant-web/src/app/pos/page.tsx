@@ -49,6 +49,7 @@ import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantFetch } from '@/components/merchant-query-provider';
 
 const formatCentsBRL = (cents: number) => formatCurrencyBRL(cents / 100);
 
@@ -199,6 +200,7 @@ export default function PosPage() {
   const saleIdempotencyKeyRef = React.useRef<string>('');
   const salePayloadSignatureRef = React.useRef<string>('');
 
+  const fetchQuery = useMerchantFetch();
   const loadCatalog = React.useCallback(async () => {
     if (!tenantId || !storeId || !posEnabled || !canAccessPos) {
       setLoading(false);
@@ -207,7 +209,7 @@ export default function PosPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await apiClient<PosCatalogResponse>('/pos/catalog', {
+      const data = await fetchQuery<PosCatalogResponse>('/pos/catalog', {
         tenantId,
         storeId,
       });
@@ -229,7 +231,7 @@ export default function PosPage() {
     } finally {
       setLoading(false);
     }
-  }, [tenantId, storeId, posEnabled, canAccessPos]);
+  }, [tenantId, storeId, posEnabled, canAccessPos, fetchQuery]);
 
   React.useEffect(() => {
     if (!shellLoading) {

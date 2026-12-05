@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { Logger } from '@nestjs/common';
 import { httpRequestDuration, httpRequestsTotal, normalizeRoute, webhooksReceivedTotal } from './metrics.js';
+import { getRequestContext } from './request-context.js';
 
 const SKIP_LOG_PATHS = new Set(['/api/health', '/api/health/live', '/api/health/ready']);
 const logger = new Logger('HttpAccess');
@@ -21,6 +22,14 @@ export function routeGroup(path: string): string {
  */
 export function httpObservabilityMiddleware(req: Request, res: Response, next: NextFunction): void {
   const started = process.hrtime.bigint();
+  const context = getRequestContext();
+  const writeHead = res.writeHead;
+  res.writeHead = function (this: Response, ...args: unknown[]) {
+    const timings = context?.timings ?? {};
+    const total = Number(process.hrtime.bigint() - started) / 1e6;
+    this.setHeader('Server-Timing', [...Object.entries(timings).map(([name, ms]) => `${name};dur=${ms.toFixed(1)}`), `app;dur=${total.toFixed(1)}`].join(', '));
+    return Reflect.apply(writeHead, this, args) as Response;
+  };
   res.on('finish', () => {
     const seconds = Number(process.hrtime.bigint() - started) / 1e9;
     const rawPath = (req.originalUrl || req.url || '').split('?')[0] ?? '';
@@ -36,6 +45,7 @@ export function httpObservabilityMiddleware(req: Request, res: Response, next: N
       path: normalizeRoute(rawPath),
       status: res.statusCode,
       durationMs: Math.round(seconds * 1000),
+      timings: context?.timings,
       result: res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'rejected' : 'ok',
     };
     if (res.statusCode >= 500) logger.error('http_request', line);

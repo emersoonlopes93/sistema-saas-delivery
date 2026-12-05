@@ -50,6 +50,7 @@ import { generateQrCodeDataUrl, generateQrCodeSvg } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantFetch } from '@/components/merchant-query-provider';
 import {
   precheckBrandingImageClient,
   resizeAndCompressBrandingImage,
@@ -231,6 +232,7 @@ export default function StoreBrandingPage() {
     [],
   );
 
+  const fetchQuery = useMerchantFetch();
   const loadBranding = React.useCallback(async () => {
     if (!tenantId || !storeId || !canView) {
       setLoading(false);
@@ -241,7 +243,7 @@ export default function StoreBrandingPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiClient<BrandingApiResponse>(`/stores/${storeId}/branding`, {
+      const res = await fetchQuery<BrandingApiResponse>(`/stores/${storeId}/branding`, {
         tenantId,
         storeId,
       });
@@ -255,7 +257,7 @@ export default function StoreBrandingPage() {
         setLoading(false);
       }
     }
-  }, [tenantId, storeId, canView, applyIdentity]);
+  }, [tenantId, storeId, canView, applyIdentity, fetchQuery]);
 
   React.useEffect(() => {
     void loadBranding();

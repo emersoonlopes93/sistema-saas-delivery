@@ -1,3 +1,4 @@
+import { measuredSupabaseFetch } from '../observability/server-timing.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
@@ -16,12 +17,14 @@ export class SupabaseService {
 
     if (supabaseUrl && supabaseKey) {
       this.anonClient = createClient(supabaseUrl, supabaseKey, {
+        global: { fetch: measuredSupabaseFetch },
         auth: { persistSession: false },
       });
     }
 
     if (supabaseUrl && serviceRoleKey) {
       this.adminClient = createClient(supabaseUrl, serviceRoleKey, {
+        global: { fetch: measuredSupabaseFetch },
         auth: { persistSession: false, autoRefreshToken: false },
       });
     }
@@ -66,6 +69,7 @@ export class SupabaseService {
     }
 
     return createClient(supabaseUrl, supabaseKey, {
+        global: { fetch: measuredSupabaseFetch },
       auth: {
         persistSession: false,
         autoRefreshToken: false,
@@ -87,6 +91,7 @@ export class SupabaseService {
 
     return createClient(supabaseUrl, supabaseKey, {
       global: {
+        fetch: measuredSupabaseFetch,
         headers: {
           Authorization: `Bearer ${accessToken}`,
         },

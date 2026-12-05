@@ -1,3 +1,5 @@
+import { performance, monitorEventLoopDelay } from 'node:perf_hooks';
+
 /**
  * Dependency-free in-process metrics with Prometheus text exposition.
  * Cardinality is bounded per metric: once MAX_SERIES is reached, new label sets
@@ -73,6 +75,8 @@ export const webPushSubscriptionsTotal = new Counter('pedehub_web_push_subscript
 export const webPushDeliveriesTotal = new Counter('pedehub_web_push_deliveries_total', 'Web Push delivery attempts by outcome');
 
 const bootTime = Date.now();
+const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
+eventLoopDelay.enable();
 let extraGauges: Array<() => Record<string, number>> = [];
 
 /** Registers a callback producing named gauges (queue depth, backlog, etc.). */
@@ -82,11 +86,16 @@ export function registerGaugeProvider(provider: () => Record<string, number>): v
 
 export function renderMetrics(): string {
   const mem = process.memoryUsage();
+  const cpu = process.cpuUsage();
   const gauges: Record<string, number> = {
     pedehub_process_uptime_seconds: Math.round((Date.now() - bootTime) / 1000),
     pedehub_process_resident_memory_bytes: mem.rss,
     pedehub_process_heap_used_bytes: mem.heapUsed,
     pedehub_process_heap_total_bytes: mem.heapTotal,
+    pedehub_process_cpu_user_seconds: cpu.user / 1e6,
+    pedehub_process_cpu_system_seconds: cpu.system / 1e6,
+    pedehub_event_loop_utilization_ratio: performance.eventLoopUtilization().utilization,
+    pedehub_event_loop_delay_p95_seconds: eventLoopDelay.count > 0 ? eventLoopDelay.percentile(95) / 1e9 : 0,
   };
   for (const provider of extraGauges) {
     try {

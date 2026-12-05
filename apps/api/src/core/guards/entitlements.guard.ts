@@ -1,3 +1,4 @@
+import { measure } from '../observability/server-timing.js';
 import {
   Injectable,
   CanActivate,
@@ -27,36 +28,38 @@ export class EntitlementsGuard implements CanActivate {
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const rawRequired = this.reflector.getAllAndOverride<ModuleKey | ModuleKey[]>(
-      MODULE_KEY,
-      [context.getHandler(), context.getClass()],
-    );
+    return measure('guard.entitlements', async () => {
+      const rawRequired = this.reflector.getAllAndOverride<ModuleKey | ModuleKey[]>(
+        MODULE_KEY,
+        [context.getHandler(), context.getClass()],
+      );
 
-    const requiredModules: ModuleKey[] = Array.isArray(rawRequired)
-      ? rawRequired
-      : rawRequired
-        ? [rawRequired]
-        : [];
+      const requiredModules: ModuleKey[] = Array.isArray(rawRequired)
+        ? rawRequired
+        : rawRequired
+          ? [rawRequired]
+          : [];
 
-    if (requiredModules.length === 0) {
-      return true;
-    }
-
-    const request = context.switchToHttp().getRequest();
-    const tenant = request.tenant;
-
-    if (!tenant) {
-      throw new ForbiddenException('Contexto de Tenant ausente para validação de módulo');
-    }
-
-    const res = await this.entitlementsService.checkTenantModules(tenant.id, requiredModules);
-    if (!res.ok) {
-      if (res.reason === 'transient_error') {
-        throw new ServiceUnavailableException(res.message);
+      if (requiredModules.length === 0) {
+        return true;
       }
-      throw new ForbiddenException(res.message);
-    }
 
-    return true;
+      const request = context.switchToHttp().getRequest();
+      const tenant = request.tenant;
+
+      if (!tenant) {
+        throw new ForbiddenException('Contexto de Tenant ausente para validação de módulo');
+      }
+
+      const res = await this.entitlementsService.checkTenantModules(tenant.id, requiredModules);
+      if (!res.ok) {
+        if (res.reason === 'transient_error') {
+          throw new ServiceUnavailableException(res.message);
+        }
+        throw new ForbiddenException(res.message);
+      }
+
+      return true;
+    });
   }
 }

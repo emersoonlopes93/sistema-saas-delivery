@@ -80,6 +80,19 @@ jobs:
       - name: Install browser for reconciliation and storefront regressions
         run: pnpm exec playwright install --with-deps chromium
 
+      - name: Measure merchant navigation on a production build with synthetic HTTP fixtures
+        run: node scripts/performance-navigation.cjs ci
+        env:
+          PERF_SAMPLES: '3'
+
+      - name: Upload synthetic navigation measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: merchant-performance
+          path: docs/evidence/mvp17.1.2/ci.json
+          if-no-files-found: ignore
+
       - name: Verify reconciliation background refresh in browser
         run: node scripts/h6-ui-test.cjs
 

@@ -1,3 +1,4 @@
+import { measure } from '../observability/server-timing.js';
 import {
   Injectable,
   CanActivate,
@@ -26,40 +27,42 @@ export class AuthGuard implements CanActivate {
   constructor(private readonly supabaseService: SupabaseService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest();
-    const authHeader = request.headers.authorization;
+    return measure('guard.auth', async () => {
+      const request = context.switchToHttp().getRequest();
+      const authHeader = request.headers.authorization;
 
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      throw new UnauthorizedException('Token de autenticação ausente ou inválido');
-    }
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        throw new UnauthorizedException('Token de autenticação ausente ou inválido');
+      }
 
-    const token = authHeader.split(' ')[1];
-    if (!token) {
-      throw new UnauthorizedException('Token de autenticação não fornecido');
-    }
+      const token = authHeader.split(' ')[1];
+      if (!token) {
+        throw new UnauthorizedException('Token de autenticação não fornecido');
+      }
 
-    const user = await this.supabaseService.validateUserToken(token);
-    if (!user) {
-      throw new UnauthorizedException('Sessão expirada ou usuário não autenticado');
-    }
+      const user = await measure('auth.get_user', () => this.supabaseService.validateUserToken(token));
+      if (!user) {
+        throw new UnauthorizedException('Sessão expirada ou usuário não autenticado');
+      }
 
-    // Garante separação estrita no servidor: contas de consumidor não acessam rotas operacionais.
-    const admin = this.supabaseService.getAdminClient();
-    const { data: eligible, error: eligErr } = await admin.rpc('is_operational_user_eligible', {
-      p_auth_user_id: user.id,
+      // Garante separação estrita no servidor: contas de consumidor não acessam rotas operacionais.
+      const admin = this.supabaseService.getAdminClient();
+      const { data: eligible, error: eligErr } = await measure('auth.eligibility', () => admin.rpc('is_operational_user_eligible', {
+        p_auth_user_id: user.id,
+      }));
+      if (eligErr || eligible !== true) {
+        throw new ForbiddenException('Identidade não autorizada para operação administrativa');
+      }
+
+      request.user = {
+        id: user.id,
+        email: user.email,
+        accessToken: token,
+        sessionId: extractValidatedSessionIdFromJwt(token),
+        userMetadata: user.user_metadata,
+      };
+
+      return true;
     });
-    if (eligErr || eligible !== true) {
-      throw new ForbiddenException('Identidade não autorizada para operação administrativa');
-    }
-
-    request.user = {
-      id: user.id,
-      email: user.email,
-      accessToken: token,
-      sessionId: extractValidatedSessionIdFromJwt(token),
-      userMetadata: user.user_metadata,
-    };
-
-    return true;
   }
 }

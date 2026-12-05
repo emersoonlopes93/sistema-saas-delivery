@@ -1,5 +1,7 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
+> **05/12/2026 — MVP-17.1.2:** configuração preparada da API: `NODE_ENV=production`, `APP_ENV=dev`, preservando o pin/guard do Supabase e as flags financeiras existentes. Exige allowlist explícita `CORS_ORIGINS`; HSTS, trust proxy e logs de produção precisam ser verificados no gate de publicação. Nenhuma variável remota foi alterada. O conector Dokploy confirmou Dockerfile/limites configurados, mas não expôs o ambiente efetivo do container. Cache administrativo novo é somente em memória, sem nova variável pública. Ver [diagnóstico e runbook](MVP17D1_2_PERFORMANCE.md).
+
 > **Última atualização documental:** 22/11/2026 (`main@785ac3a5` + ativação controlada do painel MVP-13C na Vercel)
 > **Regra permanente de desenvolvimento:** toda funcionalidade nova ou modificada deve manter os arquivos `.env.example` do serviço correspondente e `docs/AMBIENTE_E_VARIAVEIS.md` sincronizados com o código (novas variáveis, renomeações ou remoções). Use `node scripts/check-env-docs.cjs` para validar consistência automaticamente.
 > **Regra de segurança:** nunca colocar segredos em variáveis `NEXT_PUBLIC_*`, nunca commitar arquivos `.env` reais e nunca habilitar flags de integração/pagamento sem homologação prévia.

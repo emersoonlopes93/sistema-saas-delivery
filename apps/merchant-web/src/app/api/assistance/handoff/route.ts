@@ -45,6 +45,8 @@ export async function POST(request: NextRequest) {
       ...ASSISTANCE_COOKIE_OPTIONS,
       expires: new Date(payload.expiresAt),
     });
+    // Public nonce invalidates in-memory routing/cache in every tab; never authorizes access.
+    response.cookies.set('pedehub_context_epoch', 'read:' + crypto.randomUUID(), { path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
     return response;
   } catch {
     return NextResponse.json({ message: 'Gateway assistido indisponível.' }, { status: 503, headers: noStoreHeaders() });

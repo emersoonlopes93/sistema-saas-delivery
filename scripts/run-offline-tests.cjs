@@ -78,6 +78,7 @@ function main() {
       resolve(__dirname, 'backup-manifest.test.cjs'),
       resolve(__dirname, 'security-headers-sync.test.cjs'),
       resolve(__dirname, 'run-offline-tests.test.cjs'),
+      resolve(__dirname, 'merchant-performance.test.cjs'),
     ],
     { stdio: 'inherit' },
   );
