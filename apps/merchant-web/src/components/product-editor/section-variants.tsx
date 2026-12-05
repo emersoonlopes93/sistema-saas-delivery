@@ -146,7 +146,7 @@ export function SectionVariants({
           const res = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${productId}/variants`, {
             method: 'POST',
             body: JSON.stringify({
-              id: clientId,
+              ...(isAssistedEdit ? {} : { id: clientId }),
               name: formName.trim(),
               sku: formSku.trim() || null,
               price_cents: priceCents,
