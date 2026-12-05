@@ -16,6 +16,7 @@ export interface VariantItem {
   position: number;
   updatedAt?: string;
   isNew?: boolean;
+  clientId?: string;
 }
 
 export interface SectionVariantsProps {
@@ -27,6 +28,9 @@ export interface SectionVariantsProps {
   onProductSaved?: (updatedAt: string) => void;
   onBusyChange?: (busy: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  localMode?: 'single' | 'options';
+  localSinglePrice?: string;
+  onLocalSalesModeChange?: (mode: 'single' | 'options', price: string) => void;
 }
 
 export function SectionVariants({
@@ -38,8 +42,11 @@ export function SectionVariants({
   onProductSaved,
   onBusyChange,
   onDirtyChange,
+  localMode,
+  localSinglePrice,
+  onLocalSalesModeChange,
 }: SectionVariantsProps) {
-  const [singlePrice, setSinglePrice] = React.useState(false);
+  const [singlePrice, setSinglePrice] = React.useState(!productId && (localMode ?? 'single') === 'single');
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
 
@@ -49,13 +56,17 @@ export function SectionVariants({
   const [formActive, setFormActive] = React.useState(true);
   const [modalError, setModalError] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  const [pendingVariantId, setPendingVariantId] = React.useState('');
 
   function openAddModal() {
+    if (!pendingVariantId) {
+      setPendingVariantId(crypto.randomUUID());
+      setFormName(variants.length === 0 ? 'Padrão' : '');
+      setFormSku('');
+      setFormPrice('');
+      setFormActive(true);
+    }
     setEditingIndex(null);
-    setFormName(variants.length === 0 ? 'Padrão' : '');
-    setFormSku('');
-    setFormPrice('');
-    setFormActive(true);
     setModalError('');
     setModalOpen(true);
   }
@@ -114,6 +125,7 @@ export function SectionVariants({
         const nextVariants = [...variants];
         nextVariants[editingIndex] = {
           id: current.id,
+          clientId: current.clientId,
           position: current.position,
           isNew: current.isNew,
           name: formName.trim(),
@@ -125,14 +137,17 @@ export function SectionVariants({
         onVariantsChange(nextVariants);
       } else {
         // Adding new variant
-        let newId = `temp-${Date.now()}`;
+        const clientId = pendingVariantId || crypto.randomUUID();
+        let newId = `temp-${clientId}`;
         let isNew = true;
         let newUpdatedAt: string | undefined;
 
         if (productId) {
           const res = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${productId}/variants`, {
             method: 'POST',
+            headers: isAssistedEdit ? { 'x-idempotency-key': clientId } : undefined,
             body: JSON.stringify({
+              ...(isAssistedEdit ? {} : { id: clientId }),
               name: formName.trim(),
               sku: formSku.trim() || null,
               price_cents: priceCents,
@@ -156,10 +171,12 @@ export function SectionVariants({
             position: variants.length,
             updatedAt: newUpdatedAt,
             isNew,
+            clientId,
           },
         ]);
       }
 
+      if (editingIndex === null) setPendingVariantId('');
       setModalOpen(false);
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Falha ao salvar variação');
@@ -197,6 +214,7 @@ export function SectionVariants({
     const next = [...variants];
     next[index] = {
       id: item.id,
+      clientId: item.clientId,
       name: item.name,
       sku: item.sku,
       priceCents: item.priceCents,
@@ -213,6 +231,7 @@ export function SectionVariants({
   return (
     <div className="space-y-6">
       {!isAssistedEdit && <SalesModeFields productId={productId} variants={variants} disabled={disabled} onBusyChange={onBusyChange} onDirtyChange={onDirtyChange}
+        localMode={localMode} localSinglePrice={localSinglePrice} onLocalChange={onLocalSalesModeChange}
         onModeChange={setSinglePrice} onSaved={ts => { onProductSaved?.(ts); }} />}
       <div hidden={singlePrice} className="space-y-4">
       {/* Header */}

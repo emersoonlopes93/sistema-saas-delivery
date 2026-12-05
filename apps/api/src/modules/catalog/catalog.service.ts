@@ -300,21 +300,74 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   async createVariant(
     tenantId: string,
     productId: string,
-    value: { name: string; sku?: string | null; price_cents: number; active: boolean; position: number },
+    value: { id?: string; name: string; sku?: string | null; price_cents: number; active: boolean; position: number },
   ) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (product.product_kind === 'combo') {
       throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
     }
     const normalizedSku = this.normalizeCatalogCode(value.sku);
-    if (normalizedSku) {
-      await this.assertUniqueVariantSku(tenantId, productId, normalizedSku);
-    }
-    return this.create('catalog_variants', tenantId, {
+    const insertValue = {
       ...value,
       product_id: productId,
       ...(value.sku !== undefined ? { sku: normalizedSku } : {}),
-    });
+    };
+    const matchesRequest = (existing: {
+      tenant_id: string;
+      product_id: string;
+      name: string;
+      sku: string | null;
+      price_cents: number;
+      active: boolean;
+      position: number;
+    }) =>
+      existing.tenant_id === tenantId &&
+      existing.product_id === productId &&
+      existing.name === value.name &&
+      (existing.sku ?? null) === (normalizedSku ?? null) &&
+      existing.price_cents === value.price_cents &&
+      existing.active === value.active &&
+      existing.position === value.position;
+
+    if (value.id) {
+      const { data: existing, error } = await this.db
+        .from('catalog_variants')
+        .select('*')
+        .eq('id', value.id)
+        .maybeSingle();
+      if (error) this.fail(error);
+      if (existing) {
+        if (matchesRequest(existing)) return existing;
+        throw new ConflictException('O identificador informado já pertence a outra solicitação de variação.');
+      }
+    }
+
+    if (normalizedSku) {
+      await this.assertUniqueVariantSku(tenantId, productId, normalizedSku, value.id);
+    }
+
+    if (!value.id) return this.create('catalog_variants', tenantId, insertValue);
+
+    const { data, error } = await this.db
+      .from('catalog_variants')
+      .insert({ ...insertValue, tenant_id: tenantId })
+      .select()
+      .single();
+    if (!error && data) return data;
+
+    if (error?.code === '23505') {
+      const { data: existing, error: lookupError } = await this.db
+        .from('catalog_variants')
+        .select('*')
+        .eq('id', value.id)
+        .maybeSingle();
+      if (lookupError) this.fail(lookupError);
+      if (existing) {
+        if (matchesRequest(existing)) return existing;
+        throw new ConflictException('O identificador informado já pertence a outra solicitação de variação.');
+      }
+    }
+    this.fail(error);
   }
   async updateVariant(
     tenantId: string,
