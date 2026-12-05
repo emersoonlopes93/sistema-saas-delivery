@@ -28,6 +28,7 @@ export interface SectionBasicsProps {
   expectedUpdatedAt?: string | null;
   onImageUploaded: (url: string, newUpdatedAt?: string) => void;
   onImageRemoved: (newUpdatedAt?: string) => void;
+  onImageFileSelected?: (file: File | null) => void;
   disabled?: boolean;
 }
 
@@ -47,6 +48,7 @@ export function SectionBasics({
   expectedUpdatedAt,
   onImageUploaded,
   onImageRemoved,
+  onImageFileSelected,
   disabled,
 }: SectionBasicsProps) {
   const [showCategoryModal, setShowCategoryModal] = React.useState(false);
@@ -59,9 +61,11 @@ export function SectionBasics({
     if (!file) return;
 
     if (!productId) {
-      // Local preview if product doesn't exist yet
+      // Local preview + preserve File for automatic upload on save
       const url = URL.createObjectURL(file);
+      onImageFileSelected?.(file);
       onImageUploaded(url);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
@@ -93,6 +97,7 @@ export function SectionBasics({
 
   async function handleRemoveImage() {
     if (!productId) {
+      onImageFileSelected?.(null);
       onImageRemoved();
       return;
     }

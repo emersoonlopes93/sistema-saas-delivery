@@ -307,7 +307,10 @@ export default function CombosPage() {
           storeName={activeStore?.name || 'Loja selecionada'}
           productId={editorModal.productId}
           canStoreOnly={canStore}
-          onSaved={load}
+          onSaved={(msg) => {
+            if (msg) setNotice(msg);
+            return load();
+          }}
         />
       )}
 

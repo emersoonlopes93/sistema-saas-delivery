@@ -16,6 +16,9 @@ export interface SectionReviewProps {
   checks: ReadinessCheckItem[];
   isPublishable: boolean;
   status: 'draft' | 'active' | 'inactive' | 'archived';
+  desiredStatus?: 'active' | 'draft' | 'inactive';
+  onDesiredStatusChange?: (status: 'active' | 'draft' | 'inactive') => void;
+  isNewProduct?: boolean;
   onSaveDraft: () => void;
   onPublish: () => void;
   savingDraft: boolean;
@@ -29,6 +32,9 @@ export function SectionReview({
   checks,
   isPublishable,
   status,
+  desiredStatus = 'active',
+  onDesiredStatusChange,
+  isNewProduct = false,
   onSaveDraft,
   onPublish,
   savingDraft,
@@ -155,15 +161,53 @@ export function SectionReview({
       {/* Summary and Publication Actions */}
       <div className="rounded-xl border border-border bg-muted/20 p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
+          <div className="space-y-2">
             <p className="text-sm font-bold text-foreground">
-              Situação atual: <span className="uppercase text-xs font-semibold text-primary">{status}</span>
+              {isNewProduct ? 'Publicação ao salvar' : <>Situação atual: <span className="uppercase text-xs font-semibold text-primary">{status}</span></>}
             </p>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              {status === 'active'
-                ? 'Este produto já está publicado no cardápio ativo.'
-                : 'Este produto ainda não está visível para os clientes.'}
+            <p className="text-xs text-muted-foreground">
+              {desiredStatus === 'active'
+                ? 'O produto ficará disponível no cardápio assim que você clicar em Salvar produto.'
+                : desiredStatus === 'inactive'
+                ? 'O produto permanecerá inativo e oculto do cardápio até ser reativado.'
+                : 'O produto será salvo como rascunho e não ficará visível para os clientes até ser publicado.'}
             </p>
+            {onDesiredStatusChange && (
+              <div className="flex flex-wrap gap-3 pt-1 text-xs">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="product-desired-status"
+                    checked={desiredStatus === 'active'}
+                    onChange={() => onDesiredStatusChange('active')}
+                    disabled={disabled || savingDraft || publishing}
+                  />
+                  <span>Publicar no cardápio (Ativo)</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="product-desired-status"
+                    checked={desiredStatus === 'draft'}
+                    onChange={() => onDesiredStatusChange('draft')}
+                    disabled={disabled || savingDraft || publishing}
+                  />
+                  <span>Manter como rascunho</span>
+                </label>
+                {status === 'inactive' && (
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="product-desired-status"
+                      checked={desiredStatus === 'inactive'}
+                      onChange={() => onDesiredStatusChange('inactive')}
+                      disabled={disabled || savingDraft || publishing}
+                    />
+                    <span>Manter inativo</span>
+                  </label>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -175,17 +219,17 @@ export function SectionReview({
               className="gap-2"
             >
               <Save className="h-4 w-4" />
-              {savingDraft ? 'Salvando...' : isDirty ? 'Salvar alterações' : 'Salvar como rascunho'}
+              {savingDraft ? 'Salvando...' : 'Salvar como rascunho'}
             </Button>
 
             <Button
               type="button"
               onClick={onPublish}
-              disabled={disabled || !isPublishable || isDirty || publishing || savingDraft}
+              disabled={disabled || (desiredStatus === 'active' && !isPublishable) || publishing || savingDraft}
               className="gap-2"
             >
               <Globe className="h-4 w-4" />
-              {publishing ? 'Publicando...' : 'Publicar produto'}
+              {publishing ? 'Salvando...' : 'Salvar produto'}
             </Button>
           </div>
         </div>

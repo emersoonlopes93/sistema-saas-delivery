@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowLeft, Check, ChevronRight, Eye, Globe, ListOrdered, Save, ShoppingBag, Store, Utensils } from 'lucide-react';
 import { Button } from '@saas/ui';
+import { parseBrlReaisToCents } from '@saas/utils';
 import { apiClient } from '@/lib/api-client';
 import { SectionBasics, type CategoryOption } from './section-basics';
 import { SectionVariants, type VariantItem } from './section-variants';
@@ -13,6 +14,12 @@ import { SectionAvailability, type StoreVariantAvailability } from './section-av
 import { SectionReview, type ReadinessCheckItem } from './section-review';
 import { CommercialPreview } from './commercial-preview';
 import { useProductDraft } from './use-product-draft';
+import {
+  createProgress,
+  persistProduct,
+  type PersistInput,
+  type PersistProgress,
+} from './product-persistence';
 
 export type StepId = 'basics' | 'variants' | 'modifiers' | 'availability' | 'review';
 
@@ -24,8 +31,8 @@ export interface ProductEditorProps {
   userId?: string;
   isAssistedEdit?: boolean;
   embeddedInModal?: boolean;
-  onRequestClose?: () => void;
-  onSaved?: () => void;
+  onRequestClose?: (skipDirty?: boolean) => void;
+  onSaved?: (message?: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
 }
@@ -57,7 +64,14 @@ export function ProductEditor({
   const [internalCode, setInternalCode] = React.useState('');
   const [categoryId, setCategoryId] = React.useState('');
   const [status, setStatus] = React.useState<'draft' | 'active' | 'inactive' | 'archived'>('draft');
+  const [desiredStatus, setDesiredStatus] = React.useState<'active' | 'draft' | 'inactive'>(
+    initialProductId && initialProductId !== 'new' ? 'draft' : 'active'
+  );
   const [imageUrl, setImageUrl] = React.useState<string | null>(null);
+  const [pendingImageFile, setPendingImageFile] = React.useState<File | null>(null);
+  const [localSalesMode, setLocalSalesMode] = React.useState<'single' | 'options'>('single');
+  const [localSinglePrice, setLocalSinglePrice] = React.useState('');
+  const persistedGroupsRef = React.useRef<Set<string>>(new Set());
 
   // Entities
   const [categories, setCategories] = React.useState<CategoryOption[]>([]);
@@ -96,6 +110,12 @@ export function ProductEditor({
       ? crypto.randomUUID()
       : ''
   );
+  const progressRef = React.useRef<PersistProgress>(createProgress(clientDraftIdRef.current));
+  const createdInSessionRef = React.useRef<boolean>(!(initialProductId && initialProductId !== 'new'));
+  const hydrationEpochRef = React.useRef<number>(0);
+  const userEditedRef = React.useRef<boolean>(false);
+  const getSavedDraftRef = React.useRef(getSavedDraft);
+  getSavedDraftRef.current = getSavedDraft;
   const lastUpdatedAtRef = React.useRef<string | null>(null);
   const [productUpdatedAt, setProductUpdatedAt] = React.useState<string | null>(null);
   const syncUpdatedAt = React.useCallback((ts?: string | null) => {
@@ -117,22 +137,26 @@ export function ProductEditor({
     return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [variantPriceDirty]);
 
-  // Load initial catalog data (categories, existing modifier groups)
-  const loadInitialData = React.useCallback(async () => {
+  // Hidratação inicial separada do identificador persistido (evita sobrescrever edições locais após o primeiro POST)
+  const loadInitialData = React.useCallback(async (targetId?: string, isCancelled?: () => boolean) => {
+    const epoch = ++hydrationEpochRef.current;
+    const stale = () => Boolean(isCancelled?.()) || hydrationEpochRef.current !== epoch;
     setLoading(true);
     setGlobalError('');
 
     try {
       // 1. Categories
       const catRes = await apiClient<{ items: CategoryOption[] }>('/catalog/categories?limit=100');
+      if (stale()) return;
       setCategories(catRes.items || []);
 
       // 2. All modifier groups for tenant
       const groupsRes = await apiClient<{ items: ModifierGroupSummary[] }>('/catalog/modifier-groups?limit=100');
+      if (stale()) return;
       setAllTenantGroups(groupsRes.items || []);
 
       // 3. If editing existing product, load product details, variants, groups, availability & image
-      if (currentProductId) {
+      if (targetId) {
         const prod = await apiClient<{
           id: string;
           name: string;
@@ -141,19 +165,32 @@ export function ProductEditor({
           category_id: string;
           status: 'draft' | 'active' | 'inactive' | 'archived';
           updated_at?: string;
-        }>(`/catalog/products/${currentProductId}`);
+        }>(`/catalog/products/${targetId}`);
+        if (stale()) return;
 
         setName(prod.name);
         setDescription(prod.description || '');
         setInternalCode(prod.internal_code || '');
         setCategoryId(prod.category_id);
         setStatus(prod.status);
+        setDesiredStatus(prod.status === 'active' ? 'active' : prod.status === 'inactive' ? 'inactive' : 'draft');
         syncUpdatedAt(prod.updated_at);
+        progressRef.current = createProgress(prod.id, {
+          productId: prod.id,
+          revision: prod.updated_at ?? null,
+          status: prod.status === 'archived' ? 'archived' : prod.status,
+          basics: {
+            name: prod.name,
+            categoryId: prod.category_id,
+            description: prod.description || '',
+            internalCode: prod.internal_code || '',
+          },
+        });
 
         // Image
         try {
-          const img = await apiClient<{ url: string | null }>(`/catalog/products/${currentProductId}/image`);
-          setImageUrl(img.url);
+          const img = await apiClient<{ url: string | null }>(`/catalog/products/${targetId}/image`);
+          if (!stale()) setImageUrl(img.url);
         } catch {
           // ignore image fetch error
         }
@@ -170,7 +207,8 @@ export function ProductEditor({
             updated_at?: string;
             availability?: { available: boolean; price_override_cents: number | null } | null;
           }[];
-        }>(`/catalog/products/${currentProductId}/variants?limit=100`);
+        }>(`/catalog/products/${targetId}/variants?limit=100`);
+        if (stale()) return;
 
         const mappedVariants: VariantItem[] = (vars.items || []).map(v => ({
           id: v.id,
@@ -196,8 +234,9 @@ export function ProductEditor({
 
         // Associated groups
         const prodGroups = await apiClient<{ items: { group_id: string; name: string }[] }>(
-          `/catalog/products/${currentProductId}/modifier-groups`
+          `/catalog/products/${targetId}/modifier-groups`
         );
+        if (stale()) return;
         const mappedGroups: ModifierGroupSummary[] = (prodGroups.items || []).map(pg => {
           const full = (groupsRes.items || []).find(g => g.id === pg.group_id);
           return (
@@ -213,31 +252,46 @@ export function ProductEditor({
           );
         });
         setAssociatedGroups(mappedGroups);
+        persistedGroupsRef.current = new Set(mappedGroups.map(g => g.id));
       } else {
-        // If new, check for local storage draft restoration
-        const local = getSavedDraft();
-        if (local) {
+        // If new, check for local storage draft restoration (never overwrite user edits)
+        const local = getSavedDraftRef.current();
+        if (local && !userEditedRef.current) {
           setName(local.name || '');
           setDescription(local.description || '');
           setInternalCode(local.internalCode || '');
           if (local.categoryId) setCategoryId(local.categoryId);
-          if (local.clientDraftId) clientDraftIdRef.current = local.clientDraftId;
+          if (local.clientDraftId) {
+            clientDraftIdRef.current = local.clientDraftId;
+            progressRef.current = createProgress(local.clientDraftId);
+          }
         }
       }
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'Falha ao carregar dados do produto');
+      if (!stale()) setGlobalError(err instanceof Error ? err.message : 'Falha ao carregar dados do produto');
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
-  }, [currentProductId, getSavedDraft]);
+  }, [syncUpdatedAt]);
 
   React.useEffect(() => {
-    void loadInitialData();
-  }, [loadInitialData]);
+    let active = true;
+    const targetId = initialProductId && initialProductId !== 'new' ? initialProductId : undefined;
+    createdInSessionRef.current = !targetId;
+    setCurrentProductId(targetId);
+    if (!targetId) {
+      progressRef.current = createProgress(clientDraftIdRef.current);
+    }
+    void loadInitialData(targetId, () => !active);
+    return () => {
+      active = false;
+    };
+  }, [initialProductId, loadInitialData]);
 
   // Track dirty changes to trigger autosave without stale closures
   const scheduleDraftBackup = React.useCallback(
     (overrides?: Partial<{ name: string; description: string; categoryId: string; internalCode: string }>) => {
+      userEditedRef.current = true;
       scheduleLocalBackup({
         name: overrides?.name !== undefined ? overrides.name : name,
         description: overrides?.description !== undefined ? overrides.description : description,
@@ -268,207 +322,257 @@ export function ProductEditor({
     }
   }, [activeStep, currentProductId, isDirty, fetchServerReadiness]);
 
-  // Ensure product is created in DB before navigating past Basics
-  async function ensureProductPersisted(): Promise<string | null> {
-    if (currentProductId) return currentProductId;
+  const handleLocalSalesModeChange = React.useCallback(
+    (mode: 'single' | 'options', priceStr: string) => {
+      setLocalSalesMode(mode);
+      setLocalSinglePrice(priceStr);
+      if (mode === 'single') {
+        const parsed = parseBrlReaisToCents(priceStr);
+        if (parsed.ok && parsed.cents != null) {
+          const cents = parsed.cents;
+          setVariants(prev => {
+            const existing = prev.find(v => v.id === 'temp-single');
+            return [
+              {
+                id: 'temp-single',
+                name: 'Padrão',
+                sku: existing?.sku ?? null,
+                priceCents: cents,
+                active: true,
+                position: 0,
+                isNew: true,
+              },
+            ];
+          });
+        } else {
+          setVariants([]);
+        }
+      } else {
+        setVariants(prev => prev.filter(v => v.id !== 'temp-single'));
+      }
+      scheduleLocalBackup({
+        name,
+        description,
+        categoryId,
+        internalCode,
+        clientDraftId: clientDraftIdRef.current,
+      });
+    },
+    [name, description, categoryId, internalCode, scheduleLocalBackup]
+  );
 
-    if (!name.trim()) {
-      setGlobalError('Informe o nome do produto na etapa Básicos antes de prosseguir.');
+  function syncUiFromProgress(p: PersistProgress) {
+    if (p.productId) {
+      setCurrentProductId(p.productId);
+      syncUpdatedAt(p.productRevision);
+      if (p.serverStatus) setStatus(p.serverStatus);
+    }
+    if (Object.keys(p.variantIdMap).length > 0) {
+      setVariants(prev => {
+        if (p.salesMode === 'single' && p.variantIdMap['temp-single'] && prev.some(v => v.id === 'temp-single')) {
+          const sid = p.variantIdMap['temp-single']!;
+          return prev.map(v =>
+            v.id === 'temp-single'
+              ? { ...v, id: sid, updatedAt: p.variantRevisions[sid] ?? v.updatedAt, isNew: false }
+              : v
+          );
+        }
+        return prev.map(v => {
+          const sid = p.variantIdMap[v.id];
+          if (!sid) return v;
+          return { ...v, id: sid, updatedAt: p.variantRevisions[sid] ?? v.updatedAt, isNew: false };
+        });
+      });
+      setAvailability(prev => {
+        const next = { ...prev };
+        for (const [localId, serverId] of Object.entries(p.variantIdMap)) {
+          const entry = next[localId];
+          if (entry && localId !== serverId) {
+            next[serverId] = { ...entry, variantId: serverId };
+            delete next[localId];
+          }
+        }
+        return next;
+      });
+    }
+    if (p.groupsAssociated.length > 0) {
+      persistedGroupsRef.current = new Set(p.groupsAssociated);
+    }
+  }
+
+  // Persiste produto e dependências de forma idempotente e recuperável
+  async function persistWithOrchestrator(
+    targetStatus: 'draft' | 'active' | 'inactive'
+  ): Promise<{ id: string; status: 'draft' | 'active' | 'inactive' | 'archived' } | null> {
+    if (!name.trim() || name.trim().length < 2) {
+      setGlobalError('Informe o nome do produto (mínimo 2 caracteres) antes de salvar.');
       setActiveStep('basics');
       return null;
     }
 
     if (!categoryId) {
-      setGlobalError('Selecione uma categoria na etapa Básicos antes de prosseguir.');
+      setGlobalError('Selecione uma categoria antes de salvar.');
       setActiveStep('basics');
       return null;
     }
 
-    setSavingDraft(true);
+    const parsedSingle =
+      localSalesMode === 'single' ? parseBrlReaisToCents(localSinglePrice) : { ok: false, cents: null };
+    if (createdInSessionRef.current && localSalesMode === 'single' && (!parsedSingle.ok || parsedSingle.cents == null)) {
+      setGlobalError('Informe um preço válido para o produto antes de salvar.');
+      setActiveStep('variants');
+      return null;
+    }
+
+    if (progressRef.current.running) {
+      return null;
+    }
+
+    const isPublishing = targetStatus === 'active';
+    setSavingDraft(!isPublishing);
+    setPublishing(isPublishing);
     markServerSaving();
     setGlobalError('');
 
+    const progress = progressRef.current;
+    // Se SectionBasics atualizou productRevision diretamente em edição existente, sincroniza antes de salvar.
+    if (!createdInSessionRef.current && lastUpdatedAtRef.current && progress.productId) {
+      progress.productRevision = lastUpdatedAtRef.current;
+    }
+
+    const input: PersistInput = {
+      basics: {
+        name: name.trim(),
+        categoryId,
+        description: description.trim(),
+        internalCode: internalCode.trim(),
+      },
+      salesMode: createdInSessionRef.current ? localSalesMode : 'options',
+      singlePriceCents: parsedSingle.ok ? parsedSingle.cents ?? null : null,
+      variants: variants.map(v => ({
+        id: v.id,
+        clientId: v.clientId,
+        name: v.name,
+        sku: v.sku ?? null,
+        priceCents: v.priceCents,
+        active: v.active,
+        position: v.position,
+        updatedAt: v.updatedAt ?? null,
+        isNew: v.isNew,
+      })),
+      groupIds: associatedGroups.map(g => g.id),
+      availability: Object.fromEntries(
+        Object.entries(availability).map(([k, v]) => [
+          k,
+          { available: v.available, priceOverrideCents: v.priceOverrideCents },
+        ])
+      ),
+      imageBlob: pendingImageFile,
+      desiredStatus: targetStatus,
+      deferDependencies: createdInSessionRef.current,
+    };
+
     try {
-      const created = await apiClient<{ id: string; updated_at?: string }>('/catalog/products', {
-        method: 'POST',
-        body: JSON.stringify({
-          id: clientDraftIdRef.current || undefined,
-          name: name.trim(),
-          category_id: categoryId,
-          description: description.trim() || null,
-          internal_code: internalCode.trim() || null,
-          status: status === 'active' ? 'active' : 'draft',
-          position: 0,
-        }),
-      });
-
-      setCurrentProductId(created.id);
-      syncUpdatedAt(created.updated_at);
-
-      // If user had local variants, persist them now
-      if (variants.length > 0) {
-        for (const v of variants) {
-          if (v.isNew || v.id.startsWith('temp-')) {
-            const added = await apiClient<{ id: string }>(`/catalog/products/${created.id}/variants`, {
-              method: 'POST',
-              body: JSON.stringify({
-                name: v.name,
-                sku: v.sku || null,
-                price_cents: v.priceCents,
-                active: v.active,
-                position: v.position,
-              }),
-            });
-            v.id = added.id;
-            delete v.isNew;
-          }
+      const result = await persistProduct(input, progress, apiClient);
+      syncUiFromProgress(progress);
+      if (pendingImageFile && progress.imageBlob === pendingImageFile) {
+        try {
+          const signed = await apiClient<{ url: string | null }>(`/catalog/products/${result.productId}/image`);
+          if (signed.url) setImageUrl(signed.url);
+        } catch {
+          // ignore signed preview refresh error
         }
+        setPendingImageFile(null);
       }
-
-      // If user had associated groups locally, persist them
-      if (associatedGroups.length > 0) {
-        for (const g of associatedGroups) {
-          await apiClient(`/catalog/products/${created.id}/modifier-groups/${g.id}`, {
-            method: 'POST',
-          });
-        }
-      }
-
+      setDesiredStatus(result.status === 'active' ? 'active' : result.status === 'inactive' ? 'inactive' : 'draft');
       markServerSynced();
-      setNotice('Rascunho criado e salvo no servidor.');
-      return created.id;
+      return { id: result.productId, status: result.status };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao iniciar rascunho do produto';
+      syncUiFromProgress(progress);
+      const msg = err instanceof Error ? err.message : 'Falha ao salvar produto';
       markServerFailed(msg);
       setGlobalError(msg);
       return null;
     } finally {
       setSavingDraft(false);
+      setPublishing(false);
     }
   }
 
-  // Step navigation
-  async function handleGoToStep(targetStep: StepId) {
-    if (variantPriceDirty && targetStep !== 'variants') { setGlobalError('Salve o preço ou confirme o modo de venda antes de continuar.'); return; }
-    if (targetStep !== 'basics' && !currentProductId) {
-      const id = await ensureProductPersisted();
-      if (!id) return;
+  // Step navigation livre sem exigir salvamento prévio de rascunho
+  function handleGoToStep(targetStep: StepId) {
+    if (variantPriceDirty && targetStep !== 'variants') {
+      setGlobalError('Salve o preço ou confirme o modo de venda antes de continuar.');
+      return;
     }
+    setGlobalError('');
     setActiveStep(targetStep);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  // Explicit Save Draft action
+  // Salvar opcionalmente como rascunho sem publicar
   async function handleSaveDraft() {
-    if (variantPriceDirty) { setGlobalError('Salve o preço ou confirme o modo de venda antes de continuar.'); setActiveStep('variants'); return; }
-    if (!name.trim()) {
-      setGlobalError('Informe o nome do produto para salvar o rascunho.');
-      setActiveStep('basics');
+    if (variantPriceDirty) {
+      setGlobalError('Salve o preço ou confirme o modo de venda antes de continuar.');
+      setActiveStep('variants');
       return;
     }
+    const persisted = await persistWithOrchestrator('draft');
+    if (!persisted) return;
 
-    if (!categoryId) {
-      setGlobalError('Selecione uma categoria para salvar o rascunho.');
-      setActiveStep('basics');
-      return;
-    }
-
-    setSavingDraft(true);
-    markServerSaving();
-    setGlobalError('');
-
-    try {
-      let savedId = currentProductId;
-      if (!savedId) {
-        savedId = (await ensureProductPersisted()) ?? undefined;
-        if (!savedId) return;
-      } else {
-        const updated = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${savedId}`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            name: name.trim(),
-            category_id: categoryId,
-            description: description.trim() || null,
-            internal_code: internalCode.trim() || null,
-            status: status === 'active' ? 'active' : 'draft',
-            position: 0,
-            expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
-          }),
-        });
-        syncUpdatedAt(updated.updated_at);
-      }
-
-      markServerSynced();
-      setNotice('Alterações salvas com sucesso no servidor.');
-      if (savedId) void fetchServerReadiness(savedId);
-      onSaved?.();
-      setTimeout(() => setNotice(''), 4000);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Falha ao salvar rascunho';
-      markServerFailed(msg);
-      setGlobalError(msg);
-    } finally {
-      setSavingDraft(false);
+    onDirtyChange?.(false);
+    setNotice('Rascunho salvo com sucesso.');
+    void fetchServerReadiness(persisted.id);
+    onSaved?.('Rascunho salvo com sucesso.');
+    if (embeddedInModal) {
+      onRequestClose?.(true);
     }
   }
 
-  // Atomic Publication action
-  async function handlePublish() {
-    if (variantPriceDirty) { setGlobalError('Salve o preço ou confirme o modo de venda antes de publicar.'); setActiveStep('variants'); return; }
-    let pid = currentProductId;
-    if (!pid) {
-      pid = (await ensureProductPersisted()) ?? undefined;
-      if (!pid) return;
+  // Fluxo principal: Salvar produto (respeitando status escolhido: ativo, rascunho ou inativo)
+  async function handleSaveProduct() {
+    if (variantPriceDirty) {
+      setGlobalError('Salve o preço ou confirme o modo de venda antes de salvar.');
+      setActiveStep('variants');
+      return;
+    }
+    const effectiveTargetStatus: 'draft' | 'active' | 'inactive' = isAssistedEdit
+      ? status === 'active'
+        ? 'active'
+        : status === 'inactive'
+        ? 'inactive'
+        : 'draft'
+      : desiredStatus;
+
+    if (effectiveTargetStatus === 'active' && !isAssistedEdit) {
+      const hasValidSingle =
+        createdInSessionRef.current &&
+        localSalesMode === 'single' &&
+        (() => {
+          const p = parseBrlReaisToCents(localSinglePrice);
+          return p.ok && p.cents != null;
+        })();
+      if (variants.filter(v => v.active).length === 0 && !hasValidSingle) {
+        setGlobalError('Defina o preço ou ao menos uma opção ativa antes de salvar como ativo.');
+        setActiveStep('variants');
+        return;
+      }
     }
 
-    setPublishing(true);
-    markServerSaving();
-    setGlobalError('');
+    const persisted = await persistWithOrchestrator(effectiveTargetStatus);
+    if (!persisted) return;
 
-    try {
-      // 1. Save latest basics with expectedUpdatedAt check
-      const saved = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${pid}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          name: name.trim(),
-          category_id: categoryId,
-          description: description.trim() || null,
-          internal_code: internalCode.trim() || null,
-          status: status, // Preserves active or draft status
-          position: 0,
-          expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
-        }),
-      });
-      syncUpdatedAt(saved.updated_at);
-
-      // 2. Call backend atomic publish endpoint with expectedUpdatedAt
-      await apiClient<{ status: string; message: string; updated_at?: string }>(
-        `/catalog/products/${pid}/publish`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            expectedUpdatedAt: lastUpdatedAtRef.current ?? undefined,
-          }),
-        }
-      );
-
-      setStatus('active');
-      markServerSynced();
-      setNotice('Produto publicado com sucesso no cardápio!');
-      onSaved?.();
-      if (embeddedInModal) {
-        setTimeout(() => {
-          onRequestClose?.();
-        }, 500);
-      } else {
-        setTimeout(() => {
-          router.push('/catalog/products');
-        }, 1500);
-      }
-    } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'Falha ao publicar produto');
-    } finally {
-      setPublishing(false);
+    onDirtyChange?.(false);
+    const successMsg =
+      persisted.status === 'active' && !isAssistedEdit
+        ? 'Produto salvo e publicado com sucesso no cardápio!'
+        : 'Produto salvo com sucesso!';
+    setNotice(successMsg);
+    onSaved?.(successMsg);
+    if (embeddedInModal) {
+      onRequestClose?.(true);
+    } else {
+      setTimeout(() => router.push('/catalog/products'), persisted.status === 'active' ? 1000 : 800);
     }
   }
 
@@ -678,7 +782,7 @@ export function ProductEditor({
                     : 'bg-muted text-muted-foreground'
                 }`}
               >
-                {status === 'active' ? 'Ativo' : 'Rascunho'}
+                {status === 'active' ? 'Ativo' : status === 'inactive' ? 'Inativo' : 'Rascunho'}
               </span>
               {hasCrossTabConflict && (
                 <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive">
@@ -702,6 +806,17 @@ export function ProductEditor({
         </div>
 
         <div className="flex items-center gap-2">
+          {embeddedInModal && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onRequestClose?.()}
+              disabled={savingDraft || publishing}
+            >
+              Cancelar
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -711,21 +826,19 @@ export function ProductEditor({
             className="gap-1.5"
           >
             <Save className="h-4 w-4" />
-            <span className="hidden sm:inline">Salvar rascunho</span>
+            <span className="hidden sm:inline">Salvar como rascunho</span>
           </Button>
 
-          {!isAssistedEdit && (
-            <Button
-              type="button"
-              size="sm"
-              onClick={handlePublish}
-              disabled={!effectiveIsPublishable || isDirty || variantPriceDirty || publishing || savingDraft}
-              className="gap-1.5"
-            >
-              <Globe className="h-4 w-4" />
-              <span>Publicar</span>
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            onClick={handleSaveProduct}
+            disabled={variantPriceDirty || publishing || savingDraft}
+            className="gap-1.5"
+          >
+            <Globe className="h-4 w-4" />
+            <span>{publishing || savingDraft ? 'Salvando...' : 'Salvar produto'}</span>
+          </Button>
         </div>
       </div>
 
@@ -854,6 +967,9 @@ export function ProductEditor({
                   setImageUrl(null);
                   syncUpdatedAt(newUpdatedAt);
                 }}
+                onImageFileSelected={file => {
+                  setPendingImageFile(file);
+                }}
               />
             )}
 
@@ -861,10 +977,13 @@ export function ProductEditor({
               <SectionVariants
                 productId={currentProductId}
                 variants={variants}
-                onProductSaved={ts => { setVariantPriceDirty(false); syncUpdatedAt(ts); void loadInitialData(); void fetchServerReadiness(currentProductId!); }}
+                onProductSaved={ts => { setVariantPriceDirty(false); syncUpdatedAt(ts); void loadInitialData(currentProductId); void fetchServerReadiness(currentProductId!); }}
                 onBusyChange={setSavingDraft}
                 onDirtyChange={setVariantPriceDirty}
                 isAssistedEdit={isAssistedEdit}
+                localMode={localSalesMode}
+                localSinglePrice={localSinglePrice}
+                onLocalSalesModeChange={handleLocalSalesModeChange}
                 onVariantsChange={newVariants => {
                   setVariants(newVariants);
                 }}
@@ -902,8 +1021,11 @@ export function ProductEditor({
                 checks={effectiveChecks}
                 isPublishable={effectiveIsPublishable}
                 status={status}
+                desiredStatus={desiredStatus}
+                onDesiredStatusChange={isAssistedEdit ? undefined : setDesiredStatus}
+                isNewProduct={!currentProductId}
                 onSaveDraft={handleSaveDraft}
-                onPublish={handlePublish}
+                onPublish={handleSaveProduct}
                 savingDraft={savingDraft}
                 publishing={publishing}
                 isDirty={isDirty}
@@ -944,18 +1066,18 @@ export function ProductEditor({
                     <span>Próxima etapa</span>
                     <ChevronRight className="h-4 w-4" />
                   </Button>
-                ) : !isAssistedEdit ? (
+                ) : (
                   <Button
                     type="button"
                     size="sm"
-                    onClick={handlePublish}
-                    disabled={!effectiveIsPublishable || isDirty || publishing || savingDraft}
+                    onClick={handleSaveProduct}
+                    disabled={(desiredStatus === 'active' && !effectiveIsPublishable && !isAssistedEdit) || publishing || savingDraft}
                     className="gap-1.5"
                   >
                     <Globe className="h-4 w-4" />
-                    <span>Publicar produto</span>
+                    <span>{publishing || savingDraft ? 'Salvando...' : 'Salvar produto'}</span>
                   </Button>
-                ) : null}
+                )}
               </div>
             </div>
           </div>

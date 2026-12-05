@@ -8,16 +8,17 @@ import { formatBrlInput } from './currency';
 import type { VariantItem } from './section-variants';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 
-export function SalesModeFields({ productId, variants, onSaved, onModeChange, disabled, onBusyChange, onDirtyChange }: {
+export function SalesModeFields({ productId, variants, onSaved, onModeChange, disabled, onBusyChange, onDirtyChange, localMode, localSinglePrice, onLocalChange }: {
   productId?: string; variants: VariantItem[]; disabled?: boolean;
   onBusyChange?: (busy: boolean) => void; onDirtyChange?: (dirty: boolean) => void;
   onSaved: (updatedAt: string) => void; onModeChange: (single: boolean) => void;
+  localMode?: 'single' | 'options'; localSinglePrice?: string; onLocalChange?: (mode: 'single' | 'options', price: string) => void;
 }) {
   const { tenantId, storeId } = useMerchantAdmin();
   const context = React.useRef({ tenantId, storeId });
-  const [mode, setMode] = React.useState<'single' | 'options'>('options');
-  const [storedMode, setStoredMode] = React.useState<'single' | 'options'>('options');
-  const [price, setPrice] = React.useState('');
+  const [mode, setMode] = React.useState<'single' | 'options'>(productId ? 'options' : (localMode ?? 'single'));
+  const [storedMode, setStoredMode] = React.useState<'single' | 'options'>(productId ? 'options' : (localMode ?? 'single'));
+  const [price, setPrice] = React.useState(productId ? '' : (localSinglePrice ?? ''));
   const [updatedAt, setUpdatedAt] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -30,7 +31,14 @@ export function SalesModeFields({ productId, variants, onSaved, onModeChange, di
   }
   React.useEffect(() => {
     let active = true;
-    if (!productId) return;
+    if (!productId) {
+      const m = localMode ?? 'single';
+      setMode(m);
+      setStoredMode(m);
+      setPrice(localSinglePrice ?? '');
+      onModeChange(m === 'single');
+      return;
+    }
     apiClient<{ sales_mode: 'single' | 'options'; updated_at: string }>(`/catalog/products/${productId}`).then(p => {
       if (!active) return;
       const selected = variants.length === 0 ? 'single' : p.sales_mode;
@@ -59,13 +67,30 @@ export function SalesModeFields({ productId, variants, onSaved, onModeChange, di
   return <div className="space-y-3 rounded-xl border border-border p-4">
     <Label htmlFor="product-sales-mode">Como este produto é vendido?</Label>
     <select id="product-sales-mode" className="h-10 w-full rounded-lg border border-input bg-background px-3" value={mode} disabled={busy || disabled} onChange={e => {
-      const next = e.target.value as 'single' | 'options'; setMode(next); onModeChange(next === 'single'); onDirtyChange?.(hasChanges(next, price)); setError('');
+      const next = e.target.value as 'single' | 'options';
+      setMode(next);
+      onModeChange(next === 'single');
+      if (!productId) {
+        onLocalChange?.(next, price);
+      } else {
+        onDirtyChange?.(hasChanges(next, price));
+      }
+      setError('');
     }}>
       <option value="single">Preço único</option><option value="options">Vários tamanhos ou opções</option>
     </select>
     <p className="text-sm text-muted-foreground">{mode === 'single' ? 'Para produtos sem opções de tamanho ou versão. Basta informar o preço.' : 'Para opções como 330 ml, Chocolate ou Tradicional, com nome, preço e disponibilidade próprios.'}</p>
-    {mode === 'single' && <><Label htmlFor="single-product-price">Preço (R$)</Label><Input id="single-product-price" inputMode="decimal" value={price} disabled={busy || disabled} onChange={e => { setPrice(e.target.value); onDirtyChange?.(hasChanges(mode, e.target.value)); }} /></>}
-    {(mode === 'single' || storedMode !== mode) && <Button type="button" disabled={busy || disabled || !productId} onClick={() => void save()}>{busy ? 'Salvando...' : mode === 'single' ? 'Salvar preço' : 'Confirmar tamanhos ou opções'}</Button>}
+    {mode === 'single' && <><Label htmlFor="single-product-price">Preço (R$)</Label><Input id="single-product-price" inputMode="decimal" placeholder="0,00" value={price} disabled={busy || disabled} onChange={e => {
+      const nextPrice = e.target.value;
+      setPrice(nextPrice);
+      if (!productId) {
+        onLocalChange?.(mode, nextPrice);
+      } else {
+        onDirtyChange?.(hasChanges(mode, nextPrice));
+      }
+    }} /></>}
+    {!productId && mode === 'single' && <p className="text-xs text-muted-foreground">O preço informado será salvo automaticamente ao concluir o cadastro do produto.</p>}
+    {productId && (mode === 'single' || storedMode !== mode) && <Button type="button" disabled={busy || disabled} onClick={() => void save()}>{busy ? 'Salvando...' : mode === 'single' ? 'Salvar preço' : 'Confirmar tamanhos ou opções'}</Button>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
   </div>;
 }
