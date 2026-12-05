@@ -145,6 +145,7 @@ export function SectionVariants({
         if (productId) {
           const res = await apiClient<{ id: string; updated_at?: string }>(`/catalog/products/${productId}/variants`, {
             method: 'POST',
+            headers: isAssistedEdit ? { 'x-idempotency-key': clientId } : undefined,
             body: JSON.stringify({
               ...(isAssistedEdit ? {} : { id: clientId }),
               name: formName.trim(),

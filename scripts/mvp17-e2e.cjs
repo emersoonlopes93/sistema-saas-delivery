@@ -540,9 +540,11 @@ async function main() {
     }
     await mwPage.getByRole('button', { name: /Revisão & Publicar/i }).click();
     let variantPostCount = 0;
+    const variantPostIds = [];
     await mwPage.route('**/api/catalog/products/*/variants', async (route) => {
       if (route.request().method() !== 'POST') return route.continue();
       variantPostCount += 1;
+      variantPostIds.push(route.request().postDataJSON().id);
       if (variantPostCount === 2) {
         return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'Falha simulada na 2a variante' }) });
       }
@@ -554,11 +556,13 @@ async function main() {
       return route.continue();
     });
     await mwPage.getByRole('button', { name: /Salvar produto/i }).first().click();
-    await mwPage.getByText(/Falha simulada na 2a variante/i).waitFor({ state: 'visible', timeout: 10000 });
+    await mwPage.getByText(/Resposta perdida apos persistencia/i).waitFor({ state: 'visible', timeout: 10000 });
     await mwPage.getByRole('button', { name: /Salvar produto/i }).first().click();
     await mwPage.getByRole('dialog').waitFor({ state: 'hidden', timeout: 15000 });
     await mwPage.unroute('**/api/catalog/products/*/variants');
-    assert.equal(variantPostCount, 3, '2nd variant failure + lost response reconciled in-place without extra POST');
+    assert.equal(variantPostCount, 4, 'ambiguous failure, lost response and user retry replay the same variant');
+    assert.equal(variantPostIds[1], variantPostIds[2], 'automatic retry must preserve the variant identity');
+    assert.equal(variantPostIds[1], variantPostIds[3], 'user retry must replay the same variant identity');
     assert.equal(psql("SELECT count(*) FROM public.catalog_variants WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Pizza Artesanal E2E')").trim(), '2', 'retry + lost-response must not duplicate variants');
     assert.equal(psql("SELECT status FROM public.catalog_products WHERE name='Pizza Artesanal E2E'").trim(), 'active');
 
