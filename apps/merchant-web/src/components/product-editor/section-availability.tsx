@@ -34,6 +34,12 @@ export function SectionAvailability({
   onAvailabilityChange,
   disabled,
 }: SectionAvailabilityProps) {
+  const [singleStore, setSingleStore] = React.useState(false);
+  React.useEffect(() => {
+    let active = true;
+    apiClient<{ singleStore: boolean }>('/catalog/creation-context').then(result => { if (active) setSingleStore(result.singleStore); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
   const activeVariants = variants.filter(v => v.active);
   const [error, setError] = React.useState('');
 
@@ -172,7 +178,9 @@ export function SectionAvailability({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 sm:w-64">
+                <details className="sm:w-64" open={singleStore ? undefined : true}>
+                  <summary className="cursor-pointer text-xs text-muted-foreground">Preço específico da unidade (opcional)</summary>
+                  <div className="flex items-center gap-2">
                   <Label htmlFor={`override-${variant.id}`} className="text-xs text-muted-foreground shrink-0">
                     Preço nesta loja:
                   </Label>
@@ -184,7 +192,8 @@ export function SectionAvailability({
                     disabled={disabled || !current.available}
                     className="h-8 text-xs"
                   />
-                </div>
+                  </div>
+                </details>
               </div>
             );
           })}

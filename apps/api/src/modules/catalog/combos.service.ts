@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, InternalSer
 import type { ComboDefinitionInput, ComboMetadataUpdate, ComboSelection, CommercialSchedule } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from './catalog.service.js';
+import { comboCommercialComparison } from './combo-commercial-comparison.js';
 import { CommercialActor, CommercialScopeService, mapComboError } from './commercial-scope.js';
 
 function scheduleColumns(schedule: CommercialSchedule | undefined) {
@@ -136,12 +137,13 @@ export class CombosService {
     };
   }
 
-  async create(actor: CommercialActor, input: { name: string; categoryId: string; description?: string | null; basePriceCents: number; pricingMode: string; discountValue: number }) {
+  async create(actor: CommercialActor, input: { requestId?: string; name: string; categoryId: string; description?: string | null; basePriceCents: number; pricingMode: string; discountValue: number }) {
     await this.scope.assertTenantWide(actor);
     const category = await this.db.from('catalog_categories').select('id').eq('tenant_id', actor.tenantId).eq('id', input.categoryId).maybeSingle();
     if (category.error) throw new InternalServerErrorException('Não foi possível validar a categoria.');
     if (!category.data) throw new BadRequestException('Categoria inválida.');
-    return this.rpc('create_combo_draft', {
+    return this.rpc(input.requestId ? 'catalog_create_combo_once' : 'create_combo_draft', {
+      ...(input.requestId ? { p_request_id: input.requestId } : {}),
       p_tenant_id: actor.tenantId, p_category_id: input.categoryId, p_name: input.name, p_description: input.description ?? null,
       p_base_price_cents: input.basePriceCents, p_pricing_mode: input.pricingMode, p_discount_value: input.discountValue,
     });
@@ -185,6 +187,10 @@ export class CombosService {
   async publish(actor: CommercialActor, productId: string, expectedRevision: number) {
     await this.scope.assertTenantWide(actor);
     return this.rpc('publish_combo', { p_tenant_id: actor.tenantId, p_product_id: productId, p_expected_revision: expectedRevision, p_actor_id: actor.userId });
+  }
+  async preview(actor: CommercialActor, productId: string, expectedRevision: number) {
+    await this.scope.assertTenantWide(actor);
+    return this.rpc('catalog_preview_combo', { p_tenant_id: actor.tenantId, p_store_id: actor.storeId, p_product_id: productId, p_revision: expectedRevision });
   }
 
   async setStatus(actor: CommercialActor, productId: string, status: 'published' | 'paused' | 'archived') {
@@ -234,7 +240,8 @@ export class CombosService {
 
   /** Cotação/pré-visualização: usa exatamente a função autoritativa que o checkout revalida. */
   async quote(tenantId: string, storeId: string, selection: ComboSelection) {
-    return this.rpc('resolve_combo_sale', { p_tenant_id: tenantId, p_store_id: storeId, p_selection: selection });
+    const result = await this.rpc('resolve_combo_sale', { p_tenant_id: tenantId, p_store_id: storeId, p_selection: selection });
+    return { ...result, commercialComparison: comboCommercialComparison(result) };
   }
 
   /** Detalhe público do combo vendável na unidade, com opções disponíveis e grupos de complementos. */

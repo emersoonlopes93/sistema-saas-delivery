@@ -4,6 +4,7 @@ import * as React from 'react';
 import { Button, Input, Label, ModalForm } from '@saas/ui';
 import { Edit2, Plus } from 'lucide-react';
 import { formatBrl, formatBrlInput, parseBrlToCents } from './currency';
+import { SalesModeFields } from './sales-mode-fields';
 import { apiClient } from '@/lib/api-client';
 
 export interface VariantItem {
@@ -23,6 +24,9 @@ export interface SectionVariantsProps {
   onVariantsChange: (variants: VariantItem[]) => void;
   disabled?: boolean;
   isAssistedEdit?: boolean;
+  onProductSaved?: (updatedAt: string) => void;
+  onBusyChange?: (busy: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function SectionVariants({
@@ -31,7 +35,11 @@ export function SectionVariants({
   onVariantsChange,
   disabled,
   isAssistedEdit = false,
+  onProductSaved,
+  onBusyChange,
+  onDirtyChange,
 }: SectionVariantsProps) {
+  const [singlePrice, setSinglePrice] = React.useState(false);
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
 
@@ -204,10 +212,13 @@ export function SectionVariants({
 
   return (
     <div className="space-y-6">
+      {!isAssistedEdit && <SalesModeFields productId={productId} variants={variants} disabled={disabled} onBusyChange={onBusyChange} onDirtyChange={onDirtyChange}
+        onModeChange={setSinglePrice} onSaved={ts => { onProductSaved?.(ts); }} />}
+      <div hidden={singlePrice} className="space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-foreground">Tamanhos e Preços</h2>
+          <h2 className="text-lg font-semibold text-foreground">Tamanhos ou opções e preços</h2>
           <p className="text-sm text-muted-foreground">
             Configure as porções, tamanhos (ex: Individual, Família) e seus respectivos valores em reais.
           </p>
@@ -220,7 +231,7 @@ export function SectionVariants({
           size="sm"
         >
           <Plus className="h-4 w-4" />
-          Adicionar tamanho
+          Adicionar opção
         </Button>
       </div>
 
@@ -236,11 +247,11 @@ export function SectionVariants({
         <div className="rounded-xl border border-dashed border-border p-8 text-center bg-muted/20">
           <p className="text-sm font-medium text-foreground">Nenhum tamanho configurado</p>
           <p className="text-xs text-muted-foreground mt-1 mb-4">
-            Se este produto tiver preço único, crie uma variação chamada &quot;Padrão&quot;.
+            Escolha preço único acima para vender sem cadastrar um nome de opção.
           </p>
           <Button type="button" variant="outline" size="sm" onClick={openAddModal} className="gap-1.5">
             <Plus className="h-4 w-4" />
-            Criar primeiro tamanho
+            Adicionar primeira opção
           </Button>
         </div>
       ) : (
@@ -248,7 +259,7 @@ export function SectionVariants({
           <table className="w-full text-left text-sm">
             <thead className="bg-muted/50 text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b border-border">
               <tr>
-                <th className="px-4 py-3">Tamanho / Variação</th>
+                <th className="px-4 py-3">Tamanho ou opção</th>
                 <th className="px-4 py-3">SKU</th>
                 <th className="px-4 py-3">Preço</th>
                 <th className="px-4 py-3">Situação</th>
@@ -303,12 +314,13 @@ export function SectionVariants({
         </div>
       )}
 
+      </div>
       {/* Modal for adding/editing variant */}
       <ModalForm
         open={modalOpen}
         onOpenChange={setModalOpen}
-        title={editingIndex !== null ? 'Editar Tamanho / Variação' : 'Adicionar Tamanho / Variação'}
-        description="Defina o nome da porção e o preço de venda em reais."
+        title={editingIndex !== null ? 'Editar Tamanho ou opção' : 'Adicionar Tamanho ou opção'}
+        description="Defina um nome comercial e o preço de venda em reais."
         maxWidth="md"
         isLoading={saving}
         onSubmit={handleSaveVariant}
@@ -322,7 +334,7 @@ export function SectionVariants({
         <div className="space-y-4">
           <div>
             <Label htmlFor="variant-name" required>
-              Nome do tamanho
+              Nome do tamanho ou opção
             </Label>
             <Input
               id="variant-name"
@@ -347,7 +359,7 @@ export function SectionVariants({
               required
             />
             <p className="text-xs text-muted-foreground mt-1">
-              Informe o valor em reais (ex: 35,90). Salvo internamente em centavos sem dízima.
+              Informe o valor em reais (ex: 35,90).
             </p>
           </div>
 

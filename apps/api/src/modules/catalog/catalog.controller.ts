@@ -9,6 +9,8 @@ import { StoreGuard } from '../../core/guards/store.guard.js';
 import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
 import { CatalogService } from './catalog.service.js';
+import { CommercialScopeService } from './commercial-scope.js';
+import { duplicateProductSchema, productSalesModeSchema } from '@saas/contracts';
 
 function parse(schema: z.ZodTypeAny, value: unknown): any {
   const result = schema.safeParse(value);
@@ -24,7 +26,7 @@ const uuid = new ParseUUIDPipe();
 @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard)
 @RequireModule('catalog')
 export class CatalogController {
-  constructor(private readonly catalog: CatalogService) {}
+  constructor(private readonly catalog: CatalogService, private readonly scope: CommercialScopeService) {}
 
   @Get('image-cleanup') @RequirePermissions(Permissions.CATALOG_STORAGE_MAINTAIN)
   cleanupStatus(@Req() req: any) { return this.catalog.cleanupStatus(req.tenant.id); }
@@ -46,6 +48,18 @@ export class CatalogController {
   products(@Req() req: any, @Query('limit') limit = '50', @Query('offset') offset = '0', @Query('status') status?: string, @Query('categoryId') categoryId?: string, @Query('search') search = '', @Query('availability') availability?: string) {
     const pagination = parse(z.object({ limit: z.coerce.number().int().min(1).max(100), offset: z.coerce.number().int().min(0).max(100000), status: z.enum(['draft','active','inactive','archived']).optional(), categoryId: z.string().uuid().optional(), search: z.string().trim().max(100), availability: z.enum(['available','unavailable']).optional() }), { limit, offset, status, categoryId, search, availability });
     return this.catalog.searchProducts(req.tenant.id, req.store.id, pagination);
+  }
+  @Get('creation-context') @RequirePermissions(Permissions.CATALOG_VIEW)
+  creationContext(@Req() req: any) { return this.catalog.creationContext(req.tenant.id, req.store.id); }
+  @Put('products/:id/sales-mode') @RequirePermissions(Permissions.CATALOG_UPDATE, Permissions.CATALOG_CREATE)
+  salesMode(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) {
+    return this.catalog.setSalesMode(req.tenant.id, id, parse(productSalesModeSchema, body));
+  }
+  @Post('products/:id/duplicate') @RequirePermissions(Permissions.CATALOG_CREATE, Permissions.CATALOG_MANAGE_MODIFIERS, Permissions.CATALOG_COMMERCIAL_MANAGE)
+  async duplicateProduct(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) {
+    const input = parse(duplicateProductSchema, body);
+    await this.scope.assertTenantWide({ tenantId: req.tenant.id, storeId: req.store.id, userId: req.user.id, role: req.tenant.role });
+    return this.catalog.duplicateProduct(req.tenant.id, req.store.id, req.user.id, id, input.requestId);
   }
   @Get('products/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
   product(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.get('catalog_products', req.tenant.id, id); }

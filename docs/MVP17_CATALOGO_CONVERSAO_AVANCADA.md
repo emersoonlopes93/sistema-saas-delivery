@@ -1,5 +1,8 @@
 # MVP-17 — Catálogo e Conversão Avançada
 
+> **04/12/2026 — MVP-17.1, correções de homologação:** baseline confirmada em `main@4a05e985` (PR #60). Conforme homologação informada pelo responsável, o **MVP-17 está publicado integralmente no DEV (56/56)**, com homologação humana parcial **14/28**. O **MVP-17.1 está implementado localmente**, com migration **#57 ainda não aplicada remotamente**; push/Draft PR e homologação final são registrados em [MVP17D1_HOMOLOGACAO_CATALOGO_UX.md](MVP17D1_HOMOLOGACAO_CATALOGO_UX.md). Inclui contrato enriquecido da listagem, editor de combos em quatro etapas, componentes independentes, preço único explícito, duplicação segura, disponibilidade inicial para tenant com uma unidade e vitrines sem cortes/preços coerentes. Este registro prevalece sobre os estados históricos anteriores. Merge, banco remoto, deploy e ativação continuam gates independentes.
+
+
 > **Estado:** **implementado e validado localmente na branch `feat/mvp17-catalog-conversion`** (`56` migrations locais · baseline remoto em Cloud DEV `zuysaglsyixtxszmrlex` preservado em `55/55`; base `main@31ef2a64`, árvore `2039fd4c`, último SHA funcional homologado `ba3365fd`).
 > **Atenção:** este documento descreve **código implementado e validado em ambiente local descartável**. Não significa banco implantado no DEV/Produção, aplicação publicada, homologação humana/externa ou ativação comercial. Os 4 gates do `AGENTS.md` seguem independentes e pendentes de autorização explícita.
 

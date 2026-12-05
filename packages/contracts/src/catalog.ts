@@ -5,6 +5,9 @@ const slug = z.string().min(1).max(120).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
 const cents = z.number().int().min(0).max(100_000_000);
 const position = z.number().int().min(0).max(1_000_000).default(0);
 const expectedUpdatedAt = z.string().min(10).max(60).optional();
+export const productSalesModeSchema = z.object({ mode: z.enum(['single','options']), priceCents: cents.nullable(), expectedUpdatedAt: z.string().datetime({ offset: true }), expectedVariantUpdatedAt: z.string().datetime({ offset: true }).nullable().optional() }).strict()
+  .refine(value => value.mode !== 'single' || value.priceCents !== null, { message: 'Informe o preço único.' });
+export const duplicateProductSchema = z.object({ requestId: z.string().uuid() }).strict();
 export const categoryInputSchema = z.object({ name, slug, description: z.string().max(1000).nullable().optional(), position, active: z.boolean().default(true), expectedUpdatedAt }).strict();
 export const productInputSchema = z.object({ id: z.string().uuid().optional(), name: name.max(120), category_id: z.string().uuid(), description: z.string().max(4000).nullable().optional(), internal_code: z.string().max(100).nullable().optional(), status: z.enum(['draft','active','inactive','archived']).default('draft').refine(s => s === 'draft', { message: 'Novo produto deve ser criado exclusivamente como rascunho (draft). Para ativá-lo, utilize a rota de publicação.' }), position }).strict();
 export const updateProductInputSchema = z.object({ name: name.max(120), category_id: z.string().uuid(), description: z.string().max(4000).nullable().optional(), internal_code: z.string().max(100).nullable().optional(), status: z.enum(['draft','active','inactive','archived']).optional(), position: position.optional(), expectedUpdatedAt: z.string().optional() }).strict();

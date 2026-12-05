@@ -229,6 +229,28 @@ export function CatalogView({
     } catch (err) { setError(err instanceof Error ? err.message : 'Falha ao salvar'); }
     finally { savingRef.current = false; setSaving(false); }
   }
+  const copyBusy = React.useRef(false);
+  const copyEpoch = React.useRef(0);
+  React.useEffect(() => { copyEpoch.current++; }, [tenantId, storeId]);
+  const copyRequests = React.useRef(new Map<string, string>());
+  async function duplicateProduct(item: Product) {
+    if (copyBusy.current) return;
+    copyBusy.current = true;
+    const context = storeId;
+    const epoch = copyEpoch.current;
+    const requestKey = `${tenantId}:${storeId}:${item.id}`;
+    const requestId = copyRequests.current.get(requestKey) ?? crypto.randomUUID();
+    copyRequests.current.set(requestKey, requestId);
+    try {
+      const result = await apiClient<{ id: string }>(`/catalog/products/${item.id}/duplicate`, { tenantId, storeId, method: 'POST', body: JSON.stringify({ requestId }) });
+      if (copyEpoch.current !== epoch || localStorage.getItem('saas_store_id') !== context) return;
+      copyRequests.current.delete(requestKey);
+      await load();
+      if (copyEpoch.current !== epoch) return;
+      setProductEditorModal({ open: true, productId: result.id });
+    } catch (err) { if (copyEpoch.current === epoch) setError(err instanceof Error ? err.message : 'Não foi possível duplicar o produto.'); }
+    finally { copyBusy.current = false; }
+  }
   const titles: Record<FormKind, string> = { category: 'Categoria', product: 'Produto', variant: 'Variação', group: 'Grupo de complementos', option: 'Complemento', association: 'Associar grupo ao produto', availability: 'Disponibilidade na loja', image: 'Imagem do produto', labels: 'Etiquetas comerciais' };
   async function toggleCategory(item: Category) {
     setError('');
@@ -258,15 +280,16 @@ export function CatalogView({
     {!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId && !loading && loadedStoreId === storeId && <>
       {section === 'categories' && <CategoriesList items={categoryResults} total={categoryTotal} offset={categoryOffset} onOffset={setCategoryOffset} search={categorySearch} onSearch={value => { setCategoryOffset(0); setCategorySearch(value); }} active={categoryActive} onActive={value => { setCategoryOffset(0); setCategoryActive(value); }} actions={item => canUpdate ? [{ label: 'Editar categoria', run: () => open('category', item) }, ...(!isAssistedEdit ? [{ label: item.active ? 'Desativar categoria' : 'Ativar categoria', run: () => void toggleCategory(item) }] : [])] : []} />}
       {section === 'products' && <ProductsList items={products} total={productTotal} offset={offset} onOffset={setOffset} search={search} onSearch={value => { setOffset(0); setSearch(value); }} status={filterStatus} onStatus={value => { setOffset(0); setFilterStatus(value); }} category={filterCategory} onCategory={value => { setOffset(0); setFilterCategory(value); }} availability={filterAvailability} onAvailability={value => { setOffset(0); setFilterAvailability(value); }} revision={dataRevision} storeId={storeId} imageRevision={imageRevision} actions={item => [
+        ...(canCreate && canModifiers && canCommercial && !isAssistedEdit ? [{ label: 'Duplicar produto', run: () => void duplicateProduct(item) }] : []),
         ...(canUpdate ? [{ label: 'Editar produto', run: () => setProductEditorModal({ open: true, productId: item.id }) }] : []),
-        { label: 'Tamanhos e complementos', run: () => { setManagedProduct(item); setManagedGroup(null); } },
-        ...(canCreate ? [{ label: 'Adicionar tamanho', run: () => open('variant', item) }] : []),
+        { label: item.sales_mode === 'single' ? 'Preço e complementos' : 'Opções e complementos', run: () => { if (item.sales_mode === 'single' && canUpdate) setProductEditorModal({ open: true, productId: item.id }); else { setManagedProduct(item); setManagedGroup(null); } } },
+        ...(canCreate && item.sales_mode !== 'single' ? [{ label: 'Adicionar opção', run: () => open('variant', item) }] : []),
         ...(canModifiers && !isAssistedEdit ? [{ label: 'Associar complementos', run: () => open('association', item) }] : []),
         ...(canCommercial && !isAssistedEdit ? [{ label: 'Etiquetas comerciais', run: () => open('labels', item) }] : []),
         ...(canUpdate ? [{ label: 'Gerenciar imagem', run: () => open('image', item) }, ...(!isAssistedEdit ? [{ label: 'Disponibilidade na loja', run: () => open('availability', item) }, { label: item.status === 'active' ? 'Desativar produto' : 'Ativar produto', run: () => void toggleProduct(item) }] : [])] : []),
       ]} />}
       {section === 'modifiers' && <GroupsList items={groups} total={groupTotal} offset={groupOffset} onOffset={setGroupOffset} revision={dataRevision} actions={item => [{ label: 'Ver opções', run: () => { setManagedGroup(item); setManagedProduct(null); } }, ...(canModifiers ? [{ label: 'Adicionar complemento', run: () => open('option', item) }] : [])]} />}
-      {section === 'products' && managedProduct && <Card id="product-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Produto</p><h2 className="mt-1 text-xl font-semibold">{managedProduct.name}</h2><p className="mt-1 text-sm text-muted-foreground">Configure tamanhos e grupos para este produto.</p></div><div className="flex flex-wrap gap-2">{canCreate && <Button variant="outline" size="sm" onClick={() => open('variant', managedProduct)}>Adicionar tamanho</Button>}{canModifiers && <Button variant="outline" size="sm" onClick={() => open('association', managedProduct)}>Associar grupo</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedProduct(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedProduct.id} mode="product" productId={managedProduct.id} canEdit={canUpdate} canManageLinks={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
+      {section === 'products' && managedProduct && <Card id="product-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Produto</p><h2 className="mt-1 text-xl font-semibold">{managedProduct.name}</h2><p className="mt-1 text-sm text-muted-foreground">Configure opções e grupos para este produto.</p></div><div className="flex flex-wrap gap-2">{canCreate && managedProduct.sales_mode !== 'single' && <Button variant="outline" size="sm" onClick={() => open('variant', managedProduct)}>Adicionar opção</Button>}{canModifiers && <Button variant="outline" size="sm" onClick={() => open('association', managedProduct)}>Associar grupo</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedProduct(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedProduct.id} mode="product" productId={managedProduct.id} canEdit={canUpdate} canManageLinks={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
       {section === 'modifiers' && managedGroup && <Card id="group-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Grupo de complementos</p><h2 className="mt-1 text-xl font-semibold">{managedGroup.name}</h2><p className="mt-1 text-sm text-muted-foreground">Organize as opções disponíveis neste grupo.</p></div><div className="flex gap-2">{canModifiers && <Button variant="outline" size="sm" onClick={() => open('option', managedGroup)}>Adicionar complemento</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedGroup(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedGroup.id} mode="group" groupId={managedGroup.id} canEdit={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
     </>}
     <ModalForm open={kind !== null} onOpenChange={openState => { if (!openState) close(); }} title={kind ? (kind === 'labels' ? 'Etiquetas comerciais' : `${editId ? 'Editar' : 'Adicionar'} ${titles[kind]}`) : ''} description={kind === 'product' ? 'Preencha as informações básicas. Depois de salvar, configure tamanhos, complementos e imagem nas ações do produto.' : undefined} maxWidth={kind === 'product' ? 'xl' : 'md'} isLoading={saving} onSubmit={save}>

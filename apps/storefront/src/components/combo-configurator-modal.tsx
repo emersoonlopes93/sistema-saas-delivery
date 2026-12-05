@@ -256,8 +256,8 @@ export function ComboConfiguratorModal({
         });
         setQuote({
           unitTotalCents: Number(body.unitTotalCents),
-          referenceCents: Number(body.referenceCents ?? body.unitTotalCents),
-          savingsCents: Number(body.savingsCents ?? 0),
+          referenceCents: Number(body.commercialComparison?.referenceCents ?? body.unitTotalCents),
+          savingsCents: Number(body.commercialComparison?.savingsCents ?? 0),
           componentsSummary: summary,
           quotedHash: sig,
         });
@@ -432,11 +432,14 @@ export function ComboConfiguratorModal({
                       );
                     }
                     if (!item.modifierGroups.length) return null;
+                    const missing = item.modifierGroups.filter(mg => mg.options.reduce((sum,o) => sum + (slot.selected[o.id] || 0),0) < mg.min);
+                    const picked = Object.values(slot.selected).reduce((sum,q) => sum+q,0);
                     return (
-                      <div key={slot.slotKey} className="combo-pick-card">
-                        <div className="combo-pick-head">
+                      <details key={slot.slotKey} className="combo-pick-card" open={sIdx === 0}>
+                        <summary className="combo-pick-head">
                           <strong>
-                            {item.componentName} #{sIdx + 1}
+                            Personalize o {sIdx + 1}º item: {item.componentName}{item.variantName && !item.componentName.includes(item.variantName) ? ` · ${item.variantName}` : ''}
+                            <small>{picked} escolha(s){missing.length ? ` · Complete: ${missing.map(g => g.name).join(', ')}` : ' · Escolhas válidas'}</small>
                             {item.modifiersIncluded ? ' (Complementos cobertos pelo combo)' : ''}
                           </strong>
                           {group.kind === 'choice' && groupSlots.length > group.minQuantity && (
@@ -444,14 +447,15 @@ export function ComboConfiguratorModal({
                               Remover
                             </button>
                           )}
-                        </div>
+                        </summary>
                         {item.modifierGroups.map((mg) => {
                           const totalSelected = mg.options.reduce((sum, o) => sum + (slot.selected[o.id] || 0), 0);
                           return (
                             <div key={mg.id} className="combo-mod-group">
                               <p className="hint">
-                                {mg.name} ({mg.min > 0 ? `mín ${mg.min}, ` : ''}máx {mg.max}
-                                {mg.free > 0 ? `, ${mg.free} grátis` : ''})
+                                {mg.name} · Escolha até {mg.max}{mg.free >= mg.max ? ' complementos grátis' : ''} ({mg.min > 0 ? `mín ${mg.min}, ` : ''}máx {mg.max}
+                                {mg.free > 0 ? `, até ${mg.free} grátis nas opções de menor preço` : ''}) · {totalSelected}/{mg.max} escolhidos
+                                {totalSelected < mg.min && <strong role="status"> · Escolha pelo menos {mg.min}</strong>}
                               </p>
                               {mg.options.map((opt) => {
                                 const cur = slot.selected[opt.id] || 0;
@@ -463,8 +467,10 @@ export function ComboConfiguratorModal({
                                       <small>
                                         {item.modifiersIncluded
                                           ? ' Coberto pelo combo'
+                                          : mg.free >= mg.max
+                                            ? ' Grátis'
                                           : opt.priceCents > 0
-                                            ? ` + ${money(opt.priceCents)}`
+                                            ? mg.free > 0 ? ` ${money(opt.priceCents)} por unidade após a gratuidade` : ` + ${money(opt.priceCents)}`
                                             : ' Incluso'}
                                       </small>
                                     </span>
@@ -493,7 +499,7 @@ export function ComboConfiguratorModal({
                             </div>
                           );
                         })}
-                      </div>
+                      </details>
                     );
                   })}
                 </fieldset>

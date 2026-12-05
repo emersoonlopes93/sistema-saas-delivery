@@ -612,6 +612,9 @@ async function main() {
     await page.goto(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { name: 'Kigula Burger' }).waitFor();
 
+    // The previous API fixture intentionally omits priceFrom. The minimum must remain conservative.
+    assert.match(await page.locator('button.product', { hasText: 'X-Bacon Duplo' }).locator('b').innerText(), /^A partir de /);
+
     // Check no horizontal overflow at 390px
     const overflow390 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     assert.equal(overflow390, false, 'Zero horizontal overflow at 390px');

@@ -95,6 +95,7 @@ test('ShowcasesService enforces real offers only, best_sellers minEvidence, and 
   const db = {
     storage: { from: () => ({ createSignedUrls: async () => ({ data: [], error: null }) }) },
     rpc: async (fn: string) => {
+      if (fn === 'catalog_public_price_summaries') return { data: [{ id: PROD_1, minPriceCents: 1800, priceFrom: false }, { id: PROD_2, minPriceCents: 2500, priceFrom: false }], error: null };
       if (fn === 'showcases_for_store') return { data: showcases, error: null };
       if (fn === 'combo_storefront_summary') {
         return { data: [{ productId: COMBO_ID, variantId: COMBO_VAR, version: 1, minPriceCents: 3500, referenceCents: 4200, savingsCents: 700 }], error: null };

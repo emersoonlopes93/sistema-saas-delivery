@@ -93,6 +93,11 @@ export class CombosController {
     const input = parse(comboPublishSchema, body);
     return this.combos.publish(actorOf(req), id, input.expectedRevision);
   }
+  @Post(':id/preview')
+  @RequirePermissions(Permissions.CATALOG_COMMERCIAL_MANAGE)
+  preview(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) {
+    return this.combos.preview(actorOf(req), id, parse(comboPublishSchema, body).expectedRevision);
+  }
 
   @Put(':id/status')
   @RequirePermissions(Permissions.CATALOG_COMMERCIAL_MANAGE)
