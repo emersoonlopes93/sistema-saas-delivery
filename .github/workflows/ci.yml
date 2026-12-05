@@ -77,6 +77,11 @@ jobs:
       - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
         run: pnpm test
 
+      - name: Validate DEV backup prefix isolation, corruption handling, retention and heartbeat
+        run: |
+          bash -n scripts/infra-dev01-backup.sh
+          python3 scripts/infra-dev01-backup.test.py
+
       - name: Install browser for reconciliation and storefront regressions
         run: pnpm exec playwright install --with-deps chromium
 

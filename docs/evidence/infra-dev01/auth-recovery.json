@@ -1,0 +1,28 @@
+{
+  "phase": "complete",
+  "responses": [
+    {
+      "method": "GET",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/auth/v1/user",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/auth/v1/logout",
+      "status": 204
+    }
+  ],
+  "pkceCallback": "pass",
+  "passwordChanged": "pass",
+  "logout": "pass"
+}

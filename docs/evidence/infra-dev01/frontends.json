@@ -1,0 +1,86 @@
+{
+  "checks": [
+    {
+      "name": "Merchant migrated session and catalog",
+      "passed": true
+    },
+    {
+      "name": "MVP17.1.1 new product pricing before saving",
+      "passed": true
+    },
+    {
+      "name": "Merchant combo screen",
+      "passed": true
+    },
+    {
+      "name": "Storefront migrated public menu",
+      "passed": true
+    },
+    {
+      "name": "Storefront images originate from Self-Hosted",
+      "passed": true
+    },
+    {
+      "name": "Platform Admin migrated AAL2 session",
+      "passed": true
+    }
+  ],
+  "apiResponses": [
+    {
+      "path": "/api/onboarding/user-tenants",
+      "status": 200
+    },
+    {
+      "path": "/api/entitlements",
+      "status": 200
+    },
+    {
+      "path": "/api/notifications",
+      "status": 200
+    },
+    {
+      "path": "/api/catalog/products",
+      "status": 200
+    },
+    {
+      "path": "/api/operating-hours/status",
+      "status": 200
+    },
+    {
+      "path": "/api/catalog/products/:id/image",
+      "status": 200
+    },
+    {
+      "path": "/api/catalog/products/:id/variants",
+      "status": 200
+    },
+    {
+      "path": "/api/catalog/categories",
+      "status": 200
+    },
+    {
+      "path": "/api/catalog/modifier-groups",
+      "status": 200
+    },
+    {
+      "path": "/api/catalog/combos",
+      "status": 200
+    },
+    {
+      "path": "/api/platform/me",
+      "status": 200
+    },
+    {
+      "path": "/api/platform/dashboard",
+      "status": 200
+    }
+  ],
+  "externalBlocked": [],
+  "phase": "complete",
+  "storefrontImages": [
+    {
+      "host": "supabase-dev.kigula.dpdns.org",
+      "loaded": true
+    }
+  ]
+}

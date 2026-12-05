@@ -1,0 +1,967 @@
+{
+  "vantage": "Windows; REST/Auth use equivalent HTTPS routes; API comparison is official VPS HTTPS vs isolated local API, with unequal transport",
+  "samples": [
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": true,
+      "status": 200,
+      "ms": 438,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": true,
+      "status": 200,
+      "ms": 83.6,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": true,
+      "status": 200,
+      "ms": 253.5,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": true,
+      "status": 200,
+      "ms": 53.1,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": true,
+      "status": 200,
+      "ms": 278.9,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": true,
+      "status": 200,
+      "ms": 27.1,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": true,
+      "status": 200,
+      "ms": 7195.5,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": true,
+      "status": 200,
+      "ms": 608.2,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": true,
+      "status": 200,
+      "ms": 255.7,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": true,
+      "status": 200,
+      "ms": 14.2,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 657,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 67.7,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 657.4,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 10.4,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 673.3,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 23.7,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 6495.4,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 940.7,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 230.9,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 11.1,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 259.2,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 71.1,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 235.7,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 21.3,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 268.3,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 25.3,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 6777.7,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 1968.2,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 254.6,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 11.7,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 606.3,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 71.6,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 223.2,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 20.7,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 253.1,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 15,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 6534.6,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 867.3,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 245.2,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 20.1,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 682.2,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 61.7,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 294.2,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 10.3,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 237.8,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 17.9,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 7033.3,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 1504.5,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 292.9,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 49.1,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 550.1,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 208.1,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 257,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 9.9,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 255.8,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 10.3,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 5855.2,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 528.1,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 255.2,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 11,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 236,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 50,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 251.4,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 9.6,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 223,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 10.7,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 6177.8,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 490.2,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 240.3,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 11.4,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 270.8,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 51.1,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 248.6,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 9.5,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 248.3,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 10.7,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 7068.3,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 544,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 271.3,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 11.8,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 653.7,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 51.4,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 252.7,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 9.5,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 587.9,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 64.5,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 6098,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 647.3,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 254.3,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 14.6,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 237.1,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 59.7,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 266.9,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 15.2,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 264.7,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 12.4,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 7725.8,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 461.8,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 268.2,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 10.7,
+      "bytes": 80
+    },
+    {
+      "environment": "cloud",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 233.9,
+      "bytes": 610
+    },
+    {
+      "environment": "self-hosted",
+      "case": "auth-settings",
+      "warmup": false,
+      "status": 200,
+      "ms": 53,
+      "bytes": 563
+    },
+    {
+      "environment": "cloud",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 276.3,
+      "bytes": 541
+    },
+    {
+      "environment": "self-hosted",
+      "case": "catalog-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 11.1,
+      "bytes": 541
+    },
+    {
+      "environment": "cloud",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 353.5,
+      "bytes": 1715
+    },
+    {
+      "environment": "self-hosted",
+      "case": "orders-20",
+      "warmup": false,
+      "status": 200,
+      "ms": 9,
+      "bytes": 1715
+    },
+    {
+      "environment": "cloud",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 8381.3,
+      "bytes": 8895
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-public-menu",
+      "warmup": false,
+      "status": 200,
+      "ms": 444.3,
+      "bytes": 8219
+    },
+    {
+      "environment": "cloud",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 443.5,
+      "bytes": 80
+    },
+    {
+      "environment": "self-hosted",
+      "case": "api-readiness",
+      "warmup": false,
+      "status": 200,
+      "ms": 10.1,
+      "bytes": 80
+    }
+  ],
+  "summary": [
+    {
+      "case": "auth-settings",
+      "environment": "cloud",
+      "count": 10,
+      "p50": 550.1,
+      "p95": 682.2,
+      "allHttp200": true
+    },
+    {
+      "case": "auth-settings",
+      "environment": "self-hosted",
+      "count": 10,
+      "p50": 61.7,
+      "p95": 208.1,
+      "allHttp200": true
+    },
+    {
+      "case": "catalog-20",
+      "environment": "cloud",
+      "count": 10,
+      "p50": 257,
+      "p95": 657.4,
+      "allHttp200": true
+    },
+    {
+      "case": "catalog-20",
+      "environment": "self-hosted",
+      "count": 10,
+      "p50": 10.4,
+      "p95": 21.3,
+      "allHttp200": true
+    },
+    {
+      "case": "orders-20",
+      "environment": "cloud",
+      "count": 10,
+      "p50": 264.7,
+      "p95": 673.3,
+      "allHttp200": true
+    },
+    {
+      "case": "orders-20",
+      "environment": "self-hosted",
+      "count": 10,
+      "p50": 15,
+      "p95": 64.5,
+      "allHttp200": true
+    },
+    {
+      "case": "api-public-menu",
+      "environment": "cloud",
+      "count": 10,
+      "p50": 6777.7,
+      "p95": 8381.3,
+      "allHttp200": true
+    },
+    {
+      "case": "api-public-menu",
+      "environment": "self-hosted",
+      "count": 10,
+      "p50": 647.3,
+      "p95": 1968.2,
+      "allHttp200": true
+    },
+    {
+      "case": "api-readiness",
+      "environment": "cloud",
+      "count": 10,
+      "p50": 255.2,
+      "p95": 443.5,
+      "allHttp200": true
+    },
+    {
+      "case": "api-readiness",
+      "environment": "self-hosted",
+      "count": 10,
+      "p50": 11.7,
+      "p95": 49.1,
+      "allHttp200": true
+    }
+  ]
+}

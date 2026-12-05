@@ -1,6 +1,8 @@
-# INFRA-DEV-01 — Ensaio Cloud → Self-Hosted DEV
+# INFRA-DEV-01 — Migração e pré-requisitos de cutover DEV
 
-**Evidências coletadas em 05/12/2026. Estado: restauração de ensaio concluída; cutover não executado e ainda bloqueado.** O Supabase Cloud continua oficial. Este documento registra somente as ações deste incremento; não promove outros MVPs nem substitui suas homologações.
+**Atualizado em 05/12/2026: ensaio preservado e pré-requisitos SMTP/Auth, backup externo e homologação isolada concluídos. Cutover não executado; depende de autorização específica, janela e gates de integração/deploy. O Supabase Cloud continua oficial.** A seção 11 registra o estado atual e prevalece sobre as pendências históricas das seções 1–10, mantidas para rastreabilidade. Procedimento consolidado: [recuperação e cutover](INFRA_DEV_01_RECOVERY.md). Este incremento não promove outros MVPs nem substitui suas homologações.
+
+## Registro histórico do ensaio (seções 1–10)
 
 ## 1. Escopo, conectividade e infraestrutura
 
@@ -193,3 +195,92 @@ Restauração de ensaio, arquivos, verificações e ajustes locais foram entregu
 Procedimentos oficiais consultados: [restaurar Platform em Self-Hosted](https://supabase.com/docs/guides/self-hosting/restore-from-platform), [transferir objetos do Storage](https://supabase.com/docs/guides/self-hosting/copy-from-platform-s3). Foram usados o dump filtrado e importação por API, com compatibilidade validada, sem cópia direta de arquivos Cloud para o backend do Storage.
 
 O Trello foi mantido sem alterações nesta execução: o pedido solicita entrega técnica/documental e não determinou publicação de comentários ou mensagens. A evidência consolidada está neste relatório e nos documentos de status/roadmap/matriz.
+
+## 11. Conclusão dos pré-requisitos — estado atual em 05/12/2026
+
+### Preservação e compatibilidade
+
+O ensaio foi preservado no commit `aef33e5`. A main `198391fd2aece76414db76ae80904356bc263ae1` (MVP-17.1.1 integrado/publicado, conforme informado pelo proprietário) foi incorporada por merge seguro `3bd6dc6`, mantendo os registros de ambas as entregas. Nenhuma exportação completa da origem ou restauração integral do ensaio foi repetida. As novas execuções de backup do destino validaram as configurações e o formato de recuperação ampliado.
+
+Instalação frozen, build completo do monorepo e testes foram aprovados após a integração; **460 testes da API**. Verificação de variáveis/documentação, sintaxe dos scripts e diff aprovados. Os seis testes de backup cobrem isolamento de prefixo, retenção, corrupção e heartbeat; executados em Linux e incluídos na CI. Não há nova migration SQL. O editor de produto foi homologado com o MVP-17.1.1; nenhum ajuste de código de produto foi necessário.
+
+### SMTP, redirects e autenticação
+
+Reutilizado o SMTP Brevo já disponível na API, sem alterar essa aplicação ou seu provedor. Login SMTP/NOOP retornou 250. Somente o Auth do novo Compose recebeu host/porta/remetente/credenciais existentes e redirects autorizados. Autoconfirmação permanece desligada no destino: cadastro exige confirmação.
+
+O conector não oferece edição de Compose; a configuração foi persistida por SSH na linha exata do Compose no Dokploy, **mantendo `compose.env` criptografado em repouso**, além do `.env` protegido do projeto. O estado anterior foi preservado. Recriado somente Auth, com projeto explícito `-p projeto-saas-delivery-dev-supabase-swbhsd`, sem troca de imagem ou chaves internas. Uma primeira execução sem `-p` criou um Auth temporário sob o projeto padrão; container/rede temporários foram identificados e removidos antes da execução correta. Demais serviços/projetos não foram promovidos.
+
+`SITE_URL` permanece `https://pedehub.vercel.app`. A allowlist substitui o hostname provisório e contém apenas:
+
+- `http://localhost:3000/**`;
+- `http://localhost:3011/**`, `:3012/**`, `:3013/**` e equivalentes em `127.0.0.1`;
+- `https://pedehub.vercel.app/auth/callback**` e `/reset-password**`;
+- `https://cardapio-pedehub.vercel.app/menu/**`.
+
+Nos testes Next locais foi usado `localhost` de ponta a ponta, preservando o hostname dos cookies/redirects. Não foi necessário enfraquecer a segurança dos cookies nas aplicações publicadas. A allowlist é preparada para os domínios atuais; os frontends publicados continuam no Cloud.
+
+| Fluxo real no destino | Evidência |
+| --- | --- |
+| Cadastro com confirmação e login por senha | E-mail enviado, confirmação e login aprovados; conta temporária removida |
+| Recuperação PKCE | Callback real → `/reset-password?recovery=1`; consulta/alteração do usuário 200, logout 204, novo login aprovado |
+| Renovação e logout | Rotação de refresh aprovada; refresh após logout rejeitado com 400 |
+| Convite de equipe | API isolada retornou 201; convite revogado com 200, sem conceder membership |
+| Usuários migrados | Merchant autenticado sem alterar senha pessoal; Platform Admin com fator TOTP original e sessão AAL2 |
+| Entrega externa | Proprietário confirmou: **“Recebi todas as mensagens”**, incluindo confirmação, recuperação, convite e alerta de backup |
+
+Mensagens foram destinadas somente à caixa indicada pelo proprietário e seus aliases de teste. Usuários/convites temporários foram removidos/revogados. Permanecem **318 usuários**, **968 pedidos**, **57 migrations** e **80 objetos**. Evidências sanitizadas: [recuperação](evidence/infra-dev01/auth-recovery.json), [sessão/convite](evidence/infra-dev01/auth-session-invitation.json), [confirmação humana](evidence/infra-dev01/mail-receipt.json). Não foram coletadas senhas pessoais nem criados vínculos artificiais para usuários da plataforma.
+
+### Backup externo recorrente e recuperação
+
+Ampliado o **mesmo gerador de backup criptografado** já instalado. Reutilizados o destino Dokploy **R2 backup gestor**, bucket `backup`, credenciais existentes e `rclone` disponível no Dokploy. Nenhuma credencial compartilhada foi alterada. Escrita/retenção limitadas ao prefixo **`pedehub/supabase-dev/`**; arquivos de outros projetos não são elegíveis para exclusão.
+
+O timer continua diário às **03:15 America/Sao_Paulo / 06:15 UTC**. O job copia o arquivo criptografado para R2, baixa seu conteúdo para verificar SHA-256 e somente então aplica retenção: **local 7 dias/mínimo 3 arquivos; externo 30 dias/mínimo 7**. Falha interrompe a execução sem poda e preserva o arquivo local. O status protegido é `/var/backups/pedehub-supabase-dev/offsite-status.json`. Nenhuma exclusão ocorreu nas execuções de validação.
+
+Formato 2 inclui dumps de **`postgres` e `_supabase`**, roles, Storage físico, Compose/env, arquivos montados de gateway/funções/pooler/inicialização, configurações dos containers, **keyring da API** e automação/monitoramento. Configurações sensíveis ficam somente dentro do arquivo criptografado. A senha GPG e acesso R2 de recuperação estão no escrow protegido fora da VPS, não no Git nem dentro do próprio arquivo.
+
+`OnFailure` envia alerta SMTP ao proprietário; monitor horário verifica último resultado e idade **da captura e da verificação**, máximo 30 horas, com cooldown de 6 horas para mensagens repetidas. Teste de alerta recebido confirmado. O monitor depende da VPS estar operante; não equivale a monitor externo de indisponibilidade total.
+
+| Prova externa mais recente | Resultado |
+| --- | --- |
+| Arquivo | `infra-dev01_20261205T184326Z.tar.gz.gpg` |
+| Bytes | 4.514.362 |
+| SHA-256 | `1fc252e2ebb54e2017881bf97e5941f07cce12665eaf0ae18816d0b1378036f3` |
+| Download R2, hash, GPG e manifest | Aprovados |
+| Restauração `services.dump` | Transacional em database temporário no mesmo destino; removido após sucesso |
+| Restauração `postgres` | Prova anterior preservada: 318 usuários, 968 pedidos, 57 migrations e 80 objetos |
+
+Evidências: [backup externo](evidence/infra-dev01/backup-offsite.json), [recuperação R2](evidence/infra-dev01/recovery-r2.json). [Runbook completo](INFRA_DEV_01_RECOVERY.md) cobre ambos os bancos, Storage, configurações, keyring e automação. Não foi reconstruída toda a VPS nem medido RTO desse cenário. O backup de aplicação não substitui a política de recuperação do controle Dokploy; o acesso R2 em escrow permite recuperar os artefatos independentemente dele.
+
+### Homologação isolada dos quatro serviços
+
+API Nest no loopback `3411` e três frontends Next locais `3011/3012/3013`, com saída limitada a loopback e ao Self-Hosted. Nenhuma chamada a hosts externos não autorizados apareceu na execução aprovada. Workers/timers e flags financeiras foram desligados **somente nos processos isolados**. A configuração das aplicações em uso permaneceu intacta.
+
+Seis verificações de navegador aprovadas: sessão Merchant migrada/catálogo, preço e opções de novo produto antes de salvar (MVP-17.1.1), combos, cardápio Storefront, imagem carregada efetivamente do Self-Hosted e painel Platform Admin com MFA/AAL2. Requisições de API registradas retornaram 200. Quatro provas de autorização: Merchant cross-tenant 403; Merchant no painel da plataforma 403; Platform em pedidos operacionais 403; REST/RLS de outro tenant retornou lista vazia. Somam-se às 27 verificações de API, Storage assinado e Realtime broadcast do ensaio, sem repetir operações financeiras ou criar pedidos reais.
+
+Evidências: [frontends](evidence/infra-dev01/frontends.json), [permissões](evidence/infra-dev01/permissions.json), [Merchant catálogo](evidence/infra-dev01/infra-merchant-catalog.png), [editor MVP-17.1.1](evidence/infra-dev01/infra-merchant-editor.png), [combos](evidence/infra-dev01/infra-merchant-combos.png), [Storefront](evidence/infra-dev01/infra-storefront.png), [Admin](evidence/infra-dev01/infra-platform-admin.png). Capturas inspecionadas e contatos mascarados. O script `scripts/infra-dev01-ui.cjs` recebe diretório privado externo ao repositório com sessões de teste; esses arquivos não são publicados.
+
+O build de produção foi validado separadamente; a navegação acima usou Next local. **Não houve deploy das aplicações, homologação nos domínios publicados nem alegação de cobertura de todos os dispositivos.** A publicação coordenada e seus smoke tests pertencem à janela futura.
+
+### Desempenho comparável e limites
+
+Mesmo computador Windows, requisições sequenciais, um warmup excluído e dez amostras por caso/ambiente; todas HTTP 200. Tempos em ms:
+
+| Operação | Cloud p50 / p95 | Self-Hosted p50 / p95 |
+| --- | ---: | ---: |
+| Auth settings | 550,1 / 682,2 | 61,7 / 208,1 |
+| Catálogo REST, 20 registros | 257,0 / 657,4 | 10,4 / 21,3 |
+| Pedidos REST, 20 registros | 264,7 / 673,3 | 15,0 / 64,5 |
+| API cardápio público | 6.777,7 / 8.381,3 | 647,3 / 1.968,2 |
+| API readiness | 255,2 / 443,5 | 11,7 / 49,1 |
+
+REST/Auth usam endpoints HTTPS equivalentes. A API Cloud é a aplicação oficial HTTPS na VPS; a API Self-Hosted foi executada localmente no loopback. Transporte e computação diferem: **não atribuir todo o ganho da API ao banco**. Auth settings mede a rota de configuração, não o tempo de login completo; não foi criada sessão Cloud para benchmark por senha. Não é teste de carga/capacidade.
+
+Durante 40 segundos sobrepostos ao início dos testes, a VPS apresentou CPU média **19,33%**, máxima **49,75%**, RAM usada máxima **5.096,4 MiB / 11.927,4 MiB**. A medição inclui as cargas preexistentes. Evidências: [latências](evidence/infra-dev01/performance.json), [VPS](evidence/infra-dev01/vps.json).
+
+Sondagem somente leitura a partir do container da API existente confirmou conectividade interna com o gateway: cinco amostras entre **3,1 e 8,4 ms**, HTTP 200. Nenhuma variável do serviço foi trocada. Mantém-se a base pública HTTPS válida para Auth/Storage e URLs assinadas; usar hostname interno como base do SDK quebraria URLs entregues aos navegadores. [Sondagem](evidence/infra-dev01/internal-network.json).
+
+### Estado final e próximos gates
+
+Os bloqueios de SMTP/redirects, cópia externa recorrente e homologação isolada foram resolvidos com as evidências acima; não restam credenciais ou decisões de provedor solicitadas ao proprietário. O procedimento consolidado detalha suspensão de todos os escritores, webhooks/filas/workers, barreira de escrita verificável, snapshot final e Storage, invalidação de sessões no destino, deploy coordenado, smoke, reabertura e rollback com reconciliação de deltas. A barreira específica permitida pelo Cloud deve ser validada antes da exportação final; se não comprovar quiescência, a janela deve abortar.
+
+**Não executados:** merge, cutover, migrations no Cloud, atualização das aplicações atualmente em uso ou alteração de flags operacionais. Somente o Auth e a automação do destino DEV receberam a configuração expressamente pedida. O Cloud permanece preservado e oficial. A entrega é uma única **Draft PR**; HEAD e CI são registrados na PR para evitar nova publicação de documentação apenas para inserir seu próprio hash. A autorização específica de troca definitiva continua pendente.

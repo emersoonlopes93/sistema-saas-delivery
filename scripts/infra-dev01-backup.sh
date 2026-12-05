@@ -26,16 +26,36 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 docker pause "$STORAGE" >/dev/null
 PAUSED=true
+test "$(docker exec "$DB" psql -XAt -U supabase_admin -d postgres -c "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE datallowconn AND NOT datistemplate")" = '_supabase,postgres'
 docker exec "$DB" pg_dump -U supabase_admin -d postgres --format=custom > "$STAGE/database.dump"
+docker exec "$DB" pg_dump -U supabase_admin -d _supabase --format=custom > "$STAGE/services.dump"
 docker exec "$DB" pg_dumpall -U supabase_admin --roles-only > "$STAGE/roles.sql"
 tar -czf "$STAGE/storage.tar.gz" -C "$STORAGE_ROOT" .
 docker unpause "$STORAGE" >/dev/null
 PAUSED=false
 docker inspect "$DB" "$STORAGE" "$PROJECT-auth-1" "$PROJECT-api-gw-1" "$PROJECT-realtime-1" "$PROJECT-rest-1" > "$STAGE/container-config.json"
+# Integration encryption keys live in the API, not in the Supabase database.
+# Capture its configuration read-only inside the encrypted archive, without
+# changing the running application or importing its operational flags anywhere.
+API_CONTAINER=$(docker ps --filter name=projeto-saas-delivery-dev-backend-api-oihlpm --format '{{.Names}}')
+test -n "$API_CONTAINER"
+test "$(printf '%s\n' "$API_CONTAINER" | wc -l)" = 1
+docker inspect "$API_CONTAINER" > "$STAGE/application-config.json"
 cp "/etc/dokploy/compose/$PROJECT/code/docker-compose.yml" "$STAGE/docker-compose.yml"
 if test -f "/etc/dokploy/compose/$PROJECT/code/.env"; then cp "/etc/dokploy/compose/$PROJECT/code/.env" "$STAGE/compose.env"; fi
+# Envoy, functions, init SQL, pooler and other mounted configuration; exclude live
+# PostgreSQL files and the Storage payload already captured above.
+tar -czf "$STAGE/stack-files.tar.gz" --exclude='./storage' --exclude='./db/data' -C "/etc/dokploy/compose/$PROJECT/files/volumes" .
+tar -czf "$STAGE/automation.tar.gz" -C / \
+  usr/local/sbin/pedehub-infra-dev01-backup usr/local/lib/pedehub-infra-dev01 \
+  etc/systemd/system/pedehub-infra-dev01-backup.service etc/systemd/system/pedehub-infra-dev01-backup.service.d \
+  etc/systemd/system/pedehub-infra-dev01-backup.timer etc/systemd/system/pedehub-infra-dev01-backup-alert.service \
+  etc/systemd/system/pedehub-infra-dev01-monitor.service etc/systemd/system/pedehub-infra-dev01-monitor.timer \
+  root/.config/pedehub-infra-dev01/monitor.json
+printf '%s\n' 'format=2' 'databases=postgres,_supabase' 'backup_key=escrowed_separately_outside_vps' > "$STAGE/RECOVERY"
 docker exec -i "$DB" pg_restore --list < "$STAGE/database.dump" > "$STAGE/database-contents.list"
-(cd "$STAGE" && sha256sum database.dump roles.sql storage.tar.gz container-config.json docker-compose.yml > SHA256SUMS)
+docker exec -i "$DB" pg_restore --list < "$STAGE/services.dump" > "$STAGE/services-contents.list"
+(cd "$STAGE" && sha256sum database.dump services.dump roles.sql storage.tar.gz stack-files.tar.gz automation.tar.gz RECOVERY container-config.json application-config.json docker-compose.yml database-contents.list services-contents.list > SHA256SUMS && if test -f compose.env; then sha256sum compose.env >> SHA256SUMS; fi)
 NAME="infra-dev01_$(date -u +%Y%m%dT%H%M%SZ).tar.gz.gpg"
 test ! -e "$ROOT/$NAME"
 test ! -e "$ROOT/$NAME.partial"
@@ -43,4 +63,5 @@ tar -czf - -C "$STAGE" . | gpg --batch --yes --pinentry-mode loopback --passphra
 gpg --batch --pinentry-mode loopback --passphrase-file "$KEY" --decrypt "$ROOT/$NAME.partial" 2>"$STAGE/decrypt-check.log" | tar -tzf - > "$STAGE/archive-contents.list"
 mv "$ROOT/$NAME.partial" "$ROOT/$NAME"
 sha256sum "$ROOT/$NAME" > "$ROOT/$NAME.sha256"
-echo "BACKUP_VERIFIED=$NAME; OFFSITE_MIRROR_REQUIRES_CONFIGURED_DESTINATION"
+python3 /usr/local/lib/pedehub-infra-dev01/offsite.py --archive "$ROOT/$NAME"
+echo "BACKUP_AND_OFFSITE_VERIFIED=$NAME"
