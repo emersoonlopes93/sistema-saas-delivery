@@ -1,5 +1,7 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
+> **05/12/2026 — preparação INFRA-DEV-01:** `SUPABASE_HOSTING=self-hosted` exige `EXPECTED_SUPABASE_URL` com origem HTTPS exata e `EXPECTED_SUPABASE_PROJECT_REF` vazio. Defaults Cloud preservados. As variáveis dos serviços em uso **não foram alteradas**. O novo gateway aceita as chaves publishable/secret testadas; somente chave pública pode ir aos frontends. SMTP/redirects do destino e cópia externa recorrente continuam pendentes. [Matriz de promoção e evidências](INFRA_DEV_01_SELF_HOSTED.md).
+
 > **Última atualização documental:** 22/11/2026 (`main@785ac3a5` + ativação controlada do painel MVP-13C na Vercel)
 > **Regra permanente de desenvolvimento:** toda funcionalidade nova ou modificada deve manter os arquivos `.env.example` do serviço correspondente e `docs/AMBIENTE_E_VARIAVEIS.md` sincronizados com o código (novas variáveis, renomeações ou remoções). Use `node scripts/check-env-docs.cjs` para validar consistência automaticamente.
 > **Regra de segurança:** nunca colocar segredos em variáveis `NEXT_PUBLIC_*`, nunca commitar arquivos `.env` reais e nunca habilitar flags de integração/pagamento sem homologação prévia.
@@ -17,6 +19,8 @@
 | `API_PUBLIC_URL` (`PUBLIC_API_URL` legado) | Integrações / Callbacks | Recomendada em produção | Config | URL pública base da API |
 | `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / `apps/api` | Recomendada em dev | Config | URLs base da API, painel e vitrine (incluindo validação de origem de recuperação de senha do consumidor em `apps/api`) |
 | `SUPABASE_URL` | Core Supabase | **Sim** | Config | URL do projeto Supabase |
+| `SUPABASE_HOSTING` | Environment guard | Não (`cloud` padrão) | Config | `cloud` ou `self-hosted`; Self-Hosted exige pin HTTPS e não aceita project ref Cloud |
+| `EXPECTED_SUPABASE_URL` | Environment guard | **Sim em Self-Hosted** | Config | Origem HTTPS exata, sem credenciais, path, query ou fragmento; deve coincidir com `SUPABASE_URL` |
 | `SUPABASE_PUBLISHABLE_KEY` (`SUPABASE_ANON_KEY` legado) | Core Supabase | **Sim** | Chave pública | Validação JWT / cliente público |
 | `SUPABASE_SECRET_KEY` (`SUPABASE_SERVICE_ROLE_KEY` legado) | Core Supabase | **Sim** | **Segredo** | Acesso administrativo (`service_role`), exclusivo do backend |
 

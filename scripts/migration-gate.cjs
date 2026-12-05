@@ -178,6 +178,44 @@ async function queryLocalVersions(options = {}) {
   };
 }
 
+// Explicit DEV-only route over SSH. PostgreSQL remains private; Cloud credentials are never reused.
+function selfHostedSshArgs(options = {}) {
+  if (!options.keyPath || !options.knownHostsPath || !fs.statSync(options.keyPath).isFile() || !fs.statSync(options.knownHostsPath).isFile()) {
+    throw new Error('Self-Hosted DEV requires existing --ssh-key and --ssh-known-hosts files.');
+  }
+  const user = options.user || 'root';
+  if (!/^[a-z_][a-z0-9_-]*$/.test(user)) throw new Error('Invalid SSH user.');
+  return ['-i', options.keyPath, '-o', `UserKnownHostsFile=${options.knownHostsPath}`,
+    '-o', 'StrictHostKeyChecking=yes', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
+    `${user}@dokploy.kigula.dpdns.org`, 'bash -s'];
+}
+
+async function querySelfHostedVersions(options = {}) {
+  const args = selfHostedSshArgs(options);
+  const container = 'projeto-saas-delivery-dev-supabase-swbhsd-db-1';
+  const command = `set -euo pipefail
+test "$(hostname)" = cp-net
+test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' ${container})" = /etc/dokploy/compose/projeto-saas-delivery-dev-supabase-swbhsd/code
+docker exec ${container} psql -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY; SELECT version FROM supabase_migrations.schema_migrations ORDER BY version; COMMIT;'
+`;
+  const child = spawn('ssh', args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  let out = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.resume(); // Do not echo connection diagnostics or remote output into public logs.
+  const timer = setTimeout(() => child.kill(), 45000);
+  try {
+    const done = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
+    child.stdin.on('error', () => {});
+    child.stdin.end(command);
+    if (await done !== 0) throw new Error('Self-Hosted DEV gate failed: SSH identity, container identity or read-only query could not be verified.');
+  } finally {
+    clearTimeout(timer);
+  }
+  const versions = out.trim().split(/\r?\n/).filter(Boolean);
+  if (!versions.length || versions.some(v => !/^\d{1,14}$/.test(v))) throw new Error('Invalid Self-Hosted migration history response.');
+  return { target: 'Supabase Self-Hosted DEV (supabase-dev.kigula.dpdns.org)', versions };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const targetMatch = args.find(a => a.startsWith('--target='));
@@ -185,7 +223,7 @@ async function main() {
   const userMatch = args.find(a => a.startsWith('--local-user='));
   const databaseMatch = args.find(a => a.startsWith('--local-db='));
   if (!targetMatch) {
-    throw new Error('Alvo de verificação não especificado. É obrigatório informar explicitamente --target=dev ou --target=local.');
+    throw new Error('Alvo de verificação não especificado. É obrigatório informar explicitamente --target=dev, --target=local ou --target=self-hosted-dev.');
   }
   const targetArg = targetMatch.split('=')[1];
   const jsonMode = args.includes('--json');
@@ -201,8 +239,11 @@ async function main() {
       dbUser: userMatch?.split('=')[1],
       dbName: databaseMatch?.split('=')[1],
     });
+  } else if (targetArg === 'self-hosted-dev') {
+    const option = name => args.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+    remoteData = await querySelfHostedVersions({ keyPath: option('ssh-key'), knownHostsPath: option('ssh-known-hosts'), user: option('ssh-user') });
   } else {
-    throw new Error(`Target desconhecido "${targetArg}". É obrigatório informar explicitamente --target=dev ou --target=local.`);
+    throw new Error(`Target desconhecido "${targetArg}". É obrigatório informar explicitamente --target=dev, --target=local ou --target=self-hosted-dev.`);
   }
 
   const result = compareMigrations(localMigrations, remoteData.versions);
@@ -274,5 +315,6 @@ module.exports = {
   getLocalMigrations,
   compareMigrations,
   sanitize,
+  selfHostedSshArgs,
 };
 
