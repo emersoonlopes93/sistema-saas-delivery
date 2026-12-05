@@ -16,8 +16,8 @@ export interface SectionReviewProps {
   checks: ReadinessCheckItem[];
   isPublishable: boolean;
   status: 'draft' | 'active' | 'inactive' | 'archived';
-  desiredStatus?: 'active' | 'draft';
-  onDesiredStatusChange?: (status: 'active' | 'draft') => void;
+  desiredStatus?: 'active' | 'draft' | 'inactive';
+  onDesiredStatusChange?: (status: 'active' | 'draft' | 'inactive') => void;
   isNewProduct?: boolean;
   onSaveDraft: () => void;
   onPublish: () => void;
@@ -168,6 +168,8 @@ export function SectionReview({
             <p className="text-xs text-muted-foreground">
               {desiredStatus === 'active'
                 ? 'O produto ficará disponível no cardápio assim que você clicar em Salvar produto.'
+                : desiredStatus === 'inactive'
+                ? 'O produto permanecerá inativo e oculto do cardápio até ser reativado.'
                 : 'O produto será salvo como rascunho e não ficará visível para os clientes até ser publicado.'}
             </p>
             {onDesiredStatusChange && (
@@ -192,6 +194,18 @@ export function SectionReview({
                   />
                   <span>Manter como rascunho</span>
                 </label>
+                {status === 'inactive' && (
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="product-desired-status"
+                      checked={desiredStatus === 'inactive'}
+                      onChange={() => onDesiredStatusChange('inactive')}
+                      disabled={disabled || savingDraft || publishing}
+                    />
+                    <span>Manter inativo</span>
+                  </label>
+                )}
               </div>
             )}
           </div>

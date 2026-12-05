@@ -512,6 +512,79 @@ async function main() {
     await mwPage.getByRole('dialog').getByRole('button', { name: /Fechar/i }).first().click();
     await mwPage.getByRole('dialog').waitFor({ state: 'hidden' });
 
+    // Regressão MVP-17.1.1 (P1.1/P1.2/P1.3): múltiplas variantes com falha na 2ª + resposta perdida + hidratação atrasada + status active->draft e preservação de inactive
+    let delayCatsOnce = true;
+    await mwPage.route('**/api/catalog/categories?limit=100', async (route) => {
+      if (delayCatsOnce) {
+        delayCatsOnce = false;
+        await new Promise((r) => setTimeout(r, 600));
+      }
+      return route.continue();
+    });
+    await mwPage.getByRole('button', { name: /Novo produto/i }).first().click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
+    await mwPage.locator('#product-name').fill('Pizza Artesanal E2E');
+    await mwPage.waitForTimeout(700);
+    assert.equal(await mwPage.locator('#product-name').inputValue(), 'Pizza Artesanal E2E', 'delayed hydration must not overwrite user edits');
+    await mwPage.unroute('**/api/catalog/categories?limit=100');
+    const pizzaCatVal = await mwPage.locator('#product-category option').nth(1).getAttribute('value');
+    if (pizzaCatVal) await mwPage.locator('#product-category').selectOption(pizzaCatVal);
+    await mwPage.getByRole('button', { name: /Preço e opções/i }).click();
+    await mwPage.locator('#product-sales-mode').selectOption('options');
+    for (const [vName, vPrice] of [['Broto', '29,90'], ['Grande', '49,90']]) {
+      await mwPage.getByRole('button', { name: /Adicionar opção/i }).first().click();
+      await mwPage.locator('#variant-name').fill(vName);
+      await mwPage.locator('#variant-price').fill(vPrice);
+      await mwPage.getByRole('dialog').last().getByRole('button', { name: /^Salvar$/i }).click();
+      await mwPage.locator('#variant-name').waitFor({ state: 'hidden' });
+    }
+    await mwPage.getByRole('button', { name: /Revisão & Publicar/i }).click();
+    let variantPostCount = 0;
+    await mwPage.route('**/api/catalog/products/*/variants', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      variantPostCount += 1;
+      if (variantPostCount === 2) {
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'Falha simulada na 2a variante' }) });
+      }
+      if (variantPostCount === 3) {
+        // Resposta perdida APÓS persistência efetiva no servidor real
+        await route.fetch();
+        return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ message: 'Resposta perdida apos persistencia' }) });
+      }
+      return route.continue();
+    });
+    await mwPage.getByRole('button', { name: /Salvar produto/i }).first().click();
+    await mwPage.getByText(/Falha simulada na 2a variante/i).waitFor({ state: 'visible', timeout: 10000 });
+    await mwPage.getByRole('button', { name: /Salvar produto/i }).first().click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'hidden', timeout: 15000 });
+    await mwPage.unroute('**/api/catalog/products/*/variants');
+    assert.equal(variantPostCount, 3, '2nd variant failure + lost response reconciled in-place without extra POST');
+    assert.equal(psql("SELECT count(*) FROM public.catalog_variants WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Pizza Artesanal E2E')").trim(), '2', 'retry + lost-response must not duplicate variants');
+    assert.equal(psql("SELECT status FROM public.catalog_products WHERE name='Pizza Artesanal E2E'").trim(), 'active');
+
+    // Active -> Draft explícito + preservação de Inactive
+    await searchInput.fill('Pizza Artesanal E2E');
+    await mwPage.getByLabel('Ações de Pizza Artesanal E2E', { exact: true }).click();
+    await mwPage.getByRole('button', { name: /Editar produto/i }).first().click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
+    await mwPage.getByRole('button', { name: /Revisão & Publicar/i }).click();
+    await mwPage.getByLabel(/Manter como rascunho/i).check();
+    await mwPage.getByRole('button', { name: /Salvar produto/i }).first().click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'hidden', timeout: 15000 });
+    assert.equal(psql("SELECT status FROM public.catalog_products WHERE name='Pizza Artesanal E2E'").trim(), 'draft', 'active product can be saved back to draft');
+
+    psql("UPDATE public.catalog_products SET status='inactive' WHERE name='Pizza Artesanal E2E'");
+    await mwPage.getByLabel('Ações de Pizza Artesanal E2E', { exact: true }).click();
+    await mwPage.getByRole('button', { name: /Editar produto/i }).first().click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
+    await mwPage.locator('#product-description').fill('Atualizado inativo');
+    await mwPage.getByRole('button', { name: /Revisão & Publicar/i }).click();
+    await mwPage.getByRole('button', { name: /Salvar produto/i }).first().click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'hidden', timeout: 15000 });
+    assert.equal(psql("SELECT status FROM public.catalog_products WHERE name='Pizza Artesanal E2E'").trim(), 'inactive', 'editing inactive product without status change preserves inactive');
+    assert.equal(psql("SELECT description FROM public.catalog_products WHERE name='Pizza Artesanal E2E'").trim(), 'Atualizado inativo');
+    await searchInput.fill('');
+
     console.log('MVP17D1_E2E_PRODUCTS_PASS');
     // 2. Combos por modal (/catalog/combos): criar combo personalizável, publicar e disponibilizar
     await mwPage.goto(`${mwOrigin}/catalog/combos`, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -525,10 +598,21 @@ async function main() {
     await mwPage.getByRole('dialog').locator('input[id^="g-max-"]').first().fill('2');
     await mwPage.getByRole('button', { name: /Adicionar produto/i }).first().click();
     const compCombobox = mwPage.getByRole('dialog').locator('button[id^="combo-product-"]').first();
+    let failComboboxOnce = true;
+    await mwPage.route('**/api/catalog/products?*', async (route) => {
+      if (failComboboxOnce && route.request().method() === 'GET') {
+        failComboboxOnce = false;
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'Erro simulado no combobox' }) });
+      }
+      return route.continue();
+    });
     await compCombobox.click();
     const comboSearchInput = mwPage.locator('input[id$="-search"]').last();
     await comboSearchInput.waitFor({ state: 'visible' });
     await comboSearchInput.fill('Burger Classico');
+    await mwPage.getByRole('button', { name: /Tentar novamente/i }).waitFor({ state: 'visible', timeout: 10000 });
+    await mwPage.unroute('**/api/catalog/products?*');
+    await mwPage.getByRole('button', { name: /Tentar novamente/i }).click();
     await mwPage.getByRole('option', { name: /Burger Classico/i }).filter({ hasNotText: 'cópia' }).first().click();
     // Quando variante única se chama "Padrão", exibe "Preço único (...)" sem seletor artificial
     await mwPage.getByRole('dialog').getByText(/Preço único \(R\$\s*25,00\)/i).first().waitFor({ state: 'visible', timeout: 10000 });
@@ -578,8 +662,11 @@ async function main() {
     assert.equal(await mwPage.getByRole('dialog').isVisible(), true, 'combo modal must remain open on publish failure');
     await mwPage.unroute('**/api/catalog/combos/*/publish');
 
-    await mwPage.getByRole('button', { name: /^Publicar combo$/i }).click();
-    await mwPage.getByRole('dialog').waitFor({ state: 'hidden', timeout: 15000 });
+    const pubBtn = mwPage.getByRole('button', { name: /^Publicar combo$/i });
+    await pubBtn.waitFor({ state: 'visible', timeout: 10000 });
+    await mwPage.waitForFunction(() => !Array.from(document.querySelectorAll('button')).find(b => /Publicar combo/i.test(b.textContent || ''))?.disabled);
+    await pubBtn.click();
+    await mwPage.getByRole('dialog').waitFor({ state: 'hidden', timeout: 30000 });
     await mwPage.getByText(/Combo publicado com sucesso no cardápio/i).waitFor({ state: 'visible', timeout: 10000 });
     await mwPage.getByText('Combo Duplo E2E').first().waitFor({ state: 'visible', timeout: 10000 });
 

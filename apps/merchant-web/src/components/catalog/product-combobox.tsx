@@ -47,6 +47,7 @@ export function ProductCombobox({
   const [selected, setSelected] = React.useState<ProductComboboxOption | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState('');
+  const [retryTick, setRetryTick] = React.useState(0);
   const [activeIndex, setActiveIndex] = React.useState(0);
   const [thumbMap, setThumbMap] = React.useState<Record<string, string | null>>({});
   const [coords, setCoords] = React.useState<{
@@ -140,7 +141,7 @@ export function ProductCombobox({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [open, search, offset, loadThumb]);
+  }, [open, search, offset, retryTick, loadThumb]);
 
   const updatePosition = React.useCallback(() => {
     const el = triggerRef.current;
@@ -227,7 +228,7 @@ export function ProductCombobox({
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex((i) => Math.max(0, i - 1));
-    } else if (e.key === 'Enter' && displayItems[activeIndex]) {
+    } else if (e.key === 'Enter' && !loading && !error && displayItems[activeIndex]) {
       e.preventDefault();
       selectItem(displayItems[activeIndex]);
     }
@@ -343,7 +344,7 @@ export function ProductCombobox({
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => setOffset((o) => o)}
+                    onClick={() => setRetryTick((t) => t + 1)}
                   >
                     Tentar novamente
                   </Button>
