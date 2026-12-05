@@ -20,10 +20,11 @@ export async function apiClient<T>(
   const storeId = options.storeId ?? (browser ? localStorage.getItem('saas_store_id') ?? undefined : undefined);
   try {
     const result = await request<T>(endpoint, { ...options, tenantId, storeId });
-    if (browser && version !== sessionContextVersion()) throw new DOMException('Contexto alterado', 'AbortError');
     if ((options.method || 'GET').toUpperCase() !== 'GET') notifyDataChanged(endpoint);
+    if (browser && version !== sessionContextVersion()) throw new DOMException('Contexto alterado', 'AbortError');
     return result;
   } catch (error) {
+    if (browser && version !== sessionContextVersion()) throw new DOMException('Contexto alterado', 'AbortError');
     const status = (error as { status?: number }).status;
     if (browser && (status === 401 || status === 403)) {
       invalidateSessionContext();

@@ -2,9 +2,9 @@
 
 import * as React from 'react';
 import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createMerchantQueryClient, merchantQueryOptions, type MerchantScope } from '@/lib/merchant-query';
+import { createMerchantQueryClient, merchantQueryOptions, fetchMerchantQuery, type MerchantScope } from '@/lib/merchant-query';
 import { DATA_CHANGED_EVENT, SESSION_CONTEXT_EVENT } from '@/lib/session-context';
-import { apiClient, type RequestOptions } from '@/lib/api-client';
+import type { RequestOptions } from '@/lib/api-client';
 
 const ScopeContext = React.createContext<MerchantScope | null>(null);
 
@@ -63,12 +63,6 @@ export function useMerchantFetch() {
   const client = useQueryClient();
   const scope = useMerchantScope();
   return React.useCallback(<T,>(endpoint: string, request: RequestOptions = {}) => {
-    const options = merchantQueryOptions<T>(scope, endpoint);
-    return client.fetchQuery<T>({ ...options,
-      queryFn: ({ signal }) => apiClient<T>(endpoint, {
-        ...request, tenantId: scope.tenantId, storeId: scope.storeId,
-        signal: request.signal ? AbortSignal.any([signal, request.signal]) : signal,
-      }),
-    });
+    return fetchMerchantQuery<T>(client, scope, endpoint, request);
   }, [client, scope]);
 }

@@ -10,7 +10,7 @@ function load(file, imports = {}) {
   const source = fs.readFileSync(path.resolve(__dirname, '../apps/merchant-web/src/lib', file), 'utf8');
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
-  new Function('require', 'module', 'exports', js)(id => imports[id] ?? merchantRequire(id), module, module.exports);
+  new Function('require', 'module', 'exports', js)(id => imports[id] ?? (id === './session-context' ? load('session-context.ts') : merchantRequire(id)), module, module.exports);
   return module.exports;
 }
 function browser() {
@@ -101,6 +101,47 @@ test('old data response is rejected after a store/identity change', async () => 
   session.invalidateSessionContext(false);
   resolve(Response.json({ items: ['previous store'] }));
   await assert.rejects(pending, { name: 'AbortError' });
+});
+test('old-context 401 cannot invalidate the new session', async () => {
+  browser(); let resolve; let denied = 0;
+  window.addEventListener('pedehub:access-denied', () => denied++);
+  global.fetch = async url => url === '/api/assistance/session' ? new Response(null, { status: 204 }) : new Promise(r => { resolve = r; });
+  const session = load('session-context.ts');
+  const { apiClient } = load('api-client.ts', { './session-context': session, './auth': { getAccessToken: async () => 'synthetic' } });
+  const pending = apiClient('/catalog/products');
+  while (!resolve) await new Promise(r => setImmediate(r));
+  session.invalidateSessionContext(false);
+  resolve(new Response(null, { status: 401 }));
+  await assert.rejects(pending, { name: 'AbortError' }); assert.equal(denied, 0);
+});
+test('a completed old-context mutation still invalidates reads but never returns its old payload', async () => {
+  browser(); let resolve; let changed = 0;
+  window.addEventListener('pedehub:data-changed', () => changed++);
+  global.fetch = async url => url === '/api/assistance/session' ? new Response(null, { status: 204 }) : new Promise(r => { resolve = r; });
+  const session = load('session-context.ts');
+  const { apiClient } = load('api-client.ts', { './session-context': session, './auth': { getAccessToken: async () => 'synthetic' } });
+  const pending = apiClient('/catalog/categories', { method: 'POST', body: '{}' });
+  while (!resolve) await new Promise(r => setImmediate(r));
+  session.invalidateSessionContext(false);
+  resolve(Response.json({ id: 'old-store-created' }));
+  await assert.rejects(pending, { name: 'AbortError' }); assert.equal(changed, 1);
+});
+test('imperative bridge fences cached-data revert after cancellation across stores', async () => {
+  browser(); let epoch = 0; let resolve;
+  const query = load('merchant-query.ts', {
+    './session-context': { sessionContextVersion: () => epoch },
+    './api-client': { apiClient: async () => new Promise(r => { resolve = r; }) },
+  });
+  const scope = { identity: 'user', tenantId: 'tenant', storeId: 'A', mode: 'normal', sessionId: '', permissions: 'owner' };
+  const client = query.createMerchantQueryClient();
+  const key = query.merchantKey(scope, '/pos/catalog');
+  client.setQueryData(key, { store: 'A' });
+  const pending = query.fetchMerchantQuery(client, scope, '/pos/catalog');
+  const rejected = assert.rejects(pending, { name: 'AbortError' });
+  while (!resolve) await new Promise(r => setImmediate(r));
+  epoch++; await client.cancelQueries(); client.clear();
+  resolve({ store: 'A' }); await rejected;
+  assert.equal(client.getQueryData(key), undefined);
 });
 test('query cache deduplicates, reuses visits, invalidates CRUD and cancels late responses', async () => {
   let calls = 0;

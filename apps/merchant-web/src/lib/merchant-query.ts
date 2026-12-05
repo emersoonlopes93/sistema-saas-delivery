@@ -1,5 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
-import { apiClient } from './api-client';
+import { apiClient, type RequestOptions } from './api-client';
+import { sessionContextVersion } from './session-context';
 
 export type MerchantScope = {
   identity: string; tenantId: string; storeId: string;
@@ -28,4 +29,17 @@ export function merchantQueryOptions<T>(scope: MerchantScope, endpoint: string) 
     staleTime: scope.mode === 'normal' ? merchantStaleTime(endpoint) : 0,
     gcTime: scope.mode === 'normal' ? 10 * 60000 : 0,
   };
+}
+
+/** Cancellation with revert can resolve cached data; fence the returned promise too. */
+export async function fetchMerchantQuery<T>(client: QueryClient, scope: MerchantScope, endpoint: string, request: RequestOptions = {}): Promise<T> {
+  const version = sessionContextVersion();
+  const data = await client.fetchQuery<T>({ ...merchantQueryOptions<T>(scope, endpoint),
+    queryFn: ({ signal }) => apiClient<T>(endpoint, {
+      ...request, tenantId: scope.tenantId, storeId: scope.storeId,
+      signal: request.signal ? AbortSignal.any([signal, request.signal]) : signal,
+    }),
+  });
+  if (version !== sessionContextVersion() || request.signal?.aborted) throw new DOMException('Contexto alterado', 'AbortError');
+  return data;
 }

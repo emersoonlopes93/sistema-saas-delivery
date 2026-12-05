@@ -28,6 +28,48 @@ function fixture(url) {
   return { items: [], total: 0 };
 }
 function percentile(values, p) { const v = [...values].sort((a, b) => a - b); return v[Math.ceil(v.length * p) - 1]; }
+async function verifyPosContext(browser) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const storeB = '20000000-0000-4000-8000-000000000002';
+  let oldRequest; let callsA = 0;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const catalog = name => ({
+    categories: [], products: [{ id: 'synthetic-product', categoryId: category.id, name, description: null, imageUrl: null, available: true, minPriceCents: 1000, variants: [{ id: 'variant', name: 'Unico', available: true, priceCents: 1000 }], modifierGroups: [] }],
+    storeOrderSettings: { pickupEnabled: true, cashEnabled: true, pixEnabled: false, cardEnabled: false },
+    openCashSession: null, capabilities: { fractionalPizzaEnabled: false, fractionalPizzaLimitationNote: 'Ensaio' },
+  });
+  await page.route('**/api/assistance/**', route => route.fulfill({ status: 204 }));
+  await page.route('http://localhost:3001/api/**', async route => {
+    const request = route.request(); const pathname = new URL(request.url()).pathname;
+    let data = fixture(request.url());
+    if (pathname.endsWith('/onboarding/user-tenants')) data = [{ ...data[0], stores: [...data[0].stores, { storeId: storeB, storeName: 'Loja B', storeSlug: 'b' }] }];
+    if (pathname.endsWith('/entitlements')) data = { activeModules: ['catalog', 'orders', 'pos'] };
+    if (pathname.endsWith('/rewards')) data = [];
+    if (pathname.endsWith('/pos/catalog')) {
+      const isA = request.headers()['x-store-id'] === store;
+      if (isA && ++callsA === 2) { oldRequest = route; return; }
+      data = catalog(isA ? 'Exclusivo loja A' : 'Exclusivo loja B');
+    }
+    await route.fulfill({ json: data, headers: { 'Access-Control-Allow-Origin': '*' } });
+  });
+  try {
+    await page.goto(`${origin}/pos`);
+    await page.getByText('Exclusivo loja A', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Atualizar', exact: true }).click();
+    for (let i = 0; !oldRequest && i < 100; i++) await delay(20);
+    assert.ok(oldRequest, 'old-store refresh must be in flight');
+    await page.locator('#shell-store').selectOption(storeB);
+    await page.getByText('Exclusivo loja B', { exact: true }).waitFor();
+    await oldRequest.fulfill({ json: catalog('Exclusivo loja A') }).catch(() => {});
+    await page.waitForTimeout(250);
+    assert.equal(await page.getByText('Exclusivo loja A', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Exclusivo loja B', { exact: true }).count(), 1);
+    assert.deepEqual(errors, []);
+    console.log('MERCHANT_POS_CONTEXT_BROWSER_PASS cached_refresh_A_to_B');
+  } finally { await context.close(); }
+}
 async function main() {
   if (!fs.existsSync(path.join(app, '.next/BUILD_ID'))) throw new Error('Build de produção obrigatório.');
   const server = spawn(process.execPath, [appRequire.resolve('next/dist/bin/next'), 'start', '-p', String(port)], { cwd: app, stdio: 'ignore', windowsHide: true, env: { ...process.env, NODE_ENV: 'production' } });
@@ -74,6 +116,7 @@ async function main() {
             await page.getByRole('dialog').waitFor({ state: 'hidden' });
           }
           fs.writeFileSync(path.join(root, `docs/evidence/mvp17.1.2/resources-${mobile ? 'mobile' : 'desktop'}.json`), JSON.stringify(resources, null, 2) + '\n');
+          if (!mobile) await verifyPosContext(browser);
         }
         await context.close();
       }
