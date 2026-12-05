@@ -350,7 +350,10 @@ export function CatalogView({
         productId={productEditorModal.productId}
         userId={userId}
         isAssistedEdit={isAssistedEdit}
-        onSaved={() => load()}
+        onSaved={(msg) => {
+          if (msg) setNotice(msg);
+          return load();
+        }}
       />
     )}
   </div>;

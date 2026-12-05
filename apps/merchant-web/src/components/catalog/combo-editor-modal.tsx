@@ -7,7 +7,7 @@ import { comboDefinitionInputSchema } from '@saas/contracts';
 import { BrandingContextGuard, formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { Button, Input, Label, ModalForm } from '@saas/ui';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
-import { RemoteSelector } from '@/app/catalog/remote-selector';
+import { ProductCombobox } from './product-combobox';
 import { apiClient } from '@/lib/api-client';
 import {
   CommercialScheduleFields,
@@ -106,7 +106,7 @@ export function ComboEditorModal({
   storeName: string;
   productId?: string;
   canStoreOnly: boolean;
-  onSaved: () => void | Promise<void>;
+  onSaved: (message?: string) => void | Promise<void>;
 }) {
   const { tenantId } = useMerchantAdmin();
   const [singleStore, setSingleStore] = React.useState(false);
@@ -130,6 +130,7 @@ export function ComboEditorModal({
   const [categories, setCategories] = React.useState<CategoryOption[]>([]);
   const [simpleProducts, setSimpleProducts] = React.useState<ProductOption[]>([]);
   const [variantsCache, setVariantsCache] = React.useState<Record<string, VariantOption[]>>({});
+  const [salesModeByProduct, setSalesModeByProduct] = React.useState<Record<string, 'single' | 'options'>>({});
   const [labels, setLabels] = React.useState<LabelOption[]>([]);
   const [selectedLabelIds, setSelectedLabelIds] = React.useState<string[]>([]);
 
@@ -177,6 +178,19 @@ export function ComboEditorModal({
       for (const [pid, list] of entries) next[pid] = list;
       return next;
     });
+    const firstByProd = new Map(entries.filter(([, list]) => list.length > 0).map(([pid, list]) => [pid, list[0]!.id]));
+    if (firstByProd.size > 0) {
+      setGroups((prev) =>
+        prev.map((g) => ({
+          ...g,
+          items: g.items.map((it) =>
+            !it.componentVariantId && firstByProd.has(it.componentProductId)
+              ? { ...it, componentVariantId: firstByProd.get(it.componentProductId)! }
+              : it,
+          ),
+        })),
+      );
+    }
   }, [variantsCache]);
 
   const hydrateFromServer = React.useCallback(async (targetId?: string) => {
@@ -402,14 +416,23 @@ export function ComboEditorModal({
       setDirty(false);
       if (publish) {
         await request(`/catalog/combos/${id}/publish`, 'POST', { expectedRevision: revision });
-        setStatus('published'); setPublishedVersion(v => v + 1); setHasUnpublishedChanges(false);
-        setNotice('Combo publicado no cardápio.');
-      } else {
-        setNotice('Combo salvo para continuar depois.');
+        if (!active()) return;
+        setStatus('published');
+        setPublishedVersion((v) => v + 1);
+        setHasUnpublishedChanges(false);
+        setPreview(null);
+        setTab('general');
+        setError('');
+        setNotice('');
+        await onSaved('Combo publicado com sucesso no cardápio!');
+        onOpenChange(false);
+        return;
       }
-      if (showReview || publish) {
+      setNotice('Combo salvo para continuar depois.');
+      if (showReview) {
         const commercial = await request<NonNullable<typeof preview> | null>(`/catalog/combos/${id}/preview`, 'POST', { expectedRevision: revision });
-        setPreview(commercial); setTab('publish');
+        setPreview(commercial);
+        setTab('publish');
       }
       if (active()) await onSaved();
     } catch (err) { if (active()) setError(err instanceof Error ? err.message : 'Não foi possível salvar o combo.'); }
@@ -505,7 +528,7 @@ export function ComboEditorModal({
           <Button type="button" variant="outline" onClick={() => tab === 'general' ? requestClose() : setTab(tab === 'groups' ? 'general' : tab === 'price' ? 'groups' : 'price')} disabled={saving}>Voltar</Button>
           {tab === 'publish' ? <>
             <Button type="button" variant="outline" onClick={() => void saveWizard()} disabled={saving || storeMismatch}>Salvar para depois</Button>
-            <Button type="button" onClick={() => void saveWizard(true)} disabled={saving || storeMismatch || status === 'archived'}>Publicar combo</Button>
+            <Button type="button" isLoading={saving} onClick={() => void saveWizard(true)} disabled={saving || storeMismatch || status === 'archived'}>Publicar combo</Button>
           </> : <Button type="button" disabled={saving || loading || storeMismatch} isLoading={saving} onClick={() => {
             if (tab === 'general' && (name.trim().length < 2 || !categoryId)) { setError('Informe nome e categoria para continuar.'); return; }
             setError('');
@@ -697,7 +720,7 @@ export function ComboEditorModal({
                                 }}
                               />
                             </div>
-                            <div className="w-32">
+                            <div className="w-full sm:w-48">
                               <Label htmlFor={`g-kind-${group.key}`}>Tipo</Label>
                               <select
                                 id={`g-kind-${group.key}`}
@@ -772,130 +795,199 @@ export function ComboEditorModal({
                             </div>
                           </div>
 
-                          <div className="space-y-2">
+                          <div className="space-y-3">
                             {group.items.map((item, iIdx) => {
                               const vars = variantsCache[item.componentProductId] ?? [];
+                              const isSingleDefaultVariant =
+                                vars.length === 1 &&
+                                (salesModeByProduct[item.componentProductId] === 'single' ||
+                                  vars[0]!.name === 'Padrão' ||
+                                  vars[0]!.name === 'Padrao');
                               return (
-                                <div key={item.key} className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-card p-3 sm:grid-cols-12 sm:items-end">
-                                  <div className="sm:col-span-3">
-                                    <Label>Produto</Label>
-                                    <RemoteSelector id={`combo-product-${item.key}`} label="Produto" endpoint="products" value={item.componentProductId} onChange={pid => {
-                                        setDirty(true);
-                                        void loadVariantsForProducts([pid]);
-                                        setGroups((prev) =>
-                                          prev.map((g, gi) =>
-                                            gi === gIdx
-                                              ? {
-                                                  ...g,
-                                                  items: g.items.map((it, ii) =>
-                                                    ii === iIdx
-                                                      ? {
-                                                          ...it,
-                                                          componentProductId: pid,
-                                                          componentVariantId: variantsCache[pid]?.[0]?.id ?? '',
-                                                        }
-                                                      : it,
-                                                  ),
-                                                }
-                                              : g,
-                                          ),
-                                        );
-                                      }} />
-                                  </div>
-                                  <div className="sm:col-span-3">
-                                    <Label>Tamanho ou opção</Label>
-                                    <select
-                                      className={selectClass}
-                                      value={item.componentVariantId}
-                                      onChange={(e) => {
-                                        const vid = e.target.value;
+                                <div key={item.key} className="space-y-3 rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                  {/* Cabeçalho do componente */}
+                                  <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2">
+                                    <span className="text-xs font-semibold text-muted-foreground">
+                                      Componente #{iIdx + 1}
+                                    </span>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => {
                                         setDirty(true);
                                         setGroups((prev) =>
                                           prev.map((g, gi) =>
-                                            gi === gIdx
-                                              ? {
-                                                  ...g,
-                                                  items: g.items.map((it, ii) =>
-                                                    ii === iIdx ? { ...it, componentVariantId: vid } : it,
-                                                  ),
-                                                }
-                                              : g,
+                                            gi === gIdx ? { ...g, items: g.items.filter((_, ii) => ii !== iIdx) } : g,
                                           ),
                                         );
                                       }}
+                                      className="h-7 gap-1 px-2 text-xs text-destructive hover:text-destructive"
+                                      aria-label={`Remover componente ${iIdx + 1}`}
                                     >
-                                      <option value="">Selecione</option>
-                                      {vars.map((v) => (
-                                        <option key={v.id} value={v.id}>
-                                          {v.name} ({formatCurrencyCentsBRL(v.price_cents)})
-                                        </option>
-                                      ))}
-                                    </select>
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <span>Remover</span>
+                                    </Button>
                                   </div>
-                                  <div className="sm:col-span-2">
-                                    <Label>{group.kind === 'fixed' ? 'Qtd' : 'Limite por item'}</Label>
-                                    {group.kind === 'fixed' ? (
-                                      <Input
-                                        type="number"
-                                        min={1}
-                                        max={30}
-                                        value={item.quantity}
-                                        onChange={(e) => {
-                                          const q = Number(e.target.value);
+
+                                  {/* Linha 1: Seletor pesquisável de produto */}
+                                  <div>
+                                    <Label htmlFor={`combo-product-${item.key}`}>Produto</Label>
+                                    <div className="mt-1">
+                                      <ProductCombobox
+                                        id={`combo-product-${item.key}`}
+                                        value={item.componentProductId}
+                                        disabled={saving}
+                                        onChange={(pid, opt) => {
                                           setDirty(true);
+                                          if (opt?.sales_mode) {
+                                            setSalesModeByProduct((prev) => ({ ...prev, [pid]: opt.sales_mode! }));
+                                          }
+                                          void loadVariantsForProducts([pid]);
                                           setGroups((prev) =>
                                             prev.map((g, gi) =>
                                               gi === gIdx
-                                                ? { ...g, items: g.items.map((it, ii) => (ii === iIdx ? { ...it, quantity: q } : it)) }
+                                                ? {
+                                                    ...g,
+                                                    items: g.items.map((it, ii) =>
+                                                      ii === iIdx
+                                                        ? {
+                                                            ...it,
+                                                            componentProductId: pid,
+                                                            componentVariantId: variantsCache[pid]?.[0]?.id ?? '',
+                                                          }
+                                                        : it,
+                                                    ),
+                                                  }
                                                 : g,
                                             ),
                                           );
                                         }}
                                       />
-                                    ) : (
-                                      <Input
-                                        type="number"
-                                        min={1}
-                                        max={30}
-                                        placeholder="Livre"
-                                        value={item.maxPicks}
-                                        onChange={(e) => {
-                                          const mp = e.target.value;
-                                          setDirty(true);
-                                          setGroups((prev) =>
-                                            prev.map((g, gi) =>
-                                              gi === gIdx
-                                                ? { ...g, items: g.items.map((it, ii) => (ii === iIdx ? { ...it, maxPicks: mp } : it)) }
-                                                : g,
-                                            ),
-                                          );
-                                        }}
-                                      />
+                                    </div>
+                                  </div>
+
+                                  {/* Linha 2: Tamanho/opção + Qtd/Limite + Acréscimo */}
+                                  <div className={`grid grid-cols-1 gap-3 ${pricingMode === 'fixed' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+                                    <div>
+                                      <Label htmlFor={`combo-variant-${item.key}`}>Tamanho ou opção</Label>
+                                      {isSingleDefaultVariant ? (
+                                        <div
+                                          id={`combo-variant-${item.key}`}
+                                          className="mt-1 flex h-10 items-center rounded-lg border border-border bg-muted/40 px-3 text-sm text-foreground"
+                                        >
+                                          Preço único ({formatCurrencyCentsBRL(vars[0]!.price_cents)})
+                                        </div>
+                                      ) : (
+                                        <select
+                                          id={`combo-variant-${item.key}`}
+                                          className={`${selectClass} mt-1`}
+                                          value={item.componentVariantId}
+                                          onChange={(e) => {
+                                            const vid = e.target.value;
+                                            setDirty(true);
+                                            setGroups((prev) =>
+                                              prev.map((g, gi) =>
+                                                gi === gIdx
+                                                  ? {
+                                                      ...g,
+                                                      items: g.items.map((it, ii) =>
+                                                        ii === iIdx ? { ...it, componentVariantId: vid } : it,
+                                                      ),
+                                                    }
+                                                  : g,
+                                              ),
+                                            );
+                                          }}
+                                        >
+                                          <option value="">Selecione</option>
+                                          {vars.map((v) => (
+                                            <option key={v.id} value={v.id}>
+                                              {v.name} ({formatCurrencyCentsBRL(v.price_cents)})
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+                                    </div>
+
+                                    <div>
+                                      <Label htmlFor={`combo-qty-${item.key}`}>
+                                        {group.kind === 'fixed' ? 'Quantidade' : 'Limite por item'}
+                                      </Label>
+                                      {group.kind === 'fixed' ? (
+                                        <Input
+                                          id={`combo-qty-${item.key}`}
+                                          type="number"
+                                          min={1}
+                                          max={30}
+                                          className="mt-1"
+                                          value={item.quantity}
+                                          onChange={(e) => {
+                                            const q = Number(e.target.value);
+                                            setDirty(true);
+                                            setGroups((prev) =>
+                                              prev.map((g, gi) =>
+                                                gi === gIdx
+                                                  ? { ...g, items: g.items.map((it, ii) => (ii === iIdx ? { ...it, quantity: q } : it)) }
+                                                  : g,
+                                              ),
+                                            );
+                                          }}
+                                        />
+                                      ) : (
+                                        <Input
+                                          id={`combo-qty-${item.key}`}
+                                          type="number"
+                                          min={1}
+                                          max={30}
+                                          className="mt-1"
+                                          placeholder="Sem limite"
+                                          value={item.maxPicks}
+                                          onChange={(e) => {
+                                            const mp = e.target.value;
+                                            setDirty(true);
+                                            setGroups((prev) =>
+                                              prev.map((g, gi) =>
+                                                gi === gIdx
+                                                  ? { ...g, items: g.items.map((it, ii) => (ii === iIdx ? { ...it, maxPicks: mp } : it)) }
+                                                  : g,
+                                              ),
+                                            );
+                                          }}
+                                        />
+                                      )}
+                                    </div>
+
+                                    {pricingMode !== 'fixed' && (
+                                      <div>
+                                        <Label htmlFor={`combo-surcharge-${item.key}`}>Acréscimo (R$)</Label>
+                                        <Input
+                                          id={`combo-surcharge-${item.key}`}
+                                          inputMode="decimal"
+                                          className="mt-1"
+                                          value={item.surchargeReais}
+                                          onChange={(e) => {
+                                            const sur = e.target.value;
+                                            setDirty(true);
+                                            setGroups((prev) =>
+                                              prev.map((g, gi) =>
+                                                gi === gIdx
+                                                  ? { ...g, items: g.items.map((it, ii) => (ii === iIdx ? { ...it, surchargeReais: sur } : it)) }
+                                                  : g,
+                                              ),
+                                            );
+                                          }}
+                                        />
+                                      </div>
                                     )}
                                   </div>
-                                  <div className={pricingMode === 'fixed' ? 'hidden' : 'sm:col-span-2'}>
-                                    <Label>Acréscimo (R$)</Label>
-                                    <Input
-                                      inputMode="decimal"
-                                      disabled={pricingMode === 'fixed'}
-                                      value={pricingMode === 'fixed' ? '0,00' : item.surchargeReais}
-                                      onChange={(e) => {
-                                        const sur = e.target.value;
-                                        setDirty(true);
-                                        setGroups((prev) =>
-                                          prev.map((g, gi) =>
-                                            gi === gIdx
-                                              ? { ...g, items: g.items.map((it, ii) => (ii === iIdx ? { ...it, surchargeReais: sur } : it)) }
-                                              : g,
-                                          ),
-                                        );
-                                      }}
-                                    />
-                                  </div>
-                                  <div className="flex items-center justify-between gap-2 sm:col-span-2">
-                                    <label className="flex items-center gap-1.5 text-xs" title="Desmarcado: manter as regras normais do produto. Gratuitos continuam gratuitos nos limites; adicionais pagos continuam cobrados. Marcado: todos os complementos permitidos ficam cobertos pelo preço do combo.">
+
+                                  {/* Linha 3: Inclusão de complementos em largura total */}
+                                  <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
+                                    <label className="flex items-start gap-2.5 text-xs cursor-pointer">
                                       <input
                                         type="checkbox"
+                                        className="mt-0.5 h-4 w-4 shrink-0"
                                         checked={item.modifiersIncluded}
                                         onChange={(e) => {
                                           const checked = e.target.checked;
@@ -909,23 +1001,17 @@ export function ComboEditorModal({
                                           );
                                         }}
                                       />
-                                      <span>Incluir todos os complementos permitidos no preço do combo<small className="block text-muted-foreground">{item.modifiersIncluded ? 'Todos os adicionais permitidos estão cobertos pelo combo, respeitando os limites do produto.' : 'Manter as regras normais do produto: gratuitos dentro dos limites e adicionais pagos cobrados separadamente.'}</small></span>
+                                      <span className="min-w-0 leading-relaxed">
+                                        <strong className="font-medium text-foreground">
+                                          Incluir complementos permitidos no preço do combo
+                                        </strong>
+                                        <span className="block text-[11px] text-muted-foreground">
+                                          {item.modifiersIncluded
+                                            ? 'Todos os adicionais permitidos ficam cobertos pelo combo, respeitando os limites do produto.'
+                                            : 'Mantém as regras do produto: gratuitos nos limites e adicionais pagos cobrados à parte.'}
+                                        </span>
+                                      </span>
                                     </label>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setDirty(true);
-                                        setGroups((prev) =>
-                                          prev.map((g, gi) =>
-                                            gi === gIdx ? { ...g, items: g.items.filter((_, ii) => ii !== iIdx) } : g,
-                                          ),
-                                        );
-                                      }}
-                                      className="p-1 text-destructive hover:opacity-80"
-                                      aria-label="Remover componente"
-                                    >
-                                      <Trash2 className="h-4 w-4" />
-                                    </button>
                                   </div>
                                 </div>
                               );

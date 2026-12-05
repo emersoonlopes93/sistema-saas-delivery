@@ -27,6 +27,9 @@ export interface SectionVariantsProps {
   onProductSaved?: (updatedAt: string) => void;
   onBusyChange?: (busy: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  localMode?: 'single' | 'options';
+  localSinglePrice?: string;
+  onLocalSalesModeChange?: (mode: 'single' | 'options', price: string) => void;
 }
 
 export function SectionVariants({
@@ -38,8 +41,11 @@ export function SectionVariants({
   onProductSaved,
   onBusyChange,
   onDirtyChange,
+  localMode,
+  localSinglePrice,
+  onLocalSalesModeChange,
 }: SectionVariantsProps) {
-  const [singlePrice, setSinglePrice] = React.useState(false);
+  const [singlePrice, setSinglePrice] = React.useState(!productId && (localMode ?? 'single') === 'single');
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
 
@@ -213,6 +219,7 @@ export function SectionVariants({
   return (
     <div className="space-y-6">
       {!isAssistedEdit && <SalesModeFields productId={productId} variants={variants} disabled={disabled} onBusyChange={onBusyChange} onDirtyChange={onDirtyChange}
+        localMode={localMode} localSinglePrice={localSinglePrice} onLocalChange={onLocalSalesModeChange}
         onModeChange={setSinglePrice} onSaved={ts => { onProductSaved?.(ts); }} />}
       <div hidden={singlePrice} className="space-y-4">
       {/* Header */}

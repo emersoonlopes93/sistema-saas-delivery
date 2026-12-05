@@ -129,3 +129,30 @@ Uma gravação do editor de combo envolve endpoints existentes distintos. Cada o
 **Produtos configuráveis e pizzas fracionadas:** sabores por tamanho, limites de frações, política de preço pelo sabor mais caro/mais barato/proporcional/fixo, bordas, massas e adicionais; integração futura com combos, fichas técnicas, estoque, KDS e impressão.
 
 **IA para conversão comercial:** sugestões de upsell/cross-sell, análise de conversões e oportunidades, vitrines e campanhas; aprovação do lojista antes de qualquer ação automatizada. Numeração e escopo serão planejados separadamente.
+
+---
+
+## MVP-17.1.1 — Refinamento profissional de UX do catálogo (`fix/mvp17d1.1-catalog-ux-polish`)
+
+Após a publicação do MVP-17.1 (`main@77515bfd1114cd09e713eb3298ea3be757d3f991`, Migration `#57` `57/57` no DEV, Dokploy `AKT_26v0LdQfGV6voYosW`), a homologação humana aprovou **34/34** verificações funcionais (Produtos e categorias `9/9`, Editor de combos `8/8`, Vitrines e cardápio `7/7`, Central de Conversão `4/4`, Fluxo operacional `6/6`) e apontou três problemas pontuais de UX corrigidos nesta entrega sem necessidade de alterações de backend ou nova migration:
+
+1. **Cadastro de produto sem obrigatoriedade de salvar rascunho prévio (`product-editor.tsx`, `product-editor-modal.tsx`, `section-basics.tsx`, `sales-mode-fields.tsx`, `section-variants.tsx`, `section-review.tsx`, `catalog-view.tsx`):**
+   - **Causa concreta:** `handleGoToStep` exigia `ensureProductPersisted()` ao sair de Básicos; `SalesModeFields` desabilitava `Salvar preço` sem `productId`; `SectionBasics` descartava o `File` de imagem antes da persistência; o fluxo principal separava `Salvar rascunho` e `Publicar` com bloqueio por `isDirty`.
+   - **Solução:** estado local consistente durante toda a criação (`pendingImageFile`, `localSalesMode`, `localSinglePrice`, variantes, complementos e disponibilidade), navegação livre entre as 5 etapas e fluxo principal `Cancelar` / `Salvar produto` (com escolha explícita entre `Publicar no cardápio (Ativo)` e `Manter como rascunho`, além da opção secundária `Salvar como rascunho`). Persistência idempotente via `clientDraftIdRef` (sem duplicação em retry), preservando dados em caso de falha e fechando o modal com aviso de sucesso e preservação de busca/filtros ao concluir.
+2. **Redesign da etapa Itens do combo + Combobox pesquisável (`product-combobox.tsx`, `combo-editor-modal.tsx`):**
+   - **Causa concreta:** `RemoteSelector` em coluna estreita `sm:col-span-3` exibia input de busca separado do `<select>`, paginação sempre visível, checkbox comprimido em `sm:col-span-2` e opção artificial `Padrão` para produtos de preço único.
+   - **Solução:** novo componente `ProductCombobox` com busca server-side com debounce (`200ms`), paginação interna (`limit=20`), miniatura de imagem, informações comerciais, preservação da seleção fora da página atual, navegação por teclado (`ArrowUp`/`ArrowDown`/`Enter`/`Escape`) e portal dentro de `[role="dialog"]` sem clipping nem bloqueio de eventos pelo Radix Dialog. Cada item é exibido em card compacto (cabeçalho + remover, linha 1 `ProductCombobox`, linha 2 tamanho/opção ocultando `Padrão` quando preço único + qtd/limite + acréscimo, linha 3 checkbox de complementos em largura total).
+3. **Fechamento automático do modal após publicar combo (`combo-editor-modal.tsx`, `combos/page.tsx`):**
+   - **Causa concreta:** `saveWizard(true)` mantinha `setTab('publish')` e nunca invocava `onOpenChange(false)`.
+   - **Solução:** após confirmação efetiva de `/catalog/combos/:id/publish`, limpa o estado interno, atualiza a listagem exibindo feedback de sucesso e fecha o modal; falhas e conflitos de revisão mantêm o modal aberto com os dados preservados.
+
+### Evidências visuais e testes (MVP-17.1.1)
+
+- Capturas em desktop (`1440×900`) e mobile (`390×844` / `360×800`), temas claro e escuro:
+  - [product-create-desktop-light.png](evidence/mvp17d1_1/product-create-desktop-light.png)
+  - [product-create-mobile-390-dark.png](evidence/mvp17d1_1/product-create-mobile-390-dark.png)
+  - [combo-items-desktop-light.png](evidence/mvp17d1_1/combo-items-desktop-light.png)
+  - [combo-items-desktop-dark.png](evidence/mvp17d1_1/combo-items-desktop-dark.png)
+  - [combo-items-mobile-390-light.png](evidence/mvp17d1_1/combo-items-mobile-390-light.png)
+  - [combo-items-mobile-360-dark.png](evidence/mvp17d1_1/combo-items-mobile-360-dark.png)
+- Alterações restritas ao frontend (`apps/merchant-web`); **nenhuma alteração de backend nem migration necessária** (DEV permanece sincronizado em `57/57`).

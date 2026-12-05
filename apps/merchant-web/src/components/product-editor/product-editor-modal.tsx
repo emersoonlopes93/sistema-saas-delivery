@@ -14,7 +14,7 @@ export interface ProductEditorModalProps {
   productId?: string;
   userId?: string;
   isAssistedEdit?: boolean;
-  onSaved?: () => void | Promise<void>;
+  onSaved?: (message?: string) => void | Promise<void>;
 }
 
 export function ProductEditorModal({
@@ -68,9 +68,13 @@ export function ProductEditorModal({
     return true;
   }, [busy, dirty]);
 
-  const requestClose = React.useCallback(() => {
+  const requestClose = React.useCallback((skipDirtyCheck = false) => {
+    if (skipDirtyCheck) {
+      if (!busy) onOpenChange(false);
+      return;
+    }
     if (canClose()) onOpenChange(false);
-  }, [canClose, onOpenChange]);
+  }, [busy, canClose, onOpenChange]);
 
   return (
     <ModalForm
@@ -99,9 +103,9 @@ export function ProductEditorModal({
             userId={userId}
             isAssistedEdit={isAssistedEdit}
             embeddedInModal
-            onRequestClose={requestClose}
-            onSaved={() => {
-              if (!contextMismatch) void onSaved?.();
+            onRequestClose={(skipDirty) => requestClose(Boolean(skipDirty))}
+            onSaved={(msg) => {
+              if (!contextMismatch) void onSaved?.(msg);
             }}
             onDirtyChange={setDirty}
             onBusyChange={setBusy}
