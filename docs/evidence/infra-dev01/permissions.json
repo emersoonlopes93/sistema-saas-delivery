@@ -1,0 +1,23 @@
+[
+  {
+    "name": "merchant cannot access another tenant",
+    "status": 403,
+    "passed": true
+  },
+  {
+    "name": "merchant cannot access platform",
+    "status": 403,
+    "passed": true
+  },
+  {
+    "name": "platform AAL2 cannot become merchant",
+    "status": 403,
+    "passed": true
+  },
+  {
+    "name": "database RLS hides other tenant",
+    "status": 200,
+    "rows": 0,
+    "passed": true
+  }
+]

@@ -1,0 +1,16 @@
+{
+  "archive": "infra-dev01_20261205T184326Z.tar.gz.gpg",
+  "bytes": 4514362,
+  "sha256": "1fc252e2ebb54e2017881bf97e5941f07cce12665eaf0ae18816d0b1378036f3",
+  "externalRemoved": 0,
+  "localRemoved": 0,
+  "status": "verified",
+  "verifiedAt": "2026-12-05T18:43:27.854515+00:00",
+  "prefix": "pedehub/supabase-dev/",
+  "retention": {
+    "localDays": 7,
+    "localMinimum": 3,
+    "externalDays": 30,
+    "externalMinimum": 7
+  }
+}

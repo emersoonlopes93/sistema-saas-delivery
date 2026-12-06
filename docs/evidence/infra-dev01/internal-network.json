@@ -1,0 +1,1 @@
+{"scope":"read-only probe from official API container, configuration unchanged","samples":[{"status":200,"ms":70,"warmup":true},{"status":200,"ms":8.4,"warmup":false},{"status":200,"ms":5.3,"warmup":false},{"status":200,"ms":3.1,"warmup":false},{"status":200,"ms":3.8,"warmup":false},{"status":200,"ms":4.4,"warmup":false}]}

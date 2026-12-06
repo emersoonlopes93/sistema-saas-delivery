@@ -1,6 +1,16 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { compareMigrations, sanitize } = require('./migration-gate.cjs');
+const { compareMigrations, sanitize, selfHostedSshArgs } = require('./migration-gate.cjs');
+
+test('Self-Hosted DEV gate pins SSH host, requires known hosts and rejects shell metacharacters', () => {
+  assert.throws(() => selfHostedSshArgs(), /requires existing/);
+  const args = selfHostedSshArgs({ keyPath: __filename, knownHostsPath: __filename });
+  assert.ok(args.includes('StrictHostKeyChecking=yes'));
+  assert.ok(args.includes('BatchMode=yes'));
+  assert.ok(args.includes('root@dokploy.kigula.dpdns.org'));
+  assert.equal(args.at(-1), 'bash -s');
+  assert.throws(() => selfHostedSshArgs({ keyPath: __filename, knownHostsPath: __filename, user: 'root;echo unsafe' }), /Invalid SSH user/);
+});
 
 test('migration-gate: compareMigrations detecta sincronização total', () => {
   const local = [

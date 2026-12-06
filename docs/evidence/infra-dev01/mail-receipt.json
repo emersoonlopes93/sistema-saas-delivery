@@ -1,0 +1,6 @@
+{
+  "date": "2026-12-05",
+  "confirmation": "owner-confirmed",
+  "messages": ["signup-confirmation", "password-recovery", "team-invitation", "backup-alert"],
+  "ownerReply": "Recebi todas as mensagens"
+}

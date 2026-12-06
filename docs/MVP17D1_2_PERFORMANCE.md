@@ -1,5 +1,8 @@
 # MVP-17.1.2 — Performance, cache e navegação
 
+> **06/12/2026 — INFRA-DEV-01 concluída e Self-Hosted oficial DEV:** PR #63 squash integrada em `56eb61d`, árvore equivalente ao HEAD aprovado e CI pós-merge [47669103241](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/47669103241) aprovada. API e três frontends publicados nesse commit; nova sessão/refresh/logout, MFA, catálogo/imagens/cardápio, pedidos/PDV/KDS/admin aprovados. 984 pedidos preservados; backup R2 verificado e monitor saudável. Cloud preservado para recuperação, sem uso operacional pelos serviços oficiais. Runtime production/dev, pins/guard estritos, Pix sandbox e checkout/workers desligados. Sem ativar manutenção/inbox/fence. Main incorporada à mesma Draft PR #64; performance ainda não integrada nem publicada, CI do resultado vinculada à PR para revisão. [Relatório efetivo](INFRA_DEV_01_FECHAMENTO_DEV.md). Este estado substitui as pendências históricas de publicação/fence/integração da #63 abaixo.
+
+
 ## Correção da regressão de CI da PR #64
 
 A execução corretiva [47586149378](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/47586149378) aprovou conciliação **16/16** e 99Food **2/2**, mas expôs uma dependência de ordem: o `next dev` da nova suite 99Food substituiu `.next` antes do PWA, cujo `next start` informou ausência de build de produção. A suite 99Food foi movida para o fim, após todos os consumidores do build. Nenhuma verificação PWA, assertion ou timeout foi removido/relaxado.

@@ -1,0 +1,41 @@
+{
+  "runtime": "production",
+  "appEnv": "dev",
+  "mode": "maintenance",
+  "checks": [
+    {
+      "path": "/api/health",
+      "status": 200
+    },
+    {
+      "path": "/api/health/live",
+      "status": 200
+    },
+    {
+      "path": "/api/health/ready",
+      "status": 200
+    },
+    {
+      "path": "/api/orders",
+      "status": 200
+    },
+    {
+      "path": "/api/orders/delivery-zones",
+      "method": "POST",
+      "status": 503,
+      "cors": "http://localhost:3011"
+    },
+    {
+      "path": "/api/payments/oauth/callback",
+      "method": "GET",
+      "status": 503,
+      "cors": "http://localhost:3011"
+    },
+    {
+      "path": "/api/public/payments/webhooks/mercado-pago",
+      "method": "POST",
+      "status": 503,
+      "cors": "http://localhost:3011"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { webhookVerificationTime } from '../../core/security/webhook-replay-context.js';
 import {
   IntegrationEnvironment,
   IntegrationOperationMode,
@@ -608,7 +609,7 @@ export class Nine9FoodAdapter {
       const tsNum = Number(input.timestampHeader);
       if (Number.isFinite(tsNum)) {
         const tsSeconds = tsNum > 1_000_000_000_000 ? Math.floor(tsNum / 1000) : tsNum;
-        const nowSeconds = Math.floor(Date.now() / 1000);
+        const nowSeconds = webhookVerificationTime();
         const maxSkew = input.maxSkewSeconds ?? 300;
         if (Math.abs(nowSeconds - tsSeconds) > maxSkew) {
           return { valid: false, reason: 'expired_webhook_timestamp' };
