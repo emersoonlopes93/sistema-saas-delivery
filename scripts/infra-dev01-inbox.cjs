@@ -60,7 +60,11 @@ class Inbox {
         const event=this.open(row);
         if(!validate(event,this.config)) {this.db.prepare("UPDATE events SET status='quarantine',error='signature_invalid' WHERE id=?").run(row.id);continue;}
         this.db.prepare("UPDATE events SET attempts=attempts+1,status='pending' WHERE id=?").run(row.id);
-        try { await withCapturedWebhookTime(event.receivedAt,()=>handler(event,row.id)); this.db.prepare("UPDATE events SET status='processed',error=NULL WHERE id=?").run(row.id); }
+        try {
+          const result=await withCapturedWebhookTime(event.receivedAt,()=>handler(event,row.id));
+          if(result?.ok===false||['failed','quarantined','conflicting_duplicate','ignored'].includes(result?.status)||(result?.errno!==undefined&&result.errno!==0))throw Error('Event requires reconciliation');
+          this.db.prepare("UPDATE events SET status='processed',error=NULL WHERE id=?").run(row.id);
+        }
         catch {this.db.prepare("UPDATE events SET status='failed',error='processing_failed' WHERE id=?").run(row.id);}
       }
     } finally {this.db.prepare('DELETE FROM replay_lock WHERE owner=?').run(owner);}

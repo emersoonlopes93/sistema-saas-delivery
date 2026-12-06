@@ -21,6 +21,10 @@ test('durable receipt survives restart, preserves distinct events of the same re
       assert.equal(q.capture(MP,raw,headers,{'data.id':'resource'}).accepted,true);
     }
     assert.equal(q.db.prepare("SELECT count(*) n FROM events WHERE status='pending'").get().n,2,'request-ID fallback must not collapse distinct events of one resource');
+    await q.replay(async()=>({ok:true,status:'ignored',reason:'unsupported_notification_topic'}),true);
+    assert.equal(q.db.prepare("SELECT count(*) n FROM events WHERE status='failed'").get().n,2,'unsupported topics remain for reconciliation, never reported processed');
+    await q.replay(async()=>({ok:true,status:'ignored_duplicate'}),true);
+    assert.equal(q.db.prepare("SELECT count(*) n FROM events WHERE status='processed'").get().n,5,'confirmed idempotent duplicates can complete the handoff');
     const bytes=fs.readFileSync(path.join(f.dir,'inbox.sqlite'));assert.equal(bytes.includes(Buffer.from('same-payment')),false);
   }finally{q.close();f.clean()}
 });
