@@ -1,0 +1,6620 @@
+{
+  "date": "2026-12-06",
+  "environment": "published DEV, real Self-Hosted, no mocks",
+  "before": {
+    "commit": "56eb61db7a2e09eb8c6f9a39e62869402e9c98bf",
+    "collectedAt": "2026-12-06T16:30:20.926Z",
+    "method": "3 fresh browser contexts; first document dashboard then SPA clicks without hover; 2 revisit cycles; same viewport 1440x1000; SW blocked; request interception only blocks non-DEV destinations; fixed 1000ms secondary-request window",
+    "blockedHosts": [],
+    "summary": [
+      {
+        "path": "/dashboard",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 6811,
+        "p95Ms": 7299,
+        "requestsP50": 69,
+        "apiP50": 5,
+        "bffP50": 12
+      },
+      {
+        "path": "/dashboard",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 1164,
+        "p95Ms": 1673,
+        "requestsP50": 3,
+        "apiP50": 1,
+        "bffP50": 2
+      },
+      {
+        "path": "/catalog/products",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 918,
+        "p95Ms": 1433,
+        "requestsP50": 13,
+        "apiP50": 1,
+        "bffP50": 12
+      },
+      {
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 848,
+        "p95Ms": 1446,
+        "requestsP50": 16,
+        "apiP50": 1,
+        "bffP50": 15
+      },
+      {
+        "path": "/catalog/categories",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 3304,
+        "p95Ms": 3902,
+        "requestsP50": 17,
+        "apiP50": 9,
+        "bffP50": 8
+      },
+      {
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 1775,
+        "p95Ms": 3055,
+        "requestsP50": 13,
+        "apiP50": 8,
+        "bffP50": 4
+      },
+      {
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 1255,
+        "p95Ms": 1286,
+        "requestsP50": 9,
+        "apiP50": 3,
+        "bffP50": 6
+      },
+      {
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 890,
+        "p95Ms": 1120,
+        "requestsP50": 9,
+        "apiP50": 3,
+        "bffP50": 6
+      },
+      {
+        "path": "/catalog/combos",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 1242,
+        "p95Ms": 1282,
+        "requestsP50": 3,
+        "apiP50": 1,
+        "bffP50": 2
+      },
+      {
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 1008,
+        "p95Ms": 2107,
+        "requestsP50": 3,
+        "apiP50": 1,
+        "bffP50": 2
+      },
+      {
+        "path": "/orders",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 2410,
+        "p95Ms": 3106,
+        "requestsP50": 18,
+        "apiP50": 4,
+        "bffP50": 14
+      },
+      {
+        "path": "/orders",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 2255,
+        "p95Ms": 3972,
+        "requestsP50": 20,
+        "apiP50": 5,
+        "bffP50": 15
+      }
+    ],
+    "rows": [
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/dashboard",
+        "kind": "first",
+        "usefulMs": 6142,
+        "totalRequests": 69,
+        "api": 5,
+        "bff": 12,
+        "supabase": 1,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/dashboard",
+            "kind": "document"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/css/2f29503caf6a0cb7.css",
+            "kind": "stylesheet"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/webpack-2813418c9e447e63.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/b9a823c8-2459e67bea1682bc.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1349-0091f8632134397a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/main-app-68ea4e44fa5a9fe7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/16733b83-6f6c10d2d701a2f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/c21b538e-38c1f60795a1fb4a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7562-6b26ae9d197d8964.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4994-e02b9ce47667642e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4445-0aa4baca2ef3870e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5621-71c902134c8c6172.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7354-dcf812b63f6e2cfe.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/6531-f65cab3b48682a17.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2703-bf4230199b84d815.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/layout-87a7bc9a0e6a5ffd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5176-de4e404370c09e5b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/dashboard/page-63fed3acb026827f.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/onboarding/user-tenants",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/entitlements",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/auth/v1/user",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/showcases",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/modifiers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/8084-ff73367babed2acf.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2122-d0cf770d3e9384f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/categories/page-8c3fad45bca8931e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2710-2edbb280fcb16b7f.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/combos/page-d3289199eacbcf24.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/pos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/showcases/page-c3d433d3cffe04ac.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/kds",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7952-122f3569d0a329d0.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1960-52b327fe0152f447.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/orders/page-acf0f9e0d5964777.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/deliveries",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/pos/page-223db388a329f81a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/customers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/kds/page-6fefc87271f8f914.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/payments",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/cash",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/printing",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/deliveries/page-daeb5d1256c42a6b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/inventory",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/customers/page-d301f7bdfe3534f7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/hours",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/payments/page-652663f4a6ff57a7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/cash/page-4ebf5882bfd38e12.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/printing/page-824bbc5aa189e65e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/inventory/page-bc8864bbb4249895.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/hours/page-6a02a5e2986780f3.js",
+            "kind": "script"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/products",
+        "kind": "first",
+        "usefulMs": 908,
+        "totalRequests": 17,
+        "api": 1,
+        "bff": 16,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/categories",
+        "kind": "first",
+        "usefulMs": 3255,
+        "totalRequests": 13,
+        "api": 9,
+        "bff": 4,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "usefulMs": 965,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/combos",
+        "kind": "first",
+        "usefulMs": 1242,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/orders",
+        "kind": "first",
+        "usefulMs": 3106,
+        "totalRequests": 18,
+        "api": 4,
+        "bff": 14,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 1673,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 635,
+        "totalRequests": 16,
+        "api": 1,
+        "bff": 15,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 2603,
+        "totalRequests": 14,
+        "api": 9,
+        "bff": 5,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 890,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 1008,
+        "totalRequests": 4,
+        "api": 1,
+        "bff": 3,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 1739,
+        "totalRequests": 20,
+        "api": 5,
+        "bff": 15,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 1164,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 1446,
+        "totalRequests": 11,
+        "api": 1,
+        "bff": 10,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 2567,
+        "totalRequests": 19,
+        "api": 9,
+        "bff": 10,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 1120,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 946,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 2255,
+        "totalRequests": 18,
+        "api": 4,
+        "bff": 14,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/dashboard",
+        "kind": "first",
+        "usefulMs": 7299,
+        "totalRequests": 69,
+        "api": 5,
+        "bff": 12,
+        "supabase": 1,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/dashboard",
+            "kind": "document"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/css/2f29503caf6a0cb7.css",
+            "kind": "stylesheet"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/webpack-2813418c9e447e63.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/b9a823c8-2459e67bea1682bc.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1349-0091f8632134397a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/main-app-68ea4e44fa5a9fe7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/16733b83-6f6c10d2d701a2f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/c21b538e-38c1f60795a1fb4a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7562-6b26ae9d197d8964.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4994-e02b9ce47667642e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4445-0aa4baca2ef3870e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5621-71c902134c8c6172.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7354-dcf812b63f6e2cfe.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/6531-f65cab3b48682a17.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2703-bf4230199b84d815.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/layout-87a7bc9a0e6a5ffd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5176-de4e404370c09e5b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/dashboard/page-63fed3acb026827f.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/onboarding/user-tenants",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/entitlements",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/auth/v1/user",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/showcases",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/modifiers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/8084-ff73367babed2acf.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2122-d0cf770d3e9384f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/categories/page-8c3fad45bca8931e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2710-2edbb280fcb16b7f.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/showcases/page-c3d433d3cffe04ac.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/pos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/combos/page-d3289199eacbcf24.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/kds",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/deliveries",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/customers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7952-122f3569d0a329d0.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1960-52b327fe0152f447.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/orders/page-acf0f9e0d5964777.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/payments",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/kds/page-6fefc87271f8f914.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/cash",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/pos/page-223db388a329f81a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/printing",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/payments/page-652663f4a6ff57a7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/inventory",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/customers/page-d301f7bdfe3534f7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/hours",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/deliveries/page-daeb5d1256c42a6b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/cash/page-4ebf5882bfd38e12.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/printing/page-824bbc5aa189e65e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/hours/page-6a02a5e2986780f3.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/inventory/page-bc8864bbb4249895.js",
+            "kind": "script"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/products",
+        "kind": "first",
+        "usefulMs": 918,
+        "totalRequests": 13,
+        "api": 1,
+        "bff": 12,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/categories",
+        "kind": "first",
+        "usefulMs": 3902,
+        "totalRequests": 17,
+        "api": 9,
+        "bff": 8,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "usefulMs": 1286,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/combos",
+        "kind": "first",
+        "usefulMs": 1282,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/orders",
+        "kind": "first",
+        "usefulMs": 2410,
+        "totalRequests": 21,
+        "api": 5,
+        "bff": 16,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 997,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 843,
+        "totalRequests": 11,
+        "api": 1,
+        "bff": 10,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 3055,
+        "totalRequests": 16,
+        "api": 8,
+        "bff": 8,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 1012,
+        "totalRequests": 7,
+        "api": 1,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 2107,
+        "totalRequests": 9,
+        "api": 4,
+        "bff": 5,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 2252,
+        "totalRequests": 20,
+        "api": 5,
+        "bff": 15,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 1141,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 1244,
+        "totalRequests": 18,
+        "api": 3,
+        "bff": 15,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 1610,
+        "totalRequests": 9,
+        "api": 6,
+        "bff": 3,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 1056,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 1388,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 3250,
+        "totalRequests": 21,
+        "api": 5,
+        "bff": 16,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/dashboard",
+        "kind": "first",
+        "usefulMs": 6811,
+        "totalRequests": 69,
+        "api": 5,
+        "bff": 12,
+        "supabase": 1,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/dashboard",
+            "kind": "document"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/css/2f29503caf6a0cb7.css",
+            "kind": "stylesheet"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/webpack-2813418c9e447e63.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/b9a823c8-2459e67bea1682bc.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1349-0091f8632134397a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/main-app-68ea4e44fa5a9fe7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/16733b83-6f6c10d2d701a2f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/c21b538e-38c1f60795a1fb4a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7562-6b26ae9d197d8964.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4994-e02b9ce47667642e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4445-0aa4baca2ef3870e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5621-71c902134c8c6172.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7354-dcf812b63f6e2cfe.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/6531-f65cab3b48682a17.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2703-bf4230199b84d815.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/layout-87a7bc9a0e6a5ffd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5176-de4e404370c09e5b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/dashboard/page-63fed3acb026827f.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/onboarding/user-tenants",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/entitlements",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/auth/v1/user",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/showcases",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/modifiers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/8084-ff73367babed2acf.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2122-d0cf770d3e9384f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/products/page-8c3fad45bca8931e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2710-2edbb280fcb16b7f.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/showcases/page-c3d433d3cffe04ac.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/pos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/combos/page-d3289199eacbcf24.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/kds",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7952-122f3569d0a329d0.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1960-52b327fe0152f447.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/orders/page-acf0f9e0d5964777.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/deliveries",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/customers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/payments",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/pos/page-223db388a329f81a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/cash",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/kds/page-6fefc87271f8f914.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/printing",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/deliveries/page-daeb5d1256c42a6b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/inventory",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/payments/page-652663f4a6ff57a7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/hours",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/customers/page-d301f7bdfe3534f7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/cash/page-4ebf5882bfd38e12.js",
+            "kind": "script"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/printing/page-824bbc5aa189e65e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/inventory/page-bc8864bbb4249895.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/hours/page-6a02a5e2986780f3.js",
+            "kind": "script"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/products",
+        "kind": "first",
+        "usefulMs": 1433,
+        "totalRequests": 10,
+        "api": 1,
+        "bff": 9,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/categories",
+        "kind": "first",
+        "usefulMs": 3304,
+        "totalRequests": 20,
+        "api": 9,
+        "bff": 11,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "usefulMs": 1255,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/combos",
+        "kind": "first",
+        "usefulMs": 1026,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/orders",
+        "kind": "first",
+        "usefulMs": 2318,
+        "totalRequests": 18,
+        "api": 4,
+        "bff": 14,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 1345,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 939,
+        "totalRequests": 17,
+        "api": 1,
+        "bff": 16,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 1064,
+        "totalRequests": 13,
+        "api": 9,
+        "bff": 4,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 840,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 1723,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 3972,
+        "totalRequests": 24,
+        "api": 6,
+        "bff": 18,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 1259,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 848,
+        "totalRequests": 19,
+        "api": 3,
+        "bff": 16,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 1775,
+        "totalRequests": 8,
+        "api": 6,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 854,
+        "totalRequests": 9,
+        "api": 3,
+        "bff": 6,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 999,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 2,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 2317,
+        "totalRequests": 20,
+        "api": 4,
+        "bff": 16,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/context",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/edit-context",
+            "kind": "fetch"
+          }
+        ]
+      }
+    ]
+  },
+  "after": {
+    "commit": "d2e0471245ce3da419c9faa142dd01c661252a64",
+    "collectedAt": "2026-12-06T16:45:48.152Z",
+    "method": "3 fresh browser contexts; first document dashboard then SPA clicks without hover; 2 revisit cycles; same viewport 1440x1000; SW blocked; request interception only blocks non-DEV destinations; fixed 1000ms secondary-request window",
+    "blockedHosts": [],
+    "summary": [
+      {
+        "path": "/dashboard",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 1825,
+        "p95Ms": 2129,
+        "requestsP50": 36,
+        "apiP50": 5,
+        "bffP50": 2
+      },
+      {
+        "path": "/dashboard",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 35,
+        "p95Ms": 49,
+        "requestsP50": 0,
+        "apiP50": 0,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/products",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 214,
+        "p95Ms": 236,
+        "requestsP50": 10,
+        "apiP50": 8,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 36,
+        "p95Ms": 38,
+        "requestsP50": 1,
+        "apiP50": 1,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/categories",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 281,
+        "p95Ms": 468,
+        "requestsP50": 2,
+        "apiP50": 1,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 32,
+        "p95Ms": 77,
+        "requestsP50": 0,
+        "apiP50": 0,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 264,
+        "p95Ms": 291,
+        "requestsP50": 4,
+        "apiP50": 3,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 26,
+        "p95Ms": 55,
+        "requestsP50": 0,
+        "apiP50": 0,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/combos",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 352,
+        "p95Ms": 397,
+        "requestsP50": 3,
+        "apiP50": 1,
+        "bffP50": 0
+      },
+      {
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 33,
+        "p95Ms": 42,
+        "requestsP50": 0,
+        "apiP50": 0,
+        "bffP50": 0
+      },
+      {
+        "path": "/orders",
+        "kind": "first",
+        "n": 3,
+        "p50Ms": 62,
+        "p95Ms": 113,
+        "requestsP50": 1,
+        "apiP50": 1,
+        "bffP50": 0
+      },
+      {
+        "path": "/orders",
+        "kind": "revisit",
+        "n": 6,
+        "p50Ms": 40,
+        "p95Ms": 52,
+        "requestsP50": 1,
+        "apiP50": 1,
+        "bffP50": 0
+      }
+    ],
+    "rows": [
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/dashboard",
+        "kind": "first",
+        "usefulMs": 2129,
+        "totalRequests": 36,
+        "api": 5,
+        "bff": 2,
+        "supabase": 1,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/dashboard",
+            "kind": "document"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/css/2f29503caf6a0cb7.css",
+            "kind": "stylesheet"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/webpack-ef72ff8a22554fc2.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/b9a823c8-2459e67bea1682bc.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1349-0091f8632134397a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/main-app-68ea4e44fa5a9fe7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/16733b83-6f6c10d2d701a2f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/c21b538e-38c1f60795a1fb4a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7562-6b26ae9d197d8964.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4994-e02b9ce47667642e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4445-0aa4baca2ef3870e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2852-50f5c5bb6d9ae6a5.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7354-dcf812b63f6e2cfe.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/6531-9177557c4607c2aa.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2703-b487a385d9fac6fd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/layout-18a18681b20cac1d.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5176-de4e404370c09e5b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/dashboard/page-c72970cc59755ddd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/session",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/session",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/onboarding/user-tenants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/entitlements",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/auth/v1/user",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/hours",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/8084-ff73367babed2acf.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5698-13a70f3107ea13ec.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/products/page-59738584ef54fb12.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7952-122f3569d0a329d0.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1960-52b327fe0152f447.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/orders/page-e840e22745849930.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/hours/page-19c1ff394452472d.js",
+            "kind": "script"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/products",
+        "kind": "first",
+        "usefulMs": 236,
+        "totalRequests": 10,
+        "api": 8,
+        "bff": 0,
+        "supabase": 2,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/storage/v1/object/sign/catalog-images/:id/:id/:id.jpg",
+            "kind": "image"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/storage/v1/object/sign/catalog-images/:id/:id/:id.jpg",
+            "kind": "image"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/categories",
+        "kind": "first",
+        "usefulMs": 281,
+        "totalRequests": 2,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "usefulMs": 259,
+        "totalRequests": 4,
+        "api": 3,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/modifiers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/catalog/combos",
+        "kind": "first",
+        "usefulMs": 397,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/combos/page-048688b09ec5d40c.js",
+            "kind": "script"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 0,
+        "path": "/orders",
+        "kind": "first",
+        "usefulMs": 62,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 36,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 37,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 30,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 27,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 34,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 0,
+        "cycle": 1,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 39,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 32,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 33,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 29,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 30,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 25,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 0,
+        "cycle": 2,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 44,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/dashboard",
+        "kind": "first",
+        "usefulMs": 1825,
+        "totalRequests": 36,
+        "api": 5,
+        "bff": 2,
+        "supabase": 1,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/dashboard",
+            "kind": "document"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/css/2f29503caf6a0cb7.css",
+            "kind": "stylesheet"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/webpack-ef72ff8a22554fc2.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/b9a823c8-2459e67bea1682bc.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1349-0091f8632134397a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/main-app-68ea4e44fa5a9fe7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/16733b83-6f6c10d2d701a2f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/c21b538e-38c1f60795a1fb4a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7562-6b26ae9d197d8964.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4994-e02b9ce47667642e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4445-0aa4baca2ef3870e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2852-50f5c5bb6d9ae6a5.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7354-dcf812b63f6e2cfe.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/6531-9177557c4607c2aa.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2703-b487a385d9fac6fd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/layout-18a18681b20cac1d.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5176-de4e404370c09e5b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/dashboard/page-c72970cc59755ddd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/session",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/session",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/onboarding/user-tenants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/entitlements",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/auth/v1/user",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/hours",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/8084-ff73367babed2acf.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5698-13a70f3107ea13ec.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/products/page-59738584ef54fb12.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/hours/page-19c1ff394452472d.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7952-122f3569d0a329d0.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1960-52b327fe0152f447.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/orders/page-e840e22745849930.js",
+            "kind": "script"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/products",
+        "kind": "first",
+        "usefulMs": 214,
+        "totalRequests": 10,
+        "api": 8,
+        "bff": 0,
+        "supabase": 2,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/storage/v1/object/sign/catalog-images/:id/:id/:id.jpg",
+            "kind": "image"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/storage/v1/object/sign/catalog-images/:id/:id/:id.jpg",
+            "kind": "image"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/categories",
+        "kind": "first",
+        "usefulMs": 252,
+        "totalRequests": 2,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "usefulMs": 291,
+        "totalRequests": 4,
+        "api": 3,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/modifiers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/catalog/combos",
+        "kind": "first",
+        "usefulMs": 345,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/combos/page-048688b09ec5d40c.js",
+            "kind": "script"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 0,
+        "path": "/orders",
+        "kind": "first",
+        "usefulMs": 53,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 37,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 38,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 32,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 25,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 33,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 1,
+        "cycle": 1,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 40,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 30,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 36,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 32,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 24,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 27,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 1,
+        "cycle": 2,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 41,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/dashboard",
+        "kind": "first",
+        "usefulMs": 1734,
+        "totalRequests": 36,
+        "api": 5,
+        "bff": 2,
+        "supabase": 1,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/dashboard",
+            "kind": "document"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/css/2f29503caf6a0cb7.css",
+            "kind": "stylesheet"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/webpack-ef72ff8a22554fc2.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/b9a823c8-2459e67bea1682bc.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1349-0091f8632134397a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/main-app-68ea4e44fa5a9fe7.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/16733b83-6f6c10d2d701a2f4.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/c21b538e-38c1f60795a1fb4a.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7562-6b26ae9d197d8964.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4994-e02b9ce47667642e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/4445-0aa4baca2ef3870e.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2852-50f5c5bb6d9ae6a5.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7354-dcf812b63f6e2cfe.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/6531-9177557c4607c2aa.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/2703-b487a385d9fac6fd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/layout-18a18681b20cac1d.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5176-de4e404370c09e5b.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/dashboard/page-c72970cc59755ddd.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/session",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/api/assistance/session",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/onboarding/user-tenants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/entitlements",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/auth/v1/user",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/orders/dashboard",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/operating-hours/status",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/settings/hours",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/8084-ff73367babed2acf.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/5698-13a70f3107ea13ec.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/products/page-59738584ef54fb12.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/settings/hours/page-19c1ff394452472d.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/orders",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/7952-122f3569d0a329d0.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/1960-52b327fe0152f447.js",
+            "kind": "script"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/orders/page-e840e22745849930.js",
+            "kind": "script"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/products",
+        "kind": "first",
+        "usefulMs": 198,
+        "totalRequests": 10,
+        "api": 8,
+        "bff": 0,
+        "supabase": 2,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/image",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/products/:id/variants",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/storage/v1/object/sign/catalog-images/:id/:id/:id.jpg",
+            "kind": "image"
+          },
+          {
+            "host": "supabase-dev.kigula.dpdns.org",
+            "path": "/storage/v1/object/sign/catalog-images/:id/:id/:id.jpg",
+            "kind": "image"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/categories",
+        "kind": "first",
+        "usefulMs": 468,
+        "totalRequests": 2,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/modifiers",
+        "kind": "first",
+        "usefulMs": 264,
+        "totalRequests": 4,
+        "api": 3,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/modifiers",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/modifier-groups/:id/options",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/catalog/combos",
+        "kind": "first",
+        "usefulMs": 352,
+        "totalRequests": 3,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/catalog/combos",
+            "kind": "fetch"
+          },
+          {
+            "host": "pedehub.vercel.app",
+            "path": "/_next/static/chunks/app/catalog/combos/page-048688b09ec5d40c.js",
+            "kind": "script"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/combos",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 0,
+        "path": "/orders",
+        "kind": "first",
+        "usefulMs": 113,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 35,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 38,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 44,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 26,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 42,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 2,
+        "cycle": 1,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 35,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/dashboard",
+        "kind": "revisit",
+        "usefulMs": 49,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/products",
+        "kind": "revisit",
+        "usefulMs": 33,
+        "totalRequests": 2,
+        "api": 2,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/catalog/categories",
+            "kind": "fetch"
+          },
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/notifications",
+            "kind": "fetch"
+          }
+        ]
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/categories",
+        "kind": "revisit",
+        "usefulMs": 77,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/modifiers",
+        "kind": "revisit",
+        "usefulMs": 55,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/catalog/combos",
+        "kind": "revisit",
+        "usefulMs": 33,
+        "totalRequests": 0,
+        "api": 0,
+        "bff": 0,
+        "supabase": 0,
+        "requests": []
+      },
+      {
+        "sample": 2,
+        "cycle": 2,
+        "path": "/orders",
+        "kind": "revisit",
+        "usefulMs": 52,
+        "totalRequests": 1,
+        "api": 1,
+        "bff": 0,
+        "supabase": 0,
+        "requests": [
+          {
+            "host": "api2.kigula.dpdns.org",
+            "path": "/api/deliveries/drivers",
+            "kind": "fetch"
+          }
+        ]
+      }
+    ]
+  },
+  "warm": {
+    "before": {
+      "n": 36,
+      "p50Ms": 1244,
+      "p95Ms": 3250,
+      "totalRequests": 389
+    },
+    "after": {
+      "n": 36,
+      "p50Ms": 34,
+      "p95Ms": 55,
+      "totalRequests": 17
+    }
+  },
+  "dashboardDocumentTtfb": {
+    "before": {
+      "n": 3,
+      "p50Ms": 253,
+      "p95Ms": 355
+    },
+    "after": {
+      "n": 3,
+      "p50Ms": 214,
+      "p95Ms": 426
+    }
+  },
+  "background": {
+    "staleAfterMs": 31500,
+    "usefulMs": 403,
+    "refetchCompletedMs": 703,
+    "backgroundRefetchObserved": true,
+    "cachedContentVisibleBeforeRefetch": true,
+    "serverTiming": "supabase.auth;dur=55.0, auth.get_user;dur=55.7, supabase.rest;dur=29.3, auth.eligibility;dur=4.5, guard.auth;dur=60.3, guard.tenant;dur=5.1, guard.store;dur=4.0, guard.permissions;dur=0.0, guard.entitlements;dur=9.1, app;dur=91.6, cfExtPri"
+  },
+  "smoke": {
+    "published": {
+      "checks": [
+        {
+          "name": "published merchant catalog",
+          "passed": true
+        },
+        {
+          "name": "published merchant order manager",
+          "passed": true
+        },
+        {
+          "name": "published merchant PDV",
+          "passed": true
+        },
+        {
+          "name": "published merchant KDS",
+          "passed": true
+        },
+        {
+          "name": "published menu and Self-Hosted image",
+          "passed": true
+        },
+        {
+          "name": "published platform MFA AAL2",
+          "passed": true
+        },
+        {
+          "name": "no Cloud Supabase request",
+          "passed": true
+        }
+      ],
+      "blockedHosts": [],
+      "phase": "complete"
+    },
+    "contextSwitches": [
+      {
+        "name": "switch authorized fresh context read",
+        "passed": true
+      },
+      {
+        "name": "switch prior-context exclusive content absent",
+        "passed": true
+      },
+      {
+        "name": "switch authorized fresh context read",
+        "passed": true
+      },
+      {
+        "name": "switch prior-context exclusive content absent",
+        "passed": true
+      },
+      {
+        "name": "switch return A completed",
+        "passed": true
+      },
+      {
+        "name": "store authorized fresh context read",
+        "passed": true
+      },
+      {
+        "name": "store authorized fresh context read",
+        "passed": true
+      },
+      {
+        "name": "store return A completed",
+        "passed": true
+      }
+    ],
+    "edit": [
+      {
+        "name": "UI edit accepted",
+        "passed": true
+      },
+      {
+        "name": "updated value visible immediately",
+        "passed": true
+      },
+      {
+        "name": "updated value retained on revisit; old cache absent",
+        "passed": true
+      },
+      {
+        "name": "only temporary category removed",
+        "passed": true
+      }
+    ],
+    "auth": {
+      "newSession": true,
+      "migratedIdentity": true,
+      "refresh": true,
+      "logout": true,
+      "refreshAfterLogoutRejected": true
+    },
+    "logout": {
+      "publishedAuthorizedSession": true,
+      "logoutRedirect": true,
+      "tenantStoreStorageCleared": true,
+      "protectedPageDeniedAfterLogout": true
+    }
+  },
+  "release": {
+    "approvedHead": "484051a0a2a2f2f6c4a43987918ab3e957d34d4a",
+    "integratedCommit": "d2e0471245ce3da419c9faa142dd01c661252a64",
+    "tree": "ed36bcf2680119b127f8f85936121c42857aff2d",
+    "ciRun": 47674304444,
+    "deployments": {
+      "api": "_s4pMxuNpvi4NIlDSZ_5E",
+      "merchant": "dpl_DvwUcWpk7pDqpW45WRLARgvxLFvt",
+      "admin": "dpl_DzLC34PzcsjqBk1VyYry7igXZswy",
+      "storefront": "dpl_3iPY9GDbpFPjZGjijZtXQ5aPHgou"
+    },
+    "applicationEnvironmentPreserved": true,
+    "supabase": "Self-Hosted official DEV",
+    "financialFlags": "sandbox; checkout and financial workers disabled",
+    "cloud": "preserved for recovery",
+    "migrationsApplied": 0
+  }
+}
