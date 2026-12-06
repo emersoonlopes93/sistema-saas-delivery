@@ -24,26 +24,16 @@ export class TenantsService {
 
     const { data: tenant, error } = await admin
       .from('tenants')
-      .select(`
-        id,
-        name,
-        slug,
-        document,
-        status,
-        created_at,
-        updated_at,
-        subscriptions(
-          id,
-          status,
-          current_period_start,
-          current_period_end,
-          plans(code, name, price)
-        )
-      `)
+      .select(TENANT_COLUMNS)
       .eq('id', tenantId)
-      .single();
+      .maybeSingle();
 
-    if (error || !tenant) {
+    if (error) {
+      const code = /^[A-Z0-9]{1,12}$/.test(error.code ?? '') ? error.code : 'unknown';
+      this.logger.error(`Falha ao consultar empresa (${code})`);
+      throw new InternalServerErrorException('Erro ao consultar empresa');
+    }
+    if (!tenant) {
       throw new NotFoundException('Empresa/Tenant não encontrado');
     }
 

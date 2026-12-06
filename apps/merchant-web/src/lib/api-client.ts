@@ -1,5 +1,5 @@
 import { getAccessToken } from './auth';
-import { getSessionContext, invalidateSessionContext, notifyDataChanged, sessionContextVersion, expireSessionContextHint, PERMISSION_DENIED_EVENT } from './session-context';
+import { getSessionContext, invalidateSessionContext, notifyDataChanged, sessionContextVersion, sessionCredentialVersion, expireSessionContextHint, PERMISSION_DENIED_EVENT } from './session-context';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
 
@@ -26,6 +26,10 @@ export async function apiClient<T>(
   } catch (error) {
     if (browser && version !== sessionContextVersion()) throw new DOMException('Contexto alterado', 'AbortError');
     const status = (error as { status?: number }).status;
+    const credentials = (error as { credentialRevision?: number }).credentialRevision;
+    if (browser && status === 401 && credentials !== undefined && credentials !== sessionCredentialVersion()) {
+      throw new DOMException('Credenciais renovadas durante a requisição', 'AbortError');
+    }
     // A denial from a bootstrap endpoint means the administrative context itself
     // is unavailable. Other 403s remain local to the denied operation.
     const contextEndpoint = /^\/?(?:onboarding\/user-tenants|entitlements|assisted\/store)(?:\?|$)/.test(endpoint);
@@ -181,6 +185,7 @@ async function request<T>(
     defaultHeaders['x-store-id'] = storedStoreId;
   }
 
+  const credentialRevision = typeof window !== 'undefined' && !token ? sessionCredentialVersion() : undefined;
   const response = await fetch(`${API_URL}${cleanEndpoint}`, {
     headers: {
       ...defaultHeaders,
@@ -196,9 +201,11 @@ async function request<T>(
     const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & {
       status?: number;
       data?: unknown;
+      credentialRevision?: number;
     };
     error.status = response.status;
     error.data = data;
+    error.credentialRevision = credentialRevision;
     throw error;
   }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, InternalServerErrorException } from '@nestjs/common';
 import { TenantsService } from './modules/tenants/tenants.service.js';
 import { StoresService, mergeAddress, assertValidMergedAddress } from './modules/stores/stores.service.js';
 import {
@@ -16,6 +16,27 @@ const VALID_CNPJ_1 = '11.222.333/0001-81';
 const VALID_CNPJ_2 = '12.345.678/0001-95';
 const VALID_CPF = '529.982.247-25';
 const VALID_TS = '2026-11-08T12:00:00.000000+00:00';
+
+test('TenantsService.getDetails: company fields do not depend on ambiguous billing relationships', async () => {
+  const tenant = { id: 'tenant', name: 'Empresa', slug: 'empresa', document: null, status: 'active', created_at: VALID_TS, updated_at: VALID_TS };
+  let embedded = false;
+  const chain: any = { select: (columns: string) => { embedded = columns.includes('('); return chain; }, eq: () => chain,
+    maybeSingle: async () => embedded ? { data: null, error: { code: 'PGRST201' } } : { data: tenant, error: null } };
+  const service = new TenantsService({ getAdminClient: () => ({ from: () => chain }) } as any);
+  assert.deepEqual(await service.getDetails(tenant.id), tenant);
+});
+
+test('TenantsService.getDetails: only absent tenant is 404; database failures are sanitized 500', async () => {
+  let result: any = { data: null, error: null };
+  const chain: any = { select: () => chain, eq: () => chain, maybeSingle: async () => result };
+  const service = new TenantsService({ getAdminClient: () => ({ from: () => chain }) } as any);
+  const logged: string[] = [];
+  (service as any).logger.error = (message: string) => logged.push(message);
+  await assert.rejects(service.getDetails('absent'), NotFoundException);
+  result = { data: null, error: { code: 'PGRST201', message: 'sensitive diagnostic', details: 'private payload' } };
+  await assert.rejects(service.getDetails('existing'), (err: any) => err instanceof InternalServerErrorException && err.message === 'Erro ao consultar empresa');
+  assert.deepEqual(logged, ['Falha ao consultar empresa (PGRST201)']);
+});
 
 test('BR Validators: CPF, CNPJ, Phone and CEP validate and normalize accurately', () => {
   assert.equal(isValidCNPJ(VALID_CNPJ_1), true);
@@ -855,6 +876,15 @@ test('HTTP Pipeline & Real NestJS Guards: enforces RBAC, cross-tenant/cross-stor
 
   try {
     // 1. Admin CANNOT update tenant (403 Forbidden)
+    const ownerRead = await fetch(`${baseUrl}/api/tenants/current`, { headers: {
+      Authorization: 'Bearer token-owner', 'x-tenant-id': TENANT_1,
+    } });
+    assert.equal(ownerRead.status, 200);
+    assert.equal((await ownerRead.json() as any).id, TENANT_1);
+    const deniedRead = await fetch(`${baseUrl}/api/tenants/current`, { headers: {
+      Authorization: 'Bearer token-owner', 'x-tenant-id': TENANT_2,
+    } });
+    assert.equal(deniedRead.status, 403);
     const adminTenantRes = await fetch(`${baseUrl}/api/tenants/current`, {
       method: 'PATCH',
       headers: {
