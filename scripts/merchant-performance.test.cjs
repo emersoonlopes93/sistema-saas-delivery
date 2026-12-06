@@ -91,6 +91,60 @@ test('revoked assisted gateway never falls back to a normal API request', async 
   await assert.rejects(apiClient('/catalog/products'), { status: 401 });
   assert.equal(calls, 2);
 });
+test('a resource-specific 403 renews permissions without blocking a valid session', async () => {
+  browser(); let blocked = 0; let denied = 0; let contexts = 0;
+  window.addEventListener('pedehub:access-denied', () => blocked++);
+  window.addEventListener('pedehub:permission-denied', () => denied++);
+  global.fetch = async url => {
+    if (url === '/api/assistance/session') { contexts++; return new Response(null, { status: 204 }); }
+    return url.endsWith('/restricted') ? new Response(null, { status: 403 }) : Response.json({ items: ['allowed'] });
+  };
+  const session = load('session-context.ts');
+  const { apiClient } = load('api-client.ts', { './session-context': session, './auth': { getAccessToken: async () => 'synthetic' } });
+  const version = session.sessionContextVersion();
+  await assert.rejects(apiClient('/restricted'), { status: 403 });
+  assert.equal(blocked, 0); assert.equal(denied, 1);
+  assert.equal(session.sessionContextVersion(), version);
+  assert.deepEqual(await apiClient('/catalog/categories'), { items: ['allowed'] });
+  assert.equal(contexts, 2);
+});
+test('401 and authoritative context 403 still invalidate and block access', async () => {
+  for (const [endpoint, status] of [['/catalog/products', 401], ['/onboarding/user-tenants', 403], ['/entitlements', 403], ['/assisted/store', 403]]) {
+    browser(); let blocked = 0;
+    window.addEventListener('pedehub:access-denied', () => blocked++);
+    global.fetch = async url => url === '/api/assistance/session' ? new Response(null, { status: 204 }) : new Response(null, { status });
+    const session = load('session-context.ts');
+    const { apiClient } = load('api-client.ts', { './session-context': session, './auth': { getAccessToken: async () => 'synthetic' } });
+    const version = session.sessionContextVersion();
+    await assert.rejects(apiClient(endpoint), { status });
+    assert.equal(blocked, 1, endpoint); assert.notEqual(session.sessionContextVersion(), version);
+    const broadcast = JSON.parse(localStorage.getItem('pedehub_context_changed'));
+    assert.equal(broadcast.reason, 'denied');
+    assert.deepEqual(Object.keys(broadcast).sort(), ['nonce', 'reason']);
+  }
+});
+test('a denied cached resource loses its data without a refetch loop or clearing another resource', async () => {
+  const { QueryObserver } = merchantRequire('@tanstack/react-query');
+  let calls = 0;
+  const query = load('merchant-query.ts', { './api-client': { apiClient: async () => { calls++; throw Object.assign(new Error('Forbidden'), { status: 403 }); } } });
+  const scope = { identity: 'user', tenantId: 'tenant', storeId: 'store', mode: 'normal', sessionId: '', permissions: 'owner' };
+  const client = query.createMerchantQueryClient();
+  const options = { ...query.merchantQueryOptions(scope, '/catalog/products'), refetchOnMount: false };
+  client.setQueryData(options.queryKey, { items: ['previously allowed'] });
+  const allowed = query.merchantKey(scope, '/catalog/categories');
+  client.setQueryData(allowed, { items: ['allowed'] });
+  const observer = new QueryObserver(client, options);
+  const unsubscribe = observer.subscribe(() => {});
+  await assert.rejects(client.fetchQuery({ ...options, staleTime: 0 }), { status: 403 });
+  query.discardDeniedQueryData(client, '/catalog/products');
+  observer.setOptions({ ...options });
+  await new Promise(r => setImmediate(r));
+  assert.equal(client.getQueryData(options.queryKey), undefined);
+  assert.equal(client.getQueryState(options.queryKey).status, 'error');
+  assert.equal(calls, 1);
+  assert.deepEqual(client.getQueryData(allowed), { items: ['allowed'] });
+  unsubscribe(); client.clear();
+});
 test('old data response is rejected after a store/identity change', async () => {
   browser(); let resolve;
   global.fetch = async url => url === '/api/assistance/session' ? new Response(null, { status: 204 }) : new Promise(r => { resolve = r; });

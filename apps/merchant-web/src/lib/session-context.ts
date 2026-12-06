@@ -5,23 +5,27 @@ export type SessionContext =
 
 export const SESSION_CONTEXT_EVENT = 'pedehub:session-context';
 export const DATA_CHANGED_EVENT = 'pedehub:data-changed';
+export const PERMISSION_DENIED_EVENT = 'pedehub:permission-denied';
 export const CONTEXT_COOKIE = 'pedehub_context_epoch';
 let generation = 0;
 let cached: { value: SessionContext; until: number; fingerprint: string } | undefined;
 let pending: { promise: Promise<SessionContext>; generation: number; fingerprint: string } | undefined;
 
+/** Renew the routing hint on revalidation without discarding a valid session. */
+export function expireSessionContextHint() { cached = undefined; }
+
 function fingerprint() {
   return document.cookie.split('; ').find(item => item.startsWith(`${CONTEXT_COOKIE}=`)) || '';
 }
 
-export function invalidateSessionContext(broadcast = true) {
+export function invalidateSessionContext(broadcast = true, reason: 'changed' | 'denied' = 'changed') {
   generation++;
   cached = undefined;
   pending = undefined;
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(SESSION_CONTEXT_EVENT));
-    // Only a nonce is stored. No identity, tenant, token or administrative data.
-    if (broadcast) localStorage.setItem('pedehub_context_changed', crypto.randomUUID());
+    // Only a reason and nonce are stored. No identity, tenant, token or administrative data.
+    if (broadcast) localStorage.setItem('pedehub_context_changed', JSON.stringify({ reason, nonce: crypto.randomUUID() }));
   }
 }
 

@@ -1,5 +1,5 @@
 import { getAccessToken } from './auth';
-import { getSessionContext, invalidateSessionContext, notifyDataChanged, sessionContextVersion } from './session-context';
+import { getSessionContext, invalidateSessionContext, notifyDataChanged, sessionContextVersion, expireSessionContextHint, PERMISSION_DENIED_EVENT } from './session-context';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
 
@@ -26,9 +26,15 @@ export async function apiClient<T>(
   } catch (error) {
     if (browser && version !== sessionContextVersion()) throw new DOMException('Contexto alterado', 'AbortError');
     const status = (error as { status?: number }).status;
-    if (browser && (status === 401 || status === 403)) {
-      invalidateSessionContext();
+    // A denial from a bootstrap endpoint means the administrative context itself
+    // is unavailable. Other 403s remain local to the denied operation.
+    const contextEndpoint = /^\/?(?:onboarding\/user-tenants|entitlements|assisted\/store)(?:\?|$)/.test(endpoint);
+    if (browser && (status === 401 || (status === 403 && contextEndpoint))) {
+      invalidateSessionContext(true, 'denied');
       window.dispatchEvent(new Event('pedehub:access-denied'));
+    } else if (browser && status === 403) {
+      expireSessionContextHint();
+      window.dispatchEvent(new CustomEvent(PERMISSION_DENIED_EVENT, { detail: endpoint }));
     }
     throw error;
   }

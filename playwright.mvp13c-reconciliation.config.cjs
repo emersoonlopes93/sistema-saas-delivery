@@ -10,6 +10,9 @@ module.exports = defineConfig({
   reporter: 'list',
   use: {
     browserName: 'chromium',
+    // This suite owns every HTTP response via page.route. PWA/SW behavior has a
+    // separate browser suite; a controller-change reload would escape the held requests here.
+    serviceWorkers: 'block',
     ...(process.env.CI ? {} : { channel: 'msedge' }),
     headless: true,
     baseURL: 'http://127.0.0.1:3013',

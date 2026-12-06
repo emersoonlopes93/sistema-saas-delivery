@@ -106,7 +106,7 @@ function makeOverview(storeId, status = 'all') {
 
 async function setupMockSession(page, { role = 'owner', failPixOverview = false, delayMs = 0, twoTenants = false } = {}) {
   const requestedHeaders = [];
-  const controls = { overview: null, jobs: null, configuration: null, overviewCalls: 0, jobsCalls: 0 };
+  const controls = { overview: null, jobs: null, configuration: null, overviewCalls: 0, jobsCalls: 0, role, membershipCalls: 0 };
   const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const mockToken = `${b64({alg:'HS256',typ:'JWT'})}.${b64({sub:'user-1',aud:'authenticated',role:'authenticated',exp:Math.floor(Date.now()/1000)+3600})}.local-only-signature`;
 
@@ -169,12 +169,16 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
       return route.continue();
     }
 
-    if (parsed.pathname === '/api/assistance/context' || parsed.pathname === '/api/assistance/edit-context') {
+    if (['/api/assistance/session', '/api/assistance/context', '/api/assistance/edit-context'].includes(parsed.pathname)) {
+      controls.sessionCalls = (controls.sessionCalls || 0) + 1;
+      if (controls.session) return controls.session(route);
       return route.fulfill({ status: 204, body: '' });
     }
 
     const reqHeaders = route.request().headers();
     if (parsed.pathname === '/api/onboarding/user-tenants') {
+      controls.membershipCalls++;
+      if (controls.memberships) return controls.memberships(route);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -184,7 +188,7 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
             tenantName: 'Restaurante Teste LTDA',
             tenantSlug: 'restaurante-teste',
             tenantStatus: 'active',
-            role,
+            role: controls.role,
             stores: [
               { storeId: STORE_A1, storeName: 'Matriz Centro', storeSlug: 'matriz-centro' },
               { storeId: STORE_A2, storeName: 'Filial Norte', storeSlug: 'filial-norte' },
@@ -310,6 +314,126 @@ async function setupMockSession(page, { role = 'owner', failPixOverview = false,
 
   return { requestedHeaders, controls };
 }
+
+test('MVP-17.1.2: normal session mock follows the consolidated BFF contract', async ({ page }) => {
+  const { controls } = await setupMockSession(page);
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  expect(controls.sessionCalls).toBeGreaterThan(0);
+  const response = await page.request.get('/api/assistance/session');
+  // The server-side BFF also returns 204 without an assisted cookie; the browser
+  // mock must model exactly this contract, rather than a generic 200 {}.
+  expect(response.status()).toBe(204);
+});
+
+test('MVP-17.1.2: resource 403 keeps the valid panel mounted and other routes usable', async ({ page }) => {
+  const { controls } = await setupMockSession(page);
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  const metrics = page.getByTestId('pix-six-metrics-grid');
+  await expect(metrics).toBeVisible();
+  await metrics.evaluate(element => { window.__allowedMetrics = element; });
+  const checks = controls.membershipCalls;
+  controls.overview = route => route.fulfill({ status: 403, json: { message: 'Operação específica não permitida' } });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByTestId('pix-refresh-warning')).toBeVisible();
+  await expect.poll(() => controls.membershipCalls).toBeGreaterThan(checks);
+  await expect(page.locator('#shell-store')).toBeVisible();
+  expect(await page.evaluate(() => window.__allowedMetrics.isConnected)).toBe(true);
+  await page.getByRole('link', { name: 'Configurações', exact: true }).first().click();
+  await expect(page.getByRole('heading', { name: 'Configurações da loja', exact: true })).toBeVisible();
+});
+
+test('MVP-17.1.2: revoked financial role is revalidated after a resource 403', async ({ page }) => {
+  const { controls } = await setupMockSession(page);
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  controls.role = 'cashier';
+  controls.overview = route => route.fulfill({ status: 403, json: { message: 'Permissão financeira revogada' } });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('Acesso financeiro indisponível', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('pix-six-metrics-grid')).toHaveCount(0);
+  await expect(page.getByTestId('pix-import-csv-toggle')).toHaveCount(0);
+  await expect(page.locator('#shell-store')).toBeVisible();
+});
+
+for (const status of [401, 403]) test(`MVP-17.1.2: authoritative access revocation ${status} removes private content`, async ({ page, context }) => {
+  const { controls } = await setupMockSession(page);
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  const other = await context.newPage();
+  const otherSession = await setupMockSession(other);
+  await other.goto('/settings');
+  await expect(other.getByRole('heading', { name: 'Configurações da loja', exact: true })).toBeVisible();
+  await page.bringToFront();
+  const checks = otherSession.controls.membershipCalls;
+  if (status === 401) controls.overview = route => route.fulfill({ status: 401, json: { message: 'Sessão revogada' } });
+  else {
+    controls.overview = route => route.fulfill({ status: 403, json: { message: 'Permissão alterada' } });
+    controls.memberships = route => route.fulfill({ status: 403, json: { message: 'Vínculo revogado' } });
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('main').getByRole('alert')).toContainText('Acesso expirado ou não autorizado');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toHaveCount(0);
+  await expect(other.locator('main').getByRole('alert')).toContainText('Acesso expirado ou não autorizado');
+  expect(otherSession.controls.membershipCalls).toBe(checks); // no cross-tab rejection/revalidation loop
+});
+
+test('MVP-17.1.2: assistance entry, revocation and exit propagate across tabs without reusing finance data', async ({ page, context }) => {
+  const first = await setupMockSession(page);
+  const other = await context.newPage();
+  const second = await setupMockSession(other);
+  let mode = 'normal';
+  let revoked = false;
+  const session = route => {
+    if (revoked) return route.fulfill({ status: 401, json: { message: 'Sessão assistida revogada' } });
+    if (mode === 'normal') return route.fulfill({ status: 204 });
+    return route.fulfill({ json: {
+      identity: mode === 'read' ? 'assisted_platform_actor' : 'assisted_catalog_editor',
+      sessionId: `assisted-${mode}`, requestId: 'consent', scope: 'read_only',
+      tenantId: TENANT_A, tenantName: 'Restaurante Teste LTDA', tenantSlug: 'restaurante-teste',
+      storeId: STORE_A1, actorPlatformUserId: 'platform-user', grantedActions: ['catalog.product.update'],
+      expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    } });
+  };
+  first.controls.session = session; second.controls.session = session;
+  for (const tab of [page, other]) {
+    await tab.route(/\/api\/assistance\/(?:read|edit-read)\?/, route => {
+      const endpoint = new URL(route.request().url()).searchParams.get('endpoint');
+      const data = endpoint === '/entitlements' ? { activeModules: ['catalog', 'orders'] }
+        : endpoint === '/assisted/store' ? { id: STORE_A1, name: 'Matriz Centro', slug: 'matriz-centro', status: 'active' }
+          : { items: [], total: 0 };
+      return route.fulfill({ json: data });
+    });
+  }
+  await page.goto('/finance/reconciliation/gateways/mercadopago');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  await page.getByTestId('pix-import-csv-toggle').click();
+  await page.getByTestId('pix-manual-import-form').locator('input').fill('private-normal-session-draft');
+  await other.goto('/settings');
+  const propagate = async next => {
+    mode = next;
+    await context.addCookies([{ name: 'pedehub_context_epoch', value: `${next}:${Date.now()}`, domain: '127.0.0.1', path: '/' }]);
+    await other.evaluate(() => { localStorage.setItem('pedehub_context_changed', crypto.randomUUID()); window.dispatchEvent(new Event('focus')); });
+  };
+  for (const next of ['read', 'edit']) {
+    await propagate(next);
+    for (const tab of [page, other]) await expect(tab.locator('#shell-store')).toBeDisabled();
+    await expect(page.getByTestId('pix-six-metrics-grid')).toHaveCount(0);
+    await expect(page.getByTestId('pix-manual-import-form')).toHaveCount(0);
+  }
+  const normalCalls = first.controls.membershipCalls;
+  revoked = true;
+  await propagate('edit');
+  await expect(page.locator('main').getByRole('alert')).toContainText(/assistida.*expirada|acesso expirado/i);
+  expect(first.controls.membershipCalls).toBe(normalCalls); // no fallback to merchant authorization
+  revoked = false;
+  await propagate('normal');
+  await expect(page.getByTestId('pix-six-metrics-grid')).toBeVisible();
+  await expect(page.locator('#shell-store')).toBeEnabled();
+  await expect(other.locator('#shell-store')).toBeEnabled();
+  await expect(page.getByTestId('pix-manual-import-form')).toHaveCount(0);
+  expect(first.controls.membershipCalls).toBeGreaterThan(normalCalls);
+});
 
 test('MVP-13C E2E: métricas, filtros, troca de loja isolada, estados e responsividade', async ({ page }) => {
   const { requestedHeaders } = await setupMockSession(page, { role: 'owner', delayMs: 120 });

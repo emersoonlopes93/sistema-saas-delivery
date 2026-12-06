@@ -2,8 +2,8 @@
 
 import * as React from 'react';
 import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createMerchantQueryClient, merchantQueryOptions, fetchMerchantQuery, type MerchantScope } from '@/lib/merchant-query';
-import { DATA_CHANGED_EVENT, SESSION_CONTEXT_EVENT } from '@/lib/session-context';
+import { createMerchantQueryClient, merchantQueryOptions, fetchMerchantQuery, discardDeniedQueryData, type MerchantScope } from '@/lib/merchant-query';
+import { DATA_CHANGED_EVENT, SESSION_CONTEXT_EVENT, PERMISSION_DENIED_EVENT } from '@/lib/session-context';
 import type { RequestOptions } from '@/lib/api-client';
 
 const ScopeContext = React.createContext<MerchantScope | null>(null);
@@ -20,6 +20,17 @@ export function MerchantQueryProvider({ scope, epoch, children }: { scope: Merch
     const clear = () => { void client.cancelQueries(); client.clear(); };
     const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('pedehub-query-invalidation') : null;
     const changed = () => { invalidate(); channel?.postMessage('invalidate'); };
+    const deniedTimers = new Set<number>();
+    const permissionDenied = (event: Event) => {
+      const path = (event as CustomEvent<string>).detail.split('?')[0];
+      // Let the failed observer publish its error before discarding cached
+      // resource. Do not refetch a forbidden query or clear unrelated pages.
+      const timer = window.setTimeout(() => {
+        deniedTimers.delete(timer);
+        discardDeniedQueryData(client, path ?? '');
+      }, 0);
+      deniedTimers.add(timer);
+    };
     const prefetch = (event: Event) => {
       if (stableScope.mode !== 'normal') return;
       const href = (event as CustomEvent<string>).detail;
@@ -36,10 +47,13 @@ export function MerchantQueryProvider({ scope, epoch, children }: { scope: Merch
     if (channel) channel.onmessage = invalidate;
     window.addEventListener(DATA_CHANGED_EVENT, changed);
     window.addEventListener(SESSION_CONTEXT_EVENT, clear);
+    window.addEventListener(PERMISSION_DENIED_EVENT, permissionDenied);
     window.addEventListener('pedehub:navigation-intent', prefetch);
     return () => {
       window.removeEventListener(DATA_CHANGED_EVENT, changed);
       window.removeEventListener(SESSION_CONTEXT_EVENT, clear);
+      window.removeEventListener(PERMISSION_DENIED_EVENT, permissionDenied);
+      deniedTimers.forEach(timer => window.clearTimeout(timer));
       window.removeEventListener('pedehub:navigation-intent', prefetch);
       channel?.close(); clear();
     };
@@ -55,7 +69,9 @@ export function useMerchantScope() {
 
 export function useMerchantQuery<T>(endpoint: string, enabled = true, refetchInterval: number | false = false) {
   const scope = useMerchantScope();
-  return useQuery({ ...merchantQueryOptions<T>(scope, endpoint), enabled, refetchInterval });
+  const query = useQuery({ ...merchantQueryOptions<T>(scope, endpoint), enabled, refetchInterval });
+  const status = (query.error as { status?: number } | null)?.status;
+  return { ...query, data: status === 401 || status === 403 ? undefined : query.data };
 }
 
 /** Imperative bridge for existing event/poll loops; staleTime=0 always consults the API. */

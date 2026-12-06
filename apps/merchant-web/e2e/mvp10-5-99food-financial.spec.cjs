@@ -151,7 +151,7 @@ async function setupMockSession(page, { role = 'owner' } = {}) {
       return route.continue();
     }
 
-    if (parsed.pathname === '/api/assistance/context' || parsed.pathname === '/api/assistance/edit-context') {
+    if (['/api/assistance/session', '/api/assistance/context', '/api/assistance/edit-context'].includes(parsed.pathname)) {
       return route.fulfill({ status: 204, body: '' });
     }
 
@@ -413,6 +413,10 @@ test('99Food financial panel renders processed vs unconfirmed bank, detail modal
   const { syncCalls } = await setupMockSession(page, { role: 'owner' });
 
   await page.goto('/finance/reconciliation');
+  // Reconciliation is now a hub; keep the navigation and the original financial
+  // assertions by entering the dedicated 99Food panel through its public link.
+  await page.locator('a[href="/finance/reconciliation/marketplaces/99food"]').first().click();
+  await expect(page).toHaveURL(/\/finance\/reconciliation\/marketplaces\/99food$/);
   const panel = page.getByTestId('food99-financial-panel');
   await expect(panel).toBeVisible();
   await expect(panel).toContainText('Processado ≠ Confirmado em Banco');

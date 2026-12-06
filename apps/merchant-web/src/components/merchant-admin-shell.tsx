@@ -11,7 +11,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { ThemeToggle } from './theme-provider';
 import { NotificationCenter } from './notifications/notification-center';
 import { clearPwaOnLogout } from './pwa/pwa-runtime-manager';
-import { getSessionContext, invalidateSessionContext } from '@/lib/session-context';
+import { getSessionContext, invalidateSessionContext, PERMISSION_DENIED_EVENT } from '@/lib/session-context';
 import { MerchantQueryProvider } from './merchant-query-provider';
 
 type Store = { id: string; name: string; slug: string; status: string };
@@ -124,6 +124,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const dialogRef = React.useRef<HTMLDialogElement>(null);
   const [contextEpoch, setContextEpoch] = React.useState(0);
   const reloadSequence = React.useRef(0);
+  const permissionRecheck = React.useRef<Promise<void> | null>(null);
   const reload = React.useCallback(async (background = false) => {
     const seq = ++reloadSequence.current;
     if (!background) setLoading(true);
@@ -212,11 +213,25 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   React.useEffect(() => { void reload(); }, [reload]);
   React.useEffect(() => {
     const reset = () => setContextEpoch(value => value + 1);
-    const denied = () => setError('Acesso expirado ou não autorizado. Recarregue o contexto ou entre novamente.');
+    const denied = () => {
+      reloadSequence.current += 1;
+      setLoading(false);
+      setError('Acesso expirado ou não autorizado. Recarregue o contexto ou entre novamente.');
+    };
     const refresh = () => { if (!document.hidden) void reload(true); };
+    const permissions = () => {
+      if (permissionRecheck.current) return;
+      permissionRecheck.current = reload(true).finally(() => { permissionRecheck.current = null; });
+    };
     const storage = (event: StorageEvent) => {
       if (event.key === 'pedehub_context_changed' || event.key === 'saas_tenant_id' || event.key === 'saas_store_id') {
-        invalidateSessionContext(false); void reload();
+        invalidateSessionContext(false);
+        let accessDenied = false;
+        try { accessDenied = event.key === 'pedehub_context_changed' && JSON.parse(event.newValue ?? 'null')?.reason === 'denied'; } catch { /* Legacy nonce means context change. */ }
+        // An authorization rejection clears other tabs without causing them to
+        // revalidate and broadcast the same rejection back in a loop.
+        if (accessDenied) denied();
+        else void reload();
       }
     };
     const auth = getSupabaseBrowserClient()?.auth.onAuthStateChange((event) => {
@@ -233,12 +248,14 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     window.addEventListener('pageshow', refresh);
     window.addEventListener('storage', storage);
     window.addEventListener('pedehub:access-denied', denied);
+    window.addEventListener(PERMISSION_DENIED_EVENT, permissions);
     window.addEventListener('pedehub:session-context', reset);
     return () => {
       auth?.data.subscription.unsubscribe(); window.clearInterval(timer);
       window.removeEventListener('focus', refresh); window.removeEventListener('storage', storage);
       document.removeEventListener('visibilitychange', refresh); window.removeEventListener('pageshow', refresh);
       window.removeEventListener('pedehub:access-denied', denied); window.removeEventListener('pedehub:session-context', reset);
+      window.removeEventListener(PERMISSION_DENIED_EVENT, permissions);
     };
   }, [reload, assisted, assistedEdit]);
   React.useEffect(() => {

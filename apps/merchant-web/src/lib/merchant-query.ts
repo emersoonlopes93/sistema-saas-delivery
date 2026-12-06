@@ -22,6 +22,13 @@ export function merchantStaleTime(endpoint: string) {
 export function createMerchantQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 10 * 60000, refetchOnWindowFocus: true }, mutations: { retry: false } } });
 }
+export function discardDeniedQueryData(client: QueryClient, path: string) {
+  for (const query of client.getQueryCache().findAll({ predicate: entry => entry.queryKey.at(-2) === path })) {
+    const status = (query.state.error as { status?: number } | null)?.status;
+    if (status === 401 || status === 403) query.setState({ data: undefined, dataUpdatedAt: 0 });
+    if (!query.isActive()) client.removeQueries({ queryKey: query.queryKey, exact: true });
+  }
+}
 export function merchantQueryOptions<T>(scope: MerchantScope, endpoint: string) {
   return {
     queryKey: merchantKey(scope, endpoint),
