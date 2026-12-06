@@ -1,5 +1,8 @@
 # INFRA-DEV-01 — Controles de manutenção, inbox e barreira da origem
 
+> **06/12/2026 — decisão vigente: finalização simplificada DEV.** O proprietário dispensou fence absoluto, intervenção administrativa Cloud e ativação obrigatória de manutenção/inbox neste DEV. API oficial e Storefront usam Self-Hosted; Merchant/Admin publicados ainda usam Auth Cloud. Consolidação autorizada concluída: 984 pedidos no destino, mantendo os 974 anteriores e importando 10 da origem com vínculos; seis números internos importados ajustados, sem sobrescrita. Novo checkpoint cifrado verificado no R2. Financeiro sandbox/checkout e workers desligados. Revisão/integração #63, publicação coordenada e CI da #64 sobre a main resultante continuam etapas distintas. [Estado efetivo, evidências e plano](INFRA_DEV_01_FECHAMENTO_DEV.md). **Esta decisão substitui os NO-GO/requisitos de janela estrita e declarações de ausência de escritas nos registros históricos abaixo; os controles continuam disponíveis para uso futuro e desligados por padrão.**
+
+
 Implementação preparada em 06/12/2026 na mesma PR #63. Nenhuma ativação remota destes controles, merge ou cutover foi executado. O proprietário informou que já alterou e publicou a API oficial apontando ao Self-Hosted e confirmou ausência de uso/escritas de negócio após essa publicação. Isso não é evidência de sincronização final; preservar ambos os ambientes e seus checkpoints. Sessões criadas pelos testes isolados são esperadas.
 
 ## 1. Matriz de controles

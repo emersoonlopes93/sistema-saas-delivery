@@ -1,5 +1,8 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **06/12/2026 — decisão vigente: finalização simplificada DEV.** O proprietário dispensou fence absoluto, intervenção administrativa Cloud e ativação obrigatória de manutenção/inbox neste DEV. API oficial e Storefront usam Self-Hosted; Merchant/Admin publicados ainda usam Auth Cloud. Consolidação autorizada concluída: 984 pedidos no destino, mantendo os 974 anteriores e importando 10 da origem com vínculos; seis números internos importados ajustados, sem sobrescrita. Novo checkpoint cifrado verificado no R2. Financeiro sandbox/checkout e workers desligados. Revisão/integração #63, publicação coordenada e CI da #64 sobre a main resultante continuam etapas distintas. [Estado efetivo, evidências e plano](INFRA_DEV_01_FECHAMENTO_DEV.md). **Esta decisão substitui os NO-GO/requisitos de janela estrita e declarações de ausência de escritas nos registros históricos abaixo; os controles continuam disponíveis para uso futuro e desligados por padrão.**
+
+
 > **06/12/2026 — INFRA-DEV-01:** manutenção autoritativa, inbox independente cifrado e replay privado, restrição de sockets e fence preparado/testado implementados para revisão. Nenhuma proteção nova ativada oficialmente pelo agente. API já publicada no destino pelo proprietário; ausência de uso/escritas de negócio confirmada. NO-GO restante: privilégio/controle gerenciado da origem e I/O físico Storage. [Matriz detalhada](INFRA_DEV_01_MANUTENCAO.md).
 
 > INFRA-DEV-01: manutenção central local implementada e testada; não publicada. Receptor durável, isolamento de rede e barreira Cloud ainda pendentes. [Estado](INFRA_DEV_01_ISOLAMENTO_EM_ANDAMENTO.md).
