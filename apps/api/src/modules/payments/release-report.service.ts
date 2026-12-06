@@ -23,7 +23,7 @@ export class ReleaseReportService implements OnModuleInit, OnModuleDestroy {
     @Optional() private readonly financeBridge?:MercadoPagoFinanceBridgeService){}
   private get db(){return this.supabase.getAdminClient();}
   private enabled(){return process.env.MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED==='true';}
-  onModuleInit(){this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},15000);this.timer.unref();}
+  onModuleInit(){if(process.env.MAINTENANCE_MODE==='true')return;this.timer=setInterval(()=>{void this.tick().catch(()=>undefined);},15000);this.timer.unref();}
   onModuleDestroy(){if(this.timer)clearInterval(this.timer);}
   private async tick(){
     if(this.ticking)return;this.ticking=true;

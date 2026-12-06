@@ -1,0 +1,81 @@
+{
+  "date": "2026-12-06",
+  "scope": "DEV simplified closeout; no merge or application deployment by agent",
+  "counts": {
+    "cloud": {
+      "users": 318,
+      "tenants": 322,
+      "stores": 572,
+      "orders": 978,
+      "storageObjects": 80,
+      "migrations": 57
+    },
+    "selfHosted": {
+      "users": 318,
+      "tenants": 322,
+      "stores": 572,
+      "orders": 984,
+      "storageObjects": 80,
+      "migrations": 57
+    }
+  },
+  "consolidation": {
+    "ownerAuthorized": true,
+    "ordersImported": 10,
+    "relatedRowsImported": 218,
+    "preexistingOrdersPreserved": 974,
+    "importedOrderNumbersReassigned": 6,
+    "cloudWrites": 0,
+    "disabledUserTriggersAfter": 0,
+    "externalFinancialOperations": 0
+  },
+  "backup": {
+    "archive": "infra-dev01_20261206T072412Z.tar.gz.gpg",
+    "bytes": 4600899,
+    "sha256": "0a686155cb3d197145492eaea06c081467afacb80d12b882ba7bda0c0d811b27",
+    "status": "verified",
+    "verifiedAt": "2026-12-06T07:24:13.948461+00:00",
+    "externalDownloadHashVerified": true,
+    "monitor": "BACKUP_HEARTBEAT_VERIFIED",
+    "timer": "active",
+    "pausedContainers": 0
+  },
+  "published": {
+    "api": "self-hosted",
+    "merchantSupabaseAuth": "cloud",
+    "adminSupabaseAuth": "cloud",
+    "storefront": "self-hosted via API2"
+  },
+  "smoke": {
+    "migratedMerchantLogin": true,
+    "platformMfa": "aal2",
+    "readiness": 200,
+    "catalog": 200,
+    "orders": 200,
+    "pos": 200,
+    "kds": 200,
+    "platformMe": 200,
+    "publicMenu": 200,
+    "menuImage": 200,
+    "businessWrites": 0
+  },
+  "localValidation": {
+    "frozenInstall": "passed",
+    "monorepoBuild": "passed",
+    "offlineTests": "passed",
+    "envDocs": "passed"
+  },
+  "pr64": {
+    "head": "952c0b545015240fb67b4dd9b946faa92b0887ad",
+    "ciRun": 47587699836,
+    "currentHeadCi": "success",
+    "integrationSimulation": "documentation conflicts only; future merged main CI still required",
+    "changed": false
+  },
+  "remaining": [
+    "Independent review/authorization for new PR63 HEAD merge",
+    "Authorized coordinated Merchant/Admin env changes and service deployments",
+    "Published frontend session smoke",
+    "Integrate real updated main into PR64 and validate resulting CI"
+  ]
+}

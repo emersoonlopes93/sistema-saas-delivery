@@ -3,6 +3,7 @@ import { Logger } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createCorsOptions } from './cors-options.js';
 import { assertEnvironmentSafety } from './security/environment-guard.js';
+import { createMaintenanceMiddleware } from './security/maintenance.js';
 import { createSecurityHeadersMiddleware } from './security/security-headers.js';
 import { createRateLimitMiddleware, defaultRatePolicies, resolveTrustProxy } from './security/rate-limit.js';
 import { SafeExceptionFilter, parserErrorHandler } from './security/safe-exception.filter.js';
@@ -50,6 +51,9 @@ export async function configureApp(app: INestApplication, env: NodeJS.ProcessEnv
   app.enableShutdownHooks();
   app.setGlobalPrefix('api');
   app.enableCors(createCorsOptions(env));
+  // Keep maintenance errors readable by authorized browser origins; CORS must
+  // run before the early 503 response, while the gate still precedes controllers.
+  express.use(createMaintenanceMiddleware(env));
   app.useGlobalFilters(new SafeExceptionFilter());
 
   await app.init();

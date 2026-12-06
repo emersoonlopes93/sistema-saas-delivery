@@ -1,0 +1,36 @@
+# PREPARED ONLY. Explicitly deploy only during an approved window. Image must be
+# built from the reviewed HEAD; no new queue broker or database service required.
+name: pedehub-dev-maintenance
+services:
+  inbox:
+    image: ${PEDEHUB_MAINTENANCE_IMAGE:?provide the reviewed API image digest}
+    command: ["node", "--require", "/app/maintenance/infra-dev01-egress.cjs", "/app/maintenance/infra-dev01-inbox.cjs", "/run/secrets/inbox-config.json"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PEDEHUB_EGRESS_POLICY_FILE: /run/secrets/receiver-egress.json
+    volumes:
+      - /var/lib/pedehub-maintenance/inbox:/var/lib/pedehub-maintenance/inbox
+      - /root/.config/pedehub-maintenance/inbox-config.json:/run/secrets/inbox-config.json:ro
+      - /root/.config/pedehub-maintenance/inbox-key:/run/secrets/inbox-key:ro
+      - /root/.config/pedehub-maintenance/receiver-egress.json:/run/secrets/receiver-egress.json:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3482/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks: [dokploy-network]
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.pedehub-dev-inbox.rule: "Host(`api2.kigula.dpdns.org`) && (Path(`/api/public/payments/webhooks/mercado-pago`) || PathPrefix(`/api/public/integrations/99food/webhook`))"
+      traefik.http.routers.pedehub-dev-inbox.priority: "10000"
+      traefik.http.routers.pedehub-dev-inbox.entrypoints: websecure
+      traefik.http.routers.pedehub-dev-inbox.tls: "true"
+      traefik.http.routers.pedehub-dev-inbox.service: pedehub-dev-inbox
+      traefik.http.services.pedehub-dev-inbox.loadbalancer.server.port: "3482"
+networks:
+  dokploy-network:
+    external: true

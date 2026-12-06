@@ -150,6 +150,26 @@ test('environment guard blocks wrong-environment execution without leaking value
   assert.equal(missingRequiredConfig({ NODE_ENV: 'production', SUPABASE_URL: 'u', SUPABASE_SECRET_KEY: 's', SUPABASE_PUBLISHABLE_KEY: 'p' }).join(), 'CORS_ORIGINS');
 });
 
+test('self-hosted environment requires an exact HTTPS pin and retains DEV and financial boundaries', () => {
+  const url = 'https://supabase-dev.kigula.dpdns.org';
+  const env = { APP_ENV: 'dev', ENV_GUARD_STRICT: 'true', SUPABASE_HOSTING: 'self-hosted', SUPABASE_URL: url, EXPECTED_SUPABASE_URL: url };
+  assert.deepEqual(assertEnvironmentSafety(env), []);
+  assert.deepEqual(assertEnvironmentSafety({ ...env, SUPABASE_URL: url + '/' }), []);
+  for (const wrong of ['https://supabase-dev.kigula.dpdns.org.evil.example', 'http://supabase-dev.kigula.dpdns.org', url + ':8443', url + '/rest/v1', url + '?token=test', 'https://user:password@supabase-dev.kigula.dpdns.org']) {
+    assert.throws(() => assertEnvironmentSafety({ ...env, SUPABASE_URL: wrong }), /SUPABASE_ORIGIN_MISMATCH/);
+  }
+  assert.throws(() => assertEnvironmentSafety({ ...env, EXPECTED_SUPABASE_URL: '' }), /SUPABASE_ORIGIN_MISMATCH/);
+  assert.throws(() => assertEnvironmentSafety({ ...env, EXPECTED_SUPABASE_URL: url + '/auth/v1' }), /SUPABASE_ORIGIN_MISMATCH/);
+  assert.throws(() => assertEnvironmentSafety({ ...env, EXPECTED_SUPABASE_PROJECT_REF: SUPABASE_DEV_PROJECT_REF }), /SUPABASE_PROJECT_MISMATCH/);
+  assert.throws(() => assertEnvironmentSafety({ ...env, APP_ENV: 'production' }), /PRODUCTION_USES_DEV_DATABASE/);
+  assert.throws(() => assertEnvironmentSafety({ ...env, ONLINE_PIX_ENVIRONMENT: 'production' }), /NON_PROD_WITH_PROD_PIX/);
+  assert.throws(() => assertEnvironmentSafety({ ...env, SUPABASE_HOSTING: 'unknown' }), /SUPABASE_HOSTING_INVALID/);
+  const cloud = `https://${SUPABASE_DEV_PROJECT_REF}.supabase.co`;
+  assert.throws(() => assertEnvironmentSafety({ ...env, SUPABASE_URL: cloud, EXPECTED_SUPABASE_URL: cloud }), /SUPABASE_HOSTING_MISMATCH/);
+  const findings = evaluateEnvironmentSafety({ ...env, SUPABASE_URL: 'https://user:password@wrong.example' });
+  assert.equal(JSON.stringify(findings).includes('password'), false);
+});
+
 test('health service: readiness depends only on config + database, never on optional providers, and drains on shutdown', async () => {
   const env = { SUPABASE_URL: 'u', SUPABASE_SECRET_KEY: 's', SUPABASE_PUBLISHABLE_KEY: 'p', MERCADO_PAGO_CLIENT_ID: undefined, INTEGRATIONS_WORKER_ENABLED: 'false' } as NodeJS.ProcessEnv;
   const okDb = { getAdminClient: () => ({ from: () => ({ select: () => ({ limit: () => Promise.resolve({ error: null }) }) }) }) };

@@ -1,5 +1,14 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
+> **06/12/2026 — decisão vigente: finalização simplificada DEV.** O proprietário dispensou fence absoluto, intervenção administrativa Cloud e ativação obrigatória de manutenção/inbox neste DEV. API oficial e Storefront usam Self-Hosted; Merchant/Admin publicados ainda usam Auth Cloud. Consolidação autorizada concluída: 984 pedidos no destino, mantendo os 974 anteriores e importando 10 da origem com vínculos; seis números internos importados ajustados, sem sobrescrita. Novo checkpoint cifrado verificado no R2. Financeiro sandbox/checkout e workers desligados. Revisão/integração #63, publicação coordenada e CI da #64 sobre a main resultante continuam etapas distintas. [Estado efetivo, evidências e plano](INFRA_DEV_01_FECHAMENTO_DEV.md). **Esta decisão substitui os NO-GO/requisitos de janela estrita e declarações de ausência de escritas nos registros históricos abaixo; os controles continuam disponíveis para uso futuro e desligados por padrão.**
+
+
+`MAINTENANCE_MODE=false` preserva as rotas atuais. `true` exige `APP_ENV=dev`, Pix sandbox e todas as flags de checkout/workers financeiros, polling, ledger e web push explicitamente `false`. O backend retorna 503 para todas as rotas exceto GET health/live/ready, inclusive GETs com possíveis efeitos externos. Não ativar no ambiente oficial antes de disponibilizar captura durável dos webhooks e proteção de rede; o middleware não é uma barreira de escrita direta no Supabase nem uma fila de eventos.
+
+> **06/12/2026 — INFRA-DEV-01:** ensaio isolado com `NODE_ENV=production`, `APP_ENV=dev`, `ONLINE_PIX_ENVIRONMENT=sandbox` e checkout/integrações financeiras desativados; configuração de promoção requer verificação dos caminhos de saída e autorização da janela. Pix real no Self-Hosted exige homologação e autorização específicas. [Relatório](INFRA_DEV_01_SELF_HOSTED.md).
+
+> **05/12/2026 — preparação INFRA-DEV-01 concluída:** `SUPABASE_HOSTING=self-hosted` exige `EXPECTED_SUPABASE_URL` com origem HTTPS exata e `EXPECTED_SUPABASE_PROJECT_REF` vazio. Defaults Cloud preservados; variáveis das aplicações em uso **não foram alteradas**. Somente Auth do destino recebeu SMTP existente/redirects autorizados, persistidos no Compose criptografado. Backup diário reutiliza o R2 existente com credenciais em memória, sem novas variáveis de produto. Três frontends locais/API isolada validados com as novas chaves; chave administrativa nunca vai ao navegador. Base pública HTTPS preservada mesmo havendo conectividade interna. Chaves de criptografia da API exigem promoção coordenada/escrow. Flags remotas existentes permanecem intactas; valores seguros do teste isolado não são uma instrução para alterá-las. [Matriz de promoção e evidências](INFRA_DEV_01_SELF_HOSTED.md), [procedimento](INFRA_DEV_01_RECOVERY.md).
+
 > **Última atualização documental:** 22/11/2026 (`main@785ac3a5` + ativação controlada do painel MVP-13C na Vercel)
 > **Regra permanente de desenvolvimento:** toda funcionalidade nova ou modificada deve manter os arquivos `.env.example` do serviço correspondente e `docs/AMBIENTE_E_VARIAVEIS.md` sincronizados com o código (novas variáveis, renomeações ou remoções). Use `node scripts/check-env-docs.cjs` para validar consistência automaticamente.
 > **Regra de segurança:** nunca colocar segredos em variáveis `NEXT_PUBLIC_*`, nunca commitar arquivos `.env` reais e nunca habilitar flags de integração/pagamento sem homologação prévia.
@@ -10,6 +19,9 @@
 
 | Variável | Módulo / Escopo | Obrigatória | Tipo | Observações |
 | --- | --- | --- | --- | --- |
+| `MAINTENANCE_MODE` | Manutenção DEV | Não (false) | Boolean | Bloqueia rotas exceto health; exige workers explicitamente desligados. Captura durável e isolamento de rede são gates separados antes de ativação remota. |
+| `EXTERNAL_OPERATIONS_BLOCKED` | Integrações externas DEV | Não (false) | Boolean | Obrigatória true em manutenção; manter true depois para bloquear OAuth, pagamentos, webhooks e integrações até autorização específica. Exige runtime/flags seguros e política de saída. |
+| `PEDEHUB_EGRESS_POLICY_FILE` | Saída da API | Obrigatória em manutenção | Arquivo privado | JSON montado somente leitura com destinos host/IP/porta autorizados. O entrypoint carrega a restrição de sockets antes do bootstrap. Manter durante o período sem autorização financeira, mesmo fora de manutenção. |
 | `NODE_ENV` | Global (`apps/api`) | Sim (`development` / `production`) | Config | Controla modo de erro, CORS e endurecimentos de produção |
 | `APP_ENV` | Global (`apps/api`) | Recomendada | Config | Usada em conjunto com `NODE_ENV` para detectar produção |
 | `PORT` | HTTP NestJS | Não (padrão `3001`) | Config | Porta de escuta da API |
@@ -17,6 +29,8 @@
 | `API_PUBLIC_URL` (`PUBLIC_API_URL` legado) | Integrações / Callbacks | Recomendada em produção | Config | URL pública base da API |
 | `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / `apps/api` | Recomendada em dev | Config | URLs base da API, painel e vitrine (incluindo validação de origem de recuperação de senha do consumidor em `apps/api`) |
 | `SUPABASE_URL` | Core Supabase | **Sim** | Config | URL do projeto Supabase |
+| `SUPABASE_HOSTING` | Environment guard | Não (`cloud` padrão) | Config | `cloud` ou `self-hosted`; Self-Hosted exige pin HTTPS e não aceita project ref Cloud |
+| `EXPECTED_SUPABASE_URL` | Environment guard | **Sim em Self-Hosted** | Config | Origem HTTPS exata, sem credenciais, path, query ou fragmento; deve coincidir com `SUPABASE_URL` |
 | `SUPABASE_PUBLISHABLE_KEY` (`SUPABASE_ANON_KEY` legado) | Core Supabase | **Sim** | Chave pública | Validação JWT / cliente público |
 | `SUPABASE_SECRET_KEY` (`SUPABASE_SERVICE_ROLE_KEY` legado) | Core Supabase | **Sim** | **Segredo** | Acesso administrativo (`service_role`), exclusivo do backend |
 

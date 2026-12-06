@@ -1,0 +1,16 @@
+{
+  "date": "2026-12-06",
+  "apiRuntime": "production",
+  "appEnvironment": "dev",
+  "isolatedApi": {"health":200,"live":200,"ready":200,"authorizedOrdersRead":200,"mutationBlocked":503,"oauthBlocked":503,"directWebhookBlocked":503},
+  "socketObservation65Seconds": {"allowed":1,"blockedAttempts":0,"allowedDependency":"Self-Hosted Supabase"},
+  "afterMaintenance": {"health":200,"normalUnauthorizedWrite":401,"externalOAuthStillBlocked":503},
+  "containerProof": {"replacement":"pass","encryptedVolume":"pass","deduplication":"pass","socketRestrictionInNewTask":"pass","entrypointLoadsPolicy":true},
+  "localValidation": {"apiTests":465,"inboxAndTransportScenarios":8,"postgres17_11FenceScenario":1},
+  "simulatedTests": ["MP and 99Food signatures","receiver abrupt restart","persistent encrypted volume","switch simulated destination","response lost after commit","idempotent replay","concurrent runner rejection","expired timestamp with authenticated capture time","quarantine","invalid JSON","persistence failure","rate and payload limits","consistent inbox snapshot","explicit stale lock recovery","direct host/IP/Unix socket rejection","allowed dependency and blocked redirect"],
+  "sourceFenceTest": {"database":"PostgreSQL 17.11 disposable","ordinaryDml":"blocked","superuserDml":"blocked","reads":"allowed","snapshot":"consistent","release":"reversible","nonSuperuserCannotTerminateSuperuser":true},
+  "sourceCloudPrivileges": {"availableRole":"postgres","superuser":false,"canSignalNonSuperusers":true,"authRoleMembership":false,"storageRoleMembership":false,"fourManagedTablesLackUpdateDeleteTruncate":true},
+  "ownerConfirmed": {"officialApiPublishedToSelfHosted":true,"noBusinessUseOrWritesAfterPublication":true},
+  "controlsInstalledInOfficialApplications": false,
+  "cutoverDecision": "NO-GO until supported control of managed Cloud writers and physical Storage I/O is available"
+}

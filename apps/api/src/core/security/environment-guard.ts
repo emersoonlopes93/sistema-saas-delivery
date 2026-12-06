@@ -7,6 +7,19 @@ export type AppEnv = (typeof KNOWN_APP_ENVS)[number];
 
 /** Supabase Cloud DEV (also serves controlled real homologation). Must never back commercial production. */
 export const SUPABASE_DEV_PROJECT_REF = 'zuysaglsyixtxszmrlex';
+export const SUPABASE_SELF_HOSTED_DEV_ORIGIN = 'https://supabase-dev.kigula.dpdns.org';
+
+/** An environment pin is an HTTPS origin, never a credential-bearing URL or path. */
+function supabaseOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
 
 export function supabaseProjectRef(url: string | undefined): string | null {
   if (!url) return null;
@@ -36,6 +49,24 @@ export function evaluateEnvironmentSafety(env: NodeJS.ProcessEnv): EnvironmentFi
   const nodeProduction = env.NODE_ENV === 'production';
   const ref = supabaseProjectRef(env.SUPABASE_URL);
   const strict = env.ENV_GUARD_STRICT === 'true';
+  const hosting = env.SUPABASE_HOSTING?.trim() || 'cloud';
+  const selfHosted = hosting === 'self-hosted';
+  const origin = supabaseOrigin(env.SUPABASE_URL);
+  const expectedUrl = env.EXPECTED_SUPABASE_URL?.trim();
+  const expectedOrigin = supabaseOrigin(expectedUrl);
+
+  if (!['cloud', 'self-hosted'].includes(hosting)) {
+    findings.push({ level: 'error', code: 'SUPABASE_HOSTING_INVALID', message: 'SUPABASE_HOSTING must be cloud or self-hosted.' });
+  }
+  if ((selfHosted || expectedUrl) && (!expectedOrigin || !origin || origin !== expectedOrigin)) {
+    findings.push({ level: 'error', code: 'SUPABASE_ORIGIN_MISMATCH', message: 'SUPABASE_URL requires a matching HTTPS origin pin in EXPECTED_SUPABASE_URL.' });
+  }
+  if (selfHosted && ref) {
+    findings.push({ level: 'error', code: 'SUPABASE_HOSTING_MISMATCH', message: 'Self-hosted mode must not point to a Supabase Cloud project.' });
+  }
+  if (appEnv === 'production' && origin === SUPABASE_SELF_HOSTED_DEV_ORIGIN) {
+    findings.push({ level: 'error', code: 'PRODUCTION_USES_DEV_DATABASE', message: 'The self-hosted DEV database cannot back commercial production.' });
+  }
 
   if (env.APP_ENV && !appEnv) {
     findings.push({
@@ -70,14 +101,14 @@ export function evaluateEnvironmentSafety(env: NodeJS.ProcessEnv): EnvironmentFi
         : 'SUPABASE_URL could not be verified against EXPECTED_SUPABASE_PROJECT_REF.',
     });
   }
-  if (appEnv === 'production' && !ref && strict) {
+  if (appEnv === 'production' && !ref && strict && !(selfHosted && expectedOrigin && origin === expectedOrigin)) {
     findings.push({
       level: 'error',
       code: 'SUPABASE_PROJECT_UNVERIFIABLE',
       message: 'ENV_GUARD_STRICT=true requires a verifiable Supabase Cloud project ref in APP_ENV=production.',
     });
   }
-  if (appEnv === 'production' && !expected) {
+  if (appEnv === 'production' && !expected && !(selfHosted && expectedOrigin)) {
     findings.push({
       level: 'warn',
       code: 'EXPECTED_PROJECT_REF_UNSET',

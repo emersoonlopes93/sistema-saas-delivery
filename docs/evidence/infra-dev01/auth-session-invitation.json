@@ -1,0 +1,8 @@
+{
+  "recoveredPasswordLogin": true,
+  "refreshRotation": true,
+  "refreshAfterLogoutStatus": 400,
+  "teamInviteStatus": 201,
+  "inviteRevokeStatus": 200,
+  "noMembershipGranted": true
+}

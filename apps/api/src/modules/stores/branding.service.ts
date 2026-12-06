@@ -53,6 +53,7 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly supabase: SupabaseService) {}
 
   onModuleInit() {
+    if (process.env.MAINTENANCE_MODE === 'true') return;
     if (process.env.NODE_ENV === 'test') return;
     if (this.cleanupTimer) return;
     this.cleanupTimer = setInterval(() => {

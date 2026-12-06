@@ -1,0 +1,2 @@
+scripts/infra-dev01-*.sh text eol=lf
+scripts/infra-dev01-*.py text eol=lf
