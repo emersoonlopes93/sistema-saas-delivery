@@ -1,5 +1,7 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
+> **06/12/2026 — INFRA-DEV-01:** ensaio isolado com `NODE_ENV=production`, `APP_ENV=dev`, `ONLINE_PIX_ENVIRONMENT=sandbox` e checkout/integrações financeiras desativados; configuração de promoção requer verificação dos caminhos de saída e autorização da janela. Pix real no Self-Hosted exige homologação e autorização específicas. [Relatório](INFRA_DEV_01_SELF_HOSTED.md).
+
 > **05/12/2026 — preparação INFRA-DEV-01 concluída:** `SUPABASE_HOSTING=self-hosted` exige `EXPECTED_SUPABASE_URL` com origem HTTPS exata e `EXPECTED_SUPABASE_PROJECT_REF` vazio. Defaults Cloud preservados; variáveis das aplicações em uso **não foram alteradas**. Somente Auth do destino recebeu SMTP existente/redirects autorizados, persistidos no Compose criptografado. Backup diário reutiliza o R2 existente com credenciais em memória, sem novas variáveis de produto. Três frontends locais/API isolada validados com as novas chaves; chave administrativa nunca vai ao navegador. Base pública HTTPS preservada mesmo havendo conectividade interna. Chaves de criptografia da API exigem promoção coordenada/escrow. Flags remotas existentes permanecem intactas; valores seguros do teste isolado não são uma instrução para alterá-las. [Matriz de promoção e evidências](INFRA_DEV_01_SELF_HOSTED.md), [procedimento](INFRA_DEV_01_RECOVERY.md).
 
 > **Última atualização documental:** 22/11/2026 (`main@785ac3a5` + ativação controlada do painel MVP-13C na Vercel)

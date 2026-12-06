@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **06/12/2026 — INFRA-DEV-01:** identificação do backup corrigida para serviço Swarm exato e validada com preview; novo arquivo R2 verificado. Runtime seguro iniciou isolado; investigação de saídas financeiras continua gate antes da janela. PR #63 segue em revisão, Cloud oficial. [Relatório](INFRA_DEV_01_SELF_HOSTED.md).
+
 > **05/12/2026 — INFRA-DEV-01:** ensaio preservado e main `198391f` integrada na branch. SMTP/redirects/PKCE, sessões e convite aprovados; proprietário confirmou todos os e-mails. Backup existente com cópia R2 recorrente, retenção, integridade, alertas e recuperação documentada. API e três frontends locais homologados exclusivamente no Self-Hosted, incluindo MVP-17.1.1/MFA; comparação de latência/CPU/RAM registrada. **Próximo gate:** revisão/CI da Draft PR e autorização específica para janela de cutover/deploy, com barreira verificável de escrita e sincronização final. Cloud oficial preservado, sem migrations ou mudanças de flags/aplicações em uso. [Relatório](INFRA_DEV_01_SELF_HOSTED.md), [runbook](INFRA_DEV_01_RECOVERY.md).
 
 > **05/12/2026 — Adendo Draft PR #62:** criação de variantes usa idempotência por UUID primário já existente, compara tenant/produto/conteúdo e preserva clientes legados; build, testes gerais, verificação de documentação de ambiente e PostgreSQL 17.11 descartável aprovados. Sem migration ou alteração remota; aguarda CI e revisão independente.

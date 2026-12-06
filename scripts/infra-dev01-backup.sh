@@ -16,6 +16,8 @@ mkdir -p "$ROOT"
 chmod 700 "$ROOT"
 exec 9>"$ROOT/.backup.lock"
 flock -n 9 || exit 0
+# Verify the official Dokploy application and its sole stable Swarm task before pausing Storage.
+API_CONTAINER=$(python3 /usr/local/lib/pedehub-infra-dev01/api-identity.py)
 STAGE=$(mktemp -d "$ROOT/.stage.XXXXXXXX")
 PAUSED=false
 cleanup() {
@@ -37,10 +39,10 @@ docker inspect "$DB" "$STORAGE" "$PROJECT-auth-1" "$PROJECT-api-gw-1" "$PROJECT-
 # Integration encryption keys live in the API, not in the Supabase database.
 # Capture its configuration read-only inside the encrypted archive, without
 # changing the running application or importing its operational flags anywhere.
-API_CONTAINER=$(docker ps --filter name=projeto-saas-delivery-dev-backend-api-oihlpm --format '{{.Names}}')
-test -n "$API_CONTAINER"
-test "$(printf '%s\n' "$API_CONTAINER" | wc -l)" = 1
+# Abort if a deployment replaced the task during the capture.
+test "$API_CONTAINER" = "$(python3 /usr/local/lib/pedehub-infra-dev01/api-identity.py)"
 docker inspect "$API_CONTAINER" > "$STAGE/application-config.json"
+test "$API_CONTAINER" = "$(python3 /usr/local/lib/pedehub-infra-dev01/api-identity.py)"
 cp "/etc/dokploy/compose/$PROJECT/code/docker-compose.yml" "$STAGE/docker-compose.yml"
 if test -f "/etc/dokploy/compose/$PROJECT/code/.env"; then cp "/etc/dokploy/compose/$PROJECT/code/.env" "$STAGE/compose.env"; fi
 # Envoy, functions, init SQL, pooler and other mounted configuration; exclude live

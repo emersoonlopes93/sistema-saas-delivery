@@ -16,9 +16,25 @@ def load(name, filename):
 
 offsite = load('offsite', 'infra-dev01-offsite.py')
 monitor = load('monitor', 'infra-dev01-monitor.py')
+identity = load('identity', 'infra-dev01-api-identity.py')
 
 
 class BackupSafetyTests(unittest.TestCase):
+    def test_swarm_identity_and_rollouts(self):
+        service = {'ID': 'svc', 'Spec': {'Name': identity.SERVICE, 'Mode': {'Replicated': {'Replicas': 1}}}}
+        def container(cid, name=identity.SERVICE, sid='svc'):
+            return {'Id': cid, 'State': {'Running': True}, 'Config': {'Labels': {'com.docker.swarm.service.name': name, 'com.docker.swarm.service.id': sid}}}
+        official = container('old')
+        preview = container('preview', 'preview-' + identity.SERVICE, 'other')
+        self.assertEqual(identity.select(identity.SERVICE, service, [official]), 'old')
+        self.assertEqual(identity.select(identity.SERVICE, service, [preview, official]), 'old')
+        self.assertEqual(identity.select(identity.SERVICE, service, [container('new'), preview]), 'new')
+        for app, candidates in [(identity.SERVICE, [preview]), ('wrong', [official]), (identity.SERVICE, [container('bad', sid='other')]), (identity.SERVICE, [official, container('new')])]:
+            with self.assertRaises(ValueError):
+                identity.select(app, service, candidates)
+        with self.assertRaises(ValueError):
+            identity.select(identity.SERVICE, {**service, 'UpdateStatus': {'State': 'updating'}}, [official])
+
     def test_retention_preserves_minimum_and_foreign_objects(self):
         now = dt.datetime(2026, 12, 5, tzinfo=dt.timezone.utc)
         old = ['infra-dev01_202601%02dT000000Z.tar.gz.gpg' % day for day in range(1, 11)]

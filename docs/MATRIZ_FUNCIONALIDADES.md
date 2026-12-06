@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **06/12/2026 — INFRA-DEV-01:** backup identifica serviço Swarm oficial e rejeita ambiguidade/rollout; cópia externa testada com preview. Runtime isolado com Pix sandbox e checkout desligado iniciou; a revisão das saídas financeiras é gate separado para cutover. Cloud segue oficial. [Evidências](INFRA_DEV_01_SELF_HOSTED.md).
+
 > **05/12/2026 — INFRA-DEV-01:** ensaio preservado, main/MVP-17.1.1 `198391f` integrada na branch de infraestrutura. Concluídos SMTP/redirects/PKCE, login migrado/MFA, logout/refresh, convite e confirmação humana de entrega dos e-mails; backup R2 recorrente com retenção/integridade/alertas e runbook. API e três frontends homologados em ambiente local isolado; RLS/Storage/Realtime e latência/CPU/RAM evidenciados. **Não equivale a aplicações publicadas no novo banco, cutover ou ativação comercial.** Cloud segue oficial; nenhum merge, migration Cloud ou mudança nas aplicações/flags em uso. [Relatório](INFRA_DEV_01_SELF_HOSTED.md), [recuperação/cutover](INFRA_DEV_01_RECOVERY.md).
 
 > **05/12/2026 — Adendo Draft PR #62:** POST de variante recebe UUID opcional e faz replay idempotente sob verificação de tenant, produto e conteúdo; clientes sem UUID mantêm compatibilidade. Build, testes gerais, verificação de documentação de ambiente e PostgreSQL 17.11 descartável aprovados; não requer migration nem alteração remota. Aguarda CI e revisão independente.

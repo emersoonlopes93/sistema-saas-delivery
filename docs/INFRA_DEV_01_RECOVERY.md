@@ -2,6 +2,8 @@
 
 Procedimento preparado em 05/12/2026. **Não executa nem autoriza cutover, merge, migrations remotas ou deploy das aplicações em uso.** O Cloud permanece oficial. Evidências e versões: [relatório](INFRA_DEV_01_SELF_HOSTED.md).
 
+O gerador instalado verifica a associação Dokploy Application ID `76gZMzgNE91jL716Qo9hk` ao serviço Swarm exato e exige uma única tarefa estável; em rollout, ausência, réplicas ou identidade conflitante falha antes de pausar o Storage. Se a tarefa mudar durante a captura, descarta o staging e sinaliza falha. Previews não são selecionados. Após restaurar a automação, confirmar também a presença de `/usr/local/lib/pedehub-infra-dev01/api-identity.py` e o acesso somente leitura ao banco de controle Dokploy.
+
 ## Recuperação do backup criptografado
 
 1. Identificar incidente, responsável e autorização de recuperação. Preservar banco, Storage, filas e configurações atuais antes de substituir qualquer estado. Trabalhar primeiro em destino isolado, sem workers ou conectividade com provedores financeiros.
