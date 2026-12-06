@@ -102,6 +102,7 @@ async function main() {
       await navigator.serviceWorker.ready;
       // Trigger a forbidden /api/ fetch and an allowed /offline.html fetch
       await fetch('/offline.html').catch(() => {});
+      await fetch('/api/assistance/session').catch(() => {});
       await fetch('/api/assistance/context').catch(() => {});
       const keys = await caches.keys();
       const cachedUrls = [];

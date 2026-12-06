@@ -31,6 +31,7 @@ import { Button, Card, CardContent, Input, Label, ModalForm } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import { formatCurrencyBRL, slugify } from '@saas/utils';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantQuery } from '@/components/merchant-query-provider';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 
@@ -91,11 +92,6 @@ export default function DashboardPage() {
   const busy = React.useRef(false);
 
   const [period, setPeriod] = React.useState<DashboardPeriod>('7d');
-  const [metrics, setMetrics] = React.useState<CommercialDashboardResponse | null>(null);
-  const [metricsLoading, setMetricsLoading] = React.useState(false);
-  const [metricsError, setMetricsError] = React.useState('');
-  const requestSeqRef = React.useRef(0);
-
   const canViewOrders =
     catalogEnabled && can(Permissions.ORDERS_VIEW) && (Boolean(assisted) || can(Permissions.STORE_SETTINGS_MANAGE));
   const selected = stores.find((store) => store.id === storeId);
@@ -107,45 +103,11 @@ export default function DashboardPage() {
       ? `${storefrontOrigin.replace(/\/$/, '')}/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(selected.slug)}`
       : '';
 
-  const loadMetrics = React.useCallback(
-    async (targetTenantId: string, targetStoreId: string, targetPeriod: DashboardPeriod) => {
-      const seq = ++requestSeqRef.current;
-      setMetricsLoading(true);
-      setMetricsError('');
-      try {
-        const data = await apiClient<CommercialDashboardResponse>(
-          `/orders/dashboard?period=${encodeURIComponent(targetPeriod)}`,
-          { tenantId: targetTenantId, storeId: targetStoreId },
-        );
-        if (seq !== requestSeqRef.current) return;
-        setMetrics(data);
-      } catch (err) {
-        if (seq !== requestSeqRef.current) return;
-        setMetrics(null);
-        setMetricsError(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível carregar os indicadores comerciais.',
-        );
-      } finally {
-        if (seq === requestSeqRef.current) {
-          setMetricsLoading(false);
-        }
-      }
-    },
-    [],
-  );
-
-  React.useEffect(() => {
-    setMetrics(null);
-    setMetricsError('');
-    if (loading || error || !tenantId || !storeId || !canViewOrders) {
-      requestSeqRef.current += 1;
-      setMetricsLoading(false);
-      return;
-    }
-    void loadMetrics(tenantId, storeId, period);
-  }, [loading, error, tenantId, storeId, period, canViewOrders, loadMetrics]);
+  const metricsQuery = useMerchantQuery<CommercialDashboardResponse>(`/orders/dashboard?period=${encodeURIComponent(period)}`, !loading && !error && !!tenantId && !!storeId && canViewOrders);
+  const metrics = metricsQuery.data ?? null;
+  const metricsLoading = metricsQuery.isLoading;
+  const metricsError = metricsQuery.error?.message ?? '';
+  const loadMetrics = async (..._args: unknown[]) => { await metricsQuery.refetch(); };
 
   function close() {
     if (busy.current) return;

@@ -37,6 +37,7 @@ import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantFetch } from '@/components/merchant-query-provider';
 
 const KDS_POLL_MS = 4000;
 const WARNING_MINUTES = 10;
@@ -152,6 +153,7 @@ export default function KdsPage() {
     };
   }, []);
 
+  const fetchQuery = useMerchantFetch();
   const fetchOrders = React.useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!tenantId || !storeId || !kdsEnabled || !canViewKds) {
@@ -173,7 +175,7 @@ export default function KdsPage() {
       }
 
       try {
-        const res = await apiClient<KdsOrdersResponse>(
+        const res = await fetchQuery<KdsOrdersResponse>(
           `/kds/orders?status=all&fulfillment=${encodeURIComponent(fulfillmentFilter)}`,
           {
             tenantId,
@@ -201,7 +203,7 @@ export default function KdsPage() {
         setRefreshing(false);
       }
     },
-    [tenantId, storeId, kdsEnabled, canViewKds, fulfillmentFilter],
+    [tenantId, storeId, kdsEnabled, canViewKds, fulfillmentFilter, fetchQuery],
   );
 
   // Reset and reload on store or filter change

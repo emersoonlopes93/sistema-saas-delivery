@@ -1,0 +1,96 @@
+{
+  "date": "2026-12-06",
+  "status": "INFRA-DEV-01 complete",
+  "officialDevDatabase": "https://supabase-dev.kigula.dpdns.org",
+  "cloud": "preserved for recovery; no operational use by official services",
+  "reviewedHead": "91adaa35f93b5fb9e9d40f6217174cc3976d2af2",
+  "integratedCommit": "56eb61db7a2e09eb8c6f9a39e62869402e9c98bf",
+  "tree": "60688858cd81be0d1da0bbc53106f3421bd3ec6c",
+  "postMergeCi": {
+    "run": 47669103241,
+    "conclusion": "success"
+  },
+  "deployments": {
+    "api": {
+      "id": "ofmbjpt7k41jAclh5FUGY",
+      "status": "done",
+      "health": "healthy",
+      "image": "sha256:7d02467183e1e2cb394bbb6ba0742e02191e4b19f4d693f93652252165d97161",
+      "sourceClean": true
+    },
+    "merchant": {
+      "id": "dpl_DRgBPG2vJDAQmkEp9ioGHmWtKJnp",
+      "status": "READY"
+    },
+    "admin": {
+      "id": "dpl_7BLnndqSabQrfQfs3eisML5dAsfX",
+      "status": "READY"
+    },
+    "storefront": {
+      "id": "dpl_GoAmJh3aP16TonxG3YTRrtvpi2Lx",
+      "status": "READY"
+    }
+  },
+  "auxiliaryDeployment": {
+    "id": "xgJouicNSVwuVn0qsSbT-",
+    "status": "error",
+    "reason": "duplicate alternative explicitly canceled; original completed; no promotion by alternative"
+  },
+  "runtime": {
+    "NODE_ENV": "production",
+    "APP_ENV": "dev",
+    "SUPABASE_HOSTING": "self-hosted",
+    "SUPABASE_URL": "https://supabase-dev.kigula.dpdns.org",
+    "EXPECTED_SUPABASE_URL": "https://supabase-dev.kigula.dpdns.org",
+    "EXPECTED_SUPABASE_PROJECT_REF": "",
+    "ENV_GUARD_STRICT": "true",
+    "ONLINE_PIX_ENVIRONMENT": "sandbox",
+    "ONLINE_PIX_CHECKOUT_ENABLED": false,
+    "allTenWorkerFlags": false,
+    "maintenance": false,
+    "inboxActivated": false,
+    "fenceActivated": false
+  },
+  "smoke": {
+    "health": 200,
+    "live": 200,
+    "ready": 200,
+    "migratedNewSession": true,
+    "refresh": true,
+    "logout": true,
+    "refreshAfterLogoutRejected": true,
+    "platformMfa": "aal2",
+    "publishedBrowserChecks": [
+      "catalog",
+      "order manager",
+      "PDV",
+      "KDS",
+      "public menu",
+      "Self-Hosted image",
+      "platform dashboard"
+    ],
+    "cloudBrowserRequests": 0,
+    "financialOperations": 0
+  },
+  "counts": {
+    "users": 318,
+    "tenants": 322,
+    "stores": 572,
+    "orders": 984,
+    "storageObjects": 80,
+    "migrations": 57
+  },
+  "backup": {
+    "archive": "infra-dev01_20261206T072412Z.tar.gz.gpg",
+    "bytes": 4600899,
+    "sha256": "0a686155cb3d197145492eaea06c081467afacb80d12b882ba7bda0c0d811b27",
+    "status": "verified",
+    "monitor": "BACKUP_HEARTBEAT_VERIFIED"
+  },
+  "pr64": {
+    "mainIncorporated": "56eb61db7a2e09eb8c6f9a39e62869402e9c98bf",
+    "documentationConflictsResolved": 4,
+    "merged": false,
+    "published": false
+  }
+}

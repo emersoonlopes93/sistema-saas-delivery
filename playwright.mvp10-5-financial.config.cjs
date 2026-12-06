@@ -10,7 +10,8 @@ module.exports = defineConfig({
   reporter: 'list',
   use: {
     browserName: 'chromium',
-    channel: 'msedge',
+    serviceWorkers: 'block',
+    ...(process.env.CI ? {} : { channel: 'msedge' }),
     headless: true,
     baseURL: 'http://127.0.0.1:3014',
   },

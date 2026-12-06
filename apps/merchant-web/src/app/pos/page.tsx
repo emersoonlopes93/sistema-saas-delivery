@@ -49,6 +49,7 @@ import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantFetch } from '@/components/merchant-query-provider';
 
 const formatCentsBRL = (cents: number) => formatCurrencyBRL(cents / 100);
 
@@ -144,7 +145,10 @@ export default function PosPage() {
   const canAccessPos = can(Permissions.POS_ACCESS);
   const canCreateOrder = can(Permissions.POS_CREATE_ORDER);
 
-  const [catalogData, setCatalogData] = React.useState<PosCatalogResponse | null>(null);
+  const [catalogSnapshot, setCatalogSnapshot] = React.useState<{ scope: string; data: PosCatalogResponse } | null>(null);
+  const catalogScope = `${tenantId}:${storeId}`;
+  const catalogData = catalogSnapshot?.scope === catalogScope ? catalogSnapshot.data : null;
+  const catalogSequence = React.useRef(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
 
@@ -199,7 +203,9 @@ export default function PosPage() {
   const saleIdempotencyKeyRef = React.useRef<string>('');
   const salePayloadSignatureRef = React.useRef<string>('');
 
+  const fetchQuery = useMerchantFetch();
   const loadCatalog = React.useCallback(async () => {
+    const seq = ++catalogSequence.current;
     if (!tenantId || !storeId || !posEnabled || !canAccessPos) {
       setLoading(false);
       return;
@@ -207,11 +213,12 @@ export default function PosPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await apiClient<PosCatalogResponse>('/pos/catalog', {
+      const data = await fetchQuery<PosCatalogResponse>('/pos/catalog', {
         tenantId,
         storeId,
       });
-      setCatalogData(data);
+      if (seq !== catalogSequence.current) return;
+      setCatalogSnapshot({ scope: `${tenantId}:${storeId}`, data });
 
       // Default payment method to first enabled method
       if (data.storeOrderSettings.cashEnabled) {
@@ -225,11 +232,12 @@ export default function PosPage() {
         setConfirmPayment(false);
       }
     } catch (err) {
+      if (seq !== catalogSequence.current || (err as { name?: string }).name === 'AbortError') return;
       setError(err instanceof Error ? err.message : 'Não foi possível carregar o PDV.');
     } finally {
-      setLoading(false);
+      if (seq === catalogSequence.current) setLoading(false);
     }
-  }, [tenantId, storeId, posEnabled, canAccessPos]);
+  }, [tenantId, storeId, posEnabled, canAccessPos, fetchQuery]);
 
   React.useEffect(() => {
     if (!shellLoading) {

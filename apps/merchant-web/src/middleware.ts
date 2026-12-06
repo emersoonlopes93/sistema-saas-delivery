@@ -67,5 +67,8 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  // Assistance BFFs validate HttpOnly sessions at their gateways (and Origin on
+  // writes). They do not use the merchant's Supabase identity. Public PWA assets
+  // carry no administrative data. All private pages keep the refresh middleware.
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|icons/|manifest.webmanifest|sw.js|api/assistance/).*)'],
 };

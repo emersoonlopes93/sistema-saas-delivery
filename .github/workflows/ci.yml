@@ -90,6 +90,19 @@ jobs:
       - name: Install browser for reconciliation and storefront regressions
         run: pnpm exec playwright install --with-deps chromium
 
+      - name: Measure merchant navigation on a production build with synthetic HTTP fixtures
+        run: node scripts/performance-navigation.cjs ci
+        env:
+          PERF_SAMPLES: '3'
+
+      - name: Upload synthetic navigation measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: merchant-performance
+          path: docs/evidence/mvp17.1.2/ci.json
+          if-no-files-found: ignore
+
       - name: Verify reconciliation background refresh in browser
         run: node scripts/h6-ui-test.cjs
 
@@ -126,3 +139,8 @@ jobs:
           name: mvp16d1-branding-screenshots
           path: /tmp/mvp16d1-branding-screenshots
           if-no-files-found: ignore
+
+      # This suite uses next dev, which replaces merchant-web's .next output.
+      # Keep it after all suites that consume the production build.
+      - name: Verify 99Food financial UI permissions and store isolation
+        run: pnpm exec playwright test --config=playwright.mvp10-5-financial.config.cjs

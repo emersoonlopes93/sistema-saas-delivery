@@ -1,0 +1,762 @@
+{
+  "stage": "ci-fix",
+  "buildId": "rZ0_q-gOuzH_PLoYRL8HL",
+  "database": "none: synthetic HTTP fixtures",
+  "contextLatencyMs": 150,
+  "apiLatencyMs": 250,
+  "summary": [
+    {
+      "mobile": false,
+      "kind": "cold",
+      "samples": 10,
+      "p50Ms": 432,
+      "p95Ms": 472,
+      "requestsP50": 42
+    },
+    {
+      "mobile": false,
+      "kind": "warm",
+      "samples": 20,
+      "p50Ms": 68,
+      "p95Ms": 85,
+      "requestsP50": 0
+    },
+    {
+      "mobile": true,
+      "kind": "cold",
+      "samples": 10,
+      "p50Ms": 440,
+      "p95Ms": 542,
+      "requestsP50": 42
+    },
+    {
+      "mobile": true,
+      "kind": "warm",
+      "samples": 20,
+      "p50Ms": 66,
+      "p95Ms": 303,
+      "requestsP50": 0
+    }
+  ],
+  "rows": [
+    {
+      "mobile": false,
+      "sample": 0,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 472,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 0,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 67,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 0,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 69,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 1,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 460,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 1,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 84,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 1,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 85,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 2,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 461,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 2,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 67,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 2,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 72,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 3,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 432,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 3,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 68,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 3,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 61,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 4,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 429,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 4,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 84,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 4,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 67,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 5,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 442,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 5,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 67,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 5,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 69,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 6,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 427,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 6,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 67,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 6,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 68,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 7,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 431,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 7,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 85,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 7,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 63,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 8,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 427,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 8,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 68,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 8,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 69,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": false,
+      "sample": 9,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 433,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": false,
+      "sample": 9,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 82,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": false,
+      "sample": 9,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 61,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 0,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 420,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 0,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 68,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 0,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 60,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 1,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 434,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 1,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 67,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 1,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 61,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 2,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 426,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 2,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 68,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 2,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 61,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 3,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 448,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 3,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 67,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 3,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 56,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 4,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 440,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 4,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 66,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 4,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 62,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 5,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 446,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 5,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 66,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 5,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 60,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 6,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 542,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 6,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 119,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 6,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 74,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 7,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 456,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 7,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 84,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 7,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 61,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 8,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 447,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 8,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 76,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 8,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 61,
+      "requests": 1,
+      "waterfallIndex": 2
+    },
+    {
+      "mobile": true,
+      "sample": 9,
+      "route": "/catalog/products",
+      "kind": "cold",
+      "usefulMs": 435,
+      "requests": 42,
+      "waterfallIndex": 0
+    },
+    {
+      "mobile": true,
+      "sample": 9,
+      "route": "/catalog/categories",
+      "kind": "warm",
+      "usefulMs": 303,
+      "requests": 0,
+      "waterfallIndex": 1
+    },
+    {
+      "mobile": true,
+      "sample": 9,
+      "route": "/catalog/products",
+      "kind": "warm",
+      "usefulMs": 1770,
+      "requests": 1,
+      "waterfallIndex": 2
+    }
+  ],
+  "waterfalls": [
+    [
+      {
+        "kind": "data",
+        "path": "/api/catalog/products"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000000/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000000/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000001/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000001/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000002/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000002/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000003/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000003/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000004/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000004/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000005/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000005/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000006/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000006/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000007/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000007/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000008/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000008/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000009/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000009/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000010/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000010/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000011/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000011/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000012/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000012/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000013/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000013/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000014/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000014/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000015/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000015/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000016/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000016/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000017/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000017/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000018/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000018/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000019/image"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/products/40000000-0000-4000-8000-000000000019/variants"
+      },
+      {
+        "kind": "data",
+        "path": "/api/catalog/categories"
+      }
+    ],
+    [],
+    [
+      {
+        "kind": "data",
+        "path": "/api/catalog/categories"
+      }
+    ]
+  ]
+}

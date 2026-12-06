@@ -5,6 +5,10 @@ packages:
 allowBuilds:
   '@nestjs/core': true
 
+minimumReleaseAgeExclude:
+  - '@tanstack/query-core@5.108.5'
+  - '@tanstack/react-query@5.108.5'
+
 overrides:
   multer: '>=2.5.0'
   body-parser: '>=1.20.9'

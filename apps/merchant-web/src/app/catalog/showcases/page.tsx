@@ -8,8 +8,11 @@ import { Button, Input, ModalForm } from '@saas/ui';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { LabelsManagerModal } from '@/components/catalog/labels-manager-modal';
-import { ShowcaseEditorModal } from '@/components/catalog/showcase-editor-modal';
+import dynamic from 'next/dynamic';
 import { apiClient } from '@/lib/api-client';
+import { useMerchantQuery } from '@/components/merchant-query-provider';
+
+const ShowcaseEditorModal = dynamic(() => import('@/components/catalog/showcase-editor-modal').then(module => module.ShowcaseEditorModal), { loading: () => <p role="status">Carregando editor...</p> });
 
 interface ShowcaseRow {
   id: string;
@@ -56,15 +59,11 @@ export default function ShowcasesPage() {
   const { storeId, stores, catalogEnabled, loading: contextLoading, error: contextError, can } = useMerchantAdmin();
   const activeStore = stores.find((s) => s.id === storeId);
 
-  const [items, setItems] = React.useState<ShowcaseRow[]>([]);
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('');
-  const [loading, setLoading] = React.useState(true);
-  const [loadedStoreId, setLoadedStoreId] = React.useState('');
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
-  const reqSeq = React.useRef(0);
 
   const [editorModal, setEditorModal] = React.useState<{ open: boolean; showcaseId?: string }>({ open: false });
   const [labelsOpen, setLabelsOpen] = React.useState(false);
@@ -73,35 +72,13 @@ export default function ShowcasesPage() {
   const canGlobal = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
   const canStore = can(Permissions.CATALOG_STORE_COMMERCIAL_MANAGE);
 
-  const load = React.useCallback(async () => {
-    const seq = ++reqSeq.current;
-    setError('');
-    try {
-      const qs = new URLSearchParams({
-        ...(search ? { search } : {}),
-        ...(statusFilter ? { status: statusFilter } : {}),
-      });
-      const res = await apiClient<{ items: ShowcaseRow[] }>(`/catalog/showcases?${qs}`);
-      if (seq !== reqSeq.current) return;
-      setItems(res.items ?? []);
-      setLoadedStoreId(storeId);
-    } catch (err) {
-      if (seq === reqSeq.current) setError(err instanceof Error ? err.message : 'Não foi possível carregar as vitrines.');
-    } finally {
-      if (seq === reqSeq.current) setLoading(false);
-    }
-  }, [storeId, search, statusFilter]);
-
-  React.useEffect(() => {
-    setLoading(true);
-    setItems([]);
-  }, [storeId]);
-
-  React.useEffect(() => {
-    if (!contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && storeId) {
-      void load();
-    }
-  }, [contextLoading, catalogEnabled, can, storeId, load]);
+  const qs = new URLSearchParams({ ...(search ? { search } : {}), ...(statusFilter ? { status: statusFilter } : {}) });
+  const query = useMerchantQuery<{ items: ShowcaseRow[]; total: number }>(`/catalog/showcases?${qs}`, !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId);
+  const items = query.data?.items ?? [];
+  const loading = query.isLoading;
+  const loadedStoreId = query.isSuccess ? storeId : '';
+  const load = async () => { await query.refetch(); };
+  React.useEffect(() => { if (query.error) setError(query.error.message); }, [query.error]);
 
   async function toggleStore(row: ShowcaseRow) {
     if (busyId) return;
@@ -286,7 +263,7 @@ export default function ShowcasesPage() {
         </section>
       )}
 
-      {storeId && (
+      {storeId && editorModal.open && (
         <ShowcaseEditorModal
           open={editorModal.open}
           onOpenChange={(next) => { if (!next) setEditorModal({ open: false }); }}

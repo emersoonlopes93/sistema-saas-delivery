@@ -1,4 +1,65 @@
-# INFRA-DEV-01 — Fechamento DEV e publicação preparada
+# INFRA-DEV-01 — Migração DEV concluída e preparação da PR #64
+
+## Conclusão efetiva — 06/12/2026
+
+**INFRA-DEV-01 concluída.** O Supabase Self-Hosted em `https://supabase-dev.kigula.dpdns.org` é o banco oficial DEV dos quatro serviços publicados. O Cloud permanece preservado para recuperação, sem utilização operacional pelos serviços oficiais. A PR #64 é somente preparação de performance para revisão, sem merge ou publicação nesta autorização.
+
+| Gate | Evidência |
+| --- | --- |
+| Revisão independente e autorização | GO do proprietário para #63 no HEAD `91adaa35f93b5fb9e9d40f6217174cc3976d2af2` |
+| Squash integrado | `56eb61db7a2e09eb8c6f9a39e62869402e9c98bf`, pai `198391fd2aece76414db76ae80904356bc263ae1` |
+| Equivalência | Árvore integrada e revisada: `60688858cd81be0d1da0bbc53106f3421bd3ec6c` |
+| CI pós-merge | [47669103241 — success](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/47669103241) |
+| API Dokploy | `ofmbjpt7k41jAclh5FUGY`, done; serviço oficial estável e healthy |
+| Merchant Web | `dpl_DRgBPG2vJDAQmkEp9ioGHmWtKJnp`, READY |
+| Platform Admin | `dpl_7BLnndqSabQrfQfs3eisML5dAsfX`, READY |
+| Storefront | `dpl_GoAmJh3aP16TonxG3YTRrtvpi2Lx`, READY |
+
+Todos os deployments acima usam o commit integrado. Na API, o checkout Git do build foi conferido sem alterações rastreadas, e os hashes de environment guard, manutenção e loader do container conferiram com o código revisado. Imagem efetiva: `sha256:7d02467183e1e2cb394bbb6ba0742e02191e4b19f4d693f93652252165d97161`.
+
+### Publicação coordenada e runtime
+
+As variáveis production de Merchant/Admin foram ajustadas antes do merge disparar os builds automáticos. Ambos usam URL e chave pública do Self-Hosted; não havia variável legada `NEXT_PUBLIC_SUPABASE_ANON_KEY`. Escopos preview/development existentes foram preservados e não representam o ambiente oficial DEV. `NEXT_PUBLIC_API_URL=https://api2.kigula.dpdns.org` foi preservada; Storefront acessa Self-Hosted indiretamente pela API2 e suas imagens.
+
+O conector Dokploy retornou erro, mas posteriormente enfileirou o deploy original. A execução alternativa iniciada via helper oficial foi encerrada para evitar dois builds simultâneos; seu registro `xgJouicNSVwuVn0qsSbT-` aparece como error com `CANCELED/context canceled`, sem promoção. O deploy efetivo é `ofmbjpt7k41jAclh5FUGY`, done; a aplicação também terminou em done. Esse histórico não foi apagado.
+
+O conector não permite editar o ambiente da aplicação. A configuração persistente foi ajustada por SSH no registro exato da aplicação, mantendo criptografia Dokploy, cópia anterior protegida e comparação de todas as demais variáveis. Credenciais, keyring e CORS foram preservados.
+
+Runtime conferido no container publicado:
+
+```dotenv
+NODE_ENV=production
+APP_ENV=dev
+SUPABASE_HOSTING=self-hosted
+SUPABASE_URL=https://supabase-dev.kigula.dpdns.org
+EXPECTED_SUPABASE_URL=https://supabase-dev.kigula.dpdns.org
+EXPECTED_SUPABASE_PROJECT_REF=
+ENV_GUARD_STRICT=true
+ONLINE_PIX_ENVIRONMENT=sandbox
+ONLINE_PIX_CHECKOUT_ENABLED=false
+```
+
+Continuam explicitamente false: INTEGRATIONS_WORKER_ENABLED, NINE9FOOD_POLLING_ENABLED, NINE9FOOD_FINANCIAL_API_ENABLED, NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED, NINE9FOOD_FINANCIAL_WORKER_ENABLED, MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED, MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED, FINANCE_LEDGER_POSTING_ENABLED, WEB_PUSH_ENABLED e WEB_PUSH_WORKER_ENABLED. Manutenção, inbox, egress restritivo temporário e fence não foram ativados; controles preservados para uso futuro. Não houve OAuth financeiro, replay, cobrança, estorno ou sincronização externa.
+
+### Smoke e dados
+
+Health/live/ready da API publicada: 200/200/200. Nova sessão de identidade migrada, refresh, logout e rejeição do refresh revogado passaram. No navegador publicado, catálogo, gestor de pedidos, PDV, KDS, cardápio e imagem Self-Hosted passaram; Platform Admin passou com MFA AAL2 usando o fator original. Nenhuma requisição Supabase Cloud apareceu no smoke. A proteção Vercel do Admin foi preservada, com acesso temporário autorizado pela conta conectada.
+
+Após o deploy: **318 usuários, 322 tenants, 572 lojas, 984 pedidos, 80 objetos Storage e 57 migrations**. Nenhuma migration, restauração integral ou sobrescrita adicional. A consolidação autorizada e seus mapeamentos privados permanecem preservados. Charges pendentes, eventos em quarentena e relatório unknown continuam para homologação futura, sem processamento financeiro nesta publicação.
+
+### Backup e recuperação
+
+Backup existente no R2 `pedehub/supabase-dev/infra-dev01_20261206T072412Z.tar.gz.gpg`, 4.600.899 bytes; SHA-256 `0a686155cb3d197145492eaea06c081467afacb80d12b882ba7bda0c0d811b27`. Download externo/hash verified, monitor `BACKUP_HEARTBEAT_VERIFIED`. Checkpoint cobre os 984 pedidos após a consolidação; o job diário e a política de retenção existentes foram preservados. Não foi repetida restauração/benchmark. Recuperação segue [INFRA_DEV_01_RECOVERY.md](INFRA_DEV_01_RECOVERY.md), preservando deltas antes de qualquer eventual retorno ao Cloud.
+
+[Trello de encerramento](https://trello.com/c/C4B2UoqQ/31-infra-dev-01-self-hosted-oficial-dev-conclu%C3%ADdo). STATUS/ROADMAP/matriz/inventário de variáveis e este relatório são atualizados na mesma branch da #64 junto da integração solicitada; não alteram a árvore do HEAD #63 aprovado nem publicam performance. HEAD e CI finais da #64 ficam registrados na descrição da PR e na entrega para evitar commits autorreferentes.
+
+### Preparação da #64
+
+A main real `56eb61d` foi incorporada à branch `feat/mvp17.1.2-performance`. Os quatro conflitos eram apenas os registros documentais de STATUS, ROADMAP, matriz e ambiente; foram preservados os conteúdos das duas entregas. O workflow mantém as verificações de infraestrutura e performance, inclusive a suite 99Food após todos os testes que consomem o build de produção. Validação completa do resultado e evidências são registradas na mesma Draft PR #64. **Não há autorização de merge/deploy da #64.**
+
+---
+
+## Registro histórico dos pré-checks — anterior à publicação
 
 Atualizado em 06/12/2026. Esta decisão do proprietário substitui os requisitos anteriores de fence absoluto, intervenção administrativa Cloud e ativação obrigatória de manutenção/inbox para este DEV sem clientes comerciais. Os controles existentes ficam preservados e desativados por padrão. Não foram criados novos mecanismos de infraestrutura.
 

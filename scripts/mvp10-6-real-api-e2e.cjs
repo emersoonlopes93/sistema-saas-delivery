@@ -480,7 +480,7 @@ async function assertNoHorizontalOverflow(page, label) {
     merchProc.stderr.on('data', (d) => { merchLogs += d.toString(); });
     await waitReady(async () => (await fetch(`http://localhost:${PORT_MERCHANT}/login`)).ok, 'merchant-web Next dev', 240);
     console.log('[E2E] Next dev ready, pre-warming login and assistance endpoints...');
-    for (const route of ['/login', '/api/assistance/context', '/api/assistance/edit-context']) {
+    for (const route of ['/login', '/api/assistance/session', '/api/assistance/context', '/api/assistance/edit-context']) {
       await fetch(`http://localhost:${PORT_MERCHANT}${route}`).catch(() => {});
     }
     console.log('[E2E] Routes warmed, launching Chromium...');

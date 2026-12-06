@@ -11,6 +11,8 @@ import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { ThemeToggle } from './theme-provider';
 import { NotificationCenter } from './notifications/notification-center';
 import { clearPwaOnLogout } from './pwa/pwa-runtime-manager';
+import { getSessionContext, invalidateSessionContext, PERMISSION_DENIED_EVENT } from '@/lib/session-context';
+import { MerchantQueryProvider } from './merchant-query-provider';
 
 type Store = { id: string; name: string; slug: string; status: string };
 type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string }[] };
@@ -106,6 +108,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const [loading, setLoading] = React.useState(true); const [error, setError] = React.useState('');
   const [collapsed, setCollapsed] = React.useState(false); const [drawer, setDrawer] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const [navigationPending, setNavigationPending] = React.useState(false);
   const [openGroups, setOpenGroups] = React.useState<Record<string, boolean>>({
     overview: true,
     catalog: true,
@@ -119,19 +122,25 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     advanced: false,
   });
   const dialogRef = React.useRef<HTMLDialogElement>(null);
-  const reload = React.useCallback(async () => {
-    setLoading(true); setError('');
+  const [contextEpoch, setContextEpoch] = React.useState(0);
+  const reloadSequence = React.useRef(0);
+  const permissionRecheck = React.useRef<Promise<void> | null>(null);
+  const reload = React.useCallback(async (background = false) => {
+    const seq = ++reloadSequence.current;
+    if (!background) setLoading(true);
     try {
-      const session = await fetch('/api/assistance/context', { cache: 'no-store' });
-      if (session.status === 200) {
-        const access = await session.json() as AssistedContext;
+      const session = await getSessionContext();
+      if (session.mode === 'read') {
+        const access = session.context as unknown as AssistedContext;
         if (access.identity !== 'assisted_platform_actor' || access.scope !== 'read_only' ||
             !access.tenantId || !access.storeId) throw new Error('Sessão assistida inválida.');
         const [entitlements, store] = await Promise.all([
           apiClient<{ activeModules: string[] }>('/entitlements'),
           apiClient<Store>('/assisted/store'),
         ]);
+        if (seq !== reloadSequence.current) return;
         if (store.id !== access.storeId) throw new Error('Loja do acesso assistido divergente.');
+        setError('');
         setAssisted(access);
         setAssistedEdit(null);
         setMemberships([]);
@@ -145,13 +154,9 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         setFinanceEnabled(false); setCrmLoyaltyEnabled(false); setIntegrationsEnabled(false);
         return;
       }
-      if (session.status !== 204) {
-        throw new Error('A sessão assistida expirou ou está indisponível. Use “Sair do acesso”.');
-      }
       setAssisted(null);
-      const editSession = await fetch('/api/assistance/edit-context', { cache: 'no-store' });
-      if (editSession.status === 200) {
-        const editAccess = await editSession.json() as AssistedEditContext;
+      if (session.mode === 'edit') {
+        const editAccess = session.context as unknown as AssistedEditContext;
         if (editAccess.identity !== 'assisted_catalog_editor' || !editAccess.tenantId || !editAccess.storeId) {
           throw new Error('Sessão de edição assistida inválida.');
         }
@@ -159,7 +164,9 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           apiClient<{ activeModules: string[] }>('/entitlements'),
           apiClient<Store>('/assisted/store'),
         ]);
+        if (seq !== reloadSequence.current) return;
         if (store.id !== editAccess.storeId) throw new Error('Loja da edição assistida divergente.');
+        setError('');
         setAssistedEdit(editAccess);
         setMemberships([]);
         setTenantId(editAccess.tenantId); setTenantName(editAccess.tenantName); setTenantSlug(editAccess.tenantSlug);
@@ -170,16 +177,15 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         setFinanceEnabled(false); setCrmLoyaltyEnabled(false); setIntegrationsEnabled(false);
         return;
       }
-      if (editSession.status !== 204) {
-        throw new Error('A sessão de edição assistida expirou ou está indisponível. Use “Sair da edição”.');
-      }
       setAssistedEdit(null);
       const list = await apiClient<Membership[]>('/onboarding/user-tenants');
+      if (seq !== reloadSequence.current) return;
       const wanted = localStorage.getItem('saas_tenant_id');
       const membership = list.find(item => item.tenantId === wanted && item.tenantStatus === 'active') ?? list.find(item => item.tenantStatus === 'active');
       if (!membership) { router.replace('/onboarding'); return; }
       localStorage.setItem('saas_tenant_id', membership.tenantId); localStorage.setItem('saas_tenant_name', membership.tenantName);
       const entitlements = await apiClient<{ activeModules: string[] }>('/entitlements', { tenantId: membership.tenantId });
+      if (seq !== reloadSequence.current) return;
       const activeStores = membership.stores.map(store => ({ id: store.storeId, name: store.storeName, slug: store.storeSlug, status: 'active' }));
       const wantedStore = localStorage.getItem('saas_store_id');
       const current = activeStores.find(store => store.id === wantedStore) ?? activeStores[0];
@@ -188,8 +194,11 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       const supabase = getSupabaseBrowserClient();
       if (supabase) {
         const { data: userData } = await supabase.auth.getUser();
+        if (seq !== reloadSequence.current) return;
+        if (!userData.user) throw new Error('Sessão expirada. Entre novamente.');
         if (userData?.user?.id) setUserId(userData.user.id);
       }
+      setError('');
       setMemberships(list); setTenantSlug(membership.tenantSlug); setTenantId(membership.tenantId); setTenantName(membership.tenantName); setRole(membership.role);
       setStores(activeStores); setStoreId(current?.id ?? ''); setCatalogEnabled(entitlements.activeModules.includes('catalog'));
       setPosEnabled(entitlements.activeModules.includes('pos') && entitlements.activeModules.includes('orders'));
@@ -198,16 +207,72 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       setFinanceEnabled(entitlements.activeModules.includes('finance') && entitlements.activeModules.includes('orders'));
       setCrmLoyaltyEnabled(entitlements.activeModules.includes('crm_loyalty') && entitlements.activeModules.includes('orders'));
       setIntegrationsEnabled(entitlements.activeModules.includes('integrations') && entitlements.activeModules.includes('orders'));
-    } catch (err) { setError(err instanceof Error ? err.message : 'Não foi possível carregar sua empresa.'); }
-    finally { setLoading(false); }
+    } catch (err) { if (seq === reloadSequence.current) setError(err instanceof Error ? err.message : 'Não foi possível carregar sua empresa.'); }
+    finally { if (seq === reloadSequence.current) setLoading(false); }
   }, [router]);
   React.useEffect(() => { void reload(); }, [reload]);
+  React.useEffect(() => {
+    const reset = () => setContextEpoch(value => value + 1);
+    const denied = () => {
+      reloadSequence.current += 1;
+      setLoading(false);
+      setError('Acesso expirado ou não autorizado. Recarregue o contexto ou entre novamente.');
+    };
+    const refresh = () => { if (!document.hidden) void reload(true); };
+    const permissions = () => {
+      if (permissionRecheck.current) return;
+      permissionRecheck.current = reload(true).finally(() => { permissionRecheck.current = null; });
+    };
+    const storage = (event: StorageEvent) => {
+      if (event.key === 'pedehub_context_changed' || event.key === 'saas_tenant_id' || event.key === 'saas_store_id') {
+        invalidateSessionContext(false);
+        let accessDenied = false;
+        try { accessDenied = event.key === 'pedehub_context_changed' && JSON.parse(event.newValue ?? 'null')?.reason === 'denied'; } catch { /* Legacy nonce means context change. */ }
+        // An authorization rejection clears other tabs without causing them to
+        // revalidate and broadcast the same rejection back in a loop.
+        if (accessDenied) denied();
+        else void reload();
+      }
+    };
+    const auth = getSupabaseBrowserClient()?.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT' || event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        setLoading(true);
+        invalidateSessionContext();
+        // Supabase callbacks must not await other Auth operations while its lock is held.
+        window.setTimeout(() => { void reload(); }, 0);
+      }
+    });
+    const timer = window.setInterval(refresh, assisted || assistedEdit ? 15000 : 60000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('pageshow', refresh);
+    window.addEventListener('storage', storage);
+    window.addEventListener('pedehub:access-denied', denied);
+    window.addEventListener(PERMISSION_DENIED_EVENT, permissions);
+    window.addEventListener('pedehub:session-context', reset);
+    return () => {
+      auth?.data.subscription.unsubscribe(); window.clearInterval(timer);
+      window.removeEventListener('focus', refresh); window.removeEventListener('storage', storage);
+      document.removeEventListener('visibilitychange', refresh); window.removeEventListener('pageshow', refresh);
+      window.removeEventListener('pedehub:access-denied', denied); window.removeEventListener('pedehub:session-context', reset);
+      window.removeEventListener(PERMISSION_DENIED_EVENT, permissions);
+    };
+  }, [reload, assisted, assistedEdit]);
+  React.useEffect(() => {
+    const expiresAt = assisted?.expiresAt ?? assistedEdit?.expiresAt;
+    if (!expiresAt) return;
+    const timer = window.setTimeout(() => {
+      setError('Sessão assistida expirada. Encerre o acesso e inicie novamente.');
+      invalidateSessionContext(false);
+    }, Math.max(0, Date.parse(expiresAt) - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [assisted?.expiresAt, assistedEdit?.expiresAt]);
   React.useEffect(() => {
     const onOnline = () => { void reload(); };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
   }, [reload]);
-  React.useEffect(() => { setDrawer(false); setMenuOpen(false); }, [pathname]);
+  React.useEffect(() => { setDrawer(false); setMenuOpen(false); setNavigationPending(false); }, [pathname]);
   React.useEffect(() => { const dialog = dialogRef.current; if (!dialog) return; if (drawer && !dialog.open) dialog.showModal(); if (!drawer && dialog.open) dialog.close(); }, [drawer]);
   React.useEffect(() => { if (!menuOpen) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); }; document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close); }, [menuOpen]);
   const can = React.useCallback((permission: PermissionCode) => {
@@ -319,19 +384,21 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     };
   }, [tenantId, storeId, can, refreshOperatingStatus]);
   const changeStore = React.useCallback((id: string) => {
-    if (assisted) return;
+    if (assisted || assistedEdit) return;
     const store = stores.find(item => item.id === id); if (!store) return;
     if (id !== storeId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
+    invalidateSessionContext();
     operatingAbortRef.current?.abort();
     operatingSeqRef.current += 1;
     setOperatingState(null);
     setOperatingStatusState('loading');
     localStorage.setItem('saas_store_id', store.id); localStorage.setItem('saas_store_name', store.name); setStoreId(store.id);
     window.dispatchEvent(new Event('saas:store-change'));
-  }, [stores,storeId,assisted]);
+  }, [stores,storeId,assisted,assistedEdit]);
   async function changeTenant(id: string) {
     const membership = memberships.find(item => item.tenantId === id && item.tenantStatus === 'active'); if (!membership) return;
     if (id !== tenantId && !window.dispatchEvent(new Event('saas:before-context-change',{cancelable:true}))) return;
+    invalidateSessionContext();
     operatingAbortRef.current?.abort();
     operatingSeqRef.current += 1;
     setOperatingState(null);
@@ -339,7 +406,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
     await reload(); router.push('/dashboard');
   }
-  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
+  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } invalidateSessionContext(); setLoading(true); setUserId(''); await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
   const navGroups = [
     {
       id: 'overview',
@@ -492,7 +559,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
             {isGroupOpen && (
               <div className="mt-1.5 space-y-1">
                 {group.items.map(item => (
-                  <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => setDrawer(false)} />
+                  <NavLink key={item.href} {...item} active={activeNav?.href === item.href} compact={compact} onNavigate={() => { setDrawer(false); if (pathname !== item.href) setNavigationPending(true); }} />
                 ))}
               </div>
             )}
@@ -589,12 +656,21 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
             {assistedEdit && <button type="submit" form="assisted-edit-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da edição</button>}</div>}</div>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-[1440px] px-4 py-7 sm:px-7 lg:px-10 lg:py-9">{children}</main>
+        <main aria-busy={navigationPending} className="mx-auto w-full max-w-[1440px] px-4 py-7 sm:px-7 lg:px-10 lg:py-9">
+          {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo p?gina?</p>}
+          {loading ? <p role="status">Carregando contexto administrativo…</p> : error ? <p role="alert">{error}</p> :
+            <MerchantQueryProvider epoch={contextEpoch} key={JSON.stringify([userId, tenantId, role, assisted?.sessionId, assistedEdit?.sessionId, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled])}
+              scope={{ identity: userId, tenantId, storeId, mode: assisted ? 'read' : assistedEdit ? 'edit' : 'normal', sessionId: assisted?.sessionId ?? assistedEdit?.sessionId ?? '', permissions: JSON.stringify([role, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled]) }}>
+              {children}
+            </MerchantQueryProvider>}
+        </main>
       </div>
     </div>
   </Context.Provider>;
 }
 
 function NavLink({ href, label, icon: Icon, active, compact, onNavigate }: { href: string; label: string; icon: typeof Package; active: boolean; compact: boolean; onNavigate: () => void }) {
-  return <Link href={href} onClick={onNavigate} title={compact ? label : undefined} aria-label={compact ? label : undefined} aria-current={active ? 'page' : undefined} className={`flex min-h-11 items-center rounded-lg px-3 text-sm font-medium transition-colors ${compact ? 'justify-center' : 'gap-3'} ${active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}><Icon className="h-[18px] w-[18px] shrink-0" />{!compact && <span>{label}</span>}</Link>;
+  const router = useRouter();
+  const intent = () => { router.prefetch(href); window.dispatchEvent(new CustomEvent('pedehub:navigation-intent', { detail: href })); };
+  return <Link href={href} prefetch={false} onMouseEnter={intent} onFocus={intent} onClick={event => { if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) onNavigate(); }} title={compact ? label : undefined} aria-label={compact ? label : undefined} aria-current={active ? 'page' : undefined} className={`flex min-h-11 items-center rounded-lg px-3 text-sm font-medium transition-colors ${compact ? 'justify-center' : 'gap-3'} ${active ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}><Icon className="h-[18px] w-[18px] shrink-0" />{!compact && <span>{label}</span>}</Link>;
 }

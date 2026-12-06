@@ -27,6 +27,8 @@ export async function POST(request: NextRequest) {
     const destination = new URL(tenantId ? `/tenants/${tenantId}` : '/tenants', origin);
     const response = NextResponse.redirect(destination, { status: 303, headers: noStoreHeaders() });
     response.cookies.set(ASSISTANCE_COOKIE, '', { ...ASSISTANCE_COOKIE_OPTIONS, maxAge: 0 });
+    // Public nonce invalidates in-memory routing/cache in every tab; never authorizes access.
+    response.cookies.set('pedehub_context_epoch', 'normal:' + crypto.randomUUID(), { path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
     return response;
   } catch {
     return NextResponse.json({ message: 'Não foi possível encerrar a sessão. Tente novamente.' }, { status: 503, headers: noStoreHeaders() });

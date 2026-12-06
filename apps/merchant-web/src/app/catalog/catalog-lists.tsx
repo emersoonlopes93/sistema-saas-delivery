@@ -4,7 +4,7 @@ import * as React from 'react';
 import { MoreHorizontal, Package, Plus, Search } from 'lucide-react';
 import { Button, Input } from '@saas/ui';
 import { PageHeader } from '@/components/page-header';
-import { apiClient } from '@/lib/api-client';
+import { useMerchantQuery } from '@/components/merchant-query-provider';
 import { RemoteSelector } from './remote-selector';
 
 export type Category = { id: string; name: string; slug: string; active: boolean; position: number; description: string | null; updated_at?: string };
@@ -27,14 +27,14 @@ function Actions({ label, actions }: { label: string; actions: Action[] }) {
   if (!actions.length) return null;
   return <details ref={ref} onKeyDown={event => { if (event.key === 'Escape' && ref.current?.open) { ref.current.open = false; ref.current.querySelector('summary')?.focus(); } }} className="relative shrink-0"><summary aria-label={`Ações de ${label}`} className="grid h-10 w-10 cursor-pointer list-none place-items-center rounded-lg text-muted-foreground hover:bg-muted [&::-webkit-details-marker]:hidden"><MoreHorizontal className="h-5 w-5" /></summary><div className="absolute right-0 z-20 mt-1 w-52 rounded-xl border border-border bg-popover p-1 shadow-xl">{actions.map(action => <button key={action.label} type="button" onClick={() => { if (ref.current) ref.current.open = false; action.run(); }} className="block w-full rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted">{action.label}</button>)}</div></details>;
 }
-function Count({ endpoint, suffix, revision }: { endpoint: string; suffix: string; revision: number }) {
-  const [count, setCount] = React.useState<number | null>(null);
-  React.useEffect(() => { let current = true; apiClient<{ total: number }>(endpoint).then(result => { if (current) setCount(result.total); }).catch(() => { if (current) setCount(null); }); return () => { current = false; }; }, [endpoint, revision]);
+function Count({ endpoint, suffix }: { endpoint: string; suffix: string; revision: number }) {
+  const query = useMerchantQuery<{ total: number }>(endpoint);
+  const count = query.data?.total ?? null;
   return <span>{count === null ? '—' : `${count} ${suffix}`}</span>;
 }
-function ProductImage({ id, storeId, revision }: { id: string; storeId: string; revision: number }) {
-  const [url, setUrl] = React.useState('');
-  React.useEffect(() => { let current = true; setUrl(''); apiClient<{ url: string | null }>(`/catalog/products/${id}/image`).then(result => { if (current) setUrl(result.url ?? ''); }).catch(() => { if (current) setUrl(''); }); return () => { current = false; }; }, [id, storeId, revision]);
+function ProductImage({ id }: { id: string; storeId: string; revision: number }) {
+  const query = useMerchantQuery<{ url: string | null }>(`/catalog/products/${id}/image`);
+  const url = query.data?.url ?? '';
   return url ? <img src={url} alt="Imagem do produto" className="h-12 w-12 shrink-0 rounded-lg object-cover" /> : <span aria-label="Sem imagem" className="grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"><Package className="h-5 w-5" /></span>;
 }
 export function Pagination({ offset, total, onChange }: { offset: number; total: number; onChange: (offset: number) => void }) {

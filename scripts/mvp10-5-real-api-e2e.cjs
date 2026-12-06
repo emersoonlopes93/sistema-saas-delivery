@@ -650,6 +650,7 @@ async function assertNoHorizontalOverflow(page, label) {
       childProcs.push(merchProc);
       await waitReady(async () => (await fetch(`http://localhost:${PORT_MERCHANT}/login`)).ok, 'merchant-web Next dev', 240);
       await Promise.all([
+        fetch(`http://localhost:${PORT_MERCHANT}/api/assistance/session`).catch(() => {}),
         fetch(`http://localhost:${PORT_MERCHANT}/api/assistance/context`).catch(() => {}),
         fetch(`http://localhost:${PORT_MERCHANT}/api/assistance/edit-context`).catch(() => {}),
         fetch(`http://localhost:${PORT_MERCHANT}/dashboard`).catch(() => {}),

@@ -5,6 +5,7 @@ import type { NextFunction, Request, Response } from 'express';
 export interface RequestContext {
   requestId: string;
   correlationId: string;
+  timings?: Record<string, number>;
 }
 
 const storage = new AsyncLocalStorage<RequestContext>();
