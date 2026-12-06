@@ -1,0 +1,91 @@
+{
+  "baseline": "d2e0471245ce3da419c9faa142dd01c661252a64",
+  "environment": "local applications with official DEV Self-Hosted; reserved existing fixture for writes",
+  "diagnosis": {
+    "databaseError": "PGRST201",
+    "tenantExists": true,
+    "sameIdentitySignedInLostDraftBefore": true
+  },
+  "local": {
+    "focus": [
+      {
+        "kind": "printer",
+        "cycles": [
+          true,
+          true,
+          true
+        ],
+        "burstRequests": 1,
+        "contextResets": 0
+      },
+      {
+        "kind": "product",
+        "cycles": [
+          true,
+          true,
+          true
+        ],
+        "burstRequests": 1,
+        "contextResets": 0
+      }
+    ],
+    "auth": {
+      "sameIdentitySignedInSurvived": true,
+      "resets": 0,
+      "realSessionRefreshSurvived": true,
+      "realIdentityChangeCleared": true
+    },
+    "company": [
+      {
+        "name": "owner reads authenticated tenant",
+        "passed": true
+      },
+      {
+        "name": "read follows existing RBAC",
+        "passed": true
+      },
+      {
+        "name": "non-owner update denied",
+        "passed": true
+      },
+      {
+        "name": "cross-tenant header denied",
+        "passed": true
+      },
+      {
+        "name": "owner update and audit",
+        "passed": true
+      },
+      {
+        "name": "stale version conflicts",
+        "passed": true
+      },
+      {
+        "name": "test tenant restored with optimistic lock and audit",
+        "passed": true
+      }
+    ],
+    "company-ui": [
+      {
+        "name": "company read 200 and tenant correct",
+        "passed": true
+      },
+      {
+        "name": "owner company form editable",
+        "passed": true
+      },
+      {
+        "name": "company UI save with audit",
+        "passed": true
+      },
+      {
+        "name": "company saved values rendered",
+        "passed": true
+      },
+      {
+        "name": "UI test restored fixture with optimistic lock and audit",
+        "passed": true
+      }
+    ]
+  }
+}

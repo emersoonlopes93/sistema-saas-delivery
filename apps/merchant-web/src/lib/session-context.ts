@@ -8,6 +8,10 @@ export const DATA_CHANGED_EVENT = 'pedehub:data-changed';
 export const PERMISSION_DENIED_EVENT = 'pedehub:permission-denied';
 export const CONTEXT_COOKIE = 'pedehub_context_epoch';
 let generation = 0;
+let credentialRevision = 0;
+/** Fence expired-token failures without discarding same-identity forms/query caches. */
+export function sessionCredentialVersion() { return credentialRevision; }
+export function noteSessionCredentialsChanged() { credentialRevision++; }
 let cached: { value: SessionContext; until: number; fingerprint: string } | undefined;
 let pending: { promise: Promise<SessionContext>; generation: number; fingerprint: string } | undefined;
 

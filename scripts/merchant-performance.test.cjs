@@ -21,6 +21,63 @@ function browser() {
 }
 const assisted = mode => ({ identity: mode === 'read' ? 'assisted_platform_actor' : 'assisted_catalog_editor', sessionId: 'session', tenantId: 'tenant', storeId: 'store', scope: 'read_only', expiresAt: new Date(Date.now() + 60000).toISOString() });
 
+test('same-identity auth/refresh preserve drafts; logout and changed identity clear the context', () => {
+  const { authRevalidationAction: action } = load('admin-revalidation.ts');
+  for (const event of ['SIGNED_IN', 'TOKEN_REFRESHED', 'USER_UPDATED']) {
+    assert.equal(action(event, 'user-a', 'user-a'), 'revalidate');
+    assert.equal(action(event, 'user-a', 'user-b'), 'clear');
+    assert.equal(action(event, 'user-a', undefined), 'clear');
+  }
+  assert.equal(action('SIGNED_OUT', 'user-a'), 'clear');
+  assert.equal(action('INITIAL_SESSION', null, 'user-a'), 'ignore');
+});
+
+test('late 401 from a renewed token cannot clear current forms; fresh 401 still revokes access', async () => {
+  browser(); let reply, denied = 0;
+  window.addEventListener('pedehub:access-denied', () => denied++);
+  const session = load('session-context.ts');
+  global.fetch = async url => url === '/api/assistance/session' ? new Response(null, { status: 204 }) : new Promise(resolve => { reply = resolve; });
+  const { apiClient } = load('api-client.ts', { './session-context': session, './auth': { getAccessToken: () => 'token' } });
+  const request = apiClient('/orders');
+  while (!reply) await new Promise(resolve => setTimeout(resolve, 0));
+  const context = session.sessionContextVersion();
+  session.noteSessionCredentialsChanged();
+  assert.equal(session.sessionContextVersion(), context);
+  reply(new Response(null, { status: 401 }));
+  await assert.rejects(request, { name: 'AbortError' });
+  assert.equal(denied, 0);
+  global.fetch = async url => url === '/api/assistance/session' ? new Response(null, { status: 204 }) : new Response(null, { status: 401 });
+  await assert.rejects(apiClient('/orders'), { status: 401 });
+  assert.equal(denied, 1);
+});
+
+test('renewing merchant credentials never suppresses an assisted gateway revocation', async () => {
+  browser(); let reply;
+  const session = load('session-context.ts');
+  global.fetch = async url => url === '/api/assistance/session' ? Response.json(assisted('read')) : new Promise(resolve => { reply = resolve; });
+  const { apiClient } = load('api-client.ts', { './session-context': session, './auth': { getAccessToken: () => 'unused' } });
+  const request = apiClient('/catalog/products');
+  while (!reply) await new Promise(resolve => setTimeout(resolve, 0));
+  session.noteSessionCredentialsChanged();
+  reply(new Response(null, { status: 401 }));
+  await assert.rejects(request, { status: 401 });
+});
+
+test('focus/visibility/online deduplicate by generation; an old completion cannot release a new check', async () => {
+  const { createRevalidationGate } = load('admin-revalidation.ts');
+  const gate = createRevalidationGate(); let calls = 0, oldDone, newDone;
+  const oldTask = () => { calls++; return new Promise(resolve => { oldDone = resolve; }); };
+  const first = gate.run('generation-a', oldTask);
+  assert.equal(gate.run('generation-a', oldTask), first);
+  await Promise.resolve(); assert.equal(calls, 1);
+  const next = gate.run('generation-b', () => { calls++; return new Promise(resolve => { newDone = resolve; }); });
+  await Promise.resolve(); oldDone(); await first;
+  assert.equal(gate.run('generation-b', oldTask), next);
+  assert.equal(calls, 2); newDone(); await next;
+  await gate.run('generation-b', async () => { calls++; });
+  assert.equal(calls, 3);
+});
+
 test('normal context is initialized once for simultaneous calls and reused', async () => {
   browser(); let calls = 0;
   global.fetch = async () => { calls++; await new Promise(r => setTimeout(r, 10)); return new Response(null, { status: 204 }); };
