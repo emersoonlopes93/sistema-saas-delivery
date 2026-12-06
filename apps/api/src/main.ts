@@ -4,8 +4,13 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 import { configureApp, selectLogger } from './core/configure-app.js';
 import { assertEnvironmentSafety } from './core/security/environment-guard.js';
+import { assertMaintenanceConfiguration } from './core/security/maintenance.js';
 
 async function bootstrap() {
+  assertMaintenanceConfiguration(process.env);
+  if ((process.env.MAINTENANCE_MODE === 'true' || process.env.EXTERNAL_OPERATIONS_BLOCKED === 'true') && typeof (globalThis as unknown as Record<symbol, unknown>)[Symbol.for('pedehub.egress.snapshot')] !== 'function') {
+    throw new Error('MAINTENANCE_TRANSPORT_REQUIRED: load the reviewed egress policy before bootstrap');
+  }
   const structured = selectLogger();
   const logger = new Logger('Bootstrap');
   // Verify environment segregation before Nest instantiates modules or starts workers/timers.

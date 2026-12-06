@@ -1,5 +1,9 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **06/12/2026 — INFRA-DEV-01:** manutenção autoritativa, inbox independente cifrado e replay privado, restrição de sockets e fence preparado/testado implementados para revisão. Nenhuma proteção nova ativada oficialmente pelo agente. API já publicada no destino pelo proprietário; ausência de uso/escritas de negócio confirmada. NO-GO restante: privilégio/controle gerenciado da origem e I/O físico Storage. [Matriz detalhada](INFRA_DEV_01_MANUTENCAO.md).
+
+> INFRA-DEV-01: manutenção central local implementada e testada; não publicada. Receptor durável, isolamento de rede e barreira Cloud ainda pendentes. [Estado](INFRA_DEV_01_ISOLAMENTO_EM_ANDAMENTO.md).
+
 > **06/12/2026 — INFRA-DEV-01:** backup identifica serviço Swarm oficial e rejeita ambiguidade/rollout; cópia externa testada com preview. Runtime isolado com Pix sandbox e checkout desligado iniciou; a revisão das saídas financeiras é gate separado para cutover. Cloud segue oficial. [Evidências](INFRA_DEV_01_SELF_HOSTED.md).
 
 > **05/12/2026 — INFRA-DEV-01:** ensaio preservado, main/MVP-17.1.1 `198391f` integrada na branch de infraestrutura. Concluídos SMTP/redirects/PKCE, login migrado/MFA, logout/refresh, convite e confirmação humana de entrega dos e-mails; backup R2 recorrente com retenção/integridade/alertas e runbook. API e três frontends homologados em ambiente local isolado; RLS/Storage/Realtime e latência/CPU/RAM evidenciados. **Não equivale a aplicações publicadas no novo banco, cutover ou ativação comercial.** Cloud segue oficial; nenhum merge, migration Cloud ou mudança nas aplicações/flags em uso. [Relatório](INFRA_DEV_01_SELF_HOSTED.md), [recuperação/cutover](INFRA_DEV_01_RECOVERY.md).

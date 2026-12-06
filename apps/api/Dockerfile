@@ -24,6 +24,9 @@ ENV PORT=3001
 WORKDIR /app
 
 COPY --from=build --chown=node:node /opt/saas-api ./
+COPY --from=build --chown=node:node /workspace/scripts/infra-dev01-egress.cjs /workspace/scripts/infra-dev01-egress-loader.cjs ./maintenance/
+COPY --from=build --chown=node:node /workspace/scripts/infra-dev01-inbox.cjs /workspace/scripts/infra-dev01-replay.cjs ./maintenance/
+COPY --from=build --chown=node:node /workspace/scripts/infra-dev01-inbox-admin.cjs ./maintenance/
 
 USER node
 EXPOSE 3001
@@ -32,4 +35,4 @@ EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || '3001') + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["node", "dist/main.js"]
+CMD ["node", "--require", "./maintenance/infra-dev01-egress-loader.cjs", "dist/main.js"]

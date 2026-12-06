@@ -18,6 +18,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (process.env.ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH === 'true' && !CatalogService.nonTransactionalFallbackPolicy().allowed) {
       this.logger.warn('ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH=true ignorada: o fallback exige NODE_ENV=test (teste isolado).');
     }
+    if (process.env.MAINTENANCE_MODE === 'true') return;
     this.cleanupTimer = setInterval(() => { void this.processCleanupQueue(); }, 60_000);
     this.cleanupTimer.unref();
   }

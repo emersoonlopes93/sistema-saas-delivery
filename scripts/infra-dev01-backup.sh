@@ -55,9 +55,29 @@ tar -czf "$STAGE/automation.tar.gz" -C / \
   etc/systemd/system/pedehub-infra-dev01-monitor.service etc/systemd/system/pedehub-infra-dev01-monitor.timer \
   root/.config/pedehub-infra-dev01/monitor.json
 printf '%s\n' 'format=2' 'databases=postgres,_supabase' 'backup_key=escrowed_separately_outside_vps' > "$STAGE/RECOVERY"
+# Optional maintenance inbox: use SQLite's online backup, never copy an open DB
+# without its WAL. Its AES key remains escrowed separately, outside this archive.
+if test -f /var/lib/pedehub-maintenance/inbox/inbox.sqlite; then
+  python3 - "$STAGE/inbox.sqlite" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+inbox = Path('/var/lib/pedehub-maintenance/inbox/inbox.sqlite')
+if inbox.is_symlink() or inbox.resolve() != inbox:
+    raise RuntimeError('Maintenance inbox path identity mismatch')
+source = sqlite3.connect('file:' + str(inbox) + '?mode=ro', uri=True)
+destination = sqlite3.connect(sys.argv[1])
+with destination:
+    source.backup(destination)
+destination.close()
+source.close()
+PY
+  cp /root/.config/pedehub-maintenance/inbox-config.json "$STAGE/inbox-config.json"
+  printf '%s\n' 'inbox=encrypted_payloads_with_separate_escrow_key' >> "$STAGE/RECOVERY"
+fi
 docker exec -i "$DB" pg_restore --list < "$STAGE/database.dump" > "$STAGE/database-contents.list"
 docker exec -i "$DB" pg_restore --list < "$STAGE/services.dump" > "$STAGE/services-contents.list"
 (cd "$STAGE" && sha256sum database.dump services.dump roles.sql storage.tar.gz stack-files.tar.gz automation.tar.gz RECOVERY container-config.json application-config.json docker-compose.yml database-contents.list services-contents.list > SHA256SUMS && if test -f compose.env; then sha256sum compose.env >> SHA256SUMS; fi)
+if test -f "$STAGE/inbox.sqlite"; then (cd "$STAGE" && sha256sum inbox.sqlite inbox-config.json >> SHA256SUMS); fi
 NAME="infra-dev01_$(date -u +%Y%m%dT%H%M%SZ).tar.gz.gpg"
 test ! -e "$ROOT/$NAME"
 test ! -e "$ROOT/$NAME.partial"

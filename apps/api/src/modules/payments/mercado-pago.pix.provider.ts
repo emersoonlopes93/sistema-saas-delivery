@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { webhookVerificationTime } from '../../core/security/webhook-replay-context.js';
 import type {
   AsyncSettlementReportProvider,
   ChargeEvent,
@@ -839,7 +840,7 @@ export class MercadoPagoPixProvider implements PixPaymentProvider, AsyncSettleme
 
     const maxAgeSeconds = options?.maxAgeSeconds ?? this.config.webhookMaxAgeSeconds ?? 300;
     if (maxAgeSeconds > 0) {
-      const nowSec = options?.nowSeconds ?? Math.floor(Date.now() / 1000);
+      const nowSec = options?.nowSeconds ?? webhookVerificationTime();
       const tsSec = Number(parsedSig.ts);
       if (!Number.isFinite(tsSec) || Math.abs(nowSec - tsSec) > maxAgeSeconds) {
         return false;

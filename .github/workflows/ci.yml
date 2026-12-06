@@ -82,6 +82,11 @@ jobs:
           bash -n scripts/infra-dev01-backup.sh
           python3 scripts/infra-dev01-backup.test.py
 
+      - name: Validate durable maintenance inbox and socket isolation
+        run: |
+          node --test scripts/infra-dev01-maintenance.test.cjs
+          node --test scripts/infra-dev01-fence.test.cjs
+
       - name: Install browser for reconciliation and storefront regressions
         run: pnpm exec playwright install --with-deps chromium
 
