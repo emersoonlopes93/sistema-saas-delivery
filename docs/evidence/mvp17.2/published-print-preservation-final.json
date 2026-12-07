@@ -1,0 +1,145 @@
+{
+  "checkedAt": "2026-12-07T04:56:21.660Z",
+  "files": 31,
+  "result": "passed",
+  "directories": [
+    {
+      "root": "C:/Projetos/Sistema-SaaS-MVP17D1_1",
+      "head": "5db2f46558e5925be2d75317e2406b7d2eb4bb7d",
+      "headUnchanged": true,
+      "files": [
+        {
+          "path": "STATUS_DO_PROJETO.md",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/platform-admin/platform-settings.service.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/printing/printing.module.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/printing/printing.service.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/mvp14-printing.test.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/mvp16a-route-authorization.test.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/platform-admin/src/app/settings/page.tsx",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/.env.example",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/src/agent.test.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/src/agent.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/src/cli.ts",
+          "unchanged": true
+        },
+        {
+          "path": "docs/AMBIENTE_E_VARIAVEIS.md",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MATRIZ_FUNCIONALIDADES.md",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MVP14_THERMAL_PRINTING.md",
+          "unchanged": true
+        },
+        {
+          "path": "docs/ROADMAP.md",
+          "unchanged": true
+        },
+        {
+          "path": "packages/contracts/src/saas-admin.test.ts",
+          "unchanged": true
+        },
+        {
+          "path": "packages/contracts/src/saas-admin.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/printing/print-agent-bootstrap.controller.ts",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/AgentConfig.ps1",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Configure-Agent.ps1",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Install-Agent.ps1",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Run-Agent.ps1",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Uninstall-Agent.ps1",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/scripts/build-windows-installer.ps1",
+          "unchanged": true
+        },
+        {
+          "path": "supabase/migrations/20261206180000_mvp14_print_agent_api_base_url.sql",
+          "unchanged": true
+        }
+      ]
+    },
+    {
+      "root": "C:/Projetos/Sistema-SaaS",
+      "head": "6735b75e2029d288f6f3cd7c04fddf89c3d8da04",
+      "headUnchanged": true,
+      "files": [
+        {
+          "path": "STATUS_DO_PROJETO.md",
+          "unchanged": true
+        },
+        {
+          "path": "apps/merchant-web/.env.example",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MATRIZ_FUNCIONALIDADES.md",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MVP16D_STOREFRONT_WHITELABEL_PORTAL.md",
+          "unchanged": true
+        },
+        {
+          "path": "docs/ROADMAP.md",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MVP16D1_RELATORIO_FINAL.md",
+          "unchanged": true
+        }
+      ]
+    }
+  ]
+}

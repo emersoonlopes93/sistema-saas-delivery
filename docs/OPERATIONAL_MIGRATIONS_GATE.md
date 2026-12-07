@@ -98,3 +98,9 @@ A promoção de migrations para o ambiente DEV ou Produção deve seguir rigoros
   ```
 - O gate deve retornar `[OK] STATUS: HISTÓRICO DE MIGRATIONS SINCRONIZADO (<N>/<N>).` (exit code 0).
 
+
+## MVP-17.2 publicada e migration anterior do Print Agent pendente (07/12/2026)
+
+A versão `20261206215855` foi aplicada exclusivamente no Self-Hosted DEV, agora com 58 versões. A versão `20261206180000` de impressão continua pendente, com timestamp anterior ao último aplicado. Não renumerar o arquivo nem utilizar `migration repair --status applied` para simular execução. A compatibilidade das duas ordens já foi testada em PostgreSQL 17.11 descartável. [Publicação e mecanismo administrativo utilizado](MVP17_2_PUBLICACAO_DEV.md).
+
+Para aplicação futura, obter autorização específica de impressão, disponibilizar o arquivo aprovado na checkout autorizada, confirmar alvo Self-Hosted e histórico, e utilizar a CLI oficial com conexão direta validada. A credencial deve vir do armazenamento protegido e não aparecer em logs, transcrições ou documentação. Executar primeiro `supabase db push --db-url <conexão-self-hosted-protegida> --include-all --dry-run`; continuar somente se o plano listar exclusivamente `20261206180000_mvp14_print_agent_api_base_url.sql`. Se houver outra versão, interromper e reconciliar o plano. Após autorização e plano exato, executar o mesmo comando sem `--dry-run`, preservar a transação/histórico oficiais e verificar schema e histórico (esperadas 59 versões se a baseline permanecer 58). Não apontar ao Cloud. `--include-all` inclui versões pendentes anteriores ao último timestamp remoto, conforme [CLI oficial](https://supabase.com/docs/reference/cli/supabase-db-push). Não executar esse procedimento no escopo atual.

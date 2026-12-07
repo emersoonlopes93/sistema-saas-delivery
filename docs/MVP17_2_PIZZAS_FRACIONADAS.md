@@ -153,3 +153,7 @@ O ambiente é exclusivamente DEV/homologação; dados comerciais são testes, e 
 Após os gates autorizados, o proprietário deve conferir: configuração de tamanhos/preços/grupos por loja; compra inteira e fracionada nos dois canais; pedidos mistos; atualização e indisponibilidade durante compra; exibição em gestor/KDS/histórico; recompra; baixa/reversão; impressão física 58/80 mm; temas e larguras de celular/tablet/desktop; preservação de rascunhos e isolamento ao trocar contexto.
 
 O encerramento comercial depende dessas evidências e autorizações. Trello é complementar e deve manter o estado real, sem substituir a documentação ou registrar segredos.
+
+## K. Integração e publicação efetivas — 07/12/2026
+
+Implementado, revisado, integrado e publicado no DEV — aguardando homologação humana. PR #66 integrada em `1ed0e1396e35b705262ab7237a2b6e7a92a65b85`, árvore aprovada preservada. Migration de pizzas aplicada no Self-Hosted (58 versões), API e três frontends publicados no mesmo SHA. Os gates antes descritos como pendentes nas seções históricas I/J foram executados neste escopo autorizado. Impressão paralela não aplicada; nenhuma ativação financeira. [Relatório efetivo, CI, smokes, limitações e checklist humano](MVP17_2_PUBLICACAO_DEV.md).
