@@ -26,11 +26,15 @@ Write-Output ("Sintaxe PowerShell validada para {0} arquivo(s)." -f $psFiles.Cou
 
 . (Join-Path $installerDirectory 'AgentConfig.ps1')
 
-$tempDir = Join-Path $env:TEMP ('PedeHubPrintAgentTest-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+$tempRoot = Join-Path $env:TEMP ('PedeHub Print Agent Test ' + [Guid]::NewGuid().ToString('N'))
+$installDir = Join-Path $tempRoot 'Install With Spaces'
+$stateDir = Get-AgentStateDirectory -InstallDirectory $installDir
+New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 
+$unrelatedProc = $null
 try {
-  $settingsPath = Join-Path $tempDir 'settings.json'
+  # 1. Persistência isolada e DPAPI
+  $settingsPath = Join-Path $installDir 'settings.json'
   if ($null -ne (Read-AgentSettings -Path $settingsPath)) {
     throw 'Read-AgentSettings deve retornar null quando o arquivo ainda não existe.'
   }
@@ -61,10 +65,99 @@ try {
       [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
     }
   }
-
   Write-Output 'Persistência isolada e DPAPI validados com sucesso.'
+
+  # 2. Ciclo de vida isolado em Windows (encerramento gracioso, fallback forçado e proteção de processos externos)
+  $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+  if (-not $nodeCmd) {
+    throw 'node.exe não encontrado no PATH para testar ciclo de vida isolado.'
+  }
+  $copiedNode = Join-Path $installDir 'node.exe'
+  Copy-Item -LiteralPath $nodeCmd.Source -Destination $copiedNode -Force
+
+  $gracefulScript = Join-Path $tempRoot 'graceful-worker.js'
+  [System.IO.File]::WriteAllText($gracefulScript, @'
+const fs = require('fs');
+const path = require('path');
+const stateDir = process.argv[2];
+const stopFile = path.join(stateDir, 'stop.signal');
+const pidFile = path.join(stateDir, 'worker.pid');
+const doneFile = path.join(stateDir, 'graceful-done.txt');
+fs.writeFileSync(pidFile, JSON.stringify({ pid: process.pid }));
+const timer = setInterval(() => {
+  if (fs.existsSync(stopFile)) {
+    clearInterval(timer);
+    setTimeout(() => {
+      fs.writeFileSync(doneFile, 'ok');
+      try { fs.rmSync(pidFile, { force: true }); } catch {}
+      process.exit(0);
+    }, 350);
+  }
+}, 50);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+  $keepAliveScript = Join-Path $tempRoot 'keepalive.js'
+  [System.IO.File]::WriteAllText($keepAliveScript, 'setInterval(() => {}, 1000);', [System.Text.UTF8Encoding]::new($false))
+
+  # Processo externo não relacionado ao agente (não deve ser encerrado)
+  $unrelatedProc = Start-Process -FilePath $nodeCmd.Source -ArgumentList @("`"$keepAliveScript`"") -WindowStyle Hidden -PassThru
+  Start-Sleep -Milliseconds 200
+  $unrelatedProc.Refresh()
+  if ($unrelatedProc.HasExited) {
+    throw 'Processo externo de teste não permaneceu em execução antes do teste.'
+  }
+
+  # Teste A: encerramento gracioso via stop.signal
+  $gracefulProc = Start-Process -FilePath $copiedNode -ArgumentList @("`"$gracefulScript`"", "`"$stateDir`"") -WindowStyle Hidden -PassThru
+  Start-Sleep -Milliseconds 300
+  $detected = @(Get-InstalledAgentProcesses -InstallDirectory $installDir)
+  if ($detected.Count -ne 1 -or $detected[0].ProcessId -ne $gracefulProc.Id) {
+    throw "Get-InstalledAgentProcesses deveria detectar apenas o worker isolado ($($gracefulProc.Id)), detectou $($detected.Count)."
+  }
+
+  Stop-InstalledAgentProcesses -InstallDirectory $installDir -GracefulTimeoutSeconds 5 -SkipScheduledTask
+  $gracefulProc.Refresh()
+  if (-not $gracefulProc.HasExited) {
+    throw 'Worker gracioso não encerrou dentro do prazo.'
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $stateDir 'graceful-done.txt'))) {
+    throw 'Worker não concluiu o ciclo de encerramento gracioso antes de sair.'
+  }
+
+  # Teste B: fallback forçado quando worker ignora stop.signal
+  $stubbornProc = Start-Process -FilePath $copiedNode -ArgumentList @("`"$keepAliveScript`"") -WindowStyle Hidden -PassThru
+  Start-Sleep -Milliseconds 250
+  $stubbornProc.Refresh()
+  if ($stubbornProc.HasExited) {
+    throw 'Worker travado de teste encerrou antes do Stop-InstalledAgentProcesses.'
+  }
+  Stop-InstalledAgentProcesses -InstallDirectory $installDir -GracefulTimeoutSeconds 1 -SkipScheduledTask
+  $stubbornProc.Refresh()
+  if (-not $stubbornProc.HasExited) {
+    throw 'Fallback forçado não encerrou o worker travado após o timeout.'
+  }
+
+  # Verifica que o processo externo e settings.json foram preservados intactos
+  $unrelatedProc.Refresh()
+  if ($unrelatedProc.HasExited) {
+    throw 'Stop-InstalledAgentProcesses encerrou um processo node.exe externo não relacionado!'
+  }
+  if (-not (Test-Path -LiteralPath $settingsPath)) {
+    throw 'settings.json deveria ser preservado após o ciclo de vida.'
+  }
+
+  Write-Output 'Ciclo de vida Windows isolado (gracioso, fallback forçado, processos órfãos e preservação) validado com sucesso.'
 } finally {
-  if (Test-Path -LiteralPath $tempDir) {
-    Remove-Item -LiteralPath $tempDir -Recurse -Force
+  if ($unrelatedProc) {
+    try {
+      $unrelatedProc.Refresh()
+      if (-not $unrelatedProc.HasExited) {
+        Stop-Process -Id $unrelatedProc.Id -Force -ErrorAction SilentlyContinue
+      }
+      $unrelatedProc.Dispose()
+    } catch {}
+  }
+  if (Test-Path -LiteralPath $tempRoot) {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

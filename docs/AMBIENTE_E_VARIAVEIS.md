@@ -134,6 +134,9 @@ As variáveis abaixo são consumidas pelo processo local do agente e **nunca** d
 | --- | --- | --- | --- |
 | `PRINT_AGENT_API_URL` | Sim (execução manual) | `http://localhost:3001` | URL inicial/fallback da API; o instalador usa a configuração central |
 | `PRINT_AGENT_BOOTSTRAP_URL` | Não | *(vazio em desenvolvimento; definido internamente no instalador)* | Endereço estável que fornece a URL central da API; não recebe o token do agente |
+| `PRINT_AGENT_TRUSTED_ORIGINS` | Não | `https://api2.kigula.dpdns.org` | Lista separada por vírgulas de origens HTTPS confiáveis autorizadas a receber o token |
+| `PRINT_AGENT_ALLOW_LOOPBACK_HTTP` | Não | `false` | Permite `http://localhost`/`127.0.0.1` somente em desenvolvimento local explícito |
+| `PRINT_AGENT_REQUEST_TIMEOUT_MS` | Não | `15000` | Timeout explícito das requisições HTTP do agente (em ms) |
 | `PRINT_AGENT_TOKEN` | **Sim** | — | Token secreto `phpa_...` exibido uma única vez ao parear agente na loja |
 | `PRINT_AGENT_POLL_INTERVAL_MS` | Não | `3000` | Intervalo de consulta à fila (mínimo `1000` ms) |
 | `PRINT_AGENT_HEARTBEAT_INTERVAL_MS` | Não | `30000` | Intervalo de heartbeat e inventário local de impressoras Windows |

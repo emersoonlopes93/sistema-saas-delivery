@@ -69,6 +69,12 @@ try {
   New-Item -ItemType Directory -Path $programsDirectory -Force | Out-Null
   $shell = New-Object -ComObject WScript.Shell
 
+  $launchShortcut = $shell.CreateShortcut((Join-Path $programsDirectory 'Iniciar agente.lnk'))
+  $launchShortcut.TargetPath = Join-Path $PSHOME 'powershell.exe'
+  $launchShortcut.Arguments = '-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $installDirectory 'Run-Agent.ps1')
+  $launchShortcut.WorkingDirectory = $installDirectory
+  $launchShortcut.Save()
+
   $configureShortcut = $shell.CreateShortcut((Join-Path $programsDirectory 'Configurar agente.lnk'))
   $configureShortcut.TargetPath = Join-Path $PSHOME 'powershell.exe'
   $configureShortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f (Join-Path $installDirectory 'Configure-Agent.ps1')

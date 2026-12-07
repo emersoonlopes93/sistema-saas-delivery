@@ -19,84 +19,75 @@
 - **Tecnologia:** Windows IExpress (`%WINDIR%\System32\iexpress.exe`) gerando um instalador autoextraível `PedeHub-Print-Agent-Setup.exe` acompanhado de `LEIA-ME.txt`.
 - **Script de build:** `apps/print-agent/scripts/build-windows-installer.ps1`.
 - **Payload empacotado:** `install.cmd`, `Install-Agent.ps1`, `AgentConfig.ps1`, `Configure-Agent.ps1`, `Run-Agent.ps1`, `Uninstall-Agent.ps1`, `node.exe`, `node-license.txt`, `cli.js`, `agent.js`, `transports.js`.
-- **Pipeline CI:** o job `print-agent-windows` em `.github/workflows/ci.yml` executa os testes do agente, valida os scripts PowerShell (`test-windows-installer.ps1`), gera `PedeHub-Print-Agent-Setup.exe`, calcula `SHA256SUMS.txt` e publica o pacote como artefato de CI (`pedehub-print-agent-windows-x64`), evitando versionar binários grandes no histórico Git.
+- **Pipeline CI:** o job `print-agent-windows` em `.github/workflows/ci.yml` executa os testes do agente, valida os scripts PowerShell e o ciclo de vida isolado (`test-windows-installer.ps1`), gera `PedeHub-Print-Agent-Setup.exe`, calcula `SHA256SUMS.txt` e publica o pacote como artefato de CI (`pedehub-print-agent-windows-x64`), evitando versionar binários grandes no histórico Git.
 
 ---
 
-## 3. Instalação, Bandeja do Windows e Desinstalação
+## 3. Instalação, Bandeja do Windows e Ciclo de Vida
 
 - **Destino da instalação:** `%LOCALAPPDATA%\PedeHub\PrintAgent` (escopo do usuário atual, sem necessidade de privilégios de administrador).
 - **Atalhos e registro:**
-  - Menu Iniciar (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\PedeHub Print Agent`): **Configurar agente** e **Desinstalar agente**.
+  - Menu Iniciar (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\PedeHub Print Agent`): **Iniciar agente** (permite reabrir após clicar em Sair sem refazer pareamento), **Configurar agente** e **Desinstalar agente**.
   - Registro em `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PedeHubPrintAgent` para remoção via Configurações/Aplicativos do Windows.
   - Tarefa agendada `PedeHubPrintAgent` (`AtLogOn`, execução oculta `-WindowStyle Hidden`, reinício automático em caso de falha).
-- **Bandeja do Windows (`Run-Agent.ps1`):**
-  - Prevenção de múltiplas instâncias via `Mutex` nomeado (`Local\PedeHubPrintAgentTray`).
-  - Menu contextual com: **Status**, **Versão (`0.1.0`)**, **Configurar agente**, **Abrir logs**, **Reiniciar agente** e **Sair do agente**.
-  - Rotação simples de logs em `%LOCALAPPDATA%\PedeHub\PrintAgent\logs` (mantém os 20 arquivos mais recentes de stdout e stderr).
+- **Ciclo de vida unificado e encerramento gracioso (`AgentConfig.ps1` / `Run-Agent.ps1` / `cli.ts`):**
+  - Instância única de bandeja via `Mutex` (`Local\PedeHubPrintAgentTray`) e identificação precisa de processos por caminho exato do executável (`%LOCALAPPDATA%\PedeHub\PrintAgent\node.exe`) e scripts do diretório instalado, acompanhada por `state\worker.pid` e `state\tray.pid`.
+  - Durante atualização, reconfiguração (`Configure-Agent.ps1`), reinício ou saída, `Stop-InstalledAgentProcesses` grava `state\stop.signal`. O worker `cli.js` interrompe novos claims imediatamente, aguarda até 10s a conclusão de um trabalho em andamento (`stopAndWait`) e encerra limpo. Somente se exceder o prazo gracioso (`10–12s`) ocorre fallback via `Stop-Process -Force`.
+  - Processos externos de `node.exe` não pertencentes à pasta do agente nunca são encerrados.
+- **Estados operacionais verdadeiros (`state\agent-status.json`):**
+  - Atualizados atomicamente pelo worker sem incluir tokens: **Iniciando**, **Conectado** (somente após `heartbeat` ou `claim` autenticado bem-sucedido), **Reconectando**, **Sem conexão** (após >= 3 falhas consecutivas), **Pareamento inválido** (HTTP `401`/`403` por token inválido ou revogado) e **Encerrando**.
+  - A bandeja verifica o `updatedAt` a cada 2s; se estiver obsoleto há mais de 45s ou o worker encerrar, degrada imediatamente o status para **Reconectando**.
+- **Logs e rotação:** `logs\tray-host.log` rotaciona ao atingir 1 MB (`tray-host.prev.log`), `logs\agent-*.log` mantém os 20 pares mais recentes e `state\agent-journal.jsonl` rotaciona ao atingir 2 MB (`agent-journal.prev.jsonl`). Abertura da pasta de logs trata caminhos com espaços corretamente.
 
 ---
 
-## 4. Configuração Centralizada da API, Pareamento e Segurança
+## 4. Política de Confiança da API, Persistência, Timeout e Segurança
 
-- **Endpoint público de bootstrap (`GET /api/print-agent/config`):**
-  - Implementado em `PrintAgentBootstrapController` (`Cache-Control: no-store, max-age=0`), lendo `platform_settings.print_agent_api_base_url`.
-  - Retorna exclusivamente `{ apiBaseUrl }` — não recebe nem retorna tokens, credenciais ou dados de tenants.
-  - Valor padrão DEV: `https://api2.kigula.dpdns.org`.
-  - Administrado no **Platform Admin → Configurações da Plataforma** (`apps/platform-admin/src/app/settings/page.tsx`) com validação estrita HTTPS sem credenciais, query string ou fragmento (`updatePlatformSettingsSchema` em `packages/contracts/src/saas-admin.ts` + `CHECK` constraint no PostgreSQL).
-- **Atualização em runtime:** o agente consulta `PRINT_AGENT_BOOTSTRAP_URL` no início e a cada 5 minutos (`configRefreshIntervalMs = 300000`). Caso o bootstrap esteja indisponível ou retorne URL inválida, mantém a última URL válida.
-- **Pareamento e isolamento multi-tenant:**
-  - O lojista cria o agente em `/settings/printing` (**Agentes Locais**) e cola o token único `phpa_...` no instalador.
-  - O token é criptografado localmente com **Windows DPAPI** (`ConvertTo-SecureString` / `ConvertFrom-SecureString`) vinculado à conta Windows que instalou o agente, gravado em `settings.json`, descriptografado apenas em memória na inicialização do processo e nunca gravado em logs nem embutido no instalador.
-  - No backend, `PrintAgentGuard` valida o hash SHA-256 do token contra `print_agents` e deriva `tenantId` e `storeId` exclusivamente do banco. Tokens revogados são rejeitados imediatamente.
+- **Política explícita de confiança (`validateApiBaseUrl`):**
+  - Valida URL inicial (`apiBaseUrl`), URL de bootstrap (`bootstrapApiUrl`) e URL recebida centralmente (`GET /api/print-agent/config`).
+  - Exige **HTTPS** sem credenciais, query string ou fragmentos, e restringe o destino às origens confiáveis configuradas independentemente em `PRINT_AGENT_TRUSTED_ORIGINS` (padrão DEV: `https://api2.kigula.dpdns.org`).
+  - HTTP loopback (`localhost`, `127.0.0.1`, `[::1]`) é bloqueado na distribuição Windows (`PRINT_AGENT_ALLOW_LOOPBACK_HTTP=false`) e aceito apenas em desenvolvimento local explícito (`PRINT_AGENT_ALLOW_LOOPBACK_HTTP=true`).
+  - **Proteção contra redirecionamentos:** requisições de bootstrap e autenticadas usam `redirect: 'manual'` e rejeitam respostas `3xx` / `opaqueredirect` antes de enviar `Authorization: Bearer phpa_...`.
+- **Persistência atômica da última URL confiável (`state\trusted-api-config.json`):**
+  - Ao receber uma URL válida e confiável do bootstrap, o agente persiste-a atomicamente em `state\trusted-api-config.json`. Em reinicializações futuras, mesmo que o bootstrap esteja temporariamente indisponível, o agente recupera a última URL confiável persistida.
+- **Timeout explícito:** todas as requisições (`heartbeat`, `claim`, `renew`, `complete`, `fail` e bootstrap) utilizam `AbortSignal.timeout(requestTimeoutMs)` (padrão `15000` ms).
+- **Estratégia DEV/PROD:** o endereço inicial de bootstrap precisa permanecer estável (ou com alias HTTPS listado em `PRINT_AGENT_TRUSTED_ORIGINS`) para distribuir migrações de endpoint configuradas no **Platform Admin → Configurações da Plataforma**. Para o futuro ambiente PROD, o build/pacote PROD deverá incluir a origem HTTPS oficial de produção em `PRINT_AGENT_TRUSTED_ORIGINS` e `bootstrapApiUrl`.
+- **Pareamento e isolamento multi-tenant:** o token `phpa_...` é protegido com **Windows DPAPI** em `settings.json`, descriptografado apenas em memória ao iniciar o worker e nunca gravado em logs nem em `agent-status.json`. No backend, `PrintAgentGuard` valida o hash SHA-256 e deriva `tenantId` e `storeId` exclusivamente do banco.
 
 ---
 
 ## 5. Atualização Preservando Configurações
 
 - Ao executar uma versão mais nova de `PedeHub-Print-Agent-Setup.exe` sobre uma instalação existente:
-  1. `Install-Agent.ps1` lê o `settings.json` existente (preservando `protectedToken` e `apiBaseUrl`) e não solicita novamente o token.
-  2. `Stop-InstalledAgentProcesses` encerra a tarefa agendada e quaisquer processos `node.exe` / `powershell.exe` em execução a partir de `%LOCALAPPDATA%\PedeHub\PrintAgent`, evitando bloqueios de arquivo e processos duplicados.
-  3. Os arquivos do runtime e scripts são atualizados, `settings.json` é preservado e a tarefa agendada é reiniciada.
+  1. `Install-Agent.ps1` lê `settings.json` existente (preservando `protectedToken` e `apiBaseUrl`) e não solicita novamente o token.
+  2. `Stop-InstalledAgentProcesses` solicita parada graciosa (`stop.signal`), aguarda confirmação de saída do worker anterior (com fallback forçado após 12s) e preserva `settings.json` e `state\trusted-api-config.json`.
+  3. Os arquivos do runtime e scripts são atualizados e a tarefa agendada é reiniciada.
 - **Mecanismo implementado:** atualização manual executando o novo instalador (não há auto-update automático nesta fase).
 
 ---
 
 ## 6. Impressoras Suportadas e Compatibilidade com MVP-17.2
 
-- **Meios suportados:**
-  - `windows_spooler`: impressoras térmicas instaladas no Windows (USB/compartilhada) via `winspool.Drv` RAW. Reporta confirmação `device_handoff`.
-  - `tcp_raw`: impressoras de rede via socket TCP `host:porta`, com suporte opcional a sondagem bidirecional `DLE EOT 1` (`hardware_confirmed` quando confirmado online, ou `device_handoff` sem ACK).
-  - `simulator`: grava arquivos `.bin` e `.txt` locais para testes offline.
-- **Larguras e documentos:** **58 mm** (32 colunas) e **80 mm** (48 colunas), incluindo caracteres acentuados, corte de papel (quando habilitado na impressora) e detecção de indisponibilidade.
-- **Compatibilidade com MVP-17.2 (Pizzas Fracionadas):**
-  - O agente não recalcula preços nem reinterpreta frações de pizza: ele valida o `payloadSha256` e envia exatamente os bytes ESC/POS gerados pelo backend (`PrintingService` + `@saas/contracts`), que já utilizam `pizzaHistoricalDescription(item.composition_snapshot)` para exibir tamanho, sabores, frações (`3/4 Calabresa`, `1/4 Frango com Catupiry`), borda/adicionais e observações em 58 mm e 80 mm.
-  - O proprietário já validou impressão física em impressora térmica **POS-58** na versão anterior do agente.
+- **Meios suportados:** `windows_spooler` (Win32 `winspool.Drv` RAW, confirmação `device_handoff`), `tcp_raw` (`host:porta` com `DLE EOT 1` opcional para `hardware_confirmed`) e `simulator`.
+- **Larguras e documentos:** **58 mm** (32 colunas) e **80 mm** (48 colunas).
+- **Compatibilidade com MVP-17.2 (Pizzas Fracionadas):** o agente valida `payloadSha256` e entrega exatamente os bytes ESC/POS gerados pelo backend (`PrintingService` + `@saas/contracts` com `pizzaHistoricalDescription`), sem recalcular preços ou reinterpretar frações.
 
 ---
 
 ## 7. Migração de Banco de Dados
 
-- **Arquivo:** `supabase/migrations/20261206180000_mvp14_print_agent_api_base_url.sql`
+- **Arquivo:** `supabase/migrations/20261206180000_mvp14_print_agent_api_base_url.sql` (`992` bytes LF no Git, SHA-256 `3effbdda5080890f347283272dba05892bd53c1d61d26bcdcefb8e6bf6333a3f`).
 - **Alteração:** adiciona coluna `print_agent_api_base_url text NOT NULL DEFAULT 'https://api2.kigula.dpdns.org'` em `public.platform_settings` com constraint `platform_settings_print_agent_api_base_url_check` (`^https://[^[:space:]?#@]+$`).
-- **Ordem cronológica com MVP-17.2:**
-  - Como `20261206215855_mvp17_2_fractional_pizzas.sql` já foi integrada à `main` antes desta PR, a migration `20261206180000` possui timestamp anterior e será aplicada **após** a migration de pizzas.
-  - **Procedimento oficial (sem renomear a migration):** ao promover no Supabase DEV (ou novo PROD), utilizar `supabase db push --include-all` (ou aplicar o SQL via gate operacional registrando a versão `20261206180000` em `supabase_migrations.schema_migrations`). A compatibilidade nas duas ordens foi validada em PostgreSQL 17.11 descartável (`scripts/mvp14-print-agent-pg-test.cjs` e `scripts/mvp17-2-pizza-pg-test.cjs`).
+- **Ordem cronológica com MVP-17.2:** como `20261206215855_mvp17_2_fractional_pizzas.sql` já foi integrada à `main`, aplicar `20261206180000` após ela sem renomear o arquivo (`supabase db push --include-all` ou gate operacional registrando `20261206180000` em `supabase_migrations.schema_migrations`). Compatibilidade validada em PostgreSQL 17.11 descartável (`scripts/mvp14-print-agent-pg-test.cjs`).
 
 ---
 
-## 8. Assinatura Digital, SmartScreen e Limitações
+## 8. Assinatura Digital, Limitações e Homologação Humana
 
-- **Assinatura digital:** `PedeHub-Print-Agent-Setup.exe` e `node.exe` do pacote não possuem assinatura Authenticode própria do PedeHub (`SignatureStatus: NotSigned`). Em PCs Windows de terceiros, o **Windows SmartScreen** pode exibir aviso de editor desconhecido até que um certificado de Code Signing comercial seja adotado antes da distribuição comercial ampla.
+- **Assinatura digital:** `PedeHub-Print-Agent-Setup.exe` não possui assinatura Authenticode comercial (`SignatureStatus: NotSigned`), podendo acionar o Windows SmartScreen até a adoção de certificado de Code Signing.
 - **Limitações conhecidas:**
-  - Garantia de impressão física *at-least-once* (queda de energia/rede após envio ao spooler antes do `POST /complete` pode reimprimir após expiração do lease).
-  - Impressoras USB via `windows_spooler` não garantem retorno bidirecional de falta de papel/tampa aberta pelo spooler padrão do Windows.
-  - Não emite documentos fiscais (NFC-e / SAT).
-
----
-
-## 9. Homologação Humana Pendente e Preparação para Produção
-
-- **Validado automaticamente:** build do monorepo, testes do `@saas/print-agent`, contratos `@saas/contracts`, API `PrintingService`/`PrintAgentBootstrapController`, sintaxe e persistência DPAPI PowerShell, empacotamento IExpress x64 e migration em PostgreSQL 17.11 descartável.
-- **Pendente de homologação humana em Windows:** instalação do novo Setup com bandeja em PC limpo, pareamento via Platform Admin/Merchant Web, impressão física de pedido comum, combo e pizza fracionada na POS-58, atualização sobre instalação existente preservando pareamento, reinicialização do Windows, reconexão após queda de internet e desinstalação.
-- **Produção futura:** configurar a URL pública definitiva da API de produção no **Platform Admin** do ambiente PROD e manter o domínio de bootstrap acessível para futuras migrações de endpoint, além de assinar digitalmente o `.exe` antes de distribuir a clientes comerciais.
+  - Semântica física *at-least-once*: se houver queda de energia/rede ou timeout de `POST /complete` após envio dos bytes ao spooler/impressora, o lease expirará e o trabalho poderá ser reimpresso; o agente nunca assume que uma impressão não ocorreu em caso de timeout após entrega física.
+  - Se uma impressão física travar o spooler por mais de 10–12s durante um encerramento, o fallback forçado finalizará o worker e o lease expirará normalmente no servidor.
+  - `windows_spooler` não garante retorno bidirecional de falta de papel/tampa aberta; não emite NFC-e/SAT.
+- **Testes automatizados executados:** `@saas/print-agent` (política de confiança, redirects, persistência `trusted-api-config.json`, estados operacionais, `401`/`403`, timeout explícito, `stopAndWait`, SHA-256, TCP e concorrência), `@saas/contracts`, `@saas/api`, `test-windows-installer.ps1` (AST PowerShell, DPAPI e ciclo de vida isolado de processos Windows com caminhos contendo espaços), `mvp14-print-agent-pg-test.cjs` (PostgreSQL 17.11) e CI completa (`build-and-test` + `print-agent-windows`).
+- **Homologação humana pendente:** instalação do novo Setup em Windows limpo, verificação visual dos estados na bandeja, pareamento real em DEV, impressão física na POS-58 (pedido comum, combo e pizza fracionada), atualização preservando pareamento, reinicialização, reconexão após queda de internet, reabertura pelo Menu Iniciar após Sair e desinstalação.

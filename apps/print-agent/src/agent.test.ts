@@ -121,6 +121,7 @@ test('Agente executa ciclo completo autenticado, valida SHA-256, usa simulador e
     const agent = new PedeHubPrintAgent(
       {
         apiBaseUrl: 'http://127.0.0.1:3001',
+        allowLoopbackHttp: true,
         agentToken: 'phpa_test_agent_secret_1234567890',
         stateDir: tmpDir,
       },
@@ -163,6 +164,11 @@ test('Agente atualiza a URL central sem enviar o token ao endpoint de bootstrap'
     {
       apiBaseUrl: 'https://api-old.pedehub.test',
       bootstrapApiUrl: 'https://bootstrap.pedehub.test',
+      trustedApiOrigins: [
+        'https://api-old.pedehub.test',
+        'https://bootstrap.pedehub.test',
+        'https://api-new.pedehub.test',
+      ],
       agentToken: 'phpa_test_agent_secret_1234567890',
     },
     { fetcher },
@@ -192,6 +198,7 @@ test('Agente ignora URL central insegura e continua usando a última URL válida
     {
       apiBaseUrl: 'https://api-current.pedehub.test',
       bootstrapApiUrl: 'https://bootstrap.pedehub.test',
+      trustedApiOrigins: ['https://api-current.pedehub.test', 'https://bootstrap.pedehub.test'],
       agentToken: 'phpa_test_agent_secret_1234567890',
     },
     { fetcher },
@@ -286,11 +293,23 @@ test('Dois agentes concorrentes com impressão lenta renovam lease e não duplic
   };
 
   const agentA = new PedeHubPrintAgent(
-    { apiBaseUrl: 'http://127.0.0.1:3001', agentToken: 'phpa_agent_a_secret_1234567890', leaseSeconds: 15, leaseRenewalIntervalMs: 120 },
+    {
+      apiBaseUrl: 'http://127.0.0.1:3001',
+      allowLoopbackHttp: true,
+      agentToken: 'phpa_agent_a_secret_1234567890',
+      leaseSeconds: 15,
+      leaseRenewalIntervalMs: 120,
+    },
     { transport: slowTransport, fetcher: sharedFetcher },
   );
   const agentB = new PedeHubPrintAgent(
-    { apiBaseUrl: 'http://127.0.0.1:3001', agentToken: 'phpa_agent_b_secret_1234567890', leaseSeconds: 15, leaseRenewalIntervalMs: 120 },
+    {
+      apiBaseUrl: 'http://127.0.0.1:3001',
+      allowLoopbackHttp: true,
+      agentToken: 'phpa_agent_b_secret_1234567890',
+      leaseSeconds: 15,
+      leaseRenewalIntervalMs: 120,
+    },
     { transport: slowTransport, fetcher: sharedFetcher },
   );
 
@@ -299,4 +318,195 @@ test('Dois agentes concorrentes com impressão lenta renovam lease e não duplic
   assert.equal(new Set(deliveredIds).size, 2);
   assert.equal(completedIds.length, 2);
   assert.ok(renewedIds.length >= 2);
+});
+
+test('P1.1: política de confiança bloqueia URLs não autorizadas, HTTP remoto, redirects e persiste última URL válida', async () => {
+  assert.throws(
+    () =>
+      new PedeHubPrintAgent({
+        apiBaseUrl: 'https://evil.example',
+        agentToken: 'phpa_test_agent_secret_1234567890',
+      }),
+    /Origem não autorizada/,
+  );
+
+  assert.throws(
+    () =>
+      new PedeHubPrintAgent({
+        apiBaseUrl: 'http://api2.kigula.dpdns.org',
+        allowLoopbackHttp: true,
+        agentToken: 'phpa_test_agent_secret_1234567890',
+      }),
+    /HTTPS/,
+  );
+
+  assert.throws(
+    () =>
+      new PedeHubPrintAgent({
+        apiBaseUrl: 'http://127.0.0.1:3001',
+        allowLoopbackHttp: false,
+        agentToken: 'phpa_test_agent_secret_1234567890',
+      }),
+    /HTTPS/,
+  );
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pedehub-trust-test-'));
+  try {
+    const sentTo: string[] = [];
+    const fetcherV1: any = async (url: string, init: any) => {
+      sentTo.push(url);
+      assert.equal(init?.redirect, 'manual');
+      if (url === 'https://bootstrap.pedehub.test/api/print-agent/config') {
+        return new Response(JSON.stringify({ apiBaseUrl: 'https://api-v2.pedehub.test' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+    };
+
+    const agent1 = new PedeHubPrintAgent(
+      {
+        apiBaseUrl: 'https://api2.kigula.dpdns.org',
+        bootstrapApiUrl: 'https://bootstrap.pedehub.test',
+        trustedApiOrigins: [
+          'https://api2.kigula.dpdns.org',
+          'https://bootstrap.pedehub.test',
+          'https://api-v2.pedehub.test',
+        ],
+        agentToken: 'phpa_test_agent_secret_1234567890',
+        stateDir: tmpDir,
+      },
+      { fetcher: fetcherV1 },
+    );
+
+    await agent1.runOnce();
+    assert.equal(agent1.getCurrentApiBaseUrl(), 'https://api-v2.pedehub.test');
+
+    // Simula reinicialização com bootstrap indisponível e redirect bloqueado
+    const sentAfterRestart: Array<{ url: string; auth: string | null }> = [];
+    const fetcherOfflineBootstrap: any = async (url: string, init: any) => {
+      sentAfterRestart.push({ url, auth: init?.headers?.authorization ?? null });
+      if (url === 'https://bootstrap.pedehub.test/api/print-agent/config') {
+        return new Response(null, { status: 302, headers: { location: 'https://attacker.example/steal' } });
+      }
+      return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+    };
+
+    const agent2 = new PedeHubPrintAgent(
+      {
+        apiBaseUrl: 'https://api2.kigula.dpdns.org',
+        bootstrapApiUrl: 'https://bootstrap.pedehub.test',
+        trustedApiOrigins: [
+          'https://api2.kigula.dpdns.org',
+          'https://bootstrap.pedehub.test',
+          'https://api-v2.pedehub.test',
+        ],
+        agentToken: 'phpa_test_agent_secret_1234567890',
+        stateDir: tmpDir,
+      },
+      { fetcher: fetcherOfflineBootstrap },
+    );
+
+    await agent2.runOnce();
+    assert.equal(agent2.getCurrentApiBaseUrl(), 'https://api-v2.pedehub.test');
+    assert.ok(sentAfterRestart.some((c) => c.url === 'https://api-v2.pedehub.test/api/print-agent/jobs/claim'));
+    assert.ok(sentAfterRestart.every((c) => !c.url.includes('attacker.example')));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+async function waitForStatusState(statusPath: string, expectedStateCode: string, timeoutMs = 2500): Promise<any> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(statusPath, 'utf8'));
+      if (parsed?.stateCode === expectedStateCode) {
+        return parsed;
+      }
+    } catch {
+      // aguarda criação/escrita atômica
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`Timeout aguardando stateCode=${expectedStateCode}`);
+}
+
+test('P1.3: estado operacional verdadeiro, tratamento de 401/403, timeout explícito e encerramento gracioso', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pedehub-status-test-'));
+  const statusPath = path.join(tmpDir, 'agent-status.json');
+  try {
+    let mode: 'ok' | 'timeout' | 'unauthorized' = 'unauthorized';
+    const fetcher: any = async (_url: string, init: any) => {
+      if (mode === 'unauthorized') {
+        return new Response(JSON.stringify({ message: 'Token revogado' }), { status: 401 });
+      }
+      if (mode === 'timeout') {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+          });
+        });
+      }
+      return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+    };
+
+    const noopTransport = {
+      deliver: async () => ({
+        deliveryConfirmation: 'device_handoff' as const,
+        hardwareStatusNote: 'Test OK',
+      }),
+      detectLocalPrinters: async () => [],
+    };
+
+    const agent = new PedeHubPrintAgent(
+      {
+        apiBaseUrl: 'https://api2.kigula.dpdns.org',
+        agentToken: 'phpa_test_agent_secret_1234567890',
+        requestTimeoutMs: 250,
+        pollIntervalMs: 1000,
+        stateDir: tmpDir,
+      },
+      { transport: noopTransport, fetcher },
+    );
+
+    const runPromise = agent.start();
+    try {
+      const statusAuth = await waitForStatusState(statusPath, 'invalid_pairing');
+      assert.equal(statusAuth.status, 'Pareamento inválido');
+      assert.ok(!JSON.stringify(statusAuth).includes('phpa_test_agent_secret'));
+    } finally {
+      await agent.stopAndWait(2000);
+      await runPromise;
+    }
+
+    const statusStopped = JSON.parse(await fs.readFile(statusPath, 'utf8'));
+    assert.equal(statusStopped.stateCode, 'stopping');
+
+    mode = 'timeout';
+    const agentTimeout = new PedeHubPrintAgent(
+      {
+        apiBaseUrl: 'https://api2.kigula.dpdns.org',
+        agentToken: 'phpa_test_agent_secret_1234567890',
+        requestTimeoutMs: 200,
+        pollIntervalMs: 1000,
+        stateDir: tmpDir,
+      },
+      { transport: noopTransport, fetcher },
+    );
+    const timeoutRun = agentTimeout.start();
+    try {
+      const statusTimeout = await waitForStatusState(statusPath, 'reconnecting');
+      assert.equal(statusTimeout.status, 'Reconectando');
+    } finally {
+      await agentTimeout.stopAndWait(2000);
+      await timeoutRun;
+    }
+
+    mode = 'ok';
+    await agentTimeout.runOnce();
+    const statusConnected = JSON.parse(await fs.readFile(statusPath, 'utf8'));
+    assert.equal(statusConnected.stateCode, 'connected');
+    assert.equal(statusConnected.status, 'Conectado');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,11 @@
 ﻿Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+function Get-AgentStateDirectory {
+  param([Parameter(Mandatory = $true)][string]$InstallDirectory)
+  return (Join-Path $InstallDirectory 'state')
+}
+
 function Read-AgentSettings {
   param([Parameter(Mandatory = $true)][string]$Path)
 
@@ -151,25 +156,111 @@ function Register-AgentTask {
     -Force | Out-Null
 }
 
-function Stop-InstalledAgentProcesses {
+function Get-InstalledAgentProcesses {
   param([Parameter(Mandatory = $true)][string]$InstallDirectory)
 
-  $existingTask = Get-ScheduledTask -TaskName 'PedeHubPrintAgent' -ErrorAction SilentlyContinue
-  if ($existingTask) {
-    Stop-ScheduledTask -TaskName 'PedeHubPrintAgent' -ErrorAction SilentlyContinue
-  }
+  $expectedNodePath = [System.IO.Path]::GetFullPath((Join-Path $InstallDirectory 'node.exe'))
+  $expectedRunnerPath = [System.IO.Path]::GetFullPath((Join-Path $InstallDirectory 'Run-Agent.ps1'))
+  $stateDir = Get-AgentStateDirectory -InstallDirectory $InstallDirectory
+  $trackedPids = New-Object 'System.Collections.Generic.HashSet[int]'
 
-  $normalizedDir = $InstallDirectory.TrimEnd('\')
-  $processes = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-    ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($normalizedDir, [System.StringComparison]::OrdinalIgnoreCase)) -or
-    ($_.Name -match '^powershell' -and $_.CommandLine -and $_.CommandLine.IndexOf($normalizedDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
-  }
-
-  foreach ($proc in $processes) {
-    if ($proc.ProcessId -ne $PID) {
-      Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+  foreach ($pidFileName in @('worker.pid', 'tray.pid')) {
+    $pidPath = Join-Path $stateDir $pidFileName
+    if (Test-Path -LiteralPath $pidPath) {
+      try {
+        $data = Get-Content -LiteralPath $pidPath -Raw | ConvertFrom-Json
+        if ($data -and $data.pid) {
+          [void]$trackedPids.Add([int]$data.pid)
+        }
+      } catch {
+        # ignore malformed pid file
+      }
     }
   }
 
-  Start-Sleep -Milliseconds 500
+  $matched = @()
+  $allProcs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+  foreach ($proc in $allProcs) {
+    if ([int]$proc.ProcessId -eq $PID) { continue }
+
+    $isNodeMatch = $false
+    if ($proc.ExecutablePath) {
+      try {
+        $procExe = [System.IO.Path]::GetFullPath($proc.ExecutablePath)
+        if ($procExe.Equals($expectedNodePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+          $isNodeMatch = $true
+        }
+      } catch {
+        # ignore invalid path
+      }
+    }
+
+    $isTrayMatch = $false
+    if ($proc.Name -match '^powershell(\.exe)?$' -and $proc.CommandLine) {
+      if ($proc.CommandLine.IndexOf($expectedRunnerPath, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $isTrayMatch = $true
+      }
+    }
+
+    if ($isNodeMatch -or $isTrayMatch) {
+      $matched += [pscustomobject]@{
+        ProcessId = [int]$proc.ProcessId
+        Kind = if ($isNodeMatch) { 'worker' } else { 'tray' }
+        Tracked = $trackedPids.Contains([int]$proc.ProcessId)
+      }
+    }
+  }
+
+  return $matched
+}
+
+function Stop-InstalledAgentProcesses {
+  param(
+    [Parameter(Mandatory = $true)][string]$InstallDirectory,
+    [int]$GracefulTimeoutSeconds = 12,
+    [switch]$SkipScheduledTask
+  )
+
+  $stateDir = Get-AgentStateDirectory -InstallDirectory $InstallDirectory
+  New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+  $stopSignalPath = Join-Path $stateDir 'stop.signal'
+
+  # Sinaliza encerramento gracioso para o worker Node.js antes de qualquer terminação
+  [System.IO.File]::WriteAllText($stopSignalPath, (Get-Date -Format 'o'), [System.Text.UTF8Encoding]::new($false))
+
+  $deadline = (Get-Date).AddSeconds([Math]::Max(1, $GracefulTimeoutSeconds))
+  while ((Get-Date) -lt $deadline) {
+    $workers = @(Get-InstalledAgentProcesses -InstallDirectory $InstallDirectory | Where-Object { $_.Kind -eq 'worker' })
+    if ($workers.Count -eq 0) {
+      break
+    }
+    Start-Sleep -Milliseconds 250
+  }
+
+  if (-not $SkipScheduledTask) {
+    $existingTask = Get-ScheduledTask -TaskName 'PedeHubPrintAgent' -ErrorAction SilentlyContinue
+    if ($existingTask) {
+      Stop-ScheduledTask -TaskName 'PedeHubPrintAgent' -ErrorAction SilentlyContinue
+    }
+  }
+
+  # Fallback forçado apenas para processos do agente que não encerraram no prazo gracioso
+  $remaining = @(Get-InstalledAgentProcesses -InstallDirectory $InstallDirectory)
+  foreach ($proc in $remaining) {
+    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+  }
+
+  # Aguarda confirmação de saída para liberar bloqueios de arquivo antes de atualizar/reiniciar
+  $exitDeadline = (Get-Date).AddSeconds(5)
+  while ((Get-Date) -lt $exitDeadline) {
+    $stillRunning = @(Get-InstalledAgentProcesses -InstallDirectory $InstallDirectory)
+    if ($stillRunning.Count -eq 0) {
+      break
+    }
+    Start-Sleep -Milliseconds 200
+  }
+
+  Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $stateDir 'worker.pid') -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath (Join-Path $stateDir 'tray.pid') -Force -ErrorAction SilentlyContinue
 }

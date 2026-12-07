@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'AgentConfig.ps1')
 
@@ -13,10 +13,14 @@ try {
 
   Save-AgentSettings -Path $settingsPath -Settings $settings
 
+  Stop-InstalledAgentProcesses -InstallDirectory $PSScriptRoot -GracefulTimeoutSeconds 12
   $existingTask = Get-ScheduledTask -TaskName 'PedeHubPrintAgent' -ErrorAction SilentlyContinue
   if ($existingTask) {
-    Stop-ScheduledTask -TaskName 'PedeHubPrintAgent' -ErrorAction SilentlyContinue
     Start-ScheduledTask -TaskName 'PedeHubPrintAgent'
+  } else {
+    Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') `
+      -ArgumentList ('-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $PSScriptRoot 'Run-Agent.ps1')) `
+      -WorkingDirectory $PSScriptRoot
   }
 
   [System.Windows.Forms.MessageBox]::Show(
