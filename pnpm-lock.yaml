@@ -445,6 +445,9 @@ importers:
       '@saas/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@saas/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
       '@saas/utils':
         specifier: workspace:*
         version: link:../../packages/utils

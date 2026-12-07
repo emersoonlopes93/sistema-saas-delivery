@@ -368,11 +368,22 @@ async function main() {
       { name: 'sb-127-auth-token', value: encodedSession, domain: '127.0.0.1', path: '/' },
       { name: 'sb-zuysaglsyixtxszmrlex-auth-token', value: encodedSession, domain: '127.0.0.1', path: '/' },
     ]);
+    // Compile the protected route with the real fixture session during readiness.
+    // Browser action and assertion timeouts remain unchanged.
+    await waitReady(async () => (await fetch(`${mwOrigin}/catalog/pizzas`, { redirect: 'manual', headers: { cookie: `sb-127-auth-token=${encodedSession}` } })).status === 200, () => `MW pizzas (${mwLogs.slice(-400)})`, 90000);
 
     const mwPage = await mwCtx.newPage();
     mwPage.on('console', (m) => { if (m.type() === 'error') console.error('[MW console]', m.text()); });
     mwPage.on('pageerror', (e) => console.error('[MW pageerror]', e.message));
     await attachProxyRouting(mwPage, mwOrigin);
+    if (process.argv.includes('--pizza-only')) {
+      const pizzaSfOrigin=`http://127.0.0.1:${PORT_SF}`;
+      const pizzaSfPage=await browser.newPage({viewport:{width:390,height:844}});
+      pizzaSfPage.on('pageerror',(err)=>console.error('[PIZZA pageerror]',err.message));
+      await attachProxyRouting(pizzaSfPage,pizzaSfOrigin);
+      await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage:pizzaSfPage,mwOrigin,sfOrigin:pizzaSfOrigin,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql});
+      return;
+    }
     mwPage.on('response', (res) => {
       if (res.status() >= 400) console.error('[E2E mwPage HTTP]', res.status(), res.url());
     });
@@ -921,6 +932,7 @@ async function main() {
     const orderEventsCount = Number(psql(`SELECT count(*) FROM public.conversion_events WHERE tenant_id = '${T}' AND store_id = '${S1}' AND event_type = 'order_confirmed';`).trim());
     assert.equal(orderEventsCount, 2, `Expected 2 order_confirmed events, got ${orderEventsCount}`);
 
+    await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin:`http://127.0.0.1:${PORT_SF}`,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql});
     console.log(`MVP17_PLAYWRIGHT_E2E_PASS orders=2 attributed_items=${attrCount}`);
   } finally {
     if (browser) await browser.close().catch(() => {});

@@ -244,13 +244,13 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .eq('id', productId)
       .maybeSingle();
     if (error) this.fail(error);
-    if (data?.product_kind === 'combo') {
+    if (data?.product_kind && data.product_kind !== 'simple') {
       throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
     }
   }
   async updateProduct(tenantId: string, storeId: string, id: string, value: { name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number; expectedUpdatedAt?: string }) {
     const current = await this.get('catalog_products', tenantId, id);
-    if (current.product_kind === 'combo') {
+    if (current.product_kind && current.product_kind !== 'simple') {
       throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
     }
     if (current.status === 'archived') {
@@ -304,7 +304,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     value: { id?: string; name: string; sku?: string | null; price_cents: number; active: boolean; position: number },
   ) {
     const product = await this.get('catalog_products', tenantId, productId);
-    if (product.product_kind === 'combo') {
+    if (product.product_kind && product.product_kind !== 'simple') {
       throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
     }
     const normalizedSku = this.normalizeCatalogCode(value.sku);
@@ -566,9 +566,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     await this.assertSimpleProduct(tenantId, productId);
     return this.uploadProductImageInternal(tenantId, productId, file);
   }
-  async uploadComboImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {
+  async uploadComboImage(tenantId: string, productId: string, file?: { buffer: Buffer; originalname: string; mimetype: string }, kind: 'combo'|'pizza' = 'combo') {
     const product = await this.get('catalog_products', tenantId, productId);
-    if (product.product_kind !== 'combo') {
+    if (product.product_kind !== kind) {
       throw new UnprocessableEntityException('Este item não é um combo.');
     }
     return this.uploadProductImageInternal(tenantId, productId, file);
@@ -598,9 +598,9 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     await this.assertSimpleProduct(tenantId, productId);
     return this.removeProductImageInternal(tenantId, productId);
   }
-  async removeComboImage(tenantId: string, productId: string) {
+  async removeComboImage(tenantId: string, productId: string, kind: 'combo'|'pizza' = 'combo') {
     const product = await this.get('catalog_products', tenantId, productId);
-    if (product.product_kind !== 'combo') {
+    if (product.product_kind !== kind) {
       throw new UnprocessableEntityException('Este item não é um combo.');
     }
     return this.removeProductImageInternal(tenantId, productId);
@@ -652,7 +652,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   }
   async price(tenantId: string, storeId: string, productId: string, variantId: string, selections: Selection[]) {
     const product = await this.get('catalog_products', tenantId, productId);
-    if (product.product_kind === 'combo') {
+    if (product.product_kind && product.product_kind !== 'simple') {
       throw new UnprocessableEntityException('Este item é um combo. Use a cotação de combos.');
     }
     if (product.status !== 'active') throw new BadRequestException('Produto indisponível');

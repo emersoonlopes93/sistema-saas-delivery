@@ -25,7 +25,7 @@ export interface QueuedConversionEvent {
   showcaseId?: string;
   productId?: string;
   variantId?: string;
-  itemKind?: 'simple' | 'combo';
+  itemKind?: 'simple' | 'combo' | 'pizza';
 }
 
 interface PendingPayload {
@@ -171,7 +171,7 @@ export interface CheckoutAcceptedItemInput {
   lineIndex: number;
   productId: string;
   variantId?: string;
-  itemKind: 'simple' | 'combo';
+  itemKind: 'simple' | 'combo' | 'pizza';
   sourceKind: 'manual_rule' | 'co_purchase';
   ruleId?: string | null;
   placement: 'product_detail' | 'post_add' | 'cart';

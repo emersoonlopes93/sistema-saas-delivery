@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { checkoutComboItemSchema } from './combos.js';
+import { checkoutPizzaItemSchema } from './pizzas.js';
 import { checkoutConversionContextSchema } from './conversion.js';
 
 const uuid = z.string().uuid();
@@ -208,7 +209,7 @@ export const checkoutSimpleItemSchema = z.object({
   selections: z.array(z.object({ optionId: uuid, quantity: z.number().int().min(1).max(100) }).strict()).max(100),
 }).strict();
 
-export const checkoutItemInputSchema = z.union([checkoutSimpleItemSchema, checkoutComboItemSchema]);
+export const checkoutItemInputSchema = z.union([checkoutSimpleItemSchema, checkoutComboItemSchema, checkoutPizzaItemSchema]);
 export type CheckoutItemInput = z.infer<typeof checkoutItemInputSchema>;
 
 export const checkoutInputSchema = z.object({
@@ -466,7 +467,7 @@ export interface PublicOrderTrackingItem {
   variant_name: string;
   quantity: number;
   total_cents: number;
-  item_kind?: 'simple' | 'combo';
+  item_kind?: 'simple' | 'combo' | 'pizza';
   combo_version?: number | null;
   combo_components?: Array<{
     group_name: string;

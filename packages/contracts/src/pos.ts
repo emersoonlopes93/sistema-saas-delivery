@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { paymentMethodSchema, paymentStatusSchema } from './payments.js';
+import { checkoutPizzaItemSchema } from './pizzas.js';
 
 const uuid = z.string().uuid();
 const cents = z.number().int().min(0).max(100_000_000);
@@ -12,7 +13,7 @@ export const posSelectionSchema = z
   .strict();
 export type PosSelectionInput = z.infer<typeof posSelectionSchema>;
 
-export const posItemInputSchema = z
+export const posSimpleItemInputSchema = z
   .object({
     productId: uuid,
     variantId: uuid,
@@ -22,6 +23,7 @@ export const posItemInputSchema = z
   })
   .strict();
 export type PosItemInput = z.infer<typeof posItemInputSchema>;
+export const posItemInputSchema = z.union([posSimpleItemInputSchema, checkoutPizzaItemSchema]);
 
 export const posQuoteInputSchema = z
   .object({
@@ -131,6 +133,7 @@ export interface PosCatalogCategory {
 }
 
 export interface PosCatalogResponse {
+  pizzas?: import('./pizzas.js').PizzaPublicDetail[];
   categories: PosCatalogCategory[];
   products: PosCatalogProduct[];
   storeOrderSettings: {

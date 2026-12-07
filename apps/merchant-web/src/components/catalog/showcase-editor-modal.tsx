@@ -16,7 +16,7 @@ import {
 interface CatalogCandidate {
   id: string;
   name: string;
-  kind: 'simple' | 'combo';
+  kind: 'simple' | 'combo' | 'pizza';
 }
 
 interface LabelOption {
@@ -97,12 +97,14 @@ export function ShowcaseEditorModal({
       apiClient<{ items: { productId: string; name: string }[] }>('/catalog/combos?limit=100'),
       apiClient<{ items: LabelOption[] }>('/catalog/labels?activeOnly=true'),
       showcaseId ? apiClient<any>(`/catalog/showcases/${showcaseId}`) : Promise.resolve(null),
+      apiClient<{items:Array<{product_id:string;status:string;product:{name:string}}>}>('/catalog/pizzas'),
     ])
-      .then(([prods, combos, lbls, detail]) => {
+      .then(([prods, combos, lbls, detail, pizzas]) => {
         if (seq !== reqSeq.current || !guardRef.current.isOperationActive(op)) return;
         const merged: CatalogCandidate[] = [
           ...(prods.items ?? []).map((p) => ({ id: p.id, name: p.name, kind: 'simple' as const })),
           ...(combos.items ?? []).map((c) => ({ id: c.productId, name: `${c.name} (Combo)`, kind: 'combo' as const })),
+          ...(pizzas.items??[]).filter((p)=>p.status==='published').map((p)=>({id:p.product_id,name:`${p.product.name} (Pizza)`,kind:'pizza' as const})),
         ];
         setCandidates(merged);
         setLabels(lbls.items ?? []);
@@ -288,7 +290,7 @@ export function ShowcaseEditorModal({
             <div className="space-y-3 rounded-xl border border-border p-4">
               <div>
                 <p className="text-sm font-semibold">Itens da vitrine (referência sem duplicar produtos)</p>
-                <p className="text-xs text-muted-foreground">Selecione produtos simples ou combos publicados ({productIds.length}/{maxItems}).</p>
+                <p className="text-xs text-muted-foreground">Selecione produtos, combos ou pizzas publicados ({productIds.length}/{maxItems}).</p>
               </div>
               <div className="flex gap-2">
                 <select className={selectClass} aria-label="Adicionar item na vitrine" value={pickerId} onChange={(e) => setPickerId(e.target.value)}>

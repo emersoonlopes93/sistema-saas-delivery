@@ -1,5 +1,7 @@
 # Gate Permanente de Migrations e Procedimento Operacional
 
+> **06/12/2026 — regra vigente após INFRA-DEV-01 e MVP-17.1.2:** Self-Hosted é o DEV oficial; Cloud está preservado para recuperação. Para promoção de pizzas, utilizar explicitamente `--target=self-hosted-dev`, após backup lógico com restauração testada e autorização específica. `--target=dev` continua tecnicamente apontando ao Cloud e não deve ser usado como substituto do alvo oficial. Os registros anteriores abaixo são históricos. Merge, migration, deploy, configuração remota e ativação financeira exigem autorizações independentes. A migration de pizzas e a migration paralela de impressão continuam locais nesta entrega; ver [relatório](MVP17_2_PIZZAS_FRACIONADAS.md).
+
 > **05/12/2026 — INFRA-DEV-01:** novo alvo independente `--target=self-hosted-dev`, consultado por SSH com chave e hosts conhecidos obrigatórios, hostname/container DEV fixados e transação somente leitura. Validado **57/57** no ensaio. `--target=dev` continua apontando ao Cloud oficial; não foi redirecionado. Nenhuma migration foi reaplicada sobre o schema restaurado. [Relatório de restauração e gates pendentes](INFRA_DEV_01_SELF_HOSTED.md).
 
 ### Auditoria explícita do Self-Hosted DEV

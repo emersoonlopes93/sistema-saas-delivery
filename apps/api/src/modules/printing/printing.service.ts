@@ -1,3 +1,4 @@
+import { pizzaHistoricalDescription } from '@saas/contracts';
 import {
   BadRequestException,
   ConflictException,
@@ -615,7 +616,8 @@ export class PrintingService {
           item.item_kind === 'combo' ? parseComboCompositionSnapshot(item.composition_snapshot) : null;
         return {
           productName: String(item.product_name),
-          variantName: item.variant_name ?? null,
+          ...(item.item_kind==='pizza'?{itemKind:'pizza' as const}:{}),
+          variantName: item.item_kind==='pizza'?pizzaHistoricalDescription(item.composition_snapshot):item.variant_name ?? null,
           quantity: Number(item.quantity ?? 1),
           unitPriceCents: Number(item.unit_price_cents ?? 0),
           totalPriceCents: Number(item.total_cents ?? item.total_price_cents ?? 0),

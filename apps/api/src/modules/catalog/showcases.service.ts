@@ -1,12 +1,13 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException, UnprocessableEntityException, Optional, Inject } from '@nestjs/common';
 import type { ShowcaseInput } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CommercialActor, CommercialScopeService } from './commercial-scope.js';
 import { LabelsService, type ProductLabelView } from './labels.service.js';
+import { PizzasService } from './pizzas.service.js';
 
 interface EligibleEntry {
   id: string;
-  productKind: 'simple' | 'combo';
+  productKind: 'simple' | 'combo' | 'pizza';
   name: string;
   description: string | null;
   categoryId: string;
@@ -22,7 +23,7 @@ interface EligibleEntry {
 
 export interface ShowcaseItemView {
   id: string;
-  productKind: 'simple' | 'combo';
+  productKind: 'simple' | 'combo' | 'pizza';
   name: string;
   description: string | null;
   categoryId: string;
@@ -52,6 +53,7 @@ export class ShowcasesService {
     private readonly supabase: SupabaseService,
     private readonly scope: CommercialScopeService,
     private readonly labels: LabelsService,
+    @Optional() @Inject(PizzasService) private readonly pizzas?: PizzasService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -370,6 +372,17 @@ export class ShowcasesService {
       }
     }
 
+    const pizzas=await this.pizzas?.publicMenu(tenantId,storeId)??[];
+    if(pizzas.length){
+      const products=await this.db.from('catalog_products').select('id,image_path,created_at').eq('tenant_id',tenantId).in('id',pizzas.map((p)=>p.id));
+      if(products.error)throw new InternalServerErrorException('Não foi possível carregar pizzas da vitrine.');
+      const byId=new Map<string,any>((products.data??[]).map((p:any)=>[p.id,p]));
+      for(const pizza of pizzas){const product=byId.get(pizza.id);if(!product)continue;
+        eligibleMap.set(pizza.id,{id:pizza.id,productKind:'pizza',name:pizza.name,description:pizza.description,categoryId:pizza.categoryId,
+          imagePath:product.image_path??null,createdAt:product.created_at,minPriceCents:pizza.minPriceCents,priceFrom:pizza.priceFrom??true,
+          originalPriceCents:null,hasRealOffer:false,savingsCents:0,comboVersion:null});
+      }
+    }
     // Itens manuais e etiquetas das vitrines
     const manualShowcaseIds = showcaseRows.filter((s) => ['manual', 'featured', 'recommended', 'custom'].includes(s.kind)).map((s) => s.id);
     const showcaseLabelIds = [...new Set(showcaseRows.map((s) => s.label_id).filter(Boolean))];

@@ -1,6 +1,15 @@
 * {
   box-sizing: border-box;
 }
+.pizza-dialog { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+.pizza-dialog::backdrop { background: rgb(0 0 0 / 50%); }
+.pizza-configurator label { display: grid; gap: 6px; }
+.pizza-configurator select, .pizza-configurator textarea, .pizza-configurator input {
+  max-width: 100%; width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); background: var(--card);
+}
+.pizza-configurator button[type=submit] { padding: 12px; border: 0; border-radius: 10px; background: var(--accent); color: white; }
+.pizza-configurator button:disabled { opacity: .55; }
 html {
   scroll-behavior: smooth;
 }

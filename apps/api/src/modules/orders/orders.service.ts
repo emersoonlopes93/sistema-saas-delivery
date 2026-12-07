@@ -1,3 +1,4 @@
+import { pizzaHistoricalDescription } from '@saas/contracts';
 import {
   BadRequestException,
   ConflictException,
@@ -43,6 +44,7 @@ import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { CombosService } from '../catalog/combos.service.js';
+import { PizzasService } from '../catalog/pizzas.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
 import { ConversionService } from '../conversion/conversion.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
@@ -210,6 +212,7 @@ export class OrdersService {
     @Optional() @Inject(PrintingService) private readonly printing?: PrintingService,
     @Optional() @Inject(CombosService) private readonly combos?: CombosService,
     @Optional() @Inject(ConversionService) private readonly conversion?: ConversionService,
+    @Optional() @Inject(PizzasService) private readonly pizzas?: PizzasService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
 
@@ -453,6 +456,16 @@ export class OrdersService {
 
       snapshots = [] as any[];
       for (const item of input.items) {
+        if ('itemKind' in item && item.itemKind === 'pizza') {
+          if (!this.pizzas) throw new ServiceUnavailableException('Pizzas indisponíveis no momento.');
+          const resolved = await this.pizzas.quote(tenant.id, store.id, item.productId, item.pizza);
+          if (item.variantId !== resolved.variantId) throw new BadRequestException('Tamanho de pizza inválido.');
+          snapshots.push({ itemKind: 'pizza', productId: item.productId, productName: resolved.pizzaName,
+            variantId: resolved.variantId, variantName: resolved.sizeName, quantity: item.quantity,
+            unitPriceCents: resolved.baseCents, extrasCents: resolved.extrasCents,
+            totalCents: resolved.unitTotalCents * item.quantity, notes: item.notes, modifiers: [], pizza: item.pizza });
+          continue;
+        }
         if ('itemKind' in item && item.itemKind === 'combo') {
           if (!this.combos) {
             throw new ServiceUnavailableException('Combos indisponíveis no momento.');
@@ -658,6 +671,7 @@ export class OrdersService {
       throw new ServiceUnavailableException('O checkout desta loja ainda não foi configurado.');
     }
     if (
+      /^pizza_.*(changed|unavailable)/.test(error?.message??'') ||
       error?.message?.includes('combo_price_changed') ||
       error?.message?.includes('combo_version_changed') ||
       error?.message?.includes('combo_unavailable') ||
@@ -799,7 +813,8 @@ export class OrdersService {
         item.item_kind === 'combo' ? parseComboCompositionSnapshot(item.composition_snapshot) : null;
       return {
         product_name: String(item.product_name),
-        variant_name: String(item.variant_name),
+        variant_name: item.item_kind==='pizza'?pizzaHistoricalDescription(item.composition_snapshot):String(item.variant_name),
+        ...(item.item_kind==='pizza'?{item_kind:'pizza' as const}:{}),
         quantity: Number(item.quantity),
         total_cents: Number(item.total_cents),
         ...(parsedCombo

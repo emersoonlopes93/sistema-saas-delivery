@@ -39,12 +39,13 @@ O servidor lê preço e regras persistidos, exige categoria/produto/variação a
 
 ---
 
-## 3. CARDÁPIO E PRODUTOS (FUTURO MVP)
+## 3. CARDÁPIO E PRODUTOS
 
 - **[RN-020] Precificação de Pizzas (Dois ou Mais Sabores):**
   - A loja pode configurar a regra de cálculo para pizzas divididas:
     - **Maior Preço (Padrão de mercado):** O valor da pizza meio a meio é igual ao sabor mais caro.
     - **Média Aritmética:** O valor é a média proporcional dos sabores.
+  - MVP-17.2: divisões comerciais de 1 a 4 partes iguais, sabores repetidos agregados em frações reduzidas; fatias físicas são informativas. Cálculo em centavos inteiros, arredondado half-up uma única vez na média; complementos cobrados uma vez na pizza inteira. Implementação e estado de promoção em [MVP17_2_PIZZAS_FRACIONADAS.md](MVP17_2_PIZZAS_FRACIONADAS.md).
 - **[RN-021] Grupos de Opcionais:**
   - Cada grupo de opcionais define `min_quantity` e `max_quantity`.
   - Se `min_quantity > 0`, a seleção torna-se obrigatória para adicionar o item ao carrinho.

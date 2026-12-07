@@ -6,8 +6,8 @@ Este arquivo define as regras operacionais permanentes para agentes e colaborado
 
 ## 1. Papéis e Responsabilidades
 
-- **Codex (executor principal):** responsável pela implementação de código, migrations, testes automatizados, validações em PostgreSQL descartável, homologação E2E, builds e correções técnicas.
-- **ChatGPT (apoio estratégico):** auxilia no planejamento, revisão arquitetural, auditoria documental, definição de threat models e correções simples.
+- **Antigravity (executor principal definido pelo proprietário):** responsável pela implementação, migrations, testes, PostgreSQL descartável, E2E, builds e correções técnicas; a autorização específica de uma tarefa pode designar outro agente de implementação.
+- **ChatGPT (arquitetura e revisão independente):** auxilia no planejamento, revisão arquitetural, auditoria documental e threat models.
 - **Responsável humano:** autoriza explicitamente merge na `main`, aplicação de migrations em bancos remotos, deploys, alterações de segredos/variáveis de ambiente e ativação comercial de integrações financeiras.
 
 ---
@@ -21,7 +21,7 @@ Este arquivo define as regras operacionais permanentes para agentes e colaborado
    - Agrupar correções e entregas relacionadas em commits coerentes antes do `git push`, evitando múltiplos pushes incrementais que consomem a cota de Preview Deployments da Vercel.
 3. **Build e testes locais obrigatórios antes do push:**
    - Executar `pnpm.cmd install --frozen-lockfile`, `pnpm.cmd -r run build`, `pnpm.cmd test`, `node scripts/check-env-docs.cjs` e `git diff --check`.
-   - Para mudanças de banco/SQL/RPC, validar obrigatoriamente em instância **PostgreSQL 17.11 descartável via Docker** antes de propor aplicação no Supabase Cloud DEV.
+   - Para mudanças de banco/SQL/RPC, validar obrigatoriamente em instância **PostgreSQL 17.11 descartável via Docker** antes de propor aplicação no Supabase Self-Hosted DEV. O Cloud é preservado exclusivamente para recuperação.
 4. **Atualização documental ao fim de cada incremento:**
    - Atualizar [STATUS_DO_PROJETO.md](STATUS_DO_PROJETO.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/MATRIZ_FUNCIONALIDADES.md](docs/MATRIZ_FUNCIONALIDADES.md) e, quando aplicável, [docs/AMBIENTE_E_VARIAVEIS.md](docs/AMBIENTE_E_VARIAVEIS.md) antes de encerrar a entrega.
    - Nunca confundir **código implementado** com **banco implantado**, **aplicação publicada**, **homologação externa** ou **ativação comercial**.
@@ -32,11 +32,12 @@ Este arquivo define as regras operacionais permanentes para agentes e colaborado
 
 ## 3. Gates Independentes e Restrições de Segurança
 
-Existem **quatro gates independentes** que nunca devem ser misturados em uma mesma ação automática:
+Existem **cinco gates independentes** que nunca devem ser misturados em uma mesma ação automática:
 1. **Merge na `main`** (exige CI verde + revisão).
-2. **Migration no Supabase Cloud DEV (`zuysaglsyixtxszmrlex`)** (exige backup lógico testado por restauração + pré-check via `scripts/migration-gate.cjs` + autorização explícita).
+2. **Migration no Supabase Self-Hosted DEV (`supabase-dev.kigula.dpdns.org`)** (exige backup lógico testado por restauração + pré-check via `scripts/migration-gate.cjs --target=self-hosted-dev` + autorização explícita). Não aplicar migrations no Cloud de recuperação.
 3. **Deploy (Dokploy / Vercel)** (exige validação das variáveis de ambiente e build).
-4. **Ativação comercial / financeira** (flags como `NINE9FOOD_FINANCIAL_API_ENABLED`, `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED`, `NINE9FOOD_FINANCIAL_WORKER_ENABLED`, `INTEGRATIONS_WORKER_ENABLED`, Pix online, split `application_fee`, cobrança automática SaaS).
+4. **Alterações remotas de configuração ou credenciais** (exigem autorização específica).
+5. **Ativação comercial / financeira** (flags como `NINE9FOOD_FINANCIAL_API_ENABLED`, `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED`, `NINE9FOOD_FINANCIAL_WORKER_ENABLED`, `INTEGRATIONS_WORKER_ENABLED`, Pix online, split `application_fee`, cobrança automática SaaS).
 
 ### Proibições absolutas sem autorização explícita
 - Alterar ou aplicar migrations em bancos remotos (Supabase Cloud DEV, Supabase self-hosted ou produção).

@@ -29,6 +29,7 @@ import { MarketingService } from '../marketing/marketing.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OrdersService } from '../orders/orders.service.js';
 import { PrintingService } from '../printing/printing.service.js';
+import { PizzasService } from '../catalog/pizzas.service.js';
 
 function fingerprint(value: unknown): string {
   const normalize = (input: any): any =>
@@ -56,6 +57,7 @@ export class PosService {
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
     @Optional() @Inject(NotificationsService) private readonly notifications?: NotificationsService,
     @Optional() @Inject(PrintingService) private readonly printing?: PrintingService,
+    @Optional() @Inject(PizzasService) private readonly pizzas?: PizzasService,
   ) {}
 
   private get db() {
@@ -63,6 +65,7 @@ export class PosService {
   }
 
   async getCatalog(tenantId: string, storeId: string): Promise<PosCatalogResponse> {
+    const pizzas = await this.pizzas?.publicMenu(tenantId,storeId) ?? [];
     const [categoriesRes, settingsRes, cashState] = await Promise.all([
       this.db
         .from('catalog_categories')
@@ -96,6 +99,7 @@ export class PosService {
       return {
         categories: [],
         products: [],
+        pizzas,
         storeOrderSettings: {
           pickupEnabled: settingsRes.data?.pickup_enabled ?? true,
           cashEnabled: settingsRes.data?.cash_enabled ?? true,
@@ -110,9 +114,9 @@ export class PosService {
             }
           : null,
         capabilities: {
-          fractionalPizzaEnabled: false,
+          fractionalPizzaEnabled: pizzas.length > 0,
           fractionalPizzaLimitationNote:
-            'Pizzas com múltiplos sabores fracionados (regra de maior preço ou média proporcional entre produtos distintos) exigem domínio próprio de precificação no catálogo e permanecem planejadas para evolução futura; utilize grupos de complementos quando aplicável.',
+            pizzas.length ? '' : 'Nenhuma pizza publicada e disponível nesta unidade.',
         },
       };
     }
@@ -138,6 +142,7 @@ export class PosService {
       return {
         categories,
         products: [],
+        pizzas,
         storeOrderSettings: {
           pickupEnabled: settingsRes.data?.pickup_enabled ?? true,
           cashEnabled: settingsRes.data?.cash_enabled ?? true,
@@ -152,9 +157,9 @@ export class PosService {
             }
           : null,
         capabilities: {
-          fractionalPizzaEnabled: false,
+          fractionalPizzaEnabled: pizzas.length > 0,
           fractionalPizzaLimitationNote:
-            'Pizzas com múltiplos sabores fracionados (regra de maior preço ou média proporcional entre produtos distintos) exigem domínio próprio de precificação no catálogo e permanecem planejadas para evolução futura; utilize grupos de complementos quando aplicável.',
+            pizzas.length ? '' : 'Nenhuma pizza publicada e disponível nesta unidade.',
         },
       };
     }
@@ -302,6 +307,7 @@ export class PosService {
     return {
       categories,
       products,
+      pizzas,
       storeOrderSettings: {
         pickupEnabled: settingsRes.data?.pickup_enabled ?? true,
         cashEnabled: settingsRes.data?.cash_enabled ?? true,
@@ -316,9 +322,9 @@ export class PosService {
           }
         : null,
       capabilities: {
-        fractionalPizzaEnabled: false,
+        fractionalPizzaEnabled: pizzas.length > 0,
         fractionalPizzaLimitationNote:
-          'Pizzas com múltiplos sabores fracionados (regra de maior preço ou média proporcional entre produtos distintos) exigem domínio próprio de precificação no catálogo e permanecem planejadas para evolução futura; utilize grupos de complementos quando aplicável.',
+          pizzas.length ? '' : 'Nenhuma pizza publicada e disponível nesta unidade.',
       },
     };
   }
@@ -379,6 +385,8 @@ export class PosService {
       extrasCents: number;
       totalCents: number;
       notes?: string;
+      itemKind?: 'pizza';
+      pizza?: import('@saas/contracts').PizzaSelection;
       modifiers: Array<{
         groupId: string;
         groupName: string;
@@ -391,6 +399,15 @@ export class PosService {
     }> = [];
 
     for (const item of items) {
+      if ('pizza' in item) {
+        if (!this.pizzas) throw new BadRequestException('Configurador de pizzas indisponível.');
+        const resolved = await this.pizzas.quote(tenantId,storeId,item.productId,item.pizza);
+        if (item.variantId !== resolved.variantId) throw new BadRequestException('Tamanho de pizza inválido.');
+        snapshots.push({itemKind:'pizza',pizza:item.pizza,productId:item.productId,productName:resolved.pizzaName,
+          variantId:resolved.variantId,variantName:resolved.sizeName,quantity:item.quantity,notes:item.notes,
+          unitPriceCents:resolved.baseCents,extrasCents:resolved.extrasCents,totalCents:resolved.unitTotalCents*item.quantity,modifiers:[]});
+        continue;
+      }
       const product = await this.catalog.get('catalog_products', tenantId, item.productId);
       if (product.product_kind === 'combo') {
         throw new BadRequestException(
@@ -483,6 +500,7 @@ export class PosService {
     }
 
     const subtotalCents = snapshots.reduce((sum, item) => sum + item.totalCents, 0);
+    if(!Number.isSafeInteger(subtotalCents)||subtotalCents>100_000_000)throw new BadRequestException('O total do pedido excede o limite permitido.');
     return {
       snapshots,
       subtotalCents,

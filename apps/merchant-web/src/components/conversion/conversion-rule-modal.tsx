@@ -20,7 +20,7 @@ import {
 interface ProductChoice {
   id: string;
   name: string;
-  kind: 'simple' | 'combo';
+  kind: 'simple' | 'combo' | 'pizza';
 }
 interface VariantChoice {
   id: string;
@@ -85,7 +85,7 @@ export function ConversionRuleModal({
   const ensureVariants = React.useCallback(async (productId: string) => {
     if (!productId || variantsMap[productId]) return;
     const item = products.find((p) => p.id === productId);
-    if (item?.kind === 'combo') return;
+    if (item?.kind === 'combo' || item?.kind === 'pizza') return;
     try {
       const res = await apiClient<{ items: VariantChoice[] }>(`/catalog/products/${productId}/variants?limit=100`);
       setVariantsMap((prev) => ({ ...prev, [productId]: res.items ?? [] }));
@@ -120,12 +120,14 @@ export function ConversionRuleModal({
       apiClient<{ items: { id: string; name: string }[] }>('/catalog/products?limit=100'),
       apiClient<{ items: { productId: string; name: string }[] }>('/catalog/combos?limit=100'),
       apiClient<{ items: CategoryChoice[] }>('/catalog/categories?limit=100'),
+      apiClient<{items:Array<{product_id:string;status:string;product:{name:string}}>}>('/catalog/pizzas'),
     ])
-      .then(([prods, combos, cats]) => {
+      .then(([prods, combos, cats, pizzas]) => {
         if (!guardRef.current.isOperationActive(op)) return;
         const allProds: ProductChoice[] = [
           ...(prods.items ?? []).map((p) => ({ id: p.id, name: p.name, kind: 'simple' as const })),
           ...(combos.items ?? []).map((c) => ({ id: c.productId, name: `${c.name} (Combo)`, kind: 'combo' as const })),
+          ...(pizzas.items??[]).filter((p)=>p.status==='published').map((p)=>({id:p.product_id,name:`${p.product.name} (Pizza)`,kind:'pizza' as const})),
         ];
         setProducts(allProds);
         setCategories(cats.items ?? []);
