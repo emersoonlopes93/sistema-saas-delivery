@@ -3,7 +3,7 @@
 Add-Type -AssemblyName System.Windows.Forms
 
 $answer = [System.Windows.Forms.MessageBox]::Show(
-  'Deseja remover o agente de impressão deste computador?',
+  'Deseja remover o PedeHub Print Agent deste computador?',
   'Desinstalar PedeHub Print Agent',
   [System.Windows.Forms.MessageBoxButtons]::YesNo,
   [System.Windows.Forms.MessageBoxIcon]::Question
@@ -15,12 +15,14 @@ if ($answer -ne [System.Windows.Forms.DialogResult]::Yes) {
 
 $installDirectory = $PSScriptRoot
 $programsDirectory = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\PedeHub Print Agent'
+$desktopShortcutPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PedeHub Print Agent.lnk'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PedeHubPrintAgent'
 
 . (Join-Path $installDirectory 'AgentConfig.ps1')
-Stop-InstalledAgentProcesses -InstallDirectory $installDirectory
+Stop-InstalledAgentProcesses -InstallDirectory $installDirectory -GracefulTimeoutSeconds 12
 Unregister-ScheduledTask -TaskName 'PedeHubPrintAgent' -Confirm:$false -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $programsDirectory -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $desktopShortcutPath -Force -ErrorAction SilentlyContinue
 Remove-Item -Path $uninstallKey -Recurse -Force -ErrorAction SilentlyContinue
 
 $escapedInstallDirectory = $installDirectory.Replace("'", "''")
@@ -34,7 +36,7 @@ Remove-Item -LiteralPath `$PSCommandPath -Force -ErrorAction SilentlyContinue
 Set-Location $env:TEMP
 Start-Process `
   -FilePath (Join-Path $PSHOME 'powershell.exe') `
-  -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $cleanupPath) `
+  -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $cleanupPath) `
   -WorkingDirectory $env:TEMP `
   -WindowStyle Hidden
 

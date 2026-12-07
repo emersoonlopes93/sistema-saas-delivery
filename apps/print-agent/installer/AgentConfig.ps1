@@ -37,17 +37,24 @@ function Save-AgentSettings {
 function Show-AgentConfigDialog {
   param(
     $ExistingSettings,
-    [switch]$RequireToken
+    [switch]$RequireToken,
+    [switch]$ShowDesktopShortcutOption
   )
 
   $form = New-Object System.Windows.Forms.Form
-  $form.Text = 'Configurar agente de impressão PedeHub'
-  $form.Size = New-Object System.Drawing.Size(560, 290)
+  $form.Text = 'Instalar PedeHub Print Agent'
+  $form.Size = New-Object System.Drawing.Size(560, 325)
   $form.StartPosition = 'CenterScreen'
   $form.FormBorderStyle = 'FixedDialog'
   $form.MaximizeBox = $false
   $form.MinimizeBox = $false
-  $form.ShowIcon = $false
+  $icoCandidate = Join-Path $PSScriptRoot 'pedehub-printer.ico'
+  if (Test-Path -LiteralPath $icoCandidate) {
+    $form.Icon = New-Object System.Drawing.Icon($icoCandidate)
+    $form.ShowIcon = $true
+  } else {
+    $form.ShowIcon = $false
+  }
   $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
 
   $intro = New-Object System.Windows.Forms.Label
@@ -69,20 +76,28 @@ function Show-AgentConfigDialog {
   $form.Controls.Add($tokenInput)
 
   $securityNote = New-Object System.Windows.Forms.Label
-  $securityNote.Location = New-Object System.Drawing.Point(20, 148)
-  $securityNote.Size = New-Object System.Drawing.Size(500, 42)
+  $securityNote.Location = New-Object System.Drawing.Point(20, 144)
+  $securityNote.Size = New-Object System.Drawing.Size(500, 36)
   $securityNote.Text = 'A URL do serviço é gerenciada centralmente. O token fica protegido pelo Windows para esta conta; não compartilhe o token.'
   $form.Controls.Add($securityNote)
 
+  $desktopCheck = New-Object System.Windows.Forms.CheckBox
+  $desktopCheck.Location = New-Object System.Drawing.Point(20, 186)
+  $desktopCheck.Size = New-Object System.Drawing.Size(340, 24)
+  $desktopCheck.Text = 'Criar atalho na Área de Trabalho'
+  $desktopCheck.Checked = $true
+  $desktopCheck.Visible = [bool]$ShowDesktopShortcutOption
+  $form.Controls.Add($desktopCheck)
+
   $saveButton = New-Object System.Windows.Forms.Button
-  $saveButton.Location = New-Object System.Drawing.Point(320, 205)
+  $saveButton.Location = New-Object System.Drawing.Point(320, 232)
   $saveButton.Size = New-Object System.Drawing.Size(115, 32)
   $saveButton.Text = 'Salvar e instalar'
   $saveButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
   $form.Controls.Add($saveButton)
 
   $cancelButton = New-Object System.Windows.Forms.Button
-  $cancelButton.Location = New-Object System.Drawing.Point(445, 205)
+  $cancelButton.Location = New-Object System.Drawing.Point(445, 232)
   $cancelButton.Size = New-Object System.Drawing.Size(75, 32)
   $cancelButton.Text = 'Cancelar'
   $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
@@ -113,10 +128,12 @@ function Show-AgentConfigDialog {
         $ExistingSettings.protectedToken
       }
 
+      $createDesktop = [bool]$desktopCheck.Checked
       $form.Dispose()
       return [pscustomobject]@{
         apiBaseUrl = if ($ExistingSettings) { $ExistingSettings.apiBaseUrl } else { $null }
         protectedToken = $protectedToken
+        createDesktopShortcut = $createDesktop
       }
     } catch {
       [System.Windows.Forms.MessageBox]::Show(
@@ -133,10 +150,15 @@ function Register-AgentTask {
   param([Parameter(Mandatory = $true)][string]$InstallDirectory)
 
   $userId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-  $runnerPath = Join-Path $InstallDirectory 'Run-Agent.ps1'
-  $powershellPath = Join-Path $PSHOME 'powershell.exe'
-  $arguments = '-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $runnerPath
-  $action = New-ScheduledTaskAction -Execute $powershellPath -Argument $arguments -WorkingDirectory $InstallDirectory
+  $hostExe = Join-Path $InstallDirectory 'PedeHubPrintAgent.exe'
+  if (Test-Path -LiteralPath $hostExe) {
+    $action = New-ScheduledTaskAction -Execute $hostExe -Argument '--minimized' -WorkingDirectory $InstallDirectory
+  } else {
+    $runnerPath = Join-Path $InstallDirectory 'Run-Agent.ps1'
+    $powershellPath = Join-Path $PSHOME 'powershell.exe'
+    $arguments = '-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $runnerPath
+    $action = New-ScheduledTaskAction -Execute $powershellPath -Argument $arguments -WorkingDirectory $InstallDirectory
+  }
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
   $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet `
@@ -160,6 +182,7 @@ function Get-InstalledAgentProcesses {
   param([Parameter(Mandatory = $true)][string]$InstallDirectory)
 
   $expectedNodePath = [System.IO.Path]::GetFullPath((Join-Path $InstallDirectory 'node.exe'))
+  $expectedHostPath = [System.IO.Path]::GetFullPath((Join-Path $InstallDirectory 'PedeHubPrintAgent.exe'))
   $expectedRunnerPath = [System.IO.Path]::GetFullPath((Join-Path $InstallDirectory 'Run-Agent.ps1'))
   $stateDir = Get-AgentStateDirectory -InstallDirectory $InstallDirectory
   $trackedPids = New-Object 'System.Collections.Generic.HashSet[int]'
@@ -184,11 +207,14 @@ function Get-InstalledAgentProcesses {
     if ([int]$proc.ProcessId -eq $PID) { continue }
 
     $isNodeMatch = $false
+    $isHostMatch = $false
     if ($proc.ExecutablePath) {
       try {
         $procExe = [System.IO.Path]::GetFullPath($proc.ExecutablePath)
         if ($procExe.Equals($expectedNodePath, [System.StringComparison]::OrdinalIgnoreCase)) {
           $isNodeMatch = $true
+        } elseif ($procExe.Equals($expectedHostPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+          $isHostMatch = $true
         }
       } catch {
         # ignore invalid path
@@ -202,7 +228,7 @@ function Get-InstalledAgentProcesses {
       }
     }
 
-    if ($isNodeMatch -or $isTrayMatch) {
+    if ($isNodeMatch -or $isHostMatch -or $isTrayMatch) {
       $matched += [pscustomobject]@{
         ProcessId = [int]$proc.ProcessId
         Kind = if ($isNodeMatch) { 'worker' } else { 'tray' }

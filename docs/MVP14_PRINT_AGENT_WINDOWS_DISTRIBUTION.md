@@ -8,9 +8,10 @@
 
 - **Pacote do agente (`apps/print-agent`):**
   - Código TypeScript compilado para JavaScript (`cli.js`, `agent.js`, `transports.js`) sem dependências npm externas em runtime (usa apenas módulos nativos do Node.js).
+  - **Aplicativo gráfico instalado (`PedeHubPrintAgent.exe`):** executável WinForms nativo (`IMAGE_SUBSYSTEM_WINDOWS_GUI`, x64) compilado com o .NET Framework 4.x integrado ao Windows 10/11 (`apps/print-agent/win-host/PedeHubPrintAgent.cs`) e ícone próprio multi-resolução (`apps/print-agent/assets/pedehub-printer.ico`). Elimina completamente janelas CMD/PowerShell/Terminal durante a inicialização, o funcionamento na bandeja e a reabertura pelo usuário.
   - **Runtime incorporado:** Node.js oficial `v26.13.0` (`node-v26.13.0-win-x64.zip`), verificado por SHA-256 oficial (`dcc60d59a0746999f99064a01c020445d54d84228c691cdbf25b49ac3b59150a`) durante o build do instalador.
   - **Arquitetura suportada:** exclusivamente **Windows 10/11 64 bits (x64 / AMD64)**. Arquiteturas ARM64 e 32 bits não são suportadas nesta entrega.
-  - **Zero pré-requisitos para o lojista:** o estabelecimento não precisa instalar Node.js, npm, pnpm, Git, `.env` ou ferramentas de desenvolvimento.
+  - **Zero pré-requisitos para o lojista:** o estabelecimento não precisa instalar Node.js, .NET, npm, pnpm, Git, `.env` ou ferramentas de desenvolvimento.
 
 ---
 
@@ -18,7 +19,7 @@
 
 - **Tecnologia:** Windows IExpress (`%WINDIR%\System32\iexpress.exe`) gerando um instalador autoextraível `PedeHub-Print-Agent-Setup.exe` acompanhado de `LEIA-ME.txt`.
 - **Script de build:** `apps/print-agent/scripts/build-windows-installer.ps1`.
-- **Payload empacotado:** `install.cmd`, `Install-Agent.ps1`, `AgentConfig.ps1`, `Configure-Agent.ps1`, `Run-Agent.ps1`, `Uninstall-Agent.ps1`, `node.exe`, `node-license.txt`, `cli.js`, `agent.js`, `transports.js`.
+- **Payload empacotado:** `install.cmd`, `Install-Agent.ps1`, `AgentConfig.ps1`, `Configure-Agent.ps1`, `Run-Agent.ps1`, `Uninstall-Agent.ps1`, `PedeHubPrintAgent.exe`, `pedehub-printer.ico`, `node.exe`, `node-license.txt`, `cli.js`, `agent.js`, `transports.js`. *(Observação: o empacotador IExpress utiliza o ícone padrão de autoextração no `PedeHub-Print-Agent-Setup.exe`; o aplicativo instalado, atalhos, bandeja, janela principal e registro de aplicativos instalados utilizam `pedehub-printer.ico`.)*
 - **Pipeline CI:** o job `print-agent-windows` em `.github/workflows/ci.yml` executa os testes do agente, valida os scripts PowerShell e o ciclo de vida isolado (`test-windows-installer.ps1`), gera `PedeHub-Print-Agent-Setup.exe`, calcula `SHA256SUMS.txt` e publica o pacote como artefato de CI (`pedehub-print-agent-windows-x64`), evitando versionar binários grandes no histórico Git.
 
 ---
@@ -27,9 +28,14 @@
 
 - **Destino da instalação:** `%LOCALAPPDATA%\PedeHub\PrintAgent` (escopo do usuário atual, sem necessidade de privilégios de administrador).
 - **Atalhos e registro:**
-  - Menu Iniciar (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\PedeHub Print Agent`): **Iniciar agente** (permite reabrir após clicar em Sair sem refazer pareamento), **Configurar agente** e **Desinstalar agente**.
-  - Registro em `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PedeHubPrintAgent` para remoção via Configurações/Aplicativos do Windows.
-  - Tarefa agendada `PedeHubPrintAgent` (`AtLogOn`, execução oculta `-WindowStyle Hidden`, reinício automático em caso de falha).
+  - Menu Iniciar (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\PedeHub Print Agent`): **PedeHub Print Agent** (`PedeHubPrintAgent.exe`), **Configurar PedeHub Print Agent** (`PedeHubPrintAgent.exe --configure`) e **Desinstalar PedeHub Print Agent**, todos com o ícone oficial PedeHub (`pedehub-printer.ico`).
+  - Área de Trabalho: atalho **PedeHub Print Agent** (`PedeHubPrintAgent.exe`) selecionável no instalador (marcado por padrão).
+  - Registro em `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PedeHubPrintAgent` com `DisplayIcon` próprio para exibição e remoção via Configurações/Aplicativos do Windows.
+  - Tarefa agendada `PedeHubPrintAgent` (`AtLogOn`, executando `"%LOCALAPPDATA%\PedeHub\PrintAgent\PedeHubPrintAgent.exe" --minimized`, sem janela de terminal).
+- **Janela principal e bandeja (`PedeHubPrintAgent.exe`):**
+  - Instância única via `Mutex` e `NamedPipe`: abrir novamente o executável ou atalho restaura a janela da instância ativa sem duplicar workers. Fechar a janela pelo `X` apenas oculta para a bandeja; duplo clique no ícone da bandeja restaura a janela; **Sair do agente** executa encerramento gracioso e remove o ícone.
+  - Indicador visual circular no ícone da bandeja sincronizado com `state\agent-status.json`: **Verde** (`Conectado`), **Amarelo** (`Reconectando`), **Vermelho** (`Sem conexão` / `Pareamento inválido`) e **Cinza** (`Iniciando` / `Encerrando`).
+  - Exibe logo PedeHub, versão, estado real de conexão, pareamento, estabelecimento/unidade (quando retornados de forma autorizada pelo heartbeat), inicialização automática e impressoras detectadas no spooler Windows (com aviso explícito de que não comprova status físico), além de ações para **Configurar agente**, **Reiniciar agente**, **Abrir logs**, **Abrir painel PedeHub**, **Minimizar para bandeja** e **Sair do agente**.
 - **Ciclo de vida unificado e encerramento gracioso (`AgentConfig.ps1` / `Run-Agent.ps1` / `cli.ts`):**
   - Instância única de bandeja via `Mutex` (`Local\PedeHubPrintAgentTray`) e identificação precisa de processos por caminho exato do executável (`%LOCALAPPDATA%\PedeHub\PrintAgent\node.exe`) e scripts do diretório instalado, acompanhada por `state\worker.pid` e `state\tray.pid`.
   - Durante atualização, reconfiguração (`Configure-Agent.ps1`), reinício ou saída, `Stop-InstalledAgentProcesses` grava `state\stop.signal`. O worker `cli.js` interrompe novos claims imediatamente (mesmo se um `heartbeat` estiver em andamento), aguarda até 10s a conclusão de uma impressão já iniciada (`stopAndWait`) e encerra limpo. Somente se exceder o prazo gracioso (`10–12s`) ocorre fallback via `Stop-Process -Force`.

@@ -148,6 +148,10 @@ export class PedeHubPrintAgent {
   private consecutiveNetworkFailures = 0;
   private lastHeartbeatAt = 0;
   private lastSuccessAt: number | null = null;
+  private tenantName: string | null = null;
+  private storeName: string | null = null;
+  private agentName: string | null = null;
+  private printersDetected: string[] = [];
   private activeCyclePromise: Promise<void> | null = null;
   private sleepResolver: (() => void) | null = null;
 
@@ -234,6 +238,10 @@ export class PedeHubPrintAgent {
         apiBaseUrl: this.apiBaseUrl,
         consecutiveFailures: this.consecutiveNetworkFailures,
         lastSuccessAt: this.lastSuccessAt ? new Date(this.lastSuccessAt).toISOString() : null,
+        tenantName: this.tenantName,
+        storeName: this.storeName,
+        agentName: this.agentName,
+        printersDetected: this.printersDetected,
       });
     } catch {
       // Falha em disco não interrompe o spooler
@@ -347,13 +355,28 @@ export class PedeHubPrintAgent {
       return;
     }
     const printersDetected = (await this.transport.detectLocalPrinters?.()) ?? [];
-    await this.requestJson('/api/print-agent/heartbeat', 'POST', {
+    this.printersDetected = printersDetected;
+    const heartbeatRes = await this.requestJson<{
+      ok?: boolean;
+      tenantName?: string | null;
+      storeName?: string | null;
+      agentName?: string | null;
+    }>('/api/print-agent/heartbeat', 'POST', {
       hostname: os.hostname(),
       platform: process.platform,
       agentVersion: this.agentVersion,
       printersDetected,
       uptimeSeconds: Math.floor((now - this.startedAt) / 1000),
     });
+    if (typeof heartbeatRes?.tenantName === 'string' && heartbeatRes.tenantName.trim()) {
+      this.tenantName = heartbeatRes.tenantName.trim();
+    }
+    if (typeof heartbeatRes?.storeName === 'string' && heartbeatRes.storeName.trim()) {
+      this.storeName = heartbeatRes.storeName.trim();
+    }
+    if (typeof heartbeatRes?.agentName === 'string' && heartbeatRes.agentName.trim()) {
+      this.agentName = heartbeatRes.agentName.trim();
+    }
     this.lastHeartbeatAt = now;
     this.consecutiveNetworkFailures = 0;
     this.lastSuccessAt = now;

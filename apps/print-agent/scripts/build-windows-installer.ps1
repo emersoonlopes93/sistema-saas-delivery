@@ -10,6 +10,11 @@ $nodeArchiveName = "node-v$nodeVersion-win-x64.zip"
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $agentDirectory = Join-Path $repositoryRoot 'apps\print-agent'
 $installerDirectory = Join-Path $agentDirectory 'installer'
+$assetsDirectory = Join-Path $agentDirectory 'assets'
+$winHostDirectory = Join-Path $agentDirectory 'win-host'
+$iconPath = Join-Path $assetsDirectory 'pedehub-printer.ico'
+$hostSourcePath = Join-Path $winHostDirectory 'PedeHubPrintAgent.cs'
+$cscPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $buildDirectory = Join-Path $env:TEMP ('PedeHubPrintAgentBuild-' + [Guid]::NewGuid().ToString('N'))
 $payloadDirectory = Join-Path $buildDirectory 'payload'
 $nodeArchivePath = Join-Path $buildDirectory $nodeArchiveName
@@ -21,6 +26,14 @@ $buildSucceeded = $false
 
 if (-not (Test-Path -LiteralPath $iexpressPath)) {
   throw 'O IExpress do Windows não foi encontrado; não é possível gerar o instalador EXE nesta máquina.'
+}
+
+if (-not (Test-Path -LiteralPath $cscPath)) {
+  throw "Compilador .NET Framework (csc.exe) não encontrado em $cscPath."
+}
+
+if (-not (Test-Path -LiteralPath $iconPath) -or -not (Test-Path -LiteralPath $hostSourcePath)) {
+  throw 'Recursos gráficos ou código-fonte do host WinForms ausentes.'
 }
 
 if (-not (Get-Command pnpm.cmd -ErrorAction SilentlyContinue)) {
@@ -71,6 +84,15 @@ try {
   Copy-Item -LiteralPath $nodeExecutable -Destination (Join-Path $payloadDirectory 'node.exe')
   Copy-Item -LiteralPath $nodeLicense -Destination (Join-Path $payloadDirectory 'node-license.txt')
 
+  $hostOutputPath = Join-Path $payloadDirectory 'PedeHubPrintAgent.exe'
+  & $cscPath /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$iconPath" "/out:$hostOutputPath" `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Security.dll /r:System.Web.Extensions.dll /r:System.Core.dll `
+    $hostSourcePath
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $hostOutputPath)) {
+    throw "Falha ao compilar PedeHubPrintAgent.exe (código $LASTEXITCODE)."
+  }
+  Copy-Item -LiteralPath $iconPath -Destination (Join-Path $payloadDirectory 'pedehub-printer.ico')
+
   foreach ($file in @('AgentConfig.ps1', 'Install-Agent.ps1', 'Configure-Agent.ps1', 'Run-Agent.ps1', 'Uninstall-Agent.ps1')) {
     $sourcePath = Join-Path $installerDirectory $file
     $destinationPath = Join-Path $payloadDirectory $file
@@ -94,6 +116,8 @@ exit /b %errorlevel%
     'Configure-Agent.ps1',
     'Run-Agent.ps1',
     'Uninstall-Agent.ps1',
+    'PedeHubPrintAgent.exe',
+    'pedehub-printer.ico',
     'node.exe',
     'node-license.txt',
     'cli.js',
@@ -216,6 +240,8 @@ exit /b %errorlevel%
 PedeHub Print Agent
 
 INSTALADOR: PedeHub-Print-Agent-Setup.exe
+APLICATIVO INSTALADO: %LOCALAPPDATA%\PedeHub\PrintAgent\PedeHubPrintAgent.exe
+VERSÃO: 0.1.0
 SUPORTE: Windows 10/11 x64
 
 Antes de executar:
@@ -223,8 +249,14 @@ Antes de executar:
 2. No PedeHub, abra Configurações > Impressão > Agentes Locais e crie um agente para a unidade.
 3. Execute o instalador e cole o token exibido uma única vez.
 
-O agente fica nesta conta do Windows, inicia ao entrar no sistema e aparece na área de notificação do Windows. O runtime Node.js está incluído; não é necessário instalar Node ou pnpm.
-O tenant informa apenas o token. A URL é configurada centralmente no Platform Admin e atualizada pelo bootstrap estável. Use o menu da bandeja para configurar o token, reiniciar o agente, abrir logs ou sair. Para atualizar, execute uma nova versão do instalador; o pareamento atual é preservado.
+O aplicativo fica nesta conta do Windows, inicia automaticamente na bandeja do Windows sem abrir janelas de terminal e cria atalhos no Menu Iniciar (e opcionalmente na Área de Trabalho). O runtime Node.js v$nodeVersion está incluído; não é necessário instalar Node, .NET ou pnpm.
+Indicador visual na bandeja:
+- Verde: conectado à API PedeHub.
+- Amarelo: reconectando.
+- Vermelho: sem conexão ou pareamento inválido.
+- Cinza: iniciando ou encerrando.
+
+O tenant informa apenas o token. A URL é configurada centralmente no Platform Admin e atualizada pelo bootstrap estável. Para atualizar, execute uma nova versão do instalador; o pareamento e as configurações são preservados.
 
 Segurança:
 - O token é protegido pelo Windows (DPAPI) para a conta que instalou o agente.

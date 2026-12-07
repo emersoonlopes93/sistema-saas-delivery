@@ -1326,7 +1326,7 @@ export class PrintingService {
   }
 
   async heartbeatAgent(
-    agent: { id: string; tenantId: string; storeId: string },
+    agent: { id: string; tenantId: string; storeId: string; name?: string },
     input: AgentHeartbeatInput,
   ) {
     const now = new Date().toISOString();
@@ -1351,7 +1351,26 @@ export class PrintingService {
       throw new InternalServerErrorException('Falha ao registrar heartbeat do agente');
     }
 
-    return { ok: true, serverTime: now };
+    let tenantName: string | null = null;
+    let storeName: string | null = null;
+    try {
+      const [tenantRes, storeRes] = await Promise.all([
+        this.db.from('tenants').select('name').eq('id', agent.tenantId).maybeSingle(),
+        this.db.from('stores').select('name').eq('tenant_id', agent.tenantId).eq('id', agent.storeId).maybeSingle(),
+      ]);
+      if (tenantRes?.data?.name) tenantName = String(tenantRes.data.name);
+      if (storeRes?.data?.name) storeName = String(storeRes.data.name);
+    } catch {
+      // Metadados opcionais de exibição não devem interromper o heartbeat
+    }
+
+    return {
+      ok: true,
+      serverTime: now,
+      agentName: agent.name ?? null,
+      tenantName,
+      storeName,
+    };
   }
 
   async claimJobsForAgent(

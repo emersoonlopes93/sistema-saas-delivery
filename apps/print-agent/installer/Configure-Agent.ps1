@@ -1,7 +1,12 @@
 ﻿$ErrorActionPreference = 'Stop'
 
-. (Join-Path $PSScriptRoot 'AgentConfig.ps1')
+$hostExe = Join-Path $PSScriptRoot 'PedeHubPrintAgent.exe'
+if (Test-Path -LiteralPath $hostExe) {
+  Start-Process -FilePath $hostExe -ArgumentList '--configure' -WorkingDirectory $PSScriptRoot
+  return
+}
 
+. (Join-Path $PSScriptRoot 'AgentConfig.ps1')
 $settingsPath = Join-Path $PSScriptRoot 'settings.json'
 
 try {

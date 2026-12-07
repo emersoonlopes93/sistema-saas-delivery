@@ -176,7 +176,55 @@ const timer = setInterval(() => {
     throw 'settings.json deveria ser preservado após o ciclo de vida.'
   }
 
-  Write-Output 'Ciclo de vida Windows isolado (gracioso, fallback forçado, processos órfãos e preservação) validado com sucesso.'
+  # 3. Compilação do host gráfico PedeHubPrintAgent.exe (subsystem GUI = 2, sem janela de terminal) e instância única
+  $cscPath = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+  $icoPath = Join-Path $agentDirectory 'assets\pedehub-printer.ico'
+  $hostSrc = Join-Path $agentDirectory 'win-host\PedeHubPrintAgent.cs'
+  $hostExe = Join-Path $installDir 'PedeHubPrintAgent.exe'
+  & $cscPath /nologo /target:winexe /platform:x64 /optimize+ "/win32icon:$icoPath" "/out:$hostExe" `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Security.dll /r:System.Web.Extensions.dll /r:System.Core.dll `
+    $hostSrc
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $hostExe)) {
+    throw "Falha ao compilar PedeHubPrintAgent.exe no teste."
+  }
+
+  # Verifica PE Subsystem == 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI)
+  $peBytes = [System.IO.File]::ReadAllBytes($hostExe)
+  $peOffset = [BitConverter]::ToInt32($peBytes, 0x3C)
+  $subsystem = [BitConverter]::ToUInt16($peBytes, $peOffset + 0x5C)
+  if ($subsystem -ne 2) {
+    throw "PedeHubPrintAgent.exe deveria usar subsystem GUI (2), encontrado $subsystem."
+  }
+
+  Copy-Item -LiteralPath $icoPath -Destination (Join-Path $installDir 'pedehub-printer.ico') -Force
+  foreach ($f in @('cli.js', 'agent.js', 'transports.js')) {
+    $distFile = Join-Path $agentDirectory "dist\$f"
+    if (Test-Path -LiteralPath $distFile) {
+      Copy-Item -LiteralPath $distFile -Destination (Join-Path $installDir $f) -Force
+    }
+  }
+
+  $host1 = Start-Process -FilePath $hostExe -ArgumentList '--minimized' -WorkingDirectory $installDir -PassThru
+  Start-Sleep -Milliseconds 1200
+  $host2 = Start-Process -FilePath $hostExe -ArgumentList '--minimized' -WorkingDirectory $installDir -PassThru
+  $null = $host2.WaitForExit(4000)
+  $host2.Refresh()
+  if (-not $host2.HasExited) {
+    throw 'Segunda instância de PedeHubPrintAgent.exe deveria ativar a primeira e encerrar imediatamente.'
+  }
+
+  $hostsRunning = @(Get-InstalledAgentProcesses -InstallDirectory $installDir | Where-Object { $_.Kind -eq 'tray' })
+  if ($hostsRunning.Count -ne 1) {
+    throw "Esperado exatamente 1 processo host gráfico em execução, encontrado $($hostsRunning.Count)."
+  }
+
+  Stop-InstalledAgentProcesses -InstallDirectory $installDir -GracefulTimeoutSeconds 5 -SkipScheduledTask
+  $afterStop = @(Get-InstalledAgentProcesses -InstallDirectory $installDir)
+  if ($afterStop.Count -ne 0) {
+    throw "Esperado 0 processos do agente após encerramento, encontrado $($afterStop.Count)."
+  }
+
+  Write-Output 'Ciclo de vida Windows isolado (gracioso, fallback forçado, host GUI, instância única e preservação) validado com sucesso.'
 } finally {
   if ($unrelatedProc) {
     try {
