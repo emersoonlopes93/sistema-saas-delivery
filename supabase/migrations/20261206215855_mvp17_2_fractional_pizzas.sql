@@ -130,6 +130,7 @@ CREATE TABLE public.catalog_pizza_stores (
   product_id uuid NOT NULL,
   available boolean NOT NULL DEFAULT false,
   pricing_policy text NOT NULL DEFAULT 'highest' CHECK(pricing_policy IN ('highest','proportional')),
+  revision integer NOT NULL DEFAULT 1 CHECK(revision>=1),
   config jsonb NOT NULL DEFAULT '{"unavailableSizeIds":[],"unavailableFlavorIds":[],"prices":[]}' CHECK(jsonb_typeof(config)='object'),
   PRIMARY KEY(tenant_id,store_id,product_id),
   FOREIGN KEY(tenant_id,product_id) REFERENCES public.catalog_pizza_definitions(tenant_id,product_id),
@@ -139,7 +140,7 @@ CREATE TABLE public.catalog_pizza_audit (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   tenant_id uuid NOT NULL REFERENCES public.tenants(id), product_id uuid,
   actor_id uuid NOT NULL REFERENCES auth.users(id),
-  action text NOT NULL, revision integer, created_at timestamptz NOT NULL DEFAULT now()
+  action text NOT NULL, revision integer, details jsonb, created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE public.catalog_pizza_publications (
   tenant_id uuid NOT NULL,product_id uuid NOT NULL,version integer NOT NULL CHECK(version>0),
@@ -210,14 +211,30 @@ BEGIN
   END LOOP;
 END $$;
 
+-- Remove retired references; future reintroductions must not resurrect old overrides.
+CREATE FUNCTION public.pizza_reconcile_store_config(p_definition jsonb,p_config jsonb) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path='' AS $$
+  SELECT (p_config-'prices'-'unavailableSizeIds'-'unavailableFlavorIds')||jsonb_build_object(
+    'prices',COALESCE((SELECT jsonb_agg(v ORDER BY v->>'sizeId',v->>'flavorId') FROM jsonb_array_elements(COALESCE(p_config->'prices','[]')) v
+      WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(p_definition->'sizes') s CROSS JOIN LATERAL jsonb_array_elements(s->'flavors') f WHERE s->>'id'=v->>'sizeId' AND f->>'flavorId'=v->>'flavorId')),'[]'),
+    'unavailableSizeIds',COALESCE((SELECT jsonb_agg(DISTINCT v ORDER BY v) FROM jsonb_array_elements(COALESCE(p_config->'unavailableSizeIds','[]')) v
+      WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(p_definition->'sizes') s WHERE s->'id'=v)),'[]'),
+    'unavailableFlavorIds',COALESCE((SELECT jsonb_agg(DISTINCT v ORDER BY v) FROM jsonb_array_elements(COALESCE(p_config->'unavailableFlavorIds','[]')) v
+      WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(p_definition->'sizes') s CROSS JOIN LATERAL jsonb_array_elements(s->'flavors') f WHERE f->'flavorId'=v)),'[]'))
+$$;
+REVOKE ALL ON FUNCTION public.pizza_reconcile_store_config(jsonb,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+
 CREATE FUNCTION public.pizza_save_definition(p_tenant_id uuid,p_product_id uuid,p_expected_revision integer,p_definition jsonb,p_actor_id uuid,p_publish boolean DEFAULT false) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE def public.catalog_pizza_definitions%ROWTYPE; size jsonb;
+  previous_snapshot jsonb; store_row public.catalog_pizza_stores%ROWTYPE; reconciled jsonb; new_sizes jsonb; new_flavors jsonb;
 BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('pizza:'||p_tenant_id::text,0));
   SELECT * INTO def FROM public.catalog_pizza_definitions WHERE tenant_id=p_tenant_id AND product_id=p_product_id FOR UPDATE;
   IF NOT FOUND OR def.status='archived' THEN RAISE EXCEPTION 'pizza_not_found'; END IF;
   IF def.revision IS DISTINCT FROM p_expected_revision THEN RAISE EXCEPTION 'pizza_revision_changed'; END IF;
+  previous_snapshot:=def.published_snapshot;
+  p_definition:=(def.draft-'sizes')||p_definition;
   FOR size IN SELECT value FROM jsonb_array_elements(p_definition->'sizes') LOOP
     INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active)
       VALUES((size->>'variantId')::uuid,p_tenant_id,p_product_id,size->>'name',0,true) ON CONFLICT(id) DO NOTHING;
@@ -228,14 +245,28 @@ BEGIN
     CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(s.value->'modifierGroupIds','[]')) gid WHERE true ON CONFLICT DO NOTHING;
   IF p_definition ? 'name' THEN
     IF length(btrim(p_definition->>'name')) NOT BETWEEN 2 AND 120 THEN RAISE EXCEPTION 'pizza_invalid_name'; END IF;
-    UPDATE public.catalog_products SET name=p_definition->>'name' WHERE tenant_id=p_tenant_id AND id=p_product_id;
-  END IF;
-  IF p_definition ? 'description' THEN
-    UPDATE public.catalog_products SET description=p_definition->>'description' WHERE tenant_id=p_tenant_id AND id=p_product_id;
   END IF;
   IF p_definition ? 'categoryId' THEN
     IF NOT EXISTS(SELECT 1 FROM public.catalog_categories WHERE tenant_id=p_tenant_id AND id=(p_definition->>'categoryId')::uuid) THEN RAISE EXCEPTION 'pizza_invalid_category'; END IF;
-    UPDATE public.catalog_products SET category_id=(p_definition->>'categoryId')::uuid WHERE tenant_id=p_tenant_id AND id=p_product_id;
+  END IF;
+  IF p_publish THEN
+    UPDATE public.catalog_products SET name=p_definition->>'name',description=p_definition->>'description',category_id=(p_definition->>'categoryId')::uuid
+      WHERE tenant_id=p_tenant_id AND id=p_product_id;
+    -- New/reintroduced choices are paused in existing stores pending operator review.
+    SELECT COALESCE(jsonb_agg(s->'id'),'[]') INTO new_sizes FROM jsonb_array_elements(p_definition->'sizes') s
+      WHERE previous_snapshot IS NOT NULL AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(previous_snapshot->'sizes') old WHERE old->'id'=s->'id');
+    SELECT COALESCE(jsonb_agg(DISTINCT f->'flavorId'),'[]') INTO new_flavors FROM jsonb_array_elements(p_definition->'sizes') s CROSS JOIN LATERAL jsonb_array_elements(s->'flavors') f
+      WHERE previous_snapshot IS NOT NULL AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(previous_snapshot->'sizes') old CROSS JOIN LATERAL jsonb_array_elements(old->'flavors') ofl WHERE ofl->'flavorId'=f->'flavorId');
+    FOR store_row IN SELECT * FROM public.catalog_pizza_stores WHERE tenant_id=p_tenant_id AND product_id=p_product_id FOR UPDATE LOOP
+      reconciled:=public.pizza_reconcile_store_config(p_definition,store_row.config);
+      reconciled:=jsonb_set(reconciled,'{unavailableSizeIds}',(SELECT COALESCE(jsonb_agg(DISTINCT v ORDER BY v),'[]') FROM jsonb_array_elements((reconciled->'unavailableSizeIds')||new_sizes) v));
+      reconciled:=jsonb_set(reconciled,'{unavailableFlavorIds}',(SELECT COALESCE(jsonb_agg(DISTINCT v ORDER BY v),'[]') FROM jsonb_array_elements((reconciled->'unavailableFlavorIds')||new_flavors) v));
+      IF reconciled IS DISTINCT FROM store_row.config THEN
+        UPDATE public.catalog_pizza_stores SET config=reconciled,revision=revision+1 WHERE tenant_id=p_tenant_id AND store_id=store_row.store_id AND product_id=p_product_id;
+        INSERT INTO public.catalog_pizza_audit(tenant_id,product_id,actor_id,action,revision,details)
+          VALUES(p_tenant_id,p_product_id,p_actor_id,'store.reconcile',store_row.revision+1,jsonb_build_object('storeId',store_row.store_id,'before',store_row.config,'after',reconciled));
+      END IF;
+    END LOOP;
   END IF;
   UPDATE public.catalog_pizza_definitions SET draft=p_definition,revision=revision+1,
     published_snapshot=CASE WHEN p_publish THEN p_definition ELSE published_snapshot END,
@@ -267,28 +298,38 @@ BEGIN
   END IF;
   IF length(btrim(p_name)) NOT BETWEEN 2 AND 120 OR NOT EXISTS(SELECT 1 FROM public.catalog_categories WHERE tenant_id=p_tenant_id AND id=p_category_id) THEN RAISE EXCEPTION 'pizza_invalid_product'; END IF;
   INSERT INTO public.catalog_products(tenant_id,category_id,name,description,status,product_kind) VALUES(p_tenant_id,p_category_id,p_name,p_description,'draft','pizza') RETURNING id INTO pid;
-  INSERT INTO public.catalog_pizza_definitions(tenant_id,product_id,creation_request_id,creation_hash) VALUES(p_tenant_id,pid,p_request_id,request_hash);
+  INSERT INTO public.catalog_pizza_definitions(tenant_id,product_id,creation_request_id,creation_hash,draft) VALUES(p_tenant_id,pid,p_request_id,request_hash,jsonb_build_object('name',p_name,'description',p_description,'categoryId',p_category_id,'sizes','[]'::jsonb));
   INSERT INTO public.catalog_pizza_audit(tenant_id,product_id,actor_id,action,revision) VALUES(p_tenant_id,pid,p_actor_id,'create',0);
   RETURN jsonb_build_object('productId',pid,'revision',0);
 END $$;
 
 CREATE FUNCTION public.pizza_set_store(p_tenant_id uuid,p_store_id uuid,p_product_id uuid,p_config jsonb,p_actor_id uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
-DECLARE definition jsonb; price jsonb; result public.catalog_pizza_stores%ROWTYPE;
+DECLARE definition jsonb; price jsonb; result public.catalog_pizza_stores%ROWTYPE; expected integer; config jsonb; previous public.catalog_pizza_stores%ROWTYPE;
 BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('pizza:'||p_tenant_id::text,0));
+  IF COALESCE(p_config->>'expectedRevision','') !~ '^[0-9]+$' THEN RAISE EXCEPTION 'pizza_invalid_store_revision'; END IF;
+  expected:=(p_config->>'expectedRevision')::integer;
   SELECT COALESCE(published_snapshot,draft) INTO definition FROM public.catalog_pizza_definitions WHERE tenant_id=p_tenant_id AND product_id=p_product_id;
   IF NOT FOUND THEN RAISE EXCEPTION 'pizza_not_found'; END IF;
+  config:=public.pizza_reconcile_store_config(definition,p_config-'available'-'pricingPolicy'-'expectedRevision');
+  IF (p_config->>'available')::boolean AND jsonb_array_length(config->'prices')<>jsonb_array_length(COALESCE(p_config->'prices','[]')) THEN RAISE EXCEPTION 'pizza_invalid_store_price'; END IF;
+  SELECT * INTO previous FROM public.catalog_pizza_stores WHERE tenant_id=p_tenant_id AND store_id=p_store_id AND product_id=p_product_id FOR UPDATE;
+  IF FOUND AND expected<=previous.revision AND previous.available=(p_config->>'available')::boolean AND previous.pricing_policy=p_config->>'pricingPolicy' AND previous.config=config THEN
+    RETURN to_jsonb(previous)||jsonb_build_object('replayed',true);
+  END IF;
+  IF COALESCE(previous.revision,0) IS DISTINCT FROM expected THEN RAISE EXCEPTION 'pizza_store_changed'; END IF;
   IF p_config->>'pricingPolicy' NOT IN ('highest','proportional') THEN RAISE EXCEPTION 'pizza_invalid_policy'; END IF;
-  FOR price IN SELECT value FROM jsonb_array_elements(COALESCE(p_config->'prices','[]')) LOOP
+  -- Retired hidden prices cannot prevent pausing; active writes reject them.
+  FOR price IN SELECT value FROM jsonb_array_elements(COALESCE(config->'prices','[]')) LOOP
     IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(definition->'sizes') s CROSS JOIN LATERAL jsonb_array_elements(s.value->'flavors') f WHERE s.value->>'id'=price->>'sizeId' AND f.value->>'flavorId'=price->>'flavorId')
       OR (price->>'priceCents')::bigint NOT BETWEEN 0 AND 100000000 THEN RAISE EXCEPTION 'pizza_invalid_store_price'; END IF;
   END LOOP;
-  IF (SELECT count(*) FROM jsonb_array_elements(COALESCE(p_config->'prices','[]')))<>(SELECT count(DISTINCT (value->>'sizeId',value->>'flavorId')) FROM jsonb_array_elements(COALESCE(p_config->'prices','[]'))) THEN RAISE EXCEPTION 'pizza_invalid_store_price'; END IF;
-  INSERT INTO public.catalog_pizza_stores(tenant_id,store_id,product_id,available,pricing_policy,config)
-    VALUES(p_tenant_id,p_store_id,p_product_id,(p_config->>'available')::boolean,p_config->>'pricingPolicy',p_config-'available'-'pricingPolicy')
-    ON CONFLICT(tenant_id,store_id,product_id) DO UPDATE SET available=excluded.available,pricing_policy=excluded.pricing_policy,config=excluded.config RETURNING * INTO result;
-  INSERT INTO public.catalog_pizza_audit(tenant_id,product_id,actor_id,action) VALUES(p_tenant_id,p_product_id,p_actor_id,'store.update');
+  IF (SELECT count(*) FROM jsonb_array_elements(COALESCE(config->'prices','[]')))<>(SELECT count(DISTINCT (value->>'sizeId',value->>'flavorId')) FROM jsonb_array_elements(COALESCE(config->'prices','[]'))) THEN RAISE EXCEPTION 'pizza_invalid_store_price'; END IF;
+  INSERT INTO public.catalog_pizza_stores(tenant_id,store_id,product_id,available,pricing_policy,config,revision)
+    VALUES(p_tenant_id,p_store_id,p_product_id,(p_config->>'available')::boolean,p_config->>'pricingPolicy',config,1)
+    ON CONFLICT(tenant_id,store_id,product_id) DO UPDATE SET available=excluded.available,pricing_policy=excluded.pricing_policy,config=excluded.config,revision=public.catalog_pizza_stores.revision+1 RETURNING * INTO result;
+  INSERT INTO public.catalog_pizza_audit(tenant_id,product_id,actor_id,action,revision,details) VALUES(p_tenant_id,p_product_id,p_actor_id,'store.update',result.revision,jsonb_build_object('storeId',p_store_id,'before',to_jsonb(previous),'after',to_jsonb(result)));
   RETURN to_jsonb(result);
 END $$;
 REVOKE ALL ON FUNCTION public.pizza_set_store(uuid,uuid,uuid,jsonb,uuid) FROM PUBLIC,anon,authenticated;

@@ -2,6 +2,8 @@
 
 ## Estado desta entrega
 
+**07/12/2026 — correções da revisão independente da mesma Draft PR #66:** P1.1 (rascunho/publicação), P1.2 (referências retiradas nas lojas) e P1.3 (CAS por unidade) corrigidos no código e na migration ainda não integrada. Validação local desta rodada aprovada; o resultado remoto e o HEAD final estão vinculados na PR #66. Os resultados iniciais de `8c1e5c6` abaixo são históricos; a evidência desta revisão prevalece para o arquivo SQL corrigido.
+
 Implementação integrada e validada localmente na branch `feat/mvp17.2-fractional-pizzas`, worktree `C:\Projetos\Sistema-SaaS-MVP17.2`, derivada de `origin/main@6c0bb580eb2facbf2a284623a107d373320d75d7` (PR #65). O MVP-17.1.2 está encerrado conforme autorização e registro operacional do proprietário. Seus indicadores publicados de 34/55 ms não foram reproduzidos nem recertificados nesta entrega.
 
 Este documento distingue código local, testes locais, publicação da branch, CI, merge, migration remota, deploy e homologação humana. **Não houve merge, migration remota, deploy oficial, alteração de configuração remota ou ativação financeira.** Self-Hosted é o DEV oficial; Cloud permanece para recuperação.
@@ -34,7 +36,7 @@ O editor usa o provider e as query keys existentes. Alterações de tenant/loja 
 
 ## D. Modelo de dados e migration
 
-Arquivo: `supabase/migrations/20261206215855_mvp17_2_fractional_pizzas.sql`, versão `20261206215855`, **49.816 bytes LF**, SHA-256 `8e76b5a49041d1d9ae3535a3d4ebffae20cd2615f558dfd5c1cfa89ed2d2590b`. O atributo Git desse arquivo fixa LF para preservar o hash entre Windows e CI. Nenhuma migration histórica foi reescrita.
+Arquivo: `supabase/migrations/20261206215855_mvp17_2_fractional_pizzas.sql`, versão `20261206215855`, **54.657 bytes LF**, SHA-256 `b69c2517121e048a03fb1ab630b0fa00f69078e033c45cbb0e2cf9a199a855a0`. O atributo Git desse arquivo fixa LF para preservar o hash entre Windows e CI. A própria migration não integrada foi corrigida; nenhuma migration histórica nem a migration paralela de impressão foi reescrita.
 
 | Estrutura | Responsabilidade |
 | --- | --- |
@@ -133,6 +135,20 @@ Não remover colunas/snapshots em rollback. Para interromper comercialização, 
 Self-Hosted DEV e Cloud não foram modificados. Nenhum backup remoto novo, pré-check remoto de promoção, alteração de segredos, deploy oficial, merge ou operação financeira foi realizado nesta entrega. As flags remotas permanecem fora do escopo de alteração.
 
 ## J. Homologação e encerramento
+
+### Correções da revisão independente (07/12/2026)
+
+- **P1.1:** `pizza_save_definition` escrevia os dados básicos em `catalog_products` ao salvar rascunho. Agora o JSON de rascunho contém nome, descrição e categoria desde a criação; o editor lê esses dados, e somente a publicação promove metadados e configuração atomicamente. Imagens, cadastro de sabores e políticas por unidade mantêm sua semântica imediata. Snapshots de pedidos não são alterados.
+- **P1.2:** overrides retirados permaneciam invisíveis no formulário. A publicação reconcilia todas as lojas na mesma transação: mantém pares válidos, remove referências retiradas, incrementa a revisão das configurações modificadas e registra antes/depois/loja em `catalog_pizza_audit`. Tamanhos ou sabores novos/reintroduzidos ficam pausados nas lojas existentes até revisão explícita. Preços antigos não reaparecem. A operação de pausa normaliza referências obsoletas com a revisão atual.
+- **P1.3:** a serialização não detectava formulários antigos. `catalog_pizza_stores.revision` e `pizzaStoreSchema.expectedRevision` agora implementam CAS autoritativo, inclusive criação concorrente com revisão zero. Retry do mesmo estado retorna replay sem nova revisão/auditoria. Escrita divergente com revisão antiga retorna HTTP 409. O formulário permanece aberto e preservado; “Carregar configuração atual” atualiza os dados somente por ação explícita do operador.
+
+As reproduções estão em `scripts/mvp17-2-review-pg-cases.cjs` e `scripts/mvp17-2-review-browser-cases.cjs`, integradas às suítes existentes. Incluem duas sessões/formulários reais, várias lojas, reinclusão, edição de carrinho, alteração de preço/disponibilidade e PDV com 3/4 + 1/4, quantidade, observações e complementos. Os resultados finais são registrados na evidência desta revisão e na PR.
+
+**Resultados desta revisão:** instalação frozen, build completo, 647 testes offline, 158 verificações SQL por ordem de migrations paralelas, upgrade da baseline, regressões de catálogo/fase 3, auditoria sem novos achados, E2E completo e env-docs aprovados. [Registro executável](evidence/mvp17.2/review-validation.json); [preservação desta rodada](evidence/mvp17.2/review-print-preservation.json): 31 arquivos com hashes, HEADs e estados Git inalterados. [Conflito real e formulário preservado](evidence/mvp17.2/review-store-conflict.png). Os campos de descrição e observações receberam nomes acessíveis explícitos para manter identificação estável quando preenchidos. Nenhum timeout existente foi aumentado nem asserção removida.
+
+Referências: migration, funções `pizza_reconcile_store_config` (linha 215), `pizza_save_definition` (227) e `pizza_set_store` (306); contrato `pizzaStoreSchema` em `packages/contracts/src/pizzas.ts:71`; conflito HTTP em `pizzas.service.ts:15`; editor em `apps/merchant-web/src/app/catalog/pizzas/page.tsx:14` e recuperação por ação explícita na linha 109.
+
+O ambiente é exclusivamente DEV/homologação; dados comerciais são testes, e a conta real do proprietário e configurações relevantes foram preservadas. PROD terá banco independente inicialmente limpo. Esta correção não cria camadas de transição ou migração de dados DEV→PROD nem executa auditoria manual de infraestrutura ou homologação financeira fora do escopo.
 
 Após os gates autorizados, o proprietário deve conferir: configuração de tamanhos/preços/grupos por loja; compra inteira e fracionada nos dois canais; pedidos mistos; atualização e indisponibilidade durante compra; exibição em gestor/KDS/histórico; recompra; baixa/reversão; impressão física 58/80 mm; temas e larguras de celular/tablet/desktop; preservação de rascunhos e isolamento ao trocar contexto.
 

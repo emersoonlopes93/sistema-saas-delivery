@@ -12,6 +12,7 @@ export class PizzasService {
   private check(error: any): void {
     if (!error) return;
     const message = String(error.message ?? '');
+    if(message.includes('pizza_store_changed'))throw new ConflictException('A configuração da unidade mudou. Seu formulário foi preservado. Carregue a configuração atual e revise antes de salvar.');
     if(message.includes('pizza_creation_conflict'))throw new ConflictException('Esta tentativa pertence a outro cadastro. Abra um novo formulário.');
     if (/pizza_(revision|version|flavor)_changed/.test(message)) throw new ConflictException('A configuração mudou. Atualize a pizza e confirme novamente.');
     if (/pizza_.*unavailable|pizza_not_found/.test(message)) throw new NotFoundException('Pizza, tamanho ou sabor indisponível nesta loja.');

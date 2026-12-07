@@ -2,11 +2,12 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-module.exports=async({mwPage,sfPage,mwOrigin,sfOrigin,apiOrigin,categoryId,psql})=>{
+module.exports=async({mwPage,sfPage,mwOrigin,sfOrigin,apiOrigin,categoryId,psql,attachProxyRouting})=>{
   const evidence=path.resolve(__dirname,'../docs/evidence/mvp17.2');
   fs.mkdirSync(evidence,{recursive:true});
   await mwPage.goto(`${mwOrigin}/catalog/pizzas`,{waitUntil:'domcontentloaded'});
-  await mwPage.getByRole('heading',{name:'Pizzas',exact:true}).waitFor();
+  try { await mwPage.getByRole('heading',{name:'Pizzas',exact:true}).waitFor(); }
+  catch(error){console.error('PIZZA_START_DIAGNOSTIC',await mwPage.locator('body').innerText());await mwPage.screenshot({path:path.join(evidence,'review-failure.png')});throw error;}
   for(const name of ['Calabresa E2E','Frango E2E']){
     await mwPage.getByRole('button',{name:'Novo sabor',exact:true}).click();
     const modal=mwPage.getByRole('dialog',{name:'Novo sabor',exact:true});
@@ -102,5 +103,6 @@ module.exports=async({mwPage,sfPage,mwOrigin,sfOrigin,apiOrigin,categoryId,psql}
   await mwPage.screenshot({path:path.join(evidence,'kds.png')});
   const menu=await (await fetch(`${apiOrigin}/api/public/menu/e2e-grill/centro`)).json();
   assert.ok(menu.pizzas.some((p)=>p.name==='Pizza E2E'&&p.minPriceCents===5000));
+  await require('./mvp17-2-review-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin,apiOrigin,psql,attachProxyRouting});
   console.log('MVP17_2_BROWSER_PASS merchant_publish storefront_checkout_snapshot pos_configuration responsive');
 };

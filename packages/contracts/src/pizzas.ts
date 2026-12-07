@@ -69,6 +69,7 @@ export const pizzaCreateSchema = z.object({
   description: z.string().max(4000).nullable().default(null),
 }).strict();
 export const pizzaStoreSchema = z.object({
+  expectedRevision: z.number().int().min(0).max(2_147_483_646),
   available: z.boolean(), pricingPolicy: pizzaPricingPolicySchema,
   unavailableSizeIds: z.array(uuid).max(20).default([]),
   unavailableFlavorIds: z.array(uuid).max(100).default([]),

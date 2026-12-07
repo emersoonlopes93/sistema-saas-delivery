@@ -66,7 +66,7 @@ export function PizzaConfigurator<Q extends {unitTotalCents:number}>({detail,ini
         }} aria-label={`Quantidade de ${option.name}`} style={{width:65}}/>
       </label>)}
     </fieldset>)}
-    <label>Observações <textarea maxLength={300} value={notes} onChange={(event)=>setNotes(event.target.value)}/></label>
+    <label>Observações <textarea aria-label="Observações" maxLength={300} value={notes} onChange={(event)=>setNotes(event.target.value)}/></label>
     <label>Quantidade <input type="number" min={1} max={50} required value={quantity} onChange={(event)=>setQuantity(Math.min(50,Math.max(1,Number(event.target.value))))}/></label>
     {error&&<p role="alert">{error}</p>}
     <button type="submit" disabled={busy||!priced||priced.key!==key}>{busy?'Calculando…':priced?.key===key?`Adicionar · ${money(priced.value.unitTotalCents*quantity)}`:'Complete a pizza'}</button>

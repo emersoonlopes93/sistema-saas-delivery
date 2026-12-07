@@ -213,6 +213,8 @@ async function main() {
     const smallSize=randomUUID();const smallVariant=randomUUID();
     modDefinition.sizes.push({id:smallSize,variantId:smallVariant,name:'Broto',divisions:[1],flavors:[{flavorId:b,priceCents:3000}],modifierProductId:null});
     sql(save(modDefinition,3));pizzaVersion=4;
+    equal(JSON.parse(sql(`SELECT config FROM public.catalog_pizza_stores WHERE product_id='${product}' AND store_id='${store}'`)).unavailableSizeIds.includes(smallSize),true);
+    sql(`SELECT public.pizza_set_store('${tenant}','${store}','${product}',jsonb_build_object('expectedRevision',revision,'available',available,'pricingPolicy',pricing_policy,'unavailableSizeIds','[]'::jsonb,'unavailableFlavorIds','[]'::jsonb,'prices',config->'prices'),'${actor}') FROM public.catalog_pizza_stores WHERE product_id='${product}' AND store_id='${store}'`);
     const small={...selection([b]),sizeId:smallSize};
     equal(quote(small).baseCents,3000);
     fails(quoteSql({...small,selections:[{optionId:thin,quantity:1}]}),'modifier_not_in_product');
@@ -232,10 +234,10 @@ async function main() {
     fails(quoteSql(ownSmall),'pizza_modifier_group_unavailable');
     equal(JSON.parse(sql(`SELECT public.pizza_public_menu('${tenant}','${store}')`)),[]);
     sql(`UPDATE public.catalog_modifier_groups SET active=true WHERE id='${dough}'`);
-    const storeConfig={available:true,pricingPolicy:'proportional',unavailableSizeIds:[],unavailableFlavorIds:[],prices:[{sizeId:size,flavorId:b,priceCents:4801},{sizeId:size,flavorId:c,priceCents:4800}]};
+    const storeConfig={expectedRevision:Number(sql(`SELECT revision FROM public.catalog_pizza_stores WHERE product_id='${product}' AND store_id='${store}'`)),available:true,pricingPolicy:'proportional',unavailableSizeIds:[],unavailableFlavorIds:[],prices:[{sizeId:size,flavorId:b,priceCents:4801},{sizeId:size,flavorId:c,priceCents:4800}]};
     sql(`SELECT public.pizza_set_store('${tenant}','${store}','${product}',${lit(storeConfig)},'${actor}')`);
     equal(quote({...paid,pizzaVersion}).baseCents,4801);
-    fails(`SELECT public.pizza_set_store('${tenant}','${store}','${product}',${lit({...storeConfig,prices:[{sizeId:size,flavorId:foreignFlavor,priceCents:1}]})},'${actor}')`,'pizza_invalid_store_price');
+    fails(`SELECT public.pizza_set_store('${tenant}','${store}','${product}',${lit({...storeConfig,expectedRevision:storeConfig.expectedRevision+1,prices:[{sizeId:size,flavorId:foreignFlavor,priceCents:1}]})},'${actor}')`,'pizza_invalid_store_price');
     fails(`UPDATE public.catalog_products SET status='active' WHERE id='${product}'`,'pizza_requires_specialized_publication');
     equal(sql(`SELECT count(*) FROM public.catalog_pizza_publications WHERE product_id='${product}'`),'5');
     const creationRequest=randomUUID();
@@ -263,7 +265,8 @@ async function main() {
     equal(sql(`SELECT pizza_version FROM public.order_items WHERE order_id='${order.id}'`),'1');
     equal(sql(`SELECT composition_snapshot->>'sizeId' FROM public.order_items WHERE order_id='${order.id}'`),size);
     equal(sql(`SELECT count(*) FROM public.catalog_pizza_publications WHERE product_id='${product}'`),'5');
-    console.log(JSON.stringify({postgres:sql('SHOW server_version'),migrations:migrations.length,totalApplied:migrations.length+(parallel?1:0),checks,result:'passed',parallelPrintMigration:!!parallel,parallelOrder:parallel?(printBefore?'print,pizza':'pizza,print'):null,legacyUpgrade:true}));
+    require('./mvp17-2-review-pg-cases.cjs')({sql,lit,equal,fails,tenant,store,actor,category,b,c});
+    console.log(JSON.stringify({postgres:sql('SHOW server_version'),migrations:migrations.length,totalApplied:migrations.length+(parallel?1:0),checks,result:'passed',parallelPrintMigration:!!parallel,parallelOrder:parallel?(printBefore?'print,pizza':'pizza,print'):null,legacyUpgrade:true,independentReview:true}));
   } finally { try { run(['rm','-f',container]); } catch {} }
 }
 main().catch((err)=>{console.error(String(err.stderr||err.stack||err));process.exitCode=1;});

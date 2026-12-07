@@ -47,8 +47,10 @@ test('contrato rejeita preço do navegador, opções repetidas e divisão incomp
 });
 test('configurações incompletas e overrides ambíguos são recusados', () => {
   assert.equal(pizzaDefinitionSchema.safeParse({ expectedRevision: 0, sizes: [] }).success, false);
-  assert.equal(pizzaStoreSchema.safeParse({ available: true, pricingPolicy: 'lowest' }).success, false);
-  assert.equal(pizzaStoreSchema.safeParse({ available: true, pricingPolicy: 'highest', prices: [{ sizeId: A, flavorId: B, priceCents: 1 }, { sizeId: A, flavorId: B, priceCents: 2 }] }).success, false);
+  assert.equal(pizzaStoreSchema.safeParse({ expectedRevision: 0, available: true, pricingPolicy: 'lowest' }).success, false);
+  assert.equal(pizzaStoreSchema.safeParse({ expectedRevision: 0, available: true, pricingPolicy: 'highest', prices: [{ sizeId: A, flavorId: B, priceCents: 1 }, { sizeId: A, flavorId: B, priceCents: 2 }] }).success, false);
+  assert.equal(pizzaStoreSchema.safeParse({available:true,pricingPolicy:'highest'}).success,false);
+  assert.equal(pizzaStoreSchema.safeParse({expectedRevision:0,available:true,pricingPolicy:'highest'}).success,true);
 });
 
 test('snapshot histórico e ESC/POS preservam frações em 58 e 80 mm sem catálogo atual', () => {

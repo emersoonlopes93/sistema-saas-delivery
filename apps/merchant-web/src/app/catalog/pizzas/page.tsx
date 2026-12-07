@@ -10,7 +10,13 @@ import { PageHeader } from '@/components/page-header';
 
 type Size=PizzaDefinitionInput['sizes'][number];
 type Flavor={id:string;name:string;active:boolean;description:string|null;updated_at?:string};
-type PizzaRow={product_id:string;revision:number;published_version:number;status:string;draft:{sizes:Size[]};published_snapshot:{sizes:Size[]}|null;product:{name:string;description:string|null;category_id:string};store:{available:boolean;pricing_policy:'highest'|'proportional';config:Partial<PizzaStoreInput>}|null};
+type PizzaRow={product_id:string;revision:number;published_version:number;status:string;draft:{sizes:Size[];name?:string;description?:string|null;categoryId?:string};published_snapshot:{sizes:Size[]}|null;product:{name:string;description:string|null;category_id:string};store:{revision:number;available:boolean;pricing_policy:'highest'|'proportional';config:Partial<PizzaStoreInput>}|null};
+function editableRow(row:PizzaRow):PizzaRow {
+  return {...row,product:{...row.product,name:row.draft.name??row.product.name,description:row.draft.description===undefined?row.product.description:row.draft.description,category_id:row.draft.categoryId??row.product.category_id}};
+}
+function storeInput(row:PizzaRow):PizzaStoreInput {
+  return {expectedRevision:row.store?.revision??0,available:row.store?.available??false,pricingPolicy:row.store?.pricing_policy??'highest',unavailableSizeIds:row.store?.config.unavailableSizeIds??[],unavailableFlavorIds:row.store?.config.unavailableFlavorIds??[],prices:row.store?.config.prices??[]};
+}
 const selectClass='w-full min-w-0 rounded-lg border border-input bg-background text-foreground px-3 py-2';
 const statusLabels:Record<string,string>={draft:'Rascunho',published:'Publicado',paused:'Pausado',archived:'Arquivado'};
 export default function PizzasPage() {
@@ -55,8 +61,8 @@ export default function PizzasPage() {
     {can(Permissions.CATALOG_COMMERCIAL_MANAGE)&&<div className="flex gap-3"><Button disabled={busy} onClick={()=>{creationRequest.current=crypto.randomUUID();setName('');setCreate(true);}}>Nova pizza</Button><Button disabled={busy} variant="outline" onClick={()=>{creationRequest.current=crypto.randomUUID();setName('');setFlavorDescription('');setEditingFlavor(null);setFlavorOpen(true);}}>Novo sabor</Button></div>}
     <div className="grid gap-3">{query.data?.items.map((row)=><article key={row.product_id} className="rounded-xl border bg-card p-4 flex flex-wrap gap-4 items-center justify-between">
       <div><strong>{row.product.name}</strong><p>{statusLabels[row.status]} · {row.draft.sizes.length?'Configuração cadastrada':'Configuração incompleta'} · {row.store?.available?'Disponível na unidade':'Indisponível na unidade'}</p></div>
-      {can(Permissions.CATALOG_COMMERCIAL_MANAGE)&&<Button variant="outline" disabled={busy} onClick={()=>setEditor({scope,row,sizes:structuredClone(row.draft.sizes)})}>Configurar</Button>}
-      {can(Permissions.CATALOG_STORE_COMMERCIAL_MANAGE)&&<Button variant="outline" disabled={busy} onClick={()=>setStoreConfig({scope,row,value:{available:row.store?.available??false,pricingPolicy:row.store?.pricing_policy??'highest',unavailableSizeIds:row.store?.config.unavailableSizeIds??[],unavailableFlavorIds:row.store?.config.unavailableFlavorIds??[],prices:row.store?.config.prices??[]}})}>Unidade e preços</Button>}
+      {can(Permissions.CATALOG_COMMERCIAL_MANAGE)&&<Button variant="outline" disabled={busy} onClick={()=>{setError('');setEditor({scope,row:editableRow(row),sizes:structuredClone(row.draft.sizes)});}}>Configurar</Button>}
+      {can(Permissions.CATALOG_STORE_COMMERCIAL_MANAGE)&&<Button variant="outline" disabled={busy} onClick={()=>{setError('');setStoreConfig({scope,row,value:storeInput(row)});}}>Unidade e preços</Button>}
       {can(Permissions.CATALOG_COMMERCIAL_MANAGE)&&['published','paused'].includes(row.status)&&<Button variant="outline" disabled={busy} onClick={()=>void mutate(async()=>{await request(`/catalog/pizzas/${row.product_id}/status`,'PUT',{expectedRevision:row.revision,status:row.status==='published'?'paused':'published'});})}>{row.status==='published'?'Pausar':'Retomar'}</Button>}
       {can(Permissions.CATALOG_COMMERCIAL_MANAGE)&&row.status!=='archived'&&<Button variant="outline" disabled={busy} onClick={()=>{if(window.confirm('Arquivar esta pizza? Os pedidos anteriores serão preservados.'))void mutate(async()=>{await request(`/catalog/pizzas/${row.product_id}/status`,'PUT',{expectedRevision:row.revision,status:'archived'});});}}>Arquivar</Button>}
     </article>)}</div>
@@ -75,7 +81,8 @@ export default function PizzasPage() {
       <fieldset disabled={busy} className="min-w-0 space-y-6">
       {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
       <label>Nome da pizza<Input value={selected?.row.product.name??''} onChange={(e)=>setEditor((c)=>c?{...c,row:{...c.row,product:{...c.row.product,name:e.target.value}}}:null)}/></label>
-      <label>Descrição<textarea className="w-full rounded-lg border bg-background p-2" maxLength={4000} value={selected?.row.product.description??''} onChange={(e)=>setEditor((c)=>c?{...c,row:{...c.row,product:{...c.row.product,description:e.target.value}}}:null)}/></label>
+      <label>Descrição<textarea aria-label="Descrição" className="w-full rounded-lg border bg-background p-2" maxLength={4000} value={selected?.row.product.description??''} onChange={(e)=>setEditor((c)=>c?{...c,row:{...c.row,product:{...c.row.product,description:e.target.value}}}:null)}/></label>
+      <label>Categoria da pizza<select aria-label="Categoria da pizza" className={selectClass} value={selected?.row.product.category_id??''} onChange={(e)=>setEditor((c)=>c?{...c,row:{...c.row,product:{...c.row.product,category_id:e.target.value}}}:null)}>{categories.data?.items.map((c)=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
       {image.data?.url&&<img src={image.data.url} alt="Imagem da pizza" className="h-32 w-32 object-contain rounded-xl"/>}
       <label>Imagem da pizza<Input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(e)=>{const file=e.target.files?.[0];if(file&&selected)void mutate(async()=>{const form=new FormData();form.append('image',file);await apiClient(`/catalog/pizzas/${selected.row.product_id}/image`,{tenantId,storeId,method:'POST',body:form});await image.refetch();setNotice('Imagem atualizada.');});}}/></label>
       {image.data?.url&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void mutate(async()=>{if(!selected)return;await apiClient(`/catalog/pizzas/${selected.row.product_id}/image`,{tenantId,storeId,method:'DELETE'});await image.refetch();})}>Remover imagem</Button>}
@@ -99,14 +106,21 @@ export default function PizzasPage() {
       if(!selectedStore)return;await request(`/catalog/pizzas/${selectedStore.row.product_id}/store`,'PUT',selectedStore.value);setStoreConfig(null);
     })}>
       {error&&<p role="alert">{error}</p>}
+      {error&&selectedStore&&<Button type="button" variant="outline" disabled={busy} onClick={()=>void mutate(async()=>{
+        const latest=await apiClient<{items:PizzaRow[]}>('/catalog/pizzas',{tenantId,storeId});
+        const row=latest.items.find((r)=>r.product_id===selectedStore.row.product_id);
+        if(!row)throw new Error('Pizza indisponível. Feche o formulário e atualize o catálogo.');
+        setStoreConfig({scope,row,value:storeInput(row)});setNotice('Configuração atual carregada. Revise os valores antes de salvar.');
+      })}>Carregar configuração atual</Button>}
+      {selectedStore&&notice&&<p role="status">{notice}</p>}
       <fieldset disabled={busy} className="space-y-4">
-      <label><input type="checkbox" checked={selectedStore?.value.available??false} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,available:e.target.checked}}:null)}/> Disponível nesta unidade</label>
-      <label>Política de preços<select className={selectClass} aria-label="Política de preços" value={selectedStore?.value.pricingPolicy??'highest'} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,pricingPolicy:e.target.value as 'highest'|'proportional'}}:null)}><option value="highest">Maior preço</option><option value="proportional">Média proporcional</option></select></label>
+      <label className="block"><input type="checkbox" checked={selectedStore?.value.available??false} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,available:e.target.checked}}:null)}/> Disponível nesta unidade</label>
+      <label className="block">Política de preços<select className={selectClass} aria-label="Política de preços" value={selectedStore?.value.pricingPolicy??'highest'} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,pricingPolicy:e.target.value as 'highest'|'proportional'}}:null)}><option value="highest">Maior preço</option><option value="proportional">Média proporcional</option></select></label>
       {(selectedStore?.row.published_snapshot?.sizes??selectedStore?.row.draft.sizes??[]).map((size)=><fieldset key={size.id} className="border rounded-lg p-3 space-y-3"><legend>{size.name}</legend>
         <label><input type="checkbox" checked={!selectedStore?.value.unavailableSizeIds.includes(size.id)} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,unavailableSizeIds:e.target.checked?c.value.unavailableSizeIds.filter((id)=>id!==size.id):[...c.value.unavailableSizeIds,size.id]}}:null)}/> Tamanho disponível</label>
         {size.flavors.map((flavor)=>{const override=selectedStore?.value.prices.find((p)=>p.sizeId===size.id&&p.flavorId===flavor.flavorId);const name=flavors.data?.items.find((f)=>f.id===flavor.flavorId)?.name??'Sabor';return <label key={flavor.flavorId} className="block">{name} — preço nesta unidade (R$)<Input type="number" min={0} step="0.01" placeholder={String(flavor.priceCents/100)} value={override?override.priceCents/100:''} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,prices:[...c.value.prices.filter((p)=>p.sizeId!==size.id||p.flavorId!==flavor.flavorId),...(e.target.value===''?[]:[{sizeId:size.id,flavorId:flavor.flavorId,priceCents:Math.round(Number(e.target.value)*100)}])]}}:null)}/></label>;})}
       </fieldset>)}
-      {flavors.data?.items.map((flavor)=><label key={flavor.id} className="block"><input type="checkbox" checked={!selectedStore?.value.unavailableFlavorIds.includes(flavor.id)} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,unavailableFlavorIds:e.target.checked?c.value.unavailableFlavorIds.filter((id)=>id!==flavor.id):[...c.value.unavailableFlavorIds,flavor.id]}}:null)}/> {flavor.name} disponível nesta unidade</label>)}
+      {flavors.data?.items.filter((flavor)=>(selectedStore?.row.published_snapshot?.sizes??selectedStore?.row.draft.sizes??[]).some((size)=>size.flavors.some((f)=>f.flavorId===flavor.id))).map((flavor)=><label key={flavor.id} className="block"><input type="checkbox" checked={!selectedStore?.value.unavailableFlavorIds.includes(flavor.id)} onChange={(e)=>setStoreConfig((c)=>c?{...c,value:{...c.value,unavailableFlavorIds:e.target.checked?c.value.unavailableFlavorIds.filter((id)=>id!==flavor.id):[...c.value.unavailableFlavorIds,flavor.id]}}:null)}/> {flavor.name} disponível nesta unidade</label>)}
       </fieldset>
     </ModalForm>
   </div>;

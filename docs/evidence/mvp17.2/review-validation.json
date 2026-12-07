@@ -1,0 +1,83 @@
+{
+  "reviewedHead": "8c1e5c67cc29396010676150b1b1c32f3a213ddd",
+  "baseline": "6c0bb580eb2facbf2a284623a107d373320d75d7",
+  "result": "passed",
+  "migration": {
+    "file": "supabase/migrations/20261206215855_mvp17_2_fractional_pizzas.sql",
+    "bytes": 54657,
+    "sha256": "b69c2517121e048a03fb1ab630b0fa00f69078e033c45cbb0e2cf9a199a855a0"
+  },
+  "postgres": {
+    "printBefore": {
+      "postgres": "17.11",
+      "migrations": 58,
+      "totalApplied": 59,
+      "checks": 158,
+      "result": "passed",
+      "parallelPrintMigration": true,
+      "parallelOrder": "print,pizza",
+      "legacyUpgrade": true,
+      "independentReview": true
+    },
+    "printAfter": {
+      "postgres": "17.11",
+      "migrations": 58,
+      "totalApplied": 59,
+      "checks": 158,
+      "result": "passed",
+      "parallelPrintMigration": true,
+      "parallelOrder": "pizza,print",
+      "legacyUpgrade": true,
+      "independentReview": true
+    }
+  },
+  "security": {
+    "postgres": "17.11",
+    "migrations": 58,
+    "newFindings": [],
+    "result": "passed"
+  },
+  "offline": {
+    "counts": [
+      8,
+      113,
+      13,
+      4,
+      471,
+      8,
+      3,
+      27
+    ],
+    "total": 647,
+    "result": "passed"
+  },
+  "build": "passed all workspaces",
+  "install": "passed frozen lockfile",
+  "envDocs": "ENV_DOCS_CHECK_PASS files=5 dynamic_accesses=0",
+  "e2e": {
+    "command": "node scripts/mvp17-e2e.cjs",
+    "result": "passed",
+    "markers": [
+      "MVP17D1_E2E_PRODUCTS_PASS",
+      "MVP17D1_E2E_COMBO_EDITOR_PASS",
+      "MVP17D1_BROWSER_CASES_PASS price_parity=5 image_shapes=6 themes=2",
+      "MVP17D1_E2E_COMPONENTS_PASS",
+      "MVP17_2_REVIEW_BROWSER_PASS draft_publication store_reconciliation real_409_recovery cart_edit_live_price_availability pos_3quarters_extras_notes_quantity",
+      "MVP17_2_BROWSER_PASS merchant_publish storefront_checkout_snapshot pos_configuration responsive",
+      "MVP17_PLAYWRIGHT_E2E_PASS orders=2 attributed_items=2"
+    ]
+  },
+  "regressions": {
+    "catalog": "passed",
+    "phase3": "passed"
+  },
+  "preservation": "review-print-preservation.json",
+  "remote": {
+    "merge": false,
+    "migration": false,
+    "officialDeploy": false,
+    "infrastructureChanges": false,
+    "configurationChanges": false,
+    "financialActivation": false
+  }
+}

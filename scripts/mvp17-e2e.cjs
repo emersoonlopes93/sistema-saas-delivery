@@ -381,7 +381,7 @@ async function main() {
       const pizzaSfPage=await browser.newPage({viewport:{width:390,height:844}});
       pizzaSfPage.on('pageerror',(err)=>console.error('[PIZZA pageerror]',err.message));
       await attachProxyRouting(pizzaSfPage,pizzaSfOrigin);
-      await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage:pizzaSfPage,mwOrigin,sfOrigin:pizzaSfOrigin,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql});
+      await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage:pizzaSfPage,mwOrigin,sfOrigin:pizzaSfOrigin,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting});
       return;
     }
     mwPage.on('response', (res) => {
@@ -932,7 +932,7 @@ async function main() {
     const orderEventsCount = Number(psql(`SELECT count(*) FROM public.conversion_events WHERE tenant_id = '${T}' AND store_id = '${S1}' AND event_type = 'order_confirmed';`).trim());
     assert.equal(orderEventsCount, 2, `Expected 2 order_confirmed events, got ${orderEventsCount}`);
 
-    await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin:`http://127.0.0.1:${PORT_SF}`,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql});
+    await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin:`http://127.0.0.1:${PORT_SF}`,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting});
     console.log(`MVP17_PLAYWRIGHT_E2E_PASS orders=2 attributed_items=${attrCount}`);
   } finally {
     if (browser) await browser.close().catch(() => {});
