@@ -101,6 +101,7 @@ type RecipeTarget = {
   targetId: string;
   label: string;
   salePriceCents: number;
+  priceFromComposition?: boolean;
   active: boolean;
   recipe: {
     id: string;
@@ -887,7 +888,7 @@ export default function InventoryPage() {
                     {recipesData.variants.map((target) => (
                       <tr key={target.targetId} className="border-b border-border/60">
                         <td className="py-3 pr-4 font-medium">{target.label}</td>
-                        <td className="py-3 pr-4">{formatCurrencyBRL(target.salePriceCents / 100)}</td>
+                        <td className="py-3 pr-4">{target.priceFromComposition?'Conforme composição':formatCurrencyBRL(target.salePriceCents / 100)}</td>
                         <td className="py-3 pr-4">
                           {target.recipe
                             ? formatCurrencyBRL(target.recipe.totalCostCents / 100)
@@ -1148,9 +1149,9 @@ export default function InventoryPage() {
           <Card className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold">Ficha técnica — {editingTarget.label}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Preço de venda: {formatCurrencyBRL(editingTarget.salePriceCents / 100)} · Custo estimado:{' '}
+              Preço de venda: {editingTarget.priceFromComposition?'Conforme composição':formatCurrencyBRL(editingTarget.salePriceCents / 100)} · Custo estimado desta ficha:{' '}
               {formatCurrencyBRL(liveRecipeCostCents / 100)} · Margem:{' '}
-              {formatCurrencyBRL((editingTarget.salePriceCents - liveRecipeCostCents) / 100)}
+              {editingTarget.priceFromComposition?'Calculada no pedido':formatCurrencyBRL((editingTarget.salePriceCents - liveRecipeCostCents) / 100)}
             </p>
             <form onSubmit={(e) => void saveRecipe(e)} className="mt-4 space-y-4">
               <div className="space-y-3">

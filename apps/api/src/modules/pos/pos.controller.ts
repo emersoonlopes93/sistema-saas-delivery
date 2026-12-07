@@ -14,6 +14,7 @@ import {
   posCreateOrderInputSchema,
   posCustomerSearchQuerySchema,
   posQuoteInputSchema,
+  pizzaSelectionSchema,
 } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
@@ -22,12 +23,27 @@ import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissi
 import { StoreGuard } from '../../core/guards/store.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
 import { PosService } from './pos.service.js';
+import { PizzasService } from '../catalog/pizzas.service.js';
 
 @Controller('pos')
 @UseGuards(AuthGuard, TenantGuard, StoreGuard, PermissionsGuard, EntitlementsGuard)
 @RequireModule('pos')
 export class PosController {
-  constructor(private readonly pos: PosService) {}
+  constructor(private readonly pos: PosService, private readonly pizzas: PizzasService) {}
+
+  @Get('pizzas/:productId')
+  @RequirePermissions(Permissions.POS_ACCESS)
+  async pizza(@Req() req:any,@Param('productId',ParseUUIDPipe) id:string) {
+    const rows=await this.pizzas.publicMenu(req.tenant.id,req.store.id,id);
+    if(!rows[0]) throw new BadRequestException('Pizza indisponível.');
+    return rows[0];
+  }
+  @Post('pizzas/:productId/quote')
+  @RequirePermissions(Permissions.POS_ACCESS)
+  async pizzaQuote(@Req() req:any,@Param('productId',ParseUUIDPipe) id:string,@Body() body:unknown) {
+    const input=pizzaSelectionSchema.safeParse(body);if(!input.success)throw new BadRequestException('Configuração de pizza inválida.');
+    return this.pizzas.quote(req.tenant.id,req.store.id,id,input.data);
+  }
 
   @Get('catalog')
   @RequirePermissions(Permissions.POS_ACCESS)

@@ -1,6 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import { PizzaConfiguratorDialog } from '@saas/ui/dist/pizza-configurator-dialog.js';
+import type { PizzaConfiguration } from '@saas/ui/dist/pizza-configurator.js';
+import { pizzaCompositionLines, type PizzaPublicDetail, type PizzaSnapshot } from '@saas/contracts';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -54,6 +57,8 @@ import { useMerchantFetch } from '@/components/merchant-query-provider';
 const formatCentsBRL = (cents: number) => formatCurrencyBRL(cents / 100);
 
 type CartItem = {
+  itemKind?: 'pizza';
+  pizza?: PizzaConfiguration;
   localId: string;
   productId: string;
   productName: string;
@@ -165,6 +170,16 @@ export default function PosPage() {
 
   // Cart & Server Quote
   const [cart, setCart] = React.useState<CartItem[]>([]);
+  const [pizzaEditor,setPizzaEditor]=React.useState<{detail:PizzaPublicDetail;line?:CartItem;scope:string}|null>(null);
+  const activePizza=pizzaEditor?.scope===catalogScope?pizzaEditor:null;
+  const quotePizza=React.useCallback(async(selection:PizzaConfiguration):Promise<PizzaSnapshot & {compositionHash:string}>=>{
+    if(!activePizza)throw new Error('Selecione uma pizza.');
+    return apiClient(`/pos/pizzas/${activePizza.detail.id}/quote`,{tenantId,storeId,method:'POST',body:JSON.stringify(selection)});
+  },[activePizza,tenantId,storeId]);
+  async function openPizza(id:string,line?:CartItem) {
+    try{const detail=await apiClient<PizzaPublicDetail>(`/pos/pizzas/${id}`,{tenantId,storeId});setPizzaEditor({detail,line,scope:catalogScope});}
+    catch(err){setError(err instanceof Error?err.message:'Pizza indisponível.');}
+  }
   const [serverQuote, setServerQuote] = React.useState<PosQuoteResponse | null>(null);
   const [quoteLoading, setQuoteLoading] = React.useState(false);
   const [quoteError, setQuoteError] = React.useState('');
@@ -248,6 +263,7 @@ export default function PosPage() {
   // Reset cart & sale state when store switches
   React.useEffect(() => {
     setCart([]);
+    setPizzaEditor(null);
     setServerQuote(null);
     setSelectedCustomer(null);
     setWalkInName('');
@@ -339,7 +355,7 @@ export default function PosPage() {
             customerId: selectedCustomer?.id ?? null,
             cashbackRedeemedCents: appliedCashbackCents > 0 ? appliedCashbackCents : undefined,
             pointsRewardId: selectedRewardId || undefined,
-            items: cart.map((item) => ({
+            items: cart.map((item) => item.itemKind === 'pizza' && item.pizza ? {itemKind:'pizza',productId:item.productId,variantId:item.variantId,quantity:item.quantity,notes:item.notes||undefined,pizza:item.pizza} : ({
               productId: item.productId,
               variantId: item.variantId,
               quantity: item.quantity,
@@ -555,7 +571,7 @@ export default function PosPage() {
       cashbackRedeemedCents: appliedCashbackCents > 0 ? appliedCashbackCents : undefined,
       pointsRewardId: selectedRewardId || undefined,
       expectedTotalCents: serverQuote?.totalCents ?? undefined,
-      items: cart.map((item) => ({
+      items: cart.map((item) => item.itemKind === 'pizza' && item.pizza ? {itemKind:'pizza',productId:item.productId,variantId:item.variantId,quantity:item.quantity,notes:item.notes||undefined,pizza:item.pizza} : ({
         productId: item.productId,
         variantId: item.variantId,
         quantity: item.quantity,
@@ -672,6 +688,8 @@ export default function PosPage() {
       (product.description ?? '').toLowerCase().includes(term);
     return matchesCat && matchesTerm;
   });
+
+  const filteredPizzas = (catalogData.pizzas??[]).filter((p)=>(selectedCategoryId==='all'||p.categoryId===selectedCategoryId)&&p.name.toLowerCase().includes(searchTerm.toLowerCase()));
 
   const modalVariant = configuringProduct?.variants.find((v) => v.id === modalVariantId);
   const modalPreview =
@@ -813,7 +831,8 @@ export default function PosPage() {
             </CardContent>
           </Card>
 
-          {filteredProducts.length === 0 ? (
+          <div className="grid gap-3 sm:grid-cols-2">{filteredPizzas.map((pizza)=><Button type="button" variant="outline" key={pizza.id} onClick={()=>void openPizza(pizza.id)}>{pizza.name} · {pizza.priceFrom===false?'':'a partir de '}{formatCentsBRL(pizza.minPriceCents)}</Button>)}</div>
+          {filteredProducts.length === 0 && filteredPizzas.length === 0 ? (
             <EmptyState
               title="Nenhum produto encontrado"
               description="Tente limpar a busca ou selecionar outra categoria no cardápio da unidade."
@@ -997,6 +1016,7 @@ export default function PosPage() {
                                 ({item.variantName})
                               </span>
                             </p>
+                            {item.itemKind==='pizza'&&<Button type="button" size="sm" variant="outline" disabled={submitting} onClick={()=>void openPizza(item.productId,item)}>Editar pizza</Button>}
                             {item.selections.length > 0 && (
                               <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
                                 {item.selections.map((sel) => (
@@ -1397,6 +1417,12 @@ export default function PosPage() {
         </div>
       </div>
 
+      {activePizza&&<PizzaConfiguratorDialog detail={activePizza.detail} initial={activePizza.line?.pizza} initialQuantity={activePizza.line?.quantity} initialNotes={activePizza.line?.notes} quote={quotePizza} onClose={()=>setPizzaEditor(null)} onConfirm={(pizza,priced,quantity,notes)=>{
+        const line:CartItem={localId:crypto.randomUUID(),itemKind:'pizza',pizza,productId:activePizza.detail.id,productName:activePizza.detail.name,
+          variantId:priced.variantId,variantName:pizzaCompositionLines(priced).join(' · '),unitPriceCents:priced.baseCents,extrasCents:priced.extrasCents,
+          quantity,notes,selections:[]};
+        setCart((current)=>[...current.filter((x)=>x.localId!==activePizza.line?.localId),line]);setPizzaEditor(null);
+      }}/>}
       {/* Product / Modifiers Selection Modal */}
       {configuringProduct && (
         <div

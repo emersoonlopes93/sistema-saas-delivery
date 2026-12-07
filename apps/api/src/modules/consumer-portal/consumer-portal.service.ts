@@ -1,3 +1,6 @@
+import { pizzaHistoricalDescription } from '@saas/contracts';
+import { pizzaSelectionSchema, type PizzaSnapshot } from '@saas/contracts';
+import { PizzasService } from '../catalog/pizzas.service.js';
 import {
   BadRequestException,
   ConflictException,
@@ -34,6 +37,7 @@ export class ConsumerPortalService {
     @Optional() @Inject(MarketingService) private readonly marketing?: MarketingService,
     @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
     @Optional() @Inject(CombosService) private readonly combos?: CombosService,
+    @Optional() @Inject(PizzasService) private readonly pizzas?: PizzasService,
   ) {}
 
   private get db() {
@@ -267,6 +271,9 @@ export class ConsumerPortalService {
     }
 
     const hasComboFavorites = (productsRes.data ?? []).some((p: any) => p.product_kind === 'combo');
+    const pizzaFavorites=(productsRes.data??[]).some((p:any)=>p.product_kind==='pizza')&&this.pizzas
+      ? await this.pizzas.publicMenu(tenant.id,store.id):[];
+    const pizzaSummaryMap=new Map(pizzaFavorites.map((p)=>[p.id,p]));
     const comboSummaryMap = new Map<string, any>();
     if (hasComboFavorites) {
       const summaryRes = await this.db.rpc('combo_storefront_summary', { p_tenant_id: tenant.id, p_store_id: store.id });
@@ -281,6 +288,11 @@ export class ConsumerPortalService {
       .map((fav: any) => {
         const p: any = productsMap.get(fav.product_id);
         if (!p) return null;
+        if(p.product_kind==='pizza'){
+          const pizza=pizzaSummaryMap.get(p.id);
+          return {favoriteId:String(fav.id),productId:String(p.id),productKind:'pizza' as const,name:String(p.name),description:p.description??null,
+            available:!!pizza,minPriceCents:pizza?.minPriceCents??null,imageUrl:p.image_path?signedMap.get(p.image_path)??null:null,addedAt:String(fav.created_at)};
+        }
         if (p.product_kind === 'combo') {
           const cs = comboSummaryMap.get(String(p.id));
           return {
@@ -326,7 +338,9 @@ export class ConsumerPortalService {
 
     if (prodErr) throw new InternalServerErrorException('Erro ao validar produto.');
     if (!prod) throw new NotFoundException('Produto não encontrado nesta loja.');
-    if (prod.product_kind === 'combo') {
+    if (prod.product_kind === 'pizza') {
+      if(!(await this.pizzas?.publicMenu(tenant.id,store.id,productId))?.length)throw new NotFoundException('Pizza indisponível nesta loja.');
+    } else if (prod.product_kind === 'combo') {
       const def = await this.db
         .from('catalog_combo_definitions')
         .select('status')
@@ -434,7 +448,7 @@ export class ConsumerPortalService {
           return {
             id: String(it.id),
             productName: String(it.product_name),
-            variantName: String(it.variant_name),
+            variantName: it.item_kind==='pizza'?pizzaHistoricalDescription(it.composition_snapshot):String(it.variant_name),
             quantity: Number(it.quantity),
             totalCents: Number(it.total_cents),
             ...(parsedCombo
@@ -573,7 +587,7 @@ export class ConsumerPortalService {
           productId: it.product_id ?? null,
           productName: String(it.product_name),
           variantId: it.variant_id ?? null,
-          variantName: String(it.variant_name),
+          variantName: it.item_kind==='pizza'?pizzaHistoricalDescription(it.composition_snapshot):String(it.variant_name),
           quantity: Number(it.quantity),
           unitPriceCents: Number(it.unit_price_cents),
           extrasCents: Number(it.extras_cents),
@@ -684,7 +698,7 @@ export class ConsumerPortalService {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     const { data: order, error } = await this.db
       .from('orders')
-      .select('id, order_items(id, product_id, product_name, variant_id, variant_name, quantity, total_cents, item_kind, combo_version, composition_snapshot, order_item_modifiers(option_id, option_name, quantity))')
+      .select('id, order_items(id, product_id, product_name, variant_id, variant_name, quantity, total_cents, notes, item_kind, combo_version, composition_snapshot, order_item_modifiers(option_id, option_name, quantity))')
       .eq('tenant_id', tenant.id)
       .eq('store_id', store.id)
       .eq('id', orderId)
@@ -696,7 +710,10 @@ export class ConsumerPortalService {
 
     const items: Array<{
       key: string;
-      itemKind?: 'simple' | 'combo';
+      itemKind?: 'simple' | 'combo' | 'pizza';
+      pizza?: import('@saas/contracts').PizzaSelection;
+      notes?: string;
+      componentsSummary?: string[];
       productId: string;
       name: string;
       variantId: string;
@@ -720,6 +737,29 @@ export class ConsumerPortalService {
     }> = [];
 
     for (const item of (order.order_items ?? []) as any[]) {
+      if(item.item_kind==='pizza') {
+        try {
+          if(!this.pizzas||!item.product_id)throw new Error('pizza_unavailable');
+          const snap=item.composition_snapshot as PizzaSnapshot;
+          const live=(await this.pizzas.publicMenu(tenant.id,store.id,item.product_id))[0];
+          if(!live)throw new Error('pizza_unavailable');
+          const selection=pizzaSelectionSchema.parse({pizzaVersion:live.version,sizeId:snap.sizeId,parts:snap.parts,
+            flavorIds:snap.flavors.flatMap((f)=>Array.from({length:f.numerator*snap.parts/f.denominator},()=>f.flavorId)),
+            selections:snap.modifiers.map((m)=>({optionId:m.optionId,quantity:m.quantity}))});
+          const priced=await this.pizzas.quote(tenant.id,store.id,item.product_id,selection);
+          const quantity=Math.max(1,Math.min(50,Number(item.quantity)));
+          const previous=Math.round(Number(item.total_cents)/quantity);
+          const notes=String(item.notes??'');
+          items.push({key:JSON.stringify(['pizza',live.id,priced.compositionHash,notes]),itemKind:'pizza',pizza:selection,notes,
+            productId:live.id,name:live.name,variantId:priced.variantId,variantName:priced.sizeName,
+            componentsSummary:[pizzaHistoricalDescription(priced)],selections:[],quantity,price:priced.unitTotalCents,
+            previousUnitTotalCents:previous,priceChanged:previous!==priced.unitTotalCents,valid:true});
+        } catch {
+          unavailableItems.push({productName:String(item.product_name),variantName:String(item.variant_name),
+            productId:item.product_id,reason:'Esta pizza precisa ser reconfigurada no cardápio. Tamanho, sabores ou complementos foram alterados.',reconfigurable:false});
+        }
+        continue;
+      }
       if (item.item_kind === 'combo') {
         const parsedSnap = parseComboCompositionSnapshot(item.composition_snapshot);
         if (!parsedSnap || !item.product_id) {

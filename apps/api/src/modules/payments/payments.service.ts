@@ -1,3 +1,4 @@
+import { pizzaHistoricalDescription } from '@saas/contracts';
 import {
   BadRequestException,
   ConflictException,
@@ -344,7 +345,7 @@ export class PaymentsService {
           return {
             id: it.id,
             productName: it.product_name,
-            variantName: it.variant_name,
+            variantName: it.item_kind==='pizza'?pizzaHistoricalDescription(it.composition_snapshot):it.variant_name,
             quantity: it.quantity,
             unitPriceCents: it.unit_price_cents,
             totalCents: it.total_cents,

@@ -1,6 +1,9 @@
 "use client";
 
 import { catalogPriceLabel } from '@saas/utils';
+import { PizzaConfiguratorDialog } from '@saas/ui/dist/pizza-configurator-dialog.js';
+import type { PizzaConfiguration } from '@saas/ui/dist/pizza-configurator.js';
+import { pizzaCompositionLines, type PizzaPublicDetail, type PizzaSnapshot } from '@saas/contracts';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
@@ -62,7 +65,7 @@ type ComboCardItem = {
 };
 type ShowcaseItem = {
   id: string;
-  productKind: "simple" | "combo";
+  productKind: "simple" | "combo" | "pizza";
   name: string;
   description: string | null;
   categoryId: string;
@@ -113,7 +116,9 @@ type ConversionOrigin = {
 };
 type Line = {
   key: string;
-  itemKind?: "simple" | "combo";
+  itemKind?: "simple" | "combo" | "pizza";
+  pizza?: PizzaConfiguration;
+  notes?: string;
   productId: string;
   name: string;
   variantId: string;
@@ -150,6 +155,7 @@ type MenuData = {
   categories: { id: string; name: string; description?: string | null }[];
   products: Item[];
   combos?: ComboCardItem[];
+  pizzas?: PizzaPublicDetail[];
   showcases?: ShowcaseSection[];
   nextOffset: number | null;
 };
@@ -179,6 +185,18 @@ export default function Menu({
   const [loading, setLoading] = useState(!initialMenu);
   const [product, setProduct] = useState<Product | null>(null);
   const [comboModalProductId, setComboModalProductId] = useState<string | null>(null);
+  const [pizzaEditor,setPizzaEditor]=useState<{detail:PizzaPublicDetail;line?:Line}|null>(null);
+  const [pizzaReady,setPizzaReady]=useState(false);
+  useEffect(()=>setPizzaReady(true),[]);
+  const quotePizza=useCallback(async(selection:PizzaConfiguration):Promise<PizzaSnapshot & {compositionHash:string}>=>{
+    if(!pizzaEditor)throw new Error('Selecione uma pizza.');
+    return read(`${path}/pizzas/${pizzaEditor.detail.id}/price`,{method:'POST',body:JSON.stringify(selection)});
+  },[path,pizzaEditor]);
+  async function openPizza(id:string,line?:Line,rec?:ConversionRecommendationItem) {
+    if(!line){setPendingRecOrigin(rec??null);if(!rec)setPendingReplace(null);}
+    try { const detail=await read(`${path}/pizzas/${id}`);setPizzaEditor({detail,line}); }
+    catch(err){setError(err instanceof Error?err.message:'Pizza indisponível.');}
+  }
   const [postAddBanner, setPostAddBanner] = useState<{ productId: string; variantId?: string; cartLineKey?: string; key: number } | null>(null);
   const [pendingRecOrigin, setPendingRecOrigin] = useState<ConversionRecommendationItem | null>(null);
   const [pendingReplace, setPendingReplace] = useState<PendingReplace | null>(null);
@@ -467,6 +485,7 @@ export default function Menu({
   }, [path, product, variant, selected, read]);
 
   async function openProduct(id: string, rec?: ConversionRecommendationItem, initialQty = 1) {
+    if(rec?.productKind==='pizza'||data?.pizzas?.some((p)=>p.id===id)){await openPizza(id,undefined,rec);return;}
     setError("");
     setQuote(null);
     setQuotedKey("");
@@ -508,7 +527,9 @@ export default function Menu({
   }
 
   function openAnyProduct(id: string) {
-    if ((data?.combos ?? []).some((c) => c.id === id)) {
+    if ((data?.pizzas ?? []).some((p)=>p.id===id)) {
+      void openPizza(id);
+    } else if ((data?.combos ?? []).some((c) => c.id === id)) {
       openCombo(id);
     } else {
       void openProduct(id);
@@ -547,6 +568,10 @@ export default function Menu({
       await Promise.all(
         cart.map(async (line) => {
           try {
+            if (line.itemKind === 'pizza' && line.pizza) {
+              const result=await read(`${path}/pizzas/${line.productId}/price`,{method:'POST',body:JSON.stringify(line.pizza)});
+              return {...line,price:result.unitTotalCents,valid:true};
+            }
             if (line.itemKind === "combo" && line.combo) {
               const p = await read(`${path}/combos/${line.productId}/price`, {
                 method: "POST",
@@ -577,7 +602,7 @@ export default function Menu({
     setCartBusy(false);
   }
 
-  function emitRecommendationAccept(rec: ConversionRecommendationItem, itemKind: "simple" | "combo", variantId?: string): string {
+  function emitRecommendationAccept(rec: ConversionRecommendationItem, itemKind: "simple" | "combo" | "pizza", variantId?: string): string {
     const acceptEventKey = `acc:${generatePseudonymousHex() ?? `${Date.now()}:${++acceptSequence}`}`;
     trackConversionEvent(path, tenantSlug, storeSlug, {
       eventKey: acceptEventKey,
@@ -826,6 +851,7 @@ export default function Menu({
   async function handleAcceptReplace(rec: ConversionRecommendationItem, explicitSourceLineKey?: string) {
     // Caso 1: modal de detalhe de produto simples aberto (ainda não está no carrinho)
     if (product && !explicitSourceLineKey) {
+      if(rec.productKind==='pizza'){setPendingReplace(null);setProduct(null);await openPizza(rec.productId,undefined,rec);return;}
       if (rec.productKind === "combo") {
         setPendingReplace(null);
         openCombo(rec.productId, rec);
@@ -867,6 +893,7 @@ export default function Menu({
       sourceQuantity: sourceLine.quantity,
       rec,
     };
+    if(rec.productKind==='pizza'){setCartOpen(false);setPendingReplace(replacePayload);await openPizza(rec.productId,undefined,rec);return;}
 
     if (rec.productKind === "combo") {
       setCartOpen(false);
@@ -982,6 +1009,7 @@ export default function Menu({
       lines.map((l) => ({
         key: l.key,
         ...(l.itemKind === "combo" ? { itemKind: "combo" as const, combo: l.combo, componentsSummary: l.componentsSummary } : {}),
+        ...(l.itemKind === 'pizza' ? {itemKind:'pizza' as const,pizza:l.pizza,notes:l.notes,componentsSummary:l.componentsSummary}:{}),
         productId: l.productId,
         name: l.name,
         variantId: l.variantId,
@@ -1045,6 +1073,7 @@ export default function Menu({
     if (activeCategory === "all") return cats;
     return cats.filter((c) => c.id === activeCategory);
   }, [data?.categories, activeCategory]);
+  const filteredPizzas=useMemo(()=>(data?.pizzas??[]).filter((p)=>(activeCategory==='all'||p.categoryId===activeCategory)&&(!normalizedSearch||`${p.name} ${p.description??''}`.toLowerCase().includes(normalizedSearch))&&(!onlyFavorites||favoriteIds.has(p.id))),[data?.pizzas,activeCategory,normalizedSearch,onlyFavorites,favoriteIds]);
 
   const total = cart
     .filter((x) => x.valid)
@@ -1358,7 +1387,7 @@ export default function Menu({
                 ) : null,
               )}
 
-            {data.categories.length > 0 && filteredProducts.length === 0 && filteredCombos.length === 0 && (
+            {data.categories.length > 0 && filteredProducts.length === 0 && filteredCombos.length === 0 && filteredPizzas.length===0 && (
               <div className="empty-filter-box">
                 <p className="state">Nenhum produto encontrado para os filtros selecionados.</p>
                 <button
@@ -1378,9 +1407,11 @@ export default function Menu({
             {visibleCategories.map((c) => {
               const catProducts = filteredProducts.filter((p) => p.categoryId === c.id);
               const catCombos = filteredCombos.filter((cb) => cb.categoryId === c.id);
+              const catPizzas=filteredPizzas.filter((p)=>p.categoryId===c.id);
               if (
                 catProducts.length === 0 &&
                 catCombos.length === 0 &&
+                catPizzas.length===0 &&
                 (normalizedSearch || onlyFavorites || activeCategory !== "all")
               ) {
                 return null;
@@ -1392,6 +1423,13 @@ export default function Menu({
                     {c.description && <p className="hint">{c.description}</p>}
                   </div>
                   <div className="grid">
+                    {catPizzas.map((pizza)=><article key={pizza.id} className="product-wrap pizza-card">
+                      <button className="product" type="button" disabled={!pizzaReady} onClick={()=>void openPizza(pizza.id)}>
+                        <span className="product-copy"><strong>{pizza.name}</strong><span className="product-desc">{pizza.description}</span><b>{catalogPriceLabel(pizza.minPriceCents,pizza.priceFrom??true)}</b></span>
+                        {pizza.imageUrl?<img src={pizza.imageUrl} alt={pizza.name}/>:<span className="product-placeholder" aria-hidden="true">P</span>}
+                      </button>
+                      <button type="button" className="fav-btn" disabled={!pizzaReady} aria-label={`${favoriteIds.has(pizza.id)?'Remover favorito':'Favoritar'} ${pizza.name}`} onClick={()=>void toggleFavorite(pizza.id)}>{favoriteIds.has(pizza.id)?'♥':'♡'}</button>
+                    </article>)}
                     {catCombos.map((cb) => {
                       const isFav = favoriteIds.has(cb.id);
                       return (
@@ -1492,6 +1530,7 @@ export default function Menu({
                     })}
                   </div>
                   {!data.products.some((p) => p.categoryId === c.id) &&
+                    !(data.pizzas??[]).some((p)=>p.categoryId===c.id) &&
                     !(data.combos ?? []).some((cb) => cb.categoryId === c.id) && (
                       <p className="empty">Nenhum produto nesta página.</p>
                     )}
@@ -1695,7 +1734,7 @@ export default function Menu({
                   productId: c.productId,
                   variantId: c.variantId,
                   quantity: c.quantity,
-                  itemKind: c.itemKind === "combo" ? "combo" : "simple",
+                  itemKind: c.itemKind ?? "simple",
                 }))}
                 cartSubtotalCents={total}
                 onOpenProduct={(pid, rec) => void openProduct(pid, rec)}
@@ -1772,6 +1811,7 @@ export default function Menu({
             <div className="cart-line" key={line.key}>
               <div>
                 <strong>{line.name}</strong>
+                {line.itemKind==='pizza'&&<button type="button" onClick={()=>void openPizza(line.productId,line)}>Editar pizza</button>}
                 <p>
                   {line.variantName}
                   {line.selections
@@ -1834,7 +1874,7 @@ export default function Menu({
                     sourceKind: "direct",
                     productId: line.productId,
                     variantId: line.variantId,
-                    itemKind: line.itemKind === "combo" ? "combo" : "simple",
+                    itemKind: line.itemKind ?? "simple",
                   });
                   setCart((c) => c.filter((x) => x.key !== line.key));
                 }}
@@ -1854,7 +1894,7 @@ export default function Menu({
                   productId: c.productId,
                   variantId: c.variantId,
                   quantity: c.quantity,
-                  itemKind: c.itemKind === "combo" ? "combo" : "simple",
+                  itemKind: c.itemKind ?? "simple",
                 }))}
                 cartSubtotalCents={total}
                 couponCode={preselectedCoupon || undefined}
@@ -1945,6 +1985,17 @@ export default function Menu({
         onFavoritesChanged={(ids) => setFavoriteIds(new Set(ids))}
       />
 
+      {pizzaEditor&&<PizzaConfiguratorDialog detail={pizzaEditor.detail} initial={pizzaEditor.line?.pizza} initialQuantity={pizzaEditor.line?.quantity??pendingReplace?.sourceQuantity??1} initialNotes={pizzaEditor.line?.notes} quote={quotePizza} onClose={()=>{setPizzaEditor(null);setPendingReplace(null);setPendingRecOrigin(null);}} onConfirm={(pizza,priced,quantity,notes)=>{
+        const rec=pendingReplace?.rec??pendingRecOrigin;
+        const acceptEventKey=rec?emitRecommendationAccept(rec,'pizza',priced.variantId):undefined;
+        const conversionOrigin:ConversionOrigin|undefined=rec?{sourceKind:rec.sourceKind,ruleId:rec.ruleId,placement:rec.placement,acceptEventKey}:pizzaEditor.line?.conversionOrigin;
+        const line:Line={key:JSON.stringify(['pizza',pizzaEditor.detail.id,priced.compositionHash,notes]),itemKind:'pizza',pizza,notes,
+          productId:pizzaEditor.detail.id,name:pizzaEditor.detail.name,variantId:priced.variantId,variantName:priced.sizeName,
+          selections:[],componentsSummary:pizzaCompositionLines(priced),quantity,price:priced.unitTotalCents,valid:true,conversionOrigin};
+        setCart((current)=>{const remaining=current.filter((x)=>x.key!==pizzaEditor.line?.key&&x.key!==pendingReplace?.sourceLineKey);const same=remaining.find((x)=>x.key===line.key);return same?remaining.map((x)=>x.key===line.key?{...line,quantity:Math.min(50,x.quantity+quantity)}:x):[...remaining,line];});
+        trackConversionEvent(path,tenantSlug,storeSlug,{eventKey:`add-pizza:${Date.now()}`,eventType:'cart_add',placement:rec?.placement??'product_detail',sourceKind:rec?.sourceKind??'direct',productId:line.productId,variantId:line.variantId,itemKind:'pizza'});
+        setPostAddBanner({productId:line.productId,cartLineKey:line.key,key:Date.now()});setPizzaEditor(null);setPendingReplace(null);setPendingRecOrigin(null);
+      }}/>}
       <ComboConfiguratorModal
         open={comboModalProductId !== null}
         productId={comboModalProductId}
@@ -1982,7 +2033,7 @@ export default function Menu({
               productId: c.productId,
               variantId: c.variantId,
               quantity: c.quantity,
-              itemKind: c.itemKind === "combo" ? "combo" : "simple",
+              itemKind: c.itemKind ?? "simple",
             }))}
             cartSubtotalCents={total}
             onOpenProduct={(pid, rec) => {

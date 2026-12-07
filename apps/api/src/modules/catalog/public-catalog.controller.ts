@@ -1,5 +1,5 @@
 import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, Get, Header, HttpException, Injectable, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
-import { comboQuoteRequestSchema, pricingRequestSchema } from '@saas/contracts';
+import { comboQuoteRequestSchema, pricingRequestSchema, pizzaSelectionSchema } from '@saas/contracts';
 import { PublicCatalogService } from './public-catalog.service.js';
 
 /** Per-process fallback. A distributed edge limiter is required for multi-instance deployments. */
@@ -36,6 +36,11 @@ export class PublicCatalogController {
   }
   @Get('combos/:productId') @Header('Cache-Control', 'no-store') combo(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Param('productId', ParseUUIDPipe) id: string) {
     return this.publicCatalog.combo(tenant, store, id);
+  }
+  @Get('pizzas/:productId') @Header('Cache-Control','no-store') pizza(@Param('tenantSlug') tenant:string,@Param('storeSlug') store:string,@Param('productId',ParseUUIDPipe) id:string) { return this.publicCatalog.pizza(tenant,store,id); }
+  @Post('pizzas/:productId/price') @Header('Cache-Control','no-store') pizzaPrice(@Param('tenantSlug') tenant:string,@Param('storeSlug') store:string,@Param('productId',ParseUUIDPipe) id:string,@Body() body:unknown) {
+    const input=pizzaSelectionSchema.safeParse(body); if(!input.success) throw new BadRequestException('Complete a configuração da pizza.');
+    return this.publicCatalog.pizzaPrice(tenant,store,id,input.data);
   }
   @Post('combos/:productId/price') @Header('Cache-Control', 'no-store') comboPrice(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Param('productId', ParseUUIDPipe) id: string, @Body() body: unknown) {
     const parsed = comboQuoteRequestSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Seleção de combo inválida');

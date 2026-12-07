@@ -1,5 +1,7 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
+> **06/12/2026 — MVP-17.2:** nenhuma variável de runtime, segredo ou flag financeira nova; configurações remotas preservadas. Pizzas dependem da migration local e de publicação coordenada autorizada no Self-Hosted DEV oficial. Cloud permanece para recuperação. `PIZZA_PARALLEL_PRINT_MIGRATION` e `PIZZA_PRINT_BEFORE` são entradas opcionais exclusivas do teste descartável `scripts/mvp17-2-pizza-pg-test.cjs`, sem uso nos serviços. [Estado e gates](MVP17_2_PIZZAS_FRACIONADAS.md).
+
 > **06/12/2026 — INFRA-DEV-01 concluída e Self-Hosted oficial DEV:** PR #63 squash integrada em `56eb61d`, árvore equivalente ao HEAD aprovado e CI pós-merge [47669103241](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/47669103241) aprovada. API e três frontends publicados nesse commit; nova sessão/refresh/logout, MFA, catálogo/imagens/cardápio, pedidos/PDV/KDS/admin aprovados. 984 pedidos preservados; backup R2 verificado e monitor saudável. Cloud preservado para recuperação, sem uso operacional pelos serviços oficiais. Runtime production/dev, pins/guard estritos, Pix sandbox e checkout/workers desligados. Sem ativar manutenção/inbox/fence. Main incorporada à mesma Draft PR #64; performance ainda não integrada nem publicada, CI do resultado vinculada à PR para revisão. [Relatório efetivo](INFRA_DEV_01_FECHAMENTO_DEV.md). Este estado substitui as pendências históricas de publicação/fence/integração da #63 abaixo.
 
 

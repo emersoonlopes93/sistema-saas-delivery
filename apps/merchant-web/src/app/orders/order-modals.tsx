@@ -6,6 +6,7 @@ import {
   canAssignDriverToOrder,
   getMarketplaceProviderLabel,
   parseComboCompositionSnapshot,
+  pizzaHistoricalDescription,
   resolveOrderDeliveryOwnership,
   DELIVERY_AVAILABILITY_LABELS,
   type DeliveryDriverSummary,
@@ -228,7 +229,7 @@ export function OrderDetailModal({
                       <div className="min-w-0 space-y-0.5">
                         <p className="font-medium text-foreground">
                           {item.quantity}× {item.product_name}
-                          {item.variant_name ? ` · ${item.variant_name}` : ''}
+                          {item.item_kind==='pizza'?` · ${pizzaHistoricalDescription(item.composition_snapshot)}`:item.variant_name ? ` · ${item.variant_name}` : ''}
                         </p>
                         {item.is_unmapped && (
                           <span className="inline-flex items-center rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:text-amber-200">

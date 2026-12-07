@@ -77,6 +77,7 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/catalog/products/new', label: 'Novo produto' },
   { href: '/catalog/products', label: 'Produtos' },
   { href: '/catalog/combos', label: 'Combos' },
+  { href: '/catalog/pizzas', label: 'Pizzas' },
   { href: '/catalog/showcases', label: 'Vitrines e destaques' },
   { href: '/catalog/categories', label: 'Categorias' },
   { href: '/catalog/modifiers', label: 'Complementos' },
@@ -466,6 +467,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/combos', label: 'Combos', icon: Layers, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/pizzas', label: 'Pizzas', icon: Layers, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/categories', label: 'Categorias', icon: Tags, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },

@@ -23,7 +23,7 @@ export const checkoutAcceptedConversionItemSchema = z
     lineIndex: z.number().int().min(0).max(99),
     productId: uuid,
     variantId: uuid.optional(),
-    itemKind: z.enum(['simple', 'combo']),
+    itemKind: z.enum(['simple', 'combo', 'pizza']),
     sourceKind: z.enum(['manual_rule', 'co_purchase']),
     ruleId: uuid.nullable().optional(),
     placement: conversionPlacementSchema,
@@ -163,7 +163,7 @@ export const publicRecommendationsCartItemSchema = z
     productId: uuid,
     variantId: uuid.optional(),
     quantity: z.number().int().min(1).max(50).default(1),
-    itemKind: z.enum(['simple', 'combo']).default('simple'),
+    itemKind: z.enum(['simple', 'combo', 'pizza']).default('simple'),
   })
   .strict();
 
@@ -211,7 +211,7 @@ export const publicConversionEventSchema = z
     showcaseId: uuid.optional(),
     productId: uuid.optional(),
     variantId: uuid.optional(),
-    itemKind: z.enum(['simple', 'combo']).optional(),
+    itemKind: z.enum(['simple', 'combo', 'pizza']).optional(),
   })
   .strict();
 export type PublicConversionEventInput = z.infer<typeof publicConversionEventSchema>;
@@ -262,7 +262,7 @@ export interface ConversionRecommendationItem {
   actionMode: 'add' | 'replace';
   headline: string | null;
   productId: string;
-  productKind: 'simple' | 'combo';
+  productKind: 'simple' | 'combo' | 'pizza';
   name: string;
   description: string | null;
   categoryId: string;
@@ -312,7 +312,7 @@ export interface ConversionRuleView {
   triggerMaxCartCents: number | null;
   targetProductId: string;
   targetProductName: string | null;
-  targetProductKind: 'simple' | 'combo' | null;
+  targetProductKind: 'simple' | 'combo' | 'pizza' | null;
   targetVariantId: string | null;
   actionMode: ConversionActionMode;
   preserveModifiers: boolean;

@@ -26,6 +26,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CommercialScopeService, type CommercialActor } from '../catalog/commercial-scope.js';
 import { LabelsService, type ProductLabelView } from '../catalog/labels.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
+import { PizzasService } from '../catalog/pizzas.service.js';
 
 const RULE_ERRORS: Array<[string, () => Error]> = [
   ['rule_revision_conflict', () => new ConflictException('A regra de conversão foi alterada por outra pessoa. Recarregue e tente novamente.')],
@@ -79,6 +80,7 @@ export class ConversionService {
     private readonly publicCatalog: PublicCatalogService,
     private readonly scope: CommercialScopeService,
     @Optional() @Inject(LabelsService) private readonly labelsService?: LabelsService,
+    @Optional() @Inject(PizzasService) private readonly pizzas?: PizzasService,
   ) {}
 
   private get db() {
@@ -683,11 +685,21 @@ export class ConversionService {
     }
 
     const selectedOptSet = new Set(input.selectedModifierOptionIds ?? []);
+    const pizzaSummaryMap=new Map((await this.pizzas?.publicMenu(tenantId,storeId)??[]).map((p)=>[p.id,p]));
     const resolved: Array<ConversionRecommendationItem & { _imagePath: string | null }> = [];
 
     for (const draft of drafts) {
       const prod = prodMap.get(draft.productId);
       if (!prod || !activeCatSet.has(String(prod.category_id))) continue;
+      if(prod.product_kind==='pizza'){
+        const pizza=pizzaSummaryMap.get(draft.productId);if(!pizza?.variantId)continue;
+        resolved.push({sourceKind:draft.sourceKind,ruleId:draft.ruleId,kind:draft.kind,placement:input.placement,actionMode:draft.actionMode,headline:draft.headline,
+          productId:pizza.id,productKind:'pizza',name:pizza.name,description:pizza.description,categoryId:pizza.categoryId,variantId:pizza.variantId,variantName:'Pizza',
+          priceCents:pizza.minPriceCents,originalPriceCents:null,savingsCents:0,requiresConfiguration:true,
+          modifierCompatibility:{status:draft.actionMode==='replace'?'requires_reconfig':'not_applicable',preservedOptionIds:[],droppedOptionIds:[...selectedOptSet],requiresConfirmation:!!selectedOptSet.size},
+          coPurchaseOrdersCount:draft.coPurchaseOrdersCount,imageUrl:null,labels:labelsByProduct.get(pizza.id)??[],_imagePath:prod.image_path??null});
+        continue;
+      }
 
       if (prod.product_kind === 'combo') {
         const summary = comboSummaryMap.get(draft.productId);
@@ -1038,7 +1050,7 @@ export class ConversionService {
         if (!variant || (ev.productId && String(variant.product_id) !== ev.productId) || !variant.active) {
           throw new BadRequestException('Variante inválida para o produto informado.');
         }
-        if (storeVarAvail.get(ev.variantId) !== true) {
+        if (storeVarAvail.get(ev.variantId) !== true && !(ev.productId&&productMap.get(ev.productId)?.product_kind==='pizza')) {
           throw new BadRequestException('Variante indisponível nesta unidade.');
         }
       }

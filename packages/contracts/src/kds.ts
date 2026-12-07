@@ -45,7 +45,7 @@ export interface KdsOrderItem {
   quantity: number;
   notes: string | null;
   modifiers: KdsOrderItemModifier[];
-  itemKind?: 'simple' | 'combo';
+  itemKind?: 'simple' | 'combo' | 'pizza';
   comboComponents?: Array<{
     groupName: string;
     productName: string;

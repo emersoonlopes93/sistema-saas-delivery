@@ -48,7 +48,7 @@ export type PrintableOrderItem = {
   totalPriceCents: number;
   notes?: string | null;
   modifiers?: PrintableOrderModifier[];
-  itemKind?: 'simple' | 'combo';
+  itemKind?: 'simple' | 'combo' | 'pizza';
   comboComponents?: PrintableOrderComboComponent[];
 };
 

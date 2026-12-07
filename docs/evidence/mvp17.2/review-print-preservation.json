@@ -1,0 +1,209 @@
+{
+  "reviewedHead": "8c1e5c67cc29396010676150b1b1c32f3a213ddd",
+  "result": "passed",
+  "files": 31,
+  "directories": [
+    {
+      "root": "C:/Projetos/Sistema-SaaS-MVP17D1_1",
+      "headBefore": "5db2f46558e5925be2d75317e2406b7d2eb4bb7d",
+      "headAfter": "5db2f46558e5925be2d75317e2406b7d2eb4bb7d",
+      "statusUnchanged": true,
+      "files": [
+        {
+          "path": "STATUS_DO_PROJETO.md",
+          "bytes": 276287,
+          "sha256": "05f2831bba84b9113efc715be4f9017effea2668a8c9e25807f2d117f4fd4b46",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/platform-admin/platform-settings.service.ts",
+          "bytes": 7844,
+          "sha256": "54ba82d26227cba4a921e551bc5070aaab9372ba813f5225061574c2315a8dd1",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/printing/printing.module.ts",
+          "bytes": 713,
+          "sha256": "7e60f708015c2693d0d64f770efc95314759799e85b0c864ed63418c01d2c22b",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/printing/printing.service.ts",
+          "bytes": 51603,
+          "sha256": "3f8329dcb1d91a4cefd71ef363b1865052f56aaa363b896a10af9b7708e017df",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/mvp14-printing.test.ts",
+          "bytes": 20273,
+          "sha256": "0f842f9a743744963ed44278dcbf12c4e30c3336e46285d0193dc88c92864721",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/mvp16a-route-authorization.test.ts",
+          "bytes": 4593,
+          "sha256": "d7917aff54e29b712fcba82334f2a913a24c1858b774d6ca839118b6a49ca835",
+          "unchanged": true
+        },
+        {
+          "path": "apps/platform-admin/src/app/settings/page.tsx",
+          "bytes": 8260,
+          "sha256": "03f039314ff71883c074850ccf813008269733923b26944298f14d8fa8a37a72",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/.env.example",
+          "bytes": 650,
+          "sha256": "9b3d55380cba1a8e5bbca71f9f26c1f16fd0ab2cc6fc2aa0f5649fa18f8977b2",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/src/agent.test.ts",
+          "bytes": 12235,
+          "sha256": "6f06bd478f230eb4c6d0c1b292d5b8a0d77492e4bbd140f0e8933af267c33ca3",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/src/agent.ts",
+          "bytes": 11301,
+          "sha256": "2bdd2f0890b956b577a459aa738d4304a4345030d5e05a3135ace6a9355c7226",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/src/cli.ts",
+          "bytes": 2115,
+          "sha256": "04a445f01cbcd9941197d32918f47ad0586bb48cf0ae23b59c3f297ded61aa9d",
+          "unchanged": true
+        },
+        {
+          "path": "docs/AMBIENTE_E_VARIAVEIS.md",
+          "bytes": 25247,
+          "sha256": "5c7ad9cb99c4ad5ee06831699503d63444c4cfc400ed305b674a0b85e0420f9e",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MATRIZ_FUNCIONALIDADES.md",
+          "bytes": 17412,
+          "sha256": "06518d8fbeef3d2145af28c9aa7250abfd14680617e34f0587930add762ac34f",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MVP14_THERMAL_PRINTING.md",
+          "bytes": 9425,
+          "sha256": "bd09a8edad63b9324001fd634b03d30e025f0ff1acc4837e5fbac188f0e32cf2",
+          "unchanged": true
+        },
+        {
+          "path": "docs/ROADMAP.md",
+          "bytes": 41074,
+          "sha256": "48e4b3ed95410dd66a4f1d1f7768b5ccffbbe877162be7b7f77ac0c28cd4da6c",
+          "unchanged": true
+        },
+        {
+          "path": "packages/contracts/src/saas-admin.test.ts",
+          "bytes": 7535,
+          "sha256": "77c31163ad0f9bc9978d3b8bcd58e08edec88af4ea46fae3de811c6e2988a7c9",
+          "unchanged": true
+        },
+        {
+          "path": "packages/contracts/src/saas-admin.ts",
+          "bytes": 18452,
+          "sha256": "1bf2ece3ec5d0bdf4a7919a7c58c4acdcd4f2219be6a982f6d112e87576a1f6a",
+          "unchanged": true
+        },
+        {
+          "path": "apps/api/src/modules/printing/print-agent-bootstrap.controller.ts",
+          "bytes": 404,
+          "sha256": "1baba65ae31718b3d1368da0f1434c71e241e193a34d452f29f81da3639765d3",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/AgentConfig.ps1",
+          "bytes": 5943,
+          "sha256": "31d1ceae1ca2e3f39e17f0f54782d8fcf3a57ea321ddef94aa394a18a3ea8d4b",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Configure-Agent.ps1",
+          "bytes": 1200,
+          "sha256": "13792630ba95e03d13eecee38082b183d5af4bc1f9c6181e6bac4c3c9fa47d57",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Install-Agent.ps1",
+          "bytes": 4556,
+          "sha256": "0d3e3cdedba30a74cd185444b89bba0538c07fadaba920d72725f67845559dae",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Run-Agent.ps1",
+          "bytes": 7858,
+          "sha256": "ee30ac963bc9c40fc4fb87def28dce871831c247fe61dbfbaca21e6f58449925",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/installer/Uninstall-Agent.ps1",
+          "bytes": 2041,
+          "sha256": "a54a2249a96667603e809009f29c53fc3555c7d5eed38c498df04e25fe3c8e14",
+          "unchanged": true
+        },
+        {
+          "path": "apps/print-agent/scripts/build-windows-installer.ps1",
+          "bytes": 10261,
+          "sha256": "dda41c540b2c699e431ddaa0405c57573cdb5054a8d7ee0c8b9fb1131d164ad0",
+          "unchanged": true
+        },
+        {
+          "path": "supabase/migrations/20261206180000_mvp14_print_agent_api_base_url.sql",
+          "bytes": 1024,
+          "sha256": "eab13ff6f5fa17fdc4ccae50dcc767f8ef8c1d7eb07bb9a66f1c400b7b1d0e9b",
+          "unchanged": true
+        }
+      ]
+    },
+    {
+      "root": "C:/Projetos/Sistema-SaaS",
+      "headBefore": "6735b75e2029d288f6f3cd7c04fddf89c3d8da04",
+      "headAfter": "6735b75e2029d288f6f3cd7c04fddf89c3d8da04",
+      "statusUnchanged": true,
+      "files": [
+        {
+          "path": "STATUS_DO_PROJETO.md",
+          "bytes": 266661,
+          "sha256": "c4656f65579b92e0efbf5a806de28d167bfc8d6e0fb017b388c2d2b929097b32",
+          "unchanged": true
+        },
+        {
+          "path": "apps/merchant-web/.env.example",
+          "bytes": 1482,
+          "sha256": "2dfa928b37783643da90a35fa5c458c1539d1a667c141e4ed5b40b9cdcdd9f60",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MATRIZ_FUNCIONALIDADES.md",
+          "bytes": 12588,
+          "sha256": "cb59c076ee2b34eb54e38ea48f1f946cb0bebb1d7cdd3b627abbba01d2a22ee9",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MVP16D_STOREFRONT_WHITELABEL_PORTAL.md",
+          "bytes": 22724,
+          "sha256": "c8289ff077ec4f93450aa98be61dadd76ad05f5b38efd62703be9bc4ced9baec",
+          "unchanged": true
+        },
+        {
+          "path": "docs/ROADMAP.md",
+          "bytes": 35973,
+          "sha256": "ebfd945e6936e0f7775d2c0d73962f2b718523ca095a74f3f3a618d595764ecb",
+          "unchanged": true
+        },
+        {
+          "path": "docs/MVP16D1_RELATORIO_FINAL.md",
+          "bytes": 4351,
+          "sha256": "cb869146588dc3d376550b7d2631bd8ee7f25b94aa7e10aa584b4e3a18541fff",
+          "unchanged": true
+        }
+      ]
+    }
+  ]
+}

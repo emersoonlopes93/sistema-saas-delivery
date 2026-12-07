@@ -503,7 +503,7 @@ export class InventoryService {
       { data: recipeItems, error: itemErr },
       { data: ingredients, error: ingErr },
     ] = await Promise.all([
-      this.db.from('catalog_products').select('id, name, status').eq('tenant_id', tenantId).order('name'),
+      this.db.from('catalog_products').select('id, name, status, product_kind').eq('tenant_id', tenantId).order('name'),
       this.db
         .from('catalog_variants')
         .select('id, product_id, name, price_cents, active')
@@ -602,11 +602,12 @@ export class InventoryService {
         label: `${prod?.name ?? 'Produto'} — ${v.name}`,
         productName: prod?.name ?? 'Produto',
         variantName: v.name,
+        priceFromComposition: prod?.product_kind==='pizza',
         salePriceCents,
-        active: Boolean(v.active) && prod?.status === 'active',
+        active: Boolean(v.active) && (prod?.status === 'active'||prod?.product_kind==='pizza'&&prod?.status!=='archived'),
         recipe,
-        marginCents: recipe ? marginCents : null,
-        marginPercent: recipe ? marginPercent : null,
+        marginCents: recipe&&prod?.product_kind!=='pizza' ? marginCents : null,
+        marginPercent: recipe&&prod?.product_kind!=='pizza' ? marginPercent : null,
       };
     });
 

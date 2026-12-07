@@ -15,7 +15,9 @@ import { flushConversionTelemetry, getCheckoutConversionContext, trackConversion
 import { parseBrlReaisToCents } from "@saas/utils";
 
 type Line = {
-  itemKind?: "simple" | "combo";
+  itemKind?: "simple" | "combo" | "pizza";
+  pizza?: import('@saas/contracts').PizzaSelection;
+  notes?: string;
   productId: string;
   name: string;
   variantId: string;
@@ -652,6 +654,9 @@ export function CheckoutPanel({
         : {}),
       notes: String(values.get("notes") || "").trim() || undefined,
       items: cart.map((line) =>
+        line.itemKind === 'pizza' && line.pizza
+          ? {itemKind:'pizza' as const,productId:line.productId,variantId:line.variantId,quantity:line.quantity,notes:line.notes,pizza:line.pizza}
+          :
         line.itemKind === "combo" && line.combo
           ? {
               itemKind: "combo" as const,
@@ -679,7 +684,7 @@ export function CheckoutPanel({
             lineIndex,
             productId: l.productId,
             variantId: l.variantId,
-            itemKind: l.itemKind === "combo" ? "combo" : "simple",
+            itemKind: l.itemKind ?? "simple",
             sourceKind: l.conversionOrigin!.sourceKind,
             ...(l.conversionOrigin!.ruleId !== undefined ? { ruleId: l.conversionOrigin!.ruleId } : {}),
             placement: l.conversionOrigin!.placement,

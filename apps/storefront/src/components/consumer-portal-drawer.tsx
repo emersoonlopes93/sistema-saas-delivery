@@ -17,7 +17,9 @@ type AuthMode = 'login' | 'register' | 'forgot';
 
 export interface RebuyCartLine {
   key: string;
-  itemKind?: 'simple' | 'combo';
+  itemKind?: 'simple' | 'combo' | 'pizza';
+  pizza?: import('@saas/contracts').PizzaSelection;
+  notes?: string;
   productId: string;
   name: string;
   variantId: string;

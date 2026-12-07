@@ -38,7 +38,7 @@ export function ConversionRecommendations({
   productId?: string;
   variantId?: string;
   selectedModifierOptionIds?: string[];
-  cartItems: Array<{ productId: string; variantId?: string; quantity: number; itemKind: 'simple' | 'combo' }>;
+  cartItems: Array<{ productId: string; variantId?: string; quantity: number; itemKind: 'simple' | 'combo' | 'pizza' }>;
   cartSubtotalCents: number;
   fulfillmentType?: 'delivery' | 'pickup';
   deliveryZoneId?: string;
@@ -162,7 +162,7 @@ export function ConversionRecommendations({
 
   function handleAction(item: ConversionRecommendationItem) {
     if (item.actionMode === 'replace' && onAcceptReplace) {
-      if (item.productKind === 'combo') {
+      if (item.productKind === 'combo' || item.productKind==='pizza') {
         recordClick(item, true);
         onAcceptReplace(item);
         return;

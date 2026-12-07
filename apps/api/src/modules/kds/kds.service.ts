@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import {
   parseComboCompositionSnapshot,
+  pizzaHistoricalDescription,
   type KdsOrderCard,
   type KdsOrdersQuery,
   type KdsOrdersResponse,
@@ -53,7 +54,8 @@ function mapOrderRowToKdsCard(row: any): KdsOrderCard {
       return {
         id: String(item.id),
         productName: String(item.product_name),
-        variantName: String(item.variant_name),
+        variantName: item.item_kind==='pizza'?pizzaHistoricalDescription(item.composition_snapshot):String(item.variant_name),
+        ...(item.item_kind==='pizza'?{itemKind:'pizza' as const}:{}),
         quantity: Number(item.quantity),
         notes: item.notes ?? null,
         modifiers: (Array.isArray(item.order_item_modifiers) ? item.order_item_modifiers : []).map(

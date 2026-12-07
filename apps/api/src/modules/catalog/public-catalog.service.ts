@@ -5,6 +5,7 @@ import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { BrandingService } from '../stores/branding.service.js';
 import { CatalogService } from './catalog.service.js';
 import { CombosService } from './combos.service.js';
+import { PizzasService } from './pizzas.service.js';
 import { LabelsService } from './labels.service.js';
 import { ShowcasesService } from './showcases.service.js';
 
@@ -45,6 +46,7 @@ export class PublicCatalogService {
     @Optional() @Inject(CombosService) private readonly combosService?: CombosService,
     @Optional() @Inject(ShowcasesService) private readonly showcasesService?: ShowcasesService,
     @Optional() @Inject(LabelsService) private readonly labelsService?: LabelsService,
+    @Optional() @Inject(PizzasService) private readonly pizzasService?: PizzasService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
   private check(error: unknown) { if (error) throw new InternalServerErrorException('Não foi possível carregar o cardápio'); }
@@ -141,7 +143,8 @@ export class PublicCatalogService {
           conversion: true,
         },
         categories: [],
-        products: [],
+        products: [] as Array<{id:string;name:string;description:string|null;categoryId:string;available:boolean;minPriceCents:number|null;priceFrom:boolean;imageUrl:string|null}>,
+        pizzas: [] as import('@saas/contracts').PizzaPublicDetail[],
         nextOffset: null,
       };
     }
@@ -233,6 +236,7 @@ export class PublicCatalogService {
       },
       categories: categories.data ?? [],
       products: result,
+      pizzas: offset === 0 && this.pizzasService ? await this.pizzasService.publicMenu(tenant.id,store.id) : [],
       ...(combos !== undefined ? { combos } : {}),
       ...(showcases !== undefined ? { showcases } : {}),
       nextOffset: rows.length === 50 ? offset + 50 : null,
@@ -285,6 +289,17 @@ export class PublicCatalogService {
     const detail = await this.combosService.getPublicDetail(tenant.id, store.id, productId);
     const labelsByProduct = this.labelsService ? await this.labelsService.getLabelsByProducts(tenant.id, [productId], true) : new Map();
     return { ...detail, labels: labelsByProduct.get(productId) ?? [] };
+  }
+  async pizza(tenantSlug:string,storeSlug:string,productId:string) {
+    const {tenant,store}=await this.resolve(tenantSlug,storeSlug);
+    const rows=await this.pizzasService?.publicMenu(tenant.id,store.id,productId);
+    if(!rows?.[0]) throw new NotFoundException('Pizza indisponível.');
+    return rows[0];
+  }
+  async pizzaPrice(tenantSlug:string,storeSlug:string,productId:string,selection:import('@saas/contracts').PizzaSelection) {
+    const {tenant,store}=await this.resolve(tenantSlug,storeSlug);
+    if(!this.pizzasService) throw new ServiceUnavailableException('Pizzas indisponíveis.');
+    return this.pizzasService.quote(tenant.id,store.id,productId,selection);
   }
   async comboPrice(tenantSlug: string, storeSlug: string, productId: string, input: ComboQuoteRequest) {
     if (!this.combosService) throw new ServiceUnavailableException('Cotação de combos indisponível.');
