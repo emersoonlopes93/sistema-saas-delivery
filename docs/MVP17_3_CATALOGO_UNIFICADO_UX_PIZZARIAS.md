@@ -24,13 +24,13 @@
 
 ## 2. Migration #59 (`20261207064000_mvp17_3_unified_catalog_pizza_ux.sql`)
 
-- Arquivo: `supabase/migrations/20261207064000_mvp17_3_unified_catalog_pizza_ux.sql` (**40.162 bytes LF**, SHA-256 `2cc099c0305d4c24f79657109aa30c2ce1970eea60e84d3bbcb9757f87b0817e`).
+- Arquivo: `supabase/migrations/20261207064000_mvp17_3_unified_catalog_pizza_ux.sql` (**40.629 bytes LF**, SHA-256 `160cddabef6d7e9585c82b4e0f7bde656c77cebca4415a549fa233ae22670ffd`).
 - Preserva integralmente a migration `20261206215855_mvp17_2_fractional_pizzas.sql` (SHA-256 `b69c2517121e048a03fb1ab630b0fa00f69078e033c45cbb0e2cf9a199a855a0`) e a migration paralela do Print Agent `20261206180000_mvp14_print_agent_api_base_url.sql` (testada em ambas as ordens possíveis).
 - Principais evoluções aditivas:
   - `catalog_categories.default_product_kind` (`'simple' | 'pizza' | 'combo' | 'mixed'`, default `'simple'`).
   - `public.pizza_validate_definition`: validação de configuração separada da disponibilidade viva, com códigos específicos `<codigo>:<nomeTamanho>`.
   - `public.pizza_public_menu`: retorno enriquecido com `description`, `diameterCm`, `slices`, `minPriceCents` real (incluindo mínimos de complementos obrigatórios), `priceFrom` e descrição de opções/grupos.
-  - `public.catalog_categories_overview(p_tenant_id, p_store_id)` e `public.catalog_unified_search(...)`: leitura unificada sem N+1 de `simple`, `pizza` e `combo`, com preços comerciais reais (nunca `0` de variante técnica), `sellable_now` e `unavailable_reason`.
+  - `public.catalog_categories_overview(p_tenant_id, p_store_id)` e `public.catalog_unified_search(...)`: leitura unificada sem N+1 de `simple`, `pizza` e `combo`, avaliando cada pizza publicada sem truncamento de 100 itens (`pizza_public_menu(..., cand.id)` por produto elegível, mantendo `combo_storefront_summary` já sem `LIMIT`), com preços comerciais reais + overrides por unidade tanto no caminho ativo quanto no administrativo (nunca `0` de variante técnica), `sellable_now` e `unavailable_reason`.
   - Segurança: todas as RPCs com `SET search_path = ''`, `REVOKE ALL FROM PUBLIC, anon, authenticated` e `GRANT EXECUTE TO service_role`.
 
 ---
@@ -53,7 +53,7 @@
 
 ## 4. Verificação Local e Limites Pendentes
 
-- **Testes automatizados locais:** build completo do monorepo (`pnpm -r run build`), `pnpm test`, `packages/contracts` (`115/115`), `apps/api` (`474/474`), `node scripts/check-env-docs.cjs`, `git diff --check`, `node scripts/db-security-audit.cjs` (`PostgreSQL 17.11, 59 migrations, newFindings: []`), `node scripts/mvp17-2-pizza-pg-test.cjs` (`202/202` verificações em ambas as ordens paralelas com o Print Agent), `node scripts/performance-navigation.cjs after` e `node scripts/mvp17-e2e.cjs` (incluindo `mvp17-2-browser-cases.cjs`, `mvp17-2-review-browser-cases.cjs` e `mvp17-3-browser-cases.cjs` com 16 capturas em `docs/evidence/mvp17.3/`).
+- **Testes automatizados locais:** build completo do monorepo (`pnpm -r run build`), `pnpm test`, `packages/contracts` (`115/115`), `apps/api` (`474/474`), `node scripts/check-env-docs.cjs`, `git diff --check`, `node scripts/db-security-audit.cjs` (`PostgreSQL 17.11, 59 migrations, newFindings: []`), `node scripts/mvp17-2-pizza-pg-test.cjs` (`213/213` verificações incluindo regressão com >100 pizzas comercialmente disponíveis e overrides por unidade), `node scripts/mvp17-catalog-pg-test.cjs`, `node scripts/performance-navigation.cjs after` e `node scripts/mvp17-e2e.cjs` (incluindo `mvp17-2-browser-cases.cjs`, `mvp17-2-review-browser-cases.cjs` e `mvp17-3-browser-cases.cjs` com 16 capturas em `docs/evidence/mvp17.3/`).
 - **Pendências explícitas (gates independentes):**
   1. Revisão e aprovação da Draft PR com CI remota verde antes de merge na `main`.
   2. Pré-check (`migration-gate.cjs`), backup lógico verificado e autorização explícita antes de aplicar a migration `#59` no Self-Hosted DEV (respeitando também a migration paralela `20261206180000_mvp14_print_agent_api_base_url.sql`).

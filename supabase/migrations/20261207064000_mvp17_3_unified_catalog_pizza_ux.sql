@@ -503,7 +503,6 @@ DECLARE
   v_kind text := NULLIF(pg_catalog.btrim(COALESCE(p_product_kind, '')), '');
   v_status text := NULLIF(pg_catalog.btrim(COALESCE(p_status, '')), '');
   v_avail text := NULLIF(pg_catalog.btrim(COALESCE(p_availability, '')), '');
-  v_pizza_live jsonb := '[]'::jsonb;
   v_combo_live jsonb := '[]'::jsonb;
   v_result jsonb;
 BEGIN
@@ -511,21 +510,11 @@ BEGIN
     v_kind := NULL;
   END IF;
 
-  IF v_kind IS NULL OR v_kind = 'pizza' THEN
-    v_pizza_live := public.pizza_public_menu(p_tenant_id, p_store_id, NULL);
-  END IF;
-
   IF v_kind IS NULL OR v_kind = 'combo' THEN
     v_combo_live := public.combo_storefront_summary(p_tenant_id, p_store_id);
   END IF;
 
-  WITH live_pizzas AS MATERIALIZED (
-    SELECT
-      (item->>'id')::uuid AS product_id,
-      (item->>'minPriceCents')::integer AS min_price_cents,
-      COALESCE((item->>'priceFrom')::boolean, false) AS price_from
-    FROM jsonb_array_elements(COALESCE(v_pizza_live, '[]'::jsonb)) item
-  ),
+  WITH
   live_combos AS MATERIALIZED (
     SELECT
       (item->>'productId')::uuid AS product_id,
@@ -652,7 +641,7 @@ BEGIN
       cat.default_product_kind AS category_default_kind,
       lp.min_price_cents AS live_pizza_min_cents,
       lp.price_from AS live_pizza_price_from,
-      (lp.product_id IS NOT NULL) AS pizza_sellable_now,
+      COALESCE(lp.sellable_now, false) AS pizza_sellable_now,
       lc.min_price_cents AS live_combo_min_cents,
       lc.price_from AS live_combo_price_from,
       lc.savings_cents AS live_combo_savings_cents,
@@ -660,7 +649,23 @@ BEGIN
     FROM candidates cand
     JOIN public.catalog_categories cat
       ON cat.tenant_id = cand.tenant_id AND cat.id = cand.effective_category_id
-    LEFT JOIN live_pizzas lp ON lp.product_id = cand.id
+    LEFT JOIN LATERAL (
+      SELECT
+        (item->>'minPriceCents')::integer AS min_price_cents,
+        COALESCE((item->>'priceFrom')::boolean, false) AS price_from,
+        true AS sellable_now
+      FROM pg_catalog.jsonb_array_elements(
+        CASE
+          WHEN cand.product_kind = 'pizza'
+           AND cand.commercial_status = 'active'
+           AND cat.active
+           AND cand.available_in_store
+          THEN public.pizza_public_menu(p_tenant_id, p_store_id, cand.id)
+          ELSE '[]'::jsonb
+        END
+      ) item
+      LIMIT 1
+    ) lp ON true
     LEFT JOIN live_combos lc ON lc.product_id = cand.id
     WHERE (p_category_id IS NULL OR cand.effective_category_id = p_category_id)
       AND (
@@ -683,7 +688,7 @@ BEGIN
         OR (
           v_avail = 'unsellable' AND NOT (
             CASE
-              WHEN cand.product_kind = 'pizza' THEN (lp.product_id IS NOT NULL)
+              WHEN cand.product_kind = 'pizza' THEN COALESCE(lp.sellable_now, false)
               WHEN cand.product_kind = 'combo' THEN (lc.product_id IS NOT NULL)
               ELSE (cand.commercial_status = 'active' AND cat.active AND cand.available_in_store)
             END
@@ -894,7 +899,19 @@ BEGIN
           AND s.state = a.st
       ),
       pflavors AS (
-        SELECT sf.flavor_id, sf.price_cents, pf.active
+        SELECT
+          sf.flavor_id,
+          COALESCE(
+            (
+              SELECT (pr->>'priceCents')::integer
+              FROM pg_catalog.jsonb_array_elements(COALESCE(pg.pizza_store_config->'prices', '[]'::jsonb)) pr
+              WHERE pr->>'sizeId' = sf.size_id::text
+                AND pr->>'flavorId' = sf.flavor_id::text
+              LIMIT 1
+            ),
+            sf.price_cents
+          ) AS price_cents,
+          pf.active
         FROM public.catalog_pizza_size_flavors sf
         JOIN public.catalog_pizza_flavors pf
           ON pf.tenant_id = sf.tenant_id AND pf.id = sf.flavor_id

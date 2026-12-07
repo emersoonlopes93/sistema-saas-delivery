@@ -211,4 +211,110 @@ module.exports = ({ sql, lit, equal, fails, tenant, store, actor, category, b, c
   fails(`SET ROLE authenticated; SELECT public.catalog_categories_overview('${tenant}', '${store}')`, 'permission denied');
   fails(`SET ROLE anon; SELECT public.catalog_unified_search('${tenant}', '${store}')`, 'permission denied');
   fails(`SET ROLE authenticated; SELECT public.catalog_unified_search('${tenant}', '${store}')`, 'permission denied');
+
+  // 5. >100 commercially available pizza products: no 100-item truncation in catalog_unified_search,
+  //    accurate sellable_now, store price overrides (live & paused), filters, and pagination.
+  const bulkIds = Array.from({ length: 106 }, (_, idx) => ({
+    idx: idx + 1,
+    pid: randomUUID(),
+    vid: randomUUID(),
+    sid: randomUUID(),
+  }));
+  const p105 = bulkIds[104];
+  const p106 = bulkIds[105];
+
+  sql(`
+    DO $$
+    DECLARE
+      r record;
+      v_res jsonb;
+      v_pid uuid;
+      v_def jsonb;
+    BEGIN
+      FOR r IN
+        SELECT *
+        FROM jsonb_to_recordset(${lit(bulkIds)}) AS x(idx integer, pid uuid, vid uuid, sid uuid)
+      LOOP
+        v_res := public.pizza_create_draft(
+          '${tenant}',
+          '${catPizza}',
+          'Pizza Escala ' || pg_catalog.lpad(r.idx::text, 3, '0'),
+          '',
+          '${actor}'
+        );
+        v_pid := (v_res->>'productId')::uuid;
+
+        v_def := jsonb_build_object(
+          'name', 'Pizza Escala ' || pg_catalog.lpad(r.idx::text, 3, '0'),
+          'description', '',
+          'categoryId', '${catPizza}',
+          'sizes', jsonb_build_array(
+            jsonb_build_object(
+              'id', r.sid,
+              'variantId', r.vid,
+              'name', 'Broto',
+              'description', 'Ideal individual',
+              'diameterCm', 25,
+              'slices', 4,
+              'divisions', jsonb_build_array(1),
+              'modifierProductId', NULL,
+              'modifierGroupIds', '[]'::jsonb,
+              'flavors', jsonb_build_array(
+                jsonb_build_object('flavorId', '${b}', 'priceCents', 3200, 'recipeVariantId', NULL)
+              )
+            )
+          )
+        );
+        PERFORM public.pizza_save_definition('${tenant}', v_pid, 0, v_def, '${actor}', true);
+
+        UPDATE public.catalog_products
+        SET position = 100 + r.idx
+        WHERE tenant_id = '${tenant}' AND id = v_pid;
+
+        INSERT INTO public.catalog_pizza_stores(tenant_id, store_id, product_id, available, config)
+        VALUES (
+          '${tenant}',
+          '${store}',
+          v_pid,
+          r.idx <= 105,
+          CASE
+            WHEN r.idx = 105 THEN jsonb_build_object('unavailableSizeIds', '[]'::jsonb, 'unavailableFlavorIds', '[]'::jsonb, 'prices', jsonb_build_array(jsonb_build_object('sizeId', r.sid, 'flavorId', '${b}', 'priceCents', 2790)))
+            WHEN r.idx = 106 THEN jsonb_build_object('unavailableSizeIds', '[]'::jsonb, 'unavailableFlavorIds', '[]'::jsonb, 'prices', jsonb_build_array(jsonb_build_object('sizeId', r.sid, 'flavorId', '${b}', 'priceCents', 2650)))
+            ELSE '{"unavailableSizeIds":[],"unavailableFlavorIds":[],"prices":[]}'::jsonb
+          END
+        )
+        ON CONFLICT (tenant_id, store_id, product_id)
+        DO UPDATE SET available = EXCLUDED.available, config = EXCLUDED.config;
+      END LOOP;
+    END $$;
+  `);
+
+  const page3 = JSON.parse(
+    sql(`SELECT public.catalog_unified_search('${tenant}', '${store}', '${catPizza}', 'pizza', NULL, NULL, '', 50, 100)`),
+  );
+  equal(page3.total, 107);
+  equal(page3.items.length, 7);
+  const item105OnPage3 = page3.items.find((item) => item.name === 'Pizza Escala 105');
+  equal(Boolean(item105OnPage3), true);
+  equal(item105OnPage3.sellable_now, true);
+  equal(item105OnPage3.min_price_cents, 2790);
+
+  const search105 = JSON.parse(
+    sql(`SELECT public.catalog_unified_search('${tenant}', '${store}', '${catPizza}', 'pizza', NULL, NULL, 'Pizza Escala 105', 20, 0)`),
+  );
+  equal(search105.total, 1);
+  equal(search105.items[0].sellable_now, true);
+  equal(search105.items[0].min_price_cents, 2790);
+
+  const unsellable105 = JSON.parse(
+    sql(`SELECT public.catalog_unified_search('${tenant}', '${store}', '${catPizza}', 'pizza', NULL, 'unsellable', 'Pizza Escala 105', 20, 0)`),
+  );
+  equal(unsellable105.total, 0);
+
+  const unsellable106 = JSON.parse(
+    sql(`SELECT public.catalog_unified_search('${tenant}', '${store}', '${catPizza}', 'pizza', NULL, 'unsellable', 'Pizza Escala 106', 20, 0)`),
+  );
+  equal(unsellable106.total, 1);
+  equal(unsellable106.items[0].sellable_now, false);
+  equal(unsellable106.items[0].min_price_cents, 2650);
 };
