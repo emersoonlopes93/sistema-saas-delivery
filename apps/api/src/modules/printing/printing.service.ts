@@ -140,6 +140,22 @@ export class PrintingService {
     return this.supabase.getAdminClient();
   }
 
+  async getAgentBootstrapConfig() {
+    const { data, error } = await this.db
+      .from('platform_settings')
+      .select('print_agent_api_base_url')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    if (error || !data?.print_agent_api_base_url) {
+      throw new InternalServerErrorException('Não foi possível consultar a configuração pública do agente de impressão.');
+    }
+
+    return {
+      apiBaseUrl: String(data.print_agent_api_base_url).replace(/\/+$/, ''),
+    };
+  }
+
   private async recordAuditEvent(params: {
     tenantId: string;
     storeId: string;

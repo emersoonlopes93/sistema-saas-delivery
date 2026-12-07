@@ -128,11 +128,12 @@ O endpoint de notificação do Pix é `https://api2.kigula.dpdns.org/api/public/
 
 ## 3. Agente Local de Impressão Térmica (`apps/print-agent` — MVP-14)
 
-Todas as variáveis abaixo rodam exclusivamente na estação local da loja (Windows/Node.js) e **nunca** devem ser colocadas em `NEXT_PUBLIC_*`.
+As variáveis abaixo são consumidas pelo processo local do agente e **nunca** devem ser colocadas em `NEXT_PUBLIC_*`. No instalador autônomo, o token é protegido com DPAPI e a URL de destino é obtida da configuração global `platform_settings.print_agent_api_base_url`; o endereço de bootstrap permanece estável e não é informado pelo tenant. A tabela descreve também as variáveis usadas em execuções manuais de desenvolvimento.
 
 | Variável | Obrigatória | Padrão | Descrição |
 | --- | --- | --- | --- |
-| `PRINT_AGENT_API_URL` | **Sim** | `http://localhost:3001` | URL base da API PedeHub |
+| `PRINT_AGENT_API_URL` | Sim (execução manual) | `http://localhost:3001` | URL inicial/fallback da API; o instalador usa a configuração central |
+| `PRINT_AGENT_BOOTSTRAP_URL` | Não | *(vazio em desenvolvimento; definido internamente no instalador)* | Endereço estável que fornece a URL central da API; não recebe o token do agente |
 | `PRINT_AGENT_TOKEN` | **Sim** | — | Token secreto `phpa_...` exibido uma única vez ao parear agente na loja |
 | `PRINT_AGENT_POLL_INTERVAL_MS` | Não | `3000` | Intervalo de consulta à fila (mínimo `1000` ms) |
 | `PRINT_AGENT_HEARTBEAT_INTERVAL_MS` | Não | `30000` | Intervalo de heartbeat e inventário local de impressoras Windows |

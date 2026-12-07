@@ -150,6 +150,60 @@ test('Agente executa ciclo completo autenticado, valida SHA-256, usa simulador e
   }
 });
 
+test('Agente atualiza a URL central sem enviar o token ao endpoint de bootstrap', async () => {
+  const calls: Array<{ url: string; authorization: string | null }> = [];
+  const fetcher: any = async (url: string, init: any) => {
+    calls.push({ url, authorization: init?.headers?.authorization ?? null });
+    if (url === 'https://bootstrap.pedehub.test/api/print-agent/config') {
+      return new Response(JSON.stringify({ apiBaseUrl: 'https://api-new.pedehub.test' }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+  };
+  const agent = new PedeHubPrintAgent(
+    {
+      apiBaseUrl: 'https://api-old.pedehub.test',
+      bootstrapApiUrl: 'https://bootstrap.pedehub.test',
+      agentToken: 'phpa_test_agent_secret_1234567890',
+    },
+    { fetcher },
+  );
+
+  await agent.runOnce();
+
+  assert.equal(calls[0]?.url, 'https://bootstrap.pedehub.test/api/print-agent/config');
+  assert.equal(calls[0]?.authorization, null);
+  assert.ok(calls.some((call) => call.url === 'https://api-new.pedehub.test/api/print-agent/heartbeat'));
+  assert.ok(calls.some((call) => call.url === 'https://api-new.pedehub.test/api/print-agent/jobs/claim'));
+  assert.ok(calls.filter((call) => call.url.startsWith('https://api-new.')).every((call) =>
+    call.authorization === 'Bearer phpa_test_agent_secret_1234567890',
+  ));
+});
+
+test('Agente ignora URL central insegura e continua usando a última URL válida', async () => {
+  const calls: string[] = [];
+  const fetcher: any = async (url: string) => {
+    calls.push(url);
+    if (url === 'https://bootstrap.pedehub.test/api/print-agent/config') {
+      return new Response(JSON.stringify({ apiBaseUrl: 'http://attacker.example' }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+  };
+  const agent = new PedeHubPrintAgent(
+    {
+      apiBaseUrl: 'https://api-current.pedehub.test',
+      bootstrapApiUrl: 'https://bootstrap.pedehub.test',
+      agentToken: 'phpa_test_agent_secret_1234567890',
+    },
+    { fetcher },
+  );
+
+  await agent.runOnce();
+
+  assert.ok(calls.includes('https://api-current.pedehub.test/api/print-agent/heartbeat'));
+  assert.ok(calls.includes('https://api-current.pedehub.test/api/print-agent/jobs/claim'));
+  assert.ok(calls.every((url) => !url.includes('attacker.example')));
+});
+
 test('Dois agentes concorrentes com impressão lenta renovam lease e não duplicam trabalhos', async () => {
   const rawBytes = Buffer.from('\x1b@PEDIDO #88\n\x1dVB\x00', 'ascii');
   const sha = createHash('sha256').update(rawBytes).digest('hex');

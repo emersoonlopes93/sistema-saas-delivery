@@ -18,6 +18,7 @@ import {
   requestSupportAccessSchema,
   requiresPrivilegedMfa,
   supportAccessGrantSchema,
+  updatePlatformSettingsSchema,
   type SupportAccessGrant,
 } from './saas-admin.js';
 import { roleCodeEnum } from './memberships.js';
@@ -126,4 +127,27 @@ test('MVP-15 MFA and governance validations', () => {
     }).success,
     true,
   );
+});
+
+test('MVP-15 platform settings accept only HTTPS agent API URLs without credentials or query data', () => {
+  const baseSettings = { reason: 'Mudança operacional aprovada' };
+  assert.equal(
+    updatePlatformSettingsSchema.safeParse({
+      ...baseSettings,
+      printAgentApiBaseUrl: 'https://api.pedehub.test',
+    }).success,
+    true,
+  );
+  for (const printAgentApiBaseUrl of [
+    'http://api.pedehub.test',
+    'https://user:password@api.pedehub.test',
+    'https://api.pedehub.test?token=secret',
+    'https://api.pedehub.test#fragment',
+  ]) {
+    assert.equal(
+      updatePlatformSettingsSchema.safeParse({ ...baseSettings, printAgentApiBaseUrl }).success,
+      false,
+      printAgentApiBaseUrl,
+    );
+  }
 });

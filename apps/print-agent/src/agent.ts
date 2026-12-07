@@ -25,6 +25,8 @@ export type ClaimedPrintJob = TransportJob & {
 export type PrintAgentConfig = {
   apiBaseUrl: string;
   agentToken: string;
+  bootstrapApiUrl?: string;
+  configRefreshIntervalMs?: number;
   pollIntervalMs?: number;
   heartbeatIntervalMs?: number;
   leaseSeconds?: number;
@@ -37,8 +39,27 @@ export type PrintAgentConfig = {
 
 export type HttpFetcher = typeof fetch;
 
+function validateApiBaseUrl(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error('Configuração central não contém uma URL de API válida');
+  }
+
+  const url = new URL(value.trim());
+  const isLoopbackHttp =
+    url.protocol === 'http:' &&
+    (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]');
+  if ((url.protocol !== 'https:' && !isLoopbackHttp) || url.username || url.password || url.search || url.hash) {
+    throw new Error('A URL central do agente precisa usar HTTPS e não pode conter credenciais, parâmetros ou fragmentos');
+  }
+
+  return url.toString().replace(/\/+$/, '');
+}
+
 export class PedeHubPrintAgent {
-  private readonly apiBaseUrl: string;
+  private apiBaseUrl: string;
+  private readonly bootstrapApiUrl?: string;
+  private readonly configRefreshIntervalMs: number;
+  private lastConfigRefreshAt = 0;
   private readonly pollIntervalMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly leaseSeconds: number;
@@ -63,6 +84,8 @@ export class PedeHubPrintAgent {
     }
 
     this.apiBaseUrl = config.apiBaseUrl.replace(/\/+$/, '');
+    this.bootstrapApiUrl = config.bootstrapApiUrl?.replace(/\/+$/, '');
+    this.configRefreshIntervalMs = Math.max(1000, config.configRefreshIntervalMs ?? 300_000);
     this.pollIntervalMs = Math.max(1000, config.pollIntervalMs ?? 3000);
     this.heartbeatIntervalMs = Math.max(10000, config.heartbeatIntervalMs ?? 30000);
     this.leaseSeconds = Math.min(300, Math.max(15, config.leaseSeconds ?? 60));
@@ -106,6 +129,40 @@ export class PedeHubPrintAgent {
     return parsed as T;
   }
 
+  private async refreshApiBaseUrl(force = false): Promise<void> {
+    if (!this.bootstrapApiUrl) return;
+
+    const now = Date.now();
+    if (!force && now - this.lastConfigRefreshAt < this.configRefreshIntervalMs) return;
+    this.lastConfigRefreshAt = now;
+
+    try {
+      const response = await this.fetcher(`${this.bootstrapApiUrl}/api/print-agent/config`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const remoteConfig = (await response.json()) as { apiBaseUrl?: unknown };
+      const nextApiBaseUrl = validateApiBaseUrl(remoteConfig.apiBaseUrl);
+      if (nextApiBaseUrl !== this.apiBaseUrl) {
+        this.apiBaseUrl = nextApiBaseUrl;
+        await this.persistDiagnosticJournal({ event: 'api_base_url_updated' });
+        console.log('Configuração central do Print Agent atualizada.');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Erro desconhecido';
+      await this.persistDiagnosticJournal({
+        event: 'api_config_refresh_failed',
+        errorMessage: message.slice(0, 160),
+      });
+      console.error(`Não foi possível atualizar a configuração central do Print Agent; mantendo a URL atual: ${message}`);
+    }
+  }
+
   private async persistDiagnosticJournal(entry: Record<string, unknown>) {
     try {
       await fs.mkdir(this.stateDir, { recursive: true });
@@ -140,6 +197,7 @@ export class PedeHubPrintAgent {
     let completed = 0;
     let failed = 0;
 
+    await this.refreshApiBaseUrl();
     await this.sendHeartbeat(false).catch(() => undefined);
 
     const claimedRes = await this.requestJson<{ jobs?: ClaimedPrintJob[] }>(
@@ -224,6 +282,7 @@ export class PedeHubPrintAgent {
 
   async start(): Promise<void> {
     this.running = true;
+    await this.refreshApiBaseUrl(true);
     await this.sendHeartbeat(true).catch(() => undefined);
 
     while (this.running) {

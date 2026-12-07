@@ -4,6 +4,7 @@ import { PedeHubPrintAgent } from './agent.js';
 
 function main() {
   const apiBaseUrl = (process.env.PRINT_AGENT_API_URL || 'http://localhost:3001').trim();
+  const bootstrapApiUrl = (process.env.PRINT_AGENT_BOOTSTRAP_URL || '').trim() || undefined;
   const agentToken = (process.env.PRINT_AGENT_TOKEN || '').trim();
   const pollIntervalMs = Number(process.env.PRINT_AGENT_POLL_INTERVAL_MS || '3000');
   const heartbeatIntervalMs = Number(process.env.PRINT_AGENT_HEARTBEAT_INTERVAL_MS || '30000');
@@ -15,11 +16,12 @@ function main() {
 
   const agent = new PedeHubPrintAgent({
     apiBaseUrl,
+    bootstrapApiUrl,
     agentToken,
     pollIntervalMs: Number.isFinite(pollIntervalMs) ? pollIntervalMs : 3000,
     heartbeatIntervalMs: Number.isFinite(heartbeatIntervalMs) ? heartbeatIntervalMs : 30000,
     leaseSeconds: Number.isFinite(leaseSeconds) ? leaseSeconds : 60,
-    batchSize: Number.isFinite(batchSize) ? batchSize : 5,
+    batchSize: Number.isFinite(batchSize) ? batchSize : 1,
     stateDir,
     destinationFilter,
   });
@@ -44,7 +46,7 @@ function main() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  console.log(`Agente de impressão PedeHub iniciado (API: ${apiBaseUrl}, estado: ${stateDir})`);
+  console.log(`Agente de impressão PedeHub iniciado (estado: ${stateDir})`);
   void agent.start();
 }
 
