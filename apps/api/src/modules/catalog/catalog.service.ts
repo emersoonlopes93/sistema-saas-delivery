@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, InternalServerErrorException, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import type { CatalogCategoriesOverviewResponse, ModifierGroupOverviewItem, ProductComplementsResponse, UnifiedCatalogQuery, UnifiedCatalogResponse } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { calculateCatalogPrice, InvalidCatalogSelection, PricedGroup, Selection } from './catalog-pricing.js';
 import { randomUUID } from 'node:crypto';
@@ -143,6 +144,315 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (error) this.fail(error);
     return data;
   }
+  async categoriesOverview(tenantId: string, storeId: string): Promise<CatalogCategoriesOverviewResponse> {
+    const { data, error } = await this.db.rpc('catalog_categories_overview', { p_tenant_id: tenantId, p_store_id: storeId });
+    if (error) this.fail(error);
+    return data as CatalogCategoriesOverviewResponse;
+  }
+  async searchUnified(tenantId: string, storeId: string, input: UnifiedCatalogQuery): Promise<UnifiedCatalogResponse> {
+    const { data, error } = await this.db.rpc('catalog_unified_search', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_category_id: input.categoryId ?? null,
+      p_product_kind: input.productKind && input.productKind !== 'all' ? input.productKind : null,
+      p_status: input.status ?? null,
+      p_availability: input.availability ?? null,
+      p_search: input.search ?? '',
+      p_limit: input.limit,
+      p_offset: input.offset,
+    });
+    if (error) this.fail(error);
+    const rawItems: Array<Record<string, any>> = Array.isArray(data?.items) ? data.items : [];
+    const validPaths = rawItems
+      .filter((item) => typeof item.image_path === 'string' && item.image_path.startsWith(`${tenantId}/${item.id}/`))
+      .map((item) => item.image_path as string);
+    const signedByPath = new Map<string, string>();
+    if (validPaths.length > 0 && this.db.storage) {
+      const batch = await this.db.storage.from('catalog-images').createSignedUrls(validPaths, 600);
+      if (!batch.error) {
+        for (const entry of batch.data ?? []) {
+          if (!entry.error && entry.path && entry.signedUrl) signedByPath.set(entry.path, entry.signedUrl);
+        }
+      }
+    }
+    const items = rawItems.map((row) => {
+      const { image_path, ...rest } = row;
+      return {
+        ...rest,
+        image_url: typeof image_path === 'string' ? signedByPath.get(image_path) ?? null : null,
+      };
+    }) as UnifiedCatalogResponse['items'];
+    return {
+      items,
+      total: Number(data?.total ?? 0),
+      limit: Number(data?.limit ?? input.limit),
+      offset: Number(data?.offset ?? input.offset),
+    };
+  }
+  private async buildModifierGroupOverviews(
+    tenantId: string,
+    groups: Array<Record<string, any>>,
+    includeOptions: boolean,
+  ): Promise<ModifierGroupOverviewItem[]> {
+    if (!groups.length) return [];
+    const groupIds = groups.map((g) => String(g.id));
+    const [allGroupsRes, optionsRes, simpleLinksRes, pizzaDirectRes, pizzaSizesRes] = await Promise.all([
+      this.db.from('catalog_modifier_groups').select('id,name').eq('tenant_id', tenantId).limit(1000),
+      this.db
+        .from('catalog_modifier_options')
+        .select('id,group_id,name,description,price_cents,max_quantity,position,active,updated_at')
+        .eq('tenant_id', tenantId)
+        .in('group_id', groupIds)
+        .order('position')
+        .order('id'),
+      this.db.from('catalog_product_groups').select('product_id,group_id').eq('tenant_id', tenantId).in('group_id', groupIds),
+      this.db.from('catalog_pizza_size_groups').select('product_id,group_id,state').eq('tenant_id', tenantId).in('group_id', groupIds),
+      this.db.from('catalog_pizza_sizes').select('product_id,modifier_product_id,state').eq('tenant_id', tenantId).not('modifier_product_id', 'is', null),
+    ]);
+    if (allGroupsRes.error) this.fail(allGroupsRes.error);
+    if (optionsRes.error) this.fail(optionsRes.error);
+    if (simpleLinksRes.error) this.fail(simpleLinksRes.error);
+
+    const nameCounts = new Map<string, number>();
+    for (const row of allGroupsRes.data ?? []) {
+      const key = String(row.name ?? '').trim().toLowerCase();
+      if (key) nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+    }
+
+    // Also include pizzas that inherit groups via modifier_product_id
+    const inheritedSimpleIds = [...new Set((pizzaSizesRes.data ?? []).map((r: any) => String(r.modifier_product_id)).filter(Boolean))];
+    const inheritedGroupsBySimpleProd = new Map<string, string[]>();
+    if (inheritedSimpleIds.length > 0) {
+      for (const link of simpleLinksRes.data ?? []) {
+        const pid = String(link.product_id);
+        if (!inheritedSimpleIds.includes(pid)) continue;
+        const arr = inheritedGroupsBySimpleProd.get(pid) ?? [];
+        arr.push(String(link.group_id));
+        inheritedGroupsBySimpleProd.set(pid, arr);
+      }
+    }
+
+    const candidateProductIds = new Set<string>();
+    for (const l of simpleLinksRes.data ?? []) candidateProductIds.add(String(l.product_id));
+    for (const l of pizzaDirectRes.data ?? []) candidateProductIds.add(String(l.product_id));
+    for (const s of pizzaSizesRes.data ?? []) {
+      const modPid = String(s.modifier_product_id ?? '');
+      if (inheritedGroupsBySimpleProd.has(modPid)) candidateProductIds.add(String(s.product_id));
+    }
+
+    const validProductsById = new Map<string, { name: string; kind: string }>();
+    if (candidateProductIds.size > 0) {
+      const pids = [...candidateProductIds];
+      const [prodsRes, pdefsRes] = await Promise.all([
+        this.db.from('catalog_products').select('id,name,status,product_kind').eq('tenant_id', tenantId).in('id', pids),
+        this.db.from('catalog_pizza_definitions').select('product_id,status,draft').eq('tenant_id', tenantId).in('product_id', pids),
+      ]);
+      if (prodsRes.error) this.fail(prodsRes.error);
+      const pdefMap = new Map((pdefsRes.data ?? []).map((d: any) => [String(d.product_id), d]));
+      for (const p of prodsRes.data ?? []) {
+        if (p.status === 'archived') continue;
+        const def: any = pdefMap.get(String(p.id));
+        if (p.product_kind === 'pizza' && def?.status === 'archived') continue;
+        const displayName =
+          p.product_kind === 'pizza' && def?.status === 'draft' && typeof def?.draft?.name === 'string' && def.draft.name.trim()
+            ? def.draft.name.trim()
+            : String(p.name);
+        validProductsById.set(String(p.id), { name: displayName, kind: String(p.product_kind ?? 'simple') });
+      }
+    }
+
+    const linkedProductsByGroup = new Map<string, Set<string>>();
+    const addLink = (gid: string, pid: string) => {
+      if (!validProductsById.has(pid)) return;
+      const set = linkedProductsByGroup.get(gid) ?? new Set<string>();
+      set.add(pid);
+      linkedProductsByGroup.set(gid, set);
+    };
+
+    for (const l of simpleLinksRes.data ?? []) {
+      const pid = String(l.product_id);
+      const meta = validProductsById.get(pid);
+      // Only count direct simple product associations here; pizza links are counted from catalog_pizza_size_groups
+      if (meta?.kind === 'simple') addLink(String(l.group_id), pid);
+    }
+    for (const l of pizzaDirectRes.data ?? []) {
+      addLink(String(l.group_id), String(l.product_id));
+    }
+    for (const s of pizzaSizesRes.data ?? []) {
+      const gids = inheritedGroupsBySimpleProd.get(String(s.modifier_product_id ?? '')) ?? [];
+      for (const gid of gids) addLink(gid, String(s.product_id));
+    }
+
+    const optionsByGroup = new Map<string, Array<Record<string, any>>>();
+    for (const opt of optionsRes.data ?? []) {
+      const gid = String(opt.group_id);
+      const arr = optionsByGroup.get(gid) ?? [];
+      arr.push(opt);
+      optionsByGroup.set(gid, arr);
+    }
+
+    return groups.map((g) => {
+      const gid = String(g.id);
+      const opts = optionsByGroup.get(gid) ?? [];
+      const linkedIds = [...(linkedProductsByGroup.get(gid) ?? [])];
+      const linkedNames = linkedIds
+        .map((pid) => validProductsById.get(pid)?.name ?? '')
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+      const normName = String(g.name ?? '').trim().toLowerCase();
+      return {
+        id: gid,
+        name: String(g.name),
+        description: g.description ?? null,
+        min_quantity: Number(g.min_quantity ?? 0),
+        max_quantity: Number(g.max_quantity ?? 1),
+        free_quantity: Number(g.free_quantity ?? 0),
+        max_per_option: Number(g.max_per_option ?? 1),
+        position: Number(g.position ?? 0),
+        active: Boolean(g.active),
+        updated_at: g.updated_at,
+        options_count: opts.length,
+        active_options_count: opts.filter((o) => o.active).length,
+        option_preview_names: opts.slice(0, 5).map((o) => String(o.name)),
+        linked_products_count: linkedNames.length,
+        linked_product_names: linkedNames.slice(0, 6),
+        is_shared: linkedNames.length > 1,
+        duplicate_name_count: nameCounts.get(normName) ?? 1,
+        ...(includeOptions
+          ? {
+              options: opts.map((o) => ({
+                id: String(o.id),
+                group_id: gid,
+                name: String(o.name),
+                description: o.description ?? null,
+                price_cents: Number(o.price_cents ?? 0),
+                max_quantity: o.max_quantity != null ? Number(o.max_quantity) : null,
+                position: Number(o.position ?? 0),
+                active: Boolean(o.active),
+                updated_at: o.updated_at,
+              })),
+            }
+          : {}),
+      };
+    });
+  }
+  async modifierGroupsOverview(tenantId: string, input: { limit: number; offset: number; search: string; includeOptions?: boolean }) {
+    const listed = await this.list('catalog_modifier_groups', tenantId, {}, input.limit, input.offset, input.search);
+    const items = await this.buildModifierGroupOverviews(tenantId, listed.items as Array<Record<string, any>>, Boolean(input.includeOptions));
+    return { items, total: listed.total, limit: listed.limit, offset: listed.offset };
+  }
+  async productComplements(tenantId: string, productId: string): Promise<ProductComplementsResponse> {
+    const product = await this.get('catalog_products', tenantId, productId);
+    const kind = (product.product_kind ?? 'simple') as 'simple' | 'pizza' | 'combo';
+    const scopeNotice =
+      'Os grupos de complementos são reutilizáveis no catálogo da empresa. Alterar o preço ou pausar uma opção atualiza todos os produtos e unidades que utilizam este grupo.';
+    if (kind === 'combo') {
+      return {
+        productId,
+        productKind: 'combo',
+        scope: 'global_tenant',
+        scopeNotice: 'Os complementos de um combo pertencem aos produtos tradicionais configurados em cada etapa.',
+        groups: [],
+      };
+    }
+
+    if (kind === 'simple') {
+      const linksRes = await this.db
+        .from('catalog_product_groups')
+        .select('group_id,position')
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .order('position');
+      if (linksRes.error) this.fail(linksRes.error);
+      const orderedIds = (linksRes.data ?? []).map((r: any) => String(r.group_id));
+      if (!orderedIds.length) {
+        return { productId, productKind: 'simple', scope: 'global_tenant', scopeNotice, groups: [] };
+      }
+      const groupsRes = await this.db.from('catalog_modifier_groups').select('*').eq('tenant_id', tenantId).in('id', orderedIds);
+      if (groupsRes.error) this.fail(groupsRes.error);
+      const byId = new Map((groupsRes.data ?? []).map((g: any) => [String(g.id), g]));
+      const orderedGroups = orderedIds.map((gid) => byId.get(gid)).filter(Boolean) as Array<Record<string, any>>;
+      const enriched = await this.buildModifierGroupOverviews(tenantId, orderedGroups, true);
+      return { productId, productKind: 'simple', scope: 'global_tenant', scopeNotice, groups: enriched };
+    }
+
+    // Pizza: resolve groups per size from current definition (draft or published_snapshot)
+    const defRes = await this.db
+      .from('catalog_pizza_definitions')
+      .select('draft,published_snapshot,published_version')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId)
+      .maybeSingle();
+    if (defRes.error) this.fail(defRes.error);
+    const activeDef = (defRes.data?.published_version ?? 0) > 0 && defRes.data?.published_snapshot
+      ? defRes.data.published_snapshot
+      : defRes.data?.draft;
+    const sizes: Array<any> = Array.isArray(activeDef?.sizes) ? activeDef.sizes : [];
+
+    const sizeNamesByGroup = new Map<string, string[]>();
+    const inheritedFromByGroup = new Map<string, string>();
+    const orderedGroupIds: string[] = [];
+    const registerGroup = (gid: string, sizeName: string, inheritedFrom?: string) => {
+      if (!orderedGroupIds.includes(gid)) orderedGroupIds.push(gid);
+      const list = sizeNamesByGroup.get(gid) ?? [];
+      if (sizeName && !list.includes(sizeName)) list.push(sizeName);
+      sizeNamesByGroup.set(gid, list);
+      if (inheritedFrom && !inheritedFromByGroup.has(gid)) inheritedFromByGroup.set(gid, inheritedFrom);
+    };
+
+    const refProdIds = [...new Set(sizes.map((s) => (typeof s?.modifierProductId === 'string' ? s.modifierProductId : '')).filter(Boolean))];
+    const refProdNames = new Map<string, string>();
+    const refProdGroups = new Map<string, string[]>();
+    if (refProdIds.length > 0) {
+      const [rpRes, rpgRes] = await Promise.all([
+        this.db.from('catalog_products').select('id,name').eq('tenant_id', tenantId).in('id', refProdIds),
+        this.db.from('catalog_product_groups').select('product_id,group_id,position').eq('tenant_id', tenantId).in('product_id', refProdIds).order('position'),
+      ]);
+      if (rpRes.error) this.fail(rpRes.error);
+      if (rpgRes.error) this.fail(rpgRes.error);
+      for (const rp of rpRes.data ?? []) refProdNames.set(String(rp.id), String(rp.name));
+      for (const link of rpgRes.data ?? []) {
+        const pid = String(link.product_id);
+        const arr = refProdGroups.get(pid) ?? [];
+        arr.push(String(link.group_id));
+        refProdGroups.set(pid, arr);
+      }
+    }
+
+    for (const s of sizes) {
+      const sizeLabel = String(s?.name || 'Tamanho');
+      if (typeof s?.modifierProductId === 'string' && s.modifierProductId) {
+        const inheritedName = refProdNames.get(s.modifierProductId) ?? 'Produto de referência';
+        for (const gid of refProdGroups.get(s.modifierProductId) ?? []) {
+          registerGroup(gid, sizeLabel, inheritedName);
+        }
+      } else if (Array.isArray(s?.modifierGroupIds)) {
+        for (const gid of s.modifierGroupIds) {
+          if (typeof gid === 'string') registerGroup(gid, sizeLabel);
+        }
+      }
+    }
+
+    if (!orderedGroupIds.length) {
+      return { productId, productKind: 'pizza', scope: 'global_tenant', scopeNotice, groups: [] };
+    }
+    const groupsRes = await this.db.from('catalog_modifier_groups').select('*').eq('tenant_id', tenantId).in('id', orderedGroupIds);
+    if (groupsRes.error) this.fail(groupsRes.error);
+    const byId = new Map((groupsRes.data ?? []).map((g: any) => [String(g.id), g]));
+    const orderedGroups = orderedGroupIds.map((gid) => byId.get(gid)).filter(Boolean) as Array<Record<string, any>>;
+    const enriched = await this.buildModifierGroupOverviews(tenantId, orderedGroups, true);
+    return {
+      productId,
+      productKind: 'pizza',
+      scope: 'global_tenant',
+      scopeNotice,
+      groups: enriched.map((g) => ({
+        ...g,
+        pizza_sizes: sizeNamesByGroup.get(g.id) ?? [],
+        inherited_from_product_name: inheritedFromByGroup.get(g.id) ?? null,
+      })),
+    };
+  }
   async creationContext(tenantId: string, storeId: string) {
     const result = await this.db.from('stores').select('id').eq('tenant_id', tenantId).eq('status', 'active').limit(2);
     if (result.error) this.fail(result.error);
@@ -245,13 +555,21 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .maybeSingle();
     if (error) this.fail(error);
     if (data?.product_kind && data.product_kind !== 'simple') {
-      throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
+      throw new UnprocessableEntityException(
+        data.product_kind === 'pizza'
+          ? 'Este item é uma pizza configurável. Utilize o editor de pizzas no catálogo.'
+          : 'Este item é um combo. Use o editor de combos para editá-lo.',
+      );
     }
   }
   async updateProduct(tenantId: string, storeId: string, id: string, value: { name: string; category_id: string; description?: string | null; internal_code?: string | null; status?: 'draft' | 'active' | 'inactive' | 'archived'; position?: number; expectedUpdatedAt?: string }) {
     const current = await this.get('catalog_products', tenantId, id);
     if (current.product_kind && current.product_kind !== 'simple') {
-      throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
+      throw new UnprocessableEntityException(
+        current.product_kind === 'pizza'
+          ? 'Este item é uma pizza configurável. Utilize o editor de pizzas no catálogo.'
+          : 'Este item é um combo. Use o editor de combos para editá-lo.',
+      );
     }
     if (current.status === 'archived') {
       throw new BadRequestException('Produtos arquivados não podem ser alterados.');
@@ -305,7 +623,11 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
   ) {
     const product = await this.get('catalog_products', tenantId, productId);
     if (product.product_kind && product.product_kind !== 'simple') {
-      throw new UnprocessableEntityException('Este item é um combo. Use a área de Combos para editá-lo.');
+      throw new UnprocessableEntityException(
+        product.product_kind === 'pizza'
+          ? 'Este item é uma pizza configurável. Utilize o editor de pizzas no catálogo.'
+          : 'Este item é um combo. Use o editor de combos para editá-lo.',
+      );
     }
     const normalizedSku = this.normalizeCatalogCode(value.sku);
     const insertValue = {

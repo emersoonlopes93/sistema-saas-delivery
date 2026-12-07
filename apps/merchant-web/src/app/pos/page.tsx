@@ -1417,7 +1417,7 @@ export default function PosPage() {
         </div>
       </div>
 
-      {activePizza&&<PizzaConfiguratorDialog detail={activePizza.detail} initial={activePizza.line?.pizza} initialQuantity={activePizza.line?.quantity} initialNotes={activePizza.line?.notes} quote={quotePizza} onClose={()=>setPizzaEditor(null)} onConfirm={(pizza,priced,quantity,notes)=>{
+      {activePizza&&<PizzaConfiguratorDialog detail={activePizza.detail} initial={activePizza.line?.pizza} initialQuantity={activePizza.line?.quantity} initialNotes={activePizza.line?.notes} isEditing={Boolean(activePizza.line)} mode="pos" quote={quotePizza} onClose={()=>setPizzaEditor(null)} onConfirm={(pizza,priced,quantity,notes)=>{
         const line:CartItem={localId:crypto.randomUUID(),itemKind:'pizza',pizza,productId:activePizza.detail.id,productName:activePizza.detail.name,
           variantId:priced.variantId,variantName:pizzaCompositionLines(priced).join(' · '),unitPriceCents:priced.baseCents,extrasCents:priced.extrasCents,
           quantity,notes,selections:[]};

@@ -1,3 +1,5 @@
-import { CatalogView } from '../catalog-view';
+import { redirect } from 'next/navigation';
 
-export default function CategoriesPage() { return <CatalogView section="categories" />; }
+export default function CategoriesRedirectPage() {
+  redirect('/catalog/products');
+}

@@ -12,6 +12,7 @@ export interface ProductEditorModalProps {
   storeId: string;
   storeName: string;
   productId?: string;
+  initialCategoryId?: string;
   userId?: string;
   isAssistedEdit?: boolean;
   onSaved?: (message?: string) => void | Promise<void>;
@@ -24,6 +25,7 @@ export function ProductEditorModal({
   storeId,
   storeName,
   productId,
+  initialCategoryId,
   userId,
   isAssistedEdit = false,
   onSaved,
@@ -95,11 +97,12 @@ export function ProductEditorModal({
       {open && (
         <div className={contextMismatch ? 'hidden' : undefined}>
           <ProductEditor
-            key={`${openingCtx.tenantId}:${openingCtx.storeId}:${openingCtx.productId}`}
+            key={`${openingCtx.tenantId}:${openingCtx.storeId}:${openingCtx.productId}:${initialCategoryId ?? ''}`}
             tenantId={openingCtx.tenantId}
             storeId={openingCtx.storeId}
             storeName={storeName}
             productId={productId}
+            initialCategoryId={initialCategoryId}
             userId={userId}
             isAssistedEdit={isAssistedEdit}
             embeddedInModal

@@ -1,3 +1,4 @@
 scripts/infra-dev01-*.sh text eol=lf
 scripts/infra-dev01-*.py text eol=lf
 supabase/migrations/20261206215855_mvp17_2_fractional_pizzas.sql text eol=lf
+supabase/migrations/20261207064000_mvp17_3_unified_catalog_pizza_ux.sql text eol=lf

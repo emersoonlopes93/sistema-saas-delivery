@@ -9,3 +9,5 @@ export * from './empty-state.js';
 export * from './loading-state.js';
 export * from './error-state.js';
 export * from './theme-provider.js';
+export * from './pizza-configurator.js';
+export * from './pizza-configurator-dialog.js';

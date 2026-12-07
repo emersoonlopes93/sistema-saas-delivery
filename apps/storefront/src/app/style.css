@@ -1,15 +1,19 @@
 * {
   box-sizing: border-box;
 }
-.pizza-dialog { background: var(--card); color: var(--text); border: 1px solid var(--border); }
-.pizza-dialog::backdrop { background: rgb(0 0 0 / 50%); }
-.pizza-configurator label { display: grid; gap: 6px; }
-.pizza-configurator select, .pizza-configurator textarea, .pizza-configurator input {
-  max-width: 100%; width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 8px;
-  color: var(--text); background: var(--card);
+.cart-edit-pizza-btn {
+  margin-left: 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 10px;
 }
-.pizza-configurator button[type=submit] { padding: 12px; border: 0; border-radius: 10px; background: var(--accent); color: white; }
-.pizza-configurator button:disabled { opacity: .55; }
+.cart-edit-pizza-btn:hover {
+  border-color: var(--accent);
+}
 html {
   scroll-behavior: smooth;
 }

@@ -9,7 +9,25 @@ import { RemoteSelector } from './remote-selector';
 
 export type Category = { id: string; name: string; slug: string; active: boolean; position: number; description: string | null; updated_at?: string };
 export type Product = { sales_mode?: 'single' | 'options'; id: string; name: string; category_id: string; category_name: string; min_price_cents: number | null; max_price_cents: number | null; available_in_store: boolean; status: 'draft' | 'active' | 'inactive' | 'archived'; position: number; description: string | null; updated_at?: string };
-export type Group = { id: string; name: string; description: string | null; min_quantity: number; max_quantity: number; free_quantity: number; max_per_option: number; active: boolean; position: number; updated_at?: string };
+export type Group = {
+  id: string;
+  name: string;
+  description: string | null;
+  min_quantity: number;
+  max_quantity: number;
+  free_quantity: number;
+  max_per_option: number;
+  active: boolean;
+  position: number;
+  updated_at?: string;
+  options_count?: number;
+  active_options_count?: number;
+  option_preview_names?: string[];
+  linked_products_count?: number;
+  linked_product_names?: string[];
+  is_shared?: boolean;
+  duplicate_name_count?: number;
+};
 type Action = { label: string; run: () => void };
 const selectClass = 'h-10 rounded-lg border border-input bg-background px-3 text-sm text-foreground';
 const formatPrice = (cents: number) => Number.isFinite(cents) ? new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100) : 'Preço indisponível';
@@ -53,5 +71,96 @@ export function CategoriesList(props: { items: Category[]; total: number; offset
   return <section className="rounded-2xl border border-border bg-card shadow-sm"><div className="flex flex-wrap gap-3 border-b border-border p-4"><SearchField id="category-search" value={props.search} onChange={props.onSearch} placeholder="Buscar categoria" /><label className="sr-only" htmlFor="category-active">Situação da categoria</label><select id="category-active" className={selectClass} value={props.active} onChange={e => props.onActive(e.target.value)}><option value="">Todas as situações</option><option value="true">Ativas</option><option value="false">Inativas</option></select></div><div className="hidden grid-cols-[minmax(0,2fr)_100px_120px_40px] gap-4 border-b border-border bg-muted/35 px-5 py-3 text-xs font-medium text-muted-foreground md:grid"><span>Categoria</span><span>Ordem</span><span>Situação</span><span /></div>{props.items.length === 0 ? <Empty message="Nenhuma categoria encontrada" /> : <div className="divide-y divide-border">{props.items.map(category => <div key={category.id} className="grid grid-cols-[minmax(0,1fr)_auto_40px] items-center gap-3 px-5 py-4 md:grid-cols-[minmax(0,2fr)_100px_120px_40px] md:gap-4"><div className="min-w-0"><p className="truncate text-sm font-semibold">{category.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{category.description || 'Organize os produtos desta categoria'}</p></div><span className="hidden text-sm text-muted-foreground md:block">{category.position}</span><Status active={category.active}>{category.active ? 'Ativa' : 'Inativa'}</Status><Actions label={category.name} actions={props.actions(category)} /></div>)}</div>}<Pagination offset={props.offset} total={props.total} onChange={props.onOffset} /></section>;
 }
 export function GroupsList(props: { items: Group[]; total: number; offset: number; onOffset: (n: number) => void; revision: number; actions: (g: Group) => Action[] }) {
-  return <section className="rounded-2xl border border-border bg-card shadow-sm"><div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_120px_40px] gap-4 border-b border-border bg-muted/35 px-5 py-3 text-xs font-medium text-muted-foreground md:grid"><span>Grupo</span><span>Opções</span><span>Situação</span><span /></div>{props.items.length === 0 ? <Empty message="Nenhum grupo de complementos cadastrado" /> : <div className="divide-y divide-border">{props.items.map(group => <div key={group.id} className="grid grid-cols-[minmax(0,1fr)_auto_40px] items-center gap-3 px-5 py-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_120px_40px] md:gap-4"><div className="min-w-0"><p className="truncate text-sm font-semibold">{group.name}</p><p className="mt-1 text-xs text-muted-foreground">{group.min_quantity > 0 ? `Escolha de ${group.min_quantity} até ${group.max_quantity}` : `Escolha até ${group.max_quantity}`} · {group.free_quantity} grátis</p></div><div className="hidden text-sm text-muted-foreground md:block"><Count endpoint={`/catalog/modifier-groups/${group.id}/options?limit=1`} suffix="opção(ões)" revision={props.revision} /></div><Status active={group.active}>{group.active ? 'Ativo' : 'Inativo'}</Status><Actions label={group.name} actions={props.actions(group)} /></div>)}</div>}<Pagination offset={props.offset} total={props.total} onChange={props.onOffset} /></section>;
+  return (
+    <section className="rounded-2xl border border-border bg-card shadow-sm">
+      <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_110px_40px] gap-4 border-b border-border bg-muted/35 px-5 py-3 text-xs font-medium text-muted-foreground md:grid">
+        <span>Grupo e regras</span>
+        <span>Opções</span>
+        <span>Uso no cardápio</span>
+        <span>Situação</span>
+        <span />
+      </div>
+      {props.items.length === 0 ? (
+        <Empty message="Nenhum grupo de complementos cadastrado" />
+      ) : (
+        <div className="divide-y divide-border">
+          {props.items.map((group) => (
+            <div
+              key={group.id}
+              className="grid grid-cols-[minmax(0,1fr)_auto_40px] items-center gap-3 px-5 py-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_110px_40px] md:gap-4"
+            >
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="truncate text-sm font-semibold">{group.name}</p>
+                  {(group.duplicate_name_count ?? 0) > 1 && (
+                    <span
+                      title="Existem outros grupos com este mesmo nome na biblioteca"
+                      className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
+                    >
+                      #{group.id.slice(0, 4)}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {group.min_quantity > 0
+                    ? `Obrigatório (${group.min_quantity} até ${group.max_quantity})`
+                    : `Opcional (até ${group.max_quantity})`}{' '}
+                  · {group.free_quantity} grátis
+                </p>
+              </div>
+
+              <div className="hidden min-w-0 text-xs text-muted-foreground md:block">
+                {typeof group.options_count === 'number' ? (
+                  <>
+                    <p className="font-medium text-foreground">
+                      {group.active_options_count ?? group.options_count}/{group.options_count}{' '}
+                      opção(ões) ativas
+                    </p>
+                    {group.option_preview_names && group.option_preview_names.length > 0 && (
+                      <p className="mt-0.5 truncate">
+                        {group.option_preview_names.join(', ')}
+                        {group.options_count > group.option_preview_names.length ? '…' : ''}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <Count
+                    endpoint={`/catalog/modifier-groups/${group.id}/options?limit=1`}
+                    suffix="opção(ões)"
+                    revision={props.revision}
+                  />
+                )}
+              </div>
+
+              <div className="hidden min-w-0 text-xs text-muted-foreground md:block">
+                {(group.linked_products_count ?? 0) > 0 ? (
+                  <>
+                    <p className="font-medium text-foreground">
+                      {group.is_shared
+                        ? `Compartilhado (${group.linked_products_count} produtos)`
+                        : '1 produto vinculado'}
+                    </p>
+                    {group.linked_product_names && group.linked_product_names.length > 0 && (
+                      <p className="mt-0.5 truncate">
+                        {group.linked_product_names.join(', ')}
+                        {(group.linked_products_count ?? 0) > group.linked_product_names.length
+                          ? '…'
+                          : ''}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <span>Sem produtos vinculados</span>
+                )}
+              </div>
+
+              <Status active={group.active}>{group.active ? 'Ativo' : 'Inativo'}</Status>
+              <Actions label={group.name} actions={props.actions(group)} />
+            </div>
+          ))}
+        </div>
+      )}
+      <Pagination offset={props.offset} total={props.total} onChange={props.onOffset} />
+    </section>
+  );
 }

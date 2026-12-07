@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
-import { categoryInputSchema, createVariantInputSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, publishProductInputSchema, storeVariantInputSchema, updateProductInputSchema, variantInputSchema } from '@saas/contracts';
+import { categoryInputSchema, createVariantInputSchema, duplicateProductSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, productSalesModeSchema, publishProductInputSchema, storeVariantInputSchema, unifiedCatalogQuerySchema, updateProductInputSchema, variantInputSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
@@ -10,7 +10,6 @@ import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissi
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
 import { CatalogService } from './catalog.service.js';
 import { CommercialScopeService } from './commercial-scope.js';
-import { duplicateProductSchema, productSalesModeSchema } from '@saas/contracts';
 
 function parse(schema: z.ZodTypeAny, value: unknown): any {
   const result = schema.safeParse(value);
@@ -35,6 +34,8 @@ export class CatalogController {
   @Post('image-cleanup/:id/retry') @RequirePermissions(Permissions.CATALOG_STORAGE_MAINTAIN)
   retryCleanup(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.cleanupImage(req.tenant.id, id); }
 
+  @Get('categories/overview') @RequirePermissions(Permissions.CATALOG_VIEW)
+  categoriesOverview(@Req() req: any) { return this.catalog.categoriesOverview(req.tenant.id, req.store.id); }
   @Get('categories') @RequirePermissions(Permissions.CATALOG_VIEW)
   categories(@Req() req: any, @Query() query: any) { const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0), search: z.string().trim().max(100).default(''), active: z.enum(['true','false']).optional() }), query); return this.catalog.list('catalog_categories', req.tenant.id, input.active === undefined ? {} : { active: input.active === 'true' }, input.limit, input.offset, input.search); }
   @Get('categories/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
@@ -44,6 +45,8 @@ export class CatalogController {
   @Put('categories/:id') @RequirePermissions(Permissions.CATALOG_UPDATE)
   updateCategory(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_categories', req.tenant.id, id, parse(categoryInputSchema, body)); }
 
+  @Get('unified') @RequirePermissions(Permissions.CATALOG_VIEW)
+  unified(@Req() req: any, @Query() query: any) { return this.catalog.searchUnified(req.tenant.id, req.store.id, parse(unifiedCatalogQuerySchema, query)); }
   @Get('products') @RequirePermissions(Permissions.CATALOG_VIEW)
   products(@Req() req: any, @Query('limit') limit = '50', @Query('offset') offset = '0', @Query('status') status?: string, @Query('categoryId') categoryId?: string, @Query('search') search = '', @Query('availability') availability?: string) {
     const pagination = parse(z.object({ limit: z.coerce.number().int().min(1).max(100), offset: z.coerce.number().int().min(0).max(100000), status: z.enum(['draft','active','inactive','archived']).optional(), categoryId: z.string().uuid().optional(), search: z.string().trim().max(100), availability: z.enum(['available','unavailable']).optional() }), { limit, offset, status, categoryId, search, availability });
@@ -88,6 +91,11 @@ export class CatalogController {
   @Put('products/:id/variants/:variantId/availability') @RequirePermissions(Permissions.CATALOG_UPDATE)
   availability(@Req() req: any, @Param('id', uuid) id: string, @Param('variantId', uuid) variantId: string, @Body() body: unknown) { return this.catalog.availability(req.tenant.id, req.store.id, id, variantId, parse(storeVariantInputSchema, body)); }
 
+  @Get('modifier-groups/overview') @RequirePermissions(Permissions.CATALOG_VIEW)
+  groupsOverview(@Req() req: any, @Query() query: any) {
+    const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0), search: z.string().trim().max(100).default(''), includeOptions: z.enum(['true', 'false']).optional() }), query);
+    return this.catalog.modifierGroupsOverview(req.tenant.id, { ...input, includeOptions: input.includeOptions === 'true' });
+  }
   @Get('modifier-groups') @RequirePermissions(Permissions.CATALOG_VIEW)
   groups(@Req() req: any, @Query() query: any) { const input = parse(z.object({ limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(100000).default(0), search: z.string().trim().max(100).default('') }), query); return this.catalog.list('catalog_modifier_groups', req.tenant.id, {}, input.limit, input.offset, input.search); }
   @Get('modifier-groups/:id') @RequirePermissions(Permissions.CATALOG_VIEW)
@@ -104,6 +112,8 @@ export class CatalogController {
   updateOption(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_modifier_options', req.tenant.id, id, parse(optionInputSchema, body)); }
   @Post('products/:id/modifier-groups/:groupId') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
   associate(@Req() req: any, @Param('id', uuid) id: string, @Param('groupId', uuid) groupId: string) { return this.catalog.associate(req.tenant.id, id, groupId); }
+  @Get('products/:id/complements') @RequirePermissions(Permissions.CATALOG_VIEW)
+  productComplements(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.productComplements(req.tenant.id, id); }
   @Get('products/:id/modifier-groups') @RequirePermissions(Permissions.CATALOG_VIEW)
   productGroups(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.productGroups(req.tenant.id, id); }
   @Delete('products/:id/modifier-groups/:groupId') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)

@@ -97,6 +97,7 @@ export function ComboEditorModal({
   storeId,
   storeName,
   productId: initialProductId,
+  initialCategoryId,
   canStoreOnly,
   onSaved,
 }: {
@@ -105,6 +106,7 @@ export function ComboEditorModal({
   storeId: string;
   storeName: string;
   productId?: string;
+  initialCategoryId?: string;
   canStoreOnly: boolean;
   onSaved: (message?: string) => void | Promise<void>;
 }) {
@@ -272,7 +274,11 @@ export function ComboEditorModal({
         setPublishedVersion(0);
         setHasUnpublishedChanges(true);
         setName('');
-        setCategoryId(catsRes.items?.[0]?.id ?? '');
+        const preferredCat =
+          initialCategoryId && (catsRes.items ?? []).some((c) => c.id === initialCategoryId)
+            ? initialCategoryId
+            : (catsRes.items?.[0]?.id ?? '');
+        setCategoryId(preferredCat);
         setDescription('');
         setPricingMode('fixed_plus_surcharges');
         setBasePriceReais('0,00');
@@ -291,7 +297,7 @@ export function ComboEditorModal({
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [loadVariantsForProducts]);
+  }, [loadVariantsForProducts, initialCategoryId]);
 
   React.useEffect(() => {
     if (open && !wasOpenRef.current) {

@@ -7,8 +7,143 @@ const position = z.number().int().min(0).max(1_000_000).default(0);
 const expectedUpdatedAt = z.string().min(10).max(60).optional();
 export const productSalesModeSchema = z.object({ mode: z.enum(['single','options']), priceCents: cents.nullable(), expectedUpdatedAt: z.string().datetime({ offset: true }), expectedVariantUpdatedAt: z.string().datetime({ offset: true }).nullable().optional() }).strict()
   .refine(value => value.mode !== 'single' || value.priceCents !== null, { message: 'Informe o preço único.' });
+export const categoryDefaultProductKindSchema = z.enum(['simple', 'pizza', 'combo', 'mixed']);
+export type CategoryDefaultProductKind = z.infer<typeof categoryDefaultProductKindSchema>;
 export const duplicateProductSchema = z.object({ requestId: z.string().uuid() }).strict();
-export const categoryInputSchema = z.object({ name, slug, description: z.string().max(1000).nullable().optional(), position, active: z.boolean().default(true), expectedUpdatedAt }).strict();
+export const categoryInputSchema = z.object({ name, slug, description: z.string().max(1000).nullable().optional(), position, active: z.boolean().default(true), default_product_kind: categoryDefaultProductKindSchema.optional(), expectedUpdatedAt }).strict();
+export const unifiedCatalogQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
+  categoryId: z.string().uuid().optional(),
+  productKind: z.enum(['all', 'simple', 'pizza', 'combo']).optional(),
+  status: z.enum(['active', 'paused', 'draft', 'archived']).optional(),
+  availability: z.enum(['available', 'unavailable', 'unsellable']).optional(),
+  search: z.string().trim().max(100).default(''),
+}).strict();
+export type UnifiedCatalogQuery = z.infer<typeof unifiedCatalogQuerySchema>;
+
+export interface CatalogCategoryOverviewItem {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  position: number;
+  active: boolean;
+  default_product_kind: CategoryDefaultProductKind;
+  updated_at?: string;
+  product_count: number;
+  active_product_count: number;
+  simple_count: number;
+  pizza_count: number;
+  combo_count: number;
+}
+
+export interface CatalogCategoriesOverviewResponse {
+  items: CatalogCategoryOverviewItem[];
+  counts: {
+    total: number;
+    active: number;
+    paused: number;
+    draft: number;
+    archived: number;
+    unavailable_in_store: number;
+    simple: number;
+    pizza: number;
+    combo: number;
+    flavors_total: number;
+    flavors_active: number;
+  };
+}
+
+export interface UnifiedCatalogItem {
+  id: string;
+  product_kind: 'simple' | 'pizza' | 'combo';
+  name: string;
+  draft_name: string | null;
+  description: string | null;
+  category_id: string;
+  category_name: string;
+  category_active: boolean;
+  category_position: number;
+  category_default_kind: CategoryDefaultProductKind;
+  position: number;
+  sales_mode?: 'single' | 'options';
+  image_url: string | null;
+  updated_at?: string;
+  commercial_status: 'draft' | 'active' | 'paused' | 'archived';
+  raw_status: string;
+  available_in_store: boolean;
+  sellable_now: boolean;
+  unavailable_reason: string | null;
+  min_price_cents: number | null;
+  max_price_cents: number | null;
+  price_from: boolean;
+  savings_cents: number;
+  variants_count: number;
+  modifier_groups_count: number;
+  sizes_count: number;
+  flavors_count: number;
+  active_flavors_count: number;
+  revision: number;
+  published_version: number;
+  has_unpublished_changes: boolean;
+  pricing_policy: string | null;
+  store_revision: number;
+  combo_base_price_cents: number | null;
+  combo_store_override_cents: number | null;
+  combo_groups_count: number;
+  combo_summary: string | null;
+}
+
+export interface UnifiedCatalogResponse {
+  items: UnifiedCatalogItem[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ModifierOptionSummaryItem {
+  id: string;
+  group_id: string;
+  name: string;
+  description: string | null;
+  price_cents: number;
+  max_quantity: number | null;
+  position: number;
+  active: boolean;
+  updated_at?: string;
+}
+
+export interface ModifierGroupOverviewItem {
+  id: string;
+  name: string;
+  description: string | null;
+  min_quantity: number;
+  max_quantity: number;
+  free_quantity: number;
+  max_per_option: number;
+  position: number;
+  active: boolean;
+  updated_at?: string;
+  options_count: number;
+  active_options_count: number;
+  option_preview_names: string[];
+  linked_products_count: number;
+  linked_product_names: string[];
+  is_shared: boolean;
+  duplicate_name_count: number;
+  pizza_sizes?: string[];
+  inherited_from_product_name?: string | null;
+  options?: ModifierOptionSummaryItem[];
+}
+
+export interface ProductComplementsResponse {
+  productId: string;
+  productKind: 'simple' | 'pizza' | 'combo';
+  scope: 'global_tenant';
+  scopeNotice: string;
+  groups: ModifierGroupOverviewItem[];
+}
 export const productInputSchema = z.object({ id: z.string().uuid().optional(), name: name.max(120), category_id: z.string().uuid(), description: z.string().max(4000).nullable().optional(), internal_code: z.string().max(100).nullable().optional(), status: z.enum(['draft','active','inactive','archived']).default('draft').refine(s => s === 'draft', { message: 'Novo produto deve ser criado exclusivamente como rascunho (draft). Para ativá-lo, utilize a rota de publicação.' }), position }).strict();
 export const updateProductInputSchema = z.object({ name: name.max(120), category_id: z.string().uuid(), description: z.string().max(4000).nullable().optional(), internal_code: z.string().max(100).nullable().optional(), status: z.enum(['draft','active','inactive','archived']).optional(), position: position.optional(), expectedUpdatedAt: z.string().optional() }).strict();
 export const publishProductInputSchema = z.object({ expectedUpdatedAt: z.string().optional() }).strict().optional();

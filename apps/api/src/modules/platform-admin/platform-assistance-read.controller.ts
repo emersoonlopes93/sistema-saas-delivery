@@ -8,6 +8,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { unifiedCatalogQuerySchema } from '@saas/contracts';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
@@ -21,7 +22,7 @@ import { PlatformAssistanceService } from './platform-assistance.service.js';
  * All access is an explicit read-only operation and is revalidated at each call.
  */
 const uuid = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
-const productId = new RegExp('^/catalog/products/(' + uuid + ')(?:/(image|variants|readiness|modifier-groups))?$');
+const productId = new RegExp('^/catalog/products/(' + uuid + ')(?:/(image|variants|readiness|modifier-groups|complements))?$');
 const categoryId = new RegExp('^/catalog/categories/(' + uuid + ')$');
 const groupId = new RegExp('^/catalog/modifier-groups/(' + uuid + ')(?:/(options))?$');
 const orderId = new RegExp('^/orders/(' + uuid + ')$');
@@ -46,7 +47,7 @@ function toSafeUrl(value: unknown): URL {
     throw new BadRequestException('Rota assistida inválida.');
   }
   const permitted = new Set([
-    'limit','offset','search','status','categoryId','availability',
+    'limit','offset','search','status','categoryId','availability','productKind','includeOptions',
     'active','period','fulfillment',
   ]);
   for (const key of url.searchParams.keys()) {
@@ -169,6 +170,23 @@ export class PlatformAssistanceReadController {
     if (path === '/operating-hours/status' && !url.search) {
       return this.operating.getStatus(t, s);
     }
+    if (path === '/catalog/categories/overview' && !url.search) {
+      return this.catalog.categoriesOverview(t, s);
+    }
+    if (path === '/catalog/unified') {
+      const parsed = unifiedCatalogQuerySchema.safeParse(Object.fromEntries(url.searchParams));
+      if (!parsed.success) throw new BadRequestException('Filtro do catálogo unificado inválido.');
+      return this.catalog.searchUnified(t, s, parsed.data);
+    }
+    if (path === '/catalog/modifier-groups/overview') {
+      if ([...url.searchParams.keys()].some(k => !['limit','offset','search','includeOptions'].includes(k))) {
+        throw new BadRequestException('Filtro de grupos inválido.');
+      }
+      const p = page(url);
+      const inc = url.searchParams.get('includeOptions');
+      if (inc !== null && !['true','false'].includes(inc)) throw new BadRequestException('Filtro inválido.');
+      return this.catalog.modifierGroupsOverview(t, { ...p, includeOptions: inc === 'true' });
+    }
     if (path === '/catalog/categories') {
       if ([...url.searchParams.keys()].some(k => !['limit','offset','search','active'].includes(k))) {
         throw new BadRequestException('Filtro de categorias inválido.');
@@ -205,6 +223,7 @@ export class PlatformAssistanceReadController {
       if (m[2] === 'image') return this.catalog.image(t, m[1]);
       if (m[2] === 'readiness') return this.catalog.evaluateReadiness(t, s, m[1]);
       if (m[2] === 'modifier-groups') return this.catalog.productGroups(t, m[1]);
+      if (m[2] === 'complements') return this.catalog.productComplements(t, m[1]);
       return this.catalog.get('catalog_products', t, m[1]);
     }
     m = groupId.exec(path);

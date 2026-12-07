@@ -28,6 +28,7 @@ export interface ProductEditorProps {
   storeId: string;
   storeName: string;
   productId?: string; // undefined if new
+  initialCategoryId?: string;
   userId?: string;
   isAssistedEdit?: boolean;
   embeddedInModal?: boolean;
@@ -42,6 +43,7 @@ export function ProductEditor({
   storeId,
   storeName,
   productId: initialProductId,
+  initialCategoryId,
   userId,
   isAssistedEdit = false,
   embeddedInModal = false,
@@ -62,7 +64,7 @@ export function ProductEditor({
   const [name, setName] = React.useState('');
   const [description, setDescription] = React.useState('');
   const [internalCode, setInternalCode] = React.useState('');
-  const [categoryId, setCategoryId] = React.useState('');
+  const [categoryId, setCategoryId] = React.useState(initialCategoryId ?? '');
   const [status, setStatus] = React.useState<'draft' | 'active' | 'inactive' | 'archived'>('draft');
   const [desiredStatus, setDesiredStatus] = React.useState<'active' | 'draft' | 'inactive'>(
     initialProductId && initialProductId !== 'new' ? 'draft' : 'active'
@@ -260,11 +262,17 @@ export function ProductEditor({
           setName(local.name || '');
           setDescription(local.description || '');
           setInternalCode(local.internalCode || '');
-          if (local.categoryId) setCategoryId(local.categoryId);
+          if (initialCategoryId) {
+            setCategoryId(initialCategoryId);
+          } else if (local.categoryId) {
+            setCategoryId(local.categoryId);
+          }
           if (local.clientDraftId) {
             clientDraftIdRef.current = local.clientDraftId;
             progressRef.current = createProgress(local.clientDraftId);
           }
+        } else if (initialCategoryId && !userEditedRef.current) {
+          setCategoryId(initialCategoryId);
         }
       }
     } catch (err) {
