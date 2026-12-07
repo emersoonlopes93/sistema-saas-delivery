@@ -137,17 +137,17 @@ function Start-AgentProcess {
     $script:agentProcess = $null
   }
 
-  # Garante que não existam workers órfãos deste diretório antes de iniciar um novo
-  $orphans = @(Get-InstalledAgentProcesses -InstallDirectory $script:installDirectory | Where-Object { $_.Kind -eq 'worker' })
-  if ($orphans.Count -gt 0) {
-    Write-AgentLog ("Encerrando {0} worker(s) órfão(s) antes de iniciar." -f $orphans.Count)
-    Stop-InstalledAgentProcesses -InstallDirectory $script:installDirectory -GracefulTimeoutSeconds 10 -SkipScheduledTask
-  }
-
-  Remove-Item -LiteralPath $script:stopSignalPath -Force -ErrorAction SilentlyContinue
   $script:nextStartAt = (Get-Date).AddSeconds(30)
   $tokenPointer = [IntPtr]::Zero
   try {
+    # Garante que não existam workers órfãos deste diretório antes de iniciar um novo
+    $orphans = @(Get-InstalledAgentProcesses -InstallDirectory $script:installDirectory | Where-Object { $_.Kind -eq 'worker' })
+    if ($orphans.Count -gt 0) {
+      Write-AgentLog ("Encerrando {0} worker(s) órfão(s) antes de iniciar." -f $orphans.Count)
+      Stop-InstalledAgentProcesses -InstallDirectory $script:installDirectory -GracefulTimeoutSeconds 10 -SkipScheduledTask
+    }
+
+    Remove-Item -LiteralPath $script:stopSignalPath -Force -ErrorAction SilentlyContinue
     $settings = Read-AgentSettings -Path $script:settingsPath
     if (-not $settings -or -not $settings.protectedToken) {
       throw 'Configuração do agente ausente. Use Configurar agente.'

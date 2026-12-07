@@ -137,6 +137,36 @@ const timer = setInterval(() => {
     throw 'Fallback forçado não encerrou o worker travado após o timeout.'
   }
 
+  # Teste C: falha recuperável quando processo não encerra nem após fallback
+  $persistentProc = Start-Process -FilePath $copiedNode -ArgumentList @("`"$keepAliveScript`"") -WindowStyle Hidden -PassThru
+  Start-Sleep -Milliseconds 250
+  $threwExpectedError = $false
+  try {
+    function Stop-Process {
+      param($Id, [switch]$Force, $ErrorAction)
+    }
+    try {
+      Stop-InstalledAgentProcesses -InstallDirectory $installDir -GracefulTimeoutSeconds 1 -SkipScheduledTask
+    } catch {
+      if ($_.Exception.Message -match 'Não foi possível encerrar os processos anteriores do agente') {
+        $threwExpectedError = $true
+      } else {
+        throw
+      }
+    } finally {
+      Remove-Item Function:\Stop-Process -ErrorAction SilentlyContinue
+    }
+  } finally {
+    $persistentProc.Refresh()
+    if (-not $persistentProc.HasExited) {
+      Microsoft.PowerShell.Management\Stop-Process -Id $persistentProc.Id -Force -ErrorAction SilentlyContinue
+    }
+    $persistentProc.Dispose()
+  }
+  if (-not $threwExpectedError) {
+    throw 'Stop-InstalledAgentProcesses deveria lançar erro recuperável quando o processo permanece ativo após o fallback.'
+  }
+
   # Verifica que o processo externo e settings.json foram preservados intactos
   $unrelatedProc.Refresh()
   if ($unrelatedProc.HasExited) {

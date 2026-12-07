@@ -144,6 +144,7 @@ export class PedeHubPrintAgent {
   private readonly fetcher: HttpFetcher;
   private readonly startedAt = Date.now();
   private running = false;
+  private stopRequested = false;
   private consecutiveNetworkFailures = 0;
   private lastHeartbeatAt = 0;
   private lastSuccessAt: number | null = null;
@@ -364,8 +365,11 @@ export class PedeHubPrintAgent {
     let failed = 0;
 
     await this.loadPersistedTrustedApiUrl();
+    if (this.stopRequested) return { claimed: 0, completed: 0, failed: 0 };
     await this.refreshApiBaseUrl();
+    if (this.stopRequested) return { claimed: 0, completed: 0, failed: 0 };
     await this.sendHeartbeat(false);
+    if (this.stopRequested) return { claimed: 0, completed: 0, failed: 0 };
 
     const claimedRes = await this.requestJson<{ jobs?: ClaimedPrintJob[] }>(
       '/api/print-agent/jobs/claim',
@@ -386,6 +390,9 @@ export class PedeHubPrintAgent {
     await this.persistOperationalStatus('connected', 'Conectado à API PedeHub');
 
     for (const job of jobs) {
+      if (this.stopRequested) {
+        break;
+      }
       try {
         const bytes = Buffer.from(job.escposPayloadBase64, 'base64');
         const actualHash = createHash('sha256').update(bytes).digest('hex');
@@ -451,6 +458,7 @@ export class PedeHubPrintAgent {
 
   async start(): Promise<void> {
     this.running = true;
+    this.stopRequested = false;
     await this.loadPersistedTrustedApiUrl();
     await this.persistOperationalStatus('starting', 'Iniciando agente de impressão');
     await this.refreshApiBaseUrl(true);
@@ -518,6 +526,7 @@ export class PedeHubPrintAgent {
   }
 
   stop(): void {
+    this.stopRequested = true;
     this.running = false;
     void this.persistOperationalStatus('stopping', 'Encerrando agente de impressão');
     if (this.sleepResolver) {
@@ -526,6 +535,7 @@ export class PedeHubPrintAgent {
   }
 
   async stopAndWait(timeoutMs = 10_000): Promise<boolean> {
+    this.stopRequested = true;
     this.running = false;
     if (this.sleepResolver) {
       this.sleepResolver();

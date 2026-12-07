@@ -502,10 +502,163 @@ test('P1.3: estado operacional verdadeiro, tratamento de 401/403, timeout explí
     }
 
     mode = 'ok';
-    await agentTimeout.runOnce();
+    const agentConnected = new PedeHubPrintAgent(
+      {
+        apiBaseUrl: 'https://api2.kigula.dpdns.org',
+        agentToken: 'phpa_test_agent_secret_1234567890',
+        requestTimeoutMs: 250,
+        pollIntervalMs: 1000,
+        stateDir: tmpDir,
+      },
+      { transport: noopTransport, fetcher },
+    );
+    await agentConnected.runOnce();
     const statusConnected = JSON.parse(await fs.readFile(statusPath, 'utf8'));
     assert.equal(statusConnected.stateCode, 'connected');
     assert.equal(statusConnected.status, 'Conectado');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Encerramento durante heartbeat pendente impede novo claim e sai limpo', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pedehub-stop-hb-test-'));
+  try {
+    let claimCalled = false;
+    let resolveHeartbeat!: () => void;
+    let heartbeatStartedResolve!: () => void;
+    const heartbeatStarted = new Promise<void>((r) => {
+      heartbeatStartedResolve = r;
+    });
+
+    const fetcher: any = async (url: string) => {
+      if (url.endsWith('/api/print-agent/heartbeat')) {
+        heartbeatStartedResolve();
+        await new Promise<void>((r) => {
+          resolveHeartbeat = r;
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('/api/print-agent/jobs/claim')) {
+        claimCalled = true;
+        return new Response(JSON.stringify({ jobs: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const agent = new PedeHubPrintAgent(
+      {
+        apiBaseUrl: 'https://api2.kigula.dpdns.org',
+        agentToken: 'phpa_test_agent_secret_1234567890',
+        stateDir: tmpDir,
+      },
+      {
+        transport: {
+          deliver: async () => ({ deliveryConfirmation: 'device_handoff', hardwareStatusNote: 'ok' }),
+          detectLocalPrinters: async () => [],
+        },
+        fetcher,
+      },
+    );
+
+    const runPromise = agent.start();
+    await heartbeatStarted;
+
+    const stopPromise = agent.stopAndWait(2000);
+    resolveHeartbeat();
+
+    const settled = await stopPromise;
+    await runPromise;
+
+    assert.equal(settled, true);
+    assert.equal(claimCalled, false);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Encerramento durante impressão já iniciada aguarda conclusão e confirma /complete no prazo gracioso', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pedehub-stop-job-test-'));
+  try {
+    const rawBytes = Buffer.from('\x1b@PEDIDO #99\n\x1dVB\x00', 'ascii');
+    const sha = createHash('sha256').update(rawBytes).digest('hex');
+    let completed = false;
+    let resolveDelivery!: () => void;
+    let deliveryStartedResolve!: () => void;
+    const deliveryStarted = new Promise<void>((r) => {
+      deliveryStartedResolve = r;
+    });
+
+    const fetcher: any = async (url: string) => {
+      if (url.endsWith('/api/print-agent/jobs/claim')) {
+        return new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                id: '44444444-4444-4444-8444-444444444444',
+                printerId: 'p-1',
+                printerName: 'Cozinha',
+                connectionType: 'simulator',
+                connectionTarget: 'sim-1',
+                supportsBidirectionalAck: false,
+                destination: 'kitchen',
+                documentType: 'kitchen_ticket',
+                paperWidth: '80mm',
+                copies: 1,
+                isReprint: false,
+                reprintSequence: 0,
+                attemptCount: 1,
+                maxAttempts: 3,
+                leaseToken: 'lease-inflight-123456',
+                leaseExpiresAt: '2026-12-07T23:00:00Z',
+                escposPayloadBase64: rawBytes.toString('base64'),
+                renderedText: 'PEDIDO #99',
+                payloadSha256: sha,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/complete')) {
+        completed = true;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const agent = new PedeHubPrintAgent(
+      {
+        apiBaseUrl: 'https://api2.kigula.dpdns.org',
+        agentToken: 'phpa_test_agent_secret_1234567890',
+        stateDir: tmpDir,
+      },
+      {
+        transport: {
+          deliver: async () => {
+            deliveryStartedResolve();
+            await new Promise<void>((r) => {
+              resolveDelivery = r;
+            });
+            return { deliveryConfirmation: 'device_handoff', hardwareStatusNote: 'ok' };
+          },
+          detectLocalPrinters: async () => [],
+        },
+        fetcher,
+      },
+    );
+
+    const runPromise = agent.start();
+    await deliveryStarted;
+
+    const stopPromise = agent.stopAndWait(2000);
+    resolveDelivery();
+
+    const settled = await stopPromise;
+    await runPromise;
+
+    assert.equal(settled, true);
+    assert.equal(completed, true);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

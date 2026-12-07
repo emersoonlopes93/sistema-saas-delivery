@@ -252,12 +252,19 @@ function Stop-InstalledAgentProcesses {
 
   # Aguarda confirmação de saída para liberar bloqueios de arquivo antes de atualizar/reiniciar
   $exitDeadline = (Get-Date).AddSeconds(5)
+  $stillRunning = @()
   while ((Get-Date) -lt $exitDeadline) {
     $stillRunning = @(Get-InstalledAgentProcesses -InstallDirectory $InstallDirectory)
     if ($stillRunning.Count -eq 0) {
       break
     }
     Start-Sleep -Milliseconds 200
+  }
+
+  $stillRunning = @(Get-InstalledAgentProcesses -InstallDirectory $InstallDirectory)
+  if ($stillRunning.Count -gt 0) {
+    $pids = ($stillRunning | ForEach-Object { $_.ProcessId }) -join ', '
+    throw "Não foi possível encerrar os processos anteriores do agente (PIDs: $pids). Feche-os manualmente e tente novamente."
   }
 
   Remove-Item -LiteralPath $stopSignalPath -Force -ErrorAction SilentlyContinue
