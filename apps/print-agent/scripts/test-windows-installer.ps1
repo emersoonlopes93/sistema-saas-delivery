@@ -196,6 +196,57 @@ const timer = setInterval(() => {
     throw "PedeHubPrintAgent.exe deveria usar subsystem GUI (2), encontrado $subsystem."
   }
 
+  # 4. Avaliação de estado operacional verdadeiro (AgentUiStateEvaluator)
+  $hostAsm = [System.Reflection.Assembly]::LoadFrom($hostExe)
+  $evalType = $hostAsm.GetType('PedeHubPrintAgentHost.AgentUiStateEvaluator', $true)
+  $statusType = $hostAsm.GetType('PedeHubPrintAgentHost.AgentStatusData', $true)
+  $nowUtc = [DateTimeOffset]::UtcNow
+  $startedUtc = $nowUtc.AddSeconds(-10)
+
+  $staleConnected = [Activator]::CreateInstance($statusType)
+  $staleConnected.stateCode = 'connected'
+  $staleConnected.status = 'Conectado'
+  $staleConnected.updatedAt = $nowUtc.AddSeconds(-5).ToString('o')
+
+  # 4a. Worker inativo nunca pode ser exibido como Conectado (Verde)
+  $evalDead = $evalType.GetMethod('Evaluate').Invoke($null, @($true, $false, $startedUtc, $null, $false, $staleConnected, $nowUtc))
+  if ($evalDead.ToneName -eq 'Green' -or $evalDead.Code -eq 'connected') {
+    throw "Worker inativo não pode retornar estado Conectado/Green (retornou $($evalDead.Code)/$($evalDead.ToneName))."
+  }
+
+  # 4b. Estado persistido de execução anterior (updatedAt < workerStartedAtUtc) não reutiliza Verde
+  $previousRun = [Activator]::CreateInstance($statusType)
+  $previousRun.stateCode = 'connected'
+  $previousRun.status = 'Conectado'
+  $previousRun.updatedAt = $startedUtc.AddSeconds(-30).ToString('o')
+  $evalPrev = $evalType.GetMethod('Evaluate').Invoke($null, @($true, $true, $startedUtc, $null, $false, $previousRun, $nowUtc))
+  if ($evalPrev.ToneName -ne 'Gray' -or $evalPrev.Code -ne 'starting') {
+    throw "Estado de execução anterior deveria retornar starting/Gray, retornou $($evalPrev.Code)/$($evalPrev.ToneName)."
+  }
+
+  # 4c. Estado obsoleto (> 45s) degrada para Reconectando (Amarelo)
+  $oldStatus = [Activator]::CreateInstance($statusType)
+  $oldStatus.stateCode = 'connected'
+  $oldStatus.status = 'Conectado'
+  $oldStatus.updatedAt = $nowUtc.AddSeconds(-60).ToString('o')
+  $evalObsolete = $evalType.GetMethod('Evaluate').Invoke($null, @($true, $true, $nowUtc.AddMinutes(-5), $null, $false, $oldStatus, $nowUtc))
+  if ($evalObsolete.ToneName -ne 'Yellow' -or $evalObsolete.Code -ne 'reconnecting') {
+    throw "Estado obsoleto deveria degradar para reconnecting/Yellow, retornou $($evalObsolete.Code)/$($evalObsolete.ToneName)."
+  }
+
+  # 4d. Erro de inicialização não é sobrescrito por estado antigo
+  $evalErr = $evalType.GetMethod('Evaluate').Invoke($null, @($true, $false, $startedUtc, 'Falha ao iniciar worker', $false, $staleConnected, $nowUtc))
+  if ($evalErr.ToneName -ne 'Red' -or $evalErr.Detail -ne 'Falha ao iniciar worker') {
+    throw "Erro de inicialização deveria retornar Red com mensagem preservada."
+  }
+
+  # 4e. Worker ativo com confirmação recente da execução atual retorna Conectado (Verde)
+  $evalLive = $evalType.GetMethod('Evaluate').Invoke($null, @($true, $true, $startedUtc, $null, $false, $staleConnected, $nowUtc))
+  if ($evalLive.ToneName -ne 'Green' -or $evalLive.Code -ne 'connected') {
+    throw "Worker ativo com status recente deveria retornar connected/Green, retornou $($evalLive.Code)/$($evalLive.ToneName)."
+  }
+  Write-Output 'Avaliação de estados operacionais verdadeiros (incluindo execução anterior e obsoleto) validada.'
+
   Copy-Item -LiteralPath $icoPath -Destination (Join-Path $installDir 'pedehub-printer.ico') -Force
   foreach ($f in @('cli.js', 'agent.js', 'transports.js')) {
     $distFile = Join-Path $agentDirectory "dist\$f"

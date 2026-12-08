@@ -29,13 +29,13 @@ namespace PedeHubPrintAgentHost
         Red
     }
 
-    internal sealed class AgentSettingsData
+    public sealed class AgentSettingsData
     {
         public string apiBaseUrl { get; set; }
         public string protectedToken { get; set; }
     }
 
-    internal sealed class AgentStatusData
+    public sealed class AgentStatusData
     {
         public string stateCode { get; set; }
         public string status { get; set; }
@@ -48,6 +48,145 @@ namespace PedeHubPrintAgentHost
         public string storeName { get; set; }
         public string agentName { get; set; }
         public string[] printersDetected { get; set; }
+    }
+
+    public sealed class EvaluatedUiState
+    {
+        public string ToneName { get; set; }
+        public string Code { get; set; }
+        public string Label { get; set; }
+        public string Detail { get; set; }
+    }
+
+    public static class AgentUiStateEvaluator
+    {
+        public static EvaluatedUiState Evaluate(
+            bool hasPairing,
+            bool workerAlive,
+            DateTimeOffset workerStartedAtUtc,
+            string startupError,
+            bool stopping,
+            AgentStatusData state,
+            DateTimeOffset nowUtc)
+        {
+            if (!hasPairing)
+            {
+                return new EvaluatedUiState
+                {
+                    ToneName = "Gray",
+                    Code = "unpaired",
+                    Label = "Pareamento pendente",
+                    Detail = "Clique em Configurar agente e cole o token do painel PedeHub."
+                };
+            }
+
+            if (!workerAlive)
+            {
+                if (!string.IsNullOrWhiteSpace(startupError))
+                {
+                    return new EvaluatedUiState
+                    {
+                        ToneName = "Red",
+                        Code = "startup_error",
+                        Label = "Erro ao iniciar",
+                        Detail = startupError
+                    };
+                }
+                if (stopping)
+                {
+                    return new EvaluatedUiState
+                    {
+                        ToneName = "Gray",
+                        Code = "stopping",
+                        Label = "Encerrando",
+                        Detail = "Encerrando agente de impressão."
+                    };
+                }
+                return new EvaluatedUiState
+                {
+                    ToneName = "Yellow",
+                    Code = "reconnecting",
+                    Label = "Reconectando",
+                    Detail = "Worker inativo; aguardando reinicialização."
+                };
+            }
+
+            if (state == null || string.IsNullOrWhiteSpace(state.updatedAt))
+            {
+                return new EvaluatedUiState
+                {
+                    ToneName = "Gray",
+                    Code = "starting",
+                    Label = "Iniciando",
+                    Detail = "Aguardando primeira confirmação desta execução."
+                };
+            }
+
+            DateTimeOffset updated;
+            if (!DateTimeOffset.TryParse(state.updatedAt, out updated))
+            {
+                return new EvaluatedUiState
+                {
+                    ToneName = "Gray",
+                    Code = "starting",
+                    Label = "Iniciando",
+                    Detail = "Aguardando primeira confirmação desta execução."
+                };
+            }
+
+            DateTimeOffset updatedUtc = updated.ToUniversalTime();
+            if (workerStartedAtUtc > DateTimeOffset.MinValue && updatedUtc < workerStartedAtUtc.AddSeconds(-2))
+            {
+                return new EvaluatedUiState
+                {
+                    ToneName = "Gray",
+                    Code = "starting",
+                    Label = "Iniciando",
+                    Detail = "Aguardando confirmação autenticada desta execução."
+                };
+            }
+
+            double ageSeconds = (nowUtc.ToUniversalTime() - updatedUtc).TotalSeconds;
+            if (ageSeconds > 45)
+            {
+                return new EvaluatedUiState
+                {
+                    ToneName = "Yellow",
+                    Code = "reconnecting",
+                    Label = "Reconectando",
+                    Detail = "Sem atualização recente do worker."
+                };
+            }
+
+            string code = state.stateCode ?? "starting";
+            string label = state.status ?? "Iniciando";
+            string detail = state.message ?? string.Empty;
+            string toneName;
+            switch (code)
+            {
+                case "connected":
+                    toneName = "Green";
+                    break;
+                case "reconnecting":
+                    toneName = "Yellow";
+                    break;
+                case "disconnected":
+                case "invalid_pairing":
+                    toneName = "Red";
+                    break;
+                default:
+                    toneName = "Gray";
+                    break;
+            }
+
+            return new EvaluatedUiState
+            {
+                ToneName = toneName,
+                Code = code,
+                Label = label,
+                Detail = string.IsNullOrWhiteSpace(detail) ? "Última atualização: " + updated.ToLocalTime().ToString("HH:mm:ss") : detail
+            };
+        }
     }
 
     internal static class BrandIcons
@@ -360,6 +499,8 @@ namespace PedeHubPrintAgentHost
         private bool _explicitExit;
         private bool _stopping;
         private DateTime _nextStartAt = DateTime.UtcNow;
+        private DateTimeOffset _workerStartedAtUtc = DateTimeOffset.MinValue;
+        private string _startupErrorDetail;
         private string _lastAlertedState;
         private Thread _pipeThread;
         private volatile bool _pipeRunning = true;
@@ -872,15 +1013,27 @@ namespace PedeHubPrintAgentHost
             try { if (_stderrWriter != null) { _stderrWriter.Dispose(); _stderrWriter = null; } } catch { }
         }
 
+        private bool IsWorkerAlive()
+        {
+            if (_workerProcess == null) return false;
+            try
+            {
+                return !_workerProcess.HasExited;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void StartWorker()
         {
+            if (IsWorkerAlive())
+            {
+                return;
+            }
             if (_workerProcess != null)
             {
-                try
-                {
-                    if (!_workerProcess.HasExited) return;
-                }
-                catch { }
                 CloseLogWriters();
                 _workerProcess.Dispose();
                 _workerProcess = null;
@@ -891,15 +1044,17 @@ namespace PedeHubPrintAgentHost
             {
                 if (!StopWorkerAndConfirm(10))
                 {
+                    _startupErrorDetail = "Feche processos remanescentes e clique em Reiniciar agente.";
                     UpdateTrayBadge(TrayBadgeTone.Red, "Erro ao encerrar processo anterior");
                     _connectionValue.Text = "Processo anterior ainda ativo";
-                    _connectionDetail.Text = "Feche processos remanescentes e clique em Reiniciar agente.";
+                    _connectionDetail.Text = _startupErrorDetail;
                     return;
                 }
 
                 var settings = ReadSettings();
                 if (settings == null || string.IsNullOrWhiteSpace(settings.protectedToken))
                 {
+                    _startupErrorDetail = null;
                     UpdateTrayBadge(TrayBadgeTone.Gray, "Aguardando configuração");
                     _connectionValue.Text = "Pareamento pendente";
                     _connectionDetail.Text = "Clique em Configurar agente e cole o token do painel PedeHub.";
@@ -950,6 +1105,8 @@ namespace PedeHubPrintAgentHost
                     }
                 };
 
+                _workerStartedAtUtc = DateTimeOffset.UtcNow;
+                _startupErrorDetail = null;
                 _workerProcess.Start();
                 _workerProcess.BeginOutputReadLine();
                 _workerProcess.BeginErrorReadLine();
@@ -960,7 +1117,8 @@ namespace PedeHubPrintAgentHost
             }
             catch (Exception ex)
             {
-                UpdateTrayBadge(TrayBadgeTone.Red, "Sem conexão");
+                _startupErrorDetail = ex.Message;
+                UpdateTrayBadge(TrayBadgeTone.Red, "Erro ao iniciar");
                 WriteHostLog("Falha ao iniciar worker: " + ex.Message);
             }
         }
@@ -1074,82 +1232,84 @@ namespace PedeHubPrintAgentHost
         {
             var settings = ReadSettings();
             bool hasPairing = settings != null && !string.IsNullOrWhiteSpace(settings.protectedToken);
+            bool workerAlive = IsWorkerAlive();
+
+            AgentStatusData state = null;
+            if (hasPairing && workerAlive && File.Exists(_statusFilePath))
+            {
+                try
+                {
+                    state = _json.Deserialize<AgentStatusData>(File.ReadAllText(_statusFilePath, Encoding.UTF8));
+                }
+                catch
+                {
+                    // Leitura concorrente transitória ignorada
+                }
+            }
+
+            var evaluated = AgentUiStateEvaluator.Evaluate(
+                hasPairing,
+                workerAlive,
+                _workerStartedAtUtc,
+                _startupErrorDetail,
+                _stopping,
+                state,
+                DateTimeOffset.UtcNow
+            );
+
             if (!hasPairing)
             {
                 _pairingValue.Text = "Não configurado";
                 _storeValue.Text = "Configure o token para parear esta unidade";
-                return;
+            }
+            else if (evaluated.Code == "invalid_pairing")
+            {
+                _pairingValue.Text = "Pareamento inválido ou revogado";
+                if (_lastAlertedState != "invalid_pairing")
+                {
+                    _lastAlertedState = "invalid_pairing";
+                    _trayIcon.ShowBalloonTip(6000, "PedeHub Print Agent", "Pareamento inválido ou revogado. Use Configurar agente para colar um novo token.", ToolTipIcon.Warning);
+                }
+            }
+            else
+            {
+                _pairingValue.Text = "Pareado (token protegido por DPAPI)";
             }
 
-            _pairingValue.Text = "Pareado (token protegido por DPAPI)";
-
-            if (!File.Exists(_statusFilePath))
+            if (evaluated.Code == "connected")
             {
-                return;
+                _lastAlertedState = "connected";
             }
 
-            try
+            TrayBadgeTone tone;
+            Color dotColor;
+            switch (evaluated.ToneName)
             {
-                var state = _json.Deserialize<AgentStatusData>(File.ReadAllText(_statusFilePath, Encoding.UTF8));
-                if (state == null || string.IsNullOrWhiteSpace(state.updatedAt)) return;
+                case "Green":
+                    tone = TrayBadgeTone.Green;
+                    dotColor = Color.FromArgb(22, 163, 74);
+                    break;
+                case "Yellow":
+                    tone = TrayBadgeTone.Yellow;
+                    dotColor = Color.FromArgb(234, 179, 8);
+                    break;
+                case "Red":
+                    tone = TrayBadgeTone.Red;
+                    dotColor = Color.FromArgb(220, 38, 38);
+                    break;
+                default:
+                    tone = TrayBadgeTone.Gray;
+                    dotColor = Color.FromArgb(107, 114, 128);
+                    break;
+            }
 
-                DateTimeOffset updated;
-                if (!DateTimeOffset.TryParse(state.updatedAt, out updated)) return;
-                double ageSeconds = (DateTimeOffset.UtcNow - updated.ToUniversalTime()).TotalSeconds;
+            UpdateTrayBadge(tone, evaluated.Label);
+            _statusDot.BackColor = dotColor;
+            _connectionValue.Text = evaluated.Label;
+            _connectionDetail.Text = evaluated.Detail;
 
-                string code = state.stateCode ?? "starting";
-                string label = state.status ?? "Iniciando";
-                string detail = state.message ?? string.Empty;
-
-                if (ageSeconds > 45 && _workerProcess != null)
-                {
-                    code = "reconnecting";
-                    label = "Reconectando";
-                    detail = "Sem atualização recente do worker.";
-                }
-
-                TrayBadgeTone tone;
-                Color dotColor;
-                switch (code)
-                {
-                    case "connected":
-                        tone = TrayBadgeTone.Green;
-                        dotColor = Color.FromArgb(22, 163, 74);
-                        break;
-                    case "reconnecting":
-                        tone = TrayBadgeTone.Yellow;
-                        dotColor = Color.FromArgb(234, 179, 8);
-                        break;
-                    case "disconnected":
-                    case "invalid_pairing":
-                        tone = TrayBadgeTone.Red;
-                        dotColor = Color.FromArgb(220, 38, 38);
-                        if (code == "invalid_pairing")
-                        {
-                            _pairingValue.Text = "Pareamento inválido ou revogado";
-                            if (_lastAlertedState != "invalid_pairing")
-                            {
-                                _lastAlertedState = "invalid_pairing";
-                                _trayIcon.ShowBalloonTip(6000, "PedeHub Print Agent", "Pareamento inválido ou revogado. Use Configurar agente para colar um novo token.", ToolTipIcon.Warning);
-                            }
-                        }
-                        break;
-                    default:
-                        tone = TrayBadgeTone.Gray;
-                        dotColor = Color.FromArgb(107, 114, 128);
-                        break;
-                }
-
-                if (code == "connected")
-                {
-                    _lastAlertedState = "connected";
-                }
-
-                UpdateTrayBadge(tone, label);
-                _statusDot.BackColor = dotColor;
-                _connectionValue.Text = label;
-                _connectionDetail.Text = string.IsNullOrWhiteSpace(detail) ? "Última atualização: " + updated.ToLocalTime().ToString("HH:mm:ss") : detail;
-
+            if (hasPairing && workerAlive && state != null && evaluated.Code != "starting")
+            {
                 if (!string.IsNullOrWhiteSpace(state.tenantName) || !string.IsNullOrWhiteSpace(state.storeName))
                 {
                     string tenant = string.IsNullOrWhiteSpace(state.tenantName) ? "Estabelecimento" : state.tenantName;
@@ -1160,12 +1320,11 @@ namespace PedeHubPrintAgentHost
                 {
                     _storeValue.Text = "Aguardando identificação da API";
                 }
-
                 UpdatePrintersList(state.printersDetected);
             }
-            catch
+            else if (hasPairing && !workerAlive)
             {
-                // Leitura concorrente transitória ignorada
+                _storeValue.Text = "Aguardando reinicialização do worker";
             }
         }
 
@@ -1218,16 +1377,32 @@ namespace PedeHubPrintAgentHost
 
         private void ExitApplication()
         {
-            _explicitExit = true;
             _stopping = true;
+            if (!StopWorkerAndConfirm(10))
+            {
+                _stopping = false;
+                _explicitExit = false;
+                _startupErrorDetail = "Não foi possível encerrar o processo do worker. Tente novamente ou finalize o processo manualmente.";
+                RefreshUiFromState();
+                RestoreFromTray();
+                MessageBox.Show(
+                    this,
+                    "Não foi possível confirmar o encerramento do processo de impressão. O aplicativo permanecerá aberto para nova tentativa.",
+                    "PedeHub Print Agent",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning
+                );
+                return;
+            }
+
+            _explicitExit = true;
             _pipeRunning = false;
             _monitorTimer.Stop();
-            StopWorkerAndConfirm(10);
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             if (_currentTrayIcon != null) _currentTrayIcon.Dispose();
             try { if (File.Exists(_trayPidPath)) File.Delete(_trayPidPath); } catch { }
-            WriteHostLog("Aplicativo encerrado pelo usuário.");
+            WriteHostLog("Aplicativo encerrado pelo usuário após confirmação do worker.");
             Application.ExitThread();
         }
 
