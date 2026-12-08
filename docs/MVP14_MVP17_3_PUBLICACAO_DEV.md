@@ -1,6 +1,6 @@
 # Publicação Coordenada no DEV — MVP-14 (Print Agent Windows) e MVP-17.3 (Catálogo Unificado & UX de Pizzarias) (08/12/2026)
 
-**Status:** **Integrado na `main`, migrado no Supabase Self-Hosted DEV (`60/60`), publicado nos 4 serviços oficiais e validado por smoke tests públicos — aguardando homologação comercial conjunta pelo proprietário.**
+**Status:** **Integrado na `main`, migrado no Supabase Self-Hosted DEV (`60/60`), publicado nos 4 serviços oficiais e homologado em DEV (`21/21` critérios aprovados em 08/12/2026).**
 
 > **Nota sobre SHA documental vs SHA publicado:** os serviços oficiais publicados (Dokploy API + 3 frontends Vercel) executam exatamente o código funcional do SHA consolidado **`abc9bc8309aff44b3e2fa58ccb56b0ddfb250a23`**. Este relatório e as atualizações documentais pós-publicação foram registrados em branch documental separada (`docs/mvp14-mvp17-3-dev-closeout`) para não disparar recompilações/deploys desnecessários.
 
@@ -84,3 +84,19 @@
   - Cartão **MVP-17.3** (https://trello.com/c/Ig5mUQLW/): atualizado com integração da PR #68 (`main@abc9bc83`), CI `47983176767` verde, migration `20261207064000` aplicada (`60/60`), API e 3 frontends publicados, smokes públicos aprovados e pendência de homologação humana conjunta antes do **MVP-21A**.
 - **Preservado integralmente:** nenhuma limpeza remota, nenhuma alteração de credenciais, nenhuma operação em PROD, nenhuma ativação financeira (`ONLINE_PIX_CHECKOUT_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false`, workers desligados), nenhuma migration adicional e nenhum descarte de worktrees.
 - **Próximo passo:** homologação comercial conjunta pelo proprietário, seguida pelo início planejado do **MVP-21A — Aplicativo Android do Gestor de Pedidos**.
+
+---
+
+## 6. Homologação Comercial Conjunta Aprovada (21/21 — 08/12/2026)
+
+Em **08/12/2026**, o proprietário concluiu a homologação comercial conjunta do **MVP-14** e **MVP-17.3** no ambiente oficial DEV, sobre o SHA funcional `abc9bc8309aff44b3e2fa58ccb56b0ddfb250a23`, com **21/21 critérios aprovados, sem observações**:
+
+- **Vercel — 1/1:** promoção automática restaurada nos três projetos, confirmada visualmente.
+- **Print Agent Windows — 3/3:** instalador final atualizado sem perder o pareamento; indicador verde e estabelecimento/unidade corretos; reinicialização e reconexão automática funcionando.
+- **Catálogo administrativo — 6/6:** catálogo unificado e filtros por categoria; cadastro e edição de produtos simples e combos; editor de pizzas em quatro abas; biblioteca de sabores e matriz de preços; salvamento e publicação com sabores pausados; complementos inline sem duplicações.
+- **Storefront e PDV — 6/6:** configurador visual de pizzas sem `<select>`; preview SVG e divisão de sabores; cálculo proporcional de preços; busca e seleção de sabores/bordas; adição ao carrinho e finalização no Storefront; lançamento no PDV.
+- **Gestor, KDS e Impressão POS-58 — 5/5:** recebimento e avanço de pedidos no Gestor; exibição no KDS; impressão térmica automática na impressora POS-58; layout e legibilidade dos cupons (incluindo sabores e observações); ausência de erros bloqueantes no fluxo completo.
+
+**Classificação final em DEV:** **Estágio 7 — Homologada** para MVP-14 e MVP-17.3 (no escopo validado).
+**Próximo passo planejado:** **MVP-21A**.
+**Pendências futuras de PROD / escala comercial (não bloqueantes para o MVP-21A):** assinatura digital comercial do instalador Windows, testes em PCs Windows limpos de terceiros, validação física em impressora térmica 80 mm, promoção independente para PROD e ativação comercial/financeira.

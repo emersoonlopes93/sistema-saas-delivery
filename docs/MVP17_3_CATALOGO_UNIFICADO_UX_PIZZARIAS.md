@@ -1,6 +1,6 @@
 # MVP-17.3 — Catálogo Unificado, UX de Pizzarias e Correções de Homologação
 
-> **Estado real (08/12/2026):** **Integrado na `main@abc9bc83` (PR #68), migration `20261207064000_mvp17_3_unified_catalog_pizza_ux.sql` aplicada no Supabase Self-Hosted DEV (`60/60`), API Dokploy (`8T-q46ECeHLkq5pXvJgd6`) e frontends Vercel (`dpl_6omc6KjeQtR4Ntyh6oBk6JKwpH6K`, `dpl_An6e2xnB878Yc5eSuPuBLfAEvw5L`, `dpl_Ap713HYv3YQtzQYeS4KQmhsT7QrE`) publicados em DEV.** Validado por smoke tests públicos; **aguardando homologação comercial conjunta pelo proprietário.** Ver [MVP14_MVP17_3_PUBLICACAO_DEV.md](MVP14_MVP17_3_PUBLICACAO_DEV.md).
+> **Estado real (08/12/2026):** **Integrado na `main@abc9bc83` (PR #68), migration `20261207064000_mvp17_3_unified_catalog_pizza_ux.sql` aplicada no Supabase Self-Hosted DEV (`60/60`), API Dokploy (`8T-q46ECeHLkq5pXvJgd6`) e frontends Vercel (`dpl_6omc6KjeQtR4Ntyh6oBk6JKwpH6K`, `dpl_An6e2xnB878Yc5eSuPuBLfAEvw5L`, `dpl_Ap713HYv3YQtzQYeS4KQmhsT7QrE`) publicados em DEV e homologado em DEV (`21/21` critérios aprovados na homologação comercial conjunta em 08/12/2026).** Próximo passo planejado: **MVP-21A**. Ver [MVP14_MVP17_3_PUBLICACAO_DEV.md](MVP14_MVP17_3_PUBLICACAO_DEV.md).
 
 ---
 
