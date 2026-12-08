@@ -22,15 +22,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
-
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-          cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Install pnpm and dependencies
+        run: |
+          npm install -g pnpm@12.16.1
+          pnpm install --frozen-lockfile --filter @saas/print-agent...
 
       - name: Check diff formatting
         run: git diff --check
@@ -48,6 +47,7 @@ jobs:
           pnpm --filter @saas/utils test
           pnpm --filter @saas/contracts test
           pnpm --filter @saas/permissions test
+          pnpm --filter @saas/print-agent test
           pnpm --filter @saas/api test
 
       - name: Validate H6 on disposable PostgreSQL 17.11
@@ -135,6 +135,9 @@ jobs:
       - name: Verify fractional pizza transactions and isolation on disposable PostgreSQL 17.11
         run: node scripts/mvp17-2-pizza-pg-test.cjs
 
+      - name: Validate MVP-14 Print Agent API base URL migration on disposable PostgreSQL 17.11
+        run: node scripts/mvp14-print-agent-pg-test.cjs
+
       - name: Upload fractional pizza browser evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -155,3 +158,51 @@ jobs:
       # Keep it after all suites that consume the production build.
       - name: Verify 99Food financial UI permissions and store isolation
         run: pnpm exec playwright test --config=playwright.mvp10-5-financial.config.cjs
+
+  print-agent-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install pnpm and dependencies
+        run: |
+          npm install -g pnpm@12.16.1
+          pnpm install --frozen-lockfile --filter @saas/print-agent...
+
+      - name: Build and test Print Agent
+        run: |
+          pnpm --filter @saas/print-agent run build
+          pnpm --filter @saas/print-agent test
+
+      - name: Validate Windows installer PowerShell scripts
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File apps\print-agent\scripts\test-windows-installer.ps1
+
+      - name: Build Windows installer and checksums
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'PedeHub-Print-Agent'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File apps\print-agent\scripts\build-windows-installer.ps1 -OutputDirectory $outDir
+          $exe = Join-Path $outDir 'PedeHub-Print-Agent-Setup.exe'
+          $readme = Join-Path $outDir 'LEIA-ME.txt'
+          $sums = @(
+            ("{0}  PedeHub-Print-Agent-Setup.exe" -f (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()),
+            ("{0}  LEIA-ME.txt" -f (Get-FileHash -LiteralPath $readme -Algorithm SHA256).Hash.ToLowerInvariant())
+          )
+          [System.IO.File]::WriteAllLines((Join-Path $outDir 'SHA256SUMS.txt'), $sums, [System.Text.UTF8Encoding]::new($false))
+
+      - name: Upload Windows Print Agent installer artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pedehub-print-agent-windows-x64
+          path: |
+            ${{ runner.temp }}/PedeHub-Print-Agent/PedeHub-Print-Agent-Setup.exe
+            ${{ runner.temp }}/PedeHub-Print-Agent/LEIA-ME.txt
+            ${{ runner.temp }}/PedeHub-Print-Agent/SHA256SUMS.txt

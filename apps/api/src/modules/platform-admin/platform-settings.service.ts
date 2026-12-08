@@ -55,6 +55,9 @@ export class PlatformSettingsService {
     if (parsed.data.supportSlaHoursHigh !== undefined) patch.support_sla_hours_high = parsed.data.supportSlaHoursHigh;
     if (parsed.data.supportSlaHoursNormal !== undefined) patch.support_sla_hours_normal = parsed.data.supportSlaHoursNormal;
     if (parsed.data.supportSlaHoursLow !== undefined) patch.support_sla_hours_low = parsed.data.supportSlaHoursLow;
+    if (parsed.data.printAgentApiBaseUrl !== undefined) {
+      patch.print_agent_api_base_url = new URL(parsed.data.printAgentApiBaseUrl).toString().replace(/\/+$/, '');
+    }
     if (parsed.data.defaultEligibleRevenueRule !== undefined) {
       patch.default_eligible_revenue_rule = parsed.data.defaultEligibleRevenueRule;
     }

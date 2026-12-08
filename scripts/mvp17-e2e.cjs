@@ -259,6 +259,10 @@ async function main() {
         WEB_PUSH_ENABLED: 'false',
         WEB_PUSH_WORKER_ENABLED: 'false',
         FINANCE_LEDGER_POSTING_ENABLED: 'false',
+        RATE_LIMIT_ONBOARDING_PER_MIN: '600',
+        RATE_LIMIT_PUBLIC_ORDER_PER_MIN: '300',
+        RATE_LIMIT_PUBLIC_PER_MIN: '1200',
+        RATE_LIMIT_AUTHENTICATED_PER_MIN: '3000',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

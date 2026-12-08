@@ -393,6 +393,10 @@ export const updatePlatformSettingsSchema = z.object({
   supportSlaHoursHigh: z.number().int().min(1).max(168).optional(),
   supportSlaHoursNormal: z.number().int().min(1).max(336).optional(),
   supportSlaHoursLow: z.number().int().min(1).max(720).optional(),
+  printAgentApiBaseUrl: z.string().trim().url().max(500).refine((value) => {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash;
+  }, 'A URL da API do agente precisa usar HTTPS e não pode conter credenciais, parâmetros ou fragmentos').optional(),
   defaultEligibleRevenueRule: eligibleRevenueRuleV2Schema.optional(),
   reason: z.string().trim().min(5).max(500),
 }).strict();
