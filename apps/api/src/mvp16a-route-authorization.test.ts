@@ -23,6 +23,7 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
   'POST /platform/assistance/edit-gateway/image/:productId': 'edit-session token + consent scope validated by RPC',
   'DELETE /platform/assistance/edit-gateway/image/:productId': 'edit-session token + consent scope validated by RPC',
   'GET /team/invitations/preview': 'single-use invitation token; returns minimal preview',
+  'POST /notifications/native/devices/revoke-capability': '256-bit installation capability + exact-generation RPC; revoke only, boolean response, IP rate limit; no identity or commercial access',
   'GET /print-agent/config': 'public bootstrap returns only the non-secret API base URL; no agent token or tenant data',
 };
 

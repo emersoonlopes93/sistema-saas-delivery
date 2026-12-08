@@ -62,6 +62,17 @@ export class AuthGuard implements CanActivate {
         userMetadata: user.user_metadata,
       };
 
+      // A validated JWT's session claim cannot be removed by omitting a client header.
+      // Preserve the legacy no-session contract, but mobile requests always require a live session.
+      if (request.user.sessionId || request.headers['x-pedehub-client'] === 'merchant-mobile') {
+        const { data: active, error } = await admin.rpc('is_web_push_session_active', {
+          p_user_id: user.id, p_auth_session_id: request.user.sessionId,
+        });
+        if (error || active !== true) throw new UnauthorizedException('Sessão revogada ou expirada.');
+        const platform = await admin.from('platform_users').select('id').eq('user_id', user.id).eq('status', 'active').maybeSingle();
+        if (platform.error || platform.data) throw new ForbiddenException('Identidade não autorizada para operação mobile.');
+      }
+
       return true;
     });
   }

@@ -49,6 +49,10 @@ jobs:
           pnpm --filter @saas/permissions test
           pnpm --filter @saas/print-agent test
           pnpm --filter @saas/api test
+          pnpm --filter @saas/merchant-mobile test
+
+      - name: Validate native FCM isolation and fencing on disposable PostgreSQL 17.11
+        run: node scripts/mvp21a-native-push-pg-test.cjs
 
       - name: Validate H6 on disposable PostgreSQL 17.11
         run: node scripts/h6-db-audit.cjs
@@ -94,6 +98,9 @@ jobs:
         run: node scripts/performance-navigation.cjs ci
         env:
           PERF_SAMPLES: '3'
+
+      - name: Verify mobile operational flows and responsive layouts with synthetic HTTP fixtures
+        run: node scripts/mvp21a-mobile-e2e.cjs
 
       - name: Upload synthetic navigation measurements
         if: always()

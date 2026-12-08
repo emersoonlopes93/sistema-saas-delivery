@@ -1,0 +1,128 @@
+package com.pedehub.gestor;
+
+import android.Manifest;
+import android.app.NotificationManager;
+import android.content.Intent;
+import android.os.Build;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import com.google.firebase.FirebaseApp;
+import com.google.firebase.messaging.FirebaseMessaging;
+import org.json.JSONObject;
+
+@CapacitorPlugin(name="PedeHubSecure", permissions={@Permission(alias="notifications",strings={Manifest.permission.POST_NOTIFICATIONS})})
+public class PedeHubSecurePlugin extends Plugin {
+    static volatile PedeHubSecurePlugin instance;
+    static final Object DISPLAY_LOCK = new Object();
+    static volatile boolean displayBlocked;
+    private int bindingRevision;
+    private SecureVault vault;
+    @Override public void load() { vault = new SecureVault(getContext()); instance=this; handleTap(getActivity().getIntent()); }
+    @Override protected void handleOnDestroy() { if(instance==this) instance=null; }
+    @PluginMethod public void get(PluginCall call) {
+        try { JSObject result=new JSObject();String value=vault.get(call.getString("key"));result.put("value",value==null?JSONObject.NULL:value);call.resolve(result); }
+        catch(Exception e) { call.reject("Secure storage unavailable"); }
+    }
+    @PluginMethod public void set(PluginCall call) {
+        try { String key=call.getString("key"),value=call.getString("value");if(key==null||value==null)throw new IllegalArgumentException();vault.put(key,value);call.resolve(); }
+        catch(Exception e) { call.reject("Secure storage write failed"); }
+    }
+    @PluginMethod public void remove(PluginCall call) { try {vault.remove(call.getString("key"));call.resolve();}catch(Exception e){call.reject("Secure storage delete failed");} }
+    @PluginMethod public void clear(PluginCall call) { try {vault.clear();call.resolve();}catch(Exception e){call.reject("Secure storage clear failed");} }
+    @PluginMethod public void configureAlerts(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {
+            try {
+                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
+                boolean enabled=call.getBoolean("enabled",false);
+                if(!enabled) displayBlocked=true;
+                String context=call.getString("contextKey","");
+                String previous=vault.get("alert_binding");
+                JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled);
+                vault.put("alert_binding",next.toString());
+                if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
+                    ((NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE)).cancelAll();
+                displayBlocked=!enabled;call.resolve();
+            }catch(Exception e){displayBlocked=true;call.reject("Alert binding unavailable");}
+        }
+    }
+    @PluginMethod public void claimEvent(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {try {
+            boolean claimed=claim(vault,call.getString("contextKey"),call.getString("eventId"));
+            JSObject result=new JSObject();result.put("claimed",claimed);call.resolve(result);
+        }catch(Exception e){call.reject("Alert storage unavailable");}}
+    }
+    static boolean claim(SecureVault vault,String context,String event) throws Exception {
+        if(displayBlocked || context==null || event==null)return false;
+        String raw=vault.get("alert_binding");if(raw==null)return false;
+        JSONObject binding=new JSONObject(raw);
+        if(!binding.optBoolean("enabled")||!context.equals(binding.optString("contextKey")))return false;
+        String identity=context+":"+event,seenRaw=vault.get("native_seen");
+        org.json.JSONArray seen=seenRaw==null?new org.json.JSONArray():new org.json.JSONArray(seenRaw);
+        for(int n=0;n<seen.length();n++)if(identity.equals(seen.getString(n)))return false;
+        org.json.JSONArray next=new org.json.JSONArray();for(int n=Math.max(0,seen.length()-255);n<seen.length();n++)next.put(seen.getString(n));
+        next.put(identity);vault.put("native_seen",next.toString());return true;
+    }
+    static void releaseClaim(SecureVault vault,String context,String event) throws Exception {
+        String identity=context+":"+event,raw=vault.get("native_seen");
+        if(raw==null)return;
+        org.json.JSONArray seen=new org.json.JSONArray(raw),next=new org.json.JSONArray();
+        for(int n=0;n<seen.length();n++)if(!identity.equals(seen.getString(n)))next.put(seen.getString(n));
+        vault.put("native_seen",next.toString());
+    }
+    @SuppressWarnings("deprecation")
+    @PluginMethod public void theme(PluginCall call) {
+        boolean dark=call.getBoolean("dark",false);
+        getActivity().runOnUiThread(()-> {
+            android.view.Window window=getActivity().getWindow();
+            int color=android.graphics.Color.parseColor(dark?"#192532":"#FFFFFF");
+            window.setStatusBarColor(color);window.setNavigationBarColor(color);
+            androidx.core.view.WindowInsetsControllerCompat controller=new androidx.core.view.WindowInsetsControllerCompat(window,window.getDecorView());
+            controller.setAppearanceLightStatusBars(!dark);controller.setAppearanceLightNavigationBars(!dark);call.resolve();
+        });
+    }
+    @PluginMethod public void bind(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {
+            try {
+                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
+                JSONObject binding=new JSONObject();binding.put("installationId",call.getString("installationId"));binding.put("generation",call.getInt("generation",0));binding.put("enabled",call.getBoolean("enabled",false));
+                String previous=vault.get("native_binding");
+                vault.put("native_binding",binding.toString());
+                JSONObject old=previous==null?new JSONObject():new JSONObject(previous);
+                if(!old.optString("installationId").equals(binding.optString("installationId")) || old.optLong("generation")!=binding.optLong("generation") || old.optBoolean("enabled")!=binding.optBoolean("enabled"))
+                    ((NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE)).cancelAll();
+                call.resolve();
+            }catch(Exception e){call.reject("Native binding failed");}
+        }
+    }
+    @PluginMethod public void pushEnable(PluginCall call) {
+        if(FirebaseApp.getApps(getContext()).isEmpty()) {call.reject("FCM indisponível neste build; configure google-services.json após autorização.");return;}
+        if(Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){requestPermissionForAlias("notifications",call,"permissionResult");return;}
+        token(call);
+    }
+    @PermissionCallback private void permissionResult(PluginCall call) { if(getPermissionState("notifications")==PermissionState.GRANTED)token(call);else call.reject("Permissão de notificações negada."); }
+    @PluginMethod public void pushRefresh(PluginCall call) {
+        if(FirebaseApp.getApps(getContext()).isEmpty() || Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){call.reject("FCM unavailable or permission revoked");return;}
+        token(call);
+    }
+    private void token(PluginCall call) {
+        FirebaseMessaging.getInstance().setAutoInitEnabled(true);
+        FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task->{if(task.isSuccessful()){JSObject result=new JSObject();result.put("token",task.getResult());call.resolve(result);}else call.reject("FCM token unavailable");});
+    }
+    @PluginMethod public void pushDisable(PluginCall call) {
+        if(FirebaseApp.getApps(getContext()).isEmpty()){call.resolve();return;}
+        FirebaseMessaging.getInstance().setAutoInitEnabled(false);
+        FirebaseMessaging.getInstance().deleteToken().addOnCompleteListener(task->call.resolve());
+    }
+    void emit(String eventId,String generation,String installation,boolean tapped) {
+        JSObject data=new JSObject();data.put("eventId",eventId);data.put("generation",generation);data.put("installationId",installation);data.put("tapped",tapped);notifyListeners("pushEvent",data,true);
+    }
+    void notifyTokenRotated() { notifyListeners("pushTokenRotated",new JSObject(),true); }
+    @Override protected void handleOnNewIntent(Intent intent) { super.handleOnNewIntent(intent);handleTap(intent); }
+    private void handleTap(Intent intent) { if(intent!=null&&intent.hasExtra("eventId")){emit(intent.getStringExtra("eventId"),intent.getStringExtra("generation"),intent.getStringExtra("installationId"),true);intent.removeExtra("eventId");} }
+}
