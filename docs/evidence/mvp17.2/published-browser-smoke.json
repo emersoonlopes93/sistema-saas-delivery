@@ -1,0 +1,18 @@
+{
+  "checkedAt": "2026-12-07T04:54:45.910Z",
+  "checks": [
+    "merchant editor live authenticated",
+    "POS quarters 52.50 UI",
+    "storefront mobile half 55.00 and cart composition",
+    "orders fixture visible",
+    "kds fixture visible"
+  ],
+  "result": "passed",
+  "origins": [
+    "https://pedehub.vercel.app",
+    "https://api2.kigula.dpdns.org",
+    "https://supabase-dev.kigula.dpdns.org",
+    "https://cardapio-pedehub.vercel.app"
+  ],
+  "pageErrors": []
+}

@@ -1,0 +1,167 @@
+{
+  "checkedAt": "2026-12-07T04:36:00.050Z",
+  "result": "passed",
+  "fixture": {
+    "prefix": "MVP17.2 SMOKE 20261207",
+    "productId": "e14fed44-e4e6-469e-9382-b46af7a239ca",
+    "storefront": "https://cardapio-pedehub.vercel.app/menu/xeque-mate/xeque-mate"
+  },
+  "prices": {
+    "whole": 5000,
+    "highest": 6000,
+    "proportional": 5500,
+    "quarters": 5250
+  },
+  "checkoutOrderId": "c1f901e5-3a47-4721-b74c-540fe89db93c",
+  "checkoutSkipped": null,
+  "posOrderId": "95ea7df0-a63a-4a08-95d2-0f344e699e38",
+  "printing": {
+    "physicalDispatched": false,
+    "method": "Approved renderer with read-only payload from published database",
+    "documents": [
+      {
+        "paperWidth": "58mm",
+        "composition": true,
+        "bytes": 790
+      },
+      {
+        "paperWidth": "80mm",
+        "composition": true,
+        "bytes": 832
+      }
+    ]
+  },
+  "onlinePixEnabled": false,
+  "financial": {
+    "featureEnabled": false,
+    "autoSyncEnabled": false,
+    "workerEnabled": false
+  },
+  "checks": [
+    {
+      "method": "GET",
+      "path": "/api/catalog/categories?limit=100&search=MVP17.2",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/catalog/categories",
+      "status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/api/catalog/pizzas/flavors/ea354cab-6515-4c7c-9f8b-cbebbbbe2b8e",
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/api/catalog/pizzas/flavors/ea6340f8-2f13-4770-875f-50be9686c401",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/catalog/pizzas",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "path": "/api/catalog/pizzas",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/catalog/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca/publish",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "path": "/api/catalog/pizzas",
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/api/catalog/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca/store",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/api/public/menu/xeque-mate/xeque-mate",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/api/public/menu/xeque-mate/xeque-mate/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/public/menu/xeque-mate/xeque-mate/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca/price",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/public/menu/xeque-mate/xeque-mate/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca/price",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "path": "/api/catalog/pizzas",
+      "status": 200
+    },
+    {
+      "method": "PUT",
+      "path": "/api/catalog/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca/store",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/public/menu/xeque-mate/xeque-mate/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca/price",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/pos/pizzas/e14fed44-e4e6-469e-9382-b46af7a239ca/quote",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "path": "/api/public/menu/xeque-mate/xeque-mate/checkout",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/public/menu/xeque-mate/xeque-mate/orders",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/pos/quote",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/pos/orders",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "path": "/api/orders/95ea7df0-a63a-4a08-95d2-0f344e699e38",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/api/kds/orders",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/api/pos/catalog",
+      "status": 200
+    },
+    {
+      "method": "GET",
+      "path": "/api/finance/marketplaces/99food/status",
+      "status": 200
+    }
+  ]
+}

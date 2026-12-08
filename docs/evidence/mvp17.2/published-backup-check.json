@@ -1,0 +1,11 @@
+{
+  "checkedAt": "2026-12-07T04:21:57.304Z",
+  "key": "pedehub/supabase-dev/infra-dev01_20261206T072412Z.tar.gz.gpg",
+  "bytes": 4600899,
+  "sha256": "0a686155cb3d197145492eaea06c081467afacb80d12b882ba7bda0c0d811b27",
+  "downloadVerified": true,
+  "etagMatched": true,
+  "gpgVerified": true,
+  "manifestReadable": true,
+  "otherArchives": 8
+}

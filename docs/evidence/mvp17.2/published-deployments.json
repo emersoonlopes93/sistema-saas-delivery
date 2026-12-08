@@ -1,0 +1,35 @@
+{
+  "checkedAt": "2026-12-07T04:58:18.389Z",
+  "deployments": [
+    {
+      "id": "dpl_HB9eZPV19oRiPytR7F1ygnrUVDCh",
+      "state": "READY",
+      "sha": "1ed0e1396e35b705262ab7237a2b6e7a92a65b85",
+      "aliases": [
+        "pedehub.vercel.app",
+        "sistema-saas-delivery-emersoonlopes93-8791s-projects.vercel.app",
+        "sistema-saas-delivery-git-main-emersoonlopes93-8791s-projects.vercel.app"
+      ]
+    },
+    {
+      "id": "dpl_Axc5sbniAKYz8KkaehCCagYShbnw",
+      "state": "READY",
+      "sha": "1ed0e1396e35b705262ab7237a2b6e7a92a65b85",
+      "aliases": [
+        "cardapio-pedehub.vercel.app",
+        "sistema-saas-delivery-git-d1b5d5-emersoonlopes93-8791s-projects.vercel.app",
+        "sistema-saas-delivery-storefront-emersoonlopes93-8791s-projects.vercel.app"
+      ]
+    },
+    {
+      "id": "dpl_5EhgE2RBBx3yFiwJNezdJ843VeuL",
+      "state": "READY",
+      "sha": "1ed0e1396e35b705262ab7237a2b6e7a92a65b85",
+      "aliases": [
+        "pedehub-admin.vercel.app",
+        "pedehub-platform-admin-emersoonlopes93-8791s-projects.vercel.app",
+        "pedehub-platform-admin-git-main-emersoonlopes93-8791s-projects.vercel.app"
+      ]
+    }
+  ]
+}

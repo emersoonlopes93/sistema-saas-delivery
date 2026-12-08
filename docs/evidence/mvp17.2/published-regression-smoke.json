@@ -1,0 +1,30 @@
+{
+  "checkedAt": "2026-12-07T04:55:53.960Z",
+  "result": "passed",
+  "checks": [
+    {
+      "kind": "products",
+      "id": "5074d3ef-63f1-4a75-989a-b98415fe1e97",
+      "status": 200,
+      "minPriceCents": 1500,
+      "name": "Copo de Açai",
+      "variants": 1
+    },
+    {
+      "kind": "combos",
+      "id": "82b9b418-59b6-4ddb-b8df-5e8e7532828b",
+      "status": 200,
+      "minPriceCents": 2940,
+      "name": "Combo Trisal"
+    }
+  ],
+  "ready": {
+    "status": "ready",
+    "checks": {
+      "config": "ok",
+      "database": "ok",
+      "shuttingDown": false
+    }
+  },
+  "adminHttp": 200
+}

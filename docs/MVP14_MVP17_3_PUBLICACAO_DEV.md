@@ -77,7 +77,10 @@
 
 ---
 
-## 5. Limites, Preservação e Próximos Passos
+## 5. Trello, Limites, Preservação e Próximos Passos
 
+- **Trello sincronizado pelo ChatGPT (quadro oficial https://trello.com/b/ZFza4VJC/):**
+  - Cartão **MVP-14** (https://trello.com/c/bW5aLPyK/): atualizado com integração da PR #67 (`main@abc9bc83`), migration `20261206180000` aplicada (`60/60`), API/Platform Admin publicados, homologação Windows `15/15` preservada em `caa69fb` (ajustes em `1d3a78b`) e pendência de homologação conjunta + assinatura comercial/80 mm futuras.
+  - Cartão **MVP-17.3** (https://trello.com/c/Ig5mUQLW/): atualizado com integração da PR #68 (`main@abc9bc83`), CI `47983176767` verde, migration `20261207064000` aplicada (`60/60`), API e 3 frontends publicados, smokes públicos aprovados e pendência de homologação humana conjunta antes do **MVP-21A**.
 - **Preservado integralmente:** nenhuma limpeza remota, nenhuma alteração de credenciais, nenhuma operação em PROD, nenhuma ativação financeira (`ONLINE_PIX_CHECKOUT_ENABLED=false`, `FINANCE_LEDGER_POSTING_ENABLED=false`, workers desligados), nenhuma migration adicional e nenhum descarte de worktrees.
 - **Próximo passo:** homologação comercial conjunta pelo proprietário, seguida pelo início planejado do **MVP-21A — Aplicativo Android do Gestor de Pedidos**.
