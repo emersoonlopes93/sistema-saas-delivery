@@ -10,6 +10,24 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public class SecureVaultTest {
+    @Test public void pushAndPollingShareContextScopedAtomicDeduplication() throws Exception {
+        SecureVault vault=new SecureVault(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        String oldBinding=vault.get("alert_binding"),oldSeen=vault.get("native_seen");
+        try {
+            PedeHubSecurePlugin.displayBlocked=false;
+            vault.put("alert_binding","{\"enabled\":true,\"contextKey\":\"synthetic-user:tenant:store\"}");
+            vault.remove("native_seen");
+            assertTrue(PedeHubSecurePlugin.claim(vault,"synthetic-user:tenant:store","event"));
+            assertFalse(PedeHubSecurePlugin.claim(vault,"synthetic-user:tenant:store","event"));
+            assertFalse(PedeHubSecurePlugin.claim(vault,"different-user:tenant:store","event"));
+            PedeHubSecurePlugin.displayBlocked=true;
+            assertFalse(PedeHubSecurePlugin.claim(vault,"synthetic-user:tenant:store","next-event"));
+        }finally{
+            PedeHubSecurePlugin.displayBlocked=false;
+            if(oldBinding==null)vault.remove("alert_binding");else vault.put("alert_binding",oldBinding);
+            if(oldSeen==null)vault.remove("native_seen");else vault.put("native_seen",oldSeen);
+        }
+    }
     @Test public void credentialsAreEncryptedAndSurviveVaultRecreation() throws Exception {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
         SecureVault vault=new SecureVault(context);

@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.pedehub.gestor.dev",
+      "sha256_cert_fingerprints": ["D2:A8:72:9C:9C:55:B7:C0:04:F3:91:2E:2B:32:30:B1:74:4D:3D:EB:33:A9:CD:48:02:2B:27:E4:EC:C6:FD:8F"]
+    }
+  }
+]

@@ -73,7 +73,7 @@ BEGIN
  IF p_expected IS NULL OR p_expected<0 OR public.native_push_context_authorized(p_user,p_session,p_tenant,p_store) IS NOT TRUE THEN RAISE EXCEPTION 'native_context_forbidden'; END IF;
  SELECT * INTO d FROM public.native_push_devices n WHERE n.installation_id=p_installation FOR UPDATE;
  IF FOUND THEN
-  IF d.active AND d.installation_secret_hash=p_secret_hash AND d.generation=p_expected+1
+  IF d.active AND d.installation_secret_hash=p_secret_hash AND d.generation IN (p_expected,p_expected+1)
    AND d.user_id=p_user AND d.auth_session_id=p_session AND d.tenant_id=p_tenant AND d.store_id=p_store
    AND d.token_hash=p_token_hash AND d.categories=p_categories AND d.sound=p_sound AND d.vibration=p_vibration THEN
    RETURN QUERY SELECT d.id,d.installation_id,d.generation,d.active,d.sound,d.vibration,d.updated_at;
@@ -96,6 +96,23 @@ BEGIN
  RETURNING n.id,n.installation_id,n.generation,n.active,n.sound,n.vibration,n.updated_at;
 END;
 $$;
+
+-- Logout recovery uses only a high-entropy installation capability and exact generation.
+-- No identity, session, context or commercial data is returned. Replays are idempotent.
+CREATE OR REPLACE FUNCTION public.revoke_native_push_capability(p_installation uuid,p_secret_hash text,p_expected bigint)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE d public.native_push_devices;
+BEGIN
+ SELECT * INTO d FROM public.native_push_devices n WHERE n.installation_id=p_installation FOR UPDATE;
+ IF NOT FOUND OR d.installation_secret_hash<>p_secret_hash OR p_expected IS NULL OR p_expected<1 THEN RETURN false; END IF;
+ IF NOT d.active AND d.generation=p_expected+1 THEN RETURN true; END IF;
+ IF d.generation<>p_expected THEN RETURN false; END IF;
+ UPDATE public.native_push_devices SET active=false,generation=generation+1,updated_at=now() WHERE id=d.id;
+ RETURN true;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.revoke_native_push_capability(uuid,text,bigint) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.revoke_native_push_capability(uuid,text,bigint) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.revoke_native_push_device(p_user uuid,p_installation uuid,p_secret_hash text,p_expected bigint)
 RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
@@ -177,3 +194,183 @@ $$;
 
 REVOKE ALL ON FUNCTION public.native_push_context_authorized(uuid,uuid,uuid,uuid), public.register_native_push_device(uuid,text,bigint,uuid,uuid,uuid,uuid,text,text,text[],boolean,boolean), public.revoke_native_push_device(uuid,uuid,text,bigint), public.enqueue_native_push_batch(),public.claim_native_push_batch(),public.native_push_ready(uuid,uuid),public.finish_native_push_delivery(uuid,uuid,text,text,boolean) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.native_push_context_authorized(uuid,uuid,uuid,uuid), public.register_native_push_device(uuid,text,bigint,uuid,uuid,uuid,uuid,text,text,text[],boolean,boolean), public.revoke_native_push_device(uuid,uuid,text,bigint), public.enqueue_native_push_batch(),public.claim_native_push_batch(),public.native_push_ready(uuid,uuid),public.finish_native_push_delivery(uuid,uuid,text,text,boolean) TO service_role;
+
+-- Initial manual print returns the existing authoritative job. Retry and intentional reprint remain separate.
+CREATE OR REPLACE FUNCTION public.enqueue_print_job(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_printer_id uuid,
+  p_order_id uuid,
+  p_cash_session_id uuid,
+  p_destination text,
+  p_document_type text,
+  p_paper_width text,
+  p_trigger_source text,
+  p_is_reprint boolean,
+  p_reprint_of_job_id uuid,
+  p_reprint_sequence integer,
+  p_copies integer,
+  p_idempotency_key text,
+  p_max_attempts integer,
+  p_rendered_text text,
+  p_escpos_payload_base64 text,
+  p_payload_sha256 text,
+  p_actor_user_id uuid DEFAULT NULL,
+  p_event_details jsonb DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_existing public.print_jobs%ROWTYPE;
+  v_inserted public.print_jobs%ROWTYPE;
+  v_printer_active boolean;
+  v_now timestamptz := now();
+BEGIN
+  -- Share this lock across initial web/mobile requests and automatic enqueue.
+  IF p_order_id IS NOT NULL THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_tenant_id::text || p_store_id::text || p_order_id::text || p_printer_id::text,21));
+  END IF;
+  SELECT is_active
+    INTO v_printer_active
+  FROM public.store_printers
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_printer_id;
+
+  IF v_printer_active IS NULL THEN
+    RAISE EXCEPTION 'printer_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF NOT v_printer_active THEN
+    RAISE EXCEPTION 'printer_inactive' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT *
+    INTO v_existing
+  FROM public.print_jobs
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND (idempotency_key = p_idempotency_key OR (p_trigger_source='manual' AND NOT COALESCE(p_is_reprint,false) AND p_order_id IS NOT NULL AND order_id=p_order_id AND printer_id=p_printer_id AND document_type=p_document_type AND NOT is_reprint))
+  ORDER BY created_at ASC LIMIT 1;
+
+  IF FOUND THEN
+    RETURN jsonb_build_object(
+      'replayed', true,
+      'jobId', v_existing.id,
+      'status', v_existing.status,
+      'isReprint', v_existing.is_reprint,
+      'reprintSequence', v_existing.reprint_sequence
+    );
+  END IF;
+
+  INSERT INTO public.print_jobs (
+    tenant_id,
+    store_id,
+    printer_id,
+    order_id,
+    cash_session_id,
+    destination,
+    document_type,
+    paper_width,
+    trigger_source,
+    is_reprint,
+    reprint_sequence,
+    reprint_of_job_id,
+    copies,
+    idempotency_key,
+    status,
+    delivery_confirmation,
+    max_attempts,
+    rendered_text,
+    escpos_payload_base64,
+    payload_sha256,
+    requested_by_user_id,
+    created_at,
+    updated_at
+  ) VALUES (
+    p_tenant_id,
+    p_store_id,
+    p_printer_id,
+    p_order_id,
+    p_cash_session_id,
+    p_destination,
+    p_document_type,
+    p_paper_width,
+    p_trigger_source,
+    COALESCE(p_is_reprint, false),
+    COALESCE(p_reprint_sequence, 0),
+    p_reprint_of_job_id,
+    LEAST(GREATEST(COALESCE(p_copies, 1), 1), 5),
+    p_idempotency_key,
+    'pending',
+    'none',
+    LEAST(GREATEST(COALESCE(p_max_attempts, 3), 1), 10),
+    p_rendered_text,
+    p_escpos_payload_base64,
+    p_payload_sha256,
+    p_actor_user_id,
+    v_now,
+    v_now
+  )
+  ON CONFLICT (tenant_id, store_id, idempotency_key) DO NOTHING
+  RETURNING * INTO v_inserted;
+
+  IF v_inserted.id IS NULL THEN
+    SELECT *
+      INTO v_existing
+    FROM public.print_jobs
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND idempotency_key = p_idempotency_key;
+
+    RETURN jsonb_build_object(
+      'replayed', true,
+      'jobId', v_existing.id,
+      'status', v_existing.status,
+      'isReprint', v_existing.is_reprint,
+      'reprintSequence', v_existing.reprint_sequence
+    );
+  END IF;
+
+  INSERT INTO public.print_job_events (
+    tenant_id,
+    store_id,
+    job_id,
+    printer_id,
+    actor_user_id,
+    event_type,
+    status_before,
+    status_after,
+    delivery_confirmation,
+    details,
+    created_at
+  ) VALUES (
+    p_tenant_id,
+    p_store_id,
+    v_inserted.id,
+    p_printer_id,
+    p_actor_user_id,
+    CASE WHEN COALESCE(p_is_reprint, false) THEN 'reprinted_queued' ELSE 'queued' END,
+    NULL,
+    'pending',
+    'none',
+    COALESCE(p_event_details, '{}'::jsonb) || jsonb_build_object(
+      'triggerSource', p_trigger_source,
+      'documentType', p_document_type,
+      'isReprint', COALESCE(p_is_reprint, false),
+      'reprintSequence', COALESCE(p_reprint_sequence, 0)
+    ),
+    v_now
+  );
+
+  RETURN jsonb_build_object(
+    'replayed', false,
+    'jobId', v_inserted.id,
+    'status', v_inserted.status,
+    'isReprint', v_inserted.is_reprint,
+    'reprintSequence', v_inserted.reprint_sequence
+  );
+END;
+$$;

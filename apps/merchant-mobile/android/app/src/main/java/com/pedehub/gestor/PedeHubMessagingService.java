@@ -30,10 +30,9 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 SecureVault vault=new SecureVault(this);String raw=vault.get("native_binding");if(raw==null)return;
                 JSONObject binding=new JSONObject(raw);
                 if(!binding.optBoolean("enabled")||!installation.equals(binding.optString("installationId"))||!generation.equals(String.valueOf(binding.getLong("generation"))))return;
-                String seenRaw=vault.get("native_seen");JSONArray seen=seenRaw==null?new JSONArray():new JSONArray(seenRaw);
                 String identity=installation+":"+generation+":"+event;
-                for(int n=0;n<seen.length();n++)if(identity.equals(seen.getString(n)))return;
-                JSONArray next=new JSONArray();for(int n=Math.max(0,seen.length()-255);n<seen.length();n++)next.put(seen.getString(n));next.put(identity);vault.put("native_seen",next.toString());
+                String alertRaw=vault.get("alert_binding");if(alertRaw==null)return;
+                if(!PedeHubSecurePlugin.claim(vault,new JSONObject(alertRaw).optString("contextKey"),event))return;
                 String channelId=data.get("channel");
                 if(channelId==null||!channelId.matches("orders_(sound|silent)_(vibrate|quiet)"))channelId="orders_silent_quiet";
                 boolean sound=channelId.startsWith("orders_sound_"),vibrate=channelId.endsWith("_vibrate");

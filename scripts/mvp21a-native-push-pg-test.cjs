@@ -116,6 +116,27 @@ async function main() {
       "t",
       "ready",
     );
+    const bindingBefore = sql(
+      `SELECT bound_at::text||'/'||updated_at::text FROM public.native_push_devices WHERE id='${d.id}';`,
+    );
+    for (let repeat = 0; repeat < 3; repeat++)
+      eq(
+        Number(JSON.parse(sql(register(1))).generation),
+        1,
+        "foreground/reconnect/repeated registration is unchanged",
+      );
+    eq(
+      sql(
+        `SELECT bound_at::text||'/'||updated_at::text FROM public.native_push_devices WHERE id='${d.id}';`,
+      ),
+      bindingBefore,
+      "unchanged reconciliation preserves binding window and timestamp",
+    );
+    eq(
+      sql(`SELECT public.native_push_ready('${q.id}','${q.lease_token}');`),
+      "t",
+      "pending leased event survives repeated reconciliation",
+    );
     eq(
       sql("SELECT count(*) FROM public.claim_native_push_batch();"),
       "0",
@@ -304,6 +325,101 @@ async function main() {
       ),
       "t",
       "forbidden account switch preserves prior installation",
+    );
+    const currentGeneration = Number(
+      sql(
+        `SELECT generation FROM public.native_push_devices WHERE installation_id='${installation}';`,
+      ),
+    );
+    const cap = (expected, sec = secret) =>
+      `SELECT public.revoke_native_push_capability('${installation}','${sec}',${expected});`;
+    eq(
+      sql(cap(currentGeneration, "f".repeat(64))),
+      "f",
+      "capability cannot be guessed",
+    );
+    eq(
+      sql(cap(currentGeneration - 1)),
+      "f",
+      "capability cannot revoke a newer active binding",
+    );
+    eq(
+      sql(cap(currentGeneration)),
+      "t",
+      "offline logout capability revokes without any JWT",
+    );
+    eq(
+      sql(cap(currentGeneration)),
+      "t",
+      "lost revocation response is safely replayed",
+    );
+    d = JSON.parse(sql(register(currentGeneration + 1)));
+    eq(
+      sql(cap(currentGeneration)),
+      "f",
+      "late prior logout cannot revoke replacement",
+    );
+    eq(
+      sql(`SELECT active FROM public.native_push_devices WHERE id='${d.id}';`),
+      "t",
+      "replacement remains active",
+    );
+    const customer = randomUUID(),
+      order = randomUUID(),
+      printer = randomUUID();
+    sql(`INSERT INTO public.customers(id,tenant_id,name,phone) VALUES('${customer}','${t}','Print fixture','11999991111');
+      INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method)
+      VALUES('${order}','${t}','${s}','${customer}',1,'${randomUUID()}','${"a".repeat(64)}','pickup','Print fixture','11999991111',1000,1000,'pix');
+      INSERT INTO public.store_printers(id,tenant_id,store_id,name,destination,connection_type,connection_target) VALUES('${printer}','${t}','${s}','Synthetic printer','counter','simulator','synthetic');`);
+    const print = (key, trigger = "manual", reprint = false, original = null) =>
+      `SELECT public.enqueue_print_job('${t}','${s}','${printer}','${order}',NULL,'counter','counter_receipt','80mm','${trigger}',${reprint},${original ? `'${original}'` : "NULL"},${reprint ? 1 : 0},1,'${key}',3,'synthetic','dGVzdA==','${"e".repeat(64)}','${u}',NULL);`;
+    const initialPrints = await Promise.all([
+      execAsync("docker", args(print("mobile-initial"))),
+      execAsync("docker", args(print("web-initial"))),
+    ]);
+    const printResults = initialPrints.map((x) => JSON.parse(x.stdout.trim()));
+    eq(
+      printResults[0].jobId,
+      printResults[1].jobId,
+      "concurrent web/mobile initial requests return one job",
+    );
+    eq(
+      sql(`SELECT count(*) FROM public.print_jobs WHERE order_id='${order}';`),
+      "1",
+      "one initial print job",
+    );
+    const job = printResults[0].jobId;
+    eq(
+      JSON.parse(sql(print("lost-response-retry"))).jobId,
+      job,
+      "lost response cannot duplicate initial job",
+    );
+    const automatic = JSON.parse(
+      sql(print("auto:accepted", "auto_order_accepted")),
+    );
+    eq(
+      JSON.parse(sql(print("auto:accepted", "auto_order_accepted"))).jobId,
+      automatic.jobId,
+      "web/mobile order operations share authoritative automatic trigger key",
+    );
+    eq(
+      JSON.parse(sql(print("mobile-after-auto"))).jobId,
+      job,
+      "initial manual request reuses existing queue job",
+    );
+    const reprint = JSON.parse(
+      sql(print("intentional-reprint", "reprint", true, job)),
+    );
+    eq(reprint.isReprint, true, "intentional reprint is distinct");
+    eq(
+      JSON.parse(sql(print("intentional-reprint", "reprint", true, job))).jobId,
+      reprint.jobId,
+      "lost intentional reprint response reuses intent",
+    );
+    eq(
+      sql(`SELECT count(*) FROM public.print_jobs WHERE order_id='${order}';`),
+      "3",
+      "initial, configured automatic trigger and intentional reprint remain distinct",
     );
     console.log(
       JSON.stringify({ result: "PASS", postgres: "17.11", migrations, checks }),

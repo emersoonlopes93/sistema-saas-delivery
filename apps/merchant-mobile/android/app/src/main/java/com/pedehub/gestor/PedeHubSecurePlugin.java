@@ -20,6 +20,8 @@ import org.json.JSONObject;
 public class PedeHubSecurePlugin extends Plugin {
     static volatile PedeHubSecurePlugin instance;
     static final Object DISPLAY_LOCK = new Object();
+    static volatile boolean displayBlocked;
+    private int bindingRevision;
     private SecureVault vault;
     @Override public void load() { vault = new SecureVault(getContext()); instance=this; handleTap(getActivity().getIntent()); }
     @Override protected void handleOnDestroy() { if(instance==this) instance=null; }
@@ -33,12 +35,61 @@ public class PedeHubSecurePlugin extends Plugin {
     }
     @PluginMethod public void remove(PluginCall call) { try {vault.remove(call.getString("key"));call.resolve();}catch(Exception e){call.reject("Secure storage delete failed");} }
     @PluginMethod public void clear(PluginCall call) { try {vault.clear();call.resolve();}catch(Exception e){call.reject("Secure storage clear failed");} }
+    @PluginMethod public void configureAlerts(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {
+            try {
+                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
+                boolean enabled=call.getBoolean("enabled",false);
+                if(!enabled) displayBlocked=true;
+                String context=call.getString("contextKey","");
+                String previous=vault.get("alert_binding");
+                JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled);
+                vault.put("alert_binding",next.toString());
+                if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
+                    ((NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE)).cancelAll();
+                displayBlocked=!enabled;call.resolve();
+            }catch(Exception e){displayBlocked=true;call.reject("Alert binding unavailable");}
+        }
+    }
+    @PluginMethod public void claimEvent(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {try {
+            boolean claimed=claim(vault,call.getString("contextKey"),call.getString("eventId"));
+            JSObject result=new JSObject();result.put("claimed",claimed);call.resolve(result);
+        }catch(Exception e){call.reject("Alert storage unavailable");}}
+    }
+    static boolean claim(SecureVault vault,String context,String event) throws Exception {
+        if(displayBlocked || context==null || event==null)return false;
+        String raw=vault.get("alert_binding");if(raw==null)return false;
+        JSONObject binding=new JSONObject(raw);
+        if(!binding.optBoolean("enabled")||!context.equals(binding.optString("contextKey")))return false;
+        String identity=context+":"+event,seenRaw=vault.get("native_seen");
+        org.json.JSONArray seen=seenRaw==null?new org.json.JSONArray():new org.json.JSONArray(seenRaw);
+        for(int n=0;n<seen.length();n++)if(identity.equals(seen.getString(n)))return false;
+        org.json.JSONArray next=new org.json.JSONArray();for(int n=Math.max(0,seen.length()-255);n<seen.length();n++)next.put(seen.getString(n));
+        next.put(identity);vault.put("native_seen",next.toString());return true;
+    }
+    @SuppressWarnings("deprecation")
+    @PluginMethod public void theme(PluginCall call) {
+        boolean dark=call.getBoolean("dark",false);
+        getActivity().runOnUiThread(()-> {
+            android.view.Window window=getActivity().getWindow();
+            int color=android.graphics.Color.parseColor(dark?"#192532":"#FFFFFF");
+            window.setStatusBarColor(color);window.setNavigationBarColor(color);
+            androidx.core.view.WindowInsetsControllerCompat controller=new androidx.core.view.WindowInsetsControllerCompat(window,window.getDecorView());
+            controller.setAppearanceLightStatusBars(!dark);controller.setAppearanceLightNavigationBars(!dark);call.resolve();
+        });
+    }
     @PluginMethod public void bind(PluginCall call) {
         synchronized(DISPLAY_LOCK) {
             try {
+                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
                 JSONObject binding=new JSONObject();binding.put("installationId",call.getString("installationId"));binding.put("generation",call.getInt("generation",0));binding.put("enabled",call.getBoolean("enabled",false));
+                String previous=vault.get("native_binding");
                 vault.put("native_binding",binding.toString());
-                ((NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE)).cancelAll();call.resolve();
+                JSONObject old=previous==null?new JSONObject():new JSONObject(previous);
+                if(!old.optString("installationId").equals(binding.optString("installationId")) || old.optLong("generation")!=binding.optLong("generation") || old.optBoolean("enabled")!=binding.optBoolean("enabled"))
+                    ((NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE)).cancelAll();
+                call.resolve();
             }catch(Exception e){call.reject("Native binding failed");}
         }
     }

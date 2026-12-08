@@ -109,10 +109,14 @@ small {
   display: flex;
   align-items: center;
   gap: 12px;
-  position: sticky;
+  position: relative;
   top: 0;
   z-index: 5;
 }
+.topbar > div { min-width: 0; overflow-wrap: anywhere; }
+.page-title { flex-wrap: wrap; }
+.order-actions { border-color: var(--accent); }
+.live-alert { margin: 12px 20px; border-color: var(--accent); }
 .topbar strong {
   font-size: 19px;
 }

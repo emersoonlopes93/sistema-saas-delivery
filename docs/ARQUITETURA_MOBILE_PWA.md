@@ -2,6 +2,8 @@
 
 > **08/12/2026 — atualização MVP-21A:** `apps/merchant-mobile` implementa o Gestor Android próprio com assets locais, React/Vite/Capacitor, Supabase JS com Android Keystore, Query em memória, polling foreground e transporte FCM independente do Web Push. Esta atualização substitui o estado exclusivamente planejado do Gestor Android nos registros históricos abaixo; iOS e entregador continuam fora do escopo. Estado local, sem publicação ou ativação remota. [Arquitetura efetiva](MVP21A_MERCHANT_MOBILE_ANDROID.md).
 
+> **Revisão independente da PR #71:** contexto cifrado com revalidação, consentimento por usuário, alertas globais em foreground mesmo sem Firebase e deduplicação atômica compartilhada com FCM. Registro inalterado preserva geração e bound_at; logout recupera revogação por capability sem manter JWT. PKCE cobre launch URL e appUrlOpen uma vez. Android API 26 requer WebView 109+; sem nova dependência de runtime. Configuração externa e homologação física permanecem pendentes.
+
 > **Escopo deste documento:** arquitetura web, PWA e aplicativos móveis. A fundação PWA/Web Push (`MVP-16B`) e a evolução white-label/Portal do Cliente (`MVP-16D`) preservam o Service Worker sem cache de PII/APIs. O **MVP-21A Android está implementado em branch, sem publicação nem FCM ativado**, conforme relatório próprio; iOS e o aplicativo entregador (`MVP-22`) permanecem planejados. Os registros históricos abaixo não representam promoção dos gates do Android.
 
 ---

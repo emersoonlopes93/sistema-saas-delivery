@@ -57,6 +57,6 @@ export default defineConfig(({ command, mode }) => {
         ),
       },
     },
-    build: { sourcemap: false, target: "es2022" },
+    build: { sourcemap: false, target: "chrome109" },
   };
 });

@@ -152,22 +152,59 @@ async function main() {
     order.subtotal_cents = 13800;
     let mutations = 0,
       prints = 0;
-    let role = 'owner';
+    let role = "owner";
     let rejectFirstRead = true;
+    let alertPreferences = { soundEnabled: false, soundVolume: 0.8 };
+    const notifications = [
+      {
+        id: uuid(20),
+        title: "Novo pedido",
+        message: "Pedido recebido na unidade.",
+        isRead: false,
+        createdAt: new Date(Date.now() - 60000).toISOString(),
+        orderId: order.id,
+        priority: "high",
+        operationalState: "active",
+        requiresAcknowledgment: false,
+        eventType: "order.created",
+      },
+    ];
+    let printAttempts = 0;
+    let printStatus = "failed",
+      retries = 0,
+      reprintRequests = 0,
+      reprintIntent;
     const requests = [];
+    let capabilityAttempts=0;
     await page.route("https://api2.kigula.dpdns.org/**", async (route) => {
       const req = route.request(),
         u = new URL(req.url()),
         p = u.pathname.replace("/api", "");
       requests.push(p);
+      if(p==='/notifications/native/devices/revoke-capability') {
+        capabilityAttempts++;
+        assert.equal(req.headers().authorization,undefined,'pending logout recovery must not retain/send a bearer');
+        assert.equal(req.postDataJSON().expectedGeneration,7);
+        if(capabilityAttempts===2)return route.abort('connectionreset');
+        return route.fulfill({json:{revoked:capabilityAttempts>=3}});
+      }
       assert.ok(req.headers().authorization?.startsWith("Bearer "));
       assert.equal(req.headers()["x-pedehub-client"], "merchant-mobile");
       if (p !== "/onboarding/user-tenants")
         assert.equal(req.headers()["x-tenant-id"], uuid(3));
-      if (role === 'kitchen') assert.ok(!p.startsWith('/stores/') && p !== '/orders/dashboard' && p !== '/operating-hours/status', 'kitchen must not call restricted store/dashboard endpoints');
-      if (p === '/orders' && rejectFirstRead) {
+      if (role === "kitchen")
+        assert.ok(
+          !p.startsWith("/stores/") &&
+            p !== "/orders/dashboard" &&
+            p !== "/operating-hours/status",
+          "kitchen must not call restricted store/dashboard endpoints",
+        );
+      if (p === "/orders" && rejectFirstRead) {
         rejectFirstRead = false;
-        return route.fulfill({status:401,json:{message:'Synthetic expired access token'}});
+        return route.fulfill({
+          status: 401,
+          json: { message: "Synthetic expired access token" },
+        });
       }
       let body;
       if (p === "/onboarding/user-tenants")
@@ -202,43 +239,70 @@ async function main() {
         assert.equal(input.expectedStatus, order.operational_status);
         order.operational_status = input.nextStatus;
         mutations++;
-        return route.fulfill({status:502,json:{message:'Resposta perdida após persistência simulada'}});
+        return route.fulfill({
+          status: 502,
+          json: { message: "Resposta perdida após persistência simulada" },
+        });
       } else if (p === `/orders/${order.id}`) body = order;
       else if (p === "/orders") body = { items: [order], total: 1 };
-      else if (p === "/notifications/preferences")
-        body = { soundEnabled: false };
-      else if (p === "/notifications")
+      else if (p === "/notifications/preferences") {
+        if (req.method() === "PUT")
+          Object.assign(alertPreferences, req.postDataJSON());
+        body = alertPreferences;
+      } else if (p === "/notifications")
         body = {
-          items: [
-            {
-              id: uuid(20),
-              title: "Novo pedido",
-              message: "Pedido recebido na unidade.",
-              isRead: false,
-              createdAt: new Date().toISOString(),
-              orderId: order.id,
-              priority: "high",
-              operationalState: "active",
-              requiresAcknowledgment: false,
-            },
-          ],
+          items: notifications,
           unreadCount: 1,
+          preferences: alertPreferences,
+          serverTime: new Date().toISOString(),
         };
       else if (p.startsWith("/notifications/") && req.method() === "POST")
         body = { ok: true };
       else if (p === `/printing/orders/${order.id}/enqueue`) {
-        prints++;
+        printAttempts++;
         assert.equal(
           req.postDataJSON().idempotencyKey,
           `mobile-order-${order.id}`,
         );
-        body = { id: uuid(30) };
+        if (printAttempts === 1) {
+          prints++;
+          return route.fulfill({
+            status: 502,
+            json: {
+              message: "Resposta de impressão perdida após persistência",
+            },
+          });
+        }
+        body = { jobId: uuid(30), replayed: true };
+      } else if (p === `/printing/jobs/${uuid(30)}/retry`) {
+        retries++;
+        printStatus = "pending";
+        return route.fulfill({
+          status: 502,
+          json: { message: "Resposta de retry perdida" },
+        });
+      } else if (p === `/printing/jobs/${uuid(30)}/reprint`) {
+        reprintRequests++;
+        const key = req.postDataJSON().idempotencyKey;
+        if (reprintRequests === 1) {
+          reprintIntent = key;
+          return route.fulfill({
+            status: 502,
+            json: { message: "Resposta de segunda via perdida" },
+          });
+        }
+        assert.equal(
+          key,
+          reprintIntent,
+          "lost reprint response must retain the same intent",
+        );
+        body = { jobId: uuid(31), replayed: true };
       } else if (p === "/printing/jobs")
         body = {
           items: [
             {
               id: uuid(30),
-              status: "pending",
+              status: printStatus,
               createdAt: new Date().toISOString(),
               documentType: "order_receipt",
             },
@@ -280,7 +344,40 @@ async function main() {
     await page
       .getByRole("button", { name: "Imprimir via Print Agent" })
       .click();
+    await page
+      .getByText("Resposta de impressão perdida após persistência", {
+        exact: true,
+      })
+      .waitFor();
+    await page
+      .getByRole("button", { name: "Imprimir via Print Agent" })
+      .click();
+    await page
+      .getByText("Este pedido já tem trabalho de impressão.", { exact: false })
+      .waitFor();
     assert.equal(prints, 1);
+    await page
+      .getByRole("button", { name: "Cancelar pedido", exact: true })
+      .click();
+    await page
+      .getByLabel("Motivo do cancelamento")
+      .fill("Teste offline autorizado");
+    await page.context().setOffline(true);
+    await page.getByText("Sem conexão.", { exact: false }).waitFor();
+    assert.equal(
+      await page
+        .getByRole("button", { name: "Confirmar cancelamento" })
+        .isDisabled(),
+      true,
+      "already open cancellation form must block on disconnect",
+    );
+    assert.equal(
+      await page
+        .getByRole("button", { name: "Imprimir via Print Agent" })
+        .isDisabled(),
+      true,
+    );
+    await page.context().setOffline(false);
     await page.screenshot({
       path: path.join(evidence, "phone-order.png"),
       fullPage: true,
@@ -298,6 +395,79 @@ async function main() {
       .getByRole("link", { name: "Conta", exact: true })
       .click();
     await page.getByLabel("Tema", { exact: true }).selectOption("dark");
+    await page
+      .getByLabel("Alertas enquanto o aplicativo está aberto", { exact: true })
+      .check();
+    await page.getByLabel("Som de novos pedidos", { exact: true }).check();
+    await page.getByLabel("Vibração", { exact: true }).uncheck();
+    await page
+      .getByRole("button", { name: "Salvar alertas", exact: true })
+      .click();
+    await page
+      .getByText("Preferências salvas neste aparelho.", { exact: true })
+      .waitFor();
+    await page.getByRole("button", { name: "Testar som", exact: true }).click();
+    assert.equal(
+      await page.locator(".live-alert").count(),
+      0,
+      "historical feed must not alert when enabling",
+    );
+    await page
+      .getByRole("button", { name: "Trocar empresa ou unidade" })
+      .click();
+    await page.getByRole("button", { name: "Unidade Centro" }).click();
+    await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
+    notifications.unshift({
+      ...notifications[0],
+      id: uuid(21),
+      createdAt: new Date().toISOString(),
+    });
+    await page.getByRole("button", { name: "Atualizar operação" }).click();
+    await page.locator(".live-alert").waitFor();
+    await page.getByRole("button", { name: "Dispensar" }).click();
+    await page.getByRole("button", { name: "Atualizar operação" }).click();
+    await page.waitForTimeout(200);
+    assert.equal(
+      await page.locator(".live-alert").count(),
+      0,
+      "same event does not alert on repeated polling",
+    );
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Conta", exact: true })
+      .click();
+    assert.equal(
+      await page
+        .getByLabel("Som de novos pedidos", { exact: true })
+        .isChecked(),
+      true,
+    );
+    assert.equal(
+      await page.getByLabel("Vibração", { exact: true }).isChecked(),
+      false,
+    );
+    await page.evaluate(() => (window.location.hash = "/printing"));
+    await page
+      .getByRole("button", { name: "Tentar novamente", exact: true })
+      .click();
+    await page
+      .getByText("Resposta de retry perdida", { exact: true })
+      .waitFor();
+    await page.getByText("Na fila", { exact: false }).waitFor();
+    assert.equal(
+      await page
+        .getByRole("button", { name: "Tentar novamente", exact: true })
+        .count(),
+      0,
+    );
+    assert.equal(retries, 1);
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "Reimprimir", exact: true }).click();
+    await page
+      .getByText("Resposta de segunda via perdida", { exact: true })
+      .waitFor();
+    await page.getByRole("button", { name: "Reimprimir", exact: true }).click();
+    assert.equal(reprintRequests, 2);
     assert.ok(
       await page.locator("html").evaluate((e) => e.classList.contains("dark")),
     );
@@ -350,22 +520,116 @@ async function main() {
       ),
       [],
     );
-    role = 'kitchen';
+    role = "kitchen";
     const beforeKitchen = requests.length;
-    await page.getByLabel('E-mail', {exact:true}).fill('gestor@example.test');
-    await page.getByLabel('Senha', {exact:true}).fill('demo-password');
-    await page.getByRole('button', {name:'Entrar na minha conta'}).click();
-    await page.getByRole('button', {name:'Unidade Centro'}).click();
-    await page.getByRole('heading', {name:'Visão da operação'}).waitFor();
-    assert.equal(await page.getByRole('button', {name:'Fechar loja', exact:true}).count(),0);
-    assert.ok(!requests.slice(beforeKitchen).includes('/orders/dashboard'));
+    await page
+      .getByLabel("E-mail", { exact: true })
+      .fill("gestor@example.test");
+    await page.getByLabel("Senha", { exact: true }).fill("demo-password");
+    await page.getByRole("button", { name: "Entrar na minha conta" }).click();
+    await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
+    // Last authorized context is restored using freshly loaded kitchen membership and server validation.
+    assert.equal(
+      await page
+        .getByRole("button", { name: "Fechar loja", exact: true })
+        .count(),
+      0,
+    );
+    assert.ok(!requests.slice(beforeKitchen).includes("/orders/dashboard"));
     await page.context().setOffline(true);
-    await page.getByText('Sem conexão.',{exact:false}).waitFor();
-    await page.getByRole('navigation').getByRole('link',{name:'Conta',exact:true}).click();
-    await page.getByRole('button',{name:'Sair da conta',exact:true}).click();
-    await page.getByRole('heading',{name:'Boas-vindas'}).waitFor();
-    assert.equal(rejectFirstRead,false,'401 read was refreshed and reconciled');
-    assert.equal(mutations,1,'lost mutation response must not retry commercial writes');
+    await page.getByText("Sem conexão.", { exact: false }).waitFor();
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Conta", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Sair da conta", exact: true })
+      .click();
+    await page.getByRole("heading", { name: "Boas-vindas" }).waitFor();
+    await page.context().setOffline(false);
+    user.id = uuid(40);
+    user.email = "outra-conta@example.test";
+    await page.getByLabel("E-mail", { exact: true }).fill(user.email);
+    await page.getByLabel("Senha", { exact: true }).fill("demo-password");
+    await page.getByRole("button", { name: "Entrar na minha conta" }).click();
+    await page.getByRole("button", { name: "Unidade Centro" }).click();
+    await page
+      .getByRole("navigation")
+      .getByRole("link", { name: "Conta", exact: true })
+      .click();
+    assert.equal(
+      await page
+        .getByLabel("Alertas enquanto o aplicativo está aberto", {
+          exact: true,
+        })
+        .isChecked(),
+      false,
+      "new account must not inherit consent",
+    );
+    assert.equal(
+      await page
+        .getByLabel("Som de novos pedidos", { exact: true })
+        .isChecked(),
+      false,
+    );
+    assert.equal(
+      await page.getByLabel("Vibração", { exact: true }).isChecked(),
+      true,
+    );
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("session-invalid")),
+    );
+    await page.getByRole("heading", { name: "Boas-vindas" }).waitFor();
+    assert.equal(
+      rejectFirstRead,
+      false,
+      "401 read was refreshed and reconciled",
+    );
+    assert.equal(
+      mutations,
+      1,
+      "lost mutation response must not retry commercial writes",
+    );
+    const revocationState=await page.evaluate(async()=> {
+      const {secureStorage}=await import('/src/native.ts');const push=await import('/src/push.ts');
+      const i=JSON.parse(await secureStorage.getItem('installation'));
+      Object.assign(i,{expectedGeneration:7,consent:true});await secureStorage.setItem('installation',JSON.stringify(i));
+      Object.defineProperty(navigator,'onLine',{value:false,configurable:true});
+      await push.revokePush(true,i.ownerId);
+      const offline=JSON.parse(await secureStorage.getItem('pending-revocations'));
+      Object.defineProperty(navigator,'onLine',{value:true,configurable:true});
+      await push.recoverPendingRevocations();
+      const refused=JSON.parse(await secureStorage.getItem('pending-revocations'));
+      await push.recoverPendingRevocations();
+      const lost=JSON.parse(await secureStorage.getItem('pending-revocations'));
+      await push.recoverPendingRevocations();
+      const accepted=JSON.parse(await secureStorage.getItem('pending-revocations'));
+      return {offline:offline.length,refused:refused.length,lost:lost.length,accepted:accepted.length,auth:await secureStorage.getItem('pedehub-mobile-auth')};
+    });
+    assert.deepEqual(revocationState,{offline:1,refused:1,lost:1,accepted:0,auth:null});
+    assert.equal(capabilityAttempts,3);
+    await page.getByLabel("E-mail", { exact: true }).fill(user.email);
+    await page.getByLabel("Senha", { exact: true }).fill("demo-password");
+    await page.getByRole("button", { name: "Entrar na minha conta" }).click();
+    await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
+    await page.evaluate(async () => {
+      const native = await import("/src/native.ts");
+      native.secureStorage.removeItem = async () => {
+        throw new Error("synthetic secure storage failure");
+      };
+      window.dispatchEvent(new Event("session-invalid"));
+    });
+    await page
+      .getByText(
+        "Armazenamento seguro indisponível. Feche e reabra o aplicativo antes de entrar.",
+        { exact: true },
+      )
+      .waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "Entrar na minha conta" }).count(),
+      0,
+      "failed credential cleanup must block another login",
+    );
     assert.deepEqual(errors, []);
     console.log(
       JSON.stringify({
@@ -373,11 +637,27 @@ async function main() {
         kind: "synthetic HTTP fixtures",
         mutations,
         prints,
+        retries,
+        reprintRequests,
         requests: requests.length,
         screenshots: 3,
         viewports: 5,
-        roles: ['owner','kitchen'],
-        recovery: ['401-read-refresh','lost-mutation-response','offline-logout'],
+        roles: ["owner", "kitchen"],
+        recovery: [
+          "401-read-refresh",
+          "lost-mutation-response",
+          "lost-print-response",
+          "same-context-preferences",
+          "global-feed-without-fcm",
+          "no-historical-replay",
+          "context-restore",
+          "offline-form-block",
+          "offline-logout",
+          "account-consent-isolation",
+          "session-invalid-after-new-login",
+          "secure-storage-failure-blocks-login",
+          "offline-capability-retry-false-lost-response-without-jwt",
+        ],
       }),
     );
   } finally {

@@ -1,7 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
 import { QueryClient } from "@tanstack/react-query";
 import { secureStorage, permitSessionWrites } from "./native";
-import { ContextEpoch, SingleFlight } from "./runtime";
+import {
+  ContextEpoch,
+  SingleFlight,
+  SerialQueue,
+  requestSignal,
+} from "./runtime";
 
 const apiUrl =
   import.meta.env.VITE_API_URL || "https://api2.kigula.dpdns.org/api";
@@ -36,6 +41,7 @@ export const queries = new QueryClient({
     mutations: { retry: false },
   },
 });
+export const authActions = new SerialQueue();
 export const refresh = new SingleFlight<string>();
 export class ApiError extends Error {
   constructor(
@@ -59,14 +65,23 @@ export function setScope(next?: Scope) {
   scope = next;
 }
 async function accessToken(force = false): Promise<string> {
+  const captured = epoch.generation;
   if (force)
-    return refresh.run(async () => {
-      const { data, error } = await auth.auth.refreshSession();
-      if (error || !data.session)
-        throw new ApiError(401, "Sessão inválida. Entre novamente.");
-      return data.session.access_token;
-    });
-  const { data, error } = await auth.auth.getSession();
+    return refresh.run(() =>
+      authActions.run(async () => {
+        epoch.assert(captured);
+        const { data, error } = await auth.auth.refreshSession();
+        if (error || !data.session)
+          throw new ApiError(401, "Sessão inválida. Entre novamente.");
+        epoch.assert(captured);
+        return data.session.access_token;
+      }),
+    );
+  const { data, error } = await authActions.run(() => {
+    epoch.assert(captured);
+    return auth.auth.getSession();
+  });
+  epoch.assert(captured);
   if (error || !data.session) throw new ApiError(401, "Entre para continuar.");
   return (data.session.expires_at ?? 0) * 1000 < Date.now() + 60_000
     ? accessToken(true)
@@ -86,8 +101,16 @@ export async function api<T>(
   if (!apiUrl.startsWith("https://")) throw new Error("API exige HTTPS.");
   const captured = epoch.generation;
   const context = scope;
-  const signal = AbortSignal.any([epoch.signal, AbortSignal.timeout(15_000), ...(options.signal ? [options.signal] : [])]);
+  const deadline = requestSignal(
+    [epoch.signal, ...(options.signal ? [options.signal] : [])],
+    15_000,
+  );
+  const signal = deadline.signal;
   const method = options.method || "GET";
+  if (method !== "GET" && !navigator.onLine) {
+    deadline.dispose();
+    throw new Error("Sem conexão. Reconecte antes de continuar.");
+  }
   const send = async (force = false) => {
     const token = await accessToken(force);
     epoch.assert(captured);
@@ -109,28 +132,36 @@ export async function api<T>(
         options.body === undefined ? undefined : JSON.stringify(options.body),
     });
   };
-  let response = await send();
-  // Only reads may be repeated; an ambiguous business mutation is reconciled by its caller.
-  if (response.status === 401 && method === "GET") response = await send(true);
-  const body = await response.json().catch(() => ({}));
-  epoch.assert(captured);
-  if (!response.ok) {
-    const message =
-      typeof body.message === "string"
-        ? body.message
-        : "Não foi possível concluir a operação.";
-    if (response.status === 401 || response.status === 403 && /identidade não autorizada/i.test(message))
-      window.dispatchEvent(new Event("session-invalid"));
-    if (
-      response.status === 403 &&
-      /vínculo|empresa\/tenant|loja está inativa|acesso a esta loja|contexto revogado/i.test(
-        message,
+  try {
+    let response = await send();
+    // Only reads may be repeated; an ambiguous business mutation is reconciled by its caller.
+    if (response.status === 401 && method === "GET")
+      response = await send(true);
+    const body = await response.json().catch(() => ({}));
+    epoch.assert(captured);
+    if (!response.ok) {
+      const message =
+        typeof body.message === "string"
+          ? body.message
+          : "Não foi possível concluir a operação.";
+      if (
+        response.status === 401 ||
+        (response.status === 403 && /identidade não autorizada/i.test(message))
       )
-    )
-      window.dispatchEvent(new Event("context-invalid"));
-    throw new ApiError(response.status, message);
+        window.dispatchEvent(new Event("session-invalid"));
+      if (
+        response.status === 403 &&
+        /vínculo|empresa\/tenant|loja está inativa|acesso a esta loja|contexto revogado/i.test(
+          message,
+        )
+      )
+        window.dispatchEvent(new Event("context-invalid"));
+      throw new ApiError(response.status, message);
+    }
+    return body as T;
+  } finally {
+    deadline.dispose();
   }
-  return body as T;
 }
 export async function clearLocalSession() {
   permitSessionWrites(false);
@@ -138,5 +169,5 @@ export async function clearLocalSession() {
   // Keystore-backed local state is removed before any remote logout request.
   await secureStorage.removeItem("pedehub-mobile-auth");
   await secureStorage.removeItem("pedehub-mobile-auth-code-verifier");
-  void auth.auth.signOut({ scope: "local" }).catch(() => undefined);
+  await auth.auth.signOut({ scope: "local" });
 }

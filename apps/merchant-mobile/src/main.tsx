@@ -6,19 +6,11 @@ import { queries } from "./client";
 import { SessionProvider } from "./session";
 import { MobileApp } from "./screens";
 import "./style.css";
-const applyTheme = () => {
-  const preference = localStorage.getItem("pedehub-theme") || "auto";
-  document.documentElement.classList.toggle(
-    "dark",
-    preference === "dark" ||
-      (preference === "auto" &&
-        matchMedia("(prefers-color-scheme: dark)").matches),
-  );
-};
+import { applyTheme } from './theme';
 applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener(
   "change",
-  applyTheme,
+  () => applyTheme(),
 );
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -17,7 +17,7 @@ final class SecureVault {
     private static final String ALIAS = "pedehub.gestor.v1";
     private final SharedPreferences preferences;
     SecureVault(Context context) { preferences = context.getSharedPreferences("pedehub_secure_v1", Context.MODE_PRIVATE); }
-    private static SecretKey key() throws Exception {
+    private static synchronized SecretKey key() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
         if (!store.containsAlias(ALIAS)) {
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");

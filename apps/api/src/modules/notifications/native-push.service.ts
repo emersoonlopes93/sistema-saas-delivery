@@ -139,6 +139,17 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
     if (error) throw new ServiceUnavailableException("Revogação pendente.");
     return { generation: data, revoked: data !== null };
   }
+  async revokeCapability(body: unknown) {
+    const p = nativeInstallationSchema.safeParse(body);
+    if (!p.success) throw new BadRequestException("Dispositivo inválido.");
+    const { data, error } = await this.db.rpc("revoke_native_push_capability", {
+      p_installation: p.data.installationId,
+      p_secret_hash: nativeHash(p.data.installationSecret),
+      p_expected: p.data.expectedGeneration,
+    });
+    if (error) throw new ServiceUnavailableException("Revogação pendente.");
+    return { revoked: data === true };
+  }
   async processPendingBatch(): Promise<void> {
     if (this.stopped || !this.config().enabled || !this.config().workerEnabled)
       return;

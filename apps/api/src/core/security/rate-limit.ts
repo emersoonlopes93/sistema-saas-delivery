@@ -64,6 +64,7 @@ export function defaultRatePolicies(env: NodeJS.ProcessEnv = process.env): RateL
   };
   const minute = 60_000;
   return [
+    { name: 'native-revocation', match: (m,p)=>m==='POST'&&p==='/api/notifications/native/devices/revoke-capability', limit:30, windowMs:minute },
     // Provider callbacks: signature + idempotency are enforced in the services; this only bounds abuse.
     { name: 'webhook', match: (_m, p) => p.startsWith('/api/public/payments/webhooks') || p.startsWith('/api/public/integrations'), limit: n(env.RATE_LIMIT_WEBHOOK_PER_MIN, 600), windowMs: minute },
     { name: 'onboarding', match: startsWith('/api/onboarding'), limit: n(env.RATE_LIMIT_ONBOARDING_PER_MIN, 20), windowMs: minute },

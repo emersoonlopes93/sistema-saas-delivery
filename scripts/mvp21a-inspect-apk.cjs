@@ -38,6 +38,9 @@ for(let i=0;i<count;i++) {
 const capacitor=JSON.parse(files.get('assets/capacitor.config.json'));
 assert.equal(capacitor.server.url,undefined);assert.equal(capacitor.server.androidScheme,'https');assert.equal(capacitor.server.cleartext,false);
 assert.deepEqual(capacitor.cordova.accessOrigins,['https://localhost','https://api2.kigula.dpdns.org','https://supabase-dev.kigula.dpdns.org']);
+assert.equal(capacitor.android.minWebViewVersion,109);
+assert.equal(capacitor.server.errorPath,'webview-required.html');
+assert.ok(files.get('assets/public/webview-required.html')?.includes('WebView'));
 const info=JSON.parse(files.get('assets/public/build-info.json'));assert.equal(info.environment,'dev');assert.equal(info.browserTest,false);
 const run=(name,args)=>execFileSync(path.join(tools,name),args,{encoding:'utf8'});
 const badging=run(process.platform==='win32'?'aapt2.exe':'aapt2',['dump','badging',apk]);

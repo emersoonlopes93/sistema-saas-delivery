@@ -12,6 +12,34 @@ import {
 } from "./modules/notifications/native-push.controller.js";
 import { EntitlementsService } from "./core/guards/entitlements.service.js";
 import { AuthGuard } from "./core/guards/auth.guard.js";
+import { PlatformAuthGuard } from './core/guards/platform-auth.guard.js';
+
+test('web live sessions and legacy clients remain valid; mobile requires a session and rejects platform identity',async()=> {
+  let platform=false;
+  const db:any={rpc:async(name:string,args:any)=>({data:name==='is_operational_user_eligible'||Boolean(args.p_auth_session_id)}),from:()=>({select:()=>({eq:()=>({eq:()=>({maybeSingle:async()=>({data:platform?{id:'platform'}:null})})})})})};
+  const guard=new AuthGuard({validateUserToken:async()=>({id:'user'}),getAdminClient:()=>db} as any);
+  const payload=Buffer.from(JSON.stringify({session_id:'11111111-1111-4111-8111-111111111111'})).toString('base64url');
+  const run=(jwt:string,mobile=false)=>guard.canActivate({switchToHttp:()=>({getRequest:()=>({headers:{authorization:`Bearer a.${jwt}.b`,...(mobile?{'x-pedehub-client':'merchant-mobile'}:{})}})})} as any);
+  assert.equal(await run(payload),true);assert.equal(await run(Buffer.from('{}').toString('base64url')),true);
+  await assert.rejects(run(Buffer.from('{}').toString('base64url'),true),/revogada/);
+  platform=true;await assert.rejects(run(payload,true),/Identidade/);
+});
+test('Platform Admin retains its independent authenticated control-plane guard',async()=> {
+  const row={id:'platform',user_id:'user',status:'active',role:'platform_owner',email:'synthetic@test.local',full_name:'Synthetic',mfa_enforced:false};
+  const guard=new PlatformAuthGuard({validateUserToken:async()=>({id:'user'}),getAdminClient:()=>({from:()=>({select:()=>({eq:()=>({maybeSingle:async()=>({data:row})})})})}),getClientForUser:()=>({})} as any);
+  const req:any={headers:{authorization:'Bearer synthetic'}};
+  assert.equal(await guard.canActivate({switchToHttp:()=>({getRequest:()=>req})} as any),true);
+  assert.equal(req.platformUser.role,'platform_owner');
+});
+test('capability revocation validates strict input and returns only a boolean, without an auth token',async()=> {
+  let rpcArgs:any;
+  const service=new NativePushService({getAdminClient:()=>({rpc:async(name:string,args:any)=>{assert.equal(name,'revoke_native_push_capability');rpcArgs=args;return {data:true};}})} as any);
+  const body={installationId:'11111111-1111-4111-8111-111111111111',installationSecret:'a'.repeat(64),expectedGeneration:2};
+  assert.deepEqual(await service.revokeCapability(body),{revoked:true});
+  assert.equal(Object.keys(rpcArgs).length,3);assert.notEqual(rpcArgs.p_secret_hash,body.installationSecret);
+  await assert.rejects(service.revokeCapability({...body,expectedGeneration:undefined}));
+  await assert.rejects(service.revokeCapability({...body,userId:'spoof'}));
+});
 
 test("native token AES GCM is randomized, context authenticated, tamper evident and fail closed", () => {
   const previous = process.env.NATIVE_PUSH_ENCRYPTION_KEY;

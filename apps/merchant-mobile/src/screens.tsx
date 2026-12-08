@@ -44,7 +44,7 @@ import {
   Permissions,
   type PermissionCode,
 } from "@saas/permissions";
-import { api, auth, configured, epoch, queries, setScope } from "./client";
+import { api, auth, authActions, configured, epoch, queries } from "./client";
 import { useSession } from "./session";
 import {
   browserTest,
@@ -52,10 +52,21 @@ import {
   secureStorage,
   permitSessionWrites,
 } from "./native";
-import { enablePush, reconcilePush, revokePush } from "./push";
+import {
+  enablePush,
+  reconcilePush,
+  revokePush,
+  disableLocalPush,
+  recoverPendingRevocations,
+  getDevicePreferences,
+  updateDevicePreferences,
+} from "./push";
+import { OperationalAlerts, testAlertSound } from "./alerts";
+import { randomId } from "./runtime";
+import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
 import { App } from "@capacitor/app";
-import { printAgentGateway } from './printing';
+import { printAgentGateway } from "./printing";
 
 const labels: Record<OrderOperationalStatus, string> = {
   pending: "Novos",
@@ -66,6 +77,71 @@ const labels: Record<OrderOperationalStatus, string> = {
   delivered: "Concluídos",
   canceled: "Cancelados",
 };
+const singular: Record<OrderOperationalStatus, string> = {
+  pending: "Novo",
+  accepted: "Aceito",
+  preparing: "Em preparo",
+  ready: "Pronto",
+  dispatched: "Em entrega",
+  delivered: "Concluído",
+  canceled: "Cancelado",
+};
+const sources: Record<string, string> = {
+  storefront: "Cardápio digital",
+  pos: "PDV",
+  manual: "Manual",
+  whatsapp: "WhatsApp",
+  ifood: "iFood",
+  "99food": "99Food",
+  nine9food: "99Food",
+  merchant: "Loja",
+  web: "Cardápio digital",
+};
+const payments: Record<string, string> = {
+  pix: "Pix",
+  cash: "Dinheiro",
+  credit_card: "Cartão de crédito",
+  debit_card: "Cartão de débito",
+  card: "Cartão",
+  online: "Pagamento online",
+  voucher: "Vale",
+  meal_voucher: "Vale-refeição",
+  food_voucher: "Vale-alimentação",
+  other: "Outro",
+  pending: "Pendente",
+  paid: "Pago",
+  approved: "Aprovado",
+  authorized: "Autorizado",
+  refunded: "Estornado",
+  failed: "Falhou",
+  canceled: "Cancelado",
+  unpaid: "Não pago",
+};
+const printStatuses: Record<string, string> = {
+  pending: "Na fila",
+  processing: "Imprimindo",
+  completed: "Concluído",
+  failed: "Falha",
+  canceled: "Cancelado",
+  uncertain: "Resultado incerto",
+};
+const translated = (
+  value: string | null | undefined,
+  map: Record<string, string>,
+) => (value ? map[value] || "Não informado" : "Não informado");
+function useOnline() {
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const changed = () => setOnline(navigator.onLine);
+    window.addEventListener("online", changed);
+    window.addEventListener("offline", changed);
+    return () => {
+      window.removeEventListener("online", changed);
+      window.removeEventListener("offline", changed);
+    };
+  }, []);
+  return online;
+}
 const actions: Partial<Record<OrderOperationalStatus, string>> = {
   accepted: "Aceitar pedido",
   preparing: "Iniciar preparo",
@@ -149,8 +225,11 @@ export function MobileApp() {
       setOnline(navigator.onLine);
       if (navigator.onLine) {
         setReconnecting(true);
-        void queries.invalidateQueries().finally(() => { if (active) setReconnecting(false); });
+        void queries.invalidateQueries().finally(() => {
+          if (active) setReconnecting(false);
+        });
         if (scope) void reconcilePush(scope).catch(() => undefined);
+        void recoverPendingRevocations();
       }
     };
     window.addEventListener("online", changed);
@@ -183,9 +262,11 @@ export function MobileApp() {
             if (e.tapped) navigate("/alerts");
           });
         });
-    const rotated = browserTest ? null : Native.addListener("pushTokenRotated", () => {
-      if (scope) void reconcilePush(scope).catch(() => undefined);
-    });
+    const rotated = browserTest
+      ? null
+      : Native.addListener("pushTokenRotated", () => {
+          if (scope) void reconcilePush(scope).catch(() => undefined);
+        });
     return () => {
       active = false;
       window.removeEventListener("online", changed);
@@ -201,7 +282,9 @@ export function MobileApp() {
       <div className="welcome">
         <span className="brand-mark">P</span>
         <h1>PedeHub Gestor</h1>
-        <Message>Validando sessão segura…</Message>
+        <Message error={Boolean(error)}>
+          {error || "Validando sessão segura…"}
+        </Message>
       </div>
     );
   if (!session) return <Login />;
@@ -221,13 +304,18 @@ export function MobileApp() {
           <UserRound size={22} />
         </NavLink>
       </header>
+      <OperationalAlerts
+        key={`${session.user.id}:${scope.tenantId}:${scope.storeId}`}
+      />
       {!online && (
         <Message>
           <WifiOff size={18} />
           Sem conexão. As ações serão liberadas ao reconectar.
         </Message>
       )}
-      {online && reconnecting && <Message>Reconectando… Atualizando a operação com o servidor.</Message>}
+      {online && reconnecting && (
+        <Message>Reconectando… Atualizando a operação com o servidor.</Message>
+      )}
       {error && <Message error>{error}</Message>}
       <main key={`${scope.tenantId}:${scope.storeId}`}>
         <Routes>
@@ -272,11 +360,14 @@ function Login() {
       if (!configured)
         throw new Error("Chave pública Supabase não configurada.");
       permitSessionWrites(true);
-      const r = reset
-        ? await auth.auth.resetPasswordForEmail(email, {
-            redirectTo: "https://pedehub.vercel.app/mobile/auth/callback",
-          })
-        : await auth.auth.signInWithPassword({ email, password });
+      const r = await authActions.run(async () => {
+        permitSessionWrites(true);
+        return reset
+          ? await auth.auth.resetPasswordForEmail(email, {
+              redirectTo: "https://pedehub.vercel.app/mobile/auth/callback",
+            })
+          : await auth.auth.signInWithPassword({ email, password });
+      });
       if (r.error) throw r.error;
       if (reset)
         setMessage("Se a conta existir, enviaremos instruções para o e-mail.");
@@ -359,14 +450,16 @@ function PasswordRecovery() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void auth.auth.updateUser({ password }).then(({ error }) => {
-            setMessage(
-              error
-                ? "Não foi possível atualizar a senha."
-                : "Senha atualizada.",
-            );
-            if (!error) window.location.hash = "/";
-          });
+          void authActions
+            .run(() => auth.auth.updateUser({ password }))
+            .then(({ error }) => {
+              setMessage(
+                error
+                  ? "Não foi possível atualizar a senha."
+                  : "Senha atualizada.",
+              );
+              if (!error) window.location.hash = "/";
+            });
         }}
       >
         <label>
@@ -387,6 +480,7 @@ function PasswordRecovery() {
   );
 }
 function ContextPicker() {
+  const online = useOnline();
   const { memberships, error, select, logout, reload } = useSession();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -402,11 +496,14 @@ function ContextPicker() {
           {m.stores.map((s) => (
             <button
               className="store-option"
-              disabled={busy}
+              disabled={busy || !online}
               key={s.storeId}
               onClick={() => {
                 setBusy(true);
-                void select(m, s.storeId).then(() => navigate('/')).finally(() => setBusy(false));
+                void select(m, s.storeId)
+                  .then(() => navigate("/"))
+                  .catch(() => undefined)
+                  .finally(() => setBusy(false));
               }}
             >
               <Store />
@@ -446,6 +543,7 @@ function PageTitle({
   );
 }
 function Dashboard() {
+  const online = useOnline();
   const { scope } = useSession();
   const can = useCan();
   const orders = useResource<{ items: Order[]; total: number }>(
@@ -509,10 +607,7 @@ function Dashboard() {
         </div>
         <Store size={40} />
         {can(Permissions.STORE_SETTINGS_MANAGE) && operating.data && (
-          <button
-            disabled={!navigator.onLine}
-            onClick={() => void changeStore()}
-          >
+          <button disabled={!online} onClick={() => void changeStore()}>
             {operating.data.status === "open" ? "Fechar loja" : "Abrir loja"}
           </button>
         )}
@@ -597,7 +692,7 @@ function OrderCard({ order: o }: { order: Order }) {
       <div className="card-bottom">
         <span>
           {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"} ·{" "}
-          {o.external_provider || o.source || "Cardápio"}
+          {translated(o.external_provider || o.source, sources)}
         </span>
         <strong>{money(o.total_cents)}</strong>
       </div>
@@ -729,6 +824,7 @@ function Orders() {
   );
 }
 function OrderDetail() {
+  const online = useOnline();
   const { id } = useParams();
   const can = useCan();
   const q = useResource<Order>(
@@ -743,13 +839,22 @@ function OrderDetail() {
     [reason, setReason] = useState(""),
     [cancel, setCancel] = useState(false);
   const o = q.data;
+  const [notice, setNotice] = useState("");
   async function mutate(path: string, body: unknown, method = "PATCH") {
+    if (!navigator.onLine || busy) return;
     setBusy(true);
     setError("");
+    setNotice("");
     const captured = epoch.generation;
     try {
-      await api(path, { method, body });
+      const result = await api<{ replayed?: boolean }>(path, { method, body });
       epoch.assert(captured);
+      if (path.startsWith("/printing/"))
+        setNotice(
+          result.replayed
+            ? "Este pedido já tem trabalho de impressão. Consulte a fila para acompanhar, tentar novamente ou reimprimir."
+            : "Impressão solicitada. Acompanhe na fila do Print Agent.",
+        );
       setCancel(false);
     } catch (e) {
       if (captured === epoch.generation)
@@ -791,15 +896,113 @@ function OrderDetail() {
       <DataState query={q}>
         {o && (
           <>
+            <section className="panel order-actions" id="order-actions">
+              <h2>Ações do pedido</h2>
+              {error && <Message error>{error}</Message>}
+              {notice && <Message>{notice}</Message>}
+              <div className="actions">
+                {next &&
+                  can(Permissions.ORDERS_UPDATE_STATUS) &&
+                  (!o.assigned_driver_id ||
+                    !["dispatched", "delivered"].includes(next) ||
+                    (can(Permissions.DELIVERIES_VIEW) &&
+                      (can(Permissions.DELIVERIES_DISPATCH) ||
+                        can(Permissions.DELIVERIES_COMPLETE)))) && (
+                    <button
+                      className="primary"
+                      disabled={
+                        busy ||
+                        !online ||
+                        (next === "dispatched" &&
+                          resolveOrderDeliveryOwnership(o) === "unknown")
+                      }
+                      onClick={() =>
+                        void mutate(
+                          o.assigned_driver_id &&
+                            o.fulfillment_type === "delivery" &&
+                            ["dispatched", "delivered"].includes(next)
+                            ? `/deliveries/orders/${id}/status`
+                            : `/orders/${id}/status`,
+                          {
+                            expectedStatus: o.operational_status,
+                            nextStatus: next,
+                          },
+                        )
+                      }
+                    >
+                      {actions[next]}
+                    </button>
+                  )}
+                {can(Permissions.ORDERS_CANCEL) &&
+                  isValidOrderTransition(
+                    o.operational_status,
+                    "canceled",
+                    o.fulfillment_type,
+                  ) && (
+                    <button
+                      disabled={busy || !online}
+                      onClick={() => setCancel(!cancel)}
+                    >
+                      Cancelar pedido
+                    </button>
+                  )}
+                {can(Permissions.PRINTING_PRINT) && (
+                  <button
+                    disabled={busy || !online}
+                    onClick={() =>
+                      void mutate(
+                        `/printing/orders/${id}/enqueue`,
+                        { idempotencyKey: `mobile-order-${id}` },
+                        "POST",
+                      )
+                    }
+                  >
+                    <Printer size={18} />
+                    Imprimir via Print Agent
+                  </button>
+                )}
+              </div>
+              {can(Permissions.PRINTING_VIEW) && (
+                <NavLink className="text-button" to="/printing">
+                  Acompanhar fila de impressão
+                </NavLink>
+              )}
+              {cancel && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void mutate(`/orders/${id}/cancel`, {
+                      expectedStatus: o.operational_status,
+                      nextStatus: "canceled",
+                      reason,
+                    });
+                  }}
+                >
+                  <label>
+                    Motivo do cancelamento
+                    <textarea
+                      minLength={3}
+                      maxLength={500}
+                      required
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                    />
+                  </label>
+                  <button disabled={busy || !online}>
+                    Confirmar cancelamento
+                  </button>
+                </form>
+              )}
+            </section>
             <section className="panel">
               <div className="card-top">
                 <h2>{o.customer_name}</h2>
-                <span className="badge">{labels[o.operational_status]}</span>
+                <span className="badge">{singular[o.operational_status]}</span>
               </div>
               <p>{o.customer_phone}</p>
               <p>
                 {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"} ·{" "}
-                {o.external_provider || o.source}
+                {translated(o.external_provider || o.source, sources)}
               </p>
               <p>{new Date(o.created_at).toLocaleString("pt-BR")}</p>
             </section>
@@ -874,7 +1077,7 @@ function OrderDetail() {
                 resolveOrderDeliveryOwnership(o) === "unknown" && (
                   <div className="actions">
                     <button
-                      disabled={busy}
+                      disabled={busy || !online}
                       onClick={() =>
                         void mutate(`/orders/${id}/delivery-ownership`, {
                           deliveryOwnership: "merchant",
@@ -884,7 +1087,7 @@ function OrderDetail() {
                       Definir entrega própria
                     </button>
                     <button
-                      disabled={busy}
+                      disabled={busy || !online}
                       onClick={() =>
                         void mutate(`/orders/${id}/delivery-ownership`, {
                           deliveryOwnership: "marketplace",
@@ -910,7 +1113,7 @@ function OrderDetail() {
                     ))}
                   </select>
                   <button
-                    disabled={!driver || busy}
+                    disabled={!driver || busy || !online}
                     onClick={() =>
                       void mutate(
                         `/deliveries/orders/${id}/assign`,
@@ -930,8 +1133,11 @@ function OrderDetail() {
             <section className="panel">
               <h2>Pagamento</h2>
               <p>
-                {o.payment_method} ·{" "}
-                {o.external_payment_status || o.payment_status}
+                {translated(o.payment_method, payments)} ·{" "}
+                {translated(
+                  o.external_payment_status || o.payment_status,
+                  payments,
+                )}
               </p>
               <dl>
                 {[
@@ -952,101 +1158,16 @@ function OrderDetail() {
                 )}
               </dl>
             </section>
-            {error && <Message error>{error}</Message>}
-            <section className="panel">
-              <h2>Ações do pedido</h2>
-              <div className="actions">
-                {next &&
-                  can(Permissions.ORDERS_UPDATE_STATUS) &&
-                  (!o.assigned_driver_id ||
-                    !["dispatched", "delivered"].includes(next) ||
-                    (can(Permissions.DELIVERIES_VIEW) &&
-                      (can(Permissions.DELIVERIES_DISPATCH) ||
-                        can(Permissions.DELIVERIES_COMPLETE)))) && (
-                    <button
-                      className="primary"
-                      disabled={
-                        busy ||
-                        !navigator.onLine ||
-                        (next === "dispatched" &&
-                          resolveOrderDeliveryOwnership(o) === "unknown")
-                      }
-                      onClick={() =>
-                        void mutate(
-                          o.assigned_driver_id &&
-                            o.fulfillment_type === "delivery" &&
-                            ["dispatched", "delivered"].includes(next)
-                            ? `/deliveries/orders/${id}/status`
-                            : `/orders/${id}/status`,
-                          {
-                            expectedStatus: o.operational_status,
-                            nextStatus: next,
-                          },
-                        )
-                      }
-                    >
-                      {actions[next]}
-                    </button>
-                  )}
-                {can(Permissions.ORDERS_CANCEL) &&
-                  isValidOrderTransition(
-                    o.operational_status,
-                    "canceled",
-                    o.fulfillment_type,
-                  ) && (
-                    <button
-                      disabled={busy || !navigator.onLine}
-                      onClick={() => setCancel(!cancel)}
-                    >
-                      Cancelar pedido
-                    </button>
-                  )}
-                {can(Permissions.PRINTING_PRINT) && (
-                  <button
-                    disabled={busy || !navigator.onLine}
-                    onClick={() =>
-                      void mutate(
-                        `/printing/orders/${id}/enqueue`,
-                        { idempotencyKey: `mobile-order-${id}` },
-                        "POST",
-                      )
-                    }
-                  >
-                    <Printer size={18} />
-                    Imprimir via Print Agent
-                  </button>
-                )}
-              </div>
-              {cancel && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void mutate(`/orders/${id}/cancel`, {
-                      expectedStatus: o.operational_status,
-                      nextStatus: "canceled",
-                      reason,
-                    });
-                  }}
-                >
-                  <label>
-                    Motivo do cancelamento
-                    <textarea
-                      minLength={3}
-                      maxLength={500}
-                      required
-                      value={reason}
-                      onChange={(e) => setReason(e.target.value)}
-                    />
-                  </label>
-                  <button disabled={busy}>Confirmar cancelamento</button>
-                </form>
-              )}
-            </section>
             <section className="panel">
               <h2>Histórico</h2>
+              {!o.order_status_history?.length && (
+                <p className="muted">
+                  Nenhuma alteração de situação registrada.
+                </p>
+              )}
               {o.order_status_history?.map((h) => (
                 <p key={h.id}>
-                  {labels[h.new_status]} ·{" "}
+                  {singular[h.new_status]} ·{" "}
                   {new Date(h.created_at).toLocaleString("pt-BR")}
                   {h.reason && ` · ${h.reason}`}
                 </p>
@@ -1059,6 +1180,7 @@ function OrderDetail() {
   );
 }
 function Alerts() {
+  const online = useOnline();
   const q = useResource<OperationalNotificationsFeedResponse>(
     "notifications",
     "/notifications?limit=50",
@@ -1077,7 +1199,10 @@ function Alerts() {
   return (
     <>
       <PageTitle title="Alertas" subtitle="CENTRAL DE NOTIFICAÇÕES">
-        <button onClick={() => void mark("/notifications/read-all")}>
+        <button
+          disabled={!online}
+          onClick={() => void mark("/notifications/read-all")}
+        >
           Ler todos
         </button>
       </PageTitle>
@@ -1100,6 +1225,7 @@ function Alerts() {
               )}
               {!n.isRead && (
                 <button
+                  disabled={!online}
                   onClick={() => void mark(`/notifications/${n.id}/read`)}
                 >
                   Marcar lido
@@ -1107,6 +1233,7 @@ function Alerts() {
               )}
               {n.requiresAcknowledgment && n.operationalState === "active" && (
                 <button
+                  disabled={!online}
                   onClick={() =>
                     void mark(`/notifications/${n.id}/acknowledge`)
                   }
@@ -1122,7 +1249,8 @@ function Alerts() {
   );
 }
 function Account() {
-  const { scope, session, logout } = useSession();
+  const { scope, session, logout, chooseContext } = useSession();
+  const online = useOnline();
   const [theme, setTheme] = useState(
       localStorage.getItem("pedehub-theme") || "auto",
     ),
@@ -1130,25 +1258,70 @@ function Account() {
     [vibration, setVibration] = useState(true),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
+  const [alertsEnabled, setAlertsEnabled] = useState(false);
   const prefs = useResource<UserOperationalAlertPreferences>(
     "preferences",
     "/notifications/preferences",
   );
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () =>
-      document.documentElement.classList.toggle(
-        "dark",
-        theme === "dark" || (theme === "auto" && media.matches),
-      );
+    const apply = () => applyTheme(theme);
     apply();
     media.addEventListener("change", apply);
     localStorage.setItem("pedehub-theme", theme);
     return () => media.removeEventListener("change", apply);
   }, [theme]);
   useEffect(() => {
-    if (prefs.data) setSound(prefs.data.soundEnabled);
-  }, [prefs.data]);
+    let active = true;
+    void getDevicePreferences(session!.user.id)
+      .then((p) => {
+        if (active) {
+          setSound(p.sound);
+          setVibration(p.vibration);
+          setAlertsEnabled(p.alertsEnabled);
+        }
+      })
+      .catch(() => setMessage("Armazenamento seguro indisponível."));
+    return () => {
+      active = false;
+    };
+  }, [session?.user.id]);
+  const saveAlerts = async () => {
+    setBusy(true);
+    try {
+      await api("/notifications/preferences", {
+        method: "PUT",
+        body: { soundEnabled: sound },
+      });
+      await updateDevicePreferences(session!.user.id, {
+        alertsEnabled,
+        sound,
+        vibration,
+      });
+      await prefs.refetch();
+      await reconcilePush(scope!).catch(() => undefined);
+      setMessage("Preferências salvas neste aparelho.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Não foi possível salvar.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveServerPreference = async (body: Record<string, unknown>) => {
+    try {
+      await api("/notifications/preferences", { method: "PUT", body });
+      await prefs.refetch();
+      await queries.invalidateQueries({
+        queryKey: [scope!.tenantId, scope!.storeId, "operational-alert-feed"],
+      });
+    } catch (e) {
+      setMessage(
+        e instanceof Error
+          ? e.message
+          : "Não foi possível salvar a preferência.",
+      );
+    }
+  };
   const push = async (enable: boolean) => {
     setBusy(true);
     try {
@@ -1157,10 +1330,12 @@ function Account() {
           method: "PUT",
           body: { soundEnabled: sound },
         });
-        await enablePush(scope, sound, vibration);
+        await enablePush(scope, sound, vibration, true, session!.user.id);
         setMessage("Notificações ativadas para esta unidade.");
       } else {
-        await revokePush();
+        await disableLocalPush();
+        await revokePush(true, session!.user.id);
+        window.dispatchEvent(new Event("device-preferences-changed"));
         setMessage("Notificações desativadas neste aparelho.");
       }
     } catch (e) {
@@ -1180,8 +1355,7 @@ function Account() {
         <p className="muted">Papel: {scope?.role}</p>
         <button
           onClick={() => {
-            setScope();
-            window.dispatchEvent(new Event("context-invalid"));
+            void chooseContext();
           }}
         >
           Trocar empresa ou unidade
@@ -1211,6 +1385,14 @@ function Account() {
         <label className="checkbox">
           <input
             type="checkbox"
+            checked={alertsEnabled}
+            onChange={(e) => setAlertsEnabled(e.target.checked)}
+          />
+          Alertas enquanto o aplicativo está aberto
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
             checked={sound}
             onChange={(e) => setSound(e.target.checked)}
           />
@@ -1225,11 +1407,70 @@ function Account() {
           Vibração
         </label>
         <div className="actions">
-          <button disabled={busy} onClick={() => void push(true)}>
+          <button disabled={busy || !online} onClick={() => void saveAlerts()}>
+            Salvar alertas
+          </button>
+          <button onClick={() => testAlertSound(prefs.data?.soundVolume)}>
+            Testar som
+          </button>
+          <button disabled={busy || !online} onClick={() => void push(true)}>
             Ativar notificações
           </button>
           <button disabled={busy} onClick={() => void push(false)}>
             Desativar notificações
+          </button>
+        </div>
+        <label>
+          Volume do alerta
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.1"
+            value={prefs.data?.soundVolume ?? 0.8}
+            disabled={!online}
+            onChange={(e) =>
+              void saveServerPreference({ soundVolume: Number(e.target.value) })
+            }
+          />
+        </label>
+        {(
+          [
+            ["newOrderSoundEnabled", "Novos pedidos"],
+            ["orderCanceledSoundEnabled", "Cancelamentos"],
+            ["orderReadySoundEnabled", "Pedidos prontos"],
+            ["courierArrivedSoundEnabled", "Chegada de entregador"],
+            ["integrationDegradedSoundEnabled", "Integrações"],
+          ] as const
+        ).map(([key, label]) => (
+          <label className="checkbox" key={key}>
+            <input
+              type="checkbox"
+              checked={prefs.data?.[key] ?? true}
+              disabled={!online}
+              onChange={(e) =>
+                void saveServerPreference({ [key]: e.target.checked })
+              }
+            />
+            {label}
+          </label>
+        ))}
+        <div className="actions">
+          <button
+            disabled={!online}
+            onClick={() =>
+              void saveServerPreference({
+                snoozedUntil: new Date(Date.now() + 15 * 60_000).toISOString(),
+              })
+            }
+          >
+            Silenciar por 15 minutos
+          </button>
+          <button
+            disabled={!online}
+            onClick={() => void saveServerPreference({ snoozedUntil: null })}
+          >
+            Retomar alertas
           </button>
         </div>
         {message && <Message>{message}</Message>}
@@ -1247,6 +1488,7 @@ function Account() {
   );
 }
 function Printing() {
+  const online = useOnline();
   const can = useCan();
   const q = useResource<{ items: PrintJobSummary[] }>(
     "printing",
@@ -1261,12 +1503,14 @@ function Printing() {
     if (busy) return;
     setBusy(true);
     const generation = epoch.generation;
-    const intent = intents.current.get(job.id) ?? crypto.randomUUID();
+    const intent = intents.current.get(job.id) ?? randomId();
     intents.current.set(job.id, intent);
     try {
-      if (kind === 'reprint') await printAgentGateway.reprint(job.id, {
-        reason: 'Reimpressão solicitada no gestor Android', idempotencyKey: intent,
-      });
+      if (kind === "reprint")
+        await printAgentGateway.reprint(job.id, {
+          reason: "Reimpressão solicitada no gestor Android",
+          idempotencyKey: intent,
+        });
       else await printAgentGateway.retry(job.id);
       intents.current.delete(job.id);
       await q.refetch();
@@ -1288,21 +1532,22 @@ function Printing() {
           <article className="panel" key={j.id}>
             <h2>{j.documentType || "Documento"}</h2>
             <p>
-              {j.status} · {new Date(j.createdAt).toLocaleString("pt-BR")}
+              {translated(j.status, printStatuses)} ·{" "}
+              {new Date(j.createdAt).toLocaleString("pt-BR")}
             </p>
             {j.lastErrorCode && <p>{j.lastErrorCode}</p>}
             {can(Permissions.PRINTING_PRINT) && (
               <div className="actions">
                 {["failed", "uncertain"].includes(j.status) && (
                   <button
-                    disabled={busy || !navigator.onLine}
+                    disabled={busy || !online}
                     onClick={() => void action(j, "retry")}
                   >
                     Tentar novamente
                   </button>
                 )}
                 <button
-                  disabled={busy || !navigator.onLine}
+                  disabled={busy || !online}
                   onClick={() => {
                     if (
                       window.confirm(

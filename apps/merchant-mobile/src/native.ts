@@ -5,6 +5,16 @@ export const Native = registerPlugin<{
   set(options: { key: string; value: string }): Promise<void>;
   remove(options: { key: string }): Promise<void>;
   clear(): Promise<void>;
+  configureAlerts(options: {
+    contextKey: string;
+    enabled: boolean;
+    revision: number;
+  }): Promise<void>;
+  claimEvent(options: {
+    contextKey: string;
+    eventId: string;
+  }): Promise<{ claimed: boolean }>;
+  theme(options: { dark: boolean }): Promise<void>;
   pushEnable(): Promise<{ token: string }>;
   pushRefresh(): Promise<{ token: string }>;
   pushDisable(): Promise<void>;
@@ -12,6 +22,7 @@ export const Native = registerPlugin<{
     installationId: string;
     generation: number;
     enabled: boolean;
+    revision: number;
   }): Promise<void>;
   addListener(
     event: "pushEvent",
@@ -22,7 +33,10 @@ export const Native = registerPlugin<{
       tapped?: boolean;
     }) => void,
   ): Promise<{ remove(): Promise<void> }>;
-  addListener(event: "pushTokenRotated", callback: () => void): Promise<{ remove(): Promise<void> }>;
+  addListener(
+    event: "pushTokenRotated",
+    callback: () => void,
+  ): Promise<{ remove(): Promise<void> }>;
 }>("PedeHubSecure");
 
 const volatile = new Map<string, string>();

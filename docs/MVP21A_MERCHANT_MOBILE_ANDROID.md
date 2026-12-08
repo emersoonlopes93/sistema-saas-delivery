@@ -11,11 +11,11 @@ Worktree isolado: `C:\Projetos\Sistema-SaaS-MVP21A`; alterações paralelas no d
 | Verificação | Resultado |
 | --- | --- |
 | Instalação frozen-lockfile e build de todo o monorepo | Aprovados, exit 0; build mobile final também aprovado |
-| `pnpm.cmd test` | **670 aprovados**, zero falhas: utils 8, contracts 116, permissions 13, mobile 4, Print Agent 10, API 481 e scripts raiz 38 |
-| PostgreSQL 17.11 descartável Docker | **61 migrations aplicadas localmente, 60 verificações aprovadas**, incluindo isolamento, grants/RLS, CAS, concorrência, lease, TTL, sessão e plataforma |
+| `pnpm.cmd test` | **679 aprovados**, zero falhas: utils 8, contracts 116, permissions 13, mobile 10, Print Agent 10, API 484 e scripts raiz 38 |
+| PostgreSQL 17.11 descartável Docker | **61 migrations aplicadas localmente, 79 verificações aprovadas**, incluindo isolamento, grants/RLS, CAS, registro idêntico com entrega pendente, capability, concorrência web/mobile de impressão, lease, TTL, sessão e plataforma |
 | Playwright mobile | Aprovado com HTTP sintético: owner/cozinha, comum/combo/pizza, refresh 401, resposta perdida, logout offline, impressão simulada, 5 viewports, 3 capturas |
 | E2E MVP-17 e helpers MVP-17.2/MVP-17.3 | **Aprovado** com API/PostgreSQL reais locais; pedidos 2, itens atribuídos 2; assertions e verificações SQL preservadas |
-| Vite, Capacitor sync, Gradle APK e pacote AndroidTest | Aprovados, exit 0; três testes de Keystore/backup compilados |
+| Vite, Capacitor sync, Gradle APK e pacote AndroidTest | Aprovados, exit 0; quatro testes de Keystore/backup/deduplicação compilados |
 | Android lint | **0 erros, 17 avisos**; detectores mantidos, somente saída SARIF desativada pelo defeito do reporter |
 | Inspeção de APK/manifesto/permissões/assets/assinatura | Aprovada: assets locais, HTTPS, allowlist exata, sem chaves privadas/service_role e sem permissões Bluetooth/localização |
 | Android emulado/físico | **Não executado/aprovado**: AVD API 37 permaneceu offline em duas tentativas; sem aparelho disponível |
@@ -24,11 +24,11 @@ Worktree isolado: `C:\Projetos\Sistema-SaaS-MVP21A`; alterações paralelas no d
 
 APK: `C:\Projetos\Sistema-SaaS-MVP21A\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk`.
 
-- Tamanho: **6.863.377 bytes**; versão **0.1.0-dev**, versionCode **1**; package **com.pedehub.gestor.dev**; minSdk **26**, target **37**.
-- SHA-256: `778d02c0e18190e646812ba98437d86d51ca26caf5a73ec6d5f568e5faf8eb7f`.
+- Tamanho: **6.863.540 bytes**; versão **0.1.0-dev**, versionCode **1**; package **com.pedehub.gestor.dev**; minSdk **26**, target **37**.
+- SHA-256: `2db1b4facd5a5174b640c14922e721ffdd76bd02e896ef0b9024c961ff7c7594`.
 - Assinatura: **Android Debug, RSA 2048, APK Signature Scheme v2**, somente homologação/desenvolvimento. Certificado SHA-256: `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f`.
 - Configuração pública DEV fornecida pelo proprietário incluída; **FCM não configurado** (sem google-services.json).
-- Migration local SHA-256: `b899f5779a91b1d574fc91f2241c80a06e336b3e977a699422996497211e1aa7`; hash do arquivo igual ao blob canônico Git. **Não aplicada remotamente**.
+- Migration local SHA-256: `566de777003e33e716148fa2c7f2efed557e8031450eaea1f37add72c0469de7`; hash do arquivo igual ao blob canônico Git. **Não aplicada remotamente**.
 
 Capturas sintéticas: [celular/início](evidence/mvp21a/phone-dashboard.png), [celular/detalhes](evidence/mvp21a/phone-order.png), [tablet/Kanban escuro](evidence/mvp21a/tablet-orders-dark.png). O registro JSON inclui arquivos alterados, dependências/versões, resultados e pendências. Commit/árvore finais, Draft PR e CI são informados no handoff; não há auto-merge.
 
@@ -62,6 +62,7 @@ Novos:
 | `POST /notifications/native/devices/reconcile` | Contexto operacional autorizado + capability da instalação; retorna somente geração, inclusive após resposta perdida em troca de conta |
 | `POST /notifications/native/devices` | Zod estrito, consentimento literal true, sessão validada, contexto autoritativo e CAS de geração |
 | `POST /notifications/native/devices/revoke-current` | JWT validado por getUser; próprio usuário + instalação + capability + geração; funciona mesmo após perda de membership/entitlements |
+| `POST /notifications/native/devices/revoke-capability` | Sem JWT: capability de 256 bits + instalação + geração exata, validadas pela RPC; somente revoga e retorna booleano. Limite de 30/min/IP, sem acesso comercial |
 
 Não foi criado PATCH nem DELETE genérico: novo registro com geração esperada altera token/preferências/contexto; a revogação explícita atende o dispositivo atual. A interface não oferece ações que exigem privilégios ausentes; respostas 403 específicas continuam sendo apresentadas como negação da ação, sem expulsar indiscriminadamente o operador.
 
@@ -73,21 +74,25 @@ Refresh é single-flight. Cada mudança de sessão/contexto incrementa uma gera�
 
 `AuthGuard` verifica `is_web_push_session_active` em todas as requisições marcadas como mobile: sessão do JWT previamente validado, auth.sessions, not_after, banimento/exclusão e refresh tokens revogados, conforme a fundação existente. Rejeita platform_users ativos e mantém `is_operational_user_eligible`, TenantGuard, StoreGuard, PermissionsGuard e EntitlementsGuard. `session_revoked_after` da baseline pertence às identidades consumer/plataforma; elas não são identidades válidas para o aplicativo. Nenhuma membership artificial é criada.
 
-Logout desabilita o vínculo nativo, remove UI/cache e credenciais cifradas sem aguardar a rede. Escritas tardias do SDK no storage de sessão ficam bloqueadas até novo login explícito. Revogação do dispositivo é best effort com credencial apenas em memória; falha offline retém exclusivamente a capability cifrada da instalação, nunca JWT/refresh token nem pedidos. Token FCM é removido no SDK e a instalação local fica desabilitada. O servidor pode continuar considerando um vínculo ativo enquanto offline; um push já aceito pelo provedor não pode ser recolhido. O serviço nativo recusa exibição quando o binding local está desabilitado.
+Logout invalida UI/cache/contexto e inicia remoção das credenciais cifradas antes de aguardar qualquer rede. Refresh, limpeza do SDK, login e troca PKCE usam uma fila de autenticação; a tela de login só é liberada depois da limpeza, e falha do vault bloqueia novo login. Listeners usam a sessão atual e respostas antigas são cercadas por geração. A revogação mantém apenas capabilities cifradas da instalação/geração e tentativas ambíguas, nunca JWT/refresh token nem pedidos. Resposta perdida da revogação é idempotente; `revoked=false` continua pendente. A recuperação roda na inicialização, foreground e reconexão, inclusive deslogado. Não há exclusão assíncrona de token Firebase: ela poderia apagar o token de um novo registro. O binding local é desabilitado imediatamente, tem fencing de revisão nativa e bloqueio em memória mesmo diante de falha de escrita; mensagens já aceitas pelo provedor não podem ser recolhidas.
+
+A última escolha guarda apenas IDs cifrados de usuário/empresa/unidade. A inicialização carrega memberships atuais e valida a unidade pela API antes de restaurá-la. Reescolher a mesma unidade preserva consentimento/binding; troca real revoga a geração anterior e registra a nova. Preferências cifradas pertencem ao usuário: outra conta começa sem consentimento e sem herdar som/vibração. Nenhum nome, telefone, endereço ou pedido é persistido.
 
 Pedidos ativos e alertas usam polling nominal de 5 s apenas em foreground, com backoff até 30 s, cancelamento, reconciliação ao voltar ao foreground e recuperar conectividade. Push invalida consultas e nunca fornece conteúdo comercial. Não há realtime direto em tabelas, WebSocket ou fila offline de mutações.
 
 Recuperação de senha: e-mail Supabase com PKCE e callback exato `https://pedehub.vercel.app/mobile/auth/callback`; o aplicativo rejeita fragmentos, host/path externos e URLs sem authorization code. O verifier permanece cifrado. Abertura confiável do callback exige publicar `/.well-known/assetlinks.json` com package ID e fingerprint da assinatura aprovada, além de cadastrar o redirect no Auth, em gate separado. Não publicar custom-scheme inseguro como substituto. O fluxo conectado de recuperação permanece pendente dessa configuração externa autorizada.
 
+`App.getLaunchUrl()` cobre inicialização a frio e `appUrlOpen` cobre aplicativo aberto. Ambos passam pelo mesmo consumidor de código único, inclusive em StrictMode; código já entregue não é trocado novamente. Exemplos preparados, **não publicados**: [assetlinks DEV](evidence/mvp21a/assetlinks.dev.example.json) e [fallback do callback](evidence/mvp21a/auth-callback.example.html). A publicação requer conferir a assinatura efetiva, servir JSON HTTPS sem redirect em `/.well-known/assetlinks.json`, servir callback com `Referrer-Policy: no-referrer` e `Cache-Control: no-store`, sem analytics/log de query, e cadastrar somente o redirect exato no Supabase Auth. Validar em aparelho: `adb shell pm verify-app-links --re-verify com.pedehub.gestor.dev`, `adb shell pm get-app-links com.pedehub.gestor.dev` e abrir URL de teste com `adb shell am start -W -a android.intent.action.VIEW -d 'https://pedehub.vercel.app/mobile/auth/callback?code=CODIGO_DE_TESTE'`; repetir com app aberto e encerrado. Códigos reais nunca entram em comandos/logs/documentação.
+
 ## Migration e transporte FCM
 
-Migration aditiva: `supabase/migrations/20261208074811_mvp21a_native_push_devices.sql`, criada com Supabase CLI. Não modifica migrations históricas. Aplicação remota proibida nesta missão.
+Migration local `supabase/migrations/20261208074811_mvp21a_native_push_devices.sql`, criada com Supabase CLI: adiciona estruturas/RPCs nativas e ajusta a RPC existente `enqueue_print_job` para deduplicar solicitação inicial. Não modifica migrations históricas. Aplicação remota proibida nesta missão; o gate deve revisar também esse efeito na impressão web.
 
 - `native_push_devices`: uma linha por installation_id, hash de capability da instalação, usuário, sessão validada, tenant/loja, FCM token cifrado, hash SHA-256 para unicidade, geração, consentimento ativo, categorias/som/vibração e timestamps.
 - `native_push_deliveries`: unicidade `(notification_id,device_id,generation)`, estado, tentativas (máximo 5), TTL, próximo retry, lease_token/lease_until e código de resultado sanitizado.
 - `native_push_enqueue_state`: checkpoint transacional de recuperação. A fonte continua sendo `operational_notifications`.
 
-Todas têm RLS, zero grants para PUBLIC/anon/authenticated e acesso exclusivo ao service_role. RPCs privilegiadas usam `search_path=''`, grants exclusivos e validação transacional. Registro serializado evita concorrência entre token/instalações; exige geração/capability corretas antes de substituir contexto. Replay de uma mesma tentativa aceita retorna o registro sem incrementar geração. Troca efetiva incrementa a geração; logout antigo não revoga registro novo. Tenant e loja têm FK composta. Nenhuma chave de sessão ou JWT é salvo nessas tabelas.
+Todas têm RLS, zero grants para PUBLIC/anon/authenticated e acesso exclusivo ao service_role. RPCs privilegiadas usam `search_path=''`, grants exclusivos e validação transacional. Registro serializado evita concorrência entre token/instalações; exige geração/capability corretas antes de substituir contexto. Registro idêntico com geração atual ou replay da tentativa aceita retorna o mesmo registro, preservando generation, bound_at e updated_at; entregas pendentes continuam válidas. Troca efetiva incrementa a geração; logout antigo não revoga registro novo. Tenant e loja têm FK composta. Nenhuma chave de sessão ou JWT é salvo nessas tabelas.
 
 Tokens FCM usam AES-256-GCM, chave dedicada `NATIVE_PUSH_ENCRYPTION_KEY` e AAD por instalação/purpose. Não reutiliza a mesma chave de integrações/financeiro. Rotação da chave exige procedimento coordenado: desabilitar flags, revogar/distribuir novo registro, preservar backup cifrado necessário à recuperação; não trocar a chave silenciosamente sobre registros ativos.
 
@@ -97,7 +102,9 @@ Antes do envio: prepara OAuth, consulta contexto e política `notification-polic
 
 FCM HTTP v1 recebe exclusivamente dados opacos (`eventId`, `installationId`, `generation`, `channel`), token de destino no envelope de transporte e TTL de 60 s. Sem nome, telefone, endereço, valor, conteúdo do pedido, tracking token ou JWT. Firebase é usado exclusivamente para Messaging; não há Firebase Auth, Firestore ou Analytics.
 
-O FirebaseMessagingService próprio recebe data-only e é o único proprietário da exibição de alertas. O feed em React é silencioso. Geração e instalação precisam coincidir com binding cifrado antes de exibir. Um registro cifrado limitado a 256 identidades de evento deduplica recebimentos entre foreground/background/processo recriado; o NotificationManager usa a mesma identidade como tag. Canais Android combinam som próprio de pedido e vibração. Preferências do sistema Android prevalecem sobre o app.
+O FirebaseMessagingService recebe data-only. Geração e instalação precisam coincidir com binding cifrado antes de exibir. O controlador global `OperationalAlerts` consulta o feed em foreground em qualquer tela, com backoff e pausa no background, mesmo sem Firebase ou flags FCM. A janela inicial ignora histórico; novos eventos geram aviso visual genérico, som sintetizado e vibração conforme consentimento local, preferências/categorias e snooze autoritativos. Conta oferece persistência de som/vibração, volume, categorias, silenciar/retomar e teste de som; políticas de reprodução automática do WebView ainda exigem interação inicial do operador.
+
+Polling e FCM compartilham claim atômico nativo sob DISPLAY_LOCK, com registro cifrado de até 256 IDs autoritativos por contexto usuário/empresa/unidade. O FCM ainda exige geração correspondente; ambos disputam a mesma identidade de evento antes de alertar, evitando som/vibração duplicados. Binding inalterado não cancela NotificationManager nem limpa dedupe. Canais Android combinam som próprio de pedido e vibração; preferências do sistema prevalecem. Revalidação nativa e ciclo de vida reais dependem de homologação em aparelho.
 
 Semântica at-least-once: crash entre persistir dedupe e exibir pode perder um alerta visual (o feed/polling reconcilia), e eventos removidos da janela limitada podem voltar a aparecer se recebidos novamente. Não se promete deduplicação absoluta de alertas já exibidos pelo SO. FCM data-only e alta prioridade estão sujeitos a cotas, bateria/Doze e políticas Google. Não há garantia após force-stop, sem Google Play Services ou bloqueio do sistema. Mudança de token desabilita binding antigo; foreground/reconexão reconcilia token com sessão autenticada e consentimento preexistente, sem novo pedido automático de permissão.
 
@@ -105,9 +112,13 @@ Semântica at-least-once: crash entre persistir dedupe e exibir pode perder um a
 
 Reutiliza PrintingModule e Print Agent Windows. Enqueue normal usa chave estável por pedido para impedir duplicação por duplo toque/resposta perdida; retry utiliza o job existente; reimpressão intencional exige confirmação e nova chave, preservada durante resposta perdida da mesma intenção. Automação continua exclusivamente no backend e segue configuração da impressora, sem enqueue automático no Android. `PRINTING_VIEW` e `PRINTING_PRINT` preservados. A interface `PrintingGateway` e o adapter `printAgentGateway` permitem transportes futuros; não há bibliotecas/permissões Bluetooth.
 
+A migration ainda local ajusta pontualmente `enqueue_print_job`: advisory lock por tenant/loja/pedido/impressora e reutilização do primeiro trabalho não reimpresso do mesmo documento para solicitação manual inicial, mesmo com chaves diferentes web/mobile. Status falho não cria outra impressão inicial: usar retry; segunda via exige reprint. Triggers automáticos mantêm suas chaves e configurações próprias; eventos configurados distintos (aceite/pronto) continuam legítimos. A presença simultânea de web/mobile não cria um novo trigger. Regressões SQL comprovam concorrência inicial, resposta perdida, trigger automático idempotente e segunda via idempotente. Nenhuma mudança no Print Agent.
+
 ## Build e variáveis
 
 Stack fixada no package.json/lockfile: Capacitor 9.1.1, plugins oficiais da linha 9, Vite 8.4.1, React 19.3.1 (mesma versão da baseline para não duplicar os tipos dos componentes), Router 7.18.7 e Query 5.108.6. **O CLI Capacitor 9 exige Node 24+**; o build Android local utiliza Node 26.13.0 e o workflow Android usa Node 26, mantendo a CI geral em Node 22. Wrapper `gradlew` versionado como executável para Linux. Toolchain gerado pelo Capacitor: Java 21+ (local Android Studio JBR 25), Gradle 9.8.2, AGP 9.4.1, minSdk 26 (Android 8), compile/target 37. Firebase BoM 34.12.0 com Messaging somente. Consultas de compatibilidade: [Capacitor Android](https://capacitorjs.com/docs/android), [migração 9](https://capacitorjs.com/docs/updating/9-0), [FCM recebimento](https://firebase.google.com/docs/cloud-messaging/android/receive-messages), [Supabase refresh](https://supabase.com/docs/reference/javascript/auth-startautorefresh).
+
+Android API 26 requer **WebView atualizado, versão 109+**. Vite transpila para Chrome 109, Capacitor valida a versão e abre uma página local de atualização quando necessário. Não se presume compatibilidade com o WebView de fábrica do Android 8. `AbortSignal.any`, `AbortSignal.timeout` e `crypto.randomUUID` foram substituídos por composição de AbortController com limpeza de timers/listeners e UUID seguro com getRandomValues. Testes removem as APIs modernas para verificar as alternativas. Barras nativas acompanham claro/escuro/automático sem plugin adicional. Cabeçalho não se sobrepõe em páginas longas e ações do pedido ficam antes dos itens.
 
 | Variável | Escopo e valor seguro |
 | --- | --- |
@@ -142,7 +153,7 @@ Linux/CI: build Vite, `pnpm --filter @saas/merchant-mobile exec cap sync android
 | Extração de token por backup/Preferences | Keystore AES-GCM, AAD, backup/transferência desativados; dispositivo comprometido/root está fora da garantia |
 | XSS / navegação externa | CSP sem script inline, sem eval/objetos/frames; navegação local Capacitor, sem allowNavigation remoto; HTTPS obrigatório |
 | BOLA / troca de unidade | Guards canônicos, validação transacional, FK composta, generation CAS e resposta tardia descartada |
-| Push para conta/contexto antigo | Sessão e política antes de envio, binding local, geração, revogação e token SDK removido; mensagens já aceitas pelo provedor não são recolhíveis |
+| Push para conta/contexto antigo | Sessão e política antes de envio, binding local, geração e capability de revogação com fencing; mensagens já aceitas pelo provedor não são recolhíveis |
 | Duplicate business mutation | Sem retry automático; CAS comercial existente, reconciliação; impressão idempotente |
 | Lease expirado / worker concorrente | SKIP LOCKED, lease token, geração e conclusão fenced; testes SQL de concorrência |
 | Segredo em APK | Somente publishable/anon pública; credenciais privadas Google exclusivamente no servidor |
@@ -154,7 +165,9 @@ Scripts novos: `scripts/mvp21a-native-push-pg-test.cjs`, `scripts/mvp21a-mobile-
 
 O E2E mobile utiliza fixtures HTTP sintéticas, não é homologação de integração externa. Capturas em `docs/evidence/mvp21a`. Exercita proprietário/cozinha, 401 com refresh, resposta perdida sem retry de mutação, logout offline, detalhes comum/combo/pizza, impressão simulada e cinco viewports. O E2E MVP-17 preserva API/PostgreSQL reais locais e todas as assertions; seis seletores incompatíveis (quatro de produtos e dois de configuração de pizzas nos helpers) foram corrigidos em commit separado para role menuitem com portal.
 
-Testes nativos de `SecureVaultTest.java`: criptografia/recuperação do vault, AAD e backup desativado. O APK de testes foi compilado (`assembleDevDebugAndroidTest`); a execução não foi concluída porque o AVD API 37 permaneceu offline em dois boots, incluindo cold boot sem snapshots com SwiftShader. Nenhum resultado emulado ou físico é declarado como aprovado. Para executar em aparelho/emulador disponível: `./gradlew connectedDevDebugAndroidTest`.
+Regressões da revisão: mesmo contexto preserva preferências; conta diferente não herda consentimento; alerta global funciona fora da tela Alertas sem Firebase e sem replay histórico; formulário de cancelamento já aberto fica bloqueado offline; sessão inválida após novo login usa a referência atual; falha simulada no vault impede outro login. A recuperação de revogação foi exercitada deslogada com fila offline, `revoked=false`, resposta perdida e replay aceito, sem Authorization/JWT. Impressão inicial, retry e segunda via foram testados com respostas perdidas; SQL cobre concorrência real web/mobile. A suíte de autenticação inclui sessões web legítimas, legado sem session_id, bloqueio mobile sem sessão e PlatformAuthGuard independente. Testes de PKCE frio/aberto são do consumidor de callbacks, sem publicação ou validação real do domínio Android.
+
+Testes nativos de `SecureVaultTest.java`: criptografia/recuperação do vault, AAD, backup desativado e claim compartilhado entre polling/FCM com isolamento de contexto. Os quatro testes foram compilados (`assembleDevDebugAndroidTest`); execução pendente. Nesta revisão, `adb devices -l` não encontrou aparelho/emulador online; não foram repetidos os dois boots anteriormente comprovados offline. Nenhum resultado emulado ou físico é declarado como aprovado. Para executar em ambiente disponível: `./gradlew connectedDevDebugAndroidTest`.
 
 Checklist externo pendente, até evidência explícita:
 
@@ -171,3 +184,5 @@ Gates separados: (1) revisão e CI verde para merge; (2) backup lógico com rest
 Ordem recomendada: manter ambas flags nativas false; backup/gate/migration autorizada; publicar API; incluir somente origem `https://localhost` na allowlist CORS e header mobile (sem wildcard) após aprovação; provisionar Firebase dedicado ao ambiente e credentials JSON privado servidor; distribuir APK assinado com configuração pública correta; homologar login/contexto/polling/impressão; App Links/recuperação; habilitar registro e depois worker em autorização específica, com teste de isolamento por loja. Web Push e financeiro permanecem independentes.
 
 Rollback: desabilitar ambas flags nativas, desabilitar binding no app, revogar instalações e tokens, voltar API/APK conhecidos. Manter migration aditiva sem DROP em produção; não apagar fila/dados nem reescrever histórico. Restauração de backup somente em gate separado. Notificações já aceitas podem chegar durante TTL; o payload é genérico e o binding controla exibição.
+
+O ajuste de `enqueue_print_job` não depende das flags FCM. Antes de eventual aplicação remota, o backup deve incluir a definição anterior dessa função. Se for necessário desfazer a semântica de solicitação inicial, restaurar a definição anterior em migration compensatória revisada/autorizada, preservando jobs e auditoria; desligar FCM ou voltar somente a API não desfaz essa RPC.

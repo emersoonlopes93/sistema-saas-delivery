@@ -8,59 +8,59 @@
   "checks": {
     "install": {
       "exitCode": 0,
-      "localLog": "mvp21a-install.log"
+      "localLog": "mvp21a-review-install.log"
     },
     "build": {
       "exitCode": 0,
-      "localLog": "mvp21a-build-final.log"
+      "localLog": "mvp21a-review-build.log"
     },
     "offline": {
       "exitCode": 0,
-      "localLog": "mvp21a-tests-final.log"
+      "localLog": "mvp21a-review-tests.log"
     },
     "mobileBuild": {
       "exitCode": 0,
-      "localLog": "mvp21a-mobile-build.log"
+      "localLog": "mvp21a-review-mobile-build.log"
     },
     "capacitorSync": {
       "exitCode": 0,
-      "localLog": "mvp21a-cap-sync.log"
+      "localLog": "mvp21a-review-cap-sync.log"
     },
     "postgres": {
       "exitCode": 0,
-      "localLog": "mvp21a-pg.log"
+      "localLog": "mvp21a-review-pg.log"
     },
     "mobileBrowser": {
       "exitCode": 0,
-      "localLog": "mvp21a-mobile-e2e.log"
+      "localLog": "mvp21a-review-mobile-e2e.log"
     },
     "legacyE2E": {
       "exitCode": 0,
-      "localLog": "mvp21a-mvp17-e2e.log"
+      "localLog": "mvp21a-review-mvp17-e2e.log"
     },
     "apkInspection": {
       "exitCode": 0,
-      "localLog": "mvp21a-apk-inspection.log"
+      "localLog": "mvp21a-review-apk-inspection.log"
     },
     "androidBuildLint": {
       "exitCode": 0,
-      "localLog": "mvp21a-final-gradle.log"
+      "localLog": "mvp21a-review-android.log"
     },
     "androidTestPackage": {
       "exitCode": 0,
-      "localLog": "mvp21a-android-test-build.log"
+      "localLog": "mvp21a-review-android.log"
     }
   },
   "offline": {
-    "total": 670,
+    "total": 679,
     "failures": 0,
     "counts": [
       8,
       116,
       13,
-      4,
       10,
-      481,
+      10,
+      484,
       8,
       3,
       27
@@ -70,14 +70,16 @@
     "result": "PASS",
     "postgres": "17.11",
     "migrations": 61,
-    "checks": 60
+    "checks": 79
   },
   "mobileBrowser": {
     "result": "PASS",
     "kind": "synthetic HTTP fixtures",
     "mutations": 1,
     "prints": 1,
-    "requests": 24,
+    "retries": 1,
+    "reprintRequests": 2,
+    "requests": 72,
     "screenshots": 3,
     "viewports": 5,
     "roles": [
@@ -87,7 +89,17 @@
     "recovery": [
       "401-read-refresh",
       "lost-mutation-response",
-      "offline-logout"
+      "lost-print-response",
+      "same-context-preferences",
+      "global-feed-without-fcm",
+      "no-historical-replay",
+      "context-restore",
+      "offline-form-block",
+      "offline-logout",
+      "account-consent-isolation",
+      "session-invalid-after-new-login",
+      "secure-storage-failure-blocks-login",
+      "offline-capability-retry-false-lost-response-without-jwt"
     ]
   },
   "legacyE2E": [
@@ -113,10 +125,10 @@
       "allDetectorsEnabled": true
     },
     "instrumentation": {
-      "testsAuthored": 3,
+      "testsAuthored": 4,
       "testPackageBuild": "passed",
       "executed": 0,
-      "emulatorStatus": "blocked: API 37 AVD stayed offline after normal and cold SwiftShader boot",
+      "emulatorStatus": "no online devices found by adb devices -l; previously offline AVD not restarted",
       "physicalDeviceAvailable": false
     },
     "node": {
@@ -125,12 +137,14 @@
       "androidWorkflow": "26",
       "generalWorkflow": "22"
     },
-    "gradleWrapperExecutable": true
+    "gradleWrapperExecutable": true,
+    "minWebView": 109,
+    "javascriptTarget": "chrome109"
   },
   "apk": {
     "apk": "C:\\Projetos\\Sistema-SaaS-MVP21A\\apps\\merchant-mobile\\android\\app\\build\\outputs\\apk\\dev\\debug\\app-dev-debug.apk",
-    "size": 6863377,
-    "sha256": "778d02c0e18190e646812ba98437d86d51ca26caf5a73ec6d5f568e5faf8eb7f",
+    "size": 6863540,
+    "sha256": "2db1b4facd5a5174b640c14922e721ffdd76bd02e896ef0b9024c961ff7c7594",
     "version": "0.1.0-dev",
     "packageId": "com.pedehub.gestor.dev",
     "minSdk": 26,
@@ -148,11 +162,11 @@
       "com.google.android.c2dm.permission.RECEIVE",
       "com.pedehub.gestor.dev.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
     ],
-    "assetsChecked": 11
+    "assetsChecked": 13
   },
   "migration": {
     "path": "supabase/migrations/20261208074811_mvp21a_native_push_devices.sql",
-    "sha256": "b899f5779a91b1d574fc91f2241c80a06e336b3e977a699422996497211e1aa7",
+    "sha256": "566de777003e33e716148fa2c7f2efed557e8031450eaea1f37add72c0469de7",
     "localValidated": true,
     "remoteApplied": false
   },
@@ -205,11 +219,13 @@
     "apps/api/.env.example",
     "apps/api/src/core/cors-options.ts",
     "apps/api/src/core/guards/auth.guard.ts",
+    "apps/api/src/core/security/rate-limit.ts",
     "apps/api/src/modules/notifications/native-fcm.transport.ts",
     "apps/api/src/modules/notifications/native-push.controller.ts",
     "apps/api/src/modules/notifications/native-push.crypto.ts",
     "apps/api/src/modules/notifications/native-push.service.ts",
     "apps/api/src/modules/notifications/notifications.module.ts",
+    "apps/api/src/mvp16a-route-authorization.test.ts",
     "apps/api/src/mvp21a-native-push.test.ts",
     "apps/merchant-mobile/.env.example",
     "apps/merchant-mobile/android/.gitignore",
@@ -275,7 +291,11 @@
     "apps/merchant-mobile/index.html",
     "apps/merchant-mobile/package.json",
     "apps/merchant-mobile/postcss.config.cjs",
+    "apps/merchant-mobile/public/webview-required.html",
     "apps/merchant-mobile/scripts/build-android.ps1",
+    "apps/merchant-mobile/src/alert-policy.test.ts",
+    "apps/merchant-mobile/src/alert-policy.ts",
+    "apps/merchant-mobile/src/alerts.tsx",
     "apps/merchant-mobile/src/client.ts",
     "apps/merchant-mobile/src/main.tsx",
     "apps/merchant-mobile/src/native.ts",
@@ -287,6 +307,7 @@
     "apps/merchant-mobile/src/screens.tsx",
     "apps/merchant-mobile/src/session.tsx",
     "apps/merchant-mobile/src/style.css",
+    "apps/merchant-mobile/src/theme.ts",
     "apps/merchant-mobile/tailwind.config.cjs",
     "apps/merchant-mobile/tsconfig.json",
     "apps/merchant-mobile/vite.config.ts",
@@ -295,6 +316,8 @@
     "docs/MATRIZ_FUNCIONALIDADES.md",
     "docs/MVP21A_MERCHANT_MOBILE_ANDROID.md",
     "docs/ROADMAP.md",
+    "docs/evidence/mvp21a/assetlinks.dev.example.json",
+    "docs/evidence/mvp21a/auth-callback.example.html",
     "docs/evidence/mvp21a/phone-dashboard.png",
     "docs/evidence/mvp21a/phone-order.png",
     "docs/evidence/mvp21a/tablet-orders-dark.png",
@@ -326,5 +349,57 @@
     "reason": "Capacitor CLI 9 requires Node >=24; runner originally selected 22",
     "fix": "Android workflow uses Node 26; Linux wrapper executable bit tracked",
     "localCapacitorCli": "9.1.1 verified under Node 26.13.0"
+  },
+  "review": {
+    "reviewedHead": "bec5b03f4f42a5d6ac8b3d4d63bc334275dfcbcc",
+    "pullRequest": 71,
+    "scope": "independent review corrections in same branch/worktree/draft PR",
+    "newRuntimeDependencies": [],
+    "remoteActions": [],
+    "finalTargetedMobileTests": 10,
+    "packagedModernStaticApisFound": false,
+    "filesChanged": [
+      "STATUS_DO_PROJETO.md",
+      "apps/api/src/core/security/rate-limit.ts",
+      "apps/api/src/modules/notifications/native-push.controller.ts",
+      "apps/api/src/modules/notifications/native-push.service.ts",
+      "apps/api/src/mvp16a-route-authorization.test.ts",
+      "apps/api/src/mvp21a-native-push.test.ts",
+      "apps/merchant-mobile/android/app/src/androidTest/java/com/pedehub/gestor/SecureVaultTest.java",
+      "apps/merchant-mobile/android/app/src/main/java/com/pedehub/gestor/PedeHubMessagingService.java",
+      "apps/merchant-mobile/android/app/src/main/java/com/pedehub/gestor/PedeHubSecurePlugin.java",
+      "apps/merchant-mobile/android/app/src/main/java/com/pedehub/gestor/SecureVault.java",
+      "apps/merchant-mobile/capacitor.config.ts",
+      "apps/merchant-mobile/public/webview-required.html",
+      "apps/merchant-mobile/src/alert-policy.test.ts",
+      "apps/merchant-mobile/src/alert-policy.ts",
+      "apps/merchant-mobile/src/alerts.tsx",
+      "apps/merchant-mobile/src/client.ts",
+      "apps/merchant-mobile/src/main.tsx",
+      "apps/merchant-mobile/src/native.ts",
+      "apps/merchant-mobile/src/push.ts",
+      "apps/merchant-mobile/src/runtime.test.ts",
+      "apps/merchant-mobile/src/runtime.ts",
+      "apps/merchant-mobile/src/screens.tsx",
+      "apps/merchant-mobile/src/session.tsx",
+      "apps/merchant-mobile/src/style.css",
+      "apps/merchant-mobile/src/theme.ts",
+      "apps/merchant-mobile/vite.config.ts",
+      "docs/AMBIENTE_E_VARIAVEIS.md",
+      "docs/ARQUITETURA_MOBILE_PWA.md",
+      "docs/MATRIZ_FUNCIONALIDADES.md",
+      "docs/MVP21A_MERCHANT_MOBILE_ANDROID.md",
+      "docs/ROADMAP.md",
+      "docs/evidence/mvp21a/assetlinks.dev.example.json",
+      "docs/evidence/mvp21a/auth-callback.example.html",
+      "docs/evidence/mvp21a/phone-dashboard.png",
+      "docs/evidence/mvp21a/phone-order.png",
+      "docs/evidence/mvp21a/tablet-orders-dark.png",
+      "docs/evidence/mvp21a/validation.json",
+      "scripts/mvp21a-inspect-apk.cjs",
+      "scripts/mvp21a-mobile-e2e.cjs",
+      "scripts/mvp21a-native-push-pg-test.cjs",
+      "supabase/migrations/20261208074811_mvp21a_native_push_devices.sql"
+    ]
   }
 }

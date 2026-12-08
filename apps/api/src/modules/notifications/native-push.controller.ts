@@ -68,11 +68,14 @@ export class NativeDeviceIdentityGuard implements CanActivate {
   }
 }
 @Controller("notifications/native/devices")
-@UseGuards(NativeDeviceIdentityGuard)
 export class NativePushRevocationController {
   constructor(private readonly native: NativePushService) {}
+  @UseGuards(NativeDeviceIdentityGuard)
   @Post("revoke-current") async revoke(@Req() req: any, @Body() body: unknown) {
     if (!req.nativeUserId) throw new UnauthorizedException("Sessão inválida.");
     return this.native.revoke(req.nativeUserId, body);
+  }
+  @Post("revoke-capability") revokeCapability(@Body() body: unknown) {
+    return this.native.revokeCapability(body);
   }
 }
