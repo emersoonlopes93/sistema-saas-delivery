@@ -1,6 +1,6 @@
 # MVP-14 — Distribuição Windows do PedeHub Print Agent
 
-**Estado atual:** Implementação concluída e validada localmente em branch dedicada (`feat/mvp14-print-agent-windows-distribution`), baseada na `main` já com o **MVP-17.2 (pizzas fracionadas)** integrado. **Nenhuma migration remota foi aplicada, nenhum deploy remoto foi executado e o instalador ainda não possui assinatura digital comercial.**
+**Estado atual:** Integrado na `main@abc9bc83` (PR #67), migration `20261206180000_mvp14_print_agent_api_base_url.sql` aplicada no Supabase Self-Hosted DEV (`60/60`), API (`8T-q46ECeHLkq5pXvJgd6`) e Platform Admin (`dpl_Ap713HYv3YQtzQYeS4KQmhsT7QrE`) publicados em DEV e **homologado em DEV** (homologação Windows `15/15` em `caa69fb` + homologação comercial conjunta **`21/21`** em `abc9bc83`, 08/12/2026). Assinatura digital comercial, testes em PCs Windows limpos de terceiros e impressora física 80 mm permanecem como pendências futuras de PROD/escala comercial (não bloqueiam o MVP-21A). Ver [MVP14_MVP17_3_PUBLICACAO_DEV.md](MVP14_MVP17_3_PUBLICACAO_DEV.md).
 
 ---
 

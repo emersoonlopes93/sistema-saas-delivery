@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
 import {
   AlertTriangle,
@@ -12,6 +13,8 @@ import {
   Layers,
   MoreHorizontal,
   Package,
+  Pause,
+  Play,
   Plus,
   Search,
   SlidersHorizontal,
@@ -65,7 +68,7 @@ type LabelOption = { id: string; name: string; tone: string; active: boolean };
 
 const PAGE_LIMIT = 40;
 const selectClass =
-  'h-9 rounded-lg border border-input bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-sm';
+  'h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:w-auto sm:text-sm';
 
 const KIND_BADGE_LABELS: Record<CategoryDefaultProductKind, string | null> = {
   simple: null,
@@ -98,44 +101,145 @@ function formatPriceDisplay(item: UnifiedCatalogItem): string {
   return formatCurrencyCentsBRL(item.min_price_cents);
 }
 
-function RowActionsMenu({ label, actions }: { label: string; actions: ActionItem[] }) {
-  const ref = React.useRef<HTMLDetailsElement>(null);
+function RowActionsMenu({
+  label,
+  actions,
+  isOpen,
+  onOpenChange,
+}: {
+  label: string;
+  actions: ActionItem[];
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+  const [position, setPosition] = React.useState<{ top: number; left: number }>({
+    top: 0,
+    left: 0,
+  });
+
+  const updatePosition = React.useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const menuWidth = menuRef.current?.offsetWidth || 208;
+    const menuHeight = menuRef.current?.offsetHeight || Math.min(280, actions.length * 40 + 12);
+    const viewportPadding = 8;
+    const gap = 6;
+    const spaceBelow = window.innerHeight - rect.bottom - viewportPadding;
+    const spaceAbove = rect.top - viewportPadding;
+    const openUpward = spaceBelow < menuHeight + gap && spaceAbove > spaceBelow;
+    const top = openUpward
+      ? Math.max(viewportPadding, rect.top - menuHeight - gap)
+      : Math.min(
+          Math.max(viewportPadding, window.innerHeight - menuHeight - viewportPadding),
+          rect.bottom + gap,
+        );
+    const rawLeft = rect.right - menuWidth;
+    const left = Math.min(
+      Math.max(viewportPadding, rawLeft),
+      Math.max(viewportPadding, window.innerWidth - menuWidth - viewportPadding),
+    );
+    setPosition({ top, left });
+  }, [actions.length]);
+
+  React.useLayoutEffect(() => {
+    if (!isOpen) return;
+    updatePosition();
+  }, [isOpen, updatePosition]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) {
+        return;
+      }
+      onOpenChange(false);
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onOpenChange(false);
+        requestAnimationFrame(() => triggerRef.current?.focus());
+      }
+    }
+
+    function handleScroll(event: Event) {
+      const target = event.target as Node | null;
+      if (target && menuRef.current?.contains(target)) return;
+      onOpenChange(false);
+    }
+
+    function handleResize() {
+      onOpenChange(false);
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [isOpen, onOpenChange]);
+
   if (actions.length === 0) return null;
+
   return (
-    <details
-      ref={ref}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && ref.current?.open) {
-          ref.current.open = false;
-          ref.current.querySelector('summary')?.focus();
-        }
-      }}
-      className="relative shrink-0"
-    >
-      <summary
+    <div className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
         aria-label={`Ações de ${label}`}
-        className="grid h-9 w-9 cursor-pointer list-none place-items-center rounded-lg border border-transparent text-muted-foreground hover:border-border hover:bg-muted [&::-webkit-details-marker]:hidden"
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        onClick={() => onOpenChange(!isOpen)}
+        className={`grid h-9 w-9 cursor-pointer place-items-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+          isOpen
+            ? 'border-border bg-muted text-foreground'
+            : 'border-transparent text-muted-foreground hover:border-border hover:bg-muted'
+        }`}
       >
         <MoreHorizontal className="h-4 w-4" />
-      </summary>
-      <div className="absolute right-0 z-30 mt-1 w-52 rounded-xl border border-border bg-popover p-1 shadow-xl">
-        {actions.map((action) => (
-          <button
-            key={action.label}
-            type="button"
-            onClick={() => {
-              if (ref.current) ref.current.open = false;
-              action.run();
-            }}
-            className={`block w-full rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted sm:text-sm ${
-              action.destructive ? 'text-destructive' : 'text-foreground'
-            }`}
+      </button>
+      {isOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={`Menu de ações de ${label}`}
+            style={{ position: 'fixed', top: position.top, left: position.left }}
+            className="z-50 w-52 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-popover p-1 shadow-xl"
           >
-            {action.label}
-          </button>
-        ))}
-      </div>
-    </details>
+            {actions.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onOpenChange(false);
+                  action.run();
+                }}
+                className={`block w-full rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted focus-visible:bg-muted focus-visible:outline-none sm:text-sm ${
+                  action.destructive ? 'text-destructive' : 'text-foreground'
+                }`}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </div>
   );
 }
 
@@ -182,6 +286,7 @@ export function UnifiedCatalogView({
     '' | 'available' | 'unavailable' | 'unsellable'
   >('');
   const [offset, setOffset] = React.useState(0);
+  const [openMenuId, setOpenMenuId] = React.useState<string | null>(null);
 
   // Sync initialKind if URL query changes
   React.useEffect(() => {
@@ -841,11 +946,11 @@ export function UnifiedCatalogView({
       </div>
 
       {/* Layout principal: Sidebar de Categorias (desktop) + Lista de Produtos */}
-      <div className="grid items-start gap-5 lg:grid-cols-[264px_minmax(0,1fr)]">
+      <div className="grid items-start gap-4 lg:grid-cols-[248px_minmax(0,1fr)] xl:grid-cols-[264px_minmax(0,1fr)] xl:gap-5">
         {/* Sidebar de categorias no Desktop */}
         <aside
           aria-label="Navegação de categorias"
-          className="hidden rounded-2xl border border-border bg-card p-3 shadow-sm lg:block"
+          className="hidden rounded-2xl border border-border bg-card p-3 shadow-sm lg:sticky lg:top-20 lg:block lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto"
         >
           <div className="mb-2 flex items-center justify-between px-2">
             <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
@@ -958,8 +1063,8 @@ export function UnifiedCatalogView({
         {/* Coluna Principal: Filtros + Itens Agrupados por Categoria */}
         <section className="min-w-0 space-y-4">
           {/* Barra de busca e filtros */}
-          <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-border bg-card p-3.5 shadow-sm">
-            <label className="relative min-w-[200px] flex-1">
+          <div className="grid gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
+            <label className="relative min-w-0 sm:col-span-2 lg:min-w-[220px] lg:flex-1">
               <span className="sr-only">Buscar produto</span>
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
               <Input
@@ -1169,6 +1274,14 @@ export function UnifiedCatalogView({
                           const hasKnownStoreAvail = typeof item.available_in_store === 'boolean';
                           const supportsInlineComplements =
                             item.product_kind === 'simple' || item.product_kind === 'pizza';
+                          const showExternalStorePrices =
+                            item.product_kind === 'pizza' && canStoreCommercial && !isAssistedEdit;
+                          const canToggleStatus =
+                            (item.product_kind === 'simple' ? canUpdate : canCommercial) &&
+                            !isAssistedEdit &&
+                            (item.commercial_status === 'active' ||
+                              item.commercial_status === 'paused');
+                          const itemMenuKey = `${item.product_kind}:${item.id}`;
 
                           const rowActions: ActionItem[] = [];
                           if (item.product_kind === 'pizza') {
@@ -1178,7 +1291,7 @@ export function UnifiedCatalogView({
                                 run: () => openEditorForItem(item, 'info'),
                               });
                             }
-                            if (canStoreCommercial && !isAssistedEdit) {
+                            if (canStoreCommercial && !isAssistedEdit && !showExternalStorePrices) {
                               rowActions.push({
                                 label: 'Disponibilidade e preços',
                                 run: () => openEditorForItem(item, 'store'),
@@ -1195,8 +1308,9 @@ export function UnifiedCatalogView({
                                   }),
                               });
                               if (
-                                item.commercial_status === 'active' ||
-                                item.commercial_status === 'paused'
+                                !canToggleStatus &&
+                                (item.commercial_status === 'active' ||
+                                  item.commercial_status === 'paused')
                               ) {
                                 rowActions.push({
                                   label:
@@ -1240,8 +1354,9 @@ export function UnifiedCatalogView({
                                   }),
                               });
                               if (
-                                item.commercial_status === 'active' ||
-                                item.commercial_status === 'paused'
+                                !canToggleStatus &&
+                                (item.commercial_status === 'active' ||
+                                  item.commercial_status === 'paused')
                               ) {
                                 rowActions.push({
                                   label:
@@ -1264,16 +1379,16 @@ export function UnifiedCatalogView({
                               }
                             }
                           } else {
-                            if (canCreate && canModifiers && canCommercial && !isAssistedEdit) {
-                              rowActions.push({
-                                label: 'Duplicar produto',
-                                run: () => void handleDuplicateItem(item),
-                              });
-                            }
                             if (canUpdate) {
                               rowActions.push({
                                 label: 'Editar produto',
                                 run: () => openEditorForItem(item),
+                              });
+                            }
+                            if (canCreate && canModifiers && canCommercial && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Duplicar produto',
+                                run: () => void handleDuplicateItem(item),
                               });
                             }
                             if (canCommercial && !isAssistedEdit) {
@@ -1289,8 +1404,9 @@ export function UnifiedCatalogView({
                             }
                             if (canUpdate && !isAssistedEdit) {
                               if (
-                                item.commercial_status === 'active' ||
-                                item.commercial_status === 'paused'
+                                !canToggleStatus &&
+                                (item.commercial_status === 'active' ||
+                                  item.commercial_status === 'paused')
                               ) {
                                 rowActions.push({
                                   label:
@@ -1341,19 +1457,19 @@ export function UnifiedCatalogView({
 
                           return (
                             <article key={item.id} className="min-w-0">
-                              <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                              <div className="flex flex-col gap-3 px-4 py-3.5 md:flex-row md:items-center md:justify-between md:gap-4 md:px-5">
                                 {/* Esquerda: miniatura + nome + resumo técnico/comercial */}
-                                <div className="flex min-w-0 flex-1 items-start gap-3">
+                                <div className="flex min-w-0 flex-1 items-start gap-3.5">
                                   {item.image_url ? (
                                     <img
                                       src={item.image_url}
                                       alt={`Foto de ${item.name}`}
-                                      className="h-12 w-12 shrink-0 rounded-xl border border-border object-cover"
+                                      className="h-12 w-12 shrink-0 rounded-xl border border-border object-cover sm:h-14 sm:w-14"
                                     />
                                   ) : (
                                     <span
                                       aria-label="Sem imagem"
-                                      className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground"
+                                      className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground sm:h-14 sm:w-14"
                                     >
                                       {item.product_kind === 'pizza' ? (
                                         <Utensils className="h-5 w-5 text-primary" />
@@ -1370,7 +1486,7 @@ export function UnifiedCatalogView({
                                       <button
                                         type="button"
                                         onClick={() => openEditorForItem(item)}
-                                        className="truncate text-left text-sm font-bold text-foreground hover:text-primary"
+                                        className="break-words text-left text-sm font-bold leading-snug text-foreground hover:text-primary sm:text-[15px]"
                                       >
                                         {item.name}
                                       </button>
@@ -1405,7 +1521,7 @@ export function UnifiedCatalogView({
                                       )}
                                     </div>
 
-                                    <p className="truncate text-xs text-muted-foreground">
+                                    <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                                       {structureSummary}
                                       {item.description ? ` · ${item.description}` : ''}
                                     </p>
@@ -1434,15 +1550,15 @@ export function UnifiedCatalogView({
                                   </div>
                                 </div>
 
-                                {/* Direita: Preço comercial real + Complementos inline + Editar + Menu */}
-                                <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
-                                  <div className="text-left sm:mr-2 sm:text-right">
-                                    <strong className="block text-sm font-bold text-foreground">
+                                {/* Direita: Preço comercial real + Ações rápidas + Menu */}
+                                <div className="flex flex-wrap items-center justify-between gap-2.5 md:shrink-0 md:justify-end">
+                                  <div className="text-left md:min-w-[110px] md:text-right">
+                                    <strong className="block text-sm font-bold tabular-nums text-foreground">
                                       {priceLabel}
                                     </strong>
                                   </div>
 
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
                                     {supportsInlineComplements && (
                                       <Button
                                         type="button"
@@ -1464,32 +1580,56 @@ export function UnifiedCatalogView({
                                       </Button>
                                     )}
 
-                                    {item.product_kind === 'pizza' &&
-                                      canStoreCommercial &&
-                                      !isAssistedEdit && (
-                                        <Button
-                                          type="button"
-                                          variant="outline"
-                                          size="sm"
-                                          onClick={() => openEditorForItem(item, 'store')}
-                                          className="inline-flex h-8 gap-1 px-2.5 text-xs"
-                                        >
-                                          <Store className="h-3.5 w-3.5" />
-                                          Unidade e preços
-                                        </Button>
-                                      )}
+                                    {showExternalStorePrices && (
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => openEditorForItem(item, 'store')}
+                                        className="inline-flex h-8 gap-1 px-2.5 text-xs"
+                                      >
+                                        <Store className="h-3.5 w-3.5" />
+                                        <span>Unidade e preços</span>
+                                      </Button>
+                                    )}
 
-                                    <Button
-                                      type="button"
-                                      variant="outline"
-                                      size="sm"
-                                      onClick={() => openEditorForItem(item)}
-                                      className="h-8 px-2.5 text-xs"
-                                    >
-                                      {item.product_kind === 'pizza' ? 'Configurar' : 'Editar'}
-                                    </Button>
+                                    {canToggleStatus && (
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() =>
+                                          void handleChangeStatus(
+                                            item,
+                                            item.commercial_status === 'active'
+                                              ? 'paused'
+                                              : 'active',
+                                          )
+                                        }
+                                        className="inline-flex h-8 gap-1 px-2.5 text-xs"
+                                      >
+                                        {item.commercial_status === 'active' ? (
+                                          <>
+                                            <Pause className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                                            <span>Pausar</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Play className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                                            <span>Ativar</span>
+                                          </>
+                                        )}
+                                      </Button>
+                                    )}
 
-                                    <RowActionsMenu label={item.name} actions={rowActions} />
+                                    <RowActionsMenu
+                                      label={item.name}
+                                      actions={rowActions}
+                                      isOpen={openMenuId === itemMenuKey}
+                                      onOpenChange={(next) =>
+                                        setOpenMenuId(next ? itemMenuKey : null)
+                                      }
+                                    />
                                   </div>
                                 </div>
                               </div>

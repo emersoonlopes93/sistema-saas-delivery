@@ -1,0 +1,171 @@
+[
+  {
+    "verification": {
+      "users": 318,
+      "orders": 995,
+      "tables": [
+        {
+          "rls": true,
+          "name": "catalog_pizza_size_groups",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        },
+        {
+          "rls": true,
+          "name": "catalog_pizza_sizes",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        },
+        {
+          "rls": true,
+          "name": "catalog_pizza_size_flavors",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        },
+        {
+          "rls": true,
+          "name": "catalog_pizza_publications",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        },
+        {
+          "rls": true,
+          "name": "catalog_pizza_stores",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        },
+        {
+          "rls": true,
+          "name": "catalog_pizza_audit",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        },
+        {
+          "rls": true,
+          "name": "catalog_pizza_flavors",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        },
+        {
+          "rls": true,
+          "name": "catalog_pizza_definitions",
+          "anonSelect": false,
+          "serviceWrite": false,
+          "authenticatedWrite": false
+        }
+      ],
+      "history": {
+        "count": 58,
+        "latest": "20261206215855",
+        "printPending": true
+      },
+      "triggers": [
+        "catalog_products_pizza_guard",
+        "order_items_pizza_guard",
+        "pizza_definitions_lock",
+        "pizza_flavors_lock",
+        "pizza_stores_lock",
+        "pizza_sync_relations"
+      ],
+      "functions": [
+        {
+          "signature": "pizza_sync_relations()",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "pizza_reconcile_store_config(jsonb,jsonb)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": false
+        },
+        {
+          "signature": "pizza_set_store(uuid,uuid,uuid,jsonb,uuid)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "pizza_save_flavor(uuid,uuid,jsonb,uuid)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "pizza_set_status(uuid,uuid,integer,text,uuid)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "pizza_write_lock()",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": false
+        },
+        {
+          "signature": "pizza_validate_definition(uuid,uuid,jsonb)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "pizza_save_definition(uuid,uuid,integer,jsonb,uuid,boolean)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "pizza_create_draft(uuid,uuid,text,text,uuid,uuid)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "resolve_pizza_sale(uuid,uuid,uuid,jsonb)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        },
+        {
+          "signature": "pizza_public_menu(uuid,uuid,uuid)",
+          "anonExecute": false,
+          "configuration": [
+            "search_path=\"\""
+          ],
+          "securityDefiner": true
+        }
+      ],
+      "constraints": 44,
+      "storeRevision": "integer"
+    }
+  }
+]
