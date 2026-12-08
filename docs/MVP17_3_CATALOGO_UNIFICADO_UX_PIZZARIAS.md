@@ -59,3 +59,20 @@
   2. Pré-check (`migration-gate.cjs`), backup lógico verificado e autorização explícita antes de aplicar a migration `#59` no Self-Hosted DEV (respeitando também a migration paralela `20261206180000_mvp14_print_agent_api_base_url.sql`).
   3. Deploy coordenado após merge/migration (API Dokploy + `merchant-web` + `storefront`).
   4. Homologação humana conjunta no ambiente publicado.
+
+---
+
+## 5. Hotfix MVP-17.3.1 — Ações, Dropdowns e Layout Responsivo do Catálogo (08/12/2026)
+
+Após a homologação comercial conjunta `21/21` em DEV (`main@abc9bc83`), foi implementado na branch `fix/mvp17.3.1-catalog-actions-layout` o hotfix exclusivo de frontend em `apps/merchant-web`:
+
+- **Eliminação de ações duplicadas (`unified-catalog-view.tsx`):**
+  - Botão externo `Pausar` / `Ativar` (com ícone `Pause`/`Play`) exclusivamente para itens `active` e `paused`, respeitando permissões, `isAssistedEdit`, `draft` e `archived`.
+  - `Editar` / `Configurar` movido exclusivamente para o menu de três pontos (`RowActionsMenu`), removendo também duplicações de `Pausar`/`Ativar` e `Disponibilidade e preços` quando visíveis externamente.
+  - Preservados os atalhos externos `Complementos (N)` e `Unidade e preços`, além de `Duplicar`, `Etiquetas comerciais` e `Arquivar` (com confirmação).
+- **Menu de três pontos controlado via Portal (`RowActionsMenu`):**
+  - Substituição de `<details>` por menu único controlado (`openMenuId`) renderizado via `createPortal(..., document.body)` em posição `fixed`, escapando de `overflow-hidden` sem alterar cantos arredondados dos cards.
+  - Abertura automática para cima quando não há espaço inferior, respeito aos limites da viewport, fechamento por clique externo, `Escape` (devolvendo foco ao botão), seleção de ação, `scroll` e `resize`.
+- **Otimização visual e responsiva (`merchant-admin-shell.tsx` + `unified-catalog-view.tsx`):**
+  - Container mais amplo nas rotas `/catalog*` (`max-w-[1840px]` com padding lateral reduzido), sidebar de categorias sticky em desktop, descrições em até 2 linhas (`line-clamp-2`), alinhamento consistente de preços (`tabular-nums`) e quebra limpa em tablet (`768px`) e celular (`390px`) sem overflow horizontal.
+- **Escopo estrito:** sem migrations, sem alterações de backend e sem mudanças de variáveis de ambiente.
