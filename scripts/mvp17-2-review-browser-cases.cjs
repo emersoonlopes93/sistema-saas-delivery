@@ -17,7 +17,10 @@ module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql, a
   let name = 'Pizza E2E';
   const row = (page = mwPage) => page.locator('article').filter({ hasText: name });
   const openEditor = async () => {
-    await row().getByRole('button', { name: 'Configurar', exact: true }).click();
+    const actions = row().getByLabel(`Ações de ${name}`, { exact: true });
+    await actions.scrollIntoViewIfNeeded();
+    if (await actions.getAttribute('aria-expanded') !== 'true') await actions.click();
+    await mwPage.getByRole('menuitem', { name: 'Configurar pizza', exact: true }).click();
     return mwPage.getByRole('dialog');
   };
   const openUnit = async (page = mwPage) => {

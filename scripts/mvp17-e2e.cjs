@@ -483,7 +483,7 @@ async function main() {
     // Duplicate directly into the editor; edit options without changing the source.
     await searchInput.fill('Burger');
     await mwPage.getByLabel('Ações de Burger Classico', { exact: true }).click();
-    await mwPage.getByRole('button', { name: /^Duplicar produto$/i }).click();
+    await mwPage.getByRole('menuitem', { name: /^Duplicar produto$/i }).click();
     await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
     await mwPage.waitForFunction(() => Array.from(document.querySelectorAll('[role="dialog"] input')).some(i => i.value === 'Burger Classico (cópia)'));
     assert.equal(psql("SELECT status FROM public.catalog_products WHERE name='Burger Classico (cópia)'").trim(), 'draft');
@@ -507,7 +507,7 @@ async function main() {
     await searchInput.fill('');
     await mwPage.waitForTimeout(400);
     await mwPage.getByLabel('Ações de Burger Classico', { exact: true }).click();
-    await mwPage.getByRole('button', { name: /Editar produto/i }).first().click();
+    await mwPage.getByRole('menuitem', { name: /^Editar produto$/i }).click();
     await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
     // Simula troca de loja no cabeçalho (#shell-store) enquanto o modal permanece aberto (disparo React-compatível)
     const switchShellStore = async (targetId) => {
@@ -584,7 +584,7 @@ async function main() {
     // Active -> Draft explícito + preservação de Inactive
     await searchInput.fill('Pizza Artesanal E2E');
     await mwPage.getByLabel('Ações de Pizza Artesanal E2E', { exact: true }).click();
-    await mwPage.getByRole('button', { name: /Editar produto/i }).first().click();
+    await mwPage.getByRole('menuitem', { name: /^Editar produto$/i }).click();
     await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
     await mwPage.getByRole('button', { name: /Revisão & Publicar/i }).click();
     await mwPage.getByLabel(/Manter como rascunho/i).check();
@@ -594,7 +594,7 @@ async function main() {
 
     psql("UPDATE public.catalog_products SET status='inactive' WHERE name='Pizza Artesanal E2E'");
     await mwPage.getByLabel('Ações de Pizza Artesanal E2E', { exact: true }).click();
-    await mwPage.getByRole('button', { name: /Editar produto/i }).first().click();
+    await mwPage.getByRole('menuitem', { name: /^Editar produto$/i }).click();
     await mwPage.getByRole('dialog').waitFor({ state: 'visible' });
     await mwPage.locator('#product-description').fill('Atualizado inativo');
     await mwPage.getByRole('button', { name: /Revisão & Publicar/i }).click();

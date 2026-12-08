@@ -247,7 +247,10 @@ module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql })
   await flavDlg.waitFor({ state: 'hidden' });
 
   // Open Pizza Tradicional da Casa -> Edit -> Save Draft (200) -> Publish (201) with paused flavor
-  await pizzaRow.getByRole('button', { name: 'Configurar', exact: true }).click();
+  const pizzaActions = pizzaRow.getByLabel('Ações de Pizza Tradicional da Casa', { exact: true });
+  await pizzaActions.scrollIntoViewIfNeeded();
+  if (await pizzaActions.getAttribute('aria-expanded') !== 'true') await pizzaActions.click();
+  await mwPage.getByRole('menuitem', { name: 'Configurar pizza', exact: true }).click();
   dlg = mwPage.getByRole('dialog');
   await dlg.getByLabel('Descrição', { exact: true }).fill('Massa artesanal de longa fermentação (revisada com sabor pausado).');
   await dlg.getByRole('tab', { name: /Tamanhos e sabores/i }).click();
