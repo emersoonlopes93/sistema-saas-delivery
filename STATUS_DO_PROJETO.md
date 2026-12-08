@@ -190,7 +190,7 @@ Integrado na `main@7c8e734e065414b36f1a7e13b0d6a254fb2d2ca3` pela PR #32 (**sem 
 
 ## MVP-14 — Impressão Térmica ESC/POS e Agente Local Windows (Integrado na `main@00d57bb` — 22/11/2026)
 
-PR **#31** integrado na `main@00d57bb494943fe0b07b5934b0b221891677d063`; **migration #37 ainda pendente de promoção no Supabase Cloud DEV** (`zuysaglsyixtxszmrlex` permanece em 36/36). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.
+PR **#31** integrado na `main@00d57bb494943fe0b07b5934b0b221891677d063`; migration **#37 aplicada no Supabase Cloud DEV** (`zuysaglsyixtxszmrlex`, atualmente `55/55`). Homologado localmente com PostgreSQL 17.11 descartável, socket TCP loopback ESC/POS, simulador local e E2E Playwright; **homologação com impressora térmica física (Elgin/Bematech/Epson USB/LAN) pendente em campo**.
 
 - **Contratos, Permissões e Motor ESC/POS (`@saas/contracts`, `@saas/permissions`):**
   - Permissões `printing:view`, `printing:print`, `printing:manage` isolando cozinha/caixa/atendimento (podem visualizar/imprimir/reimprimir), gestão (`owner`/`admin`/`manager`/`super_admin`) e bloqueio total para `driver`.
@@ -204,7 +204,8 @@ PR **#31** integrado na `main@00d57bb494943fe0b07b5934b0b221891677d063`; **migra
 - **Agente Local (`apps/print-agent`) e Painel (`apps/merchant-web`):**
   - Agente Node.js/Windows suportando `tcp_raw` (com sondagem opcional `DLE EOT 1` para `hardware_confirmed`), `windows_spooler` (Win32 `winspool.Drv` RAW sem interpolação de shell) e `simulator`, validando integridade SHA-256 do payload antes de imprimir.
   - Tela `/settings/printing` para cadastro 58mm/80mm, fila & diagnóstico com diferenciação clara de entrega ao dispositivo vs confirmação física, auditoria de reimpressões e pareamento/revogação de agentes; ações manuais de impressão integradas em Pedidos, KDS, PDV e Caixa.
-- **Documentação:** `docs/MVP14_THERMAL_PRINTING.md`.
+  - Versão anterior do instalador autônomo Windows x64 reportada como funcional pelo usuário na POS58 USB. Modernização local adiciona configuração central de API em `platform_settings` (Migration #58, ainda não aplicada remotamente), campo de URL apenas no Platform Admin, atualização em até 5 minutos e ícone de bandeja com configurar/reiniciar/logs/sair. O novo Setup ainda precisa ser gerado e instalado para validar a bandeja; permanece sem assinatura digital e não distribuído.
+- **Documentação:** `docs/MVP14_THERMAL_PRINTING.md` e `docs/MVP14_PRINT_AGENT_WINDOWS_DISTRIBUTION.md`.
 
 ## MVP-13C — Conciliação Financeira Pix (interface tecnicamente homologada — 22/11/2026)
 

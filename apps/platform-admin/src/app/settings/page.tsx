@@ -24,6 +24,7 @@ export default function PlatformSettingsPage() {
   const [settings, setSettings] = React.useState<any>(null);
   const [platformName, setPlatformName] = React.useState('PedeHub');
   const [timezone, setTimezone] = React.useState('America/Sao_Paulo');
+  const [printAgentApiBaseUrl, setPrintAgentApiBaseUrl] = React.useState('https://api2.kigula.dpdns.org');
   const [slaUrgent, setSlaUrgent] = React.useState(2);
   const [slaHigh, setSlaHigh] = React.useState(8);
   const [slaNormal, setSlaNormal] = React.useState(24);
@@ -42,6 +43,7 @@ export default function PlatformSettingsPage() {
       if (data) {
         setPlatformName(data.platform_name ?? 'PedeHub');
         setTimezone(data.default_timezone ?? 'America/Sao_Paulo');
+        setPrintAgentApiBaseUrl(data.print_agent_api_base_url ?? 'https://api2.kigula.dpdns.org');
         setSlaUrgent(data.support_sla_hours_urgent ?? 2);
         setSlaHigh(data.support_sla_hours_high ?? 8);
         setSlaNormal(data.support_sla_hours_normal ?? 24);
@@ -68,6 +70,7 @@ export default function PlatformSettingsPage() {
         body: JSON.stringify({
           platformName: platformName.trim(),
           defaultTimezone: timezone.trim(),
+          printAgentApiBaseUrl: printAgentApiBaseUrl.trim().replace(/\/+$/, ''),
           supportSlaHoursUrgent: Number(slaUrgent),
           supportSlaHoursHigh: Number(slaHigh),
           supportSlaHoursNormal: Number(slaNormal),
@@ -145,6 +148,21 @@ export default function PlatformSettingsPage() {
                   onChange={(e) => setTimezone(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="max-w-2xl">
+              <Label htmlFor="print-agent-api-base-url">URL central da API do Print Agent</Label>
+              <Input
+                id="print-agent-api-base-url"
+                type="url"
+                required
+                disabled={!canEdit}
+                value={printAgentApiBaseUrl}
+                onChange={(e) => setPrintAgentApiBaseUrl(e.target.value)}
+              />
+              <p className="mt-1 text-xs text-muted-foreground">
+                Aplicada pelos agentes em até 5 minutos. O endereço de bootstrap precisa continuar acessível para distribuir alterações.
+              </p>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-3">

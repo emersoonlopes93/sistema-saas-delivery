@@ -6,6 +6,7 @@ import { PRINT_DELIVERY_CONFIRMATION_LABELS } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { PERMISSIONS_KEY } from './core/guards/permissions.guard.js';
 import { MODULE_KEY } from './core/guards/entitlements.guard.js';
+import { PrintAgentBootstrapController } from './modules/printing/print-agent-bootstrap.controller.js';
 import { PrintAgentController } from './modules/printing/print-agent.controller.js';
 import { PrintAgentGuard, hashPrintAgentToken } from './modules/printing/print-agent.guard.js';
 import { PrintingController } from './modules/printing/printing.controller.js';
@@ -131,6 +132,29 @@ test('MVP-14 PrintAgentGuard: rejeita tokens inválidos, revogados e ignora head
   assert.equal(ok, true);
   assert.equal(req.printAgent.tenantId, authorizedTenant);
   assert.equal(req.printAgent.storeId, authorizedStore);
+});
+
+test('MVP-14 bootstrap público retorna somente a URL central configurada no banco', async () => {
+  const service = new PrintingService({
+    getAdminClient: () => ({
+      from: (table: string) => {
+        assert.equal(table, 'platform_settings');
+        return createQueryBuilder((state) => {
+          assert.equal(state.cols, 'print_agent_api_base_url');
+          assert.ok(state.filters.some((filter: [string, string, unknown]) => filter[1] === 'id' && filter[2] === 'default'));
+          return {
+            data: { print_agent_api_base_url: 'https://api-new.pedehub.test/' },
+            error: null,
+          };
+        });
+      },
+    }),
+  } as any);
+  const controller = new PrintAgentBootstrapController(service);
+
+  assert.deepEqual(await controller.getConfig(), {
+    apiBaseUrl: 'https://api-new.pedehub.test',
+  });
 });
 
 test('MVP-14 PrintingController RBAC e entitlement module enforcement', () => {

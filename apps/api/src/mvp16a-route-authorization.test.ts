@@ -23,6 +23,7 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
   'POST /platform/assistance/edit-gateway/image/:productId': 'edit-session token + consent scope validated by RPC',
   'DELETE /platform/assistance/edit-gateway/image/:productId': 'edit-session token + consent scope validated by RPC',
   'GET /team/invitations/preview': 'single-use invitation token; returns minimal preview',
+  'GET /print-agent/config': 'public bootstrap returns only the non-secret API base URL; no agent token or tenant data',
 };
 
 const key = (r: { method: string; basePath: string; path: string }) => `${r.method} /${r.basePath}/${r.path}`.replace(/\/+/g, '/').replace(/\/$/, '');
