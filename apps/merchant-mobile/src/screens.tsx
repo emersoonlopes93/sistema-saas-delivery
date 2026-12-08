@@ -1,0 +1,1324 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  NavLink,
+  Route,
+  Routes,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Home,
+  ClipboardList,
+  Bell,
+  UserRound,
+  ArrowLeft,
+  RefreshCw,
+  Printer,
+  Store,
+  LogOut,
+  ChevronRight,
+  WifiOff,
+  Search,
+} from "lucide-react";
+import { Button } from "@saas/ui";
+import {
+  ACTIVE_ORDER_STATUSES,
+  ORDER_OPERATIONAL_STATUSES,
+  getNextOrderStatus,
+  isValidOrderTransition,
+  describeStoreOperatingState,
+  parseComboCompositionSnapshot,
+  pizzaHistoricalDescription,
+  resolveOrderDeliveryOwnership,
+  type CommercialDashboardResponse,
+  type OperationalNotificationsFeedResponse,
+  type StoreOperatingState,
+  type OrderOperationalStatus,
+  type DeliveryDriverSummary,
+  type PrintJobSummary,
+  type UserOperationalAlertPreferences,
+} from "@saas/contracts";
+import {
+  hasPermission,
+  Permissions,
+  type PermissionCode,
+} from "@saas/permissions";
+import { api, auth, configured, epoch, queries, setScope } from "./client";
+import { useSession } from "./session";
+import {
+  browserTest,
+  Native,
+  secureStorage,
+  permitSessionWrites,
+} from "./native";
+import { enablePush, reconcilePush, revokePush } from "./push";
+import type { Order } from "./order-types";
+import { App } from "@capacitor/app";
+import { printAgentGateway } from './printing';
+
+const labels: Record<OrderOperationalStatus, string> = {
+  pending: "Novos",
+  accepted: "Aceitos",
+  preparing: "Em preparo",
+  ready: "Prontos",
+  dispatched: "Em entrega",
+  delivered: "Concluídos",
+  canceled: "Cancelados",
+};
+const actions: Partial<Record<OrderOperationalStatus, string>> = {
+  accepted: "Aceitar pedido",
+  preparing: "Iniciar preparo",
+  ready: "Marcar pronto",
+  dispatched: "Despachar pedido",
+  delivered: "Concluir pedido",
+};
+const money = (c: number) =>
+  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
+    c / 100,
+  );
+function useCan() {
+  const { scope } = useSession();
+  return (p: PermissionCode) => Boolean(scope && hasPermission(scope.role, p));
+}
+function useResource<T>(
+  key: string,
+  path: string,
+  enabled = true,
+  poll = false,
+) {
+  const { scope } = useSession();
+  return useQuery({
+    queryKey: [scope?.tenantId, scope?.storeId, key, path],
+    queryFn: ({ signal }) => api<T>(path, { signal }),
+    enabled: enabled && Boolean(scope),
+    refetchInterval: (q) =>
+      poll ? Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount) : false,
+    refetchIntervalInBackground: false,
+  });
+}
+function Message({
+  children,
+  error = false,
+}: {
+  children: ReactNode;
+  error?: boolean;
+}) {
+  return (
+    <div
+      className={error ? "message error" : "message"}
+      role={error ? "alert" : "status"}
+    >
+      {children}
+    </div>
+  );
+}
+function DataState({
+  query,
+  empty = false,
+  children,
+}: {
+  query: {
+    isPending: boolean;
+    isError: boolean;
+    error: Error | null;
+    refetch: () => unknown;
+  };
+  empty?: boolean;
+  children: ReactNode;
+}) {
+  if (query.isPending) return <Message>Carregando…</Message>;
+  if (query.isError)
+    return (
+      <Message error>
+        {query.error?.message}
+        <button onClick={() => query.refetch()}>Tentar novamente</button>
+      </Message>
+    );
+  if (empty) return <Message>Nenhum registro por aqui.</Message>;
+  return children;
+}
+export function MobileApp() {
+  const { session, loading, scope, error } = useSession();
+  const navigate = useNavigate();
+  const [online, setOnline] = useState(navigator.onLine);
+  const [reconnecting, setReconnecting] = useState(false);
+  useEffect(() => {
+    let active = true;
+    const changed = () => {
+      setOnline(navigator.onLine);
+      if (navigator.onLine) {
+        setReconnecting(true);
+        void queries.invalidateQueries().finally(() => { if (active) setReconnecting(false); });
+        if (scope) void reconcilePush(scope).catch(() => undefined);
+      }
+    };
+    window.addEventListener("online", changed);
+    window.addEventListener("offline", changed);
+    const listener = browserTest
+      ? null
+      : App.addListener("backButton", ({ canGoBack }) => {
+          if (window.location.hash !== "#/" && canGoBack) navigate(-1);
+          else void App.minimizeApp();
+        });
+    const foreground = browserTest
+      ? null
+      : App.addListener("appStateChange", ({ isActive }) => {
+          if (isActive && scope)
+            void reconcilePush(scope).catch(() => undefined);
+        });
+    const push = browserTest
+      ? null
+      : Native.addListener("pushEvent", (e) => {
+          void secureStorage.getItem("installation").then((raw) => {
+            if (!active || !raw || !scope) return;
+            const i = JSON.parse(raw);
+            if (
+              !i.consent ||
+              i.installationId !== e.installationId ||
+              String(i.expectedGeneration) !== e.generation
+            )
+              return;
+            void queries.invalidateQueries();
+            if (e.tapped) navigate("/alerts");
+          });
+        });
+    const rotated = browserTest ? null : Native.addListener("pushTokenRotated", () => {
+      if (scope) void reconcilePush(scope).catch(() => undefined);
+    });
+    return () => {
+      active = false;
+      window.removeEventListener("online", changed);
+      window.removeEventListener("offline", changed);
+      void listener?.then((l) => l.remove());
+      void foreground?.then((l) => l.remove());
+      void push?.then((l) => l.remove());
+      void rotated?.then((l) => l.remove());
+    };
+  }, [navigate, scope]);
+  if (loading)
+    return (
+      <div className="welcome">
+        <span className="brand-mark">P</span>
+        <h1>PedeHub Gestor</h1>
+        <Message>Validando sessão segura…</Message>
+      </div>
+    );
+  if (!session) return <Login />;
+  if (window.location.hash === "#/recover") return <PasswordRecovery />;
+  if (!scope) return <ContextPicker />;
+  return (
+    <>
+      <header className="topbar">
+        <span className="brand-mark small">P</span>
+        <div>
+          <strong>
+            PedeHub <span>Gestor</span>
+          </strong>
+          <p>{scope.storeName}</p>
+        </div>
+        <NavLink to="/account" aria-label="Conta e unidade">
+          <UserRound size={22} />
+        </NavLink>
+      </header>
+      {!online && (
+        <Message>
+          <WifiOff size={18} />
+          Sem conexão. As ações serão liberadas ao reconectar.
+        </Message>
+      )}
+      {online && reconnecting && <Message>Reconectando… Atualizando a operação com o servidor.</Message>}
+      {error && <Message error>{error}</Message>}
+      <main key={`${scope.tenantId}:${scope.storeId}`}>
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/orders" element={<Orders />} />
+          <Route path="/orders/:id" element={<OrderDetail />} />
+          <Route path="/alerts" element={<Alerts />} />
+          <Route path="/account" element={<Account />} />
+          <Route path="/printing" element={<Printing />} />
+          <Route path="*" element={<Dashboard />} />
+        </Routes>
+      </main>
+      <nav className="bottom-nav" aria-label="Navegação principal">
+        {[
+          ["/", "Início", Home],
+          ["/orders", "Pedidos", ClipboardList],
+          ["/alerts", "Alertas", Bell],
+          ["/account", "Conta", UserRound],
+        ].map(([path, title, Icon]) => {
+          const I = Icon as typeof Home;
+          return (
+            <NavLink key={String(path)} to={String(path)} end={path === "/"}>
+              <I size={23} />
+              <span>{String(title)}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
+    </>
+  );
+}
+function Login() {
+  const [email, setEmail] = useState(""),
+    [password, setPassword] = useState(""),
+    [busy, setBusy] = useState(false),
+    [message, setMessage] = useState("");
+  const { error } = useSession();
+  async function submit(reset = false) {
+    setBusy(true);
+    setMessage("");
+    try {
+      if (!configured)
+        throw new Error("Chave pública Supabase não configurada.");
+      permitSessionWrites(true);
+      const r = reset
+        ? await auth.auth.resetPasswordForEmail(email, {
+            redirectTo: "https://pedehub.vercel.app/mobile/auth/callback",
+          })
+        : await auth.auth.signInWithPassword({ email, password });
+      if (r.error) throw r.error;
+      if (reset)
+        setMessage("Se a conta existir, enviaremos instruções para o e-mail.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Não foi possível entrar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="login">
+      <div className="login-brand">
+        <span className="brand-mark">P</span>
+        <h1>
+          Seu restaurante.
+          <br />
+          <em>Na palma da mão.</em>
+        </h1>
+        <p>Pedidos, operação e alertas em um só lugar.</p>
+      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <p className="eyebrow">PEDEHUB GESTOR</p>
+        <h2>Boas-vindas</h2>
+        <p className="muted">Entre com sua conta da equipe.</p>
+        <label>
+          E-mail
+          <input
+            type="email"
+            autoComplete="username"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </label>
+        <label>
+          Senha
+          <input
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        {(message || error) && <Message error>{message || error}</Message>}
+        <Button
+          className="primary"
+          disabled={busy || !configured}
+          type="submit"
+        >
+          {busy ? "Entrando…" : "Entrar na minha conta"}
+          <ChevronRight size={18} />
+        </Button>
+        <button
+          className="text-button"
+          type="button"
+          disabled={busy || !email || !configured}
+          onClick={() => void submit(true)}
+        >
+          Esqueci minha senha
+        </button>
+        <small>
+          Conexão segura · Ambiente {import.meta.env.VITE_APP_ENV || "DEV"}
+        </small>
+      </form>
+    </div>
+  );
+}
+function PasswordRecovery() {
+  const [password, setPassword] = useState(""),
+    [message, setMessage] = useState("");
+  return (
+    <div className="welcome">
+      <h1>Nova senha</h1>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void auth.auth.updateUser({ password }).then(({ error }) => {
+            setMessage(
+              error
+                ? "Não foi possível atualizar a senha."
+                : "Senha atualizada.",
+            );
+            if (!error) window.location.hash = "/";
+          });
+        }}
+      >
+        <label>
+          Senha com pelo menos 12 caracteres
+          <input
+            type="password"
+            minLength={12}
+            required
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        <button>Salvar nova senha</button>
+        {message && <Message>{message}</Message>}
+      </form>
+    </div>
+  );
+}
+function ContextPicker() {
+  const { memberships, error, select, logout, reload } = useSession();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="context-picker">
+      <span className="brand-mark">P</span>
+      <h1>Onde vamos operar?</h1>
+      <p className="muted">Selecione a empresa e a unidade.</p>
+      {error && <Message error>{error}</Message>}
+      {memberships.map((m) => (
+        <section className="panel" key={m.tenantId}>
+          <h2>{m.tenantName}</h2>
+          {m.stores.map((s) => (
+            <button
+              className="store-option"
+              disabled={busy}
+              key={s.storeId}
+              onClick={() => {
+                setBusy(true);
+                void select(m, s.storeId).then(() => navigate('/')).finally(() => setBusy(false));
+              }}
+            >
+              <Store />
+              <span>{s.storeName}</span>
+              <ChevronRight />
+            </button>
+          ))}
+        </section>
+      ))}
+      {!memberships.length && (
+        <Message>
+          Nenhum vínculo operacional disponível.
+          <button onClick={() => void reload()}>Atualizar vínculos</button>
+        </Message>
+      )}
+      <button onClick={() => void logout()}>Sair da conta</button>
+    </div>
+  );
+}
+function PageTitle({
+  title,
+  subtitle,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="page-title">
+      <div>
+        {subtitle && <p className="eyebrow">{subtitle}</p>}
+        <h1>{title}</h1>
+      </div>
+      {children}
+    </div>
+  );
+}
+function Dashboard() {
+  const { scope } = useSession();
+  const can = useCan();
+  const orders = useResource<{ items: Order[]; total: number }>(
+    "active",
+    "/orders?active=true&limit=100",
+    can(Permissions.ORDERS_VIEW),
+    true,
+  );
+  const operating = useResource<StoreOperatingState>(
+    "operating",
+    "/operating-hours/status",
+    can(Permissions.STORE_VIEW),
+    true,
+  );
+  const dashboard = useResource<CommercialDashboardResponse>(
+    "dashboard",
+    "/orders/dashboard?period=today",
+    can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE),
+  );
+  const [state, setState] = useState("");
+  const changeStore = async () => {
+    if (!operating.data) return;
+    try {
+      await api("/operating-hours/status", {
+        method: "PUT",
+        body: {
+          expectedVersion: operating.data.version,
+          manualOverride: operating.data.status === "open" ? "closed" : "open",
+          isPaused: false,
+        },
+      });
+      await operating.refetch();
+    } catch (e) {
+      setState(e instanceof Error ? e.message : "Estado não atualizado");
+      await operating.refetch();
+    }
+  };
+  return (
+    <>
+      <PageTitle title="Visão da operação" subtitle={scope?.tenantName}>
+        <button
+          aria-label="Atualizar operação"
+          onClick={() => void queries.invalidateQueries()}
+        >
+          <RefreshCw size={19} />
+        </button>
+      </PageTitle>
+      <section className="hero">
+        <div>
+          <p className="eyebrow">AGORA NA SUA LOJA</p>
+          <h2>
+            {operating.data
+              ? describeStoreOperatingState(operating.data).panelLabel
+              : "Sua operação"}
+          </h2>
+          <p>
+            {operating.data
+              ? describeStoreOperatingState(operating.data).reasonText
+              : "Acompanhe os pedidos da unidade."}
+          </p>
+        </div>
+        <Store size={40} />
+        {can(Permissions.STORE_SETTINGS_MANAGE) && operating.data && (
+          <button
+            disabled={!navigator.onLine}
+            onClick={() => void changeStore()}
+          >
+            {operating.data.status === "open" ? "Fechar loja" : "Abrir loja"}
+          </button>
+        )}
+      </section>
+      {state && <Message error>{state}</Message>}
+      {can(Permissions.ORDERS_VIEW) ? (
+        <DataState query={orders}>
+          <div className="metrics">
+            <article>
+              <span>Pedidos ativos</span>
+              <strong>{orders.data?.total ?? 0}</strong>
+              <small>na unidade</small>
+            </article>
+            <article>
+              <span>Aguardando aceite</span>
+              <strong>
+                {orders.data?.items.filter(
+                  (o) => o.operational_status === "pending",
+                ).length ?? 0}
+              </strong>
+              <small>nesta consulta</small>
+            </article>
+            {dashboard.data && (
+              <article>
+                <span>Pedidos hoje</span>
+                <strong>{dashboard.data.summary.totalOrders}</strong>
+                <small>resumo autorizado</small>
+              </article>
+            )}
+          </div>
+          <div className="section-title">
+            <h2>Acompanhe de perto</h2>
+            <NavLink to="/orders">
+              Ver todos <ChevronRight size={16} />
+            </NavLink>
+          </div>
+          <div className="order-grid">
+            {orders.data?.items.slice(0, 4).map((o) => (
+              <OrderCard key={o.id} order={o} />
+            ))}
+          </div>
+          {!orders.data?.items.length && (
+            <Message>Tudo em dia. Novos pedidos aparecerão aqui.</Message>
+          )}
+          {(orders.data?.total ?? 0) > 100 && (
+            <p className="muted">
+              Contagens por etapa limitadas aos 100 pedidos consultados.
+            </p>
+          )}
+        </DataState>
+      ) : (
+        <Message>Seu papel não possui acesso a pedidos.</Message>
+      )}
+      {can(Permissions.PRINTING_VIEW) && (
+        <NavLink className="panel shortcut" to="/printing">
+          <Printer />
+          <div>
+            <strong>Central de impressão</strong>
+            <p>Fila do Print Agent da unidade</p>
+          </div>
+          <ChevronRight />
+        </NavLink>
+      )}
+    </>
+  );
+}
+function OrderCard({ order: o }: { order: Order }) {
+  return (
+    <NavLink className="order-card" to={`/orders/${o.id}`}>
+      <div className="card-top">
+        <strong>#{o.order_number}</strong>
+        <span className={`badge status-${o.operational_status}`}>
+          {labels[o.operational_status]}
+        </span>
+      </div>
+      <h3>{o.customer_name}</h3>
+      <p>
+        {o.order_items
+          ?.map((i) => `${i.quantity}× ${i.product_name}`)
+          .join(" · ") || "Ver detalhes do pedido"}
+      </p>
+      <div className="card-bottom">
+        <span>
+          {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"} ·{" "}
+          {o.external_provider || o.source || "Cardápio"}
+        </span>
+        <strong>{money(o.total_cents)}</strong>
+      </div>
+      <small>
+        {new Date(o.created_at).toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}
+      </small>
+    </NavLink>
+  );
+}
+function Orders() {
+  const [search, setSearch] = useState(""),
+    [status, setStatus] = useState("active"),
+    [fulfillment, setFulfillment] = useState(""),
+    [offset, setOffset] = useState(0);
+  const can = useCan();
+  const params = new URLSearchParams({
+    limit: "30",
+    offset: String(offset),
+    ...(status === "active" ? { active: "true" } : status ? { status } : {}),
+    ...(fulfillment ? { fulfillment } : {}),
+    ...(search ? { search } : {}),
+  });
+  const q = useResource<{ items: Order[]; total: number }>(
+    "orders",
+    `/orders?${params}`,
+    can(Permissions.ORDERS_VIEW),
+    status === "active",
+  );
+  return (
+    <>
+      <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
+      <div className="filters">
+        <label className="search">
+          <Search size={19} />
+          <input
+            aria-label="Buscar pedido ou cliente"
+            placeholder="Buscar número ou cliente"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setOffset(0);
+            }}
+          />
+        </label>
+        <label>
+          Situação
+          <select
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="active">Ativos</option>
+            <option value="">Todos</option>
+            {ORDER_OPERATIONAL_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {labels[s]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Modalidade
+          <select
+            value={fulfillment}
+            onChange={(e) => {
+              setFulfillment(e.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="">Todas</option>
+            <option value="delivery">Entrega</option>
+            <option value="pickup">Retirada</option>
+          </select>
+        </label>
+      </div>
+      {!can(Permissions.ORDERS_VIEW) ? (
+        <Message>Acesso a pedidos não permitido.</Message>
+      ) : (
+        <DataState query={q} empty={!q.data?.items.length}>
+          <div className={status === "active" ? "mobile-orders" : "order-grid"}>
+            {status === "active"
+              ? ACTIVE_ORDER_STATUSES.map((s) => (
+                  <section className="kanban-column" key={s}>
+                    <h2>
+                      {labels[s]}{" "}
+                      <span>
+                        {
+                          q.data?.items.filter(
+                            (o) => o.operational_status === s,
+                          ).length
+                        }
+                      </span>
+                    </h2>
+                    {q.data?.items
+                      .filter((o) => o.operational_status === s)
+                      .map((o) => (
+                        <OrderCard key={o.id} order={o} />
+                      ))}
+                  </section>
+                ))
+              : q.data?.items.map((o) => <OrderCard key={o.id} order={o} />)}
+          </div>
+        </DataState>
+      )}
+      <div className="pagination">
+        <button
+          disabled={offset === 0}
+          onClick={() => setOffset(Math.max(0, offset - 30))}
+        >
+          Anterior
+        </button>
+        <span>
+          {offset + 1}–{Math.min(offset + 30, q.data?.total ?? 0)} de{" "}
+          {q.data?.total ?? 0}
+        </span>
+        <button
+          disabled={offset + 30 >= (q.data?.total ?? 0)}
+          onClick={() => setOffset(offset + 30)}
+        >
+          Próxima
+        </button>
+      </div>
+    </>
+  );
+}
+function OrderDetail() {
+  const { id } = useParams();
+  const can = useCan();
+  const q = useResource<Order>(
+    "detail",
+    `/orders/${id}`,
+    can(Permissions.ORDERS_VIEW),
+    true,
+  );
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [reason, setReason] = useState(""),
+    [cancel, setCancel] = useState(false);
+  const o = q.data;
+  async function mutate(path: string, body: unknown, method = "PATCH") {
+    setBusy(true);
+    setError("");
+    const captured = epoch.generation;
+    try {
+      await api(path, { method, body });
+      epoch.assert(captured);
+      setCancel(false);
+    } catch (e) {
+      if (captured === epoch.generation)
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Resposta incerta. Consulte o estado atualizado antes de repetir.",
+        );
+    } finally {
+      if (captured === epoch.generation) {
+        await queries.invalidateQueries();
+        await q.refetch();
+        setBusy(false);
+      }
+    }
+  }
+  const next = o
+    ? getNextOrderStatus(o.operational_status, o.fulfillment_type)
+    : null;
+  const readyForDispatch =
+    o &&
+    next === "dispatched" &&
+    resolveOrderDeliveryOwnership(o) === "merchant";
+  const drivers = useResource<DeliveryDriverSummary[]>(
+    "drivers",
+    "/deliveries/drivers",
+    Boolean(readyForDispatch) && can(Permissions.DELIVERIES_DISPATCH),
+  );
+  const [driver, setDriver] = useState("");
+  return (
+    <>
+      <button className="text-button back" onClick={() => navigate(-1)}>
+        <ArrowLeft size={18} />
+        Voltar aos pedidos
+      </button>
+      <PageTitle
+        title={o ? `Pedido #${o.order_number}` : "Detalhes do pedido"}
+      />
+      <DataState query={q}>
+        {o && (
+          <>
+            <section className="panel">
+              <div className="card-top">
+                <h2>{o.customer_name}</h2>
+                <span className="badge">{labels[o.operational_status]}</span>
+              </div>
+              <p>{o.customer_phone}</p>
+              <p>
+                {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"} ·{" "}
+                {o.external_provider || o.source}
+              </p>
+              <p>{new Date(o.created_at).toLocaleString("pt-BR")}</p>
+            </section>
+            <section className="panel">
+              <h2>Itens do pedido</h2>
+              {o.order_items?.map((item) => {
+                const combo =
+                  item.item_kind === "combo"
+                    ? parseComboCompositionSnapshot(item.composition_snapshot)
+                    : null;
+                return (
+                  <article className="item" key={item.id}>
+                    <strong>
+                      {item.quantity}× {item.product_name}
+                    </strong>
+                    <p>
+                      {item.item_kind === "pizza"
+                        ? pizzaHistoricalDescription(item.composition_snapshot)
+                        : item.variant_name}
+                    </p>
+                    {combo?.components.map((c, i) => (
+                      <p key={i}>
+                        • {c.productName} {c.variantName}{" "}
+                        {c.modifiers
+                          .map((m) => `${m.quantity}× ${m.optionName}`)
+                          .join(", ")}
+                      </p>
+                    ))}
+                    {item.order_item_modifiers?.map((m) => (
+                      <p key={m.id}>
+                        + {m.quantity}× {m.modifier_name || m.option_name}
+                      </p>
+                    ))}
+                    {item.notes && <p className="note">{item.notes}</p>}
+                    {item.total_cents !== undefined && (
+                      <strong>{money(item.total_cents)}</strong>
+                    )}
+                  </article>
+                );
+              })}
+              {o.notes && <Message>Observações: {o.notes}</Message>}
+            </section>
+            <section className="panel">
+              <h2>
+                {o.fulfillment_type === "delivery"
+                  ? "Entrega"
+                  : "Retirada na loja"}
+              </h2>
+              {o.delivery_address && (
+                <p>
+                  {Object.entries(o.delivery_address)
+                    .filter(
+                      ([k, v]) =>
+                        typeof v === "string" && !["source"].includes(k),
+                    )
+                    .map(([, v]) => v)
+                    .join(" · ")}
+                </p>
+              )}
+              <p>
+                Responsabilidade:{" "}
+                {resolveOrderDeliveryOwnership(o) === "merchant"
+                  ? "Loja"
+                  : resolveOrderDeliveryOwnership(o) === "marketplace"
+                    ? "Parceira"
+                    : "Não definida"}
+              </p>
+              {o.assigned_driver && (
+                <p>Entregador: {o.assigned_driver.full_name}</p>
+              )}
+              {can(Permissions.ORDERS_UPDATE_STATUS) &&
+                resolveOrderDeliveryOwnership(o) === "unknown" && (
+                  <div className="actions">
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        void mutate(`/orders/${id}/delivery-ownership`, {
+                          deliveryOwnership: "merchant",
+                        })
+                      }
+                    >
+                      Definir entrega própria
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        void mutate(`/orders/${id}/delivery-ownership`, {
+                          deliveryOwnership: "marketplace",
+                        })
+                      }
+                    >
+                      Definir entrega parceira
+                    </button>
+                  </div>
+                )}
+              {readyForDispatch && can(Permissions.DELIVERIES_DISPATCH) && (
+                <label>
+                  Entregador autorizado
+                  <select
+                    value={driver}
+                    onChange={(e) => setDriver(e.target.value)}
+                  >
+                    <option value="">Selecione</option>
+                    {drivers.data?.map((d) => (
+                      <option key={d.userId} value={d.userId}>
+                        {d.fullName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    disabled={!driver || busy}
+                    onClick={() =>
+                      void mutate(
+                        `/deliveries/orders/${id}/assign`,
+                        {
+                          driverId: driver,
+                          expectedAssignmentVersion: o.assignment_version ?? 0,
+                        },
+                        "POST",
+                      )
+                    }
+                  >
+                    Atribuir entregador
+                  </button>
+                </label>
+              )}
+            </section>
+            <section className="panel">
+              <h2>Pagamento</h2>
+              <p>
+                {o.payment_method} ·{" "}
+                {o.external_payment_status || o.payment_status}
+              </p>
+              <dl>
+                {[
+                  ["Subtotal", o.subtotal_cents],
+                  ["Entrega", o.delivery_fee_cents],
+                  ["Descontos", o.discount_cents],
+                  ["Total", o.total_cents],
+                  ["Pago pelo cliente", o.customer_paid_cents],
+                  ["A cobrar", o.amount_to_collect_cents],
+                ].map(
+                  ([label, value]) =>
+                    typeof value === "number" && (
+                      <div key={String(label)}>
+                        <dt>{label}</dt>
+                        <dd>{money(value)}</dd>
+                      </div>
+                    ),
+                )}
+              </dl>
+            </section>
+            {error && <Message error>{error}</Message>}
+            <section className="panel">
+              <h2>Ações do pedido</h2>
+              <div className="actions">
+                {next &&
+                  can(Permissions.ORDERS_UPDATE_STATUS) &&
+                  (!o.assigned_driver_id ||
+                    !["dispatched", "delivered"].includes(next) ||
+                    (can(Permissions.DELIVERIES_VIEW) &&
+                      (can(Permissions.DELIVERIES_DISPATCH) ||
+                        can(Permissions.DELIVERIES_COMPLETE)))) && (
+                    <button
+                      className="primary"
+                      disabled={
+                        busy ||
+                        !navigator.onLine ||
+                        (next === "dispatched" &&
+                          resolveOrderDeliveryOwnership(o) === "unknown")
+                      }
+                      onClick={() =>
+                        void mutate(
+                          o.assigned_driver_id &&
+                            o.fulfillment_type === "delivery" &&
+                            ["dispatched", "delivered"].includes(next)
+                            ? `/deliveries/orders/${id}/status`
+                            : `/orders/${id}/status`,
+                          {
+                            expectedStatus: o.operational_status,
+                            nextStatus: next,
+                          },
+                        )
+                      }
+                    >
+                      {actions[next]}
+                    </button>
+                  )}
+                {can(Permissions.ORDERS_CANCEL) &&
+                  isValidOrderTransition(
+                    o.operational_status,
+                    "canceled",
+                    o.fulfillment_type,
+                  ) && (
+                    <button
+                      disabled={busy || !navigator.onLine}
+                      onClick={() => setCancel(!cancel)}
+                    >
+                      Cancelar pedido
+                    </button>
+                  )}
+                {can(Permissions.PRINTING_PRINT) && (
+                  <button
+                    disabled={busy || !navigator.onLine}
+                    onClick={() =>
+                      void mutate(
+                        `/printing/orders/${id}/enqueue`,
+                        { idempotencyKey: `mobile-order-${id}` },
+                        "POST",
+                      )
+                    }
+                  >
+                    <Printer size={18} />
+                    Imprimir via Print Agent
+                  </button>
+                )}
+              </div>
+              {cancel && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void mutate(`/orders/${id}/cancel`, {
+                      expectedStatus: o.operational_status,
+                      nextStatus: "canceled",
+                      reason,
+                    });
+                  }}
+                >
+                  <label>
+                    Motivo do cancelamento
+                    <textarea
+                      minLength={3}
+                      maxLength={500}
+                      required
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                    />
+                  </label>
+                  <button disabled={busy}>Confirmar cancelamento</button>
+                </form>
+              )}
+            </section>
+            <section className="panel">
+              <h2>Histórico</h2>
+              {o.order_status_history?.map((h) => (
+                <p key={h.id}>
+                  {labels[h.new_status]} ·{" "}
+                  {new Date(h.created_at).toLocaleString("pt-BR")}
+                  {h.reason && ` · ${h.reason}`}
+                </p>
+              ))}
+            </section>
+          </>
+        )}
+      </DataState>
+    </>
+  );
+}
+function Alerts() {
+  const q = useResource<OperationalNotificationsFeedResponse>(
+    "notifications",
+    "/notifications?limit=50",
+    true,
+    true,
+  );
+  const [error, setError] = useState("");
+  const mark = async (path: string) => {
+    try {
+      await api(path, { method: "POST" });
+      await q.refetch();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível confirmar");
+    }
+  };
+  return (
+    <>
+      <PageTitle title="Alertas" subtitle="CENTRAL DE NOTIFICAÇÕES">
+        <button onClick={() => void mark("/notifications/read-all")}>
+          Ler todos
+        </button>
+      </PageTitle>
+      {error && <Message error>{error}</Message>}
+      <DataState query={q} empty={!q.data?.items.length}>
+        {q.data?.items.map((n) => (
+          <article
+            className={`panel notification ${n.isRead ? "" : "unread"}`}
+            key={n.id}
+          >
+            <span className="eyebrow">
+              {n.priority === "critical" ? "ATENÇÃO" : "OPERAÇÃO"}
+            </span>
+            <h2>{n.title}</h2>
+            <p>{n.message}</p>
+            <small>{new Date(n.createdAt).toLocaleString("pt-BR")}</small>
+            <div className="actions">
+              {n.orderId && (
+                <NavLink to={`/orders/${n.orderId}`}>Ver pedido</NavLink>
+              )}
+              {!n.isRead && (
+                <button
+                  onClick={() => void mark(`/notifications/${n.id}/read`)}
+                >
+                  Marcar lido
+                </button>
+              )}
+              {n.requiresAcknowledgment && n.operationalState === "active" && (
+                <button
+                  onClick={() =>
+                    void mark(`/notifications/${n.id}/acknowledge`)
+                  }
+                >
+                  Confirmar ciência
+                </button>
+              )}
+            </div>
+          </article>
+        ))}
+      </DataState>
+    </>
+  );
+}
+function Account() {
+  const { scope, session, logout } = useSession();
+  const [theme, setTheme] = useState(
+      localStorage.getItem("pedehub-theme") || "auto",
+    ),
+    [sound, setSound] = useState(false),
+    [vibration, setVibration] = useState(true),
+    [message, setMessage] = useState(""),
+    [busy, setBusy] = useState(false);
+  const prefs = useResource<UserOperationalAlertPreferences>(
+    "preferences",
+    "/notifications/preferences",
+  );
+  useEffect(() => {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () =>
+      document.documentElement.classList.toggle(
+        "dark",
+        theme === "dark" || (theme === "auto" && media.matches),
+      );
+    apply();
+    media.addEventListener("change", apply);
+    localStorage.setItem("pedehub-theme", theme);
+    return () => media.removeEventListener("change", apply);
+  }, [theme]);
+  useEffect(() => {
+    if (prefs.data) setSound(prefs.data.soundEnabled);
+  }, [prefs.data]);
+  const push = async (enable: boolean) => {
+    setBusy(true);
+    try {
+      if (enable && scope) {
+        await api("/notifications/preferences", {
+          method: "PUT",
+          body: { soundEnabled: sound },
+        });
+        await enablePush(scope, sound, vibration);
+        setMessage("Notificações ativadas para esta unidade.");
+      } else {
+        await revokePush();
+        setMessage("Notificações desativadas neste aparelho.");
+      }
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Configuração indisponível");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <PageTitle title="Minha conta" />
+      <section className="panel">
+        <h2>{session?.user.email}</h2>
+        <p>
+          {scope?.tenantName} · {scope?.storeName}
+        </p>
+        <p className="muted">Papel: {scope?.role}</p>
+        <button
+          onClick={() => {
+            setScope();
+            window.dispatchEvent(new Event("context-invalid"));
+          }}
+        >
+          Trocar empresa ou unidade
+        </button>
+      </section>
+      <section className="panel">
+        <h2>Aparência</h2>
+        <label>
+          Tema
+          <select
+            aria-label="Tema"
+            value={theme}
+            onChange={(e) => setTheme(e.target.value)}
+          >
+            <option value="auto">Automático</option>
+            <option value="light">Claro</option>
+            <option value="dark">Escuro</option>
+          </select>
+        </label>
+      </section>
+      <section className="panel">
+        <h2>Notificações neste aparelho</h2>
+        <p className="muted">
+          Autorize alertas para a unidade selecionada. Você controla som e
+          vibração nos canais Android.
+        </p>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={sound}
+            onChange={(e) => setSound(e.target.checked)}
+          />
+          Som de novos pedidos
+        </label>
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={vibration}
+            onChange={(e) => setVibration(e.target.checked)}
+          />
+          Vibração
+        </label>
+        <div className="actions">
+          <button disabled={busy} onClick={() => void push(true)}>
+            Ativar notificações
+          </button>
+          <button disabled={busy} onClick={() => void push(false)}>
+            Desativar notificações
+          </button>
+        </div>
+        {message && <Message>{message}</Message>}
+      </section>
+      <section className="panel">
+        <h2>PedeHub Gestor</h2>
+        <p>Versão 0.1.0 · {import.meta.env.VITE_APP_ENV || "DEV"}</p>
+        <p className="muted">Impressão pelo Print Agent Windows da loja.</p>
+      </section>
+      <button className="logout" onClick={() => void logout()}>
+        <LogOut size={18} />
+        Sair da conta
+      </button>
+    </>
+  );
+}
+function Printing() {
+  const can = useCan();
+  const q = useResource<{ items: PrintJobSummary[] }>(
+    "printing",
+    "/printing/jobs?limit=30",
+    can(Permissions.PRINTING_VIEW),
+    true,
+  );
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const intents = useRef(new Map<string, string>());
+  const action = async (job: PrintJobSummary, kind: "retry" | "reprint") => {
+    if (busy) return;
+    setBusy(true);
+    const generation = epoch.generation;
+    const intent = intents.current.get(job.id) ?? crypto.randomUUID();
+    intents.current.set(job.id, intent);
+    try {
+      if (kind === 'reprint') await printAgentGateway.reprint(job.id, {
+        reason: 'Reimpressão solicitada no gestor Android', idempotencyKey: intent,
+      });
+      else await printAgentGateway.retry(job.id);
+      intents.current.delete(job.id);
+      await q.refetch();
+    } catch (e) {
+      setMessage(
+        e instanceof Error ? e.message : "Consulte a fila antes de repetir.",
+      );
+      await q.refetch();
+    } finally {
+      if (epoch.generation === generation) setBusy(false);
+    }
+  };
+  return (
+    <>
+      <PageTitle title="Impressão" subtitle="PRINT AGENT WINDOWS" />
+      {message && <Message error>{message}</Message>}
+      <DataState query={q} empty={!q.data?.items.length}>
+        {q.data?.items.map((j) => (
+          <article className="panel" key={j.id}>
+            <h2>{j.documentType || "Documento"}</h2>
+            <p>
+              {j.status} · {new Date(j.createdAt).toLocaleString("pt-BR")}
+            </p>
+            {j.lastErrorCode && <p>{j.lastErrorCode}</p>}
+            {can(Permissions.PRINTING_PRINT) && (
+              <div className="actions">
+                {["failed", "uncertain"].includes(j.status) && (
+                  <button
+                    disabled={busy || !navigator.onLine}
+                    onClick={() => void action(j, "retry")}
+                  >
+                    Tentar novamente
+                  </button>
+                )}
+                <button
+                  disabled={busy || !navigator.onLine}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Gerar uma nova impressão intencional deste documento?",
+                      )
+                    )
+                      void action(j, "reprint");
+                  }}
+                >
+                  Reimprimir
+                </button>
+              </div>
+            )}
+          </article>
+        ))}
+      </DataState>
+    </>
+  );
+}

@@ -1,6 +1,8 @@
 # Arquitetura Web, PWA e Aplicativos Móveis — PedeHub
 
-> **Escopo deste documento:** formalizar a arquitetura web, PWA e aplicativos móveis do PedeHub. A fundação **PWA Progressiva e Web Push (`MVP-16B`)** está integrada na `main` (`ea43b7fa`, PR #56), migrada no DEV (`53/53`) e publicada com flags Web Push desligadas até homologação controlada; o **MVP-16D** (PWA white-label dinâmica por loja + Portal do Cliente autenticado em branch `feat/mvp16d-storefront-white-label-customer-portal`) evolui o manifest/ícones por estabelecimento preservando integralmente o Service Worker estrito sem cache de PII/APIs; os aplicativos nativos Capacitor (**MVP-21 / MVP-22**) permanecem planejados.
+> **08/12/2026 — atualização MVP-21A:** `apps/merchant-mobile` implementa o Gestor Android próprio com assets locais, React/Vite/Capacitor, Supabase JS com Android Keystore, Query em memória, polling foreground e transporte FCM independente do Web Push. Esta atualização substitui o estado exclusivamente planejado do Gestor Android nos registros históricos abaixo; iOS e entregador continuam fora do escopo. Estado local, sem publicação ou ativação remota. [Arquitetura efetiva](MVP21A_MERCHANT_MOBILE_ANDROID.md).
+
+> **Escopo deste documento:** arquitetura web, PWA e aplicativos móveis. A fundação PWA/Web Push (`MVP-16B`) e a evolução white-label/Portal do Cliente (`MVP-16D`) preservam o Service Worker sem cache de PII/APIs. O **MVP-21A Android está implementado em branch, sem publicação nem FCM ativado**, conforme relatório próprio; iOS e o aplicativo entregador (`MVP-22`) permanecem planejados. Os registros históricos abaixo não representam promoção dos gates do Android.
 
 ---
 
@@ -26,7 +28,7 @@ A evolução para experiência móvel preserva **um único backend (`apps/api`) 
 | Frente | Stack-alvo | Etapa prevista | Objetivo |
 | --- | --- | --- | --- |
 | **PWA Progressiva (`merchant-web` e `storefront`)** | Next.js 15 + Web App Manifest + Service Worker estrito | **MVP-16B** | Instalação em tela inicial, ícone/splash, resiliência de UI estática e Web Push em etapa própria |
-| **Aplicativo Gestor (`apps/merchant-mobile`)** | React + Vite + Capacitor (Android/iOS) | **MVP-21** | Operação móvel para dono/gerente (alertas de pedidos, status da loja, resumo operacional, notificações nativas) |
+| **Aplicativo Gestor (`apps/merchant-mobile`)** | React + Vite + Capacitor Android | **MVP-21A: implementado localmente** | Pedidos, alertas, conta, impressão pela API, Keystore e transporte FCM independente. Publicação/homologação e ativação FCM pendentes; iOS fora do incremento |
 | **Aplicativo Entregador (`apps/driver-mobile`)** | React + Vite + Capacitor (Android/iOS) | **MVP-22** | Aceite/entrega de corridas, confirmação de entrega, notificações nativas e GPS em segundo plano controlado |
 
 ### Reutilização de Pacotes Compartilhados

@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **08/12/2026 — MVP-21A, estado local:** Gestor Android: frontend React/Vite/Capacitor, pedidos/alertas/conta, RBAC/contexto, impressão pela fila existente, Keystore, registro/fila FCM com geração e fencing. Migration somente local; não classificar como publicado, push real homologado ou ativado. [Matriz de validação e limites](MVP21A_MERCHANT_MOBILE_ANDROID.md).
+
 > **08/12/2026 — Publicação coordenada no DEV (MVP-14 + MVP-17.3 · `main@abc9bc83` · `60/60` DEV):** PRs #67 e #68 integradas na `main`, migrations `20261206180000` e `20261207064000` aplicadas no Self-Hosted DEV (`60/60`), API Dokploy e 3 frontends Vercel publicados. Aguarda **homologação comercial conjunta** antes do **MVP-21A**. Ver [MVP14_MVP17_3_PUBLICACAO_DEV.md](MVP14_MVP17_3_PUBLICACAO_DEV.md).
 
 > **07/12/2026 — MVP-17.3 (Catálogo Unificado, UX de Pizzarias e Correções de Homologação):** implementado e posteriormente integrado na `main@abc9bc83` (PR #68, migration `#60` no DEV). Unifica gestão de categorias (`default_product_kind`), produtos tradicionais, pizzas e combos em `/catalog/products` com complementos inline sob demanda, editor de pizzas em 4 abas + Matriz Tamanho × Sabor + Biblioteca de Sabores segura, separação entre configuração e disponibilidade em `pizza_validate_definition`, desambiguação de grupos `"Complementos"` e configurador visual SVG no Storefront/PDV. Ver [MVP17_3_CATALOGO_UNIFICADO_UX_PIZZARIAS.md](MVP17_3_CATALOGO_UNIFICADO_UX_PIZZARIAS.md).
@@ -77,6 +79,7 @@
 
 | Módulo / MVP | Estado mais avançado | Estágio (1–8) | Evidência real e pendências |
 | --- | --- | --- | --- |
+| **MVP-21A — PedeHub Gestor Android** | Implementada localmente, para revisão | **3** | 670 testes offline, 60 verificações PG 17.11, E2E mobile/MVP-17 e build/lint/APK debug aprovados; pacote de três testes nativos compilado, execução pendente por AVD offline. Sem migration remota/publicação/FCM real; CORS, Firebase, App Links e homologação física em gates próprios. [Relatório e hashes](MVP21A_MERCHANT_MOBILE_ANDROID.md) |
 | **Fundação Monorepo, Auth PKCE, Onboarding, Multi-tenant/Multi-loja** | Ativada em DEV / publicada | **6–7** (DEV) | `apps/api`, `merchant-web`, `storefront`, `platform-admin`; RLS e guards ativos; SMTP real pendente de validação de entregabilidade |
 | **Catálogo Digital (categorias, produtos, variantes, complementos, imagens)** | Publicada / operacional em DEV | **7** (DEV) | `CatalogModule`, rotas `/catalog/*` e vitrine pública; evoluções de conversão planejadas no MVP-17 |
 | **Vitrine Pública, Carrinho, Checkout e Rastreio (03A–03C.3)** | Publicada / operacional em DEV | **7** (DEV) | `apps/storefront` (`/menu/[tenantSlug]/[storeSlug]`, `/order/[token]`), criação idempotente de pedidos |

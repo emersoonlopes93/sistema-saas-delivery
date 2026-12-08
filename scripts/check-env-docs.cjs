@@ -71,6 +71,8 @@ function extractUsedEnvVars(files) {
     while ((m = dotRe.exec(content)) !== null) {
       staticVars.add(m[1]);
     }
+    const viteRe = /\bimport\.meta\.env\.([A-Z][A-Z0-9_]*)\b/g;
+    while ((m = viteRe.exec(content)) !== null) staticVars.add(m[1]);
 
     const bracketRe = /\bprocess\.env\[['"]([A-Z][A-Z0-9_]*)['"]\]/g;
     while ((m = bracketRe.exec(content)) !== null) {
@@ -112,6 +114,9 @@ function runEnvDocsCheck(rootDir) {
   if (fs.existsSync(path.join(rootDir, 'apps', 'platform-admin'))) {
     envExampleFiles.push('apps/platform-admin/.env.example');
   }
+  if (fs.existsSync(path.join(rootDir, 'apps', 'merchant-mobile'))) {
+    envExampleFiles.push('apps/merchant-mobile/.env.example');
+  }
 
   const envKeysByFile = new Map();
   const missingInDocs = [];
@@ -129,7 +134,7 @@ function runEnvDocsCheck(rootDir) {
       if (!docsContent.includes(`\`${varName}\``)) {
         missingInDocs.push(`${rel}: ${varName}`);
       }
-      if (varName.startsWith('NEXT_PUBLIC_') && FORBIDDEN_PUBLIC_PATTERNS.some((re) => re.test(varName))) {
+      if (/^(NEXT_PUBLIC_|VITE_)/.test(varName) && FORBIDDEN_PUBLIC_PATTERNS.some((re) => re.test(varName))) {
         secretPublicLeaks.push(`${rel}: ${varName}`);
       }
     }
@@ -145,6 +150,9 @@ function runEnvDocsCheck(rootDir) {
       appDir: path.join(rootDir, 'apps', 'platform-admin', 'src'),
       template: 'apps/platform-admin/.env.example',
     });
+  }
+  if (fs.existsSync(path.join(rootDir, 'apps', 'merchant-mobile'))) {
+    appChecks.push({ appDir: path.join(rootDir, 'apps', 'merchant-mobile', 'src'), template: 'apps/merchant-mobile/.env.example' });
   }
 
   const missingInTemplates = [];

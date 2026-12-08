@@ -65,6 +65,7 @@ export function createCorsOptions(env: NodeJS.ProcessEnv = process.env): CorsOpt
       'Authorization',
       'x-tenant-id',
       'x-store-id',
+      'x-pedehub-client',
       'Idempotency-Key',
       'x-idempotency-key',
       'x-correlation-id',
