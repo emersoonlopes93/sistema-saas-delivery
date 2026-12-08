@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **Produto Mobile First:** autonomia pelo celular é requisito para lançamento comercial dos seis primeiros lojistas. Após fundação e homologação MVP-21A, estão planejados MVP-21B (redesign e catálogo), MVP-14B (Bluetooth) e MVP-21C (PDV, caixa e configurações); funcionalidades futuras ainda não implementadas.
+
 > **MVP-21A — diagnóstico ACL em revisão:** identificados grants diretos indevidos nas seis RPCs de impressão; nº 62 proposta somente local. Backup lógico cifrado com cópia externa e restore isolado testado; persistem auditoria de roles, exposição sistêmica e validações adicionais. Sem aplicação remota nem deploy. [Diagnóstico](docs/MVP21A_ACL_DIAGNOSTICO.md).
 
 > **08/12/2026 — MVP-21A, ajustes residuais na mesma Draft PR #71:** logout online tenta revogar somente a sessão anterior com token exclusivamente em memória e timeout de 5 s, mantendo limpeza local/offline e isolamento de novo login. FCM sem permissão não consome o claim do alerta foreground; falha/revogação durante notify libera somente a tentativa atual. Impressão por etapa preservada, sem alteração de SQL/backend. Validações e APK atualizados no [relatório](docs/MVP21A_MERCHANT_MOBILE_ANDROID.md). Sem publicação, migration remota ou ativação financeira; homologação física continua pendente.

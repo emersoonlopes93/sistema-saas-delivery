@@ -54,6 +54,9 @@ jobs:
       - name: Validate native FCM isolation and fencing on disposable PostgreSQL 17.11
         run: node scripts/mvp21a-native-push-pg-test.cjs
 
+      - name: Validate printing ACL clean install and upgrade on disposable PostgreSQL 17.11
+        run: node scripts/mvp21a-printing-acl-pg-test.cjs
+
       - name: Validate H6 on disposable PostgreSQL 17.11
         run: node scripts/h6-db-audit.cjs
 

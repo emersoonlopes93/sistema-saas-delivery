@@ -1,0 +1,214 @@
+# Inventário sanitizado — SECURITY DEFINER com EXECUTE efetivo para anon
+
+Consulta somente leitura ao DEV, schema public/private, 08/12/2026. Criticidade é triagem por nome; não comprova explorabilidade nem revisa o corpo de cada função. As assinaturas equivalentes da baseline foram comparadas literalmente, incluindo parâmetros. Acesso autenticado, tabelas, colunas, sequences, views, policies, owners, memberships e PostgREST ainda requerem comparação completa com o banco de referência de 60 migrations.
+
+Comparação executada com banco descartável PostgreSQL 17.11 instalado com exatamente as primeiras 60 migrations: **3 assinaturas** elegíveis para anon na referência e **200** no DEV; **197 aparecem somente no DEV**, nenhuma somente na referência. A classificação abaixo requer revisão do corpo, do contexto de acesso e da exposição PostgREST antes de definir explorabilidade ou remediação abrangente.
+
+## accepted (3)
+
+- `public.bind_active_plan_version_on_subscription()`
+- `public.enforce_finance_opening_balances_immutability()`
+- `public.enforce_finance_rollout_policy_guards()`
+
+## critical_review (166)
+
+- `public._assert_assisted_catalog_entitlement_locked(p_tenant_id uuid)`
+- `public._lock_99food_run_context(p_run_id uuid, p_lease_token text, p_lock_conn_for_update boolean, p_lock_run_for_update boolean, OUT o_conn integration_connections, OUT o_run marketplace_financial_sync_runs, OUT o_now timestamp with time zone)`
+- `public.accrue_order_loyalty(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_actor_id uuid)`
+- `public.add_cash_movement(p_tenant_id uuid, p_store_id uuid, p_session_id uuid, p_actor_id uuid, p_type text, p_amount_cents integer, p_reason text, p_idempotency_key uuid)`
+- `public.admin_authorize_99food_financial_connection(p_connection_id uuid, p_contract_version text, p_external_evidence_ref text, p_reason text, p_actor_platform_user_id uuid, p_actor_auth_user_id uuid, p_correlation_id text, p_provider_shop_id text, p_app_id text)`
+- `public.admin_revoke_99food_financial_connection(p_connection_id uuid, p_reason text, p_actor_platform_user_id uuid, p_actor_auth_user_id uuid, p_correlation_id text)`
+- `public.admin_set_99food_financial_block(p_connection_id uuid, p_block boolean, p_reason text, p_actor_platform_user_id uuid, p_actor_auth_user_id uuid, p_correlation_id text)`
+- `public.admin_set_payment_provider_emergency_block(p_account_id uuid, p_blocked boolean, p_reason text, p_platform_user_id uuid)`
+- `public.apply_order_inventory_consumption(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_actor_id uuid)`
+- `public.assert_99food_financial_entitlements(p_tenant_id uuid, p_store_id uuid, p_now timestamp with time zone)`
+- `public.assert_99food_financial_runtime_ready(p_tenant_id uuid, p_store_id uuid, p_conn integration_connections, p_now timestamp with time zone)`
+- `public.assert_finance_ledger_store_posting_enabled(p_tenant_id uuid, p_store_id uuid)`
+- `public.assert_finance_rollout_activation_ready(p_tenant_id uuid, p_store_id uuid)`
+- `public.assign_order_driver(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_driver_id uuid, p_actor_id uuid, p_expected_version integer, p_reason text)`
+- `public.associate_99food_financial_bill_orders(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_run_id uuid, p_lease_token text)`
+- `public.authorize_assisted_catalog_edit_atomic(p_session_token_hash text, p_required_action text, p_correlation_id text)`
+- `public.begin_99food_financial_self_verification(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_actor_user_id uuid)`
+- `public.begin_pix_settlement_report_ingestion(p_tenant_id uuid, p_store_id uuid, p_provider_code text, p_external_report_id text, p_report_checksum text, p_report_type text, p_source_origin text, p_receiving_account_id text, p_provider_account_id uuid, p_period_start timestamp with time zone, p_period_end timestamp with time zone, p_total_rows integer)`
+- `public.bump_consumer_jar_fence(p_jar_id uuid, p_consumer_id uuid, p_session_id uuid)`
+- `public.cancel_99food_financial_runs_on_deauth()`
+- `public.cancel_finance_manual_receivable(p_tenant_id uuid, p_store_id uuid, p_receivable_id uuid, p_reason text, p_actor_id uuid)`
+- `public.cancel_finance_payable(p_tenant_id uuid, p_store_id uuid, p_payable_id uuid, p_reason text, p_actor_id uuid)`
+- `public.cancel_print_job(p_tenant_id uuid, p_store_id uuid, p_job_id uuid, p_actor_user_id uuid, p_reason text)`
+- `public.claim_catalog_image_cleanup_atomic(p_tenant_id uuid, p_id uuid, p_claim_token uuid, p_ignore_schedule boolean)`
+- `public.claim_guest_order_atomic(p_consumer_account_id uuid, p_tenant_id uuid, p_store_id uuid, p_public_token uuid, p_confirm_phone text)`
+- `public.claim_print_jobs(p_tenant_id uuid, p_store_id uuid, p_agent_id uuid, p_limit integer, p_lease_seconds integer, p_destination text)`
+- `public.claim_release_report_job(p_id uuid, p_tenant uuid, p_store uuid)`
+- `public.close_cash_session(p_tenant_id uuid, p_store_id uuid, p_session_id uuid, p_actor_id uuid, p_closing_balance_cents integer, p_difference_reason text, p_notes text)`
+- `public.combo_storefront_summary(p_tenant_id uuid, p_store_id uuid, p_at timestamp with time zone)`
+- `public.complete_99food_financial_self_verification(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_actor_user_id uuid, p_expected_environment text, p_expected_external_store_id text, p_expected_app_shop_id text, p_app_id text, p_verified boolean, p_failure_code text, p_failure_message text, p_verified_evidence jsonb, p_correlation_id text, p_attempt_id uuid)`
+- `public.complete_99food_financial_sync_run(p_run_id uuid, p_lease_token text, p_bill_received integer, p_bill_upserted integer, p_settlements_received integer, p_settlements_upserted integer, p_discrepancies integer, p_late_orders integer)`
+- `public.complete_catalog_image_cleanup_atomic(p_tenant_id uuid, p_id uuid, p_claim_token uuid, p_delete_failed boolean)`
+- `public.complete_consumer_refresh_slot(p_token_hash text, p_owner_id text, p_generation bigint, p_auth_user_id uuid, p_auth_session_id uuid, p_encrypted_payload text, p_success boolean)`
+- `public.complete_mercado_pago_oauth_attempt(p_attempt_id uuid, p_external_account_id text, p_verified_live_mode boolean, p_external_public_key text, p_oauth_access_token_enc text, p_oauth_refresh_token_enc text, p_encryption_key_id text, p_token_expires_at timestamp with time zone, p_refresh_token_expires_at timestamp with time zone, p_oauth_scopes text[])`
+- `public.complete_onboarding(payload jsonb)`
+- `public.complete_onboarding_unchecked(payload jsonb)`
+- `public.complete_online_pix_refund(p_operation_id uuid, p_tenant_id uuid, p_provider_refund_id text, p_amount_cents integer, p_token text)`
+- `public.complete_online_pix_refund_with_outbox(p_operation_id uuid, p_tenant_id uuid, p_provider_refund_id text, p_amount_cents integer, p_token text)`
+- `public.complete_print_job(p_tenant_id uuid, p_store_id uuid, p_agent_id uuid, p_job_id uuid, p_lease_token text, p_delivery_confirmation text, p_hardware_status_note text)`
+- `public.compute_finance_account_balances(p_tenant_id uuid, p_store_id uuid)`
+- `public.confirm_99food_settlement_bank_receipt(p_tenant_id uuid, p_store_id uuid, p_settlement_id uuid, p_bank_account_id uuid, p_confirmed_amount_cents bigint, p_confirmed_date date, p_bank_reference text, p_notes text, p_actor_user_id uuid, p_idempotency_key uuid, p_request_hash text)`
+- `public.confirm_consumer_auth_deleted(p_auth_user_id uuid)`
+- `public.confirm_finance_opening_and_rollout(p_tenant_id uuid, p_store_id uuid, p_actor_user_id uuid, p_cutoff_at timestamp with time zone, p_cutoff_timezone text, p_opening_evidence_ref text, p_opening_notes text, p_balances jsonb, p_activate_posting boolean, p_allow_negative_cash_balance boolean)`
+- `public.confirm_online_pix_charge(p_tenant_id uuid, p_store_id uuid, p_charge_id uuid, p_provider_charge_id text, p_paid_cents integer, p_provider_status text, p_provider_status_detail text, p_confirmed_at timestamp with time zone, p_record_commission boolean, p_commission_entry_type text, p_commission_idempotency_key text, p_allow_late_confirmation boolean)`
+- `public.confirm_online_pix_charge_with_outbox(p_tenant_id uuid, p_store_id uuid, p_charge_id uuid, p_provider_charge_id text, p_paid_cents integer, p_provider_status_detail text, p_confirmed_at timestamp with time zone, p_allow_late_confirmation boolean)`
+- `public.confirm_order_payment(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_actor_id uuid, p_idempotency_key uuid, p_proof_reference text)`
+- `public.conversion_co_purchase_candidates(p_tenant_id uuid, p_store_id uuid, p_seed_product_ids uuid[], p_exclude_product_ids uuid[], p_limit integer)`
+- `public.conversion_rules_for_store(p_tenant_id uuid, p_store_id uuid, p_placement text, p_at timestamp with time zone)`
+- `public.conversion_store_overview(p_tenant_id uuid, p_store_id uuid, p_from timestamp with time zone, p_to timestamp with time zone, p_inactivity_minutes integer)`
+- `public.create_combo_draft(p_tenant_id uuid, p_category_id uuid, p_name text, p_description text, p_base_price_cents integer, p_pricing_mode text, p_discount_value integer)`
+- `public.create_delivery_quote(p_tenant_id uuid, p_store_id uuid, p_address_hash text, p_normalized_address jsonb, p_longitude double precision, p_latitude double precision, p_provider text, p_precision text)`
+- `public.create_driver_delivery_payout_atomic(p_tenant_id uuid, p_store_id uuid, p_driver_user_id uuid, p_driver_name text, p_delivery_run_count integer, p_amount_cents bigint, p_source_account_id uuid, p_payment_method text, p_competence_date date, p_effective_date date, p_notes text, p_actor_user_id uuid, p_idempotency_key uuid, p_request_hash text, p_post_to_ledger boolean, p_allow_negative_balance boolean)`
+- `public.create_pos_order(p_tenant_id uuid, p_store_id uuid, p_actor_id uuid, p_idempotency_key uuid, p_request_hash text, p_payload jsonb)`
+- `public.create_public_order(p_tenant_id uuid, p_store_id uuid, p_idempotency_key uuid, p_request_hash text, p_payload jsonb)`
+- `public.decide_assisted_catalog_edit_atomic(p_request_id uuid, p_tenant_id uuid, p_actor_user_id uuid, p_decision text, p_approved_actions text[], p_duration_minutes integer, p_acknowledged boolean, p_reason text, p_correlation_id text)`
+- `public.duplicate_combo(p_tenant_id uuid, p_source_product_id uuid, p_new_name text)`
+- `public.enforce_finance_bank_account_invariants()`
+- `public.enforce_finance_ledger_entry_insert_lock()`
+- `public.enforce_finance_ledger_tx_immutability()`
+- `public.enforce_finance_rollout_cutoff_immutability()`
+- `public.enqueue_99food_financial_sync(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_trigger_source text, p_coalescing_key text, p_start_date date, p_end_date date, p_actor_user_id uuid)`
+- `public.enqueue_print_job(p_tenant_id uuid, p_store_id uuid, p_printer_id uuid, p_order_id uuid, p_cash_session_id uuid, p_destination text, p_document_type text, p_paper_width text, p_trigger_source text, p_is_reprint boolean, p_reprint_of_job_id uuid, p_reprint_sequence integer, p_copies integer, p_idempotency_key text, p_max_attempts integer, p_rendered_text text, p_escpos_payload_base64 text, p_payload_sha256 text, p_actor_user_id uuid, p_event_details jsonb)`
+- `public.ensure_default_finance_categories(p_tenant_id uuid)`
+- `public.evaluate_delivery_coverage_point(p_tenant_id uuid, p_store_id uuid, p_longitude double precision, p_latitude double precision)`
+- `public.evaluate_store_operating_state(p_tenant_id uuid, p_store_id uuid, p_at timestamp with time zone)`
+- `public.exchange_assisted_catalog_edit_handoff_atomic(p_handoff_hash text, p_session_token_hash text, p_correlation_id text)`
+- `public.exchange_platform_assisted_handoff_atomic(p_handoff_hash text, p_session_token_hash text, p_correlation_id text)`
+- `public.execute_assisted_catalog_edit_atomic(p_session_token_hash text, p_idempotency_key text, p_request_hash text, p_action_code text, p_target_id uuid, p_payload jsonb, p_correlation_id text)`
+- `public.expire_mercado_pago_oauth_attempt(p_attempt_id uuid)`
+- `public.fail_mercado_pago_oauth_attempt(p_attempt_id uuid, p_error_category text, p_error_code text, p_error_message text)`
+- `public.fail_online_pix_refund(p_operation_id uuid, p_tenant_id uuid, p_token text, p_status text)`
+- `public.fail_print_job(p_tenant_id uuid, p_store_id uuid, p_agent_id uuid, p_job_id uuid, p_lease_token text, p_error_code text, p_error_message text, p_retry_delay_seconds integer)`
+- `public.finalize_pix_settlement_report(p_report_id uuid, p_tenant_id uuid, p_store_id uuid, p_failed_reason text)`
+- `public.find_public_order_replay(p_tenant_id uuid, p_store_id uuid, p_idempotency_key uuid, p_request_hash text, p_consumer_account_id uuid)`
+- `public.finish_online_pix_creation(p_charge_id uuid, p_tenant_id uuid, p_token text, p_status text, p_payload jsonb)`
+- `public.generate_saas_invoice_atomic(p_tenant_id uuid, p_subscription_id uuid, p_plan_version_id uuid, p_competence text, p_timezone text, p_period_start_utc timestamp with time zone, p_period_end_exclusive_utc timestamp with time zone, p_rule_snapshot jsonb, p_gross_orders_cents bigint, p_delivery_fee_cents bigint, p_discounts_cents bigint, p_refunds_cents bigint, p_fees_cents bigint, p_eligible_revenue_cents bigint, p_excluded_revenue_cents bigint, p_included_order_count integer, p_excluded_order_count integer, p_deduplicated_order_count integer, p_by_store jsonb, p_by_origin jsonb, p_exclusions_summary jsonb, p_statement_memo jsonb, p_invoice_memo jsonb, p_lines jsonb, p_subtotal_cents bigint, p_discount_cents bigint, p_adjustment_cents bigint, p_total_cents bigint, p_due_date date, p_status text, p_recalculate boolean, p_reason text, p_actor_platform_user_id uuid)`
+- `public.get_99food_api_vs_xlsx_comparison(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_start_ts timestamp with time zone, p_end_ts timestamp with time zone, p_start_date date, p_end_date date, p_limit integer, p_offset integer)`
+- `public.get_99food_financial_reconciliation_summary(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_start_ts timestamp with time zone, p_end_ts timestamp with time zone, p_order_type integer, p_link_status text, p_start_date date, p_end_date date, p_discrepancy_only boolean, p_settlement_date_scope text)`
+- `public.get_cash_session_metrics(p_tenant_id uuid, p_store_id uuid, p_session_id uuid)`
+- `public.get_dre_analytics(p_tenant_id uuid, p_store_id uuid, p_start_utc timestamp with time zone, p_end_utc timestamp with time zone, p_start_date date, p_end_date date)`
+- `public.get_profitability_analytics(p_tenant_id uuid, p_store_id uuid, p_start_date date, p_end_date date, p_channel text, p_delivery_mode text, p_search text, p_limit integer, p_offset integer)`
+- `public.get_store_pix_reconciliation_summary(p_tenant_id uuid, p_store_id uuid, p_status_filter text)`
+- `public.get_store_pix_reconciliation_summary_filtered(p_tenant_id uuid, p_store_id uuid, p_status_filter text, p_from timestamp with time zone, p_to timestamp with time zone, p_search text)`
+- `public.import_external_marketplace_order(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_provider text, p_external_order_id text, p_external_event_id text, p_payload jsonb)`
+- `public.ingest_pix_settlement_report_line(p_report_id uuid, p_tenant_id uuid, p_store_id uuid, p_provider_code text, p_line_key text, p_line_hash text, p_record_type text, p_provider_charge_id text, p_external_reference text, p_gross_cents integer, p_gateway_fee_cents integer, p_settled_platform_commission_cents integer, p_settled_merchant_net_cents integer, p_refunded_cents integer, p_settled_at timestamp with time zone, p_raw_line jsonb)`
+- `public.invalidate_99food_financial_auth_on_audit_bind()`
+- `public.invalidate_99food_financial_auth_on_identity_change()`
+- `public.is_consumer_session_active(p_auth_user_id uuid, p_auth_session_id uuid)`
+- `public.is_operational_user_eligible(p_auth_user_id uuid)`
+- `public.is_web_push_session_active(p_user_id uuid, p_auth_session_id uuid)`
+- `public.link_99food_bill_entry_on_order()`
+- `public.lock_combo_rows(p_tenant_id uuid, p_store_id uuid, p_items jsonb)`
+- `public.marketplace_statement_detail(p_tenant_id uuid, p_store_id uuid, p_statement_id uuid, p_limit integer, p_offset integer)`
+- `public.open_assisted_catalog_edit_session_atomic(p_request_id uuid, p_actor_platform_user_id uuid, p_handoff_hash text, p_correlation_id text)`
+- `public.open_cash_session(p_tenant_id uuid, p_store_id uuid, p_actor_id uuid, p_opening_balance_cents integer, p_notes text, p_idempotency_key uuid)`
+- `public.payment_oauth_attempt(p_account_id uuid, p_tenant_id uuid, p_token text, p_action text, p_payload jsonb)`
+- `public.post_finance_ledger_transaction(p_tenant_id uuid, p_store_id uuid, p_entry_kind text, p_origin_domain text, p_origin_entity_id text, p_from_account_id uuid, p_to_account_id uuid, p_amount_cents bigint, p_competence_date date, p_effective_date date, p_reason text, p_reference text, p_idempotency_key uuid, p_request_hash text, p_actor_user_id uuid, p_entries jsonb, p_reversal_of_id uuid, p_semantic_key text, p_allow_negative_balance boolean)`
+- `public.prepare_consumer_password_change(p_auth_user_id uuid, p_session_id uuid, p_use_recovery boolean)`
+- `public.preview_finance_backfill(p_tenant_id uuid, p_store_id uuid)`
+- `public.price_component_modifiers(p_tenant_id uuid, p_product_id uuid, p_selections jsonb, p_waive boolean)`
+- `public.publish_catalog_product(p_tenant_id uuid, p_store_id uuid, p_product_id uuid, p_expected_updated_at timestamp with time zone, p_actor_id uuid)`
+- `public.publish_combo(p_tenant_id uuid, p_product_id uuid, p_expected_revision integer, p_actor_id uuid)`
+- `public.reconcile_external_marketplace_order_status(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_next_status text, p_reason text, p_external_event_id text, p_refund_confirmed boolean)`
+- `public.reconcile_external_order_financials(p_tenant_id uuid, p_store_id uuid, p_provider text, p_external_order_id text, p_payload jsonb)`
+- `public.reconcile_finance_account_statement(p_tenant_id uuid, p_store_id uuid, p_account_id uuid, p_statement_date date, p_statement_balance_cents bigint, p_create_adjustment_if_divergent boolean, p_notes text, p_actor_user_id uuid, p_idempotency_key uuid, p_request_hash text, p_allow_negative_balance boolean)`
+- `public.reconcile_online_pix_refunds(p_tenant_id uuid, p_charge_id uuid, p_refunds jsonb)`
+- `public.reconcile_online_pix_settlement(p_tenant_id uuid, p_store_id uuid, p_charge_id uuid, p_provider_code text, p_provider_charge_id text, p_settlement_reference text, p_evidence_source text, p_evidence_hash text, p_gross_cents integer, p_gateway_fee_cents integer, p_settled_platform_commission_cents integer, p_settled_merchant_net_cents integer, p_settled_at timestamp with time zone, p_raw_evidence jsonb)`
+- `public.reconcile_online_pix_settlement_with_outbox(p_tenant_id uuid, p_store_id uuid, p_charge_id uuid, p_provider_code text, p_provider_charge_id text, p_settlement_reference text, p_evidence_source text, p_evidence_hash text, p_gross_cents integer, p_gateway_fee_cents integer, p_settled_platform_commission_cents integer, p_settled_merchant_net_cents integer, p_settled_at timestamp with time zone, p_raw_evidence jsonb)`
+- `public.reconcile_order_payment(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_informed_cents integer, p_notes text, p_actor_id uuid, p_idempotency_key uuid, p_request_hash text)`
+- `public.record_consumer_recovery_authorization(p_auth_user_id uuid, p_session_id uuid, p_ttl_seconds integer)`
+- `public.record_consumer_signup_intent(p_auth_user_id uuid, p_full_name text, p_email text, p_phone text, p_marketing_opt_in boolean, p_whatsapp_opt_in boolean, p_push_opt_in boolean)`
+- `public.record_inventory_movement(p_tenant_id uuid, p_store_id uuid, p_ingredient_id uuid, p_movement_type text, p_qty_delta_milli bigint, p_reason text, p_unit_cost_cents bigint, p_total_cost_cents bigint, p_actor_user_id uuid, p_idempotency_key uuid, p_request_hash text, p_min_qty_milli bigint)`
+- `public.record_order_conversion_attribution(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_session_hash text, p_attribution_token text, p_accepted_items jsonb)`
+- `public.record_web_push_enqueue_state_atomic(p_notification_id uuid, p_tenant_id uuid, p_store_id uuid, p_status text, p_eligible_count integer, p_enqueued_count integer, p_last_error_code text, p_backoff_seconds integer)`
+- `public.recover_consumer_from_signup_intent(p_auth_user_id uuid, p_email_verified boolean)`
+- `public.recover_marketplace_statement_orders(p_limit integer, p_tenant_id uuid, p_store_id uuid, p_external_order_id text, p_provider text)`
+- `public.refresh_99food_settlement_compositions(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_run_id uuid, p_lease_token text)`
+- `public.refund_online_pix_charge(p_tenant_id uuid, p_store_id uuid, p_charge_id uuid, p_refunded_cents integer, p_reason text, p_provider_status text, p_provider_status_detail text, p_refunded_at timestamp with time zone, p_actor_id uuid, p_record_commission_reversal boolean, p_commission_idempotency_key text)`
+- `public.refund_order_payment(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_actor_id uuid, p_reason text, p_idempotency_key uuid)`
+- `public.register_consumer_account_atomic(p_auth_user_id uuid, p_full_name text, p_email text, p_phone text, p_email_verified boolean, p_marketing_opt_in boolean, p_whatsapp_opt_in boolean, p_push_opt_in boolean)`
+- `public.register_web_push_subscription_atomic(p_user_id uuid, p_tenant_id uuid, p_store_id uuid, p_endpoint text, p_endpoint_sha256 text, p_p256dh text, p_auth text, p_user_agent_label text, p_categories text[], p_auth_session_id uuid)`
+- `public.renew_print_job_lease(p_tenant_id uuid, p_store_id uuid, p_agent_id uuid, p_job_id uuid, p_lease_token text, p_lease_seconds integer)`
+- `public.replace_store_operating_schedule(p_tenant_id uuid, p_store_id uuid, p_actor_id uuid, p_expected_version bigint, p_config jsonb)`
+- `public.request_assisted_catalog_edit_atomic(p_actor_platform_user_id uuid, p_tenant_id uuid, p_store_id uuid, p_ticket_id uuid, p_reason text, p_actions text[], p_duration_minutes integer, p_client_request_id uuid, p_correlation_id text)`
+- `public.resolve_99food_effective_app_shop_id(p_conn integration_connections)`
+- `public.resolve_combo_sale(p_tenant_id uuid, p_store_id uuid, p_selection jsonb, p_at timestamp with time zone)`
+- `public.retry_rejected_release_report_job(p_id uuid, p_tenant uuid, p_store uuid)`
+- `public.reverse_finance_ledger_transaction(p_tenant_id uuid, p_store_id uuid, p_transaction_id uuid, p_reason text, p_effective_date date, p_idempotency_key uuid, p_request_hash text, p_actor_user_id uuid)`
+- `public.reverse_order_inventory_consumption(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_actor_id uuid, p_reason text)`
+- `public.reverse_order_loyalty(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_actor_id uuid, p_reason text)`
+- `public.revoke_assisted_catalog_edit_atomic(p_request_id uuid, p_tenant_id uuid, p_actor_user_id uuid, p_reason text, p_correlation_id text)`
+- `public.revoke_assisted_catalog_edit_session_atomic(p_session_id uuid, p_session_token_hash text, p_actor_platform_user_id uuid, p_reason text, p_correlation_id text)`
+- `public.revoke_consumer_sessions_atomic(p_auth_user_id uuid, p_session_id uuid, p_scope text, p_reason text)`
+- `public.revoke_platform_assisted_session_by_owner_atomic(p_session_id uuid, p_actor_platform_user_id uuid, p_reason text, p_correlation_id text)`
+- `public.revoke_platform_assisted_session_by_token_atomic(p_session_token_hash text, p_correlation_id text)`
+- `public.save_combo_draft(p_tenant_id uuid, p_product_id uuid, p_expected_revision integer, p_definition jsonb)`
+- `public.save_conversion_rule(p_tenant_id uuid, p_rule_id uuid, p_expected_revision integer, p_actor_id uuid, p_fields jsonb, p_store_ids uuid[])`
+- `public.save_showcase(p_tenant_id uuid, p_showcase_id uuid, p_expected_revision integer, p_fields jsonb, p_product_ids uuid[])`
+- `public.self_authorize_99food_financial_connection(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_actor_user_id uuid, p_contract_version text, p_provider_shop_id text, p_verified_evidence jsonb, p_correlation_id text)`
+- `public.set_combo_status(p_tenant_id uuid, p_product_id uuid, p_status text)`
+- `public.set_store_branding_asset_atomic(p_tenant_id uuid, p_store_id uuid, p_actor_user_id uuid, p_slot text, p_object_path text, p_app_icon_mime text, p_pwa_paths jsonb)`
+- `public.set_store_branding_asset_cas(p_tenant_id uuid, p_store_id uuid, p_actor_user_id uuid, p_slot text, p_object_path text, p_app_icon_mime text, p_pwa_paths jsonb, p_check_updated_at boolean, p_expected_updated_at timestamp with time zone, p_check_logo_path boolean, p_expected_logo_path text, p_check_app_icon_path boolean, p_expected_app_icon_path text, p_pwa_only boolean)`
+- `public.set_store_operating_status(p_tenant_id uuid, p_store_id uuid, p_actor_id uuid, p_expected_version bigint, p_manual_override text, p_manual_override_reason text, p_manual_override_until timestamp with time zone, p_is_paused boolean, p_pause_reason text, p_pause_until timestamp with time zone)`
+- `public.settle_courier_cash_batch(p_tenant_id uuid, p_store_id uuid, p_driver_user_id uuid, p_driver_name text, p_holding_ids uuid[], p_received_total_cents bigint, p_destination_account_id uuid, p_settled_date date, p_notes text, p_actor_user_id uuid, p_idempotency_key uuid, p_request_hash text, p_post_to_ledger boolean)`
+- `public.settle_finance_manual_receivable(p_tenant_id uuid, p_store_id uuid, p_receivable_id uuid, p_amount_cents integer, p_payment_method text, p_settled_at timestamp with time zone, p_proof_reference text, p_notes text, p_actor_id uuid, p_idempotency_key uuid, p_request_hash text)`
+- `public.settle_finance_payable(p_tenant_id uuid, p_store_id uuid, p_payable_id uuid, p_amount_cents integer, p_payment_method text, p_settled_at timestamp with time zone, p_proof_reference text, p_notes text, p_actor_id uuid, p_idempotency_key uuid, p_request_hash text)`
+- `public.showcase_best_sellers(p_tenant_id uuid, p_store_id uuid, p_since timestamp with time zone, p_limit integer, p_min_units integer)`
+- `public.showcases_for_store(p_tenant_id uuid, p_store_id uuid, p_at timestamp with time zone)`
+- `public.start_mercado_pago_oauth_attempt(p_tenant_id uuid, p_store_id uuid, p_actor_user_id uuid, p_provider_code text, p_environment text, p_state_hash text, p_code_verifier_enc text, p_encryption_key_id text, p_expires_at timestamp with time zone)`
+- `public.start_platform_assisted_session_atomic(p_actor_platform_user_id uuid, p_tenant_id uuid, p_store_id uuid, p_reason text, p_handoff_hash text, p_correlation_id text)`
+- `public.sync_online_pix_refunds(p_tenant uuid, p_store uuid, p_charge uuid, p_refunds jsonb)`
+- `public.sync_order_operational_notifications()`
+- `public.transition_delivery_order_status(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_expected_status text, p_next_status text, p_actor_id uuid, p_require_assigned_driver boolean, p_reason text)`
+- `public.transition_marketplace_import_session_state(p_session_id uuid, p_tenant_id uuid, p_store_id uuid, p_actor_user_id uuid, p_preview_token_hash text, p_target_status text, p_statement_id uuid, p_result_summary jsonb, p_failure_reason text, p_attempt_token uuid)`
+- `public.transition_order_status(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_expected_status text, p_next_status text, p_actor_id uuid, p_reason text)`
+- `public.update_marketplace_settlement_entry_evidence(p_tenant_id uuid, p_store_id uuid, p_entry_id uuid, p_evidence_json jsonb, p_competence_at timestamp with time zone)`
+- `public.update_store_branding_atomic(p_tenant_id uuid, p_store_id uuid, p_actor_user_id uuid, p_patch jsonb, p_expected_updated_at timestamp with time zone, p_expect_uncreated boolean)`
+- `public.update_team_member_access(p_tenant_id uuid, p_actor_user_id uuid, p_actor_role_code text, p_target_user_id uuid, p_new_role_code text, p_store_ids uuid[], p_new_status text)`
+- `public.upsert_99food_financial_bill_entry(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_external_store_id text, p_entry jsonb, p_run_id uuid, p_lease_token text)`
+- `public.upsert_99food_financial_settlement(p_tenant_id uuid, p_store_id uuid, p_connection_id uuid, p_external_store_id text, p_settlement jsonb, p_run_id uuid, p_lease_token text)`
+- `public.upsert_marketplace_settlement_entry_revision(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_statement_id uuid, p_provider text, p_external_order_id text, p_statement_ref text, p_component_type text, p_amount_cents integer, p_source text, p_idempotency_hash text, p_logical_entry_key text, p_content_fingerprint_sha256 text, p_document_type text, p_entry_trust_level text, p_review_status text, p_actor_user_id uuid)`
+- `public.upsert_order_financial_projections_atomic(p_tenant_id uuid, p_store_id uuid, p_trigger_source text, p_items jsonb)`
+- `public.upsert_order_payment_allocations_atomic(p_tenant_id uuid, p_store_id uuid, p_order_id uuid, p_actor_user_id uuid, p_allocations jsonb, p_post_to_ledger boolean)`
+- `public.validate_platform_assisted_session_atomic(p_session_token_hash text, p_correlation_id text)`
+- `public.verify_consumer_jar_fence(p_jar_id uuid, p_expected_generation bigint, p_consumer_id uuid, p_session_id uuid)`
+- `public.verify_finance_ledger_tx_balanced()`
+
+## review (31)
+
+- `public.accept_team_invitation(p_token_hash text, p_user_id uuid, p_user_email text, p_user_full_name text)`
+- `public.apply_online_pix_event(p_event_id uuid, p_token text, p_action text, p_payload jsonb)`
+- `public.apply_online_pix_event_with_outbox(p_event_id uuid, p_token text, p_action text, p_payload jsonb)`
+- `public.approve_support_access_grant_atomic(p_grant_id uuid, p_approver_platform_user_id uuid, p_duration_minutes integer)`
+- `public.assert_99food_financial_run_active(p_run_id uuid, p_lease_token text, p_expected_environment text, p_expected_external_store_id text, p_expected_app_id text, p_expected_contract_version text, p_expected_app_shop_id text)`
+- `public.audit_release_report_job()`
+- `public.checkpoint_99food_financial_sync_run(p_run_id uuid, p_lease_token text, p_window_index integer, p_endpoint text, p_page_no integer, p_lease_seconds integer, p_checkpoint_state jsonb)`
+- `public.claim_99food_financial_sync_run(p_worker_id text, p_lease_seconds integer, p_run_id uuid)`
+- `public.claim_consumer_refresh_slot(p_token_hash text, p_owner_id text)`
+- `public.claim_online_pix_event_recovery(p_provider_code text, p_limit integer)`
+- `public.claim_store_branding_cleanup_batch(p_limit integer)`
+- `public.claim_web_push_deliveries(p_limit integer, p_lease_seconds integer, p_max_attempts integer)`
+- `public.cleanup_old_conversion_events(p_retention_days integer, p_attribution_retention_days integer)`
+- `public.deactivate_or_delete_consumer_account(p_consumer_account_id uuid, p_anonymize boolean)`
+- `public.enforce_storefront_operating_state()`
+- `public.enqueue_pix_economic_outbox(p_row jsonb, p_target integer)`
+- `public.fail_99food_financial_sync_run(p_run_id uuid, p_lease_token text, p_error_code text, p_error_message text, p_retryable boolean, p_retry_delay_seconds integer, p_retry_target_status text)`
+- `public.finish_release_report_job(p_id uuid, p_token uuid, p_status text, p_task text, p_file text, p_error text, p_report uuid)`
+- `public.finish_release_report_job_v2(p_id uuid, p_token uuid, p_status text, p_task text, p_file text, p_error text, p_report uuid, p_details jsonb)`
+- `public.guard_catalog_image_path_not_claimed()`
+- `public.ingest_pix_settlement_report_line_leased(p_job uuid, p_token uuid, p_args jsonb)`
+- `public.list_unrecovered_push_notifications(p_since timestamp with time zone, p_limit integer, p_max_attempts integer)`
+- `public.prevent_marketplace_financial_audit_mutation()`
+- `public.prevent_mkt_fin_immutable_mutation()`
+- `public.provision_store_operating_status()`
+- `public.queue_marketplace_statement_recovery()`
+- `public.record_online_pix_event_observation(p_provider_code text, p_provider_event_id text, p_content_hash text, p_provider_charge_id text, p_event_type text, p_signature_evidence jsonb, p_raw_payload jsonb)`
+- `public.renew_release_report_job(p_job uuid, p_token uuid)`
+- `public.resolve_online_pix_event_identity(p_event_id uuid, p_provider_charge_id text)`
+- `public.upsert_consumer_address_atomic(p_consumer_account_id uuid, p_address_id uuid, p_label text, p_zip_code text, p_street text, p_number text, p_complement text, p_neighborhood text, p_city text, p_state text, p_reference text, p_is_default boolean)`
+- `public.validate_web_push_delivery_context()`
