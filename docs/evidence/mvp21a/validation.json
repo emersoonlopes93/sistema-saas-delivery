@@ -118,7 +118,14 @@
       "executed": 0,
       "emulatorStatus": "blocked: API 37 AVD stayed offline after normal and cold SwiftShader boot",
       "physicalDeviceAvailable": false
-    }
+    },
+    "node": {
+      "capacitorCliMinimum": "24.0.0",
+      "local": "26.13.0",
+      "androidWorkflow": "26",
+      "generalWorkflow": "22"
+    },
+    "gradleWrapperExecutable": true
   },
   "apk": {
     "apk": "C:\\Projetos\\Sistema-SaaS-MVP21A\\apps\\merchant-mobile\\android\\app\\build\\outputs\\apk\\dev\\debug\\app-dev-debug.apk",
@@ -313,5 +320,11 @@
     "verified Android App Links and connected password recovery",
     "Android runtime/physical common, combo and fractional pizza order plus existing Print Agent flow"
   ],
-  "remoteSensitiveActionsPerformed": []
+  "remoteSensitiveActionsPerformed": [],
+  "ciPortabilityCorrection": {
+    "initialAndroidRun": 48087383098,
+    "reason": "Capacitor CLI 9 requires Node >=24; runner originally selected 22",
+    "fix": "Android workflow uses Node 26; Linux wrapper executable bit tracked",
+    "localCapacitorCli": "9.1.1 verified under Node 26.13.0"
+  }
 }
