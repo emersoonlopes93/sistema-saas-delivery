@@ -21,6 +21,7 @@ import {
   auth,
   authActions,
   clearLocalSession,
+  revokeLoggedOutSession,
   configured,
   epoch,
   queries,
@@ -88,6 +89,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
   const logout = async () => {
     const owner = current.current.session?.user.id;
+    let previousAccessToken = current.current.session?.access_token;
     // Invalidate synchronously, before the first await. Login, refresh and SDK cleanup share one queue.
     permitSessionWrites(false);
     setScope();
@@ -105,6 +107,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       () => ({ error: null as unknown }),
       (error) => ({ error }),
     );
+    // Isolated request: late completion cannot sign out or clear a later login.
+    // Only the old access token is kept in memory for at most this bounded attempt.
+    void revokeLoggedOutSession(previousAccessToken);
+    previousAccessToken = undefined;
     const cleanup = authActions.run(async () => {
       let disableError: unknown;
       try {

@@ -58,6 +58,7 @@ async function main() {
     });
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
+    let remoteLogouts = 0;
     const user = {
       id: uuid(1),
       email: "gestor@example.test",
@@ -70,7 +71,19 @@ async function main() {
     await page.route(
       "https://supabase-dev.kigula.dpdns.org/**",
       async (route) => {
-        const p = new URL(route.request().url()).pathname;
+        const endpoint = new URL(route.request().url());
+        const p = endpoint.pathname;
+        if (p.endsWith("/logout")) {
+          remoteLogouts++;
+          assert.equal(endpoint.searchParams.get("scope"), "local");
+          assert.equal(route.request().method(), "POST");
+          assert.equal(
+            route.request().headers().authorization,
+            `Bearer ${token}`,
+          );
+          assert.equal(route.request().headers().apikey, "test-public-key");
+          return route.fulfill({ status: 204, body: "" });
+        }
         await route.fulfill({
           json: p.endsWith("/user")
             ? user
@@ -175,18 +188,22 @@ async function main() {
       reprintRequests = 0,
       reprintIntent;
     const requests = [];
-    let capabilityAttempts=0;
+    let capabilityAttempts = 0;
     await page.route("https://api2.kigula.dpdns.org/**", async (route) => {
       const req = route.request(),
         u = new URL(req.url()),
         p = u.pathname.replace("/api", "");
       requests.push(p);
-      if(p==='/notifications/native/devices/revoke-capability') {
+      if (p === "/notifications/native/devices/revoke-capability") {
         capabilityAttempts++;
-        assert.equal(req.headers().authorization,undefined,'pending logout recovery must not retain/send a bearer');
-        assert.equal(req.postDataJSON().expectedGeneration,7);
-        if(capabilityAttempts===2)return route.abort('connectionreset');
-        return route.fulfill({json:{revoked:capabilityAttempts>=3}});
+        assert.equal(
+          req.headers().authorization,
+          undefined,
+          "pending logout recovery must not retain/send a bearer",
+        );
+        assert.equal(req.postDataJSON().expectedGeneration, 7);
+        if (capabilityAttempts === 2) return route.abort("connectionreset");
+        return route.fulfill({ json: { revoked: capabilityAttempts >= 3 } });
       }
       assert.ok(req.headers().authorization?.startsWith("Bearer "));
       assert.equal(req.headers()["x-pedehub-client"], "merchant-mobile");
@@ -505,9 +522,20 @@ async function main() {
       .getByRole("navigation")
       .getByRole("link", { name: "Conta", exact: true })
       .click();
+    const onlineLogoutResponse = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname.endsWith("/logout") &&
+        r.request().method() === "POST",
+    );
     await page
       .getByRole("button", { name: "Sair da conta", exact: true })
       .click();
+    await onlineLogoutResponse;
+    assert.equal(
+      remoteLogouts,
+      1,
+      "online logout must revoke the captured Supabase session even after storage erasure",
+    );
     await page.getByRole("heading", { name: "Boas-vindas" }).waitFor();
     assert.ok(
       !(await page
@@ -537,6 +565,7 @@ async function main() {
     );
     assert.ok(!requests.slice(beforeKitchen).includes("/orders/dashboard"));
     await page.context().setOffline(true);
+    const beforeOfflineLogout = remoteLogouts;
     await page.getByText("Sem conexão.", { exact: false }).waitFor();
     await page
       .getByRole("navigation")
@@ -546,6 +575,11 @@ async function main() {
       .getByRole("button", { name: "Sair da conta", exact: true })
       .click();
     await page.getByRole("heading", { name: "Boas-vindas" }).waitFor();
+    assert.equal(
+      remoteLogouts,
+      beforeOfflineLogout,
+      "offline logout must clear locally without a remote request",
+    );
     await page.context().setOffline(false);
     user.id = uuid(40);
     user.email = "outra-conta@example.test";
@@ -590,24 +624,52 @@ async function main() {
       1,
       "lost mutation response must not retry commercial writes",
     );
-    const revocationState=await page.evaluate(async()=> {
-      const {secureStorage}=await import('/src/native.ts');const push=await import('/src/push.ts');
-      const i=JSON.parse(await secureStorage.getItem('installation'));
-      Object.assign(i,{expectedGeneration:7,consent:true});await secureStorage.setItem('installation',JSON.stringify(i));
-      Object.defineProperty(navigator,'onLine',{value:false,configurable:true});
-      await push.revokePush(true,i.ownerId);
-      const offline=JSON.parse(await secureStorage.getItem('pending-revocations'));
-      Object.defineProperty(navigator,'onLine',{value:true,configurable:true});
+    const revocationState = await page.evaluate(async () => {
+      const { secureStorage } = await import("/src/native.ts");
+      const push = await import("/src/push.ts");
+      const i = JSON.parse(await secureStorage.getItem("installation"));
+      Object.assign(i, { expectedGeneration: 7, consent: true });
+      await secureStorage.setItem("installation", JSON.stringify(i));
+      Object.defineProperty(navigator, "onLine", {
+        value: false,
+        configurable: true,
+      });
+      await push.revokePush(true, i.ownerId);
+      const offline = JSON.parse(
+        await secureStorage.getItem("pending-revocations"),
+      );
+      Object.defineProperty(navigator, "onLine", {
+        value: true,
+        configurable: true,
+      });
       await push.recoverPendingRevocations();
-      const refused=JSON.parse(await secureStorage.getItem('pending-revocations'));
+      const refused = JSON.parse(
+        await secureStorage.getItem("pending-revocations"),
+      );
       await push.recoverPendingRevocations();
-      const lost=JSON.parse(await secureStorage.getItem('pending-revocations'));
+      const lost = JSON.parse(
+        await secureStorage.getItem("pending-revocations"),
+      );
       await push.recoverPendingRevocations();
-      const accepted=JSON.parse(await secureStorage.getItem('pending-revocations'));
-      return {offline:offline.length,refused:refused.length,lost:lost.length,accepted:accepted.length,auth:await secureStorage.getItem('pedehub-mobile-auth')};
+      const accepted = JSON.parse(
+        await secureStorage.getItem("pending-revocations"),
+      );
+      return {
+        offline: offline.length,
+        refused: refused.length,
+        lost: lost.length,
+        accepted: accepted.length,
+        auth: await secureStorage.getItem("pedehub-mobile-auth"),
+      };
     });
-    assert.deepEqual(revocationState,{offline:1,refused:1,lost:1,accepted:0,auth:null});
-    assert.equal(capabilityAttempts,3);
+    assert.deepEqual(revocationState, {
+      offline: 1,
+      refused: 1,
+      lost: 1,
+      accepted: 0,
+      auth: null,
+    });
+    assert.equal(capabilityAttempts, 3);
     await page.getByLabel("E-mail", { exact: true }).fill(user.email);
     await page.getByLabel("Senha", { exact: true }).fill("demo-password");
     await page.getByRole("button", { name: "Entrar na minha conta" }).click();
@@ -653,6 +715,7 @@ async function main() {
           "context-restore",
           "offline-form-block",
           "offline-logout",
+          "online-supabase-local-session-revocation",
           "account-consent-isolation",
           "session-invalid-after-new-login",
           "secure-storage-failure-blocks-login",

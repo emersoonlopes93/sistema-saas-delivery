@@ -10,6 +10,27 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public class SecureVaultTest {
+    @Test public void deniedNativeDisplayDoesNotConsumeEncryptedForegroundClaim() throws Exception {
+        SecureVault vault=new SecureVault(InstrumentationRegistry.getInstrumentation().getTargetContext());
+        String oldBinding=vault.get("alert_binding"),oldSeen=vault.get("native_seen");
+        boolean oldBlocked=PedeHubSecurePlugin.displayBlocked;
+        try {
+            PedeHubSecurePlugin.displayBlocked=false;
+            vault.put("alert_binding","{\"enabled\":true,\"contextKey\":\"permission-test\"}");vault.remove("native_seen");
+            NotificationDisplay.Claim claim=new NotificationDisplay.Claim(){
+                public boolean acquire() throws Exception {return PedeHubSecurePlugin.claim(vault,"permission-test","event");}
+                public void release() throws Exception {PedeHubSecurePlugin.releaseClaim(vault,"permission-test","event");}
+            };
+            assertFalse(NotificationDisplay.post(()->false,claim,()->fail("permission denied")));
+            assertNull(vault.get("native_seen"));
+            assertTrue("foreground polling can claim the same event",claim.acquire());
+            assertFalse("later FCM cannot duplicate the foreground alert",NotificationDisplay.post(()->true,claim,()->fail("duplicate")));
+        }finally{
+            PedeHubSecurePlugin.displayBlocked=oldBlocked;
+            if(oldBinding==null)vault.remove("alert_binding");else vault.put("alert_binding",oldBinding);
+            if(oldSeen==null)vault.remove("native_seen");else vault.put("native_seen",oldSeen);
+        }
+    }
     @Test public void pushAndPollingShareContextScopedAtomicDeduplication() throws Exception {
         SecureVault vault=new SecureVault(InstrumentationRegistry.getInstrumentation().getTargetContext());
         String oldBinding=vault.get("alert_binding"),oldSeen=vault.get("native_seen");

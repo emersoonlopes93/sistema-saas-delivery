@@ -12,7 +12,6 @@ import androidx.core.app.NotificationManagerCompat;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 import java.util.Map;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** The sole alert owner. Data-only FCM avoids duplicate automatic OS notifications. */
@@ -32,7 +31,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 if(!binding.optBoolean("enabled")||!installation.equals(binding.optString("installationId"))||!generation.equals(String.valueOf(binding.getLong("generation"))))return;
                 String identity=installation+":"+generation+":"+event;
                 String alertRaw=vault.get("alert_binding");if(alertRaw==null)return;
-                if(!PedeHubSecurePlugin.claim(vault,new JSONObject(alertRaw).optString("contextKey"),event))return;
+                String context=new JSONObject(alertRaw).optString("contextKey");
                 String channelId=data.get("channel");
                 if(channelId==null||!channelId.matches("orders_(sound|silent)_(vibrate|quiet)"))channelId="orders_silent_quiet";
                 boolean sound=channelId.startsWith("orders_sound_"),vibrate=channelId.endsWith("_vibrate");
@@ -42,7 +41,16 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 channel.setSound(sound?Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.new_order):null,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());manager.createNotificationChannel(channel);
                 Intent intent=new Intent(this,MainActivity.class).putExtra("eventId",event).putExtra("generation",generation).putExtra("installationId",installation).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 PendingIntent tap=PendingIntent.getActivity(this,identity.hashCode(),intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-                if(NotificationManagerCompat.from(this).areNotificationsEnabled())manager.notify(event,event.hashCode(),new NotificationCompat.Builder(this,channelId).setSmallIcon(R.drawable.ic_stat_pedehub).setContentTitle("PedeHub Gestor").setContentText("Há uma atualização na operação. Abra o gestor para conferir.").setContentIntent(tap).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build());
+                final String displayChannel=channelId;
+                NotificationDisplay.post(
+                    () -> NotificationManagerCompat.from(this).areNotificationsEnabled()
+                        && manager.getNotificationChannel(displayChannel).getImportance()!=NotificationManager.IMPORTANCE_NONE,
+                    new NotificationDisplay.Claim() {
+                        public boolean acquire() throws Exception {return PedeHubSecurePlugin.claim(vault,context,event);}
+                        public void release() throws Exception {PedeHubSecurePlugin.releaseClaim(vault,context,event);}
+                    },
+                    () -> manager.notify(event,event.hashCode(),new NotificationCompat.Builder(this,displayChannel).setSmallIcon(R.drawable.ic_stat_pedehub).setContentTitle("PedeHub Gestor").setContentText("Há uma atualização na operação. Abra o gestor para conferir.").setContentIntent(tap).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build())
+                );
                 if(PedeHubSecurePlugin.instance!=null)PedeHubSecurePlugin.instance.emit(event,generation,installation,false);
             }catch(Exception ignored){ /* fail closed: no payload/log or display after vault failure */ }
         }

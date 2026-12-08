@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **08/12/2026 — ajustes residuais MVP-21A:** corrigidas tentativa efetiva de revogação da sessão anterior no logout online e deduplicação de FCM impedido pela permissão Android, permitindo fallback foreground. Sem alteração de PrintingModule/SQL; impressão inicial, etapas automáticas, retry e segunda via permanecem distintos. Evidências sintéticas/JVM/compilação e limitações físicas no [relatório](MVP21A_MERCHANT_MOBILE_ANDROID.md). Mantido estágio 3 e Draft PR #71.
+
 > **08/12/2026 — MVP-21A, estado local:** Gestor Android: frontend React/Vite/Capacitor, pedidos/alertas/conta, RBAC/contexto, impressão pela fila existente, Keystore, registro/fila FCM com geração e fencing. Migration somente local; não classificar como publicado, push real homologado ou ativado. [Matriz de validação e limites](MVP21A_MERCHANT_MOBILE_ANDROID.md).
 
 > **08/12/2026 — Publicação coordenada no DEV (MVP-14 + MVP-17.3 · `main@abc9bc83` · `60/60` DEV):** PRs #67 e #68 integradas na `main`, migrations `20261206180000` e `20261207064000` aplicadas no Self-Hosted DEV (`60/60`), API Dokploy e 3 frontends Vercel publicados. Aguarda **homologação comercial conjunta** antes do **MVP-21A**. Ver [MVP14_MVP17_3_PUBLICACAO_DEV.md](MVP14_MVP17_3_PUBLICACAO_DEV.md).
@@ -79,7 +81,7 @@
 
 | Módulo / MVP | Estado mais avançado | Estágio (1–8) | Evidência real e pendências |
 | --- | --- | --- | --- |
-| **MVP-21A — PedeHub Gestor Android** | Implementada localmente, correções da revisão na Draft PR #71 | **3** | 679 testes offline e 79 verificações PG 17.11; contexto/consentimento, registro idempotente, alerta global sem Firebase, capability/logout, PKCE e impressão inicial corrigidos. E2E/build/lint/APK no relatório; quatro testes nativos compilados, execução pendente por ausência de dispositivo online. Sem migration remota/publicação/FCM real; CORS, Firebase, App Links e homologação física em gates próprios. [Relatório e hashes](MVP21A_MERCHANT_MOBILE_ANDROID.md) |
+| **MVP-21A — PedeHub Gestor Android** | Implementada localmente, correções da revisão na Draft PR #71 | **3** | 684 testes offline + 4 JVM nesta rodada residual; 79 verificações PG 17.11 e E2E MVP-17 preservados de `79387fe`, SQL inalterado. Logout online/offline e permissão Android corrigidos; cinco testes instrumentados compilados, execução pendente por ausência de dispositivo online. Sem migration remota/publicação/FCM real; CORS, Firebase, App Links e homologação física em gates próprios. [Relatório e hashes](MVP21A_MERCHANT_MOBILE_ANDROID.md) |
 | **Fundação Monorepo, Auth PKCE, Onboarding, Multi-tenant/Multi-loja** | Ativada em DEV / publicada | **6–7** (DEV) | `apps/api`, `merchant-web`, `storefront`, `platform-admin`; RLS e guards ativos; SMTP real pendente de validação de entregabilidade |
 | **Catálogo Digital (categorias, produtos, variantes, complementos, imagens)** | Publicada / operacional em DEV | **7** (DEV) | `CatalogModule`, rotas `/catalog/*` e vitrine pública; evoluções de conversão planejadas no MVP-17 |
 | **Vitrine Pública, Carrinho, Checkout e Rastreio (03A–03C.3)** | Publicada / operacional em DEV | **7** (DEV) | `apps/storefront` (`/menu/[tenantSlug]/[storeSlug]`, `/order/[token]`), criação idempotente de pedidos |

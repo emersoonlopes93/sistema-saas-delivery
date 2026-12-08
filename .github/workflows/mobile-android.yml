@@ -22,7 +22,7 @@ jobs:
       - run: pnpm --filter @saas/merchant-mobile... run build
       - run: pnpm --filter @saas/merchant-mobile exec cap sync android
       - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
-      - run: chmod +x gradlew && ./gradlew assembleDevDebug assembleDevDebugAndroidTest lintDevDebug
+      - run: chmod +x gradlew && ./gradlew assembleDevDebug assembleDevDebugAndroidTest testDevDebugUnitTest lintDevDebug
         working-directory: apps/merchant-mobile/android
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

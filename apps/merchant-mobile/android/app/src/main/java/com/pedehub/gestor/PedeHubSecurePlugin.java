@@ -68,6 +68,13 @@ public class PedeHubSecurePlugin extends Plugin {
         org.json.JSONArray next=new org.json.JSONArray();for(int n=Math.max(0,seen.length()-255);n<seen.length();n++)next.put(seen.getString(n));
         next.put(identity);vault.put("native_seen",next.toString());return true;
     }
+    static void releaseClaim(SecureVault vault,String context,String event) throws Exception {
+        String identity=context+":"+event,raw=vault.get("native_seen");
+        if(raw==null)return;
+        org.json.JSONArray seen=new org.json.JSONArray(raw),next=new org.json.JSONArray();
+        for(int n=0;n<seen.length();n++)if(!identity.equals(seen.getString(n)))next.put(seen.getString(n));
+        vault.put("native_seen",next.toString());
+    }
     @SuppressWarnings("deprecation")
     @PluginMethod public void theme(PluginCall call) {
         boolean dark=call.getBoolean("dark",false);

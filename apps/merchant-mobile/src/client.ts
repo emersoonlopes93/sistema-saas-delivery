@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { QueryClient } from "@tanstack/react-query";
 import { secureStorage, permitSessionWrites } from "./native";
+import { revokePreviousSession } from "./logout";
 import {
   ContextEpoch,
   SingleFlight,
@@ -14,6 +15,12 @@ const supabaseUrl =
   import.meta.env.VITE_SUPABASE_URL || "https://supabase-dev.kigula.dpdns.org";
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
 export const configured = Boolean(publishableKey);
+export const revokeLoggedOutSession = (accessToken: string | undefined) =>
+  revokePreviousSession(accessToken, {
+    supabaseUrl,
+    publicKey: publishableKey || "",
+    online: navigator.onLine,
+  });
 export const auth = createClient(
   supabaseUrl,
   publishableKey || "unconfigured-public-key",
@@ -166,7 +173,7 @@ export async function api<T>(
 export async function clearLocalSession() {
   permitSessionWrites(false);
   setScope();
-  // Keystore-backed local state is removed before any remote logout request.
+  // Remote revocation uses a separate captured token; this only cleans the current SDK.
   await secureStorage.removeItem("pedehub-mobile-auth");
   await secureStorage.removeItem("pedehub-mobile-auth-code-verifier");
   await auth.auth.signOut({ scope: "local" });
