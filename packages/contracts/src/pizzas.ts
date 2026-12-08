@@ -121,16 +121,36 @@ export interface PizzaSnapshot {
   baseCents: number; extrasCents: number; unitTotalCents: number;
 }
 
+export interface PizzaPublicSize {
+  id: string;
+  variantId: string;
+  name: string;
+  description?: string | null;
+  diameterCm?: number | null;
+  slices?: number | null;
+  minPriceCents?: number;
+  priceFrom?: boolean;
+  divisions: number[];
+  flavors: Array<{ id: string; name: string; description: string | null; priceCents: number }>;
+  modifierGroups: Array<{
+    id: string;
+    name: string;
+    description?: string | null;
+    min: number;
+    max: number;
+    free: number;
+    maxPerOption: number;
+    options: Array<{ id: string; name: string; description?: string | null; priceCents: number; max: number | null }>;
+  }>;
+}
+
 export interface PizzaPublicDetail {
   id: string; name: string; description: string | null; categoryId: string;
   variantId?: string;
   imageUrl?: string | null;
   version: number; pricingPolicy: PizzaPricingPolicy; minPriceCents: number;
   priceFrom?: boolean;
-  sizes: Array<{id:string;variantId:string;name:string;divisions:number[];
-    flavors:Array<{id:string;name:string;description:string|null;priceCents:number}>;
-    modifierGroups:Array<{id:string;name:string;min:number;max:number;free:number;maxPerOption:number;
-      options:Array<{id:string;name:string;priceCents:number;max:number|null}>}>}>;
+  sizes: PizzaPublicSize[];
 }
 
 export function pizzaCompositionLines(snapshot: PizzaSnapshot): string[] {

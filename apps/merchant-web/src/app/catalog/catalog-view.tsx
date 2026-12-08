@@ -86,14 +86,15 @@ export function CatalogView({
     ? `/catalog/categories?${new URLSearchParams({ limit: '20', offset: String(categoryOffset), ...(categorySearch ? { search: categorySearch } : {}), ...(categoryActive ? { active: categoryActive } : {}) })}`
     : section === 'products'
       ? `/catalog/products?${new URLSearchParams({ limit: '20', offset: String(offset), ...(search ? { search } : {}), ...(filterStatus ? { status: filterStatus } : {}), ...(filterCategory ? { categoryId: filterCategory } : {}), ...(filterAvailability ? { availability: filterAvailability } : {}) })}`
-      : `/catalog/modifier-groups?limit=20&offset=${groupOffset}`;
+      : '/catalog/modifier-groups/overview';
   const query = useMerchantQuery<List<Category | Product | Group>>(endpoint, !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId);
   const categoryResults = section === 'categories' ? (query.data?.items ?? []) as Category[] : [];
   const products = section === 'products' ? (query.data?.items ?? []) as Product[] : [];
-  const groups = section === 'modifiers' ? (query.data?.items ?? []) as Group[] : [];
+  const allGroups = section === 'modifiers' ? (query.data?.items ?? []) as Group[] : [];
+  const groups = allGroups.slice(groupOffset, groupOffset + 20);
   const categoryTotal = query.data?.total ?? 0;
   const productTotal = categoryTotal;
-  const groupTotal = categoryTotal;
+  const groupTotal = section === 'modifiers' ? allGroups.length : categoryTotal;
   const loading = query.isLoading;
   const loadedStoreId = query.isSuccess ? storeId : '';
   const dataRevision = query.dataUpdatedAt;

@@ -1,7 +1,7 @@
 'use client';
 
-import { CatalogView } from '../../catalog-view';
+import { UnifiedCatalogView } from '@/components/catalog/unified-catalog-view';
 
 export default function NewProductPage() {
-  return <CatalogView section="products" initialProductModal={{ mode: 'new' }} />;
+  return <UnifiedCatalogView initialProductModal={{ mode: 'new' }} />;
 }

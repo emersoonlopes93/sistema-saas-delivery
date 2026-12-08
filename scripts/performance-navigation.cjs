@@ -15,15 +15,19 @@ const stage = process.argv[2] || 'after';
 const samples = Number(process.env.PERF_SAMPLES || 10);
 const tenant = '10000000-0000-4000-8000-000000000001';
 const store = '20000000-0000-4000-8000-000000000001';
-const category = { id: '30000000-0000-4000-8000-000000000001', name: 'Categoria de ensaio', slug: 'ensaio', active: true, position: 0, description: null };
-const products = Array.from({ length: 20 }, (_, i) => ({ id: `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`, name: `Produto de ensaio ${i}`, category_id: category.id, category_name: category.name, min_price_cents: 1000, max_price_cents: 1000, available_in_store: true, status: 'active', position: i, description: null }));
+const category = { id: '30000000-0000-4000-8000-000000000001', name: 'Categoria de ensaio', slug: 'ensaio', active: true, position: 0, description: null, default_product_kind: 'simple' };
+const modifierGroup = { id: '50000000-0000-4000-8000-000000000001', name: 'Bordas de ensaio', description: null, min_quantity: 0, max_quantity: 1, free_quantity: 0, max_per_option: 1, active: true, position: 0, options_count: 3, active_options_count: 3, option_preview_names: ['Catupiry', 'Cheddar', 'Chocolate'], linked_products_count: 2, linked_product_names: ['Pizza Tradicional', 'Pizza Especial'], is_shared: true, duplicate_name_count: 1 };
+const products = Array.from({ length: 20 }, (_, i) => ({ id: `40000000-0000-4000-8000-${String(i).padStart(12, '0')}`, product_kind: 'simple', sales_mode: 'single', name: `Produto de ensaio ${i}`, category_id: category.id, category_name: category.name, category_active: true, category_position: 0, category_default_kind: 'simple', min_price_cents: 1000, max_price_cents: 1000, price_from: false, savings_cents: 0, available_in_store: true, sellable_now: true, unavailable_reason: null, raw_status: 'active', commercial_status: 'active', has_unpublished_changes: false, variants_count: 1, modifier_groups_count: 1, sizes_count: 0, flavors_count: 0, active_flavors_count: 0, revision: 1, published_version: 1, pricing_policy: null, store_revision: 1, combo_base_price_cents: null, combo_store_override_cents: null, combo_groups_count: 0, combo_summary: null, image_url: null, position: i, description: null, draft_name: null }));
 function fixture(url) {
   const p = new URL(url).pathname;
   if (p.endsWith('/onboarding/user-tenants')) return [{ tenantId: tenant, tenantName: 'Ensaio', tenantSlug: 'ensaio', tenantStatus: 'active', role: 'owner', stores: [{ storeId: store, storeName: 'Loja de ensaio', storeSlug: 'ensaio' }] }];
   if (p.endsWith('/entitlements')) return { activeModules: ['catalog', 'orders'] };
   if (p.endsWith('/operating-hours/status')) return {};
+  if (p.endsWith('/catalog/categories/overview')) return { items: [{ ...category, product_count: products.length, active_product_count: products.length, simple_count: products.length, pizza_count: 0, combo_count: 0 }], counts: { total: products.length, active: products.length, paused: 0, draft: 0, archived: 0, unavailable_in_store: 0, simple: products.length, pizza: 0, combo: 0, flavors_total: 4, flavors_active: 4 } };
   if (p.endsWith('/catalog/categories')) return { items: [category], total: 1 };
+  if (p.endsWith('/catalog/unified')) return { items: products, total: products.length };
   if (p.endsWith('/catalog/products')) return { items: products, total: products.length };
+  if (p.endsWith('/catalog/modifier-groups/overview')) return { items: [modifierGroup] };
   if (p.endsWith('/image')) return { url: null };
   return { items: [], total: 0 };
 }
@@ -92,10 +96,10 @@ async function main() {
         page.on('pageerror', err => { throw err; });
         await page.route('**/api/assistance/**', async route => { requests.push({ kind: 'context', path: new URL(route.request().url()).pathname }); await delay(150); await route.fulfill({ status: 204 }); });
         await page.route('http://localhost:3001/api/**', async route => { requests.push({ kind: 'data', path: new URL(route.request().url()).pathname }); await delay(250); await route.fulfill({ json: fixture(route.request().url()), headers: { 'Access-Control-Allow-Origin': '*' } }); });
-        await page.goto(`${origin}/catalog/categories`);
-        await page.getByText(category.name, { exact: true }).first().waitFor();
+        await page.goto(`${origin}/catalog/modifiers`);
+        await page.getByText(modifierGroup.name, { exact: true }).first().waitFor();
         await page.waitForTimeout(150);
-        for (const [route, marker, kind] of [['/catalog/products', products[0].name, 'cold'], ['/catalog/categories', category.name, 'warm'], ['/catalog/products', products[0].name, 'warm']]) {
+        for (const [route, marker, kind] of [['/catalog/products', products[0].name, 'cold'], ['/catalog/modifiers', modifierGroup.name, 'warm'], ['/catalog/products', products[0].name, 'warm']]) {
           // Dispatch a real Next Link click without hover prefetch; keep identical conditions in both builds.
           const startCount = requests.length;
           const started = Date.now();
@@ -111,8 +115,8 @@ async function main() {
           await page.screenshot({ path: path.join(root, `docs/evidence/mvp17.1.2/${mobile ? 'mobile' : 'desktop'}.png`), fullPage: true });
           if (mobile) {
             await page.getByRole('button', { name: 'Abrir navegação' }).click();
-            await page.getByRole('dialog').getByRole('link', { name: 'Categorias', exact: true }).click();
-            await page.getByText(category.name, { exact: true }).first().waitFor();
+            await page.getByRole('dialog').getByRole('link', { name: 'Complementos', exact: true }).click();
+            await page.getByText(modifierGroup.name, { exact: true }).first().waitFor();
             await page.getByRole('dialog').waitFor({ state: 'hidden' });
           }
           fs.writeFileSync(path.join(root, `docs/evidence/mvp17.1.2/resources-${mobile ? 'mobile' : 'desktop'}.json`), JSON.stringify(resources, null, 2) + '\n');

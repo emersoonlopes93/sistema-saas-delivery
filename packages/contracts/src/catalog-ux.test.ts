@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { duplicateProductSchema, productSalesModeSchema } from './catalog.js';
+import { categoryInputSchema, duplicateProductSchema, productSalesModeSchema, unifiedCatalogQuerySchema } from './catalog.js';
 
 const expectedUpdatedAt = '2026-12-04T12:00:00.000Z';
 test('single-price contract distinguishes a valid zero from a missing or invalid price', () => {
@@ -18,4 +18,18 @@ test('duplication accepts only a durable request key, never client-controlled te
   const input = { requestId: '11111111-1111-4111-8111-111111111111' };
   assert.equal(duplicateProductSchema.safeParse(input).success, true);
   for (const field of ['tenantId','productId','sku','imagePath','storeId']) assert.equal(duplicateProductSchema.safeParse({ ...input, [field]: 'injected' }).success, false);
+});
+test('categoryInputSchema accepts optional default_product_kind while preserving legacy calls', () => {
+  assert.equal(categoryInputSchema.safeParse({ name: 'Pizzas', slug: 'pizzas' }).success, true);
+  for (const kind of ['simple', 'pizza', 'combo', 'mixed'] as const) {
+    assert.equal(categoryInputSchema.safeParse({ name: 'Cat', slug: 'cat', default_product_kind: kind }).success, true);
+  }
+  assert.equal(categoryInputSchema.safeParse({ name: 'Cat', slug: 'cat', default_product_kind: 'invalid' }).success, false);
+});
+test('unifiedCatalogQuerySchema validates unified catalog filters strictly', () => {
+  const parsed = unifiedCatalogQuerySchema.parse({ productKind: 'pizza', status: 'paused', availability: 'unsellable', limit: '20', offset: '0' });
+  assert.equal(parsed.limit, 20);
+  assert.equal(parsed.productKind, 'pizza');
+  assert.equal(unifiedCatalogQuerySchema.safeParse({ productKind: 'unknown' }).success, false);
+  assert.equal(unifiedCatalogQuerySchema.safeParse({ injected: '1' }).success, false);
 });

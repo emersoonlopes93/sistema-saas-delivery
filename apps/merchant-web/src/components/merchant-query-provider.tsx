@@ -34,15 +34,17 @@ export function MerchantQueryProvider({ scope, epoch, children }: { scope: Merch
     const prefetch = (event: Event) => {
       if (stableScope.mode !== 'normal') return;
       const href = (event as CustomEvent<string>).detail;
-      const endpoints: Record<string, string> = {
-        '/catalog/products': '/catalog/products?limit=20&offset=0',
-        '/catalog/categories': '/catalog/categories?limit=20&offset=0',
-        '/catalog/modifiers': '/catalog/modifier-groups?limit=20&offset=0',
-        '/catalog/combos': '/catalog/combos?limit=20&offset=0',
-        '/catalog/showcases': '/catalog/showcases?',
+      const endpoints: Record<string, string[]> = {
+        '/catalog/products': ['/catalog/categories/overview', '/catalog/unified?limit=40&offset=0'],
+        '/catalog/modifiers': ['/catalog/modifier-groups/overview'],
+        '/catalog/showcases': ['/catalog/showcases?'],
       };
-      const endpoint = endpoints[href];
-      if (endpoint) void client.prefetchQuery(merchantQueryOptions(stableScope, endpoint));
+      const list = endpoints[href];
+      if (list) {
+        for (const endpoint of list) {
+          void client.prefetchQuery(merchantQueryOptions(stableScope, endpoint));
+        }
+      }
     };
     if (channel) channel.onmessage = invalidate;
     window.addEventListener(DATA_CHANGED_EVENT, changed);

@@ -1,0 +1,1768 @@
+'use client';
+
+import * as React from 'react';
+import dynamic from 'next/dynamic';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Edit3,
+  FolderPlus,
+  Layers,
+  MoreHorizontal,
+  Package,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Store,
+  Tag,
+  Utensils,
+} from 'lucide-react';
+import { Badge, Button, Input, ModalForm } from '@saas/ui';
+import { Permissions } from '@saas/permissions';
+import type {
+  CatalogCategoriesOverviewResponse,
+  CatalogCategoryOverviewItem,
+  CategoryDefaultProductKind,
+  UnifiedCatalogItem,
+  UnifiedCatalogResponse,
+} from '@saas/contracts';
+import { formatCurrencyCentsBRL } from '@saas/utils';
+import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { useMerchantQuery } from '@/components/merchant-query-provider';
+import { PageHeader } from '@/components/page-header';
+import { apiClient } from '@/lib/api-client';
+import { CategoryEditorModal } from './category-editor-modal';
+import { ProductComplementsInline } from './product-complements-inline';
+import type { PizzaEditorTab } from './pizza-editor-modal';
+
+const ProductEditorModal = dynamic(
+  () =>
+    import('@/components/product-editor/product-editor-modal').then(
+      (m) => m.ProductEditorModal,
+    ),
+  { loading: () => null },
+);
+
+const PizzaEditorModal = dynamic(
+  () => import('./pizza-editor-modal').then((m) => m.PizzaEditorModal),
+  { loading: () => null },
+);
+
+const PizzaFlavorsModal = dynamic(
+  () => import('./pizza-flavors-modal').then((m) => m.PizzaFlavorsModal),
+  { loading: () => null },
+);
+
+const ComboEditorModal = dynamic(
+  () => import('./combo-editor-modal').then((m) => m.ComboEditorModal),
+  { loading: () => null },
+);
+
+type ActionItem = { label: string; run: () => void; destructive?: boolean };
+type LabelOption = { id: string; name: string; tone: string; active: boolean };
+
+const PAGE_LIMIT = 40;
+const selectClass =
+  'h-9 rounded-lg border border-input bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-sm';
+
+const KIND_BADGE_LABELS: Record<CategoryDefaultProductKind, string | null> = {
+  simple: null,
+  pizza: 'Pizzas',
+  combo: 'Combos',
+  mixed: 'Mista',
+};
+
+const COMMERCIAL_STATUS_LABELS: Record<UnifiedCatalogItem['commercial_status'], string> = {
+  active: 'Publicado',
+  draft: 'Rascunho',
+  paused: 'Pausado',
+  archived: 'Arquivado',
+};
+
+function formatPriceDisplay(item: UnifiedCatalogItem): string {
+  if (typeof item.min_price_cents !== 'number' || !Number.isFinite(item.min_price_cents)) {
+    return 'Preço indisponível';
+  }
+  if (
+    typeof item.max_price_cents === 'number' &&
+    Number.isFinite(item.max_price_cents) &&
+    item.max_price_cents > item.min_price_cents
+  ) {
+    return `${formatCurrencyCentsBRL(item.min_price_cents)} – ${formatCurrencyCentsBRL(item.max_price_cents)}`;
+  }
+  if (item.price_from) {
+    return `A partir de ${formatCurrencyCentsBRL(item.min_price_cents)}`;
+  }
+  return formatCurrencyCentsBRL(item.min_price_cents);
+}
+
+function RowActionsMenu({ label, actions }: { label: string; actions: ActionItem[] }) {
+  const ref = React.useRef<HTMLDetailsElement>(null);
+  if (actions.length === 0) return null;
+  return (
+    <details
+      ref={ref}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && ref.current?.open) {
+          ref.current.open = false;
+          ref.current.querySelector('summary')?.focus();
+        }
+      }}
+      className="relative shrink-0"
+    >
+      <summary
+        aria-label={`Ações de ${label}`}
+        className="grid h-9 w-9 cursor-pointer list-none place-items-center rounded-lg border border-transparent text-muted-foreground hover:border-border hover:bg-muted [&::-webkit-details-marker]:hidden"
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </summary>
+      <div className="absolute right-0 z-30 mt-1 w-52 rounded-xl border border-border bg-popover p-1 shadow-xl">
+        {actions.map((action) => (
+          <button
+            key={action.label}
+            type="button"
+            onClick={() => {
+              if (ref.current) ref.current.open = false;
+              action.run();
+            }}
+            className={`block w-full rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted sm:text-sm ${
+              action.destructive ? 'text-destructive' : 'text-foreground'
+            }`}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+export function UnifiedCatalogView({
+  initialKind = '',
+  initialProductModal,
+}: {
+  initialKind?: '' | 'simple' | 'pizza' | 'combo';
+  initialProductModal?: { mode: 'new' } | { mode: 'edit'; productId: string };
+}) {
+  const {
+    tenantId,
+    storeId,
+    stores,
+    userId,
+    catalogEnabled,
+    assistedEdit,
+    loading: contextLoading,
+    error: contextError,
+    can,
+  } = useMerchantAdmin();
+
+  const activeStore = stores.find((s) => s.id === storeId);
+  const storeName = activeStore?.name || 'Loja selecionada';
+  const isAssistedEdit = Boolean(assistedEdit);
+
+  const canView = can(Permissions.CATALOG_VIEW);
+  const canCreate = can(Permissions.CATALOG_CREATE);
+  const canUpdate = can(Permissions.CATALOG_UPDATE);
+  const canModifiers = can(Permissions.CATALOG_MANAGE_MODIFIERS);
+  const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
+  const canStoreCommercial = can(Permissions.CATALOG_STORE_COMMERCIAL_MANAGE);
+
+  // Filters & view state
+  const [selectedCategoryId, setSelectedCategoryId] = React.useState<string>('');
+  const [search, setSearch] = React.useState('');
+  const [kindFilter, setKindFilter] = React.useState<'' | 'simple' | 'pizza' | 'combo'>(
+    initialKind,
+  );
+  const [statusFilter, setStatusFilter] = React.useState<
+    '' | 'active' | 'draft' | 'paused' | 'archived'
+  >('');
+  const [availabilityFilter, setAvailabilityFilter] = React.useState<
+    '' | 'available' | 'unavailable' | 'unsellable'
+  >('');
+  const [offset, setOffset] = React.useState(0);
+
+  // Sync initialKind if URL query changes
+  React.useEffect(() => {
+    setKindFilter(initialKind);
+    setOffset(0);
+  }, [initialKind]);
+
+  // Collapsible categories & inline complements
+  const [collapsedCategories, setCollapsedCategories] = React.useState<Set<string>>(new Set());
+  const [expandedComplements, setExpandedComplements] = React.useState<Set<string>>(new Set());
+
+  // Modals
+  const [productModal, setProductModal] = React.useState<{
+    open: boolean;
+    productId?: string;
+    initialCategoryId?: string;
+  }>(() =>
+    initialProductModal
+      ? {
+          open: true,
+          productId:
+            initialProductModal.mode === 'edit' ? initialProductModal.productId : undefined,
+        }
+      : { open: false },
+  );
+
+  const [pizzaModal, setPizzaModal] = React.useState<{
+    open: boolean;
+    productId?: string;
+    initialCategoryId?: string;
+    initialTab?: PizzaEditorTab;
+  }>({ open: false });
+
+  const [comboModal, setComboModal] = React.useState<{
+    open: boolean;
+    productId?: string;
+    initialCategoryId?: string;
+  }>({ open: false });
+
+  const [flavorsModalOpen, setFlavorsModalOpen] = React.useState(false);
+
+  const [categoryModal, setCategoryModal] = React.useState<{
+    open: boolean;
+    category?: CatalogCategoryOverviewItem | null;
+  }>({ open: false });
+
+  const [typeChooserModal, setTypeChooserModal] = React.useState<{
+    open: boolean;
+    categoryId?: string;
+    categoryName?: string;
+  }>({ open: false });
+
+  const [labelsModal, setLabelsModal] = React.useState<{
+    open: boolean;
+    productId: string;
+    productName: string;
+  } | null>(null);
+  const [availableLabels, setAvailableLabels] = React.useState<LabelOption[]>([]);
+  const [selectedLabelIds, setSelectedLabelIds] = React.useState<string[]>([]);
+  const [labelsSaving, setLabelsSaving] = React.useState(false);
+
+  // Feedback
+  const [error, setError] = React.useState('');
+  const [notice, setNotice] = React.useState('');
+  const actionBusyRef = React.useRef(false);
+  const copyEpochRef = React.useRef(0);
+  const copyRequestsRef = React.useRef(new Map<string, string>());
+
+  React.useEffect(() => {
+    copyEpochRef.current += 1;
+    setExpandedComplements(new Set());
+  }, [tenantId, storeId]);
+
+  const queryEnabled = !contextLoading && catalogEnabled && canView && Boolean(storeId);
+
+  const categoriesOverview = useMerchantQuery<CatalogCategoriesOverviewResponse>(
+    '/catalog/categories/overview',
+    queryEnabled,
+  );
+
+  const unifiedParams = new URLSearchParams({
+    limit: String(PAGE_LIMIT),
+    offset: String(offset),
+    ...(search.trim() ? { search: search.trim() } : {}),
+    ...(selectedCategoryId ? { categoryId: selectedCategoryId } : {}),
+    ...(kindFilter ? { productKind: kindFilter } : {}),
+    ...(statusFilter ? { status: statusFilter } : {}),
+    ...(availabilityFilter ? { availability: availabilityFilter } : {}),
+  });
+
+  const unifiedQuery = useMerchantQuery<UnifiedCatalogResponse>(
+    `/catalog/unified?${unifiedParams.toString()}`,
+    queryEnabled,
+  );
+
+  const refreshAll = React.useCallback(async () => {
+    await Promise.all([categoriesOverview.refetch(), unifiedQuery.refetch()]);
+  }, [categoriesOverview, unifiedQuery]);
+
+  React.useEffect(() => {
+    if (!labelsModal) return;
+    let active = true;
+    setAvailableLabels([]);
+    setSelectedLabelIds([]);
+    Promise.all([
+      apiClient<{ items: LabelOption[] }>('/catalog/labels?activeOnly=true', {
+        tenantId,
+        storeId,
+      }),
+      apiClient<{ items: { id: string }[] }>(
+        `/catalog/labels/products/${labelsModal.productId}`,
+        { tenantId, storeId },
+      ),
+    ])
+      .then(([all, linked]) => {
+        if (!active) return;
+        setAvailableLabels(all.items ?? []);
+        setSelectedLabelIds((linked.items ?? []).map((x) => x.id));
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Falha ao carregar etiquetas.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [labelsModal, tenantId, storeId]);
+
+  const categories = categoriesOverview.data?.items ?? [];
+  const totals = categoriesOverview.data?.counts;
+  const items = unifiedQuery.data?.items ?? [];
+  const totalItems = unifiedQuery.data?.total ?? 0;
+
+  const selectedCategory = React.useMemo(
+    () => categories.find((c) => c.id === selectedCategoryId) ?? null,
+    [categories, selectedCategoryId],
+  );
+
+  // Group items by category while preserving server category order
+  const groupedSections = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        categoryId: string;
+        categoryName: string;
+        categoryActive: boolean;
+        categoryDefaultKind: CategoryDefaultProductKind;
+        overview: CatalogCategoryOverviewItem | null;
+        items: UnifiedCatalogItem[];
+      }
+    >();
+
+    for (const item of items) {
+      const existing = map.get(item.category_id);
+      if (existing) {
+        existing.items.push(item);
+      } else {
+        const ov = categories.find((c) => c.id === item.category_id) ?? null;
+        map.set(item.category_id, {
+          categoryId: item.category_id,
+          categoryName: item.category_name || ov?.name || 'Categoria',
+          categoryActive: item.category_active ?? ov?.active ?? true,
+          categoryDefaultKind:
+            item.category_default_kind ?? ov?.default_product_kind ?? 'simple',
+          overview: ov,
+          items: [item],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [items, categories]);
+
+  function openCreationForKind(
+    kind: CategoryDefaultProductKind,
+    targetCategoryId?: string,
+    targetCategoryName?: string,
+  ) {
+    setError('');
+    setNotice('');
+    if (kind === 'pizza') {
+      if (!canCommercial || isAssistedEdit) return;
+      setPizzaModal({ open: true, initialCategoryId: targetCategoryId, initialTab: 'info' });
+      return;
+    }
+    if (kind === 'combo') {
+      if (!canCommercial || isAssistedEdit) return;
+      setComboModal({ open: true, initialCategoryId: targetCategoryId });
+      return;
+    }
+    if (kind === 'mixed') {
+      setTypeChooserModal({
+        open: true,
+        categoryId: targetCategoryId,
+        categoryName: targetCategoryName,
+      });
+      return;
+    }
+    if (!canCreate) return;
+    setProductModal({ open: true, initialCategoryId: targetCategoryId });
+  }
+
+  function openEditorForItem(item: UnifiedCatalogItem, initialPizzaTab: PizzaEditorTab = 'info') {
+    setError('');
+    setNotice('');
+    if (item.product_kind === 'pizza') {
+      setPizzaModal({
+        open: true,
+        productId: item.id,
+        initialTab: initialPizzaTab,
+      });
+      return;
+    }
+    if (item.product_kind === 'combo') {
+      setComboModal({
+        open: true,
+        productId: item.id,
+      });
+      return;
+    }
+    setProductModal({
+      open: true,
+      productId: item.id,
+    });
+  }
+
+  async function handleDuplicateItem(item: UnifiedCatalogItem) {
+    if (actionBusyRef.current || isAssistedEdit) return;
+    actionBusyRef.current = true;
+    const epoch = copyEpochRef.current;
+    const contextStore = storeId;
+    const reqKey = `${tenantId}:${storeId}:${item.id}`;
+    const requestId = copyRequestsRef.current.get(reqKey) ?? crypto.randomUUID();
+    copyRequestsRef.current.set(reqKey, requestId);
+    setError('');
+    setNotice('');
+    try {
+      if (item.product_kind === 'combo') {
+        const res = await apiClient<{ productId: string }>(`/catalog/combos/${item.id}/duplicate`, {
+          tenantId,
+          storeId,
+          method: 'POST',
+          body: JSON.stringify({ requestId }),
+        });
+        if (copyEpochRef.current !== epoch || localStorage.getItem('saas_store_id') !== contextStore) {
+          return;
+        }
+        copyRequestsRef.current.delete(reqKey);
+        await refreshAll();
+        setComboModal({ open: true, productId: res.productId });
+      } else if (item.product_kind === 'simple') {
+        const res = await apiClient<{ id: string }>(`/catalog/products/${item.id}/duplicate`, {
+          tenantId,
+          storeId,
+          method: 'POST',
+          body: JSON.stringify({ requestId }),
+        });
+        if (copyEpochRef.current !== epoch || localStorage.getItem('saas_store_id') !== contextStore) {
+          return;
+        }
+        copyRequestsRef.current.delete(reqKey);
+        await refreshAll();
+        setProductModal({ open: true, productId: res.id });
+      }
+    } catch (err) {
+      if (copyEpochRef.current === epoch) {
+        setError(err instanceof Error ? err.message : 'Não foi possível duplicar este item.');
+      }
+    } finally {
+      actionBusyRef.current = false;
+    }
+  }
+
+  async function handleChangeStatus(item: UnifiedCatalogItem, nextNormalized: 'active' | 'paused' | 'archived') {
+    if (actionBusyRef.current || isAssistedEdit) return;
+    if (
+      nextNormalized === 'archived' &&
+      !window.confirm(`Arquivar "${item.name}"? Os pedidos anteriores serão preservados.`)
+    ) {
+      return;
+    }
+    actionBusyRef.current = true;
+    setError('');
+    setNotice('');
+    try {
+      if (item.product_kind === 'pizza') {
+        const pizzaRow = await apiClient<{ revision: number }>(`/catalog/pizzas/${item.id}`, {
+          tenantId,
+          storeId,
+        });
+        const target =
+          nextNormalized === 'active'
+            ? 'published'
+            : nextNormalized === 'paused'
+              ? 'paused'
+              : 'archived';
+        await apiClient(`/catalog/pizzas/${item.id}/status`, {
+          tenantId,
+          storeId,
+          method: 'PUT',
+          body: JSON.stringify({ expectedRevision: pizzaRow.revision, status: target }),
+        });
+      } else if (item.product_kind === 'combo') {
+        const target =
+          nextNormalized === 'active'
+            ? 'published'
+            : nextNormalized === 'paused'
+              ? 'paused'
+              : 'archived';
+        await apiClient(`/catalog/combos/${item.id}/status`, {
+          tenantId,
+          storeId,
+          method: 'PUT',
+          body: JSON.stringify({ status: target }),
+        });
+      } else {
+        const prod = await apiClient<{
+          name: string;
+          category_id: string;
+          description: string | null;
+          position: number;
+          updated_at?: string;
+        }>(`/catalog/products/${item.id}`, { tenantId, storeId });
+        const target =
+          nextNormalized === 'active'
+            ? 'active'
+            : nextNormalized === 'paused'
+              ? 'inactive'
+              : 'archived';
+        await apiClient(`/catalog/products/${item.id}`, {
+          tenantId,
+          storeId,
+          method: 'PUT',
+          body: JSON.stringify({
+            name: prod.name,
+            category_id: prod.category_id,
+            description: prod.description,
+            position: prod.position,
+            status: target,
+            ...(prod.updated_at ? { expectedUpdatedAt: prod.updated_at } : {}),
+          }),
+        });
+      }
+      await refreshAll();
+      setNotice(
+        nextNormalized === 'active'
+          ? `"${item.name}" ativado.`
+          : nextNormalized === 'paused'
+            ? `"${item.name}" pausado.`
+            : `"${item.name}" arquivado.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível atualizar a situação.');
+    } finally {
+      actionBusyRef.current = false;
+    }
+  }
+
+  async function handleSaveLabels(event: React.FormEvent) {
+    event.preventDefault();
+    if (!labelsModal || labelsSaving) return;
+    setLabelsSaving(true);
+    setError('');
+    try {
+      await apiClient(`/catalog/labels/products/${labelsModal.productId}`, {
+        tenantId,
+        storeId,
+        method: 'PUT',
+        body: JSON.stringify({ labelIds: selectedLabelIds }),
+      });
+      setNotice(`Etiquetas de "${labelsModal.productName}" atualizadas.`);
+      setLabelsModal(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível salvar etiquetas.');
+    } finally {
+      setLabelsSaving(false);
+    }
+  }
+
+  // Determine smart primary CTA based on active filter or selected category's default_product_kind
+  const effectiveCreateKind: CategoryDefaultProductKind = React.useMemo(() => {
+    if (kindFilter === 'pizza') return 'pizza';
+    if (kindFilter === 'combo') return 'combo';
+    if (kindFilter === 'simple') return 'simple';
+    if (selectedCategory) return selectedCategory.default_product_kind ?? 'simple';
+    return 'simple';
+  }, [kindFilter, selectedCategory]);
+
+  const primaryCreateLabel =
+    effectiveCreateKind === 'pizza'
+      ? 'Nova pizza'
+      : effectiveCreateKind === 'combo'
+        ? 'Novo combo'
+        : effectiveCreateKind === 'mixed'
+          ? 'Novo item'
+          : 'Novo produto';
+
+  const canShowPrimaryCreate =
+    effectiveCreateKind === 'simple'
+      ? canCreate
+      : effectiveCreateKind === 'mixed'
+        ? canCreate || (canCommercial && !isAssistedEdit)
+        : canCommercial && !isAssistedEdit;
+
+  const altCreateDetailsRef = React.useRef<HTMLDetailsElement>(null);
+
+  if (contextLoading) {
+    return <p className="text-sm text-muted-foreground">Carregando catálogo...</p>;
+  }
+  if (!catalogEnabled) {
+    return (
+      <p
+        role="status"
+        className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground"
+      >
+        O módulo de catálogo não está disponível para esta empresa.
+      </p>
+    );
+  }
+  if (!canView) {
+    return (
+      <p role="alert" className="rounded-xl border border-border bg-card p-6 text-sm">
+        Você não tem permissão para consultar o catálogo.
+      </p>
+    );
+  }
+  if (!storeId) {
+    return (
+      <p role="alert" className="rounded-xl border border-border bg-card p-6 text-sm">
+        Selecione uma loja para continuar.
+      </p>
+    );
+  }
+
+  return (
+    <div className="min-w-0 space-y-5">
+      <PageHeader
+        eyebrow="Cardápio"
+        title="Produtos"
+        description={`Gerencie categorias, produtos tradicionais, pizzas e combos em um só lugar · Unidade: ${storeName}`}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setFlavorsModalOpen(true)}
+              className="gap-1.5"
+            >
+              <Utensils className="h-4 w-4 text-primary" />
+              <span>Sabores de pizza</span>
+              {typeof totals?.flavors_total === 'number' && (
+                <span className="rounded-full bg-muted px-1.5 py-0.5 text-[11px] font-bold">
+                  {totals.flavors_total}
+                </span>
+              )}
+            </Button>
+
+            {canCreate && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setCategoryModal({ open: true, category: null })}
+                className="hidden gap-1.5 sm:inline-flex"
+              >
+                <FolderPlus className="h-4 w-4" />
+                Nova categoria
+              </Button>
+            )}
+
+            {canShowPrimaryCreate && (
+              <div className="inline-flex items-center">
+                <Button
+                  type="button"
+                  onClick={() =>
+                    openCreationForKind(
+                      effectiveCreateKind,
+                      selectedCategory?.id,
+                      selectedCategory?.name,
+                    )
+                  }
+                  className="gap-1.5 rounded-r-none"
+                >
+                  <Plus className="h-4 w-4" />
+                  {primaryCreateLabel}
+                </Button>
+                <details ref={altCreateDetailsRef} className="relative">
+                  <summary
+                    aria-label="Mais opções de criação no cardápio"
+                    className="grid h-10 w-9 cursor-pointer list-none place-items-center rounded-r-lg border border-l-0 border-primary bg-primary text-primary-foreground hover:bg-primary/90 [&::-webkit-details-marker]:hidden"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </summary>
+                  <div className="absolute right-0 z-30 mt-1 w-56 rounded-xl border border-border bg-popover p-1.5 shadow-xl">
+                    {canCreate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (altCreateDetailsRef.current) altCreateDetailsRef.current.open = false;
+                          openCreationForKind('simple', selectedCategory?.id);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted sm:text-sm"
+                      >
+                        <Package className="h-4 w-4 text-muted-foreground" />
+                        Novo produto tradicional
+                      </button>
+                    )}
+                    {canCommercial && !isAssistedEdit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (altCreateDetailsRef.current) {
+                              altCreateDetailsRef.current.open = false;
+                            }
+                            openCreationForKind('pizza', selectedCategory?.id);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted sm:text-sm"
+                        >
+                          <Utensils className="h-4 w-4 text-primary" />
+                          Nova pizza
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (altCreateDetailsRef.current) {
+                              altCreateDetailsRef.current.open = false;
+                            }
+                            openCreationForKind('combo', selectedCategory?.id);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted sm:text-sm"
+                        >
+                          <Layers className="h-4 w-4 text-primary" />
+                          Novo combo
+                        </button>
+                      </>
+                    )}
+                    {canCreate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (altCreateDetailsRef.current) altCreateDetailsRef.current.open = false;
+                          setCategoryModal({ open: true, category: null });
+                        }}
+                        className="mt-1 flex w-full items-center gap-2 border-t border-border pt-2 rounded-b-lg px-3 py-2 text-left text-xs font-medium hover:bg-muted sm:text-sm"
+                      >
+                        <FolderPlus className="h-4 w-4 text-muted-foreground" />
+                        Nova categoria
+                      </button>
+                    )}
+                  </div>
+                </details>
+              </div>
+            )}
+          </div>
+        }
+      />
+
+      {(error || contextError || unifiedQuery.error) && (
+        <p
+          role="alert"
+          className="rounded-xl border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          {error || contextError || unifiedQuery.error?.message}
+        </p>
+      )}
+      {notice && (
+        <p
+          role="status"
+          className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm font-medium text-emerald-700 dark:text-emerald-300"
+        >
+          {notice}
+        </p>
+      )}
+
+      {/* Navegação horizontal de categorias no Mobile / Tablet (< lg) */}
+      <div className="space-y-2 lg:hidden">
+        <div
+          aria-label="Categorias do cardápio"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedCategoryId('');
+              setOffset(0);
+            }}
+            className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              selectedCategoryId === ''
+                ? 'border-primary bg-primary text-primary-foreground'
+                : 'border-border bg-card text-foreground hover:bg-muted'
+            }`}
+          >
+            Todas ({totals?.total ?? 0})
+          </button>
+          {categories.map((cat) => {
+            const active = selectedCategoryId === cat.id;
+            const kindBadge = KIND_BADGE_LABELS[cat.default_product_kind];
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => {
+                  setSelectedCategoryId(cat.id);
+                  setOffset(0);
+                }}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  active
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border bg-card text-foreground hover:bg-muted'
+                }`}
+              >
+                {!cat.active && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+                )}
+                <span>{cat.name}</span>
+                {kindBadge && (
+                  <span className="rounded bg-black/10 px-1 text-[10px] dark:bg-white/15">
+                    {kindBadge}
+                  </span>
+                )}
+                <span className="opacity-75">({cat.product_count})</span>
+              </button>
+            );
+          })}
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => setCategoryModal({ open: true, category: null })}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed border-primary/50 bg-primary/5 px-3 py-1.5 text-xs font-semibold text-primary"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Categoria
+            </button>
+          )}
+        </div>
+
+        {selectedCategory && canUpdate && (
+          <div className="flex items-center justify-between rounded-xl border border-border bg-card px-3 py-2 text-xs">
+            <span className="truncate font-medium text-foreground">
+              Categoria: <strong>{selectedCategory.name}</strong>
+              {!selectedCategory.active ? ' (Inativa)' : ''}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => setCategoryModal({ open: true, category: selectedCategory })}
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              Editar categoria
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {/* Layout principal: Sidebar de Categorias (desktop) + Lista de Produtos */}
+      <div className="grid items-start gap-5 lg:grid-cols-[264px_minmax(0,1fr)]">
+        {/* Sidebar de categorias no Desktop */}
+        <aside
+          aria-label="Navegação de categorias"
+          className="hidden rounded-2xl border border-border bg-card p-3 shadow-sm lg:block"
+        >
+          <div className="mb-2 flex items-center justify-between px-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              Categorias
+            </span>
+            {canCreate && (
+              <button
+                type="button"
+                onClick={() => setCategoryModal({ open: true, category: null })}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-primary hover:bg-primary/10"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Nova
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCategoryId('');
+                setOffset(0);
+              }}
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm font-semibold transition-colors ${
+                selectedCategoryId === ''
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-foreground hover:bg-muted'
+              }`}
+            >
+              <span>Todas as categorias</span>
+              <span className="rounded-full bg-black/10 px-2 py-0.5 text-xs dark:bg-white/15">
+                {totals?.total ?? 0}
+              </span>
+            </button>
+
+            {categories.map((cat) => {
+              const selected = selectedCategoryId === cat.id;
+              const kindBadge = KIND_BADGE_LABELS[cat.default_product_kind];
+              return (
+                <div
+                  key={cat.id}
+                  className={`group flex items-center justify-between gap-1 rounded-xl px-2.5 py-1.5 transition-colors ${
+                    selected ? 'bg-primary/12 text-primary' : 'hover:bg-muted/70'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategoryId(cat.id);
+                      setOffset(0);
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          cat.active ? 'bg-emerald-500' : 'bg-amber-500'
+                        }`}
+                        title={cat.active ? 'Categoria ativa' : 'Categoria inativa'}
+                      />
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {cat.name}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5 pl-3.5 text-[11px] text-muted-foreground">
+                      <span>
+                        {cat.product_count} {cat.product_count === 1 ? 'item' : 'itens'}
+                      </span>
+                      {kindBadge && (
+                        <span className="rounded bg-muted px-1.5 py-0.2 font-semibold text-foreground">
+                          {kindBadge}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="flex shrink-0 items-center opacity-80 group-hover:opacity-100">
+                    {canUpdate && (
+                      <button
+                        type="button"
+                        aria-label={`Editar categoria ${cat.name}`}
+                        title="Editar categoria"
+                        onClick={() => setCategoryModal({ open: true, category: cat })}
+                        className="grid h-7 w-7 place-items-center rounded-lg text-muted-foreground hover:bg-background hover:text-foreground"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {(canCreate || (canCommercial && !isAssistedEdit)) && (
+                      <button
+                        type="button"
+                        aria-label={`Novo item em ${cat.name}`}
+                        title={`Adicionar em ${cat.name}`}
+                        onClick={() =>
+                          openCreationForKind(cat.default_product_kind, cat.id, cat.name)
+                        }
+                        className="grid h-7 w-7 place-items-center rounded-lg text-primary hover:bg-background"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* Coluna Principal: Filtros + Itens Agrupados por Categoria */}
+        <section className="min-w-0 space-y-4">
+          {/* Barra de busca e filtros */}
+          <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-border bg-card p-3.5 shadow-sm">
+            <label className="relative min-w-[200px] flex-1">
+              <span className="sr-only">Buscar produto</span>
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                id="search"
+                value={search}
+                onChange={(e) => {
+                  setOffset(0);
+                  setSearch(e.target.value);
+                }}
+                placeholder="Buscar produto, pizza ou combo..."
+                className="h-9 pl-9 text-sm"
+              />
+            </label>
+
+            <label className="sr-only" htmlFor="filter-kind">
+              Tipo de produto
+            </label>
+            <select
+              id="filter-kind"
+              aria-label="Tipo de produto"
+              className={selectClass}
+              value={kindFilter}
+              onChange={(e) => {
+                setOffset(0);
+                setKindFilter(e.target.value as '' | 'simple' | 'pizza' | 'combo');
+              }}
+            >
+              <option value="">Todos os tipos</option>
+              <option value="simple">Tradicionais ({totals?.simple ?? 0})</option>
+              <option value="pizza">Pizzas ({totals?.pizza ?? 0})</option>
+              <option value="combo">Combos ({totals?.combo ?? 0})</option>
+            </select>
+
+            <label className="sr-only" htmlFor="filter-status">
+              Situação
+            </label>
+            <select
+              id="filter-status"
+              aria-label="Situação"
+              className={selectClass}
+              value={statusFilter}
+              onChange={(e) => {
+                setOffset(0);
+                setStatusFilter(
+                  e.target.value as '' | 'active' | 'draft' | 'paused' | 'archived',
+                );
+              }}
+            >
+              <option value="">Todas as situações</option>
+              <option value="active">Publicados / Ativos</option>
+              <option value="draft">Em rascunho</option>
+              <option value="paused">Pausados / Inativos</option>
+              <option value="archived">Arquivados</option>
+            </select>
+
+            <label className="sr-only" htmlFor="filter-availability">
+              Disponibilidade
+            </label>
+            <select
+              id="filter-availability"
+              aria-label="Disponibilidade"
+              className={selectClass}
+              value={availabilityFilter}
+              onChange={(e) => {
+                setOffset(0);
+                setAvailabilityFilter(
+                  e.target.value as '' | 'available' | 'unavailable' | 'unsellable',
+                );
+              }}
+            >
+              <option value="">Todas as disponibilidades</option>
+              <option value="available">Disponível na loja</option>
+              <option value="unavailable">Indisponível na loja</option>
+              <option value="unsellable">Com bloqueio de venda</option>
+            </select>
+          </div>
+
+          {/* Lista agrupada */}
+          {unifiedQuery.isLoading ? (
+            <div className="rounded-2xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
+              Carregando itens do cardápio...
+            </div>
+          ) : items.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-14 text-center">
+              <span className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-muted text-muted-foreground">
+                <Package className="h-5 w-5" />
+              </span>
+              <p className="mt-4 text-sm font-semibold text-foreground">
+                Nenhum item encontrado no cardápio
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Ajuste os filtros acima ou cadastre um novo produto, pizza ou combo.
+              </p>
+              {(search || kindFilter || statusFilter || availabilityFilter || selectedCategoryId) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-4"
+                  onClick={() => {
+                    setSearch('');
+                    setKindFilter('');
+                    setStatusFilter('');
+                    setAvailabilityFilter('');
+                    setSelectedCategoryId('');
+                    setOffset(0);
+                  }}
+                >
+                  Limpar filtros
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {groupedSections.map((group) => {
+                const isCollapsed = collapsedCategories.has(group.categoryId);
+                const kindBadge = KIND_BADGE_LABELS[group.categoryDefaultKind];
+
+                return (
+                  <div
+                    key={group.categoryId}
+                    className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm"
+                  >
+                    {/* Cabeçalho expansível da categoria */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/30 px-4 py-3">
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        onClick={() =>
+                          setCollapsedCategories((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(group.categoryId)) next.delete(group.categoryId);
+                            else next.add(group.categoryId);
+                            return next;
+                          })
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        )}
+                        <h2 className="truncate text-sm font-bold text-foreground sm:text-base">
+                          {group.categoryName}
+                        </h2>
+                        {!group.categoryActive && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                          >
+                            Categoria inativa
+                          </Badge>
+                        )}
+                        {kindBadge && (
+                          <Badge variant="outline" className="text-[10px]">
+                            {kindBadge}
+                          </Badge>
+                        )}
+                        <span className="text-xs text-muted-foreground">
+                          ({group.items.length})
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        {group.overview && canUpdate && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() =>
+                              setCategoryModal({ open: true, category: group.overview })
+                            }
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            <span className="hidden sm:inline">Categoria</span>
+                          </Button>
+                        )}
+                        {(canCreate || (canCommercial && !isAssistedEdit)) && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 gap-1 px-2.5 text-xs"
+                            onClick={() =>
+                              openCreationForKind(
+                                group.categoryDefaultKind,
+                                group.categoryId,
+                                group.categoryName,
+                              )
+                            }
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Adicionar
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Linhas de produtos da categoria */}
+                    {!isCollapsed && (
+                      <div className="divide-y divide-border">
+                        {group.items.map((item) => {
+                          const complementsOpen = expandedComplements.has(item.id);
+                          const priceLabel = formatPriceDisplay(item);
+                          const hasKnownStoreAvail = typeof item.available_in_store === 'boolean';
+                          const supportsInlineComplements =
+                            item.product_kind === 'simple' || item.product_kind === 'pizza';
+
+                          const rowActions: ActionItem[] = [];
+                          if (item.product_kind === 'pizza') {
+                            if (canCommercial && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Configurar pizza',
+                                run: () => openEditorForItem(item, 'info'),
+                              });
+                            }
+                            if (canStoreCommercial && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Disponibilidade e preços',
+                                run: () => openEditorForItem(item, 'store'),
+                              });
+                            }
+                            if (canCommercial && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Etiquetas comerciais',
+                                run: () =>
+                                  setLabelsModal({
+                                    open: true,
+                                    productId: item.id,
+                                    productName: item.name,
+                                  }),
+                              });
+                              if (
+                                item.commercial_status === 'active' ||
+                                item.commercial_status === 'paused'
+                              ) {
+                                rowActions.push({
+                                  label:
+                                    item.commercial_status === 'active'
+                                      ? 'Pausar pizza'
+                                      : 'Retomar pizza',
+                                  run: () =>
+                                    void handleChangeStatus(
+                                      item,
+                                      item.commercial_status === 'active' ? 'paused' : 'active',
+                                    ),
+                                });
+                              }
+                              if (item.commercial_status !== 'archived') {
+                                rowActions.push({
+                                  label: 'Arquivar pizza',
+                                  destructive: true,
+                                  run: () => void handleChangeStatus(item, 'archived'),
+                                });
+                              }
+                            }
+                          } else if (item.product_kind === 'combo') {
+                            if ((canCommercial || canStoreCommercial) && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Editar combo',
+                                run: () => openEditorForItem(item),
+                              });
+                            }
+                            if (canCommercial && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Duplicar combo',
+                                run: () => void handleDuplicateItem(item),
+                              });
+                              rowActions.push({
+                                label: 'Etiquetas comerciais',
+                                run: () =>
+                                  setLabelsModal({
+                                    open: true,
+                                    productId: item.id,
+                                    productName: item.name,
+                                  }),
+                              });
+                              if (
+                                item.commercial_status === 'active' ||
+                                item.commercial_status === 'paused'
+                              ) {
+                                rowActions.push({
+                                  label:
+                                    item.commercial_status === 'active'
+                                      ? 'Pausar combo'
+                                      : 'Ativar combo',
+                                  run: () =>
+                                    void handleChangeStatus(
+                                      item,
+                                      item.commercial_status === 'active' ? 'paused' : 'active',
+                                    ),
+                                });
+                              }
+                              if (item.commercial_status !== 'archived') {
+                                rowActions.push({
+                                  label: 'Arquivar combo',
+                                  destructive: true,
+                                  run: () => void handleChangeStatus(item, 'archived'),
+                                });
+                              }
+                            }
+                          } else {
+                            if (canCreate && canModifiers && canCommercial && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Duplicar produto',
+                                run: () => void handleDuplicateItem(item),
+                              });
+                            }
+                            if (canUpdate) {
+                              rowActions.push({
+                                label: 'Editar produto',
+                                run: () => openEditorForItem(item),
+                              });
+                            }
+                            if (canCommercial && !isAssistedEdit) {
+                              rowActions.push({
+                                label: 'Etiquetas comerciais',
+                                run: () =>
+                                  setLabelsModal({
+                                    open: true,
+                                    productId: item.id,
+                                    productName: item.name,
+                                  }),
+                              });
+                            }
+                            if (canUpdate && !isAssistedEdit) {
+                              if (
+                                item.commercial_status === 'active' ||
+                                item.commercial_status === 'paused'
+                              ) {
+                                rowActions.push({
+                                  label:
+                                    item.commercial_status === 'active'
+                                      ? 'Pausar produto'
+                                      : 'Ativar produto',
+                                  run: () =>
+                                    void handleChangeStatus(
+                                      item,
+                                      item.commercial_status === 'active' ? 'paused' : 'active',
+                                    ),
+                                });
+                              }
+                              if (item.commercial_status !== 'archived') {
+                                rowActions.push({
+                                  label: 'Arquivar produto',
+                                  destructive: true,
+                                  run: () => void handleChangeStatus(item, 'archived'),
+                                });
+                              }
+                            }
+                          }
+
+                          const structureSummary =
+                            item.product_kind === 'pizza'
+                              ? [
+                                  `${item.sizes_count ?? 0} ${
+                                    item.sizes_count === 1 ? 'tamanho' : 'tamanhos'
+                                  }`,
+                                  `${item.active_flavors_count ?? 0}/${
+                                    item.flavors_count ?? 0
+                                  } sabores ativos`,
+                                  item.pricing_policy === 'proportional'
+                                    ? 'Média proporcional'
+                                    : 'Maior preço',
+                                ].join(' · ')
+                              : item.product_kind === 'combo'
+                                ? `${item.combo_groups_count ?? 0} ${
+                                    item.combo_groups_count === 1
+                                      ? 'grupo no combo'
+                                      : 'grupos no combo'
+                                  }`
+                                : item.sales_mode === 'single'
+                                  ? 'Preço único'
+                                  : `${item.variants_count ?? 0} ${
+                                      item.variants_count === 1 ? 'opção' : 'opções'
+                                    }`;
+
+                          return (
+                            <article key={item.id} className="min-w-0">
+                              <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                                {/* Esquerda: miniatura + nome + resumo técnico/comercial */}
+                                <div className="flex min-w-0 flex-1 items-start gap-3">
+                                  {item.image_url ? (
+                                    <img
+                                      src={item.image_url}
+                                      alt={`Foto de ${item.name}`}
+                                      className="h-12 w-12 shrink-0 rounded-xl border border-border object-cover"
+                                    />
+                                  ) : (
+                                    <span
+                                      aria-label="Sem imagem"
+                                      className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground"
+                                    >
+                                      {item.product_kind === 'pizza' ? (
+                                        <Utensils className="h-5 w-5 text-primary" />
+                                      ) : item.product_kind === 'combo' ? (
+                                        <Layers className="h-5 w-5 text-primary" />
+                                      ) : (
+                                        <Package className="h-5 w-5" />
+                                      )}
+                                    </span>
+                                  )}
+
+                                  <div className="min-w-0 flex-1 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditorForItem(item)}
+                                        className="truncate text-left text-sm font-bold text-foreground hover:text-primary"
+                                      >
+                                        {item.name}
+                                      </button>
+                                      {item.product_kind === 'pizza' && (
+                                        <Badge variant="outline" className="text-[10px]">
+                                          Pizza
+                                        </Badge>
+                                      )}
+                                      {item.product_kind === 'combo' && (
+                                        <Badge variant="outline" className="text-[10px]">
+                                          Combo
+                                        </Badge>
+                                      )}
+                                      <Badge
+                                        variant={
+                                          item.commercial_status === 'active'
+                                            ? 'default'
+                                            : 'outline'
+                                        }
+                                        className="text-[10px]"
+                                      >
+                                        {COMMERCIAL_STATUS_LABELS[item.commercial_status] ??
+                                          item.raw_status}
+                                      </Badge>
+                                      {item.has_unpublished_changes && (
+                                        <Badge
+                                          variant="outline"
+                                          className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                                        >
+                                          Rascunho pendente
+                                        </Badge>
+                                      )}
+                                    </div>
+
+                                    <p className="truncate text-xs text-muted-foreground">
+                                      {structureSummary}
+                                      {item.description ? ` · ${item.description}` : ''}
+                                    </p>
+
+                                    {/* Disponibilidade efetiva na unidade */}
+                                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                                      {!hasKnownStoreAvail ? (
+                                        <span className="text-muted-foreground">
+                                          Disponibilidade não informada
+                                        </span>
+                                      ) : item.sellable_now ? (
+                                        <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                          Disponível na loja
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300">
+                                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                          {item.unavailable_reason ||
+                                            (item.available_in_store
+                                              ? 'Indisponível para venda'
+                                              : 'Indisponível na loja')}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Direita: Preço comercial real + Complementos inline + Editar + Menu */}
+                                <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+                                  <div className="text-left sm:mr-2 sm:text-right">
+                                    <strong className="block text-sm font-bold text-foreground">
+                                      {priceLabel}
+                                    </strong>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    {supportsInlineComplements && (
+                                      <Button
+                                        type="button"
+                                        variant={complementsOpen ? 'primary' : 'outline'}
+                                        size="sm"
+                                        aria-expanded={complementsOpen}
+                                        onClick={() =>
+                                          setExpandedComplements((prev) => {
+                                            const next = new Set(prev);
+                                            if (next.has(item.id)) next.delete(item.id);
+                                            else next.add(item.id);
+                                            return next;
+                                          })
+                                        }
+                                        className="h-8 gap-1 px-2.5 text-xs"
+                                      >
+                                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                                        <span>Complementos ({item.modifier_groups_count})</span>
+                                      </Button>
+                                    )}
+
+                                    {item.product_kind === 'pizza' &&
+                                      canStoreCommercial &&
+                                      !isAssistedEdit && (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          onClick={() => openEditorForItem(item, 'store')}
+                                          className="inline-flex h-8 gap-1 px-2.5 text-xs"
+                                        >
+                                          <Store className="h-3.5 w-3.5" />
+                                          Unidade e preços
+                                        </Button>
+                                      )}
+
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => openEditorForItem(item)}
+                                      className="h-8 px-2.5 text-xs"
+                                    >
+                                      {item.product_kind === 'pizza' ? 'Configurar' : 'Editar'}
+                                    </Button>
+
+                                    <RowActionsMenu label={item.name} actions={rowActions} />
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Painel expansível sob demanda de Complementos */}
+                              {supportsInlineComplements && complementsOpen && (
+                                <ProductComplementsInline
+                                  productId={item.id}
+                                  productName={item.name}
+                                  onOpenAdvancedComplements={() =>
+                                    item.product_kind === 'pizza'
+                                      ? openEditorForItem(item, 'complements')
+                                      : openEditorForItem(item)
+                                  }
+                                  onChanged={refreshAll}
+                                />
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Paginação */}
+              {totalItems > PAGE_LIMIT && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-5 py-3.5 text-sm text-muted-foreground">
+                  <span>
+                    {offset + 1}–{Math.min(offset + PAGE_LIMIT, totalItems)} de {totalItems} itens
+                  </span>
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={offset === 0}
+                      onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
+                    >
+                      Anterior
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={offset + PAGE_LIMIT >= totalItems}
+                      onClick={() => setOffset(offset + PAGE_LIMIT)}
+                    >
+                      Próxima
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Modal de escolha rápida para Categoria Mista */}
+      <ModalForm
+        open={typeChooserModal.open}
+        onOpenChange={(nextOpen) =>
+          setTypeChooserModal((prev) => ({ ...prev, open: nextOpen }))
+        }
+        title={
+          typeChooserModal.categoryName
+            ? `Novo item em ${typeChooserModal.categoryName}`
+            : 'Que tipo de item deseja criar?'
+        }
+        description="Escolha o motor ideal para o item que você vai adicionar ao cardápio."
+        maxWidth="lg"
+        hideFooter
+      >
+        <div className="grid gap-2.5">
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => {
+                const cid = typeChooserModal.categoryId;
+                setTypeChooserModal({ open: false });
+                openCreationForKind('simple', cid);
+              }}
+              className="flex items-start gap-3 rounded-xl border border-border bg-card p-3.5 text-left hover:border-primary hover:bg-primary/5"
+            >
+              <Package className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+              <div>
+                <strong className="block text-sm font-semibold text-foreground">
+                  Produto tradicional
+                </strong>
+                <span className="text-xs text-muted-foreground">
+                  Item com preço único ou variações (ex.: Lanches, Bebidas, Porções, Sobremesas).
+                </span>
+              </div>
+            </button>
+          )}
+          {canCommercial && !isAssistedEdit && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const cid = typeChooserModal.categoryId;
+                  setTypeChooserModal({ open: false });
+                  openCreationForKind('pizza', cid);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-border bg-card p-3.5 text-left hover:border-primary hover:bg-primary/5"
+              >
+                <Utensils className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+                <div>
+                  <strong className="block text-sm font-semibold text-foreground">
+                    Pizza (inteira ou fracionada)
+                  </strong>
+                  <span className="text-xs text-muted-foreground">
+                    Configurador com tamanhos, divisões (meio a meio, 3 ou 4 partes) e matriz de
+                    sabores.
+                  </span>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const cid = typeChooserModal.categoryId;
+                  setTypeChooserModal({ open: false });
+                  openCreationForKind('combo', cid);
+                }}
+                className="flex items-start gap-3 rounded-xl border border-border bg-card p-3.5 text-left hover:border-primary hover:bg-primary/5"
+              >
+                <Layers className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+                <div>
+                  <strong className="block text-sm font-semibold text-foreground">
+                    Combo promocional
+                  </strong>
+                  <span className="text-xs text-muted-foreground">
+                    Agrupa produtos existentes com preço promocional ou desconto automático.
+                  </span>
+                </div>
+              </button>
+            </>
+          )}
+        </div>
+      </ModalForm>
+
+      {/* Modal de Etiquetas Comerciais */}
+      <ModalForm
+        open={Boolean(labelsModal?.open)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setLabelsModal(null);
+        }}
+        title={labelsModal ? `Etiquetas comerciais · ${labelsModal.productName}` : 'Etiquetas'}
+        description="Selecione até 5 etiquetas ativas para destacar este item nas vitrines e no cardápio."
+        maxWidth="md"
+        isLoading={labelsSaving}
+        onSubmit={handleSaveLabels}
+      >
+        <div className="space-y-2">
+          {availableLabels.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-border p-4 text-xs text-muted-foreground">
+              Nenhuma etiqueta ativa cadastrada. Crie etiquetas em &ldquo;Vitrines e
+              destaques&rdquo;.
+            </p>
+          ) : (
+            availableLabels.map((lbl) => {
+              const checked = selectedLabelIds.includes(lbl.id);
+              return (
+                <label
+                  key={lbl.id}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-border px-3 py-2.5 text-sm hover:bg-muted/40"
+                >
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!checked && selectedLabelIds.length >= 5}
+                      onChange={(e) =>
+                        setSelectedLabelIds((prev) =>
+                          e.target.checked
+                            ? [...prev, lbl.id].slice(0, 5)
+                            : prev.filter((id) => id !== lbl.id),
+                        )
+                      }
+                    />
+                    <Tag className="h-3.5 w-3.5 text-primary" />
+                    <span className="font-medium">{lbl.name}</span>
+                  </span>
+                  <span className="text-xs text-muted-foreground">{lbl.tone}</span>
+                </label>
+              );
+            })
+          )}
+        </div>
+      </ModalForm>
+
+      {/* Editor de Categoria */}
+      {categoryModal.open && (
+        <CategoryEditorModal
+          open={categoryModal.open}
+          onOpenChange={(nextOpen) =>
+            setCategoryModal((prev) => ({ ...prev, open: nextOpen }))
+          }
+          category={categoryModal.category}
+          nextPosition={categories.length * 10}
+          onSaved={async (msg) => {
+            if (msg) setNotice(msg);
+            await refreshAll();
+          }}
+        />
+      )}
+
+      {/* Biblioteca de Sabores */}
+      {flavorsModalOpen && (
+        <PizzaFlavorsModal
+          open={flavorsModalOpen}
+          onOpenChange={setFlavorsModalOpen}
+          onChanged={refreshAll}
+        />
+      )}
+
+      {/* Editor de Produto Tradicional */}
+      {productModal.open && (
+        <ProductEditorModal
+          open={productModal.open}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setProductModal({ open: false });
+          }}
+          tenantId={tenantId}
+          storeId={storeId}
+          storeName={storeName}
+          productId={productModal.productId}
+          initialCategoryId={productModal.initialCategoryId}
+          userId={userId}
+          isAssistedEdit={isAssistedEdit}
+          onSaved={async (msg) => {
+            if (msg) setNotice(msg);
+            await refreshAll();
+          }}
+        />
+      )}
+
+      {/* Editor de Pizza (4 abas + Matriz) */}
+      {pizzaModal.open && (
+        <PizzaEditorModal
+          open={pizzaModal.open}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setPizzaModal({ open: false });
+          }}
+          storeId={storeId}
+          storeName={storeName}
+          productId={pizzaModal.productId}
+          initialCategoryId={pizzaModal.initialCategoryId}
+          initialTab={pizzaModal.initialTab}
+          onSaved={async (msg) => {
+            if (msg) setNotice(msg);
+            await refreshAll();
+          }}
+        />
+      )}
+
+      {/* Editor de Combo */}
+      {comboModal.open && (
+        <ComboEditorModal
+          open={comboModal.open}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setComboModal({ open: false });
+          }}
+          storeId={storeId}
+          storeName={storeName}
+          productId={comboModal.productId}
+          initialCategoryId={comboModal.initialCategoryId}
+          canStoreOnly={canStoreCommercial}
+          onSaved={async (msg) => {
+            if (msg) setNotice(msg);
+            await refreshAll();
+          }}
+        />
+      )}
+    </div>
+  );
+}

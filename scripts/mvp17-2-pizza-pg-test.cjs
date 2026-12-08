@@ -266,7 +266,8 @@ async function main() {
     equal(sql(`SELECT composition_snapshot->>'sizeId' FROM public.order_items WHERE order_id='${order.id}'`),size);
     equal(sql(`SELECT count(*) FROM public.catalog_pizza_publications WHERE product_id='${product}'`),'5');
     require('./mvp17-2-review-pg-cases.cjs')({sql,lit,equal,fails,tenant,store,actor,category,b,c});
-    console.log(JSON.stringify({postgres:sql('SHOW server_version'),migrations:migrations.length,totalApplied:migrations.length+(parallel?1:0),checks,result:'passed',parallelPrintMigration:!!parallel,parallelOrder:parallel?(printBefore?'print,pizza':'pizza,print'):null,legacyUpgrade:true,independentReview:true}));
+    require('./mvp17-3-pg-cases.cjs')({sql,lit,equal,fails,tenant,store,actor,category,b,c});
+    console.log(JSON.stringify({postgres:sql('SHOW server_version'),migrations:migrations.length,totalApplied:migrations.length+(parallel?1:0),checks,result:'passed',parallelPrintMigration:!!parallel,parallelOrder:parallel?(printBefore?'print,pizza':'pizza,print'):null,legacyUpgrade:true,independentReview:true,mvp17_3:true}));
   } finally { try { run(['rm','-f',container]); } catch {} }
 }
 main().catch((err)=>{console.error(String(err.stderr||err.stack||err));process.exitCode=1;});

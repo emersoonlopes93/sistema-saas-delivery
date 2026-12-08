@@ -374,7 +374,7 @@ async function main() {
     ]);
     // Compile the protected route with the real fixture session during readiness.
     // Browser action and assertion timeouts remain unchanged.
-    await waitReady(async () => (await fetch(`${mwOrigin}/catalog/pizzas`, { redirect: 'manual', headers: { cookie: `sb-127-auth-token=${encodedSession}` } })).status === 200, () => `MW pizzas (${mwLogs.slice(-400)})`, 90000);
+    await waitReady(async () => (await fetch(`${mwOrigin}/catalog/products?kind=pizza`, { redirect: 'manual', headers: { cookie: `sb-127-auth-token=${encodedSession}` } })).status === 200, () => `MW pizzas (${mwLogs.slice(-400)})`, 90000);
 
     const mwPage = await mwCtx.newPage();
     mwPage.on('console', (m) => { if (m.type() === 'error') console.error('[MW console]', m.text()); });
@@ -410,9 +410,9 @@ async function main() {
       throw e;
     }
     assert.equal(await mwPage.getByText(/NaN/).count(),0);
-    await mwPage.route('**/api/catalog/products?**',async route => {
+    await mwPage.route('**/api/catalog/unified?**',async route => {
       const response=await route.fetch(); const result=await response.json();
-      if(result.items?.[0]) { delete result.items[0].min_price_cents; delete result.items[0].max_price_cents; delete result.items[0].available_in_store; }
+      if(result.items?.[0]) { delete result.items[0].min_price_cents; delete result.items[0].max_price_cents; delete result.items[0].available_in_store; delete result.items[0].sellable_now; }
       await route.fulfill({response,json:result});
     },{times:1});
     await searchInput.fill('Burger');

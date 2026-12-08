@@ -14,7 +14,16 @@ export function merchantKey(scope: MerchantScope, endpoint: string) {
 }
 export function merchantStaleTime(endpoint: string) {
   const path = endpoint.split('?')[0] ?? '';
-  if (path === '/catalog/categories' || path === '/catalog/modifier-groups' || path === '/catalog/showcases' || /^\/stores\/[^/]+\/branding$/.test(path)) return 300000;
+  if (
+    path === '/catalog/categories' ||
+    path === '/catalog/categories/overview' ||
+    path === '/catalog/modifier-groups' ||
+    path === '/catalog/modifier-groups/overview' ||
+    path === '/catalog/showcases' ||
+    /^\/stores\/[^/]+\/branding$/.test(path)
+  ) {
+    return 300000;
+  }
   if (path.startsWith('/catalog/')) return 60000;
   if (path === '/orders/dashboard') return 30000;
   return 0;

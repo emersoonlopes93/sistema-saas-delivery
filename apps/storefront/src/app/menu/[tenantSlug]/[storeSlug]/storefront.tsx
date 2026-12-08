@@ -1811,7 +1811,15 @@ export default function Menu({
             <div className="cart-line" key={line.key}>
               <div>
                 <strong>{line.name}</strong>
-                {line.itemKind==='pizza'&&<button type="button" onClick={()=>void openPizza(line.productId,line)}>Editar pizza</button>}
+                {line.itemKind === 'pizza' && (
+                  <button
+                    type="button"
+                    className="cart-edit-pizza-btn"
+                    onClick={() => void openPizza(line.productId, line)}
+                  >
+                    Editar pizza
+                  </button>
+                )}
                 <p>
                   {line.variantName}
                   {line.selections
@@ -1985,7 +1993,7 @@ export default function Menu({
         onFavoritesChanged={(ids) => setFavoriteIds(new Set(ids))}
       />
 
-      {pizzaEditor&&<PizzaConfiguratorDialog detail={pizzaEditor.detail} initial={pizzaEditor.line?.pizza} initialQuantity={pizzaEditor.line?.quantity??pendingReplace?.sourceQuantity??1} initialNotes={pizzaEditor.line?.notes} quote={quotePizza} onClose={()=>{setPizzaEditor(null);setPendingReplace(null);setPendingRecOrigin(null);}} onConfirm={(pizza,priced,quantity,notes)=>{
+      {pizzaEditor&&<PizzaConfiguratorDialog detail={pizzaEditor.detail} initial={pizzaEditor.line?.pizza} initialQuantity={pizzaEditor.line?.quantity??pendingReplace?.sourceQuantity??1} initialNotes={pizzaEditor.line?.notes} isEditing={Boolean(pizzaEditor.line)} replaceNotice={pendingReplace?`Substituindo: ${pendingReplace.sourceName}. Se fechar sem confirmar, o item original permanece no carrinho.`:null} quote={quotePizza} onClose={()=>{setPizzaEditor(null);setPendingReplace(null);setPendingRecOrigin(null);}} onConfirm={(pizza,priced,quantity,notes)=>{
         const rec=pendingReplace?.rec??pendingRecOrigin;
         const acceptEventKey=rec?emitRecommendationAccept(rec,'pizza',priced.variantId):undefined;
         const conversionOrigin:ConversionOrigin|undefined=rec?{sourceKind:rec.sourceKind,ruleId:rec.ruleId,placement:rec.placement,acceptEventKey}:pizzaEditor.line?.conversionOrigin;

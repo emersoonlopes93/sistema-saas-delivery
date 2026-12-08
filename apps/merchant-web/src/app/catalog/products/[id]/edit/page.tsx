@@ -2,15 +2,19 @@
 
 import * as React from 'react';
 import { useParams } from 'next/navigation';
-import { CatalogView } from '../../../catalog-view';
+import { UnifiedCatalogView } from '@/components/catalog/unified-catalog-view';
 
 export default function EditProductPage() {
   const params = useParams();
-  const productId = typeof params?.id === 'string' ? params.id : Array.isArray(params?.id) ? params.id[0] : '';
+  const productId =
+    typeof params?.id === 'string'
+      ? params.id
+      : Array.isArray(params?.id)
+        ? params.id[0]
+        : '';
 
   return (
-    <CatalogView
-      section="products"
+    <UnifiedCatalogView
       initialProductModal={productId ? { mode: 'edit', productId } : undefined}
     />
   );

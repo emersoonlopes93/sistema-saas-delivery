@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   categoryInputSchema, groupInputSchema, optionInputSchema,
-  productInputSchema, updateProductInputSchema, variantInputSchema,
+  productInputSchema, unifiedCatalogQuerySchema, updateProductInputSchema, variantInputSchema,
   type AssistedCatalogEditAction,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
@@ -235,6 +235,18 @@ export class PlatformAssistedCatalogEditController {
     const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
     const search = (url.searchParams.get('search') || '').slice(0, 100);
 
+    if (p === '/catalog/categories/overview' && !url.search) {
+      return this.catalog.categoriesOverview(t, s);
+    }
+    if (p === '/catalog/unified') {
+      const parsedUnified = unifiedCatalogQuerySchema.safeParse(Object.fromEntries(url.searchParams));
+      if (!parsedUnified.success) throw new BadRequestException(parsedUnified.error.issues[0]?.message || 'Filtro inválido.');
+      return this.catalog.searchUnified(t, s, parsedUnified.data);
+    }
+    if (p === '/catalog/modifier-groups/overview') {
+      const inc = url.searchParams.get('includeOptions') === 'true';
+      return this.catalog.modifierGroupsOverview(t, { limit, offset, search, includeOptions: inc });
+    }
     if (p === '/catalog/categories') {
       const active = url.searchParams.get('active');
       return this.catalog.list('catalog_categories', t, active === null ? {} : { active: active === 'true' }, limit, offset, search);
@@ -252,11 +264,12 @@ export class PlatformAssistedCatalogEditController {
     if (m) return this.catalog.get('catalog_categories', t, m[1]);
     m = productIdRe.exec(p);
     if (m) return this.catalog.get('catalog_products', t, m[1]);
-    m = new RegExp(`^/catalog/products/(${uuidRe})/(image|variants|readiness|modifier-groups)$`).exec(p);
+    m = new RegExp(`^/catalog/products/(${uuidRe})/(image|variants|readiness|modifier-groups|complements)$`).exec(p);
     if (m) {
       if (m[2] === 'variants') return this.catalog.variantsForStore(t, s, m[1], limit, offset);
       if (m[2] === 'image') return this.catalog.image(t, m[1]);
       if (m[2] === 'readiness') return this.catalog.evaluateReadiness(t, s, m[1]);
+      if (m[2] === 'complements') return this.catalog.productComplements(t, m[1]);
       return this.catalog.productGroups(t, m[1]);
     }
     m = groupIdRe.exec(p);
