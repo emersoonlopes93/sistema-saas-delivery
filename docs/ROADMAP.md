@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **MVP-21A:** correção ACL restrita a seis RPCs de impressão em preparação, migrations 61 e 62 não aplicadas ao DEV. Consultar [diagnóstico e limites](MVP21A_ACL_DIAGNOSTICO.md) antes da autorização de promoção.
+
 > **08/12/2026 — MVP-21A, residual antes da integração:** logout online com revogação `scope=local` isolada/limitada a 5 s e sem persistência de JWT; permissão Android negada não consome o evento de polling. Mesma Draft PR #71, sem novas funcionalidades, alterações de banco ou supressão de triggers legítimos de impressão. Build/testes/APK e gates no [relatório](MVP21A_MERCHANT_MOBILE_ANDROID.md); homologação física e publicação continuam separadas.
 
 > **08/12/2026 — MVP-21A, revisão independente na mesma Draft PR #71 (estágio 3):** contexto/consentimento, FCM idempotente, alertas globais sem Firebase, logout/capability, PKCE frio/aberto e impressão inicial corrigidos; **684 testes offline e 79 verificações SQL aprovados**. Publicação, migration remota, Firebase real, App Links, CORS e execução em aparelho/emulador permanecem gates separados, sem dispositivo online nesta revisão. [Detalhes e APK](MVP21A_MERCHANT_MOBILE_ANDROID.md).
