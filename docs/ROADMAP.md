@@ -222,3 +222,6 @@ Fila de relatórios, recuperação com fencing, conciliação por responsável f
 Atualização operacional em 28/11/2026: #49 aplicada exclusivamente no DEV após autorização, backup restaurado e teste na cópia. Gate **49/49**, sem alteração dos dados existentes. Deploy, ledger e homologação externa continuam separados. [Evidências](H6_MIGRATION49_DEV_20261128.md).
 
 29/11/2026: atualização silenciosa do painel, sem desmontar indicadores durante polling; tarefas ativas e visibilidade controlam o intervalo, respostas antigas são descartadas e o escopo de tenant/loja é isolado. Oito cenários de navegador aprovados. Sem mudança financeira, backend ou schema. [Correção visual H6](H6_ATUALIZACAO_SILENCIOSA.md).
+# Checkpoint MVP-21A — ACL
+
+A auditoria complementar de permissões e dos fluxos de impressão permanece em andamento; ver [checkpoint](MVP21A_AUDITORIA_ACL_CHECKPOINT.md). A promoção continua sujeita aos gates independentes.

@@ -124,3 +124,6 @@ Implementados na branch: evidência financeira da Payments API, fila durável de
 Promoção de banco posterior, autorizada em 28/11/2026: **#49 aplicada no DEV, gate 49/49**, backup restaurado, RLS/grants/RPCs conferidos e dados financeiros preservados. Aplicação ainda sujeita ao gate de deploy; ledger e homologação real permanecem pendentes. [Registro](H6_MIGRATION49_DEV_20261128.md).
 
 Correção visual em 29/11/2026: conciliação com dados preservados em segundo plano, polling condicionado a tarefas/visibilidade, tratamento discreto de falhas e isolamento imediato de contexto. **Recebível antes das tarifas** substitui o rótulo estimado, com os mesmos cálculos. Oito testes de navegador aprovados. [Detalhes](H6_ATUALIZACAO_SILENCIOSA.md).
+# Checkpoint MVP-21A — auditoria ACL
+
+O comparador e o ensaio sintético estão descritos no [checkpoint](MVP21A_AUDITORIA_ACL_CHECKPOINT.md); classificação sistêmica, regressões pendentes e promoção não estão concluídas.
