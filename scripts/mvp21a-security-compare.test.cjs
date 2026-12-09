@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {parse,cmp}=require('./mvp21a-security-compare.cjs');
+const {parse,cmp,groupObjects}=require('./mvp21a-security-compare.cjs');
 test('comparison is deterministic, detects additions, removals and metadata differences without allowing them',()=>{
  const ref=parse('{"kind":"function_execute","id":"public.f():anon","effective":false,"direct":false}\n{"kind":"policy","id":"public.t.p","qual":"x"}');
  const live=parse('{"kind":"policy","id":"public.t.p","qual":"y"}\n{"kind":"function_execute","id":"public.f():anon","effective":true,"direct":true}');
@@ -11,4 +11,12 @@ test('comparison is deterministic, detects additions, removals and metadata diff
 test('an effective revocation is reported as missing, not equivalent',()=>{
  const row={kind:'column_privilege',id:'public.x.y:anon:SELECT',effective:true,direct:false};
  assert.equal(cmp([row],[{...row,effective:false}])[0].status,'missing_effective_privilege');
+});
+test('grant option changes and object grouping remain visible',()=>{
+ const ref=parse('{"kind":"function_execute","id":"public.f():anon","effective":true,"direct":false,"grantable":false}');
+ const live=parse('{"kind":"function_execute","id":"public.f():anon","effective":true,"direct":false,"grantable":true}');
+ assert.equal(ref[0].indirect_or_public,true);
+ const rows=cmp(ref,live);assert.deepEqual(rows[0].additional,['grantable']);
+ const groups=groupObjects(rows);assert.equal(groups[0].id,'function:public.f()');assert.equal(groups[0].scope,'application_or_shared');
+ assert.equal(groupObjects([{id:'relation:storage.objects',status:'equivalent'}])[0].scope,'supabase_infrastructure');
 });

@@ -225,3 +225,5 @@ Atualização operacional em 28/11/2026: #49 aplicada exclusivamente no DEV apó
 # Checkpoint MVP-21A — ACL
 
 A auditoria complementar de permissões e dos fluxos de impressão permanece em andamento; ver [checkpoint](MVP21A_AUDITORIA_ACL_CHECKPOINT.md). A promoção continua sujeita aos gates independentes.
+
+A [remediação ACL](MVP21A_REMEDIACAO_ACL.md) cobre parte dos desvios e não conclui os gates de segurança ou promoção.

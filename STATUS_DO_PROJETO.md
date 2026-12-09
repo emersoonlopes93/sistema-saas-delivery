@@ -1412,3 +1412,5 @@ Overview e jobs preservam dados válidos durante revalidação, com deduplicaç�
 # MVP-21A — checkpoint ACL
 
 A auditoria complementar da PR #72 está em andamento. Comparação de catálogos e ensaio sintético de impressão estão documentados em [MVP21A_AUDITORIA_ACL_CHECKPOINT](docs/MVP21A_AUDITORIA_ACL_CHECKPOINT.md); há classificação e regressões pendentes. Nenhuma promoção remota decorre deste checkpoint.
+
+A migration 63 parcial e seus ensaios são descritos em [remediação ACL](docs/MVP21A_REMEDIACAO_ACL.md); segurança sistêmica e promoção seguem pendentes.

@@ -60,6 +60,9 @@ jobs:
       - name: Verify security comparison classification
         run: node --test scripts/mvp21a-security-compare.test.cjs
 
+      - name: Validate systemic application RPC ACL on disposable PostgreSQL 17.11
+        run: node scripts/mvp21a-systemic-acl-pg-test.cjs
+
       - name: Validate H6 on disposable PostgreSQL 17.11
         run: node scripts/h6-db-audit.cjs
 

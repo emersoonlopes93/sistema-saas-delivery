@@ -127,3 +127,5 @@ Correção visual em 29/11/2026: conciliação com dados preservados em segundo 
 # Checkpoint MVP-21A — auditoria ACL
 
 O comparador e o ensaio sintético estão descritos no [checkpoint](MVP21A_AUDITORIA_ACL_CHECKPOINT.md); classificação sistêmica, regressões pendentes e promoção não estão concluídas.
+
+A [migration 63 parcial](MVP21A_REMEDIACAO_ACL.md) foi ensaiada em bancos isolados; falta classificação sistêmica e homologação HTTP.

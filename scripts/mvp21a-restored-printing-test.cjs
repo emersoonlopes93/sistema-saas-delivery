@@ -12,7 +12,7 @@ const service=q=>sql('SET ROLE service_role; '+q),invoke=promisify(execFile);
 const [t,s,s2,c,o,p,a,t2,s3]=Array.from({length:9},randomUUID),tag=randomUUID().slice(0,12);let checks=0;
 const eq=(a,b)=>{assert.deepEqual(a,b);checks++};
 async function main(){
- eq(sql("SELECT count(*) FROM supabase_migrations.schema_migrations"),'62');
+ assert.ok(['62','63'].includes(sql("SELECT count(*) FROM supabase_migrations.schema_migrations")),'Expected restored migration history 62 or 63');checks++;
  sql(`INSERT INTO public.tenants(id,name,slug) VALUES('${t}','Synthetic ACL','acl-${tag}'); INSERT INTO public.stores(id,tenant_id,name,slug) VALUES('${s}','${t}','Synthetic','acl-${tag}'),('${s2}','${t}','Synthetic B','aclb-${tag}'); INSERT INTO public.customers(id,tenant_id,name,phone) VALUES('${c}','${t}','Synthetic','11999991111'); INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method) VALUES('${o}','${t}','${s}','${c}',1,'${randomUUID()}','${'a'.repeat(64)}','pickup','Synthetic','11999991111',1000,1000,'pix'); INSERT INTO public.store_printers(id,tenant_id,store_id,name,destination,connection_type,connection_target) VALUES('${p}','${t}','${s}','Synthetic','counter','simulator','synthetic'); INSERT INTO public.print_agents(id,tenant_id,store_id,name,token_hash,token_prefix) VALUES('${a}','${t}','${s}','Synthetic','${randomUUID().replaceAll('-','').repeat(2)}','test-prefix');`);
  const print=(key,trigger='manual',reprint=false,original=null)=>`SELECT public.enqueue_print_job('${t}','${s}','${p}','${o}',NULL,'counter','counter_receipt','80mm','${trigger}',${reprint},${original?`'${original}'`:'NULL'},${reprint?1:0},1,'${key}',3,'synthetic','dGVzdA==','${'e'.repeat(64)}',NULL,NULL);`;
  const pair=await Promise.all([invoke('docker',args('SET ROLE service_role; '+print('mobile-'+tag))),invoke('docker',args('SET ROLE service_role; '+print('web-'+tag)))]);const jobs=pair.map(x=>JSON.parse(x.stdout.trim())),job=jobs[0].jobId;eq(jobs[1].jobId,job);
@@ -21,7 +21,9 @@ async function main(){
  assert.throws(()=>service(`SELECT public.claim_print_jobs('${t}','${s2}','${a}',1,60,NULL);`),/print_agent_unauthorized/);checks++;
  sql(`INSERT INTO public.tenants(id,name,slug) VALUES('${t2}','Synthetic ACL B','acl2-${tag}'); INSERT INTO public.stores(id,tenant_id,name,slug) VALUES('${s3}','${t2}','Synthetic C','aclc-${tag}');`);
  assert.throws(()=>service(`SELECT public.claim_print_jobs('${t2}','${s3}','${a}',1,60,NULL);`),/print_agent_unauthorized/);checks++;
- const claimed=JSON.parse(service(`SELECT public.claim_print_jobs('${t}','${s}','${a}',1,60,NULL);`)).jobs[0];eq(claimed.id,job);
+ const concurrentClaims=await Promise.all([invoke('docker',args(`SET ROLE service_role; SELECT public.claim_print_jobs('${t}','${s}','${a}',1,60,NULL);`)),invoke('docker',args(`SET ROLE service_role; SELECT public.claim_print_jobs('${t}','${s}','${a}',1,60,NULL);`))]);
+ const claimedJobs=concurrentClaims.flatMap(x=>JSON.parse(x.stdout.trim()).jobs);eq(claimedJobs.length,2);assert.notEqual(claimedJobs[0].id,claimedJobs[1].id);checks++;
+ const claimed=claimedJobs.find(x=>x.id===job);assert.ok(claimed);checks++;
  assert.throws(()=>service(`SELECT public.renew_print_job_lease('${t}','${s}','${a}','${job}','wrong-token',60);`),/lease_mismatch/);checks++;
  eq(JSON.parse(service(`SELECT public.renew_print_job_lease('${t}','${s}','${a}','${job}','${claimed.leaseToken}',60);`)).ok,true);
  eq(JSON.parse(service(`SELECT public.fail_print_job('${t}','${s}','${a}','${job}','${claimed.leaseToken}','SYNTHETIC','test',5);`)).status,'pending');

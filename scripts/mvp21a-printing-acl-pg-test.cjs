@@ -11,7 +11,7 @@ async function main(){
  const m62=fs.readFileSync(path.join(__dirname,'..','supabase','migrations',files.find(x=>x.includes('mvp21a_printing_rpc_acl'))),'utf8');
  const funcs="'enqueue_print_job','claim_print_jobs','renew_print_job_lease','complete_print_job','fail_print_job','cancel_print_job'";
  try {
-  await startDisposable(name);const count=applyRepositoryMigrations(name,db);assert.equal(count,62);
+  await startDisposable(name);const count=applyRepositoryMigrations(name,db,{limit:62});assert.equal(count,62);
   db='acl_upgrade';assert.equal(applyRepositoryMigrations(name,db,{limit:60}),60);
   const grant=`DO $$ DECLARE f regprocedure; BEGIN FOR f IN SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN (${funcs}) LOOP EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO anon, authenticated',f); END LOOP; END $$;`;
   const query=`SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN (${funcs}) AND has_function_privilege('anon',p.oid,'EXECUTE') AND has_function_privilege('authenticated',p.oid,'EXECUTE')`;
