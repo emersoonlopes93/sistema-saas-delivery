@@ -4,7 +4,7 @@ Data: 08/12/2026. Branch: `feat/mvp21a-merchant-mobile-android`.
 Baseline: `1edf84e253430878032a06184b6407d459ef72d9`, árvore `29cdca132f5fbe427a145e8d36baa478998e2495` (PR #70).
 Worktree isolado: `C:\Projetos\Sistema-SaaS-MVP21A`; alterações paralelas no diretório de origem preservadas.
 
-**Estado DEV:** migrations 61–63 promovidas; proprietário informou homologação física do APK sem Firebase aprovada em 25/25 critérios. FCM real e recuperação por App Links permanecem pendentes, assim como ativação comercial. Os resultados técnicos históricos estão abaixo e no [registro de evidências](evidence/mvp21a/validation.json); estado atual e próximo gate em [fechamento DEV](MVP21A_FECHAMENTO_DEV_HOMOLOGACAO.md).
+**Estado DEV atual:** migrations 61–63 promovidas; homologação física sem Firebase 25/25 e regressão Firebase 6/6 relatadas aprovadas. Registro e worker FCM ativos e entrega física parcial validada; isolamento entre unidades e recuperação por App Links permanecem pendentes, assim como ativação comercial. Os resultados técnicos históricos estão abaixo e no [registro de evidências](evidence/mvp21a/validation.json); estado atual em [Firebase DEV](MVP21A_FIREBASE_MOUNT_DAC_DEV.md).
 
 ## Resultado da entrega local
 

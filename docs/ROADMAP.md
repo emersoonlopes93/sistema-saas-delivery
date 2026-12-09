@@ -1,6 +1,6 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
-> **09/12/2026 — MVP-21A no DEV:** registro e worker FCM ativos para homologação sintética, com entrega física parcial relatada; isolamento em outra unidade e App Links/PKCE continuam pendentes. Não iniciar o MVP-21B até o gate de encerramento. [Evidências e roteiro](MVP21A_HANDOFF_HOMOLOGACAO.md).
+> **09/12/2026 — MVP-21A no DEV:** registro e worker FCM ativos para homologação sintética, com entrega física relatada; App Links/PKCE continuam pendentes. Isolamento físico em outra unidade é requisito pré-piloto comercial e não impede o desenvolvimento do MVP-21B, conforme decisão do proprietário. [Evidências e roteiro](MVP21A_HANDOFF_HOMOLOGACAO.md).
 
 > **Direcionamento Mobile First aprovado:** os seis primeiros lojistas operarão apenas pelo celular. A autonomia mobile será requisito para lançamento comercial. Sequência planejada: MVP-21A, fundação Android e homologação; MVP-21B, redesign profissional, navegação e catálogo completo mobile; MVP-14B, impressão Bluetooth ESC/POS Android; MVP-21C, PDV, caixa, configurações e autonomia operacional. Esses incrementos futuros não estão implementados por esta correção de segurança; os demais módulos e o roadmap permanecem vigentes.
 

@@ -4,7 +4,7 @@
 
 > **Direção Mobile First:** MVP-21A fundação/homologação; MVP-21B redesign e catálogo; MVP-14B Bluetooth ESC/POS Android; MVP-21C PDV, caixa e configurações. Autonomia por celular é requisito para lançamento dos seis primeiros lojistas; etapas futuras ainda não implementadas.
 
-> **MVP-21A:** promoção bloqueada por divergência ACL de impressão; migration corretiva e ensaio sobre backup lógico isolado em revisão. [Diagnóstico](MVP21A_ACL_DIAGNOSTICO.md).
+> **Histórico MVP-21A, antes da promoção:** promoção bloqueada por divergência ACL de impressão; migration corretiva e ensaio sobre backup lógico isolado em revisão. [Diagnóstico](MVP21A_ACL_DIAGNOSTICO.md).
 
 > **08/12/2026 — ajustes residuais MVP-21A:** corrigidas tentativa efetiva de revogação da sessão anterior no logout online e deduplicação de FCM impedido pela permissão Android, permitindo fallback foreground. Sem alteração de PrintingModule/SQL; impressão inicial, etapas automáticas, retry e segunda via permanecem distintos. Evidências sintéticas/JVM/compilação e limitações físicas no [relatório](MVP21A_MERCHANT_MOBILE_ANDROID.md). Mantido estágio 3 e Draft PR #71.
 
