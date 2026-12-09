@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **09/12/2026 — MVP-21A DEV:** migrations 61–63 aplicadas; registro e worker FCM ativos em homologação sintética. Entrega física parcial aprovada; isolamento entre unidades não testado por indisponibilidade de segundo contexto. App Links e recuperação PKCE ainda não publicados nem homologados. [Evidências](MVP21A_FIREBASE_MOUNT_DAC_DEV.md).
+
 > **Direção Mobile First:** MVP-21A fundação/homologação; MVP-21B redesign e catálogo; MVP-14B Bluetooth ESC/POS Android; MVP-21C PDV, caixa e configurações. Autonomia por celular é requisito para lançamento dos seis primeiros lojistas; etapas futuras ainda não implementadas.
 
 > **MVP-21A:** promoção bloqueada por divergência ACL de impressão; migration corretiva e ensaio sobre backup lógico isolado em revisão. [Diagnóstico](MVP21A_ACL_DIAGNOSTICO.md).

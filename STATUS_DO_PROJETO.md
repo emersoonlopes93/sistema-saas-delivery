@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **09/12/2026 — estado DEV mais recente:** PRs #71 e #72 integradas, migrations 61–63 aplicadas (63/63), remediação ACL concluída. APK DEV passou 25/25 e regressão Firebase 6/6; registro e worker FCM ativos em janela sintética, com entrega física parcial aprovada. Isolamento em segunda unidade, App Links e recuperação PKCE ainda pendentes. PR #73 em revisão; sem homologação integral ou lançamento comercial. [Evidências](docs/MVP21A_FIREBASE_MOUNT_DAC_DEV.md).
+
 > **Produto Mobile First:** autonomia pelo celular é requisito para lançamento comercial dos seis primeiros lojistas. Após fundação e homologação MVP-21A, estão planejados MVP-21B (redesign e catálogo), MVP-14B (Bluetooth) e MVP-21C (PDV, caixa e configurações); funcionalidades futuras ainda não implementadas.
 
 > **MVP-21A — diagnóstico ACL em revisão:** identificados grants diretos indevidos nas seis RPCs de impressão; nº 62 proposta somente local. Backup lógico cifrado com cópia externa e restore isolado testado; persistem auditoria de roles, exposição sistêmica e validações adicionais. Sem aplicação remota nem deploy. [Diagnóstico](docs/MVP21A_ACL_DIAGNOSTICO.md).
