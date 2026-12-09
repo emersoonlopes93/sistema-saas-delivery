@@ -79,6 +79,7 @@ function main() {
       resolve(__dirname, 'security-headers-sync.test.cjs'),
       resolve(__dirname, 'run-offline-tests.test.cjs'),
       resolve(__dirname, 'merchant-performance.test.cjs'),
+      resolve(__dirname, 'mvp21a-applinks.test.cjs'),
     ],
     { stdio: 'inherit' },
   );

@@ -1,8 +1,10 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **09/12/2026 — MVP-21A DEV:** migrations 61–63 aplicadas; registro e worker FCM ativos em homologação sintética. Entrega física parcial aprovada; isolamento entre unidades não testado por indisponibilidade de segundo contexto. App Links e recuperação PKCE ainda não publicados nem homologados. [Evidências](MVP21A_FIREBASE_MOUNT_DAC_DEV.md).
+
 > **Direção Mobile First:** MVP-21A fundação/homologação; MVP-21B redesign e catálogo; MVP-14B Bluetooth ESC/POS Android; MVP-21C PDV, caixa e configurações. Autonomia por celular é requisito para lançamento dos seis primeiros lojistas; etapas futuras ainda não implementadas.
 
-> **MVP-21A:** promoção bloqueada por divergência ACL de impressão; migration corretiva e ensaio sobre backup lógico isolado em revisão. [Diagnóstico](MVP21A_ACL_DIAGNOSTICO.md).
+> **Histórico MVP-21A, antes da promoção:** promoção bloqueada por divergência ACL de impressão; migration corretiva e ensaio sobre backup lógico isolado em revisão. [Diagnóstico](MVP21A_ACL_DIAGNOSTICO.md).
 
 > **08/12/2026 — ajustes residuais MVP-21A:** corrigidas tentativa efetiva de revogação da sessão anterior no logout online e deduplicação de FCM impedido pela permissão Android, permitindo fallback foreground. Sem alteração de PrintingModule/SQL; impressão inicial, etapas automáticas, retry e segunda via permanecem distintos. Evidências sintéticas/JVM/compilação e limitações físicas no [relatório](MVP21A_MERCHANT_MOBILE_ANDROID.md). Mantido estágio 3 e Draft PR #71.
 
@@ -125,5 +127,13 @@ Promoção de banco posterior, autorizada em 28/11/2026: **#49 aplicada no DEV, 
 
 Correção visual em 29/11/2026: conciliação com dados preservados em segundo plano, polling condicionado a tarefas/visibilidade, tratamento discreto de falhas e isolamento imediato de contexto. **Recebível antes das tarifas** substitui o rótulo estimado, com os mesmos cálculos. Oito testes de navegador aprovados. [Detalhes](H6_ATUALIZACAO_SILENCIOSA.md).
 # MVP-21A — ACL e compatibilidade
+
+**DEV 09/12/2026:** migrations 61–63 promovidas; API/CORS e APK conferidos. Firebase e App Links pendentes de autorização e configuração. [Fechamento](MVP21A_FECHAMENTO_DEV_HOMOLOGACAO.md).
+
+**Atualização informada pelo proprietário:** 25/25 critérios físicos do APK sem Firebase aprovados; FCM e recuperação por App Links não compõem esse resultado e exigem homologação própria. [Checklist](MVP21A_FIREBASE_APPLINKS_DEV.md).
+
+APK Firebase DEV compilado e inspecionado localmente; envio FCM ainda não configurado ou homologado. [Build e preparação](MVP21A_FIREBASE_BUILD_DEV.md).
+
+O proprietário informou regressão física 6/6 aprovada no APK Firebase; credencial preparada no host, sem mount ou ativação. O gate de envio FCM segue pendente de montagem segura persistente e homologação real.
 
 Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retry e reimpressão por HTTP real. Comparação de aplicação sem privilégios cliente adicionais; residuais de serviço e infraestrutura classificados. [Evidências e pareceres](MVP21A_REMEDIACAO_ACL.md). Promoção remota e homologação externa permanecem gates independentes.

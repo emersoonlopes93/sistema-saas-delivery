@@ -1,8 +1,10 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **09/12/2026 — estado DEV mais recente:** PRs #71 e #72 integradas, migrations 61–63 aplicadas (63/63), remediação ACL concluída. APK DEV passou 25/25 e regressão Firebase 6/6; registro e worker FCM ativos em janela sintética, com entrega física parcial aprovada. Isolamento em segunda unidade, App Links e recuperação PKCE ainda pendentes. PR #73 em revisão; sem homologação integral ou lançamento comercial. [Evidências](docs/MVP21A_FIREBASE_MOUNT_DAC_DEV.md).
+
 > **Produto Mobile First:** autonomia pelo celular é requisito para lançamento comercial dos seis primeiros lojistas. Após fundação e homologação MVP-21A, estão planejados MVP-21B (redesign e catálogo), MVP-14B (Bluetooth) e MVP-21C (PDV, caixa e configurações); funcionalidades futuras ainda não implementadas.
 
-> **MVP-21A — diagnóstico ACL em revisão:** identificados grants diretos indevidos nas seis RPCs de impressão; nº 62 proposta somente local. Backup lógico cifrado com cópia externa e restore isolado testado; persistem auditoria de roles, exposição sistêmica e validações adicionais. Sem aplicação remota nem deploy. [Diagnóstico](docs/MVP21A_ACL_DIAGNOSTICO.md).
+> **Histórico MVP-21A — diagnóstico anterior à remediação:** identificados grants diretos indevidos nas seis RPCs de impressão; nº 62 proposta somente local. Backup lógico cifrado com cópia externa e restore isolado testado; persistiam auditoria de roles, exposição sistêmica e validações adicionais. À época, sem aplicação remota nem deploy. [Diagnóstico](docs/MVP21A_ACL_DIAGNOSTICO.md).
 
 > **08/12/2026 — MVP-21A, ajustes residuais na mesma Draft PR #71:** logout online tenta revogar somente a sessão anterior com token exclusivamente em memória e timeout de 5 s, mantendo limpeza local/offline e isolamento de novo login. FCM sem permissão não consome o claim do alerta foreground; falha/revogação durante notify libera somente a tentativa atual. Impressão por etapa preservada, sem alteração de SQL/backend. Validações e APK atualizados no [relatório](docs/MVP21A_MERCHANT_MOBILE_ANDROID.md). Sem publicação, migration remota ou ativação financeira; homologação física continua pendente.
 
@@ -1410,5 +1412,13 @@ Preservadas as nove alterações locais sobre `e5843c0c`. Implementados fila dur
 
 Overview e jobs preservam dados válidos durante revalidação, com deduplicação, rejeição de respostas antigas e aviso discreto em falhas. Demonstrativos/Histórico fazem polling somente com tarefas ativas e página visível; foco, reconexão e ações retomam as consultas. Tenant/loja têm escopo isolado que limpa dados e formulários imediatamente ao mudar. Rótulo corrigido para **Recebível antes das tarifas**, sem alterar valores ou backend. Oito testes de navegador aprovados, incluindo identidade dos indicadores no DOM durante resposta atrasada, e 481 testes offline aprovados. Build completo e E2E transacional H1–H6 aprovados; CI da revisão acompanhada na PR #53. Documentação local da aplicação da #49 preservada para publicação neste incremento. Detalhes e evidências finais: [H6_ATUALIZACAO_SILENCIOSA.md](docs/H6_ATUALIZACAO_SILENCIOSA.md). Nenhuma migration, alteração remota de banco ou deploy faz parte desta correção.
 # MVP-21A — remediação ACL
+
+**Registro histórico após promoção em 09/12/2026:** migrations 61–63 promovidas e histórico 63/63; 17 diferenças de policies confirmadas como representação equivalente. API e CORS verificados, APK DEV conferido; Firebase e App Links estavam pendentes. Detalhes: [fechamento e próximo gate](docs/MVP21A_FECHAMENTO_DEV_HOMOLOGACAO.md). Sem homologação integral ou ativação comercial.
+
+**Homologação física informada pelo proprietário:** APK DEV sem Firebase aprovado em 25/25 critérios, zero falhas ou pendências nessa rodada. FCM real e recuperação PKCE por App Links permanecem gates posteriores; [roteiro](docs/MVP21A_FIREBASE_APPLINKS_DEV.md).
+
+Registro histórico da preparação: APK Firebase DEV construído e inspecionado localmente; à época, entrega FCM ainda não ativada nem homologada. Configuração Dokploy permanecia pendente de montagem segura persistente: [evidências](docs/MVP21A_FIREBASE_BUILD_DEV.md).
+
+Registro histórico da preparação: o proprietário informou regressão física 6/6 do APK Firebase, sem falhas. Credencial DEV foi validada e armazenada protegida no host; à época, montagem e configuração aguardavam mecanismo suportado e revisão, e flags nativas estavam desligadas. [Estado detalhado](docs/MVP21A_FIREBASE_BUILD_DEV.md).
 
 A remediação dos privilégios cliente e os ensaios HTTP foram concluídos localmente na Draft PR #72. As migrations 62 e 63 possuem listas explícitas e pós-condições; o comparador não aponta diferenças cliente de aplicação após o ensaio. Grants adicionais de serviço e infraestrutura permanecem classificados e preservados por escopo. Evidências e pareceres: [remediação ACL](docs/MVP21A_REMEDIACAO_ACL.md). CI final, revisão e gates remotos permanecem independentes; nenhuma publicação ou homologação externa é declarada.

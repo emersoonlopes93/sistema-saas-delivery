@@ -69,6 +69,8 @@ export async function middleware(request: NextRequest) {
 export const config = {
   // Assistance BFFs validate HttpOnly sessions at their gateways (and Origin on
   // writes). They do not use the merchant's Supabase identity. Public PWA assets
-  // carry no administrative data. All private pages keep the refresh middleware.
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|icons/|manifest.webmanifest|sw.js|api/assistance/).*)'],
+  // carry no administrative data. The exact Android association and recovery
+  // callback also bypass middleware to avoid processing PKCE query strings in it.
+  // All private pages keep the refresh middleware.
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|icons/|manifest.webmanifest|sw.js|api/assistance/|mobile/auth/callback$|\\.well-known/assetlinks\\.json$).*)'],
 };

@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **09/12/2026 — MVP-21A no DEV:** registro e worker FCM ativos para homologação sintética, com entrega física relatada; App Links/PKCE continuam pendentes. Isolamento físico em outra unidade é requisito pré-piloto comercial e não impede o desenvolvimento do MVP-21B, conforme decisão do proprietário. [Evidências e roteiro](MVP21A_HANDOFF_HOMOLOGACAO.md).
+
 > **Direcionamento Mobile First aprovado:** os seis primeiros lojistas operarão apenas pelo celular. A autonomia mobile será requisito para lançamento comercial. Sequência planejada: MVP-21A, fundação Android e homologação; MVP-21B, redesign profissional, navegação e catálogo completo mobile; MVP-14B, impressão Bluetooth ESC/POS Android; MVP-21C, PDV, caixa, configurações e autonomia operacional. Esses incrementos futuros não estão implementados por esta correção de segurança; os demais módulos e o roadmap permanecem vigentes.
 
 > **MVP-21A:** correção ACL restrita a seis RPCs de impressão em preparação, migrations 61 e 62 não aplicadas ao DEV. Consultar [diagnóstico e limites](MVP21A_ACL_DIAGNOSTICO.md) antes da autorização de promoção.
@@ -223,5 +225,13 @@ Atualização operacional em 28/11/2026: #49 aplicada exclusivamente no DEV apó
 
 29/11/2026: atualização silenciosa do painel, sem desmontar indicadores durante polling; tarefas ativas e visibilidade controlam o intervalo, respostas antigas são descartadas e o escopo de tenant/loja é isolado. Oito cenários de navegador aprovados. Sem mudança financeira, backend ou schema. [Correção visual H6](H6_ATUALIZACAO_SILENCIOSA.md).
 # MVP-21A — ACL e ensaios locais
+
+**DEV 09/12/2026:** migrations 61–63 promovidas e ACL verificada. Firebase e App Links dependem de gates próprios; [fechamento](MVP21A_FECHAMENTO_DEV_HOMOLOGACAO.md). Planejamento Mobile First preservado.
+
+**Atualização informada pelo proprietário:** homologação física sem Firebase aprovada em 25/25 critérios. FCM e recuperação via App Links permanecem pendentes; [roteiro DEV](MVP21A_FIREBASE_APPLINKS_DEV.md).
+
+Build Firebase DEV local preparado; configuração de servidor e ativação FCM permanecem gates independentes. [Evidências](MVP21A_FIREBASE_BUILD_DEV.md).
+
+Regressão física do APK Firebase informada pelo proprietário: 6/6 aprovada. Montagem read-only persistente no Dokploy v0.30.6 ainda requer solução suportada e revisão; envio FCM continua desligado.
 
 Remediação cliente ACL, inventário classificado e compatibilidade HTTP concluídos localmente; ver [evidências](MVP21A_REMEDIACAO_ACL.md). CI final e revisão antecedem qualquer gate independente de promoção. Roadmap Mobile First preservado.
