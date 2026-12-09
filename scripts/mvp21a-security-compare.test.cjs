@@ -1,6 +1,13 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const {parse,cmp,groupObjects}=require('./mvp21a-security-compare.cjs');
+const {classify}=require('./mvp21a-classify-comparison.cjs');
+test('classification refuses security changes and unexpected client grants',()=>{
+ const base={kind:'function',id:'public.f()',owner:'supabase_admin',acl:'a',definer:false};
+ assert.equal(classify({id:'function:public.f()',status:'unclassified_metadata_difference',reference:base,remote:{...base,owner:'postgres',acl:'b'}}),'reference_owner_and_acl_representation');
+ assert.equal(classify({id:'function:public.f()',status:'unclassified_metadata_difference',reference:base,remote:{...base,definer:true}}),'requires_review');
+ assert.equal(classify({id:'function_execute:public.f():anon',status:'additional_effective_privilege',additional:['effective']}),'requires_review');
+});
 test('comparison is deterministic, detects additions, removals and metadata differences without allowing them',()=>{
  const ref=parse('{"kind":"function_execute","id":"public.f():anon","effective":false,"direct":false}\n{"kind":"policy","id":"public.t.p","qual":"x"}');
  const live=parse('{"kind":"policy","id":"public.t.p","qual":"y"}\n{"kind":"function_execute","id":"public.f():anon","effective":true,"direct":true}');

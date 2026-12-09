@@ -1,4 +1,5 @@
 'use strict';
+const bootstrapSql = require('./lib/supabase-reference-bootstrap.cjs');
 const fs = require('node:fs');
 const {execFileSync} = require('node:child_process');
 const {startDisposable,stopDisposable,psql,applyRepositoryMigrations} = require('./lib/disposable-db.cjs');
@@ -11,7 +12,7 @@ async function main() {
   const name = `pedehub-compare-restored-${process.pid}`;
   try {
     await startDisposable(name);
-    if (applyRepositoryMigrations(name,'reference',{limit:63}) !== 63) throw Error('Reference must contain 63 migrations');
+    if (applyRepositoryMigrations(name,'reference',{limit:63,bootstrapSql}) !== 63) throw Error('Reference must contain 63 migrations');
     const dataQuery = query.replace(/SELECT json_build_object\('kind','history'[^\n]*\nUNION ALL\n/,'');
     const reference = parse(psql(name,'reference',dataQuery));
     const actual = parse(execFileSync('docker',['exec','-i',target,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','restore_audit'],{input:'BEGIN READ ONLY;\n'+query+'\nCOMMIT;',encoding:'utf8',maxBuffer:64*1024*1024}));

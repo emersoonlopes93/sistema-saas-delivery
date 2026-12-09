@@ -238,13 +238,26 @@ REVOKE EXECUTE ON FUNCTION public.validate_store_operating_break() FROM PUBLIC, 
 REVOKE EXECUTE ON FUNCTION public.verify_finance_ledger_tx_balanced() FROM PUBLIC, anon, authenticated;
 
 -- Client privileges are absent in the versioned baseline for these named relations.
+REVOKE ALL ON TABLE public.cash_movements FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.cash_sessions FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.cashback_settings FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.cashback_transactions FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_categories FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_combo_definitions FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_combo_group_items FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_combo_groups FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_combo_publications FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_image_cleanup FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_labels FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_modifier_groups FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_modifier_options FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_product_copies FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_product_groups FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_product_labels FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_products FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_showcase_items FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_showcase_stores FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.catalog_showcases FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_store_variants FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.catalog_variants FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.consumer_accounts FROM PUBLIC, anon, authenticated;
@@ -256,25 +269,51 @@ REVOKE ALL ON TABLE public.consumer_order_reviews FROM PUBLIC, anon, authenticat
 REVOKE ALL ON TABLE public.consumer_refresh_grace FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.consumer_revoked_sessions FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.consumer_signup_intents FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.conversion_events FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.conversion_order_attributions FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.conversion_rule_stores FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.conversion_rules FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.coupon_redemptions FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.coupons FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.courier_cash_holdings FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.courier_settlement_batches FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.customers FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.delivery_area_audit FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.delivery_area_creation_requests FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.delivery_area_modes FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.delivery_areas FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.delivery_quotes FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.delivery_zones FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.driver_delivery_payouts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_account_reconciliations FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.finance_audit_logs FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_backfill_runs FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_bank_accounts FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.finance_categories FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_ledger_entries FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_ledger_outbox FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_ledger_rollout_policies FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_ledger_transactions FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.finance_manual_receivables FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_opening_balances FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.finance_payable_settlements FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.finance_payables FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_receipt_routing_rules FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.finance_receivable_settlements FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.finance_reconciliations FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.finance_routing_issues FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.identity_classifications FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.integration_audit_logs FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.integration_connections FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.integration_events FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.integration_external_orders FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.integration_product_mappings FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.integration_sync_jobs FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.loyalty_points_settings FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.loyalty_points_transactions FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.loyalty_rewards FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.marketing_audit_logs FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.marketing_campaigns FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.marketplace_effective_settlement_entries FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.marketplace_financial_authorizations FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.marketplace_financial_bill_entries FROM PUBLIC, anon, authenticated;
@@ -296,14 +335,20 @@ REVOKE ALL ON TABLE public.operational_notifications FROM PUBLIC, anon, authenti
 REVOKE ALL ON TABLE public.order_driver_assignments FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.order_financial_projection_revisions FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.order_financial_projections FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.order_item_modifiers FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.order_items FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.order_payment_allocations FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.order_status_history FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.orders FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_charges FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.payment_events FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_financial_sync_tasks FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_oauth_attempts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_provider_accounts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_provider_event_conflicts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_provider_event_evidence FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_provider_events FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.payment_records FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_refund_operations FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_refund_receipts FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.payment_release_report_job_events FROM PUBLIC, anon, authenticated;
@@ -334,6 +379,8 @@ REVOKE ALL ON TABLE public.store_operating_exception_days FROM PUBLIC, anon, aut
 REVOKE ALL ON TABLE public.store_operating_exception_hours FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.store_operating_hours FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.store_operating_status FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.store_order_counters FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.store_order_settings FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.store_printers FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.subscription_addons FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.subscription_events FROM PUBLIC, anon, authenticated;
@@ -355,13 +402,26 @@ DO $revoke_columns$
 DECLARE t regclass; col text;
 BEGIN
   FOREACH t IN ARRAY ARRAY[
+    'public.cash_movements'::regclass,
+    'public.cash_sessions'::regclass,
+    'public.cashback_settings'::regclass,
+    'public.cashback_transactions'::regclass,
     'public.catalog_categories'::regclass,
+    'public.catalog_combo_definitions'::regclass,
+    'public.catalog_combo_group_items'::regclass,
+    'public.catalog_combo_groups'::regclass,
+    'public.catalog_combo_publications'::regclass,
     'public.catalog_image_cleanup'::regclass,
+    'public.catalog_labels'::regclass,
     'public.catalog_modifier_groups'::regclass,
     'public.catalog_modifier_options'::regclass,
     'public.catalog_product_copies'::regclass,
     'public.catalog_product_groups'::regclass,
+    'public.catalog_product_labels'::regclass,
     'public.catalog_products'::regclass,
+    'public.catalog_showcase_items'::regclass,
+    'public.catalog_showcase_stores'::regclass,
+    'public.catalog_showcases'::regclass,
     'public.catalog_store_variants'::regclass,
     'public.catalog_variants'::regclass,
     'public.consumer_accounts'::regclass,
@@ -373,25 +433,51 @@ BEGIN
     'public.consumer_refresh_grace'::regclass,
     'public.consumer_revoked_sessions'::regclass,
     'public.consumer_signup_intents'::regclass,
+    'public.conversion_events'::regclass,
+    'public.conversion_order_attributions'::regclass,
+    'public.conversion_rule_stores'::regclass,
+    'public.conversion_rules'::regclass,
+    'public.coupon_redemptions'::regclass,
+    'public.coupons'::regclass,
     'public.courier_cash_holdings'::regclass,
     'public.courier_settlement_batches'::regclass,
+    'public.customers'::regclass,
     'public.delivery_area_audit'::regclass,
     'public.delivery_area_creation_requests'::regclass,
     'public.delivery_area_modes'::regclass,
     'public.delivery_areas'::regclass,
     'public.delivery_quotes'::regclass,
+    'public.delivery_zones'::regclass,
     'public.driver_delivery_payouts'::regclass,
     'public.finance_account_reconciliations'::regclass,
+    'public.finance_audit_logs'::regclass,
     'public.finance_backfill_runs'::regclass,
     'public.finance_bank_accounts'::regclass,
+    'public.finance_categories'::regclass,
     'public.finance_ledger_entries'::regclass,
     'public.finance_ledger_outbox'::regclass,
     'public.finance_ledger_rollout_policies'::regclass,
     'public.finance_ledger_transactions'::regclass,
+    'public.finance_manual_receivables'::regclass,
     'public.finance_opening_balances'::regclass,
+    'public.finance_payable_settlements'::regclass,
+    'public.finance_payables'::regclass,
     'public.finance_receipt_routing_rules'::regclass,
+    'public.finance_receivable_settlements'::regclass,
+    'public.finance_reconciliations'::regclass,
     'public.finance_routing_issues'::regclass,
     'public.identity_classifications'::regclass,
+    'public.integration_audit_logs'::regclass,
+    'public.integration_connections'::regclass,
+    'public.integration_events'::regclass,
+    'public.integration_external_orders'::regclass,
+    'public.integration_product_mappings'::regclass,
+    'public.integration_sync_jobs'::regclass,
+    'public.loyalty_points_settings'::regclass,
+    'public.loyalty_points_transactions'::regclass,
+    'public.loyalty_rewards'::regclass,
+    'public.marketing_audit_logs'::regclass,
+    'public.marketing_campaigns'::regclass,
     'public.marketplace_effective_settlement_entries'::regclass,
     'public.marketplace_financial_authorizations'::regclass,
     'public.marketplace_financial_bill_entries'::regclass,
@@ -413,14 +499,20 @@ BEGIN
     'public.order_driver_assignments'::regclass,
     'public.order_financial_projection_revisions'::regclass,
     'public.order_financial_projections'::regclass,
+    'public.order_item_modifiers'::regclass,
+    'public.order_items'::regclass,
     'public.order_payment_allocations'::regclass,
+    'public.order_status_history'::regclass,
+    'public.orders'::regclass,
     'public.payment_charges'::regclass,
+    'public.payment_events'::regclass,
     'public.payment_financial_sync_tasks'::regclass,
     'public.payment_oauth_attempts'::regclass,
     'public.payment_provider_accounts'::regclass,
     'public.payment_provider_event_conflicts'::regclass,
     'public.payment_provider_event_evidence'::regclass,
     'public.payment_provider_events'::regclass,
+    'public.payment_records'::regclass,
     'public.payment_refund_operations'::regclass,
     'public.payment_refund_receipts'::regclass,
     'public.payment_release_report_job_events'::regclass,
@@ -451,6 +543,8 @@ BEGIN
     'public.store_operating_exception_hours'::regclass,
     'public.store_operating_hours'::regclass,
     'public.store_operating_status'::regclass,
+    'public.store_order_counters'::regclass,
+    'public.store_order_settings'::regclass,
     'public.store_printers'::regclass,
     'public.subscription_addons'::regclass,
     'public.subscription_events'::regclass,
@@ -726,13 +820,26 @@ BEGIN
     END IF;
   END LOOP;
   FOREACH t IN ARRAY ARRAY[
+    'public.cash_movements'::regclass,
+    'public.cash_sessions'::regclass,
+    'public.cashback_settings'::regclass,
+    'public.cashback_transactions'::regclass,
     'public.catalog_categories'::regclass,
+    'public.catalog_combo_definitions'::regclass,
+    'public.catalog_combo_group_items'::regclass,
+    'public.catalog_combo_groups'::regclass,
+    'public.catalog_combo_publications'::regclass,
     'public.catalog_image_cleanup'::regclass,
+    'public.catalog_labels'::regclass,
     'public.catalog_modifier_groups'::regclass,
     'public.catalog_modifier_options'::regclass,
     'public.catalog_product_copies'::regclass,
     'public.catalog_product_groups'::regclass,
+    'public.catalog_product_labels'::regclass,
     'public.catalog_products'::regclass,
+    'public.catalog_showcase_items'::regclass,
+    'public.catalog_showcase_stores'::regclass,
+    'public.catalog_showcases'::regclass,
     'public.catalog_store_variants'::regclass,
     'public.catalog_variants'::regclass,
     'public.consumer_accounts'::regclass,
@@ -744,25 +851,51 @@ BEGIN
     'public.consumer_refresh_grace'::regclass,
     'public.consumer_revoked_sessions'::regclass,
     'public.consumer_signup_intents'::regclass,
+    'public.conversion_events'::regclass,
+    'public.conversion_order_attributions'::regclass,
+    'public.conversion_rule_stores'::regclass,
+    'public.conversion_rules'::regclass,
+    'public.coupon_redemptions'::regclass,
+    'public.coupons'::regclass,
     'public.courier_cash_holdings'::regclass,
     'public.courier_settlement_batches'::regclass,
+    'public.customers'::regclass,
     'public.delivery_area_audit'::regclass,
     'public.delivery_area_creation_requests'::regclass,
     'public.delivery_area_modes'::regclass,
     'public.delivery_areas'::regclass,
     'public.delivery_quotes'::regclass,
+    'public.delivery_zones'::regclass,
     'public.driver_delivery_payouts'::regclass,
     'public.finance_account_reconciliations'::regclass,
+    'public.finance_audit_logs'::regclass,
     'public.finance_backfill_runs'::regclass,
     'public.finance_bank_accounts'::regclass,
+    'public.finance_categories'::regclass,
     'public.finance_ledger_entries'::regclass,
     'public.finance_ledger_outbox'::regclass,
     'public.finance_ledger_rollout_policies'::regclass,
     'public.finance_ledger_transactions'::regclass,
+    'public.finance_manual_receivables'::regclass,
     'public.finance_opening_balances'::regclass,
+    'public.finance_payable_settlements'::regclass,
+    'public.finance_payables'::regclass,
     'public.finance_receipt_routing_rules'::regclass,
+    'public.finance_receivable_settlements'::regclass,
+    'public.finance_reconciliations'::regclass,
     'public.finance_routing_issues'::regclass,
     'public.identity_classifications'::regclass,
+    'public.integration_audit_logs'::regclass,
+    'public.integration_connections'::regclass,
+    'public.integration_events'::regclass,
+    'public.integration_external_orders'::regclass,
+    'public.integration_product_mappings'::regclass,
+    'public.integration_sync_jobs'::regclass,
+    'public.loyalty_points_settings'::regclass,
+    'public.loyalty_points_transactions'::regclass,
+    'public.loyalty_rewards'::regclass,
+    'public.marketing_audit_logs'::regclass,
+    'public.marketing_campaigns'::regclass,
     'public.marketplace_effective_settlement_entries'::regclass,
     'public.marketplace_financial_authorizations'::regclass,
     'public.marketplace_financial_bill_entries'::regclass,
@@ -784,14 +917,20 @@ BEGIN
     'public.order_driver_assignments'::regclass,
     'public.order_financial_projection_revisions'::regclass,
     'public.order_financial_projections'::regclass,
+    'public.order_item_modifiers'::regclass,
+    'public.order_items'::regclass,
     'public.order_payment_allocations'::regclass,
+    'public.order_status_history'::regclass,
+    'public.orders'::regclass,
     'public.payment_charges'::regclass,
+    'public.payment_events'::regclass,
     'public.payment_financial_sync_tasks'::regclass,
     'public.payment_oauth_attempts'::regclass,
     'public.payment_provider_accounts'::regclass,
     'public.payment_provider_event_conflicts'::regclass,
     'public.payment_provider_event_evidence'::regclass,
     'public.payment_provider_events'::regclass,
+    'public.payment_records'::regclass,
     'public.payment_refund_operations'::regclass,
     'public.payment_refund_receipts'::regclass,
     'public.payment_release_report_job_events'::regclass,
@@ -822,6 +961,8 @@ BEGIN
     'public.store_operating_exception_hours'::regclass,
     'public.store_operating_hours'::regclass,
     'public.store_operating_status'::regclass,
+    'public.store_order_counters'::regclass,
+    'public.store_order_settings'::regclass,
     'public.store_printers'::regclass,
     'public.subscription_addons'::regclass,
     'public.subscription_events'::regclass,

@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const bootstrapSql = require('./lib/supabase-reference-bootstrap.cjs');
 const {startDisposable, stopDisposable, psql, applyRepositoryMigrations} = require('./lib/disposable-db.cjs');
 async function main() {
   const container = `pedehub-systemic-${process.pid}`;
@@ -13,13 +14,13 @@ async function main() {
   const relations = [...migration.matchAll(/^REVOKE ALL ON TABLE (.+) FROM PUBLIC, anon, authenticated;$/gm)].map(x => x[1]);
   const internal = [...migration.matchAll(/^REVOKE EXECUTE ON FUNCTION (.+) FROM PUBLIC, anon, authenticated;$/gm)].map(x => x[1]).filter(x => x !== 'public.complete_onboarding_unchecked(jsonb)');
   assert.equal(signatures.length, 198);
-  assert.equal(relations.length, 112);
+  assert.equal(relations.length, 159);
   assert.equal(internal.length, 28);
   const sql = (db, text) => psql(container, db, text).trim();
   try {
     await startDisposable(container);
-    assert.equal(applyRepositoryMigrations(container, 'clean'), 63);
-    assert.equal(applyRepositoryMigrations(container, 'upgrade', {limit: 60}), 60);
+    assert.equal(applyRepositoryMigrations(container, 'clean', {bootstrapSql}), 63);
+    assert.equal(applyRepositoryMigrations(container, 'upgrade', {limit: 60,bootstrapSql}), 60);
     const relationValues = relations.map(x => `('${x.replaceAll("'", "''")}')`).join(',');
     assert.equal(sql('upgrade', `SELECT count(*) FROM (VALUES ${relationValues}) s(t) CROSS JOIN (VALUES ('anon'),('authenticated')) r(role) WHERE has_table_privilege(role,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(role,t,'SELECT,INSERT,UPDATE,REFERENCES')`), '0', 'The clean baseline must have no client relation or column privileges');
     const baselineFunctions = [...signatures,...internal].map(x => `('${x.replaceAll("'", "''")}')`).join(',');
