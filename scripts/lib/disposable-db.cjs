@@ -41,12 +41,13 @@ function stopDisposable(name) {
 const psql = (name, db, sql, extra = []) => docker(['exec', '-i', name, 'psql', '-X', '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', db, ...extra], sql);
 
 /** Replicates the bootstrap used by scripts/h6-db-audit.cjs: auth schema from the image + storage stub + all migrations. */
-function applyRepositoryMigrations(name, db) {
+function applyRepositoryMigrations(name, db, { limit, bootstrapSql } = {}) {
   docker(['exec', name, 'createdb', '-U', 'supabase_admin', db]);
   psql(name, db, docker(['exec', name, 'pg_dump', '-s', '-U', 'supabase_admin', '-n', 'auth', 'postgres']));
   psql(name, db, 'CREATE SCHEMA IF NOT EXISTS storage; CREATE TABLE IF NOT EXISTS storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE SCHEMA IF NOT EXISTS extensions;');
+  if (bootstrapSql) psql(name, db, bootstrapSql);
   const dir = path.join(__dirname, '..', '..', 'supabase', 'migrations');
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort().slice(0, limit);
   for (const f of files) psql(name, db, fs.readFileSync(path.join(dir, f), 'utf8'));
   return files.length;
 }

@@ -1,5 +1,9 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **Direção Mobile First:** MVP-21A fundação/homologação; MVP-21B redesign e catálogo; MVP-14B Bluetooth ESC/POS Android; MVP-21C PDV, caixa e configurações. Autonomia por celular é requisito para lançamento dos seis primeiros lojistas; etapas futuras ainda não implementadas.
+
+> **MVP-21A:** promoção bloqueada por divergência ACL de impressão; migration corretiva e ensaio sobre backup lógico isolado em revisão. [Diagnóstico](MVP21A_ACL_DIAGNOSTICO.md).
+
 > **08/12/2026 — ajustes residuais MVP-21A:** corrigidas tentativa efetiva de revogação da sessão anterior no logout online e deduplicação de FCM impedido pela permissão Android, permitindo fallback foreground. Sem alteração de PrintingModule/SQL; impressão inicial, etapas automáticas, retry e segunda via permanecem distintos. Evidências sintéticas/JVM/compilação e limitações físicas no [relatório](MVP21A_MERCHANT_MOBILE_ANDROID.md). Mantido estágio 3 e Draft PR #71.
 
 > **08/12/2026 — MVP-21A, estado local:** Gestor Android: frontend React/Vite/Capacitor, pedidos/alertas/conta, RBAC/contexto, impressão pela fila existente, Keystore, registro/fila FCM com geração e fencing. Migration somente local; não classificar como publicado, push real homologado ou ativado. [Matriz de validação e limites](MVP21A_MERCHANT_MOBILE_ANDROID.md).
@@ -120,3 +124,6 @@ Implementados na branch: evidência financeira da Payments API, fila durável de
 Promoção de banco posterior, autorizada em 28/11/2026: **#49 aplicada no DEV, gate 49/49**, backup restaurado, RLS/grants/RPCs conferidos e dados financeiros preservados. Aplicação ainda sujeita ao gate de deploy; ledger e homologação real permanecem pendentes. [Registro](H6_MIGRATION49_DEV_20261128.md).
 
 Correção visual em 29/11/2026: conciliação com dados preservados em segundo plano, polling condicionado a tarefas/visibilidade, tratamento discreto de falhas e isolamento imediato de contexto. **Recebível antes das tarifas** substitui o rótulo estimado, com os mesmos cálculos. Oito testes de navegador aprovados. [Detalhes](H6_ATUALIZACAO_SILENCIOSA.md).
+# MVP-21A — ACL e compatibilidade
+
+Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retry e reimpressão por HTTP real. Comparação de aplicação sem privilégios cliente adicionais; residuais de serviço e infraestrutura classificados. [Evidências e pareceres](MVP21A_REMEDIACAO_ACL.md). Promoção remota e homologação externa permanecem gates independentes.

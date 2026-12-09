@@ -1,0 +1,2733 @@
+{
+  "baseline": "60 migrations; public application objects only",
+  "method": "Fixed explicit targets from versioned migrations and clean reference, including documented legacy Supabase default grants applied before migrations. No grants are inferred as authorized from the live state.",
+  "functions": [
+    {
+      "signature": "public.accept_team_invitation(text, uuid, text, text)",
+      "sourceMigrations": [
+        "20261112010000_team_invitations_and_management.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.accrue_order_loyalty(uuid, uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.add_cash_movement(uuid, uuid, uuid, uuid, text, integer, text, uuid)",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql"
+      ]
+    },
+    {
+      "signature": "public.admin_authorize_99food_financial_connection(uuid, text, text, text, uuid, uuid, text, text, text)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.admin_revoke_99food_financial_connection(uuid, text, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.admin_set_99food_financial_block(uuid, boolean, text, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.admin_set_payment_provider_emergency_block(uuid, boolean, text, uuid)",
+      "sourceMigrations": [
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "signature": "public.apply_online_pix_event(uuid, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "signature": "public.apply_online_pix_event_with_outbox(uuid, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "signature": "public.apply_order_inventory_consumption(uuid, uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "signature": "public.approve_support_access_grant_atomic(uuid, uuid, integer)",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "signature": "public.assert_99food_financial_run_active(uuid, text, text, text, text, text, text)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.assert_finance_ledger_store_posting_enabled(uuid, uuid)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.assert_finance_rollout_activation_ready(uuid, uuid)",
+      "sourceMigrations": [
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.assign_order_driver(uuid, uuid, uuid, uuid, uuid, integer, text)",
+      "sourceMigrations": [
+        "20261112020000_driver_assignments_and_delivery_ops.sql"
+      ]
+    },
+    {
+      "signature": "public.associate_99food_financial_bill_orders(uuid, uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.authorize_assisted_catalog_edit_atomic(text, text, text)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.begin_99food_financial_self_verification(uuid, uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.begin_pix_settlement_report_ingestion(uuid, uuid, text, text, text, text, text, text, uuid, timestamp with time zone, timestamp with time zone, integer)",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql"
+      ]
+    },
+    {
+      "signature": "public.bump_consumer_jar_fence(uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.cancel_finance_manual_receivable(uuid, uuid, uuid, text, uuid)",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "signature": "public.cancel_finance_payable(uuid, uuid, uuid, text, uuid)",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "signature": "public.cancel_print_job(uuid, uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_combo_max_price(uuid, uuid, jsonb, integer)",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_create_combo_once(uuid, uuid, uuid, text, text, integer, text, integer)",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_duplicate_product(uuid, uuid, uuid, uuid, uuid, text, uuid)",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_fixed_discount_min(uuid, uuid, jsonb)",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_max_modifier_cost(uuid, uuid, boolean)",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_preview_combo(uuid, uuid, uuid, integer)",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_products_combo_guard()",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_public_price_summaries(uuid, uuid, uuid[])",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_search_products(uuid, uuid, text, uuid, text, text, integer, integer)",
+      "sourceMigrations": [
+        "20261105163356_catalog_product_search.sql",
+        "20261105204613_catalog_product_summaries.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_set_sales_mode(uuid, uuid, text, integer, timestamp with time zone, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.checkpoint_99food_financial_sync_run(uuid, text, integer, text, integer, integer, jsonb)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_99food_financial_sync_run(text, integer, uuid)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_catalog_image_cleanup_atomic(uuid, uuid, uuid, boolean)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_consumer_refresh_slot(text, text)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_guest_order_atomic(uuid, uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_online_pix_event_recovery(text, integer)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_print_jobs(uuid, uuid, uuid, integer, integer, text)",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_release_report_job(uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_store_branding_cleanup_batch(integer)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.claim_web_push_deliveries(integer, integer, integer)",
+      "sourceMigrations": [
+        "20261130120000_mvp16b_web_push_subscriptions.sql"
+      ]
+    },
+    {
+      "signature": "public.cleanup_old_conversion_events(integer, integer)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.close_cash_session(uuid, uuid, uuid, uuid, integer, text, text)",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql"
+      ]
+    },
+    {
+      "signature": "public.combo_group_items_guard()",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.combo_storefront_summary(uuid, uuid, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_99food_financial_self_verification(uuid, uuid, uuid, uuid, text, text, text, text, boolean, text, text, jsonb, text, uuid)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_99food_financial_sync_run(uuid, text, integer, integer, integer, integer, integer, integer)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_catalog_image_cleanup_atomic(uuid, uuid, uuid, boolean)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_consumer_refresh_slot(text, text, bigint, uuid, uuid, text, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_mercado_pago_oauth_attempt(uuid, text, boolean, text, text, text, text, timestamp with time zone, timestamp with time zone, text[])",
+      "sourceMigrations": [
+        "20261126180000_mvp13b_mercadopago_oauth_attempts.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_online_pix_refund(uuid, uuid, text, integer, text)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_online_pix_refund_with_outbox(uuid, uuid, text, integer, text)",
+      "sourceMigrations": [
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "signature": "public.complete_print_job(uuid, uuid, uuid, uuid, text, text, text)",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "signature": "public.compute_finance_account_balances(uuid, uuid)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.confirm_99food_settlement_bank_receipt(uuid, uuid, uuid, uuid, bigint, date, text, text, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.confirm_consumer_auth_deleted(uuid)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.confirm_finance_opening_and_rollout(uuid, uuid, uuid, timestamp with time zone, text, text, text, jsonb, boolean, boolean)",
+      "sourceMigrations": [
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.confirm_online_pix_charge(uuid, uuid, uuid, text, integer, text, text, timestamp with time zone, boolean, text, text, boolean)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "signature": "public.confirm_online_pix_charge_with_outbox(uuid, uuid, uuid, text, integer, text, timestamp with time zone, boolean)",
+      "sourceMigrations": [
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "signature": "public.confirm_order_payment(uuid, uuid, uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql"
+      ]
+    },
+    {
+      "signature": "public.conversion_co_purchase_candidates(uuid, uuid, uuid[], uuid[], integer)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "signature": "public.conversion_rules_for_store(uuid, uuid, text, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.conversion_store_overview(uuid, uuid, timestamp with time zone, timestamp with time zone, integer)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.create_combo_draft(uuid, uuid, text, text, integer, text, integer)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.create_delivery_area_once(uuid, uuid, uuid, uuid, text, jsonb)",
+      "sourceMigrations": [
+        "20261109234459_delivery_area_creation_idempotency.sql"
+      ]
+    },
+    {
+      "signature": "public.create_delivery_quote(uuid, uuid, text, jsonb, double precision, double precision, text, text)",
+      "sourceMigrations": [
+        "20261112120000_geographic_checkout_foundation.sql"
+      ]
+    },
+    {
+      "signature": "public.create_driver_delivery_payout_atomic(uuid, uuid, uuid, text, integer, bigint, uuid, text, date, date, text, uuid, uuid, text, boolean, boolean)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.create_pos_order(uuid, uuid, uuid, uuid, text, jsonb)",
+      "sourceMigrations": [
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "signature": "public.create_public_order(uuid, uuid, uuid, text, jsonb)",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "signature": "public.deactivate_or_delete_consumer_account(uuid, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.decide_assisted_catalog_edit_atomic(uuid, uuid, uuid, text, text[], integer, boolean, text, text)",
+      "sourceMigrations": [
+        "20261124090428_mvp15b3b_consented_catalog_requests.sql"
+      ]
+    },
+    {
+      "signature": "public.duplicate_combo(uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.enqueue_99food_financial_sync(uuid, uuid, uuid, text, text, date, date, uuid)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.enqueue_pix_economic_outbox(jsonb, integer)",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.enqueue_print_job(uuid, uuid, uuid, uuid, uuid, text, text, text, text, boolean, uuid, integer, integer, text, integer, text, text, text, uuid, jsonb)",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "signature": "public.ensure_default_finance_categories(uuid)",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "signature": "public.evaluate_delivery_coverage_point(uuid, uuid, double precision, double precision)",
+      "sourceMigrations": [
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.evaluate_store_operating_state(uuid, uuid, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "signature": "public.exchange_assisted_catalog_edit_handoff_atomic(text, text, text)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.exchange_platform_assisted_handoff_atomic(text, text, text)",
+      "sourceMigrations": [
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.execute_assisted_catalog_edit_atomic(text, text, text, text, uuid, jsonb, text)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.expire_mercado_pago_oauth_attempt(uuid)",
+      "sourceMigrations": [
+        "20261126180000_mvp13b_mercadopago_oauth_attempts.sql"
+      ]
+    },
+    {
+      "signature": "public.fail_99food_financial_sync_run(uuid, text, text, text, boolean, integer, text)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.fail_mercado_pago_oauth_attempt(uuid, text, text, text)",
+      "sourceMigrations": [
+        "20261126180000_mvp13b_mercadopago_oauth_attempts.sql"
+      ]
+    },
+    {
+      "signature": "public.fail_online_pix_refund(uuid, uuid, text, text)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "signature": "public.fail_print_job(uuid, uuid, uuid, uuid, text, text, text, integer)",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "signature": "public.finalize_pix_settlement_report(uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql"
+      ]
+    },
+    {
+      "signature": "public.find_public_order_replay(uuid, uuid, uuid, text, uuid)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.finish_online_pix_creation(uuid, uuid, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "signature": "public.finish_release_report_job(uuid, uuid, text, text, text, text, uuid)",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261129070433_h6_release_report_provider_contract.sql"
+      ]
+    },
+    {
+      "signature": "public.finish_release_report_job_v2(uuid, uuid, text, text, text, text, uuid, jsonb)",
+      "sourceMigrations": [
+        "20261129070433_h6_release_report_provider_contract.sql"
+      ]
+    },
+    {
+      "signature": "public.generate_saas_invoice_atomic(uuid, uuid, uuid, text, text, timestamp with time zone, timestamp with time zone, jsonb, bigint, bigint, bigint, bigint, bigint, bigint, bigint, integer, integer, integer, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, bigint, bigint, bigint, bigint, date, text, boolean, text, uuid)",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "signature": "public.get_99food_api_vs_xlsx_comparison(uuid, uuid, uuid, timestamp with time zone, timestamp with time zone, date, date, integer, integer)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.get_99food_financial_reconciliation_summary(uuid, uuid, uuid, timestamp with time zone, timestamp with time zone, integer, text, date, date, boolean, text)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.get_cash_session_metrics(uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql"
+      ]
+    },
+    {
+      "signature": "public.get_dre_analytics(uuid, uuid, timestamp with time zone, timestamp with time zone, date, date)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.get_profitability_analytics(uuid, uuid, date, date, text, text, text, integer, integer)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.get_store_pix_reconciliation_summary(uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.get_store_pix_reconciliation_summary_filtered(uuid, uuid, text, timestamp with time zone, timestamp with time zone, text)",
+      "sourceMigrations": [
+        "20261126120000_mvp13bc_mercadopago_integration.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.import_external_marketplace_order(uuid, uuid, uuid, text, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql"
+      ]
+    },
+    {
+      "signature": "public.ingest_pix_settlement_report_line(uuid, uuid, uuid, text, text, text, text, text, text, integer, integer, integer, integer, integer, timestamp with time zone, jsonb)",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.ingest_pix_settlement_report_line_leased(uuid, uuid, jsonb)",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.integration_mappings_combo_guard()",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "signature": "public.inventory_unit_factor_milli(text)",
+      "sourceMigrations": [
+        "20261113180000_inventory_and_recipes.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.is_consumer_session_active(uuid, uuid)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.is_operational_user_eligible(uuid)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.is_web_push_session_active(uuid, uuid)",
+      "sourceMigrations": [
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql"
+      ]
+    },
+    {
+      "signature": "public.list_unrecovered_push_notifications(timestamp with time zone, integer, integer)",
+      "sourceMigrations": [
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql"
+      ]
+    },
+    {
+      "signature": "public.lock_combo_rows(uuid, uuid, jsonb)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.marketplace_statement_detail(uuid, uuid, uuid, integer, integer)",
+      "sourceMigrations": [
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_combo_draft_snapshot(uuid, uuid)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_combo_summary(uuid, uuid)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_component_price(uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_is_uuid(text)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_lock_modifier_group_relation()",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_lock_product_relation()",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_min_modifier_cost(uuid, uuid, boolean)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_schedule_ok(timestamp with time zone, timestamp with time zone, smallint[], time without time zone, time without time zone, text, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.mvp17_store_timezone(uuid, uuid)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.open_assisted_catalog_edit_session_atomic(uuid, uuid, text, text)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.open_cash_session(uuid, uuid, uuid, integer, text, uuid)",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql"
+      ]
+    },
+    {
+      "signature": "public.order_items_combo_guard()",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.payment_oauth_attempt(uuid, uuid, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261126180000_mvp13b_mercadopago_oauth_attempts.sql"
+      ]
+    },
+    {
+      "signature": "public.post_finance_ledger_transaction(uuid, uuid, text, text, text, uuid, uuid, bigint, date, date, text, text, uuid, text, uuid, jsonb, uuid, text, boolean)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.prepare_consumer_password_change(uuid, uuid, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.preview_finance_backfill(uuid, uuid)",
+      "sourceMigrations": [
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.price_component_modifiers(uuid, uuid, jsonb, boolean)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "signature": "public.publish_catalog_product(uuid, uuid, uuid, timestamp with time zone, uuid)",
+      "sourceMigrations": [
+        "20261108151230_publish_catalog_product_atomic_rpc.sql"
+      ]
+    },
+    {
+      "signature": "public.publish_combo(uuid, uuid, integer, uuid)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.reconcile_external_marketplace_order_status(uuid, uuid, uuid, text, text, text, boolean)",
+      "sourceMigrations": [
+        "20261115180000_mvp10_2_external_order_reconciliation.sql"
+      ]
+    },
+    {
+      "signature": "public.reconcile_external_order_financials(uuid, uuid, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql",
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "signature": "public.reconcile_finance_account_statement(uuid, uuid, uuid, date, bigint, boolean, text, uuid, uuid, text, boolean)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.reconcile_online_pix_refunds(uuid, uuid, jsonb)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.reconcile_online_pix_settlement(uuid, uuid, uuid, text, text, text, text, text, integer, integer, integer, integer, timestamp with time zone, jsonb)",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.reconcile_online_pix_settlement_with_outbox(uuid, uuid, uuid, text, text, text, text, text, integer, integer, integer, integer, timestamp with time zone, jsonb)",
+      "sourceMigrations": [
+        "20261126120000_mvp13bc_mercadopago_integration.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.reconcile_order_payment(uuid, uuid, uuid, integer, text, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "signature": "public.record_consumer_recovery_authorization(uuid, uuid, integer)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.record_consumer_signup_intent(uuid, text, text, text, boolean, boolean, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.record_inventory_movement(uuid, uuid, uuid, text, bigint, text, bigint, bigint, uuid, uuid, text, bigint)",
+      "sourceMigrations": [
+        "20261113180000_inventory_and_recipes.sql"
+      ]
+    },
+    {
+      "signature": "public.record_online_pix_event_observation(text, text, text, text, text, jsonb, jsonb)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "signature": "public.record_order_conversion_attribution(uuid, uuid, uuid, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.record_web_push_enqueue_state_atomic(uuid, uuid, uuid, text, integer, integer, text, integer)",
+      "sourceMigrations": [
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql"
+      ]
+    },
+    {
+      "signature": "public.recover_consumer_from_signup_intent(uuid, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.recover_marketplace_statement_orders(integer, uuid, uuid, text, text)",
+      "sourceMigrations": [
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "signature": "public.refresh_99food_settlement_compositions(uuid, uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.refund_online_pix_charge(uuid, uuid, uuid, integer, text, text, text, timestamp with time zone, uuid, boolean, text)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "signature": "public.refund_order_payment(uuid, uuid, uuid, uuid, text, uuid)",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.register_consumer_account_atomic(uuid, text, text, text, boolean, boolean, boolean, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.register_web_push_subscription_atomic(uuid, uuid, uuid, text, text, text, text, text, text[], uuid)",
+      "sourceMigrations": [
+        "20261130120000_mvp16b_web_push_subscriptions.sql",
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql"
+      ]
+    },
+    {
+      "signature": "public.renew_print_job_lease(uuid, uuid, uuid, uuid, text, integer)",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "signature": "public.renew_release_report_job(uuid, uuid)",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.replace_store_operating_schedule(uuid, uuid, uuid, bigint, jsonb)",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "signature": "public.request_assisted_catalog_edit_atomic(uuid, uuid, uuid, uuid, text, text[], integer, uuid, text)",
+      "sourceMigrations": [
+        "20261124090428_mvp15b3b_consented_catalog_requests.sql"
+      ]
+    },
+    {
+      "signature": "public.resolve_combo_sale(uuid, uuid, jsonb, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.resolve_online_pix_event_identity(uuid, text)",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "signature": "public.retry_rejected_release_report_job(uuid, uuid, uuid)",
+      "sourceMigrations": [
+        "20261129070433_h6_release_report_provider_contract.sql",
+        "20261129094313_h6_rejected_report_retry.sql"
+      ]
+    },
+    {
+      "signature": "public.reverse_finance_ledger_transaction(uuid, uuid, uuid, text, date, uuid, text, uuid)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.reverse_order_inventory_consumption(uuid, uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261113180000_inventory_and_recipes.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql"
+      ]
+    },
+    {
+      "signature": "public.reverse_order_loyalty(uuid, uuid, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.revoke_assisted_catalog_edit_atomic(uuid, uuid, uuid, text, text)",
+      "sourceMigrations": [
+        "20261124090428_mvp15b3b_consented_catalog_requests.sql"
+      ]
+    },
+    {
+      "signature": "public.revoke_assisted_catalog_edit_session_atomic(uuid, text, uuid, text, text)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.revoke_consumer_sessions_atomic(uuid, uuid, text, text)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.revoke_platform_assisted_session_by_owner_atomic(uuid, uuid, text, text)",
+      "sourceMigrations": [
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.revoke_platform_assisted_session_by_token_atomic(text, text)",
+      "sourceMigrations": [
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.save_combo_draft(uuid, uuid, integer, jsonb)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.save_conversion_rule(uuid, uuid, integer, uuid, jsonb, uuid[])",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.save_showcase(uuid, uuid, integer, jsonb, uuid[])",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.self_authorize_99food_financial_connection(uuid, uuid, uuid, uuid, text, text, jsonb, text)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.set_combo_status(uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.set_store_branding_asset_atomic(uuid, uuid, uuid, text, text, text, jsonb)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.set_store_branding_asset_cas(uuid, uuid, uuid, text, text, text, jsonb, boolean, timestamp with time zone, boolean, text, boolean, text, boolean)",
+      "sourceMigrations": [
+        "20261202140000_mvp16d1_branding_asset_cas.sql"
+      ]
+    },
+    {
+      "signature": "public.set_store_operating_status(uuid, uuid, uuid, bigint, text, text, timestamp with time zone, boolean, text, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "signature": "public.settle_courier_cash_batch(uuid, uuid, uuid, text, uuid[], bigint, uuid, date, text, uuid, uuid, text, boolean)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.settle_finance_manual_receivable(uuid, uuid, uuid, integer, text, timestamp with time zone, text, text, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "signature": "public.settle_finance_payable(uuid, uuid, uuid, integer, text, timestamp with time zone, text, text, uuid, uuid, text)",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "signature": "public.showcase_best_sellers(uuid, uuid, timestamp with time zone, integer, integer)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.showcases_for_store(uuid, uuid, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "signature": "public.start_mercado_pago_oauth_attempt(uuid, uuid, uuid, text, text, text, text, text, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261126180000_mvp13b_mercadopago_oauth_attempts.sql"
+      ]
+    },
+    {
+      "signature": "public.start_platform_assisted_session_atomic(uuid, uuid, uuid, text, text, text)",
+      "sourceMigrations": [
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.sync_online_pix_refunds(uuid, uuid, uuid, jsonb)",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "signature": "public.test_delivery_coverage(uuid, uuid, double precision, double precision)",
+      "sourceMigrations": [
+        "20261109055653_geographic_delivery_areas.sql"
+      ]
+    },
+    {
+      "signature": "public.transition_delivery_order_status(uuid, uuid, uuid, text, text, uuid, boolean, text)",
+      "sourceMigrations": [
+        "20261112020000_driver_assignments_and_delivery_ops.sql"
+      ]
+    },
+    {
+      "signature": "public.transition_marketplace_import_session_state(uuid, uuid, uuid, uuid, text, text, uuid, jsonb, text, uuid)",
+      "sourceMigrations": [
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql"
+      ]
+    },
+    {
+      "signature": "public.transition_order_status(uuid, uuid, uuid, text, text, uuid, text)",
+      "sourceMigrations": [
+        "20261106133738_order_status_transitions.sql",
+        "20261106184213_order_status_stale_conflict_pt409.sql",
+        "20261112230000_payments_and_cash_management.sql",
+        "20261113180000_inventory_and_recipes.sql"
+      ]
+    },
+    {
+      "signature": "public.update_marketplace_settlement_entry_evidence(uuid, uuid, uuid, jsonb, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.update_store_branding_atomic(uuid, uuid, uuid, jsonb, timestamp with time zone, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.update_team_member_access(uuid, uuid, text, uuid, text, uuid[], text)",
+      "sourceMigrations": [
+        "20261112010000_team_invitations_and_management.sql"
+      ]
+    },
+    {
+      "signature": "public.upsert_99food_financial_bill_entry(uuid, uuid, uuid, text, jsonb, uuid, text)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.upsert_99food_financial_settlement(uuid, uuid, uuid, text, jsonb, uuid, text)",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.upsert_consumer_address_atomic(uuid, uuid, text, text, text, text, text, text, text, text, text, boolean)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "signature": "public.upsert_marketplace_settlement_entry_revision(uuid, uuid, uuid, uuid, text, text, text, text, integer, text, text, text, text, text, text, text, uuid)",
+      "sourceMigrations": [
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql"
+      ]
+    },
+    {
+      "signature": "public.upsert_order_financial_projections_atomic(uuid, uuid, text, jsonb)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.upsert_order_payment_allocations_atomic(uuid, uuid, uuid, uuid, jsonb, boolean)",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.validate_platform_assisted_session_atomic(text, text)",
+      "sourceMigrations": [
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.validate_web_push_delivery_context()",
+      "sourceMigrations": [
+        "20261130120000_mvp16b_web_push_subscriptions.sql"
+      ]
+    },
+    {
+      "signature": "public.verify_consumer_jar_fence(uuid, bigint, uuid, uuid)",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "name": "public.cash_movements",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.cash_sessions",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261122000000_mvp14_thermal_printing.sql",
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.cashback_settings",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.cashback_transactions",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_categories",
+      "sourceMigrations": [
+        "20261105061526_catalog_foundation.sql",
+        "20261105204613_catalog_product_summaries.sql",
+        "20261108151230_publish_catalog_product_atomic_rpc.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_combo_definitions",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_combo_group_items",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_combo_groups",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_combo_publications",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_image_cleanup",
+      "sourceMigrations": [
+        "20261105162150_catalog_storage_cleanup.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_labels",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_modifier_groups",
+      "sourceMigrations": [
+        "20261105061526_catalog_foundation.sql",
+        "20261108151230_publish_catalog_product_atomic_rpc.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_modifier_options",
+      "sourceMigrations": [
+        "20261105061526_catalog_foundation.sql",
+        "20261108151230_publish_catalog_product_atomic_rpc.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_product_copies",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_product_groups",
+      "sourceMigrations": [
+        "20261105061526_catalog_foundation.sql",
+        "20261108151230_publish_catalog_product_atomic_rpc.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_product_labels",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_products",
+      "sourceMigrations": [
+        "20261105061526_catalog_foundation.sql",
+        "20261105162150_catalog_storage_cleanup.sql",
+        "20261105163356_catalog_product_search.sql",
+        "20261105204613_catalog_product_summaries.sql",
+        "20261108151230_publish_catalog_product_atomic_rpc.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_showcase_items",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_showcase_stores",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_showcases",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_store_variants",
+      "sourceMigrations": [
+        "20261105061526_catalog_foundation.sql",
+        "20261105163356_catalog_product_search.sql",
+        "20261105204613_catalog_product_summaries.sql",
+        "20261108151230_publish_catalog_product_atomic_rpc.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.catalog_variants",
+      "sourceMigrations": [
+        "20261105061526_catalog_foundation.sql",
+        "20261105163356_catalog_product_search.sql",
+        "20261105204613_catalog_product_summaries.sql",
+        "20261108151230_publish_catalog_product_atomic_rpc.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261204083356_mvp17d1_catalog_ux.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql",
+        "20261207064000_mvp17_3_unified_catalog_pizza_ux.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_accounts",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_addresses",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_after_sales_requests",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_bff_jars",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_favorites",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_order_reviews",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_refresh_grace",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_revoked_sessions",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.consumer_signup_intents",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.conversion_events",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "name": "public.conversion_order_attributions",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "name": "public.conversion_rule_stores",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.conversion_rules",
+      "sourceMigrations": [
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.coupon_redemptions",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.coupons",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.courier_cash_holdings",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.courier_settlement_batches",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.customers",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114010000_finance_and_dre.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.delivery_area_audit",
+      "sourceMigrations": [
+        "20261109055653_geographic_delivery_areas.sql"
+      ]
+    },
+    {
+      "name": "public.delivery_area_creation_requests",
+      "sourceMigrations": [
+        "20261109234459_delivery_area_creation_idempotency.sql"
+      ]
+    },
+    {
+      "name": "public.delivery_area_modes",
+      "sourceMigrations": [
+        "20261109055653_geographic_delivery_areas.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.delivery_areas",
+      "sourceMigrations": [
+        "20261109055653_geographic_delivery_areas.sql",
+        "20261109234459_delivery_area_creation_idempotency.sql",
+        "20261112120000_geographic_checkout_foundation.sql"
+      ]
+    },
+    {
+      "name": "public.delivery_quotes",
+      "sourceMigrations": [
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.delivery_zones",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.driver_delivery_payouts",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.finance_account_reconciliations",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.finance_audit_logs",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "name": "public.finance_backfill_runs",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.finance_bank_accounts",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "name": "public.finance_categories",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.finance_ledger_entries",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.finance_ledger_outbox",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.finance_ledger_rollout_policies",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.finance_ledger_transactions",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.finance_manual_receivables",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.finance_opening_balances",
+      "sourceMigrations": [
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.finance_payable_settlements",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.finance_payables",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.finance_receipt_routing_rules",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.finance_receivable_settlements",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "name": "public.finance_reconciliations",
+      "sourceMigrations": [
+        "20261114010000_finance_and_dre.sql"
+      ]
+    },
+    {
+      "name": "public.finance_routing_issues",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.identity_classifications",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.integration_audit_logs",
+      "sourceMigrations": [
+        "20261115120000_integrations_hub_99food.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "name": "public.integration_connections",
+      "sourceMigrations": [
+        "20261115120000_integrations_hub_99food.sql",
+        "20261116000000_mvp10_3_operational_notifications_engine.sql",
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.integration_events",
+      "sourceMigrations": [
+        "20261115120000_integrations_hub_99food.sql"
+      ]
+    },
+    {
+      "name": "public.integration_external_orders",
+      "sourceMigrations": [
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql"
+      ]
+    },
+    {
+      "name": "public.integration_product_mappings",
+      "sourceMigrations": [
+        "20261115120000_integrations_hub_99food.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.integration_sync_jobs",
+      "sourceMigrations": [
+        "20261115120000_integrations_hub_99food.sql"
+      ]
+    },
+    {
+      "name": "public.loyalty_points_settings",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.loyalty_points_transactions",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.loyalty_rewards",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.marketing_audit_logs",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql"
+      ]
+    },
+    {
+      "name": "public.marketing_campaigns",
+      "sourceMigrations": [
+        "20261114120000_marketing_crm_loyalty.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_effective_settlement_entries",
+      "sourceMigrations": [
+        "20261117055214_mvp10_4_canonical_statement_financials.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_authorizations",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_bill_entries",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_bill_revisions",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_reconciliation_audits",
+      "sourceMigrations": [
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql",
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_settlement_confirmation_audits",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_settlement_confirmations",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_settlement_day_payments",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_settlement_revisions",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_settlements",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_financial_sync_runs",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_payout_batches",
+      "sourceMigrations": [
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql",
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_settlement_entries",
+      "sourceMigrations": [
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql",
+        "20261117055214_mvp10_4_canonical_statement_financials.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_settlement_statements",
+      "sourceMigrations": [
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql",
+        "20261117055214_mvp10_4_canonical_statement_financials.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_statement_import_sessions",
+      "sourceMigrations": [
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql",
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "name": "public.marketplace_statement_recovery",
+      "sourceMigrations": [
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "name": "public.operational_notification_reads",
+      "sourceMigrations": [
+        "20261116000000_mvp10_3_operational_notifications_engine.sql"
+      ]
+    },
+    {
+      "name": "public.operational_notifications",
+      "sourceMigrations": [
+        "20261116000000_mvp10_3_operational_notifications_engine.sql",
+        "20261130120000_mvp16b_web_push_subscriptions.sql",
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql"
+      ]
+    },
+    {
+      "name": "public.order_driver_assignments",
+      "sourceMigrations": [
+        "20261112020000_driver_assignments_and_delivery_ops.sql"
+      ]
+    },
+    {
+      "name": "public.order_financial_projection_revisions",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "name": "public.order_financial_projections",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.order_item_modifiers",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.order_items",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "name": "public.order_payment_allocations",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.order_status_history",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261106133738_order_status_transitions.sql",
+        "20261106184213_order_status_stale_conflict_pt409.sql",
+        "20261112020000_driver_assignments_and_delivery_ops.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261112230000_payments_and_cash_management.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.orders",
+      "sourceMigrations": [
+        "00003_seed_initial_data.sql",
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261106133738_order_status_transitions.sql",
+        "20261106184213_order_status_stale_conflict_pt409.sql",
+        "20261112020000_driver_assignments_and_delivery_ops.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261112230000_payments_and_cash_management.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114010000_finance_and_dre.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116000000_mvp10_3_operational_notifications_engine.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261116075914_mvp10_4_distributed_statement_sessions_and_incremental_dedup.sql",
+        "20261117055214_mvp10_4_canonical_statement_financials.sql",
+        "20261117213853_store_operating_hours_and_status.sql",
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261122000000_mvp14_thermal_printing.sql",
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261122180000_mvp15_saas_control_plane.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql",
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql",
+        "20261206215855_mvp17_2_fractional_pizzas.sql"
+      ]
+    },
+    {
+      "name": "public.payment_charges",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql",
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.payment_events",
+      "sourceMigrations": [
+        "20261112230000_payments_and_cash_management.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114010000_finance_and_dre.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.payment_financial_sync_tasks",
+      "sourceMigrations": [
+        "20261126120000_mvp13bc_mercadopago_integration.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.payment_oauth_attempts",
+      "sourceMigrations": [
+        "20261126180000_mvp13b_mercadopago_oauth_attempts.sql"
+      ]
+    },
+    {
+      "name": "public.payment_provider_accounts",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql",
+        "20261126180000_mvp13b_mercadopago_oauth_attempts.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.payment_provider_event_conflicts",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "name": "public.payment_provider_event_evidence",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "name": "public.payment_provider_events",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "name": "public.payment_records",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261112230000_payments_and_cash_management.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.payment_refund_operations",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261126120000_mvp13bc_mercadopago_integration.sql"
+      ]
+    },
+    {
+      "name": "public.payment_refund_receipts",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "name": "public.payment_release_report_job_events",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261129070433_h6_release_report_provider_contract.sql",
+        "20261129094313_h6_rejected_report_retry.sql"
+      ]
+    },
+    {
+      "name": "public.payment_release_report_jobs",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261129070433_h6_release_report_provider_contract.sql",
+        "20261129094313_h6_rejected_report_retry.sql"
+      ]
+    },
+    {
+      "name": "public.payment_settlement_reconciliations",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.payment_settlement_report_lines",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.payment_settlement_reports",
+      "sourceMigrations": [
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.plan_versions",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.platform_assisted_sessions",
+      "sourceMigrations": [
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql"
+      ]
+    },
+    {
+      "name": "public.platform_audit_logs",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql",
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql",
+        "20261124090428_mvp15b3b_consented_catalog_requests.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "name": "public.platform_commission_entries",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql",
+        "20261120220000_mvp13c_pix_financial_reconciliation.sql",
+        "20261128194924_h6_release_report_and_settlement.sql"
+      ]
+    },
+    {
+      "name": "public.platform_commission_rule_versions",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "name": "public.platform_commission_rules",
+      "sourceMigrations": [
+        "20261119120000_mvp13b_pix_payments_and_mercadopago_foundation.sql"
+      ]
+    },
+    {
+      "name": "public.platform_settings",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql",
+        "20261206180000_mvp14_print_agent_api_base_url.sql"
+      ]
+    },
+    {
+      "name": "public.platform_user_invitations",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.platform_users",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql",
+        "20261123120000_mvp15b2_platform_assisted_sessions.sql",
+        "20261124090428_mvp15b3b_consented_catalog_requests.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql",
+        "20261125120000_mvp10_6_financial_center.sql",
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.print_agents",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "name": "public.print_job_events",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "name": "public.print_jobs",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "name": "public.saas_invoice_lines",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.saas_invoices",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.saas_revenue_statements",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.store_branding",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261202140000_mvp16d1_branding_asset_cas.sql"
+      ]
+    },
+    {
+      "name": "public.store_branding_cleanup",
+      "sourceMigrations": [
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261202140000_mvp16d1_branding_asset_cas.sql"
+      ]
+    },
+    {
+      "name": "public.store_operating_breaks",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "name": "public.store_operating_exception_breaks",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "name": "public.store_operating_exception_days",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "name": "public.store_operating_exception_hours",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "name": "public.store_operating_hours",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "name": "public.store_operating_status",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "name": "public.store_order_counters",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261115120000_integrations_hub_99food.sql",
+        "20261115180000_mvp10_2_external_order_reconciliation.sql",
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.store_order_settings",
+      "sourceMigrations": [
+        "20261106034405_checkout_orders_foundation.sql",
+        "20261106043000_provision_store_order_settings.sql",
+        "20261112120000_geographic_checkout_foundation.sql",
+        "20261113120000_pos_and_kds_operations.sql",
+        "20261113180000_inventory_and_recipes.sql",
+        "20261114120000_marketing_crm_loyalty.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql",
+        "20261203120000_mvp17_catalog_combos_showcases.sql"
+      ]
+    },
+    {
+      "name": "public.store_printers",
+      "sourceMigrations": [
+        "20261122000000_mvp14_thermal_printing.sql"
+      ]
+    },
+    {
+      "name": "public.subscription_addons",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "name": "public.subscription_events",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.support_access_grants",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.support_assistance_edit_audit",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "name": "public.support_assistance_edit_idempotency",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "name": "public.support_assistance_edit_requests",
+      "sourceMigrations": [
+        "20261124090428_mvp15b3b_consented_catalog_requests.sql",
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "name": "public.support_assistance_edit_sessions",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "name": "public.support_ticket_attachments",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.support_ticket_messages",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql"
+      ]
+    },
+    {
+      "name": "public.support_tickets",
+      "sourceMigrations": [
+        "20261122180000_mvp15_saas_control_plane.sql",
+        "20261124090428_mvp15b3b_consented_catalog_requests.sql"
+      ]
+    },
+    {
+      "name": "public.team_invitations",
+      "sourceMigrations": [
+        "20261112010000_team_invitations_and_management.sql",
+        "20261201120000_mvp16d_whitelabel_and_consumer_portal.sql"
+      ]
+    },
+    {
+      "name": "public.user_operational_alert_preferences",
+      "sourceMigrations": [
+        "20261116000000_mvp10_3_operational_notifications_engine.sql"
+      ]
+    },
+    {
+      "name": "public.web_push_deliveries",
+      "sourceMigrations": [
+        "20261130120000_mvp16b_web_push_subscriptions.sql"
+      ]
+    },
+    {
+      "name": "public.web_push_enqueue_state",
+      "sourceMigrations": [
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql"
+      ]
+    },
+    {
+      "name": "public.web_push_subscriptions",
+      "sourceMigrations": [
+        "20261130120000_mvp16b_web_push_subscriptions.sql",
+        "20261201000000_mvp16b_web_push_session_and_recovery.sql"
+      ]
+    }
+  ],
+  "internalFunctions": [
+    {
+      "signature": "public._assert_assisted_catalog_entitlement_locked(uuid)",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public._lock_99food_run_context(uuid, text, boolean, boolean)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.assert_99food_financial_entitlements(uuid, uuid, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.assert_99food_financial_runtime_ready(uuid, uuid, integration_connections, timestamp with time zone)",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.audit_release_report_job()",
+      "sourceMigrations": [
+        "20261128194924_h6_release_report_and_settlement.sql",
+        "20261129070433_h6_release_report_provider_contract.sql"
+      ]
+    },
+    {
+      "signature": "public.cancel_99food_financial_runs_on_deauth()",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_initial_store_availability()",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.catalog_single_option_guard()",
+      "sourceMigrations": [
+        "20261204083356_mvp17d1_catalog_ux.sql"
+      ]
+    },
+    {
+      "signature": "public.enforce_finance_bank_account_invariants()",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.enforce_finance_ledger_entry_insert_lock()",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.enforce_finance_ledger_tx_immutability()",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.enforce_finance_rollout_cutoff_immutability()",
+      "sourceMigrations": [
+        "20261126013526_mvp10_6_shadow_rollout_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.enforce_storefront_operating_state()",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "signature": "public.enqueue_replaced_catalog_image()",
+      "sourceMigrations": [
+        "20261105162150_catalog_storage_cleanup.sql"
+      ]
+    },
+    {
+      "signature": "public.guard_catalog_image_path_not_claimed()",
+      "sourceMigrations": [
+        "20261124120000_mvp15b3c_consented_catalog_edit_sessions.sql"
+      ]
+    },
+    {
+      "signature": "public.invalidate_99food_financial_auth_on_audit_bind()",
+      "sourceMigrations": [
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.invalidate_99food_financial_auth_on_identity_change()",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql"
+      ]
+    },
+    {
+      "signature": "public.link_99food_bill_entry_on_order()",
+      "sourceMigrations": [
+        "20261122120000_mvp10_5_99food_financial_api.sql",
+        "20261124160000_mvp10_5_99food_financial_hardening.sql"
+      ]
+    },
+    {
+      "signature": "public.prevent_marketplace_financial_audit_mutation()",
+      "sourceMigrations": [
+        "20261116030040_mvp10_4_official_financial_reconciliation.sql"
+      ]
+    },
+    {
+      "signature": "public.prevent_mkt_fin_immutable_mutation()",
+      "sourceMigrations": [
+        "20261124160000_mvp10_5_99food_financial_hardening.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.prevent_xlsx_reconciliation_materialization()",
+      "sourceMigrations": [
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "signature": "public.provision_store_operating_status()",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "signature": "public.provision_store_order_settings()",
+      "sourceMigrations": [
+        "20261106043000_provision_store_order_settings.sql"
+      ]
+    },
+    {
+      "signature": "public.queue_marketplace_statement_recovery()",
+      "sourceMigrations": [
+        "20261117055214_mvp10_4_canonical_statement_financials.sql"
+      ]
+    },
+    {
+      "signature": "public.resolve_99food_effective_app_shop_id(integration_connections)",
+      "sourceMigrations": [
+        "20261125053128_mvp10_5_99food_financial_app_shop_id.sql",
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    },
+    {
+      "signature": "public.sync_order_operational_notifications()",
+      "sourceMigrations": [
+        "20261116000000_mvp10_3_operational_notifications_engine.sql"
+      ]
+    },
+    {
+      "signature": "public.validate_store_operating_break()",
+      "sourceMigrations": [
+        "20261117213853_store_operating_hours_and_status.sql"
+      ]
+    },
+    {
+      "signature": "public.verify_finance_ledger_tx_balanced()",
+      "sourceMigrations": [
+        "20261125120000_mvp10_6_financial_center.sql"
+      ]
+    }
+  ],
+  "specialOnboarding": [
+    "public.complete_onboarding(jsonb)",
+    "public.complete_onboarding_unchecked(jsonb)"
+  ]
+}

@@ -1,5 +1,9 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **Direcionamento Mobile First aprovado:** os seis primeiros lojistas operarão apenas pelo celular. A autonomia mobile será requisito para lançamento comercial. Sequência planejada: MVP-21A, fundação Android e homologação; MVP-21B, redesign profissional, navegação e catálogo completo mobile; MVP-14B, impressão Bluetooth ESC/POS Android; MVP-21C, PDV, caixa, configurações e autonomia operacional. Esses incrementos futuros não estão implementados por esta correção de segurança; os demais módulos e o roadmap permanecem vigentes.
+
+> **MVP-21A:** correção ACL restrita a seis RPCs de impressão em preparação, migrations 61 e 62 não aplicadas ao DEV. Consultar [diagnóstico e limites](MVP21A_ACL_DIAGNOSTICO.md) antes da autorização de promoção.
+
 > **08/12/2026 — MVP-21A, residual antes da integração:** logout online com revogação `scope=local` isolada/limitada a 5 s e sem persistência de JWT; permissão Android negada não consome o evento de polling. Mesma Draft PR #71, sem novas funcionalidades, alterações de banco ou supressão de triggers legítimos de impressão. Build/testes/APK e gates no [relatório](MVP21A_MERCHANT_MOBILE_ANDROID.md); homologação física e publicação continuam separadas.
 
 > **08/12/2026 — MVP-21A, revisão independente na mesma Draft PR #71 (estágio 3):** contexto/consentimento, FCM idempotente, alertas globais sem Firebase, logout/capability, PKCE frio/aberto e impressão inicial corrigidos; **684 testes offline e 79 verificações SQL aprovados**. Publicação, migration remota, Firebase real, App Links, CORS e execução em aparelho/emulador permanecem gates separados, sem dispositivo online nesta revisão. [Detalhes e APK](MVP21A_MERCHANT_MOBILE_ANDROID.md).
@@ -218,3 +222,6 @@ Fila de relatórios, recuperação com fencing, conciliação por responsável f
 Atualização operacional em 28/11/2026: #49 aplicada exclusivamente no DEV após autorização, backup restaurado e teste na cópia. Gate **49/49**, sem alteração dos dados existentes. Deploy, ledger e homologação externa continuam separados. [Evidências](H6_MIGRATION49_DEV_20261128.md).
 
 29/11/2026: atualização silenciosa do painel, sem desmontar indicadores durante polling; tarefas ativas e visibilidade controlam o intervalo, respostas antigas são descartadas e o escopo de tenant/loja é isolado. Oito cenários de navegador aprovados. Sem mudança financeira, backend ou schema. [Correção visual H6](H6_ATUALIZACAO_SILENCIOSA.md).
+# MVP-21A — ACL e ensaios locais
+
+Remediação cliente ACL, inventário classificado e compatibilidade HTTP concluídos localmente; ver [evidências](MVP21A_REMEDIACAO_ACL.md). CI final e revisão antecedem qualquer gate independente de promoção. Roadmap Mobile First preservado.
