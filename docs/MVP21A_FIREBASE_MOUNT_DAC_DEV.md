@@ -69,3 +69,9 @@ A associação Android e o fallback público de callback estão preparados no c�
 ### Checkpoint de revogação
 
 Após solicitação de checkpoint, o proprietário confirmou que a segunda instalação é autorizada na mesma unidade e desativou as notificações no aparelho em teste. Consulta somente leitura registrou queda de 2 para 1 instalação ativa, sem entregas/tentativas. Registro e revogação validados nesse contexto; reativação e configuração do worker aguardam o proprietário. A comprovação não substitui teste cruzado quando houver outra unidade disponível.
+
+### Worker DEV ativado — homologação de entrega pendente
+
+Após a validação de registro e revogação e confirmação de janela exclusivamente sintética, o proprietário publicou a API DEV pelo Dokploy. Deploy `77K8Z_Blajh83ejbTSCPT`, commit `72b2b147dbcd23053e87457ab33aaae995793e6b`, imagem `sha256:a9ead5e3e835af884054959fd580a9b3b6811ccbc59707f66d7ff30b3d30fa38`, container `ad98d4d804c1`. Uma task saudável; ausência de UpdateStatus foi aceita pelo helper original, que retornou sucesso. Ambas flags nativas true, financeiras false; OAuth, DAC e API 200 verificados. Imediatamente após publicação: duas instalações ativas autorizadas, nenhuma entrega ou tentativa. O proprietário foi instruído a testar exclusivamente pedidos sintéticos em foreground, background, tela bloqueada, removido dos recentes, preferências e isolamento. Resultados físicos e prova de entrega ainda pendentes; não declarar FCM homologado.
+
+O proprietário informou recebimento de uma notificação com um bip para pedido sintético com o app em segundo plano e tela bloqueada. A fila registrou 1 evento, 2 entregas `sent` para as duas instalações autorizadas, 2 tentativas, sem duplicatas por evento/dispositivo/geração e sem lease pendente. App aberto, removido dos recentes, silêncio/vibração e isolamento entre contextos continuam sem evidência física suficiente. `sent` comprova aceite pelo transporte, não exibição no Android.

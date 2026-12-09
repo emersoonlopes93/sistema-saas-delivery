@@ -11,3 +11,7 @@ O assetlinks e fallback do callback são código preparado para revisão, ainda 
 ## Trello — proposta para o cartão MVP-21/22 existente
 
 Atualizar [MVP-21/22 — Apps gestor e entregador](https://trello.com/c/6C0SY8qS/21-mvp-21-22-apps-gestor-e-entregador) preservando o planejamento do app entregador: MVP-21A integrado; Self-Hosted DEV 63/63; APK gestor Android DEV e testes 25/25 mais regressão 6/6 reportados aprovados. Registro FCM em homologação, worker desligado; envio FCM, App Links e recuperação de senha aguardam gates e testes físicos. Exceção DAC exclusiva DEV; mount read-only ou Docker Secrets e assinatura de distribuição antes de PROD. Não marcar MVP-21A concluído enquanto esses testes estiverem pendentes.
+
+## Atualização operacional — worker DEV
+
+O proprietário publicou o worker DEV após a validação controlada de registro e revogação. Registro e worker estão true; API e helper saudáveis. A fila estava vazia logo após o deploy. Homologação física de entrega e isolamento permanece pendente. A PR #73 está em draft e a CI 48404576936 foi aprovada; o preview HTTPS serviu assetlinks e callback com os headers exigidos. A publicação em domínio oficial e o redirect do Auth ainda dependem de revisão, autorização e resolução da política de logs: não há Log Drains no projeto, mas a documentação Vercel descreve `proxy.path` com query strings e a retenção nos demais logs não foi comprovada.
