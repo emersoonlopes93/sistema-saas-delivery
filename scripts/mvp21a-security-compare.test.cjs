@@ -6,6 +6,7 @@ test('classification refuses security changes and unexpected client grants',()=>
  const base={kind:'function',id:'public.f()',owner:'supabase_admin',acl:'a',definer:false};
  assert.equal(classify({id:'function:public.f()',status:'unclassified_metadata_difference',reference:base,remote:{...base,owner:'postgres',acl:'b'}}),'reference_owner_and_acl_representation');
  assert.equal(classify({id:'function:public.f()',status:'unclassified_metadata_difference',reference:base,remote:{...base,definer:true}}),'requires_review');
+ assert.equal(classify({id:'function:public.f()',status:'unclassified_metadata_difference',reference:base,remote:{...base,owner:'anon'}}),'requires_review');
  assert.equal(classify({id:'function_execute:public.f():anon',status:'additional_effective_privilege',additional:['effective']}),'requires_review');
 });
 test('comparison is deterministic, detects additions, removals and metadata differences without allowing them',()=>{

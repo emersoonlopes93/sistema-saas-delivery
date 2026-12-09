@@ -7,7 +7,7 @@ function classify(row){
  const [kind,identity]=row.id.split(':');
  if(/^(storage|graphql_public)(\.|$)/.test(identity)||['role','membership','default_acl'].includes(kind))return 'supabase_infrastructure_separate_scope';
  if(row.status==='additional_effective_privilege'&&((row.additional||[]).every(x=>x==='service_role')||/:service_role(:|$)/.test(row.id)))return 'service_role_preserved_by_scope';
- if(row.status==='unclassified_metadata_difference'&&['function','relation','sequence'].includes(kind)&&/^(public|private)\./.test(identity)&&JSON.stringify(strip(row.reference))===JSON.stringify(strip(row.remote)))return 'reference_owner_and_acl_representation';
+ if(row.status==='unclassified_metadata_difference'&&['function','relation','sequence'].includes(kind)&&/^(public|private)\./.test(identity)&&row.reference?.owner==='supabase_admin'&&['supabase_admin','postgres'].includes(row.remote?.owner)&&JSON.stringify(strip(row.reference))===JSON.stringify(strip(row.remote)))return 'reference_owner_and_acl_representation';
  if(kind==='schema_privilege'&&row.reference?.effective===row.remote?.effective&&row.reference?.grantable===row.remote?.grantable&&row.reference?.effective_grantable===row.remote?.effective_grantable)return 'same_schema_privilege_different_grant_path';
  return 'requires_review';
 }
