@@ -4,7 +4,7 @@ Data: 08/12/2026. Branch: `feat/mvp21a-merchant-mobile-android`.
 Baseline: `1edf84e253430878032a06184b6407d459ef72d9`, árvore `29cdca132f5fbe427a145e8d36baa478998e2495` (PR #70).
 Worktree isolado: `C:\Projetos\Sistema-SaaS-MVP21A`; alterações paralelas no diretório de origem preservadas.
 
-**Estado:** implementação local concluída para revisão, estágio 3. Não representa publicação, migration remota, ativação FCM ou homologação física. A execução Android em aparelho/emulador permanece pendente por indisponibilidade do AVD; os resultados efetivamente executados estão abaixo e no [registro de evidências](evidence/mvp21a/validation.json).
+**Estado DEV:** migrations 61–63 promovidas; proprietário informou homologação física do APK sem Firebase aprovada em 25/25 critérios. FCM real e recuperação por App Links permanecem pendentes, assim como ativação comercial. Os resultados técnicos históricos estão abaixo e no [registro de evidências](evidence/mvp21a/validation.json); estado atual e próximo gate em [fechamento DEV](MVP21A_FECHAMENTO_DEV_HOMOLOGACAO.md).
 
 ## Resultado da entrega local
 
@@ -195,3 +195,7 @@ Ordem recomendada: manter ambas flags nativas false; backup/gate/migration autor
 Rollback: desabilitar ambas flags nativas, desabilitar binding no app, revogar instalações e tokens, voltar API/APK conhecidos. Manter migration aditiva sem DROP em produção; não apagar fila/dados nem reescrever histórico. Restauração de backup somente em gate separado. Notificações já aceitas podem chegar durante TTL; o payload é genérico e o binding controla exibição.
 
 O ajuste de `enqueue_print_job` não depende das flags FCM. Antes de eventual aplicação remota, o backup deve incluir a definição anterior dessa função. Se for necessário desfazer a semântica de solicitação inicial, restaurar a definição anterior em migration compensatória revisada/autorizada, preservando jobs e auditoria; desligar FCM ou voltar somente a API não desfaz essa RPC.
+
+## Encerramento coordenado — estado e gates
+
+APK Firebase DEV e API de registro nativo estão disponíveis; homologação física 25/25 e regressão Firebase 6/6 foram relatadas como aprovadas pelo proprietário. O proprietário também relatou sucesso no roteiro de registro, com verificação sanitizada adicional de revogação ainda pendente. O worker permanece desligado, sem entrega FCM homologada. App Links e recuperação de senha estão preparados para revisão, não publicados ou homologados. Pré-PROD: substituir exceção DAC por mount read-only ou Docker Secrets e distribuir APK com assinatura apropriada. Não iniciar MVP-21B como parte deste incremento.

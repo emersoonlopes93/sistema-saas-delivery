@@ -126,4 +126,12 @@ Promoção de banco posterior, autorizada em 28/11/2026: **#49 aplicada no DEV, 
 Correção visual em 29/11/2026: conciliação com dados preservados em segundo plano, polling condicionado a tarefas/visibilidade, tratamento discreto de falhas e isolamento imediato de contexto. **Recebível antes das tarifas** substitui o rótulo estimado, com os mesmos cálculos. Oito testes de navegador aprovados. [Detalhes](H6_ATUALIZACAO_SILENCIOSA.md).
 # MVP-21A — ACL e compatibilidade
 
+**DEV 09/12/2026:** migrations 61–63 promovidas; API/CORS e APK conferidos. Firebase e App Links pendentes de autorização e configuração. [Fechamento](MVP21A_FECHAMENTO_DEV_HOMOLOGACAO.md).
+
+**Atualização informada pelo proprietário:** 25/25 critérios físicos do APK sem Firebase aprovados; FCM e recuperação por App Links não compõem esse resultado e exigem homologação própria. [Checklist](MVP21A_FIREBASE_APPLINKS_DEV.md).
+
+APK Firebase DEV compilado e inspecionado localmente; envio FCM ainda não configurado ou homologado. [Build e preparação](MVP21A_FIREBASE_BUILD_DEV.md).
+
+O proprietário informou regressão física 6/6 aprovada no APK Firebase; credencial preparada no host, sem mount ou ativação. O gate de envio FCM segue pendente de montagem segura persistente e homologação real.
+
 Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retry e reimpressão por HTTP real. Comparação de aplicação sem privilégios cliente adicionais; residuais de serviço e infraestrutura classificados. [Evidências e pareceres](MVP21A_REMEDIACAO_ACL.md). Promoção remota e homologação externa permanecem gates independentes.

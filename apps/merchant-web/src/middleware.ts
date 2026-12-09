@@ -13,6 +13,9 @@ const guestOnlyPaths = ['/login', '/signup'];
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({ request });
   const { pathname } = request.nextUrl;
+  // Android verifies this public association and opens this exact PKCE callback.
+  // Neither endpoint should refresh a merchant session or redirect to login.
+  if (pathname === '/.well-known/assetlinks.json' || pathname === '/mobile/auth/callback') return response;
   const assistedCookie = process.env.NODE_ENV === 'production'
     ? '__Host-pedehub_assisted' : 'pedehub_assisted_dev';
   const assistedEditCookie = process.env.NODE_ENV === 'production'

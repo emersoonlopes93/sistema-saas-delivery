@@ -1,0 +1,71 @@
+# MVP-21A — ensaio prático de bind mount e DAC no DEV
+
+**Verificação operacional posterior:** o proprietário confirmou que o deploy Dokploy `LIluhU4IPcojA7It0kmgZ` foi autorizado e que a chave e flags salvas estão corretas. O serviço atual segue saudável com uma task e imagem `sha256:d54ec99d000eb295bf82043813f89d991725799c5a45d87e667aa4b3e9ce532e`, porém não possui mount nem variáveis nativas em runtime. O helper operacional retorna `API_IDENTITY_UNVERIFIED` porque o Swarm reporta `UpdateStatus.State=rollback_completed`; o helper aceita apenas estado ausente ou `completed`. O histórico de tasks evidencia rejeições por origem de bind mount anterior não absoluta (`A definir pelo Codex após preparar o arquivo protegido`), seguidas de rollback para a task atual. A configuração salva agora contém os caminhos de mount corretos, mas o estado do helper continua bloqueando a comprovação operacional exigida. Nenhum novo deploy foi executado ou helper alterado; solução suportada para o estado de rollback deve ser revisada antes da publicação. A saúde HTTP continua 200 e o runtime permanece na imagem anterior.
+
+**Aceitação DEV e aplicação restrita:** o proprietário aceitou explicitamente a alternativa DAC. Foi ajustado exclusivamente o arquivo real `/etc/pedehub/secrets/pedehub-fcm-dev.json` para root:1000/0440; SHA-256 antes/depois idêntico, leitura por UID/GID 1000 confirmada, escrita negada a esse usuário e leitura negada ao usuário sem grupo autorizado. As duas flags nativas foram novamente verificadas como ausentes/default false. Nenhum mount, variável, deploy ou serviço oficial foi alterado. O proprietário pode prosseguir com a configuração manual do painel conforme o procedimento abaixo.
+
+**Requisito obrigatório antes da publicação comercial em PROD:** adotar mount realmente read-only ou Docker Secrets por mecanismo persistente e suportado, validar a proteção no container e revisar contexto de segurança. A aceitação DAC desta etapa é exclusiva do DEV e não autoriza seu uso comercial em PROD.
+
+Avaliação exclusivamente descartável; nenhuma alteração na API oficial, credencial Firebase real, serviço Swarm, variáveis ou flags. A aceitação desta alternativa exige autorização do proprietário antes da aplicação real.
+
+## Contexto confirmado
+
+Imagem exata `sha256:d54ec99d000eb295bf82043813f89d991725799c5a45d87e667aa4b3e9ce532e`, usuário node UID/GID real/efetivo/salvo/fs 1000, grupo suplementar 1000. Contexto oficial: privileged=false; CapAdd/CapDrop/SecurityOpt/GroupAdd ausentes; sem PID/user namespace especial e sem mounts, inclusive sem socket Docker. Processo oficial e descartável: CapInh/CapPrm/CapEff/CapAmb zero, CapBnd `00000000a80425fb`, NoNewPrivs=0, Seccomp=2. O helper antigo de identidade retornou API_IDENTITY_UNVERIFIED; o ensaio foi limitado após verificar serviço Swarm único pelo label exato e imagem imutável esperada. Isso não autoriza deploy com o helper falhando.
+
+O ensaio criou apenas `/var/tmp/pedehub-fcm-dac-18j2o4qc/synthetic.json`, root:1000 modo 0440, e containers `pedehub-fcm-dac-951330-1` e `pedehub-fcm-dac-951330-2`, com rede none e bind mount normal RW=true para `/run/secrets/pedehub-fcm-dev.json`. O diretório de destino criado no container era root, modo 0755. A segunda instância recriou a mesma configuração; a primeira também foi reiniciada para testes adicionais. Containers parados e arquivo sintético preservados. Scripts: `tmp/test-fcm-dac.py`, `tmp/test-fcm-dac-escalation.py`, `tmp/inspect-dac-context.py`.
+
+## Resultados
+
+Nas duas instâncias: leitura permitida para node; escrita, truncamento, chmod, chown, unlink, rename e substituição negados. Leitura por 65534:65534 negada com EACCES. Hash sintético preservado antes/depois e após reinício: `cb8daed7b30399a1c3c8b83b3b7bee4b774a30fc389afc1d375e4c23a3cc4ae8`. Nenhum teste usou a credencial real.
+
+Após reinício, `su root -c id` sem credencial retornou 1; tentativa de remount retornou 32. O processo não tem escrita em `/etc/passwd`, `/etc/shadow`, `/usr/bin/su` nem `/run/secrets`. Não possui capabilities efetivas para DAC override, chown, setuid ou mount. O bounding set ainda permite algumas capacidades caso haja ganho futuro de privilégio. Existem executáveis setuid na imagem: mount, umount, su, chfn, chsh, gpasswd, newgrp e passwd; não foi encontrada escalada nos testes executados. A ferramenta getcap não existe na imagem. Foi executado getcap do host sobre /proc/PID/root/usr, /opt e /app do container descartável: código zero, nenhum file capability encontrado e nenhum erro de leitura. Isso não comprova ausência de vulnerabilidades de kernel/binários.
+
+## Parecer e persistência
+
+**Aceitável como alternativa proporcional no DEV, condicionada à aceitação explícita destas limitações pelo proprietário.** O usuário atual não pode modificar o arquivo, mas Docker ReadOnly permanece false: root do host/container ou código que obtenha privilégios suficientes pode contornar DAC. Leitura permitida também permite exfiltração em caso de comprometimento da API; nenhum mount impede esse risco.
+
+O bind mount salvo no Dokploy é reaplicado no redeploy; owner/mode do arquivo no filesystem persistente do host sobrevivem a recriação e reinício normal do host. Foram testadas recriação e reinício do container, não reboot do host oficial. Mudanças de imagem, usuário, grupos, capabilities, modo privilegiado, socket Docker, root do destino ou provisionamento do host invalidam esta conclusão e exigem nova conferência. Não usar bind read-only só no host como prova de ReadOnly dentro do container.
+
+## Procedimento manual preparado — não aplicado
+
+1. Obter autorização de aceitação da alternativa DAC, agendar janela e salvar checkpoint protegido da configuração da aplicação, incluindo env/buildArgs/buildSecrets/createEnvFile/autoDeploy, mounts, imagem, domínios e segurança. Não exportar segredos ao chat ou Git.
+2. Confirmar identidade do host e arquivo, hash sem divulgar conteúdo, root:1000. Somente após autorização, mudar **apenas** o modo do arquivo real de 0640 para **0440** e conferir diretórios não graváveis pelo UID 1000. Nenhuma mudança no arquivo real foi feita neste ensaio.
+3. Painel Dokploy → aplicação API DEV → armazenamento/mounts: **Type Bind Mount**, **Host Path `/etc/pedehub/secrets/pedehub-fcm-dev.json`**, **Mount Path `/run/secrets/pedehub-fcm-dev.json`**. Não adicionar `:ro` a campos que não o suportam. O mount será RW do ponto de vista Docker; a proteção aceita é DAC.
+4. No editor de Environment, preservar todas as linhas existentes e alterar/adicionar somente: `NATIVE_PUSH_ENABLED=false`, `NATIVE_PUSH_WORKER_ENABLED=false`, `NATIVE_PUSH_FCM_CREDENTIALS_FILE=/run/secrets/pedehub-fcm-dev.json`, `NATIVE_PUSH_ENCRYPTION_KEY` com a chave preparada. Não substituir buildArgs/buildSecrets/createEnvFile nem outras variáveis. A chave existente está em `C:\Users\emers\.pedehub\secrets\native-push-dev-aes256.hex`; não gerar outra.
+5. Para copiar a chave sem imprimi-la, em PowerShell local confiável: `Set-Clipboard -Value ([IO.File]::ReadAllText((Join-Path $env:USERPROFILE '.pedehub\secrets\native-push-dev-aes256.hex')).Trim())`. Colar diretamente no campo correto do painel e limpar imediatamente com `Set-Clipboard -Value ''`; desativar histórico/sincronização de clipboard antes ou usar gerenciador de segredos aprovado. O comando contém apenas o caminho, nunca o valor. Não mostrar o painel preenchido em screenshots/logs, nem usar terminal compartilhado.
+6. Uma única recriação/deploy autorizado, preferindo mesma imagem. Conferir mount no caminho correto (RW=true esperado nesta alternativa), arquivo root:1000/0440, UID/grupos/caps iguais ao ensaio e leitura sem imprimir conteúdo. Não testar escrita na credencial real; os testes destrutivos ficam limitados ao arquivo sintético.
+7. Validar API/serviços, OAuth sem imprimir token, HTTPS aos dois destinos Google, CORS Android, banco 63/63 e ambas flags nativas false. Conferir nenhuma instalação/envio FCM criado e flags financeiras preservadas. Nenhuma ativação está autorizada por este documento.
+
+Rollback: manter ambas flags false; restaurar somente o checkpoint de env/mount da API e recriar com imagem conhecida mediante procedimento autorizado. Não restaurar banco, apagar dados ou alterar grants. Preservar o arquivo protegido para diagnóstico; não executar alterações manuais transitórias do serviço Swarm.
+
+## Recuperação operacional e publicação Firebase DEV — 09/12/2026
+
+O deploy anterior foi marcado como `done` pelo Dokploy, mas o Swarm executou rollback por Host Path inválido. Após correção do mount no painel e autorização específica, uma única publicação corretiva foi iniciada; o conector retornou erro, embora o Dokploy registrasse a operação `VxYCYN4MY9_PQDlicirnY`. Não houve repetição. O deploy terminou `done` e o Swarm confirmou `completed`, com uma task saudável. O helper original de identidade voltou a funcionar sem alterações.
+
+Commit publicado `72b2b147dbcd23053e87457ab33aaae995793e6b`, imagem `sha256:2714096552b7180369ff590d9cb09c433185a36cca94e4717d9ef2e4facd68ff`, container `1cddf6229724`. Mount no caminho aprovado, RW=true; processo node 1000:1000, sem modo privilegiado ou capabilities adicionais. A credencial root:1000/0440 manteve SHA-256 `ce52006da327c15b195c5365997c2b110a44e397db7780e99e633108ac5b523c` e foi lida pelo processo. A chave AES corresponde à chave protegida local; OAuth e egress HTTPS funcionaram. API 200, CORS Android permitido, Self-Hosted DEV 63/63 sem pendências, flags nativas e financeiras false. Nenhuma mensagem FCM foi enviada nesta validação.
+
+A proteção DAC é exceção aceita exclusivamente em DEV; mount realmente read-only ou Docker Secrets permanece requisito anterior à publicação comercial em PROD. Registro de dispositivos e worker permanecem desligados e dependem de gate próprio.
+
+## Registro nativo habilitado no DEV — 09/12/2026
+
+Autorização do proprietário: apenas registro de dispositivos e uma publicação; worker e envio FCM permanecem desativados. Publicação Dokploy `Rw-rhgcmH2wDRjaYm9Dg-` concluída após retorno de erro do conector, sem repetição. Swarm `completed`, helper original aprovado, container saudável `64a335cbecc9`, imagem `sha256:9553e0a6304ace7251276c3b93ae4103a6fc9b40f1482959ebaa06d7b961b439`, commit `72b2b147dbcd23053e87457ab33aaae995793e6b`. Registro true, worker false, flags financeiras false; DAC DEV, hash credencial, chave AES e OAuth preservados. API 200, CORS Android, banco DEV 63/63. Endpoint de configuração sem autenticação retornou 401; resposta em contexto autorizado depende da homologação física. Contagens antes e depois da publicação: 0 dispositivos ativos, 0 entregas, 0 enviadas e 0 tentativas. Checkpoint cifrado no host `/var/backups/pedehub-supabase-dev/api-config-pre-register-20261209T203118Z.gpg`.
+
+Homologação física de registro/revogação ainda pendente de ação e confirmação do proprietário; não considerar o worker aprovado. Nenhuma mensagem FCM foi enviada nesta operação.
+
+## Primeiro registro físico FCM — inspeção somente leitura
+
+O proprietário relatou ativação bem-sucedida no APK DEV. A inspeção agregada identificou **2 instalações ativas**, associadas a 1 usuário, 2 sessões, 1 tenant e 1 unidade. Ambas as sessões correspondiam ao usuário e passaram na função de autorização de contexto; não se identificou qual registro corresponde ao aparelho informado nem se o outro é esperado. Sem IDs, dados pessoais ou valores de hashes na evidência. Não houve duplicidade de installation_id ou token_hash.
+
+Ambos os registros apresentam geração positiva, hashes de token e capability com formato SHA-256, e envelope v1 com IV de 12 bytes, tag de 16 bytes e conteúdo cifrado não vazio, compatível com a implementação AES-256-GCM. A inspeção estrutural não autenticou nem decifrou os envelopes. Som e vibração habilitados em ambos; seis categorias: order.created, order.canceled, order.ready, courier.arrived_at_store, integration.degraded e integration.recovered. A API exige consent=true no registro e o app relata sucesso; o consentimento local do aparelho não foi inspecionado diretamente. Nenhuma entrega, envio ou tentativa FCM registrada. NATIVE_PUSH_ENABLED=true, NATIVE_PUSH_WORKER_ENABLED=false.
+
+Endpoint de configuração em contexto autenticado não foi verificado por falta de mecanismo autorizado de sessão disponível; não se coletaram JWTs ou credenciais. Reabertura, revogação, reativação, troca de contexto e logout ainda exigem interação física e conferência posterior. Worker permanece desativado; sem autorização para envio FCM.
+
+## Homologação consolidada — registro e pendências
+
+O proprietário informou aprovação dos testes físicos solicitados de reabertura, desativação/reativação, mudança de contexto quando disponível, logout/login e reconexão; durante a desconexão o app exibiu “Sem conexão. As ações serão liberadas ao reconectar.” Não foi informada a disponibilidade de outra unidade/conta ou aparelho; isolamento cruzado não está certificado apenas por esse relato. Na inspeção posterior havia duas instalações ativas, uma geração avançada e sessões/contextos autorizados, sem duplicação nem entregas ou tentativas. A associação da segunda instalação ao proprietário e uma observação direta do estado revogado permanecem pendentes antes de aprovar o worker. Não interpretar o relato como comprovação de entrega FCM ou recuperação de senha.
+
+A associação Android e o fallback público de callback estão preparados no código para revisão; a publicação e a allowlist exata do Auth ainda dependem dos respectivos gates. O fallback não lê nem renderiza o código; antes de publicação é necessário verificar que os logs de infraestrutura da Vercel não armazenam query strings com códigos. A exceção DAC permanece limitada ao DEV; pré-PROD exige mount efetivamente read-only ou Docker Secrets e assinatura não debug.
+
+### Checkpoint de revogação
+
+Após solicitação de checkpoint, o proprietário confirmou que a segunda instalação é autorizada na mesma unidade e desativou as notificações no aparelho em teste. Consulta somente leitura registrou queda de 2 para 1 instalação ativa, sem entregas/tentativas. Registro e revogação validados nesse contexto; reativação e configuração do worker aguardam o proprietário. A comprovação não substitui teste cruzado quando houver outra unidade disponível.

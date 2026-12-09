@@ -1,0 +1,13 @@
+# MVP-21A — handoff consolidado de homologação DEV
+
+O APK Firebase DEV aprovado usa `com.pedehub.gestor.dev`, SHA-256 `35b37f527b252605d075ab05902d2d0b39289fbd2b667f9dc7c6f94ebc9171f5` e certificado debug `D2:A8:72:9C:9C:55:B7:C0:04:F3:91:2E:2B:32:30:B1:74:4D:3D:EB:33:A9:CD:48:02:2B:27:E4:EC:C6:FD:8F`. A assinatura debug não é adequada para distribuição comercial. Nenhum novo APK foi gerado.
+
+Registro nativo no DEV está ligado; worker está desligado. O primeiro registro foi observado com envelope e vínculos válidos. O proprietário confirmou a segunda instalação como autorizada; após desativação controlada, a contagem caiu de duas para uma instalação ativa. Reabertura, desativação, reativação, troca de contexto quando disponível, logout/login e reconexão foram relatados como aprovados pelo proprietário; não supor que outra unidade foi exercitada. Sem entrega FCM real validada.
+
+Após aprovação comprovada do registro e revogação, o proprietário poderá ajustar **somente** `NATIVE_PUSH_WORKER_ENABLED=true` na API DEV no Dokploy, preservando `NATIVE_PUSH_ENABLED=true` e demais configurações, para a publicação coordenada já autorizada. Usar apenas pedidos sintéticos controlados. Testar foreground, background, tela bloqueada, remoção dos recentes, som/vibração/silêncio e isolamento; force-stop explícito não garante entrega. Monitorar fila e flags sem registrar tokens. Se houver falha crítica de isolamento, desabilitar o worker pelo procedimento oficial.
+
+O assetlinks e fallback do callback são código preparado para revisão, ainda não publicados. Após revisão e autorização de merge/publicação, adicionar exclusivamente `https://pedehub.vercel.app/mobile/auth/callback` à allowlist do Auth Self-Hosted DEV, preservando os redirects existentes. Verificar ausência de query strings de autorização nos logs da infraestrutura antes do uso real; o código da aplicação não controla logs da Vercel. Confirmar HTTPS 200 sem redirect, JSON, associação de certificado, CSP, no-store e no-referrer. Homologar recuperação PKCE em conta de teste, com abertura fria e app aberto; não compartilhar códigos ou senhas.
+
+## Trello — proposta para o cartão MVP-21/22 existente
+
+Atualizar [MVP-21/22 — Apps gestor e entregador](https://trello.com/c/6C0SY8qS/21-mvp-21-22-apps-gestor-e-entregador) preservando o planejamento do app entregador: MVP-21A integrado; Self-Hosted DEV 63/63; APK gestor Android DEV e testes 25/25 mais regressão 6/6 reportados aprovados. Registro FCM em homologação, worker desligado; envio FCM, App Links e recuperação de senha aguardam gates e testes físicos. Exceção DAC exclusiva DEV; mount read-only ou Docker Secrets e assinatura de distribuição antes de PROD. Não marcar MVP-21A concluído enquanto esses testes estiverem pendentes.
