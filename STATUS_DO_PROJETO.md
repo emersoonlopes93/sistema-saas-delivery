@@ -1409,10 +1409,6 @@ Preservadas as nove alterações locais sobre `e5843c0c`. Implementados fila dur
 # H6 — estabilidade visual e atualização silenciosa (29/11/2026)
 
 Overview e jobs preservam dados válidos durante revalidação, com deduplicação, rejeição de respostas antigas e aviso discreto em falhas. Demonstrativos/Histórico fazem polling somente com tarefas ativas e página visível; foco, reconexão e ações retomam as consultas. Tenant/loja têm escopo isolado que limpa dados e formulários imediatamente ao mudar. Rótulo corrigido para **Recebível antes das tarifas**, sem alterar valores ou backend. Oito testes de navegador aprovados, incluindo identidade dos indicadores no DOM durante resposta atrasada, e 481 testes offline aprovados. Build completo e E2E transacional H1–H6 aprovados; CI da revisão acompanhada na PR #53. Documentação local da aplicação da #49 preservada para publicação neste incremento. Detalhes e evidências finais: [H6_ATUALIZACAO_SILENCIOSA.md](docs/H6_ATUALIZACAO_SILENCIOSA.md). Nenhuma migration, alteração remota de banco ou deploy faz parte desta correção.
-# MVP-21A — checkpoint ACL
+# MVP-21A — remediação ACL
 
-A auditoria complementar da PR #72 está em andamento. Comparação de catálogos e ensaio sintético de impressão estão documentados em [MVP21A_AUDITORIA_ACL_CHECKPOINT](docs/MVP21A_AUDITORIA_ACL_CHECKPOINT.md); há classificação e regressões pendentes. Nenhuma promoção remota decorre deste checkpoint.
-
-A migration 63 parcial e seus ensaios são descritos em [remediação ACL](docs/MVP21A_REMEDIACAO_ACL.md); segurança sistêmica e promoção seguem pendentes.
-
-MVP-21A: remedia??o cliente ACL e ensaios HTTP conclu?dos localmente; ver docs/MVP21A_REMEDIACAO_ACL.md. CI final e gates remotos permanecem independentes.
+A remediação dos privilégios cliente e os ensaios HTTP foram concluídos localmente na Draft PR #72. As migrations 62 e 63 possuem listas explícitas e pós-condições; o comparador não aponta diferenças cliente de aplicação após o ensaio. Grants adicionais de serviço e infraestrutura permanecem classificados e preservados por escopo. Evidências e pareceres: [remediação ACL](docs/MVP21A_REMEDIACAO_ACL.md). CI final, revisão e gates remotos permanecem independentes; nenhuma publicação ou homologação externa é declarada.
