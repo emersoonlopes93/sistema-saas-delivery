@@ -67,6 +67,7 @@ import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
 import { App } from "@capacitor/app";
 import { printAgentGateway } from "./printing";
+import { collectActiveOrders } from "./order-list";
 
 const labels: Record<OrderOperationalStatus, string> = {
   pending: "Novos",
@@ -709,21 +710,49 @@ function Orders() {
   const [search, setSearch] = useState(""),
     [status, setStatus] = useState("active"),
     [fulfillment, setFulfillment] = useState(""),
+    [source, setSource] = useState(""),
     [offset, setOffset] = useState(0);
   const can = useCan();
+  const { scope } = useSession();
+  const filters = {
+    ...(fulfillment ? { fulfillment } : {}),
+    ...(source ? { source } : {}),
+    ...(search ? { search } : {}),
+  };
   const params = new URLSearchParams({
     limit: "30",
     offset: String(offset),
-    ...(status === "active" ? { active: "true" } : status ? { status } : {}),
-    ...(fulfillment ? { fulfillment } : {}),
-    ...(search ? { search } : {}),
+    ...(status ? { status } : {}),
+    ...filters,
   });
-  const q = useResource<{ items: Order[]; total: number }>(
+  const isActive = status === "active";
+  const listed = useResource<{ items: Order[]; total: number }>(
     "orders",
     `/orders?${params}`,
-    can(Permissions.ORDERS_VIEW),
-    status === "active",
+    can(Permissions.ORDERS_VIEW) && !isActive,
   );
+  const activeKey = new URLSearchParams(filters).toString();
+  const activeQuery = useQuery({
+    queryKey: [scope?.tenantId, scope?.storeId, "orders-active", activeKey],
+    queryFn: ({ signal }) =>
+      collectActiveOrders<Order>((o, l) =>
+        api<{ items: Order[]; total: number }>(
+          `/orders?${new URLSearchParams({ limit: String(l), offset: String(o), active: "true", ...filters })}`,
+          { signal },
+        ),
+      ),
+    enabled: isActive && can(Permissions.ORDERS_VIEW) && Boolean(scope),
+    refetchInterval: (q) =>
+      Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount),
+    refetchIntervalInBackground: false,
+  });
+  const q = (isActive ? activeQuery : listed) as {
+    data?: { items: Order[]; total: number; truncated?: boolean };
+    isPending: boolean;
+    isError: boolean;
+    error: Error | null;
+    refetch: () => unknown;
+  };
   return (
     <>
       <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
@@ -756,6 +785,24 @@ function Orders() {
                 {labels[s]}
               </option>
             ))}
+          </select>
+        </label>
+        <label>
+          Origem
+          <select
+            aria-label="Origem do pedido"
+            value={source}
+            onChange={(e) => {
+              setSource(e.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="">Todas</option>
+            <option value="storefront">Cardápio digital</option>
+            <option value="pos">PDV</option>
+            <option value="marketplace">Marketplaces</option>
+            <option value="ifood">iFood</option>
+            <option value="99food">99Food</option>
           </select>
         </label>
         <label>
@@ -802,6 +849,13 @@ function Orders() {
           </div>
         </DataState>
       )}
+      {isActive && q.data?.truncated && (
+        <Message>
+          Exibindo {q.data.items.length} de {q.data.total} pedidos ativos. Use
+          os filtros para ver os demais.
+        </Message>
+      )}
+      {!isActive && (
       <div className="pagination">
         <button
           disabled={offset === 0}
@@ -820,6 +874,7 @@ function Orders() {
           Próxima
         </button>
       </div>
+      )}
     </>
   );
 }

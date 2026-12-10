@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import { QueryClient } from "@tanstack/react-query";
 import { secureStorage, permitSessionWrites } from "./native";
 import { revokePreviousSession } from "./logout";
+import { buildRequestHeaders, encodeBody } from "./request-headers";
 import {
   ContextEpoch,
   SingleFlight,
@@ -101,6 +102,8 @@ export async function api<T>(
     body?: unknown;
     signal?: AbortSignal;
     unscoped?: boolean;
+    headers?: Record<string, string>;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\"))
@@ -110,7 +113,7 @@ export async function api<T>(
   const context = scope;
   const deadline = requestSignal(
     [epoch.signal, ...(options.signal ? [options.signal] : [])],
-    15_000,
+    options.timeoutMs ?? 15_000,
   );
   const signal = deadline.signal;
   const method = options.method || "GET";
@@ -127,16 +130,14 @@ export async function api<T>(
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        "x-pedehub-client": "merchant-mobile",
-        ...(!options.unscoped && context
-          ? { "x-tenant-id": context.tenantId, "x-store-id": context.storeId }
-          : {}),
-      },
-      body:
-        options.body === undefined ? undefined : JSON.stringify(options.body),
+      headers: buildRequestHeaders({
+        token,
+        body: options.body,
+        context,
+        unscoped: options.unscoped,
+        extra: options.headers,
+      }),
+      body: encodeBody(options.body),
     });
   };
   try {
