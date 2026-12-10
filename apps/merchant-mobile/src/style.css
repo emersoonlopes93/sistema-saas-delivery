@@ -699,3 +699,134 @@ textarea {
     animation: none !important;
   }
 }
+
+/* MVP-21B Shell & Adaptive Layout */
+.unit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  max-width: min(62vw, 320px);
+}
+.unit-pill-text {
+  display: grid;
+  text-align: left;
+  min-width: 0;
+}
+.unit-pill-text strong {
+  font-size: 13px;
+  line-height: 1.15;
+}
+.unit-pill-text span {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar-bell {
+  margin-left: auto;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #f0f5f4;
+  color: #16815e;
+}
+.dark .topbar-bell {
+  background: #1b3d34;
+  color: #7ae0bb;
+}
+.bell-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: #d92d20;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+}
+.password-field {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.password-field input {
+  flex: 1;
+}
+.password-field button {
+  flex: none;
+  min-width: 46px;
+  padding: 0 12px;
+}
+.more-list {
+  display: grid;
+  gap: 10px;
+}
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+.shortcut-grid .shortcut {
+  margin-top: 0;
+}
+.image-upload {
+  display: grid;
+  gap: 10px;
+}
+.image-upload-preview {
+  width: 100%;
+  max-width: 240px;
+  height: 150px;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.image-upload-preview.empty {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+@media (min-width: 1024px) {
+  .topbar {
+    padding-left: calc(108px + env(safe-area-inset-left));
+  }
+  main {
+    padding-left: calc(108px + env(safe-area-inset-left));
+    padding-bottom: 36px;
+  }
+  .bottom-nav {
+    top: 0;
+    right: auto;
+    bottom: 0;
+    width: calc(88px + env(safe-area-inset-left));
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: calc(16px + env(safe-area-inset-top)) 8px 16px
+      max(8px, env(safe-area-inset-left));
+    border-top: 0;
+    border-right: 1px solid var(--line);
+  }
+  .bottom-nav a {
+    flex: 0 0 auto;
+    width: 100%;
+    min-height: 60px;
+  }
+}

@@ -30,7 +30,7 @@ A evolução para experiência móvel preserva **um único backend (`apps/api`) 
 | Frente | Stack-alvo | Etapa prevista | Objetivo |
 | --- | --- | --- | --- |
 | **PWA Progressiva (`merchant-web` e `storefront`)** | Next.js 15 + Web App Manifest + Service Worker estrito | **MVP-16B** | Instalação em tela inicial, ícone/splash, resiliência de UI estática e Web Push em etapa própria |
-| **Aplicativo Gestor (`apps/merchant-mobile`)** | React + Vite + Capacitor Android | **MVP-21A: implementado localmente** | Pedidos, alertas, conta, impressão pela API, Keystore e transporte FCM independente. Publicação/homologação e ativação FCM pendentes; iOS fora do incremento |
+| **Aplicativo Gestor (`apps/merchant-mobile`)** | React + Vite + Capacitor Android | **MVP-21A homologado no DEV · MVP-21B implementado localmente** | Redesign 5 abas, catálogo completo + combos/pizzas + imagens multipart, pedidos multicanal (`source`), configurações da loja, QR Code SVG, áreas SVG touch-first e APK DEV. Homologação física do 21B pendente; iOS fora do incremento |
 | **Aplicativo Entregador (`apps/driver-mobile`)** | React + Vite + Capacitor (Android/iOS) | **MVP-22** | Aceite/entrega de corridas, confirmação de entrega, notificações nativas e GPS em segundo plano controlado |
 
 ### Reutilização de Pacotes Compartilhados

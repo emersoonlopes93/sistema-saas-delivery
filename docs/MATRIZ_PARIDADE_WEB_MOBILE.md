@@ -31,43 +31,43 @@ Ausente: catálogo (qualquer escrita), configurações de loja, imagens (câmera
 | Responsabilidade logística | sim | `POST /orders/:id/delivery-ownership` | `ORDERS_UPDATE_STATUS` | implementada | — | — | P0 | 21A |
 | Atribuição de entregador | sim | `POST /deliveries/orders/:id/assign` | entregas | implementada | — | — | P1 | 21A |
 | Impressão | sim | `POST /printing/orders/:id/enqueue` | printing | implementada | — | Depende do Print Agent Windows | P1 | 21A |
-| Configurações de pedido | sim | `GET/PATCH /orders/settings` | `STORE_SETTINGS_MANAGE` | ausente | planejada | Somente flags de modalidade/pagamento | P0 | 21B |
-| Zonas nominais | sim | `/orders/delivery-zones` | `STORE_SETTINGS_MANAGE` | ausente | planejada | — | P0 | 21B |
+| Configurações de pedido | sim | `GET/PUT /orders/settings` | `STORE_SETTINGS_MANAGE` | ausente | **implementada localmente** | Somente flags de modalidade e pagamento (Pix manual) | P0 | 21B |
+| Zonas nominais | sim | `GET/POST/PUT /orders/delivery-zones` | `STORE_SETTINGS_MANAGE` | ausente | **implementada localmente** | CRUD completo com taxas em centavos | P0 | 21B |
 | Dashboard comercial | sim | `GET /orders/dashboard` | `ORDERS_VIEW`+`STORE_SETTINGS_MANAGE` | implementada (início) | — | — | P1 | 21A |
 
 ## 3. Catálogo (controllers: `catalog` 38, `combos` 15, `pizzas` 12, `labels` 5, `showcases` 7)
 
-Estado Mobile: **ausente** em todas as linhas (nenhuma tela de catálogo). MVP responsável: **21B** (alvo), sujeito à entrega parcial documentada em `MVP21B_MOBILE_FIRST_CATALOGO_E_GESTAO.md`.
+Estado Mobile: **implementada localmente no MVP-21B** em `src/catalog/` e `src/catalog-advanced/` (com 18 testes unitários de lógica pura + E2E). Pendência: homologação física no DEV.
 
 | Funcionalidade | Endpoint(s) verificados no controller | Permissão alvo | Mobile | Critério de aceite |
 |---|---|---|---|---|
-| Visão unificada | `GET /catalog/unified`, `GET /catalog/categories/overview` | `CATALOG_VIEW` | ausente | Lista paginada com busca/filtro, skeleton, revalidação silenciosa |
-| Categorias | `GET/POST /catalog/categories`, `GET/PUT /catalog/categories/:id` | `CATALOG_CREATE/UPDATE` | ausente | CRUD e ordenação |
-| Produtos | `GET/POST /catalog/products`, `GET/PUT /catalog/products/:id`, `GET /catalog/creation-context` | `CATALOG_CREATE/UPDATE` | ausente | Criar/editar; modos de venda |
-| Modo de venda | `PUT /catalog/products/:id/sales-mode` | `CATALOG_UPDATE` | ausente | — |
-| Duplicação | `POST /catalog/products/:id/duplicate` | `CATALOG_CREATE` | ausente | — |
-| Readiness/Publicação | `GET /catalog/products/:id/readiness`, `POST …/publish` | `CATALOG_UPDATE` | ausente | Publicar só com readiness OK |
-| Variações | `GET/POST /catalog/products/:id/variants`, `PUT /catalog/variants/:id`, `PUT …/variants/:variantId/availability` | `CATALOG_UPDATE`, `CATALOG_STORE_COMMERCIAL_MANAGE` | ausente | Preço/disponibilidade por unidade |
-| Preço | `POST /catalog/products/:id/price` | `CATALOG_COMMERCIAL_MANAGE` | ausente | — |
-| Grupos de complementos | `GET/POST/PUT /catalog/modifier-groups…`, opções, vínculo/desvínculo em produto | `CATALOG_MANAGE_MODIFIERS` | ausente | Aviso de impacto em grupo compartilhado |
-| Imagem de produto | `GET/POST/DELETE /catalog/products/:id/image` (multipart `image`, 5 MB) | `CATALOG_UPDATE` | ausente | Requer cliente multipart (entregue em 21B) + câmera/galeria |
-| Combos | `catalog/combos` (15 endpoints, imagem própria) | combos | ausente | Preservar regras avançadas |
-| Pizzas/sabores | `catalog/pizzas` (12 endpoints, imagem própria) | pizzas | ausente | Matriz tamanho × sabor |
-| Etiquetas / Vitrines | `catalog/labels`, `catalog/showcases` | catálogo | ausente | — |
+| Visão unificada | `GET /catalog/unified`, `GET /catalog/categories/overview` | `CATALOG_VIEW` | **implementada localmente** | Lista paginada com busca/filtro, skeleton, revalidação silenciosa |
+| Categorias | `GET/POST /catalog/categories`, `GET/PUT /catalog/categories/:id` | `CATALOG_CREATE/UPDATE` | **implementada localmente** | CRUD e ordenação |
+| Produtos | `GET/POST /catalog/products`, `GET/PUT /catalog/products/:id`, `GET /catalog/creation-context` | `CATALOG_CREATE/UPDATE` | **implementada localmente** | Criar/editar; modos de venda |
+| Modo de venda | `PUT /catalog/products/:id/sales-mode` | `CATALOG_UPDATE` | **implementada localmente** | — |
+| Duplicação | `POST /catalog/products/:id/duplicate` | `CATALOG_CREATE` | **implementada localmente** | — |
+| Readiness/Publicação | `GET /catalog/products/:id/readiness`, `POST …/publish` | `CATALOG_UPDATE` | **implementada localmente** | Publicar só com readiness OK |
+| Variações | `GET/POST /catalog/products/:id/variants`, `PUT /catalog/variants/:id`, `PUT …/variants/:variantId/availability` | `CATALOG_UPDATE`, `CATALOG_STORE_COMMERCIAL_MANAGE` | **implementada localmente** | Preço/disponibilidade por unidade |
+| Preço | `POST /catalog/products/:id/price` | `CATALOG_COMMERCIAL_MANAGE` | **implementada localmente** | — |
+| Grupos de complementos | `GET/POST/PUT /catalog/modifier-groups…`, opções, vínculo/desvínculo em produto | `CATALOG_MANAGE_MODIFIERS` | **implementada localmente** | Aviso de impacto em grupo compartilhado |
+| Imagem de produto | `GET/POST/DELETE /catalog/products/:id/image` (multipart `image`, 5 MB) | `CATALOG_UPDATE` | **implementada localmente** | Cliente multipart + câmera/galeria + preview |
+| Combos | `catalog/combos` (15 endpoints, imagem própria) | combos | **implementada localmente** | Regras avançadas, agendamento, simulação, 409 |
+| Pizzas/sabores | `catalog/pizzas` (12 endpoints, imagem própria) | pizzas | **implementada localmente** | Matriz tamanho × sabor adaptativa (mobile/tablet) |
+| Etiquetas / Vitrines | `catalog/labels`, `catalog/showcases` | catálogo | **implementada localmente** | — |
 | Manutenção de imagens órfãs | `GET/POST /catalog/image-cleanup…` | privilegiada | n/a (não expor no Mobile) | Ciclo automático preservado |
-| Conversão (catálogo) | `/conversion` (7) | conversão | ausente | — |
+| Conversão (catálogo) | `/conversion` (7) | conversão | **implementada localmente** | Overview, criação/edição e toggle por unidade |
 
 ## 4. Configurações da loja
 
 | Funcionalidade | Web | Endpoint | Mobile | Lacuna |
 |---|---|---|---|---|
-| Empresa | sim | `GET/PATCH /tenants/current` | ausente | — |
-| Unidades | sim | `GET/POST /stores`, `GET/PATCH /stores/:storeId` | ausente (apenas seletor) | — |
-| Branding do cardápio | sim | `GET/PATCH /stores/:id/branding`, `POST/DELETE …/assets/:slot` | ausente | Upload multipart |
-| Horários | sim | `GET/PUT /operating-hours`, `PUT /operating-hours/schedule`, `GET/PUT …/status` | parcial (status exibido) | Edição ausente |
-| Entrega/retirada/pagamentos | sim | `/orders/settings` | ausente | Pix manual ≠ Pix online |
-| Pedido mínimo / prazo | `storeSettingsSchema` possui `minOrderAmount`/`defaultPrepTimeMinutes`, mas `updateStoreInputSchema` **não** os expõe | — | **bloqueio de contrato** | Verificar efeito real no checkout antes de expor |
-| Áreas de entrega | MapLibre/Terra Draw | `GET/POST/PATCH /delivery-areas`, `GET/PUT …/mode`, `POST …/test-point` | ausente | `expectedVersion` + `Idempotency-Key`; modos `LEGACY`/`SHADOW` apenas |
+| Empresa | sim | `GET/PATCH /tenants/current` | **implementada localmente** | Edição com `expectedUpdatedAt` |
+| Unidades | sim | `GET/POST /stores`, `GET/PATCH /stores/:storeId` | **implementada localmente** | Edição, endereço, criação (`STORE_CREATE`) e seletor no topo |
+| Branding do cardápio | sim | `GET/PATCH /stores/:id/branding`, `POST/DELETE …/assets/:slot` | **implementada localmente** | Cores, textos, upload logo/capa + QR Code SVG |
+| Horários | sim | `GET/PUT /operating-hours`, `PUT /operating-hours/schedule`, `GET/PUT …/status` | **implementada localmente** | Grade semanal, overnight e abertura/fechamento manual |
+| Entrega/retirada/pagamentos | sim | `GET/PUT /orders/settings` | **implementada localmente** | Pix manual ≠ Pix online |
+| Pedido mínimo / prazo | `storeSettingsSchema` possui `minOrderAmount`/`defaultPrepTimeMinutes`, mas `updateStoreInputSchema` **não** os expõe e nenhuma camada os consome no checkout | — | **bloqueio de contrato** | Decisão de produto necessária antes de estender API/checkout |
+| Áreas de entrega | MapLibre/Terra Draw | `GET/POST/PATCH /delivery-areas`, `GET/PUT …/mode`, `POST …/test-point` | **implementada localmente** | Editor SVG touch-first sem WebGL; `expectedVersion` + `Idempotency-Key`; modos `LEGACY`/`SHADOW` apenas |
 
 ## 5. Demais módulos (nível controller)
 
