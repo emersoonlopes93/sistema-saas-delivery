@@ -2,7 +2,7 @@
 
 > **10/12/2026 — MVP-21A DEV:** migrations 61–63 aplicadas; registro e worker FCM ativos e testes físicos disponíveis aprovados; App Links publicados e recuperação de senha 7/7 relatada aprovada. Isolamento físico entre unidades permanece pré-piloto, por indisponibilidade de segundo contexto. [Evidências](MVP21A_ENCERRAMENTO_DEV.md).
 
-> **Direção Mobile First:** MVP-21A fundação/homologação DEV concluída; MVP-21B redesign, catálogo, pedidos multicanal e configurações (implementado localmente, aguardando homologação física DEV); MVP-14B Bluetooth ESC/POS Android; MVP-21C onboarding, PDV, caixa e equipe. Autonomia por celular é requisito para lançamento dos seis primeiros lojistas. Ver [Matriz de Paridade Web × Mobile](MATRIZ_PARIDADE_WEB_MOBILE.md).
+> **Direção Mobile First:** MVP-21A fundação/homologação DEV concluída; MVP-21B em revisão local, com cursor de pedidos validado em PostgREST descartável e lacunas de pedido mínimo/prazo. Homologação física após publicação da API compatível; MVP-14B Bluetooth ESC/POS Android; MVP-21C onboarding, PDV, caixa e equipe. Autonomia por celular é requisito para lançamento dos seis primeiros lojistas. Ver [Matriz de Paridade Web × Mobile](MATRIZ_PARIDADE_WEB_MOBILE.md).
 
 > **Histórico MVP-21A, antes da promoção:** promoção bloqueada por divergência ACL de impressão; migration corretiva e ensaio sobre backup lógico isolado em revisão. [Diagnóstico](MVP21A_ACL_DIAGNOSTICO.md).
 

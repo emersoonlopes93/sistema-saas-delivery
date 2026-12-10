@@ -1,36 +1,37 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectActiveOrders } from "./order-list.ts";
+import { collectActiveOrders, type OrderCursor } from "./order-list.ts";
 
-const make = (n: number) =>
-  Array.from({ length: n }, (_, i) => ({ id: `o${i}`, operational_status: "pending" }));
-
-test("regression: active orders beyond the first 30 are still collected", async () => {
-  const all = make(250);
-  const requested: number[] = [];
-  const res = await collectActiveOrders(async (offset, limit) => {
-    requested.push(offset);
-    return { items: all.slice(offset, offset + limit), total: all.length };
+const make = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `o${String(i).padStart(5, "0")}`, created_at: `2026-12-10T12:00:00.${String(n - i).padStart(6, "0")}Z` }));
+function page(rows: ReturnType<typeof make>, cursor: OrderCursor | undefined, limit: number) {
+  return { items: rows.filter(x => !cursor || x.created_at < cursor.createdAt || (x.created_at === cursor.createdAt && x.id < cursor.id)).slice(0, limit), total: rows.length };
+}
+test("collects more than 500 active orders using cursors", async () => {
+  const all = make(750);
+  const result = await collectActiveOrders(async (cursor, limit) => page(all, cursor, limit));
+  assert.equal(result.items.length, 750);
+  assert.equal(result.truncated, false);
+});
+test("removals before the cursor do not skip remaining orders", async () => {
+  const all = make(200); let calls = 0;
+  const result = await collectActiveOrders(async (cursor, limit) => {
+    calls++;
+    const current = calls === 1 ? all : all.filter((_, i) => i >= 100);
+    return page(current, cursor, limit);
   });
-  assert.equal(res.items.length, 250);
-  assert.equal(res.truncated, false);
-  assert.deepEqual(requested, [0, 100, 200]);
+  assert.equal(all.slice(100).filter(x => !result.items.some(o => o.id === x.id)).length, 0);
+  assert.equal(result.truncated, false);
 });
-
-test("is bounded and reports truncation", async () => {
-  const all = make(900);
-  const res = await collectActiveOrders(async (o, l) => ({ items: all.slice(o, o + l), total: all.length }));
-  assert.equal(res.items.length, 500);
-  assert.equal(res.truncated, true);
+test("uses ID as tie breaker for identical timestamps", async () => {
+  const all = make(125).map((item, i) => ({ ...item, id: `o${String(125 - i).padStart(5, "0")}`, created_at: "2026-12-10T12:00:00.123456Z" }));
+  const result = await collectActiveOrders(async (cursor, limit) => page(all, cursor, limit));
+  assert.equal(result.items.length, 125);
+  assert.equal(new Set(result.items.map(x => x.id)).size, 125);
 });
-
-test("de-duplicates items shifted by newly arrived orders", async () => {
-  const pages = [
-    { items: make(100), total: 150 },
-    { items: [...make(100).slice(95), ...Array.from({ length: 50 }, (_, i) => ({ id: `n${i}`, operational_status: "pending" }))], total: 150 },
-  ];
-  let i = 0;
-  const res = await collectActiveOrders(async () => pages[i++]!);
-  assert.equal(new Set(res.items.map((o) => o.id)).size, res.items.length);
-  assert.equal(res.items.length, 150);
+test("reports a safety cap and rejects a repeating cursor", async () => {
+  const all = make(250);
+  const limited = await collectActiveOrders(async (cursor, limit) => page(all, cursor, limit), { maxPages: 2 });
+  assert.equal(limited.items.length, 200);
+  assert.equal(limited.truncated, true);
+  await assert.rejects(() => collectActiveOrders(async () => ({ items: all.slice(0, 100), total: 250 })));
 });

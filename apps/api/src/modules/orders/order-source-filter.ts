@@ -5,6 +5,13 @@ export function isOrderSourceFilter(value: unknown): value is OrderSourceFilter 
   return typeof value === 'string' && (ORDER_SOURCE_FILTERS as readonly string[]).includes(value);
 }
 
+export function isOrderCursor(createdAt: string | undefined, id: string | undefined): boolean {
+  return typeof createdAt === 'string' && typeof id === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(createdAt)
+    && Number.isFinite(Date.parse(createdAt))
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+}
+
 /**
  * Builds the PostgREST `or()` expression that matches the channel on the server,
  * before pagination. Marketplace orders may carry the channel in `source`,

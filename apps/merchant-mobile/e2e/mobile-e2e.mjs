@@ -44,13 +44,13 @@ async function waitForServer(url, timeoutMs = 20_000) {
 }
 
 function makeFixtures() {
-  const orders = Array.from({ length: 35 }, (_, i) => ({
+  const orders = Array.from({ length: 135 }, (_, i) => ({
     id: `ord-${i + 1}`,
     order_number: 1000 + i + 1,
-    customer_name: i === 34 ? "Cliente 99Food Antigo" : `Cliente ${i + 1}`,
-    source: i === 34 ? "99food" : i % 3 === 0 ? "ifood" : "storefront",
-    external_provider: i === 34 ? "99food" : i % 3 === 0 ? "ifood" : undefined,
-    operational_status: i === 34 ? "pending" : i % 2 === 0 ? "pending" : "preparing",
+    customer_name: i === 134 ? "Cliente 99Food Antigo" : `Cliente ${i + 1}`,
+    source: i === 134 ? "99food" : i % 3 === 0 ? "ifood" : "storefront",
+    external_provider: i === 134 ? "99food" : i % 3 === 0 ? "ifood" : undefined,
+    operational_status: i === 134 ? "pending" : i % 2 === 0 ? "pending" : "preparing",
     fulfillment_type: "delivery",
     total_cents: 4590 + i * 100,
     payment_status: "pending",
@@ -188,7 +188,12 @@ async function run() {
             : orders;
           const limit = Number(url.searchParams.get("limit") || 30);
           const offset = Number(url.searchParams.get("offset") || 0);
-          return json({ items: filtered.slice(offset, offset + limit), total: filtered.length });
+          const before = url.searchParams.get("beforeCreatedAt");
+          const beforeId = url.searchParams.get("beforeId");
+          const page = before && beforeId
+            ? filtered.filter(o => o.created_at < before || (o.created_at === before && o.id < beforeId))
+            : filtered.slice(offset);
+          return json({ items: page.slice(0, limit), total: filtered.length });
         }
         if (path === "/catalog/unified") {
           return json({
@@ -312,7 +317,7 @@ async function run() {
     await page.waitForSelector('select[aria-label="Origem do pedido"]');
     await page.waitForSelector("text=Cliente 99Food Antigo", { timeout: 10_000 });
     const cardsText = await page.locator("main").innerText();
-    assert.ok(cardsText.includes("Cliente 99Food Antigo"), "Pedido 99Food #35 deve aparecer no Kanban");
+    assert.ok(cardsText.includes("Cliente 99Food Antigo"), "Pedido 99Food #135 deve aparecer no Kanban");
     await page.selectOption('select[aria-label="Origem do pedido"]', "99food");
     await page.waitForTimeout(300);
     await page.screenshot({ path: `${ARTIFACTS}/mvp21b-orders-99food-mobile.png` });

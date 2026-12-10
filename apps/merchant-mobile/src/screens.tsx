@@ -712,9 +712,9 @@ function Orders() {
   const activeQuery = useQuery({
     queryKey: [scope?.tenantId, scope?.storeId, "orders-active", activeKey],
     queryFn: ({ signal }) =>
-      collectActiveOrders<Order>((o, l) =>
+      collectActiveOrders<Order>((cursor, l) =>
         api<{ items: Order[]; total: number }>(
-          `/orders?${new URLSearchParams({ limit: String(l), offset: String(o), active: "true", ...filters })}`,
+          `/orders?${new URLSearchParams({ limit: String(l), active: "true", ...filters, ...(cursor ? { beforeCreatedAt: cursor.createdAt, beforeId: cursor.id } : {}) })}`,
           { signal },
         ),
       ),

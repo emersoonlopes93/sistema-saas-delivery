@@ -23,7 +23,7 @@ Ausente: catálogo (qualquer escrita), configurações de loja, imagens (câmera
 
 | Funcionalidade | Web | Endpoint | Permissão | Mobile (baseline) | Mobile (MVP-21B local) | Lacuna / Observação | Prior. | MVP |
 |---|---|---|---|---|---|---|---|---|
-| Listar pedidos (ativos/todos) | Kanban (até 100 ativos) | `GET /orders?limit&offset&status&fulfillment&search&active` | `ORDERS_VIEW` | parcial: janela de 30 | **parcial→implementada localmente**: carga completa dos ativos (páginas de 100, máx. 500) | Homologação física pendente | P0 | 21B |
+| Listar pedidos (ativos/todos) | Kanban (até 100 ativos) | `GET /orders?limit&offset&status&fulfillment&search&active` | `ORDERS_VIEW` | parcial: janela de 30 | **parcial**: cursor por data e ID, limite de segurança de 10.000 | Cursor validado em PostgREST descartável; homologação física pendente; leitura não é snapshot | P0 | 21B |
 | Filtro por origem/canal | Não há filtro no Web | `GET /orders?source=` (**novo, retrocompatível**) | `ORDERS_VIEW` | ausente | implementada localmente (servidor, antes da paginação) | Valores: `storefront,pos,ifood,99food,marketplace` | P0 | 21B |
 | Detalhe do pedido | sim | `GET /orders/:id` | `ORDERS_VIEW` | implementada | — | — | P0 | 21A |
 | Transição de status | sim | `PATCH`/`POST /orders/:id/status` | `ORDERS_UPDATE_STATUS` | implementada | — | Regras via contrato `getNextOrderStatus` | P0 | 21A |

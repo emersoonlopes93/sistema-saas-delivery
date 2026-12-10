@@ -873,7 +873,7 @@ export class OrdersService {
     };
   }
 
-  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean; source?: OrderSourceFilter; canViewFinance?: boolean }) {
+  async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean; source?: OrderSourceFilter; beforeCreatedAt?: string; beforeId?: string; canViewFinance?: boolean }) {
     const canViewFinance = input.canViewFinance === true;
     const baseColumns =
       'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped,item_kind,combo_version,composition_snapshot)';
@@ -890,15 +890,21 @@ export class OrdersService {
     if (input.activeOnly) query = query.in('operational_status', ['pending', 'accepted', 'preparing', 'ready', 'dispatched']);
     if (input.status) query = query.eq('operational_status', input.status);
     if (input.fulfillment) query = query.eq('fulfillment_type', input.fulfillment);
+    const cursor = input.beforeCreatedAt && input.beforeId
+      ? `created_at.lt.${input.beforeCreatedAt},and(created_at.eq.${input.beforeCreatedAt},id.lt.${input.beforeId})`
+      : undefined;
     if (input.source) {
       const expr = buildOrderSourceExpression(input.source);
-      query = 'or' in expr ? query.or(expr.or) : query.eq(expr.column, expr.value);
+      if ('or' in expr) query = query.or(cursor ? `and(or(${expr.or}),or(${cursor}))` : expr.or);
+      else { query = query.eq(expr.column, expr.value); if (cursor) query = query.or(cursor); }
+    } else if (cursor) {
+      query = query.or(cursor);
     }
     const normalizedSearch = input.search?.trim();
     const numericSearch = normalizedSearch?.replace(/^#/, '');
     if (numericSearch && /^\d+$/.test(numericSearch)) query = query.eq('order_number', Number(numericSearch));
     else if (normalizedSearch) query = query.ilike('customer_name', `%${normalizedSearch.replace(/[%_]/g, '')}%`);
-    const { data, error, count } = await query.order('created_at', { ascending: false }).range(input.offset, input.offset + input.limit - 1);
+    const { data, error, count } = await query.order('created_at', { ascending: false }).order('id', { ascending: false }).range(input.offset, input.offset + input.limit - 1);
     if (error) throw new InternalServerErrorException('Não foi possível listar pedidos');
     const rows = data ?? [];
     const driverIds = Array.from(new Set(rows.map((r: any) => r.assigned_driver_id).filter(Boolean))) as string[];

@@ -43,10 +43,10 @@
 
 ## 4. Bloco D — Gestor Unificado de Pedidos
 - **Causa identificada no código:** o Mobile consultava `GET /orders?active=true&limit=30` (`created_at desc`) e agrupava por status no cliente; acima de 30 ativos, pedidos mais antigos (especialmente marketplaces aguardando aceite/preparo) saíam da janela da lista principal, embora abrissem pelo detalhe (`GET /orders/:id`). O banco restringe `operational_status` a 7 estados conhecidos.
-- **Limitação:** o ambiente local não reproduziu a ocorrência real de produção/DEV (requer confirmação na homologação física).
+- **Limitação:** o ambiente local não reproduziu a ocorrência real de produção/DEV; a janela de 30 é uma hipótese fundamentada no código, não causa real comprovada. Confirmar na homologação física.
 - **Correção aplicada:**
   - API: parâmetro opcional retrocompatível `source` em `GET /orders` (`storefront|pos|ifood|99food|marketplace`), filtrado no servidor antes da paginação via `order-source-filter.ts`.
-  - Mobile: visão Ativos coleta todas as páginas de 100 (até 500, com aviso de truncamento e deduplicação por `id` em `order-list.ts`), além de filtro por Origem.
+  - A revisão reproduziu uma omissão por deslocamento durante remoções concorrentes. A visão Ativos passou a usar cursor composto por `created_at` e `id`, com ordenação determinística e deduplicação. O endpoint anterior com `offset` continua compatível com o Merchant Web. O cursor evita que a remoção de itens anteriores desloque a próxima página; pedidos novos são incluídos na próxima atualização, pois a leitura entre chamadas não é snapshot transacional. Há limite de segurança de 10.000 itens com aviso. Testes cobrem remoção concorrente, timestamps iguais e mais de 500 ativos; o filtro combinado por origem e contexto foi validado em PostgreSQL 17.11 e PostgREST 14.18 descartáveis (`node scripts/mvp21b-orders-postgrest-test.cjs`). Homologação física permanece pendente.
 
 ## 5. Bloco E — Configurações Essenciais da Loja
 - **Módulos em `src/settings/`:** Empresa (`/tenants/current`), Unidades (`/stores`, `/stores/:storeId`), Horários (`/operating-hours`, `/schedule`, `/status` com turnos overnight e `expectedVersion`), Entrega/Retirada/Pagamentos (`/orders/settings`, `/orders/delivery-zones`, Pix **manual** apenas), Identidade Visual (`/stores/:storeId/branding` + upload de logo/capa), Link e QR Code SVG local (`qr.ts` ISO 18004 puro sem dependência externa + `navigator.share`/copiar), e Áreas de Entrega (`/delivery-areas`, modos `LEGACY`/`SHADOW`, editor SVG touch-first sem WebGL/tokens externos, `expectedVersion`, `Idempotency-Key`, teste de ponto).
@@ -58,26 +58,31 @@
 
 ## 7. APK Android DEV
 - **Caminho:** `apps/merchant-mobile/android/app/build/outputs/apk/dev/debug/app-dev-debug.apk`
-- **Tamanho:** `6.834.231` bytes
-- **SHA-256:** `9C1FDFC24FF28630BF57661BC05F861D509A6D4DF2E1AA772BB1ADE2F040493E`
+- **Tamanho:** `7.262.160` bytes
+- **SHA-256:** `12F84310E08CD6ABC9207AF393AEE2BB95841F6A2E54F0008705C322F25BF47B`
 - **Package / Flavor:** `com.pedehub.gestor.dev` (`versionCode: 1`, `versionName: "0.1.0-dev"`)
 - **Build & Lint:** `gradlew.bat assembleDevDebug lintDevDebug` — `BUILD SUCCESSFUL`, `0 errors`.
 - **Assinatura:** debug keystore padrão Android DEV (não comercial).
+- **Firebase:** configuração DEV homologada copiada da worktree MVP-21A, ignorada no Git; projeto `pedehub` e package DEV encontrados nos recursos do APK. A assinatura corresponde ao certificado debug anterior. Este APK ainda requer homologação física após publicação da API correspondente.
+- **Revisão do pacote:** API e Supabase apontam para os domínios DEV esperados; manifesto preserva App Link exato, serviço de notificações e backup desabilitado. Varredura dos 533 arquivos não vazios do APK não encontrou PEM de chave privada, `sb_secret_` ou JWT com role `service_role`; é uma busca por padrões, não prova de ausência de todo segredo possível. Compatibilidade de atualização é sustentada por package, versionCode e certificado iguais; instalação sobre o APK anterior ainda não foi exercitada nesta rodada.
 - **Permissões no Manifesto:** `INTERNET`, `POST_NOTIFICATIONS`, `VIBRATE` (nenhuma permissão invasiva adicionada).
 
 ## 8. Resultados dos Testes
-- `apps/merchant-mobile` unitários: **59/59** passando (`node --experimental-strip-types --test src/*.test.ts src/*/*.test.ts`).
-- `apps/api` regressão `mvp21b-orders-source-filter.test.ts`: **4/4** passando.
+- `apps/merchant-mobile` unitários: **60/60** passando (`node --experimental-strip-types --test src/*.test.ts src/*/*.test.ts`).
+- `apps/api` regressão `mvp21b-orders-source-filter.test.ts`: **5/5** passando.
 - E2E Playwright (`apps/merchant-mobile/e2e/mobile-e2e.mjs`): **8 jornadas/viewports** (`390x844`, `768x1024`, `844x390`, temas claro/escuro) passando com zero overflow horizontal (`E2E_EXIT=0`).
 - Bateria geral do monorepo (`pnpm install --frozen-lockfile`, `pnpm -r run build`, `pnpm test`, `node scripts/check-env-docs.cjs`, `git diff --check`): executada após a última edição (ver seção final).
 
 ## 9. Checklist Único de Homologação Física (APK DEV)
+- [ ] **Pré-requisitos:** revisão e integração autorizadas; publicar primeiro a API da mesma versão e validar saúde/compatibilidade do Merchant Web; depois instalar este APK por atualização, preservando dados e pareamento. Não iniciar homologação física contra API antiga.
+- [ ] **Pré-integração:** revisar o cursor validado em PostgREST descartável, o limite de segurança e as limitações de leitura entre chamadas.
 - [ ] **Pedidos multicanal:** com >30 pedidos ativos no DEV, confirmar todos no Kanban e validar filtro por Origem (iFood / 99Food / Cardápio digital / PDV). Notificação continua abrindo `/orders/:id`.
 - [ ] **Navegação e temas:** validar barra inferior (`Início | Pedidos | Cardápio | Vendas | Mais`), seletor de unidade no topo, botão voltar Android, teclado virtual e temas claro/escuro em retrato e paisagem.
 - [ ] **Catálogo e imagens:** criar/editar categoria e produto simples, vincular grupo de complementos compartilhado, enviar foto pela câmera e galeria (<= 5 MB), publicar e pausar/reativar na unidade.
 - [ ] **Combos e pizzas:** editar combo, editar pizza e alternar disponibilidade/preço na matriz tamanho × sabor.
 - [ ] **Configurações da loja:** alterar horário de funcionamento (incluindo overnight), testar abertura/fechamento manual, editar zona nominal/pagamento, testar QR Code e compartilhamento do cardápio, e editar polígono/raio de área de entrega em modo `SHADOW` (sem ativar `GEOGRAPHIC`).
 - [ ] **Foundation smoke:** login PKCE, troca rápida de unidade (A→B→A) sem vazamento de dados, offline bloqueando mutações.
+- [ ] **Jornada Owner pré-piloto:** conta nova autorizada, empresa/unidade, horários, entrega/retirada, pagamentos manuais, catálogo, publicação e pedido de teste, sem membresias artificiais ou dados de clientes reais.
 
 ## 10. Resumo para Trello (não sincronizado)
 MVP-21B implementado localmente: Redesign Mobile First (5 abas + cabeçalho com seletor de unidade e alertas + temas), Catálogo completo (simples, variações, complementos, combos, pizzas, etiquetas, vitrines, conversão e upload de imagens), correção do gestor de pedidos multicanal (janela completa + filtro `source` no servidor), Configurações essenciais da loja (horários, entregas/pagamentos manuais, branding, QR Code SVG, áreas SVG touch-first) e APK DEV gerado. Pendente: homologação física, push/PR e decisão sobre `minOrderAmount`/`defaultPrepTimeMinutes`.
