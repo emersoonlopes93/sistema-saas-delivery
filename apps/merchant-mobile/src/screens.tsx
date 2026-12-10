@@ -67,6 +67,14 @@ import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
 import { App } from "@capacitor/app";
 import { printAgentGateway } from "./printing";
+import {
+  DataState,
+  Message,
+  money,
+  useCan,
+  useOnline,
+  useResource,
+} from "./ui/kit";
 import { collectActiveOrders } from "./order-list";
 
 const labels: Record<OrderOperationalStatus, string> = {
@@ -130,19 +138,6 @@ const translated = (
   value: string | null | undefined,
   map: Record<string, string>,
 ) => (value ? map[value] || "Não informado" : "Não informado");
-function useOnline() {
-  const [online, setOnline] = useState(navigator.onLine);
-  useEffect(() => {
-    const changed = () => setOnline(navigator.onLine);
-    window.addEventListener("online", changed);
-    window.addEventListener("offline", changed);
-    return () => {
-      window.removeEventListener("online", changed);
-      window.removeEventListener("offline", changed);
-    };
-  }, []);
-  return online;
-}
 const actions: Partial<Record<OrderOperationalStatus, string>> = {
   accepted: "Aceitar pedido",
   preparing: "Iniciar preparo",
@@ -150,71 +145,6 @@ const actions: Partial<Record<OrderOperationalStatus, string>> = {
   dispatched: "Despachar pedido",
   delivered: "Concluir pedido",
 };
-const money = (c: number) =>
-  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
-    c / 100,
-  );
-function useCan() {
-  const { scope } = useSession();
-  return (p: PermissionCode) => Boolean(scope && hasPermission(scope.role, p));
-}
-function useResource<T>(
-  key: string,
-  path: string,
-  enabled = true,
-  poll = false,
-) {
-  const { scope } = useSession();
-  return useQuery({
-    queryKey: [scope?.tenantId, scope?.storeId, key, path],
-    queryFn: ({ signal }) => api<T>(path, { signal }),
-    enabled: enabled && Boolean(scope),
-    refetchInterval: (q) =>
-      poll ? Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount) : false,
-    refetchIntervalInBackground: false,
-  });
-}
-function Message({
-  children,
-  error = false,
-}: {
-  children: ReactNode;
-  error?: boolean;
-}) {
-  return (
-    <div
-      className={error ? "message error" : "message"}
-      role={error ? "alert" : "status"}
-    >
-      {children}
-    </div>
-  );
-}
-function DataState({
-  query,
-  empty = false,
-  children,
-}: {
-  query: {
-    isPending: boolean;
-    isError: boolean;
-    error: Error | null;
-    refetch: () => unknown;
-  };
-  empty?: boolean;
-  children: ReactNode;
-}) {
-  if (query.isPending) return <Message>Carregando…</Message>;
-  if (query.isError)
-    return (
-      <Message error>
-        {query.error?.message}
-        <button onClick={() => query.refetch()}>Tentar novamente</button>
-      </Message>
-    );
-  if (empty) return <Message>Nenhum registro por aqui.</Message>;
-  return children;
-}
 export function MobileApp() {
   const { session, loading, scope, error } = useSession();
   const navigate = useNavigate();
