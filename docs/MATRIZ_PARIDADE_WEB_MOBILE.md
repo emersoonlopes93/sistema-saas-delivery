@@ -80,28 +80,34 @@ Estado Mobile: **implementada localmente no MVP-21B** em `src/catalog/` e `src/c
 | Marketplaces | `integrations` (21), `finance/marketplaces/99food` (13) | parcial (pedidos exibidos) | 21C+ |
 | Estoque/receitas/CMV | `inventory` (11) | ausente | pós-21C |
 | Financeiro | `finance` (49) | ausente | pós-21C |
-| Marketing/CRM | `marketing` (17), `customers` (2) | ausente | pós-21C |
+| Marketing / CRM / Promoções | `marketing` (17), `customers` (2) | ausente (planejada) | pós-21C |
+| Relatórios e DRE | `finance` (49), `orders/dashboard` (1) | parcial (Vendas = dashboard resumido) | pós-21C |
+| Plano e assinatura | `entitlements` (1), `onboarding` (2) | parcial (leitura de entitlements) | 21C |
 | Pix online | `payments/online` (18) | ausente | 15/13D (gate financeiro) |
 | Suporte | `support` (8) | ausente | 21C |
 | Onboarding | `onboarding` (2) | ausente | 21C |
 | Notificações | `notifications` (12), `notifications/native` (6) | implementada | 21A |
-| Impressão | `printing` (16), `print-agent` (7) | parcial (fila/enfileirar) | 21A |
+| Impressão | `printing` (16), `print-agent` (7) | parcial (fila/enfileirar) | 21A / 14B |
 
 ## 6. Jornada do novo Owner (dependências de computador)
 
-| Etapa | Web | Mobile | Dependência de PC | MVP |
+| Etapa | Web | Mobile (pós-MVP-21B local) | Dependência de PC | MVP |
 |---|---|---|---|---|
 | Cadastro / confirmação de e-mail | sim | ausente | sim | 21C |
-| Empresa e unidade | sim | ausente | sim | 21B (edição) / 21C (criação) |
-| Plano | sim | ausente | sim | 21C |
-| Horários | sim | planejada | sim | 21B |
-| Entrega/pagamento | sim | planejada | sim | 21B |
-| Catálogo inicial | sim | planejada | sim | 21B |
-| Impressão | sim | parcial | sim (Print Agent Windows) | 21C |
-| Publicação / link / QR | sim | planejada | sim | 21B |
-| Primeiro pedido | sim | implementada (recebimento) | não | 21A |
+| Empresa e unidade | sim | **implementada localmente** (edição + criação `STORE_CREATE`) | apenas onboarding inicial | 21B / 21C |
+| Plano / assinatura | sim | ausente | sim | 21C |
+| Horários | sim | **implementada localmente** (grade, overnight, abertura/fechamento) | **não** | 21B |
+| Entrega/pagamento | sim | **implementada localmente** (zonas, áreas SVG, Pix manual) | **não** | 21B |
+| Catálogo inicial | sim | **implementada localmente** (simples, combos, pizzas, imagens) | **não** | 21B |
+| Impressão | sim | parcial (fila/reimpressão via API) | sim (Print Agent Windows) | 14B (Bluetooth ESC/POS) |
+| Publicação / link / QR | sim | **implementada localmente** (link, share e QR Code SVG) | **não** | 21B |
+| Primeiro pedido | sim | implementada (recebimento, aceite e despacho) | **não** | 21A / 21B |
 
-## 7. Divergências documentação × código
+## 7. Critério comercial definitivo (pré-piloto)
+
+- Antes do piloto comercial, executar homologação ponta a ponta com um **Owner recém-cadastrado operando exclusivamente pelo aplicativo Android**, comprovando configuração completa do estabelecimento e operação cotidiana sem utilizar o Merchant Web. A aprovação isolada de módulos não substitui essa validação de autonomia completa.
+
+## 8. Divergências documentação × código
 
 - Documentos históricos citam Kanban Web com 100 ativos; o Mobile usava 30 (corrigido localmente, ver MVP-21B doc).
 - O contrato `/orders` não possuía filtro de origem até este MVP (agora `source`).
