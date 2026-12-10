@@ -58,8 +58,8 @@
 
 ## 7. APK Android DEV
 - **Caminho:** `apps/merchant-mobile/android/app/build/outputs/apk/dev/debug/app-dev-debug.apk`
-- **Tamanho:** `6.522.093` bytes
-- **SHA-256:** `D5EB11CBD64D98C09E44AAF23BADD02B7D960CA516600C6FB3216FF18854D55B`
+- **Tamanho:** `6.834.231` bytes
+- **SHA-256:** `9C1FDFC24FF28630BF57661BC05F861D509A6D4DF2E1AA772BB1ADE2F040493E`
 - **Package / Flavor:** `com.pedehub.gestor.dev` (`versionCode: 1`, `versionName: "0.1.0-dev"`)
 - **Build & Lint:** `gradlew.bat assembleDevDebug lintDevDebug` — `BUILD SUCCESSFUL`, `0 errors`.
 - **Assinatura:** debug keystore padrão Android DEV (não comercial).
