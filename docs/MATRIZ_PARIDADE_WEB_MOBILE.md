@@ -69,25 +69,25 @@ Estado Mobile: **implementada localmente no MVP-21B** em `src/catalog/` e `src/c
 | Pedido mínimo / prazo | `storeSettingsSchema` possui `minOrderAmount`/`defaultPrepTimeMinutes`, mas `updateStoreInputSchema` **não** os expõe e nenhuma camada os consome no checkout | — | **bloqueio de contrato** | Decisão de produto necessária antes de estender API/checkout |
 | Áreas de entrega | MapLibre/Terra Draw | `GET/POST/PATCH /delivery-areas`, `GET/PUT …/mode`, `POST …/test-point` | **implementada localmente** | Editor SVG touch-first sem WebGL; `expectedVersion` + `Idempotency-Key`; modos `LEGACY`/`SHADOW` apenas |
 
-## 5. Demais módulos (nível controller)
+## 5. Demais módulos (paridade completa planejada)
 
-| Módulo | Controllers (endpoints) | Mobile | MVP alvo |
-|---|---|---|---|
-| PDV / Caixa | `pos` (9), `cash` (8), `payments` (4) | ausente | 21C |
-| KDS | `kds` (3) | ausente | 21C |
-| Equipe | `team` (6) | ausente | 21C |
-| Entregadores | `deliveries` (7) | parcial (atribuição) | 21C |
-| Marketplaces | `integrations` (21), `finance/marketplaces/99food` (13) | parcial (pedidos exibidos) | 21C+ |
-| Estoque/receitas/CMV | `inventory` (11) | ausente | pós-21C |
-| Financeiro | `finance` (49) | ausente | pós-21C |
-| Marketing / CRM / Promoções | `marketing` (17), `customers` (2) | ausente (planejada) | pós-21C |
-| Relatórios e DRE | `finance` (49), `orders/dashboard` (1) | parcial (Vendas = dashboard resumido) | pós-21C |
-| Plano e assinatura | `entitlements` (1), `onboarding` (2) | parcial (leitura de entitlements) | 21C |
-| Pix online | `payments/online` (18) | ausente | 15/13D (gate financeiro) |
-| Suporte | `support` (8) | ausente | 21C |
-| Onboarding | `onboarding` (2) | ausente | 21C |
-| Notificações | `notifications` (12), `notifications/native` (6) | implementada | 21A |
-| Impressão | `printing` (16), `print-agent` (7) | parcial (fila/enfileirar) | 21A / 14B |
+| Módulo | Funcionalidade | Rota Web | Endpoint(s) e Contrato | Permissão / Entitlement | Mobile | Lacuna identificada | Prior. | MVP | Critério de aceite |
+|---|---|---|---|---|---|---|---|---|---|
+| PDV / Caixa | Venda balcão, abertura/fechamento de caixa, pagamentos presenciais | `/pos`, `/cash`, `/payments` | `pos` (9), `cash` (8), `payments` (4) | `POS_*`, `CASH_*` / `pos`, `orders` | ausente | Sem telas de PDV e caixa no app | P0 | 21C | Abrir/fechar caixa, lançar venda balcão e registrar pagamento no celular |
+| KDS | Fila de cozinha e avanço de etapas | `/kds` | `kds` (3) | `KDS_VIEW` / `orders` | ausente | Sem modo tela de cozinha dedicado | P1 | 21C | Exibir fila por etapa e concluir preparo com alvos grandes |
+| Equipe | Convites, papéis e membros da unidade | `/settings/team` | `team` (6) | `TEAM_MANAGE` / `core` | ausente | Sem gestão de membros/papéis no app | P0 | 21C | Convidar, alterar papel e revogar acesso pelo celular |
+| Entregadores | Cadastro e operação de entregas | `/deliveries` | `deliveries` (7) | `DELIVERIES_*` / `delivery` | parcial (atribuição no pedido) | Sem gestão de frota/entregadores | P1 | 21C | Listar, cadastrar e atribuir entregadores com histórico |
+| Marketplaces | Conexão 99Food/iFood, mapeamento SKU, eventos | `/integrations`, `/integrations/99food`, `/integrations/mappings`, `/integrations/events` | `integrations` (21), `finance/marketplaces/99food` (13) | `INTEGRATIONS_MANAGE` / `integrations` | parcial (pedidos exibidos + filtro `source`) | Sem onboarding/mapeamento SKU no app | P1 | 21C+ | Vincular loja, mapear itens e diagnosticar eventos pelo app |
+| Estoque / Receitas / CMV | Insumos, fichas técnicas e baixas | `/inventory` | `inventory` (11) | `INVENTORY_*` / `inventory` | ausente | Sem controle de estoque e CMV | P2 | pós-21C | Consultar saldo, ajustar estoque e vincular receita |
+| Financeiro e DRE | Contas, fluxo de caixa, pagar/receber, DRE, conciliação | `/finance`, `/finance/dre`, `/finance/payables`, `/finance/receivables`, `/finance/reconciliation/*` | `finance` (49) | `FINANCE_*` / `finance` | ausente | Sem módulos financeiros completos | P2 | pós-21C | Consultar DRE/fluxo e conciliar repasses respeitando gates |
+| Marketing / CRM / Promoções | Cupons, fidelidade, segmentos e clientes | `/marketing`, `/marketing/coupons`, `/marketing/loyalty`, `/marketing/segments`, `/customers` | `marketing` (17), `customers` (2) | `MARKETING_*`, `CUSTOMERS_VIEW` / `crm_loyalty` | ausente (conversão parcial em `/catalog/conversion`) | Sem cupons, fidelidade e base de clientes | P2 | pós-21C | Criar cupons, campanhas e consultar histórico de clientes |
+| Relatórios | Indicadores comerciais (Vendas) | `/dashboard` | `GET /orders/dashboard` | `ORDERS_VIEW` + `STORE_SETTINGS_MANAGE` | **implementada localmente** (aba Vendas) | Relatórios gerenciais avançados no Web | P1 | 21B / pós-21C | Exibir métricas reais autorizadas por período sem dados fictícios |
+| Plano e assinatura | Consulta de plano, entitlements e cobrança SaaS | `/settings/billing` | `GET /entitlements`, `onboarding` (2) | `TENANT_MANAGE` | parcial (leitura de entitlements) | Sem contratação/troca de plano no app | P0 | 21C | Contratar e gerenciar assinatura sem depender de PC |
+| Pix online | Onboarding Mercado Pago e split | `/integrations/mercadopago/callback` | `payments/online` (18) | `FINANCE_MANAGE` / gate financeiro | ausente | Depende de gate financeiro comercial | P1 | 15 / 13D | Conectar conta MP e validar cobrança após liberação |
+| Suporte | Chamados e consentimento de assistência | `/support`, `/support/[ticketId]`, `/support/assistance` | `support` (8) | `SUPPORT_*` | ausente | Sem abertura/resposta de chamados no app | P1 | 21C | Abrir chamado, acompanhar resposta e aprovar assistência |
+| Onboarding / Cadastro | Signup, confirmação e setup inicial | `/signup`, `/resend-confirmation`, `/onboarding` | `onboarding` (2) | público / autenticado | ausente | Novo Owner ainda cria conta/onboarding no Web | P0 | 21C | Cadastro → empresa → unidade → configuração 100% mobile |
+| Notificações | Alertas operacionais, preferências e FCM | — (push/toast Web) | `notifications` (12), `notifications/native` (6) | autenticado | implementada | Isolamento físico entre unidades pendente pré-piloto | P0 | 21A | Receber alerta, som/vibração e abrir pedido correspondente |
+| Impressão | Fila Print Agent e impressão térmica | `/settings/printing` | `printing` (16), `print-agent` (7) | `PRINTING_VIEW`, `PRINTING_PRINT` | parcial (fila/enfileirar) | Impressão direta Bluetooth ESC/POS Android | P0 | 21A / 14B | Imprimir cupom via Bluetooth sem depender de Windows |
 
 ## 6. Jornada do novo Owner (dependências de computador)
 
