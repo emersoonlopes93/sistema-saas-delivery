@@ -88,7 +88,7 @@ export function OrdersSettings() {
   const updateZoneMutation = useApiMutation<
     { id: string; name: string; feeCents: number; active: boolean; position: number },
     DeliveryZoneRow
-  >((b) => `/orders/delivery-zones/${b.id}`, "PUT");
+  >((b) => `/orders/delivery-zones/${b.id}`, "PUT", { payload: (b) => ({ name: b.name, feeCents: b.feeCents, active: b.active, position: b.position }) });
 
   const [sync, setSync] = useState<DraftSyncState<OrderSettingsState>>({
     draft: EMPTY_SETTINGS,

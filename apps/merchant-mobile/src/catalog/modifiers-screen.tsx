@@ -59,14 +59,17 @@ export function ModifiersScreen() {
   const updateGroup = useApiMutation<{ id: string; body: unknown }, unknown>(
     (v) => `/catalog/modifier-groups/${v.id}`,
     "PUT",
+    { payload: (v) => v.body },
   );
   const createOption = useApiMutation<{ groupId: string; body: unknown }, unknown>(
     (v) => `/catalog/modifier-groups/${v.groupId}/options`,
     "POST",
+    { payload: (v) => v.body },
   );
   const updateOption = useApiMutation<{ optionId: string; body: unknown }, unknown>(
     (v) => `/catalog/modifier-options/${v.optionId}`,
     "PUT",
+    { payload: (v) => v.body },
   );
 
   // Group sheet

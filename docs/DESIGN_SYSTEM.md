@@ -1,5 +1,7 @@
 # GUIA DO DESIGN SYSTEM & UI/UX
 
+> **11/12/2026 - MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em correcao apos revisao independente. Alteracoes locais e migration #64 aguardam validacao completa; DEV remoto permanece inalterado. Jornada completa do novo Owner segue como requisito antes do piloto.
+
 ---
 
 ## 1. PRINCÍPIOS FUNDAMENTAIS DE DESIGN

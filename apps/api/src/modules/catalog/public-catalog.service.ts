@@ -56,7 +56,7 @@ export class PublicCatalogService {
     if (tenantSlug.length > 120 || storeSlug.length > 120 || !slug.test(tenantSlug) || !slug.test(storeSlug)) throw new NotFoundException('Loja indisponível');
     const tenant = await this.db.from('tenants').select('id,name,slug').eq('slug', tenantSlug).eq('status', 'active').maybeSingle(); this.check(tenant.error);
     if (!tenant.data) throw new NotFoundException('Loja indisponível');
-    const store = await this.db.from('stores').select('id,name,slug,phone,address').eq('tenant_id', tenant.data.id).eq('slug', storeSlug).eq('status', 'active').maybeSingle(); this.check(store.error);
+    const store = await this.db.from('stores').select('id,name,slug,phone,address,minOrderAmount:settings->minOrderAmount,defaultPrepTimeMinutes:settings->defaultPrepTimeMinutes').eq('tenant_id', tenant.data.id).eq('slug', storeSlug).eq('status', 'active').maybeSingle(); this.check(store.error);
     if (!store.data || !(await this.entitlements.getEntitlements(tenant.data.id)).activeModules.includes('catalog')) throw new NotFoundException('Loja indisponível');
     return { tenant: tenant.data, store: store.data };
   }

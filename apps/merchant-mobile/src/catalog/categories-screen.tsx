@@ -47,6 +47,7 @@ export function CategoriesScreen() {
   const updateCat = useApiMutation<{ id: string; body: unknown }, unknown>(
     (v) => `/catalog/categories/${v.id}`,
     "PUT",
+    { payload: (v) => v.body },
   );
 
   const [sheetOpen, setSheetOpen] = useState(false);

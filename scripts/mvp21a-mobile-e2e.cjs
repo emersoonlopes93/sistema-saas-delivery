@@ -263,7 +263,6 @@ async function main() {
         });
       } else if (p === `/orders/${order.id}`) body = order;
       else if (p === "/orders") body = { items: [order], total: 1 };
-      else if (p === "/notifications/operational-feed") body = { items: [], unreadCount: 1, total: 0 };
       else if (p === "/notifications/preferences") {
         if (req.method() === "PUT")
           Object.assign(alertPreferences, req.postDataJSON());

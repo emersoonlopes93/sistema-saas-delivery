@@ -12,14 +12,15 @@
   },
   "dependencies": {
     "@capacitor/android": "9.1.1",
-    "@capacitor/core": "9.1.1",
     "@capacitor/app": "9.0.2",
+    "@capacitor/core": "9.1.1",
     "@capacitor/haptics": "9.0.0",
-    "@capacitor/splash-screen": "9.0.2",
     "@capacitor/keyboard": "9.0.0",
+    "@capacitor/splash-screen": "9.0.2",
     "@saas/contracts": "workspace:*",
     "@saas/permissions": "workspace:*",
     "@saas/ui": "workspace:*",
+    "@saas/utils": "workspace:*",
     "@supabase/supabase-js": "2.108.2",
     "@tanstack/react-query": "5.108.6",
     "lucide-react": "0.477.0",
@@ -29,14 +30,16 @@
   },
   "devDependencies": {
     "@capacitor/cli": "9.1.1",
+    "@types/node": "22.19.15",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "@types/node": "22.19.15",
     "@vitejs/plugin-react": "6.3.1",
-    "vite": "8.4.1",
-    "typescript": "5.9.3",
-    "tailwindcss": "3.4.19",
     "autoprefixer": "10.4.27",
-    "postcss": "8.5.14"
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0",
+    "postcss": "8.5.14",
+    "tailwindcss": "3.4.19",
+    "typescript": "5.9.3",
+    "vite": "8.4.1"
   }
 }

@@ -137,18 +137,22 @@ export function ProductEditorScreen() {
   const updateVariant = useApiMutation<{ variantId: string; body: unknown }, unknown>(
     (v) => `/catalog/variants/${v.variantId}`,
     "PUT",
+    { payload: (v) => v.body },
   );
   const setAvailability = useApiMutation<{ variantId: string; body: unknown }, unknown>(
     (v) => `/catalog/products/${id}/variants/${v.variantId}/availability`,
     "PUT",
+    { payload: (v) => v.body },
   );
   const linkGroup = useApiMutation<{ groupId: string }, unknown>(
     (v) => `/catalog/products/${id}/modifier-groups/${v.groupId}`,
     "POST",
+    { payload: () => undefined },
   );
   const unlinkGroup = useApiMutation<{ groupId: string }, unknown>(
     (v) => `/catalog/products/${id}/modifier-groups/${v.groupId}`,
     "DELETE",
+    { payload: () => undefined },
   );
   const setLabels = useApiMutation<{ labelIds: string[] }, unknown>(
     `/catalog/labels/products/${id}`,

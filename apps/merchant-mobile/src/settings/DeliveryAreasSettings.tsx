@@ -15,6 +15,7 @@ import {
 } from "../ui/kit";
 import {
   DEFAULT_CENTER,
+  areaCreateIntent,
   buildDeliveryAreaPayload,
   computeGeoBounds,
   metersToSvgPixels,
@@ -238,9 +239,9 @@ function emptyDraft(): AreaDraft {
     minDistanceMeters: 0,
     maxDistanceMeters: 3000,
     vertices: [
-      [-46.64, -23.545],
-      [-46.625, -23.545],
-      [-46.625, -23.558],
+      [0, 0],
+      [0.01, 0],
+      [0.01, 0.01],
     ],
     feeCents: 600,
     priority: 10,
@@ -270,6 +271,7 @@ function fromItem(item: DeliveryAreaItem): AreaDraft {
     priority: item.area.priority,
     active: item.area.active,
     exclusionConfirmed: item.area.effect === "exclude" && item.area.active,
+    preservedShape: s.kind === "multipolygon" || (s.kind === "polygon" && s.geometry.coordinates.length > 1) ? s : undefined,
   };
 }
 
@@ -293,15 +295,15 @@ export function DeliveryAreasSettings() {
     "/delivery-areas/mode",
     "PUT",
   );
-  const createMutation = useApiMutation<Record<string, unknown>, DeliveryAreaItem>(
+  const createMutation = useApiMutation<{ area: Record<string, unknown>; key: string }, DeliveryAreaItem>(
     "/delivery-areas",
     "POST",
-    { headers: () => ({ "Idempotency-Key": randomId() }) },
+    { headers: (v) => ({ "Idempotency-Key": v.key }), payload: (v) => v.area },
   );
   const updateMutation = useApiMutation<
     { id: string; expectedVersion: number; area: Record<string, unknown> },
     DeliveryAreaItem
-  >((b) => `/delivery-areas/${b.id}`, "PATCH");
+  >((b) => `/delivery-areas/${b.id}`, "PATCH", { payload: (b) => ({ expectedVersion: b.expectedVersion, area: b.area }) });
   const testPointMutation = useApiMutation<LonLat, CoverageDecision>(
     "/delivery-areas/test-point",
     "POST",
@@ -317,6 +319,8 @@ export function DeliveryAreasSettings() {
   const [editing, setEditing] = useState<{ id: string; version: number } | null>(null);
   const [draft, setDraft] = useState<AreaDraft>(emptyDraft);
   const [formError, setFormError] = useState("");
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
+  const createIntent = useRef<{ fingerprint: string; key: string } | null>(null);
 
   if (!canManage) return <NoPermission title="Áreas de entrega geográficas" />;
 
@@ -348,6 +352,8 @@ export function DeliveryAreasSettings() {
   }
 
   function openNew() {
+    createIntent.current = null;
+    setLocationConfirmed(false);
     setEditing(null);
     setDraft(emptyDraft());
     setFormError("");
@@ -364,6 +370,7 @@ export function DeliveryAreasSettings() {
   async function saveArea(e: React.FormEvent) {
     e.preventDefault();
     setFormError("");
+    if (!editing && !locationConfirmed) return setFormError("Confirme as coordenadas da unidade antes de salvar.");
     const built = buildDeliveryAreaPayload(draft);
     if (!built.ok) return setFormError(built.error);
 
@@ -375,7 +382,8 @@ export function DeliveryAreasSettings() {
           area: built.payload,
         });
       } else {
-        await createMutation.mutateAsync(built.payload);
+        createIntent.current = areaCreateIntent(createIntent.current, built.payload, randomId);
+        await createMutation.mutateAsync({ area: built.payload, key: createIntent.current.key });
       }
       setSheetOpen(false);
       await areasQuery.refetch();
@@ -386,6 +394,7 @@ export function DeliveryAreasSettings() {
 
   const draftPreviewShape: AreaShape | undefined = useMemo(() => {
     if (!sheetOpen) return undefined;
+    if (draft.preservedShape) return draft.preservedShape;
     if (draft.kind === "radius") {
       return { kind: "radius", center: draft.center, radiusMeters: draft.radiusMeters };
     }
@@ -560,6 +569,9 @@ export function DeliveryAreasSettings() {
               required
             />
           </Field>
+          <Field label="Descrição (opcional)">
+            <input value={draft.description} maxLength={500} onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))} />
+          </Field>
           <div className="two-col">
             <Field label="Efeito">
               <select
@@ -580,6 +592,7 @@ export function DeliveryAreasSettings() {
             <Field label="Geometria">
               <select
                 value={draft.kind}
+                disabled={Boolean(draft.preservedShape)}
                 onChange={(e) =>
                   setDraft((d) => ({
                     ...d,
@@ -594,6 +607,7 @@ export function DeliveryAreasSettings() {
             </Field>
           </div>
 
+          {draft.preservedShape ? <Message>Geometria complexa preservada integralmente. A edição geométrica não está disponível neste aplicativo.</Message> : <>
           <InteractiveSvgMap
             areas={allItems.filter((a) => a.id !== editing?.id)}
             draftShape={draftPreviewShape}
@@ -742,6 +756,9 @@ export function DeliveryAreasSettings() {
               ))}
             </div>
           )}
+          </>}
+
+          {!editing && <label className="check-row"><input type="checkbox" checked={locationConfirmed} onChange={(e) => setLocationConfirmed(e.target.checked)} /><span>Configurei e conferi as coordenadas desta área; a localização da unidade não está disponível automaticamente.</span></label>}
 
           {draft.effect === "allow" && (
             <CentsInput

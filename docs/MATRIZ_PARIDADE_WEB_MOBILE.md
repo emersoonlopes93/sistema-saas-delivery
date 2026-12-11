@@ -1,5 +1,7 @@
 # Matriz de Paridade Web × Mobile (Merchant)
 
+> **11/12/2026 - MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em correcao apos revisao independente. Alteracoes locais e migration #64 aguardam validacao completa; DEV remoto permanece inalterado. Jornada completa do novo Owner segue como requisito antes do piloto.
+
 > Documento permanente. Criado no MVP-21B (inventário inicial). Última revisão: 2026-12-10.
 > Baseline: `main` `e504e6b` (árvore `2f1997e`). Branch: `feat/mvp21b-mobile-first-catalog-and-store-management`.
 
@@ -66,7 +68,7 @@ Estado Mobile: **implementada localmente no MVP-21B** em `src/catalog/` e `src/c
 | Branding do cardápio | sim | `GET/PATCH /stores/:id/branding`, `POST/DELETE …/assets/:slot` | **implementada localmente** | Cores, textos, upload logo/capa + QR Code SVG |
 | Horários | sim | `GET/PUT /operating-hours`, `PUT /operating-hours/schedule`, `GET/PUT …/status` | **implementada localmente** | Grade semanal, overnight e abertura/fechamento manual |
 | Entrega/retirada/pagamentos | sim | `GET/PUT /orders/settings` | **implementada localmente** | Pix manual ≠ Pix online |
-| Pedido mínimo / prazo | `storeSettingsSchema` possui `minOrderAmount`/`defaultPrepTimeMinutes`, mas `updateStoreInputSchema` **não** os expõe e nenhuma camada os consome no checkout | — | **bloqueio de contrato** | Decisão de produto necessária antes de estender API/checkout |
+| Pedido mínimo / preparo | Formulário da unidade | `PATCH /stores/:id` e checkout | **implementação local em validação** | Migration #64 transacional; validar publicação coordenada e checkout físico antes do piloto |
 | Áreas de entrega | MapLibre/Terra Draw | `GET/POST/PATCH /delivery-areas`, `GET/PUT …/mode`, `POST …/test-point` | **implementada localmente** | Editor SVG touch-first sem WebGL; `expectedVersion` + `Idempotency-Key`; modos `LEGACY`/`SHADOW` apenas |
 
 ## 5. Demais módulos (paridade completa planejada)

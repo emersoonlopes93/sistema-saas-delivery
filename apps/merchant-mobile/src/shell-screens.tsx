@@ -135,7 +135,7 @@ export function UnitSwitcher() {
 export function AlertBell() {
   const q = useResource<OperationalNotificationsFeedResponse>(
     "operational-alert-feed",
-    "/notifications/operational-feed?limit=20",
+    "/notifications?limit=20",
     true,
     true,
   );

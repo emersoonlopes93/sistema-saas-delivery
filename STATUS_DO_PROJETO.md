@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **11/12/2026 - MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em correcao apos revisao independente. Alteracoes locais e migration #64 aguardam validacao completa; DEV remoto permanece inalterado. Jornada completa do novo Owner segue como requisito antes do piloto.
+
 > **10/12/2026 — MVP-21A encerrado no escopo DEV:** PRs #71–#73 integradas, migrations 61–63 aplicadas (63/63), App Links publicados e Auth DEV configurado. O proprietário aprovou 25/25 critérios do APK inicial, regressão Firebase 6/6, testes FCM disponíveis e recuperação de senha 7/7. Isolamento físico entre unidades permanece requisito pré-piloto; DAC, logs e assinatura debug têm requisitos pré-PROD. Sem liberação comercial. [Evidências](docs/MVP21A_ENCERRAMENTO_DEV.md).
 
 > **Produto Mobile First:** autonomia pelo celular é requisito para lançamento comercial dos seis primeiros lojistas. Após fundação e homologação MVP-21A, estão planejados MVP-21B (redesign e catálogo), MVP-14B (Bluetooth) e MVP-21C (PDV, caixa e configurações); funcionalidades futuras ainda não implementadas.

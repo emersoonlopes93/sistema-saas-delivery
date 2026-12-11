@@ -56,6 +56,7 @@ test('regression: channel filter is applied on the server before pagination and 
   assert.ok(calls.some((c) => c[0] === 'eq' && c[1] === 'tenant_id' && c[2] === 'tenant-1'));
   assert.ok(calls.some((c) => c[0] === 'eq' && c[1] === 'store_id' && c[2] === 'store-1'));
   assert.deepEqual(calls.find((c) => c[0] === 'range'), ['range', 0, 99]);
+  assert.deepEqual(calls.find((c) => c[0] === 'select')?.[2], { count: 'exact' });
 });
 
 test('without channel no channel filter is applied (all channels listed)', async () => {
@@ -77,4 +78,5 @@ test('cursor rejects malformed or injected values and preserves marketplace and 
   assert.ok(calls.some(c => c[0] === 'eq' && c[1] === 'tenant_id' && c[2] === 'tenant-1'));
   assert.ok(calls.some(c => c[0] === 'eq' && c[1] === 'store_id' && c[2] === 'store-1'));
   assert.deepEqual(calls.filter(c => c[0] === 'order').map(c => c[1]), ['created_at', 'id']);
+  assert.equal(calls.find(c => c[0] === 'select')?.[2], undefined);
 });

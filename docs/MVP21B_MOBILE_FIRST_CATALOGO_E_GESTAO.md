@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **Implementado localmente na branch `feat/mvp21b-mobile-first-catalog-and-store-management`.**
-> Não houve push, abertura de PR, merge na `main`, alteração de banco remoto, deploy ou ativação comercial/financeira. Homologação física no APK DEV pendente.
+> A [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) foi publicada; a revisão independente solicitou correções em andamento. Não houve merge, migration remota, deploy ou ativação financeira. Homologação física permanece pendente.
 
 - **Baseline confirmada:** `main` `e504e6b006bf7ea44df8122ad09623cf8701654a` (árvore `2f1997e3572aca58a122db7a6f89594ccd644e65`), CI pós-merge `48477660127`, PRs #71–#74, 63/63 migrations no DEV.
 - **Worktree:** `C:\Projetos\Sistema-SaaS-MVP21B` (árvore principal preservada intacta).
@@ -49,26 +49,38 @@
   - A revisão reproduziu uma omissão por deslocamento durante remoções concorrentes. A visão Ativos passou a usar cursor composto por `created_at` e `id`, com ordenação determinística e deduplicação. O endpoint anterior com `offset` continua compatível com o Merchant Web. O cursor evita que a remoção de itens anteriores desloque a próxima página; pedidos novos são incluídos na próxima atualização, pois a leitura entre chamadas não é snapshot transacional. Há limite de segurança de 10.000 itens com aviso. Testes cobrem remoção concorrente, timestamps iguais e mais de 500 ativos; o filtro combinado por origem e contexto foi validado em PostgreSQL 17.11 e PostgREST 14.18 descartáveis (`node scripts/mvp21b-orders-postgrest-test.cjs`). Homologação física permanece pendente.
 
 ## 5. Bloco E — Configurações Essenciais da Loja
-- **Módulos em `src/settings/`:** Empresa (`/tenants/current`), Unidades (`/stores`, `/stores/:storeId`), Horários (`/operating-hours`, `/schedule`, `/status` com turnos overnight e `expectedVersion`), Entrega/Retirada/Pagamentos (`/orders/settings`, `/orders/delivery-zones`, Pix **manual** apenas), Identidade Visual (`/stores/:storeId/branding` + upload de logo/capa), Link e QR Code SVG local (`qr.ts` ISO 18004 puro sem dependência externa + `navigator.share`/copiar), e Áreas de Entrega (`/delivery-areas`, modos `LEGACY`/`SHADOW`, editor SVG touch-first sem WebGL/tokens externos, `expectedVersion`, `Idempotency-Key`, teste de ponto).
-- **Bloqueio de contrato documentado (`minOrderAmount` / `defaultPrepTimeMinutes`):** `storeSettingsSchema` declara ambos, mas `updateStoreInputSchema` (`.strict()`) não os expõe e nenhuma camada (`orders.service.ts`, `apps/storefront`, `apps/merchant-web`) os consome no checkout. Não foi criada UI fictícia.
+- **Módulos em `src/settings/`:** empresa, unidades, horários, entrega, pagamentos manuais, identidade visual, link, QR Code e áreas. O QR usa `@saas/utils`; áreas mantêm SVG, `expectedVersion` e idempotência.
+- **Pedido mínimo e preparo:** implementação local no contrato, API, Web, Mobile e checkout, com migration transacional local. Validações integradas e publicação coordenada permanecem pendentes.
 
 ## 6. Migrations e Dependências
-- **Migrations criadas:** nenhuma.
-- **Dependências adicionadas:** nenhuma (câmera/galeria usam input nativo do WebView/sistema; QR Code e editor de áreas em SVG puro).
+- **Migration local #64:** `20261211043700_mvp21b_storefront_minimum_order.sql`; não aplicada remotamente.
+- **Dependências adicionadas:** `@saas/utils` para QR Code; `jsqr` e `pngjs` para validação da imagem.
+- A migration foi aplicada em instalação limpa e upgrade 63→64 no PostgreSQL 17.11 descartável. O teste isolado cobre cupom, cashback, zero e canal PDV; aplicação remota requer gate independente.
+- Em geometrias com anéis internos ou múltiplos polígonos, a edição administrativa preserva integralmente a forma; a edição geométrica fica indisponível no Mobile. Sem coordenadas da unidade na API, a criação exige confirmação explícita da localização.
+- A chave de criação de área é conservada quando a mesma intenção é repetida. O ensaio HTTP/PostGIS isolado cobriu repetição concorrente, mudança de payload, conflito de versão, contexto e round-trip geométrico.
+- A regressão antiga do editor geográfico Web com login local não concluiu: os dois cenários permaneceram na tela de login. O conjunto HTTP/PostGIS passou separadamente; a falha do navegador não deve ser registrada como aprovação da jornada Web.
+- O QR renderizado no navegador foi decodificado e comparado à URL da unidade sintética. O ensaio Mobile com API/PostgreSQL locais verificou categoria, variante, disponibilidade, grupo de complementos e configurações de loja com reflexo na configuração do checkout.
+- O sino de alertas usa `GET /notifications`, rota existente protegida por `ORDERS_VIEW`; a consulta anterior a `/notifications/operational-feed` resultava em HTTP 404.
+- No ensaio descartável, o Mobile publicou produto, criou, editou e republicou combo e pizza, editou geometrias complexas e enviou e removeu imagem de produto e logo pela API e Storage sintético. A política de conteúdo agora permite prévias locais `blob:` e imagens do Supabase DEV. A exibição da URL local do Storage sintético foi bloqueada pela CSP; isso não comprova a renderização da imagem remota no dispositivo.
+- Limites da evidência: a suíte integrada ainda não cobre todas as famílias de mutação, seleção de unidades da conversão, RBAC/entitlements em todos os novos caminhos ou reflexo de cada alteração no Merchant Web e Storefront. A tentativa browser do ensaio geográfico não concluiu login; o ensaio HTTP geográfico passou. Esses itens requerem validação adicional antes de considerar a revisão plenamente encerrada.
+- Uma execução anterior identificou conflito de revisão no combo e hidratação de rascunho vazio na pizza após publicar. A atualização do cache e a hidratação foram corrigidas; a jornada imediata de edição e republicação passou no ensaio integrado posterior.
+- Durante a correção, a `main` remota avançou de `e504e6b006bf7ea44df8122ad09623cf8701654a` para `85aae5246978f1ba04cbabf4271ad79caf763ec9` pela PR #76 (PWA white-label). A branch preserva sua base anterior; a combinação com a nova main exige conferência da CI e revisão conjunta antes de integrar.
 
 ## 7. APK Android DEV
+
+> **Candidato local da revisão:** APK recompilado com Firebase DEV. Ainda não publicado nem homologado fisicamente.
 - **Caminho:** `apps/merchant-mobile/android/app/build/outputs/apk/dev/debug/app-dev-debug.apk`
 - **Tamanho:** `7.262.160` bytes
-- **SHA-256:** `12F84310E08CD6ABC9207AF393AEE2BB95841F6A2E54F0008705C322F25BF47B`
+- **SHA-256:** `36DC71C56C82FFF814C55C3799AF8246F59487F1F5189CF12C2FD89442F4DB67`
 - **Package / Flavor:** `com.pedehub.gestor.dev` (`versionCode: 1`, `versionName: "0.1.0-dev"`)
 - **Build & Lint:** `gradlew.bat assembleDevDebug lintDevDebug` — `BUILD SUCCESSFUL`, `0 errors`.
 - **Assinatura:** debug keystore padrão Android DEV (não comercial).
 - **Firebase:** configuração DEV homologada copiada da worktree MVP-21A, ignorada no Git; projeto `pedehub` e package DEV encontrados nos recursos do APK. A assinatura corresponde ao certificado debug anterior. Este APK ainda requer homologação física após publicação da API correspondente.
-- **Revisão do pacote:** API e Supabase apontam para os domínios DEV esperados; manifesto preserva App Link exato, serviço de notificações e backup desabilitado. Varredura dos 533 arquivos não vazios do APK não encontrou PEM de chave privada, `sb_secret_` ou JWT com role `service_role`; é uma busca por padrões, não prova de ausência de todo segredo possível. Compatibilidade de atualização é sustentada por package, versionCode e certificado iguais; instalação sobre o APK anterior ainda não foi exercitada nesta rodada.
+- **Revisão do pacote:** configuração pública DEV presente; certificado SHA-256 `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f` igual ao anterior. Os recursos Firebase gerados apontam para o projeto `pedehub`. Inspeção automatizada dos assets não encontrou padrões de chaves privadas ou `service_role`; não prova ausência de todos os segredos possíveis. Instalação sobre o APK anterior ainda não foi exercitada nesta rodada.
 - **Permissões no Manifesto:** `INTERNET`, `POST_NOTIFICATIONS`, `VIBRATE` (nenhuma permissão invasiva adicionada).
 
 ## 8. Resultados dos Testes
-- `apps/merchant-mobile` unitários: **60/60** passando (`node --experimental-strip-types --test src/*.test.ts src/*/*.test.ts`).
+- `apps/merchant-mobile` unitários: **62/62** passando na bateria `pnpm test`.
 - `apps/api` regressão `mvp21b-orders-source-filter.test.ts`: **5/5** passando.
 - E2E Playwright (`apps/merchant-mobile/e2e/mobile-e2e.mjs`): **8 jornadas/viewports** (`390x844`, `768x1024`, `844x390`, temas claro/escuro) passando com zero overflow horizontal (`E2E_EXIT=0`).
 - Bateria geral do monorepo (`pnpm install --frozen-lockfile`, `pnpm -r run build`, `pnpm test`, `node scripts/check-env-docs.cjs`, `git diff --check`): executada após a última edição (ver seção final).
@@ -85,4 +97,4 @@
 - [ ] **Jornada Owner pré-piloto:** conta nova autorizada, empresa/unidade, horários, entrega/retirada, pagamentos manuais, catálogo, publicação e pedido de teste, sem membresias artificiais ou dados de clientes reais.
 
 ## 10. Resumo para Trello (não sincronizado)
-MVP-21B implementado localmente: Redesign Mobile First (5 abas + cabeçalho com seletor de unidade e alertas + temas), Catálogo completo (simples, variações, complementos, combos, pizzas, etiquetas, vitrines, conversão e upload de imagens), correção do gestor de pedidos multicanal (janela completa + filtro `source` no servidor), Configurações essenciais da loja (horários, entregas/pagamentos manuais, branding, QR Code SVG, áreas SVG touch-first) e APK DEV gerado. Pendente: homologação física, push/PR e decisão sobre `minOrderAmount`/`defaultPrepTimeMinutes`.
+MVP-21B está na Draft PR #75, com correções da revisão em andamento. A migration local #64 e o código de mínimo/preparo precisam de validação integrada completa e promoção autorizada; o novo APK local ainda não foi homologado fisicamente.

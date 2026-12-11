@@ -39,6 +39,8 @@ type Config = {
   pickupEnabled: boolean;
   payments: { cash: boolean; card: boolean; pix: boolean };
   onlinePixEnabled?: boolean;
+  minOrderCents?: number;
+  defaultPrepTimeMinutes?: number;
   zones: { id: string; name: string; fee_cents: number }[];
   operating?: PublicStoreOperatingState;
 };
@@ -338,6 +340,7 @@ export function CheckoutPanel({
       ? cashbackAppliedCents
       : rewardAppliedCents;
   const total = Math.max(0, subtotal + deliveryFee - discountCents);
+  const minimumMissing = Math.max(0, (config?.minOrderCents ?? 0) - Math.max(0, subtotal - (appliedCoupon?.discountCents ?? 0)));
 
   async function applyCoupon() {
     const code = couponInput.trim().toUpperCase();
@@ -631,6 +634,7 @@ export function CheckoutPanel({
 
   async function submit(form: HTMLFormElement) {
     if (!config || saving || confirmed) return;
+    if (minimumMissing > 0) { setError(`Faltam ${money(minimumMissing)} em produtos para atingir o pedido mínimo.`); return; }
     setSaving(true);
     setError("");
     const values = new FormData(form);
@@ -1513,10 +1517,13 @@ export function CheckoutPanel({
                           <span>Total</span>
                           <strong>{money(total)}</strong>
                         </div>
+                        {config.defaultPrepTimeMinutes && <p>Preparo estimado: {config.defaultPrepTimeMinutes} min.</p>}
+                        {minimumMissing > 0 && <p role="status">Faltam {money(minimumMissing)} em produtos para atingir o pedido mínimo.</p>}
                         <button
                           className="primary full"
                           disabled={
                             saving ||
+                            minimumMissing > 0 ||
                             refreshingAvailability ||
                             blockedByStore ||
                             (fulfillment === "delivery" &&

@@ -48,6 +48,7 @@ export function LabelsScreen() {
   const updateLabel = useApiMutation<{ id: string; body: unknown }, unknown>(
     (v) => `/catalog/labels/${v.id}`,
     "PUT",
+    { payload: (v) => v.body },
   );
 
   const [open, setOpen] = useState(false);
@@ -238,19 +239,20 @@ export function ShowcasesScreen() {
     "/catalog/unified?limit=100&offset=0",
     canCommercial,
   );
-
   const createShowcase = useApiMutation<unknown, unknown>("/catalog/showcases", "POST");
   const updateShowcase = useApiMutation<{ id: string; body: unknown }, unknown>(
     (v) => `/catalog/showcases/${v.id}`,
     "PUT",
+    { payload: (v) => v.body },
   );
   const setStatus = useApiMutation<
     { id: string; status: string; expectedRevision: number },
     unknown
-  >((v) => `/catalog/showcases/${v.id}/status`, "PUT");
+  >((v) => `/catalog/showcases/${v.id}/status`, "PUT", { payload: (v) => ({ status: v.status, expectedRevision: v.expectedRevision }) });
   const setStore = useApiMutation<{ id: string; applies: boolean }, unknown>(
     (v) => `/catalog/showcases/${v.id}/store`,
     "PUT",
+    { payload: (v) => ({ applies: v.applies }) },
   );
 
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -627,21 +629,32 @@ export function ConversionScreen() {
     canCommercial,
   );
 
+  const stores = useResource<Array<{ id: string; name: string }>>(
+    "conversion-store-options", "/stores", canCommercial && can(Permissions.STORE_VIEW),
+  );
   const createRule = useApiMutation<unknown, unknown>("/conversion/rules", "POST");
   const updateRule = useApiMutation<{ id: string; body: unknown }, unknown>(
     (v) => `/conversion/rules/${v.id}`,
     "PATCH",
+    { payload: (v) => v.body },
   );
   const setRuleStatus = useApiMutation<
     { id: string; status: "active" | "paused" | "archived"; expectedRevision: number },
     unknown
-  >((v) => `/conversion/rules/${v.id}/status`, "PATCH");
+  >((v) => `/conversion/rules/${v.id}/status`, "PATCH", { payload: (v) => ({ status: v.status, expectedRevision: v.expectedRevision }) });
   const setStoreApplicability = useApiMutation<{ id: string; applies: boolean }, unknown>(
     (v) => `/conversion/rules/${v.id}/store-applicability`,
     "PUT",
+    { payload: (v) => ({ applies: v.applies }) },
+  );
+  const setRuleStores = useApiMutation<{ id: string; storeIds: string[] }, unknown>(
+    (v) => `/conversion/rules/${v.id}/stores`, "PUT", { payload: (v) => ({ storeIds: v.storeIds }) },
   );
 
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [storeRule, setStoreRule] = useState<ConversionRuleView | null>(null);
+  const [selectedStores, setSelectedStores] = useState<string[]>([]);
+  const [storeError, setStoreError] = useState("");
   const [editing, setEditing] = useState<ConversionRuleView | null>(null);
   const [form, setForm] = useState<ConversionRuleFormState>(emptyRuleForm);
   const [err, setErr] = useState("");
@@ -758,6 +771,9 @@ export function ConversionScreen() {
                 )}
                 {canCommercial && (
                   <>
+                    {can(Permissions.STORE_VIEW) && <button type="button" className="ghost-btn" onClick={() => {
+                      setStoreRule(r); setSelectedStores([...r.storeIds]); setStoreError("");
+                    }}>Selecionar unidades</button>}
                     <button
                       type="button"
                       className="ghost-btn"
@@ -789,6 +805,23 @@ export function ConversionScreen() {
           ))}
         </div>
       </DataState>
+
+      <Sheet open={Boolean(storeRule)} title="Unidades da regra" onClose={() => setStoreRule(null)}>
+        <DataState query={stores} empty={(stores.data?.length ?? 0) === 0} emptyText="Nenhuma unidade disponível.">
+          {(stores.data ?? []).map((store) => <label className="check-row" key={store.id}>
+            <input type="checkbox" checked={selectedStores.includes(store.id)} onChange={(e) =>
+              setSelectedStores((ids) => e.target.checked ? [...ids, store.id] : ids.filter((id) => id !== store.id))} />
+            <span>{store.name}</span>
+          </label>)}
+          {storeRule?.storeIds.some((id) => !stores.data?.some((store) => store.id === id)) &&
+            <Message error>Não foi possível carregar todas as unidades vinculadas; a seleção não pode ser alterada.</Message>}
+          {storeError && <Message error>{storeError}</Message>}
+          <button type="button" className="primary-btn" disabled={!storeRule || setRuleStores.isPending || storeRule.storeIds.some((id) => !stores.data?.some((store) => store.id === id))} onClick={() => {
+            if (!storeRule) return;
+            void setRuleStores.mutateAsync({ id: storeRule.id, storeIds: selectedStores }).then(() => setStoreRule(null)).catch((error: unknown) => setStoreError(error instanceof Error ? error.message : "Não foi possível salvar."));
+          }}>Salvar unidades</button>
+        </DataState>
+      </Sheet>
 
       {canCommercial && (
         <button

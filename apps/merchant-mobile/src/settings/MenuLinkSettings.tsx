@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Copy, Download, ExternalLink, Share2 } from "lucide-react";
 import { Permissions } from "@saas/permissions";
 import { useSession } from "../session";
 import { DataState, Message, useCan, useResource } from "../ui/kit";
-import { renderQrSvg } from "./qr";
+import { generateQrCodeSvg } from "@saas/utils";
 import { buildMenuUrl } from "./settings-logic";
 import { NoPermission, Section, SettingsHeader } from "./SettingsShell";
 
@@ -45,13 +45,15 @@ export function MenuLinkSettings() {
     );
   }, [query.data]);
 
-  const qrSvg = useMemo(() => {
-    if (!menuUrl) return "";
-    try {
-      return renderQrSvg(menuUrl);
-    } catch {
-      return "";
-    }
+  const [qr, setQr] = useState<{ url: string; svg: string }>({ url: "", svg: "" });
+  const qrSvg = qr.url === menuUrl ? qr.svg : "";
+  useEffect(() => {
+    let active = true;
+    setQr({ url: "", svg: "" });
+    if (menuUrl) void generateQrCodeSvg(menuUrl).then((svg) => {
+      if (active) setQr({ url: menuUrl, svg });
+    }).catch(() => { if (active) setQr({ url: menuUrl, svg: "" }); });
+    return () => { active = false; };
   }, [menuUrl]);
 
   if (!canView) return <NoPermission title="Link e QR Code do cardápio" />;

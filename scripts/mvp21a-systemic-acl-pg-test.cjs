@@ -7,7 +7,7 @@ const {startDisposable, stopDisposable, psql, applyRepositoryMigrations} = requi
 async function main() {
   const container = `pedehub-systemic-${process.pid}`;
   const dir = path.join(__dirname, '..', 'supabase', 'migrations');
-  const files = fs.readdirSync(dir).filter(x => x.endsWith('.sql')).sort();
+  const files = fs.readdirSync(dir).filter(x => x.endsWith('.sql')).sort().slice(0, 63);
   assert.equal(files.length, 63);
   const migration = fs.readFileSync(path.join(dir, files[62]), 'utf8');
   const signatures = [...migration.matchAll(/^REVOKE ALL ON FUNCTION (.+) FROM PUBLIC, anon, authenticated;$/gm)].map(x => x[1]);
@@ -19,7 +19,7 @@ async function main() {
   const sql = (db, text) => psql(container, db, text).trim();
   try {
     await startDisposable(container);
-    assert.equal(applyRepositoryMigrations(container, 'clean', {bootstrapSql}), 63);
+    assert.equal(applyRepositoryMigrations(container, 'clean', {bootstrapSql, limit: 63}), 63);
     assert.equal(applyRepositoryMigrations(container, 'upgrade', {limit: 60,bootstrapSql}), 60);
     const relationValues = relations.map(x => `('${x.replaceAll("'", "''")}')`).join(',');
     assert.equal(sql('upgrade', `SELECT count(*) FROM (VALUES ${relationValues}) s(t) CROSS JOIN (VALUES ('anon'),('authenticated')) r(role) WHERE has_table_privilege(role,t,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN') OR has_any_column_privilege(role,t,'SELECT,INSERT,UPDATE,REFERENCES')`), '0', 'The clean baseline must have no client relation or column privileges');

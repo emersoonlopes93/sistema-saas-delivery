@@ -229,12 +229,15 @@ export class OrdersService {
         : Promise.resolve({ data: null, error: null }),
     ]);
     if (settings.error || zones.error || operating.error || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
+    const operational = store as { minOrderAmount?: number; defaultPrepTimeMinutes?: number };
     const { localDateTime: _volatileLocalDateTime, ...publicOperating } = operating.data as Record<string, unknown>;
     return {
       deliveryEnabled: settings.data.delivery_enabled,
       pickupEnabled: settings.data.pickup_enabled,
       payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled },
       onlinePixEnabled: settings.data.pix_enabled === true && !mpAccount.error && Boolean(mpAccount.data?.id),
+      minOrderCents: Math.round(Number(operational?.minOrderAmount ?? 0) * 100),
+      defaultPrepTimeMinutes: Number(operational?.defaultPrepTimeMinutes ?? 30),
       zones: zones.data ?? [],
       operating: publicOperating,
     };
@@ -611,6 +614,9 @@ export class OrdersService {
         'Este endereço está fora da área de cobertura ou em uma região bloqueada.',
       );
     }
+    if (error?.message?.includes('store_minimum_order_not_met')) {
+      throw new BadRequestException('O valor mínimo de produtos para esta loja não foi atingido.');
+    }
     if (error?.message?.includes('geographic_checkout_not_enabled')) {
       throw new ServiceUnavailableException(
         'O checkout geográfico não está habilitado para esta loja.',
@@ -883,7 +889,7 @@ export class OrdersService {
       .from('orders')
       .select(
         canViewFinance ? `${baseColumns.replace(',order_items(', `${financeColumns},order_items(`)}` : baseColumns,
-        { count: 'exact' }
+        input.beforeId ? undefined : { count: 'exact' }
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId);

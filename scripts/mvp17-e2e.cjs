@@ -70,6 +70,7 @@ async function main() {
   const PORT_API = await getFreePort();
   const PORT_MW = await getFreePort();
   const PORT_SF = await getFreePort();
+  const PORT_MOBILE = await getFreePort();
 
   const netName = `mvp17-e2e-net-${process.pid}`;
   const pgContainer = `mvp17-e2e-pg-${process.pid}`;
@@ -101,7 +102,8 @@ async function main() {
     for (let i = 0; i < 60; i++) {
       try {
         const r = exec('docker', ['exec', pgContainer, 'pg_isready', '-U', 'supabase_admin', '-d', 'postgres']);
-        if (r.includes('accepting connections') && psql('SELECT 1;', 'postgres').trim() === '1') {
+        const health = exec('docker', ['inspect', '--format', '{{.State.Health.Status}}', pgContainer]).trim();
+        if (health === 'healthy' && r.includes('accepting connections') && psql('SELECT 1;', 'postgres').trim() === '1') {
           stable += 1;
           if (stable >= 3) break;
         }
@@ -150,6 +152,7 @@ async function main() {
     const S1 = '22222222-2222-4222-8222-222222222221';
     const S2 = '22222222-2222-4222-8222-222222222222';
     const OWNER = '33333333-3333-4333-8333-333333333333';
+    const MOBILE_SESSION = '33333333-3333-4333-8333-333333333334';
     const CAT = '44444444-4444-4444-8444-444444444444';
     const P_CLASSIC = '55555555-5555-4555-8555-555555555551';
     const P_FRIES = '55555555-5555-4555-8555-555555555552';
@@ -161,7 +164,9 @@ async function main() {
     const MO_BACON = '88888888-8888-4888-8888-888888888881';
 
     psql(`
+      CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY,user_id uuid NOT NULL,not_after timestamptz);
       INSERT INTO auth.users(id, email) VALUES ('${OWNER}', 'owner@e2e.local');
+      INSERT INTO auth.sessions(id,user_id,not_after) VALUES ('${MOBILE_SESSION}','${OWNER}',now()+interval '2 hours');
       INSERT INTO public.profiles(id, full_name, email) VALUES ('${OWNER}', 'Owner E2E', 'owner@e2e.local');
       INSERT INTO public.tenants(id, name, slug, status) VALUES ('${T}', 'E2E Grill', 'e2e-grill', 'active');
       INSERT INTO public.subscriptions(tenant_id, plan_id, status)
@@ -206,12 +211,41 @@ async function main() {
 
     const serviceJwt = signJwt({ role: 'service_role', iss: 'supabase', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
     const ownerJwt = signJwt({ sub: OWNER, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
+    const mobileJwt = signJwt({ sub: OWNER, session_id: MOBILE_SESSION, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
 
+    const syntheticStorage = new Map();
     proxyServer = http.createServer(async (req, res) => {
       const url = new URL(req.url, `http://127.0.0.1:${PORT_PROXY}`);
       const chunks = [];
       for await (const ch of req) chunks.push(ch);
       const body = Buffer.concat(chunks);
+
+      // Storage emulator is process-local; it never connects to an external service.
+      if (url.pathname.startsWith('/storage/v1/object/')) {
+        const key = decodeURIComponent(url.pathname.slice('/storage/v1/object/'.length));
+        res.setHeader('content-type', 'application/json');
+        if (req.method === 'POST' && key.startsWith('list/')) {
+          const bucket = key.slice(5);
+          const data = JSON.parse(body.toString('utf8'));
+          const prefix = `${bucket}/${data.prefix}/`;
+          const files = [...syntheticStorage.keys()].filter(item => item.startsWith(prefix)).map(item => ({name:item.slice(prefix.length)}));
+          return res.end(JSON.stringify(files.filter(item => !data.search || item.name.includes(data.search))));
+        }
+        if (req.method === 'POST' && key.startsWith('sign/')) {
+          return res.end(JSON.stringify({ signedURL: `/object/sign/${key.slice(5)}?token=synthetic` }));
+        }
+        if (req.method === 'POST') { syntheticStorage.set(key, body); return res.end(JSON.stringify({Key:key})); }
+        if (req.method === 'DELETE') {
+          const data = JSON.parse(body.toString('utf8')); for (const item of data.prefixes || []) syntheticStorage.delete(`${key}/${item}`);
+          return res.end('[]');
+        }
+        if (req.method === 'GET') {
+          const actual = key.replace(/^(?:public|authenticated|sign)\//, '');
+          const content = syntheticStorage.get(actual);
+          if (!content) { res.statusCode=404; return res.end('{}'); }
+          res.setHeader('content-type','image/png'); return res.end(content);
+        }
+      }
 
       if (url.pathname === '/auth/v1/.well-known/jwks.json' || url.pathname === '/.well-known/jwks.json') {
         res.setHeader('content-type', 'application/json');
@@ -248,7 +282,7 @@ async function main() {
         NODE_ENV: 'test',
         APP_ENV: 'test',
         PORT: String(PORT_API),
-        CORS_ORIGINS: `http://127.0.0.1:${PORT_MW},http://127.0.0.1:${PORT_SF}`,
+        CORS_ORIGINS: `http://127.0.0.1:${PORT_MW},http://127.0.0.1:${PORT_SF},http://127.0.0.1:${PORT_MOBILE}`,
         SUPABASE_URL: `http://127.0.0.1:${PORT_PROXY}`,
         SUPABASE_ANON_KEY: serviceJwt,
         SUPABASE_PUBLISHABLE_KEY: serviceJwt,
@@ -258,6 +292,9 @@ async function main() {
         ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'false',
         WEB_PUSH_ENABLED: 'false',
         WEB_PUSH_WORKER_ENABLED: 'false',
+        NATIVE_PUSH_ENABLED: 'false',
+        NATIVE_PUSH_WORKER_ENABLED: 'false',
+        INTEGRATIONS_WORKER_ENABLED: 'false',
         FINANCE_LEDGER_POSTING_ENABLED: 'false',
         RATE_LIMIT_ONBOARDING_PER_MIN: '600',
         RATE_LIMIT_PUBLIC_ORDER_PER_MIN: '300',
@@ -276,6 +313,12 @@ async function main() {
     });
     const utBody = await utRes.json().catch(() => null);
     assert.ok(utRes.ok && Array.isArray(utBody) && utBody.length === 1, `Expected 1 tenant from user-tenants, got ${utRes.status}: ${JSON.stringify(utBody)}`);
+
+    if (process.env.MVP21B_MOBILE_ONLY === '1') {
+      browser = await chromium.launch({ headless: true });
+      await require('./mvp21b-mobile-real-api.cjs')({ browser, root, port: PORT_MOBILE, apiPort: PORT_API, token: mobileJwt, userId: OWNER, tenantId: T, storeId: S1, categoryId: CAT, productId: P_CLASSIC, variantId: V_CLASSIC, groupId: MG_ADD, psql });
+      return;
+    }
 
     const nextEnv = {
       ...process.env,
@@ -306,6 +349,11 @@ async function main() {
     await waitReady(async () => (await fetch(`http://127.0.0.1:${PORT_SF}/menu/e2e-grill/centro`, { redirect: 'manual' })).status === 200, () => `SF (${sfLogs.slice(-400)})`, 90000);
 
     browser = await chromium.launch({ headless: true });
+
+    await require('./mvp21b-mobile-real-api.cjs')({
+      browser, root, port: PORT_MOBILE, apiPort: PORT_API, token: mobileJwt,
+      userId: OWNER, tenantId: T, storeId: S1, categoryId: CAT, productId: P_CLASSIC, variantId: V_CLASSIC, groupId: MG_ADD, psql,
+    });
 
     // Helper to forward browser API/Auth calls to our local NestJS API + Proxy
     const attachProxyRouting = async (page, originToKeep) => {
@@ -782,6 +830,7 @@ async function main() {
     await attachProxyRouting(sfPage, sfOrigin);
 
     await sfPage.goto(`${sfOrigin}/menu/e2e-grill/centro`, { waitUntil: 'load', timeout: 120000 });
+    await sfPage.getByText('Produto Mobile Sintetico', {exact:true}).first().waitFor({state:'visible',timeout:90000});
     await sfPage.getByText('Destaques E2E').waitFor({ state: 'visible', timeout: 90000 });
     await sfPage.getByText('Combo Duplo E2E').first().waitFor({ state: 'visible' });
     await sfPage.waitForTimeout(800);

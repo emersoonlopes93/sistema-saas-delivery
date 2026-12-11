@@ -5,6 +5,13 @@
 
 export type LonLat = { longitude: number; latitude: number };
 export type Position = [number, number];
+export interface CreateAreaIntent { fingerprint: string; key: string }
+
+/** The same aggregate after an ambiguous response must reuse its request key. */
+export function areaCreateIntent(previous: CreateAreaIntent | null, payload: unknown, newKey: () => string): CreateAreaIntent {
+  const fingerprint = JSON.stringify(payload);
+  return previous?.fingerprint === fingerprint ? previous : { fingerprint, key: newKey() };
+}
 
 export type AreaShape =
   | { kind: "polygon"; geometry: { type: "Polygon"; coordinates: Position[][] } }
@@ -27,9 +34,12 @@ export interface AreaDraft {
   priority: number;
   active: boolean;
   exclusionConfirmed: boolean;
+  /** Complex existing geometry is preserved verbatim and cannot be edited here. */
+  preservedShape?: AreaShape;
 }
 
-export const DEFAULT_CENTER: LonLat = { longitude: -46.6333, latitude: -23.5505 };
+// No store coordinates are available in the current API. Never assume a city.
+export const DEFAULT_CENTER: LonLat = { longitude: 0, latitude: 0 };
 
 export interface GeoBounds {
   minLon: number;
@@ -213,7 +223,9 @@ export function buildDeliveryAreaPayload(draft: AreaDraft):
   }
 
   let shape: AreaShape;
-  if (draft.kind === "radius") {
+  if (draft.preservedShape) {
+    shape = draft.preservedShape;
+  } else if (draft.kind === "radius") {
     if (!Number.isInteger(draft.radiusMeters) || draft.radiusMeters <= 0 || draft.radiusMeters > 100_000) {
       return { ok: false, error: "O raio deve estar entre 1 e 100.000 metros." };
     }

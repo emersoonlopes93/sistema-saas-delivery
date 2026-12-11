@@ -152,6 +152,10 @@ export class StoresService {
     if (input.name !== undefined) patch.name = input.name;
     if (input.phone !== undefined) patch.phone = input.phone;
     if (input.document !== undefined) patch.document = input.document;
+    if (input.settings !== undefined) {
+      const settings = current.settings && typeof current.settings === 'object' && !Array.isArray(current.settings) ? current.settings : {};
+      patch.settings = { ...settings, ...input.settings };
+    }
     if (input.address !== undefined) {
       const mergedAddress = mergeAddress(current.address, input.address);
       assertValidMergedAddress(mergedAddress);
@@ -191,6 +195,7 @@ export class StoresService {
       phone: 'masked',
       document: 'masked',
       address: 'keys-only',
+      settings: 'keys-only',
     });
     try {
       const { error } = await this.supabaseService

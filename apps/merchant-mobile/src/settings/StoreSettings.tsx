@@ -39,12 +39,15 @@ interface StoreRow {
   status: string;
   updated_at?: string;
   updatedAt?: string;
+  settings?: { minOrderAmount?: number; defaultPrepTimeMinutes?: number } | null;
 }
 
 const EMPTY_STORE_DRAFT: StoreDraft = {
   name: "",
   phone: "",
   document: "",
+  minOrderAmount: 0,
+  defaultPrepTimeMinutes: 30,
   address: {
     street: "",
     number: "",
@@ -61,6 +64,8 @@ function toStoreDraft(row: StoreRow): StoreDraft {
     name: row.name ?? "",
     phone: row.phone ?? "",
     document: row.document ?? "",
+    minOrderAmount: row.settings?.minOrderAmount ?? 0,
+    defaultPrepTimeMinutes: row.settings?.defaultPrepTimeMinutes ?? 30,
     address: {
       street: row.address?.street ?? "",
       number: row.address?.number ?? "",
@@ -224,6 +229,12 @@ export function StoreSettings() {
                   maxLength={120}
                   onChange={(e) => updateField("name", e.target.value)}
                 />
+              </Field>
+              <Field label="Pedido mínimo em reais (zero desativa)">
+                <input type="number" min="0" max="1000000" step="0.01" value={sync.draft.minOrderAmount ?? 0} disabled={!canEdit || updateMutation.isPending} onChange={(e) => updateField("minOrderAmount", e.target.value === "" ? NaN : Number(e.target.value))} />
+              </Field>
+              <Field label="Tempo padrão de preparo (minutos)">
+                <input type="number" min="1" max="1440" step="1" value={sync.draft.defaultPrepTimeMinutes ?? 30} disabled={!canEdit || updateMutation.isPending} onChange={(e) => updateField("defaultPrepTimeMinutes", e.target.value === "" ? NaN : Number(e.target.value))} />
               </Field>
               <Field label="Telefone de contato (com DDD)">
                 <input

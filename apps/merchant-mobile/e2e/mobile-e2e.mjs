@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import jsQR from "jsqr";
+import { PNG } from "pngjs";
+import contracts from "../../../packages/contracts/dist/index.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const ARTIFACTS =
@@ -10,7 +13,7 @@ const ARTIFACTS =
   "C:/Users/emers/.gemini/antigravity/brain/a0a10e01-efcd-4df8-8dc1-bdd856d16501";
 mkdirSync(ARTIFACTS, { recursive: true });
 
-const PORT = 5179;
+const PORT = Number(process.env.E2E_PORT || 5179);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 function startVite() {
@@ -69,6 +72,7 @@ async function run() {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     const { orders } = makeFixtures();
+    let categoryUpdateChecked = false;
 
     await page.route("**/*", async (route) => {
       const req = route.request();
@@ -131,7 +135,7 @@ async function run() {
         if (path === "/operating-hours") {
           return json({ version: 1, shifts: [], exceptions: [], outOfHoursPolicy: "block" });
         }
-        if (path === "/notifications/operational-feed") {
+        if (path === "/notifications") {
           return json({ items: [], unreadCount: 2, total: 0 });
         }
         if (path === "/notifications/preferences") {
@@ -227,10 +231,17 @@ async function run() {
             counts: { all: 2, draft: 0, published: 2, paused: 0, archived: 0 },
           });
         }
+        if (path === "/catalog/categories/cat-1" && req.method() === "PUT") {
+          const payload = req.postDataJSON();
+          assert.equal(contracts.categoryInputSchema.safeParse(payload).success, true, "Edição da categoria deve obedecer ao contrato estrito real");
+          assert.equal(payload.name, "Pizzas atualizadas");
+          categoryUpdateChecked = true;
+          return json(payload);
+        }
         if (path === "/catalog/categories/overview" || path === "/catalog/categories") {
           return json({
             items: [
-              { id: "cat-1", name: "Pizzas", position: 0, active: true, productCount: 1 },
+              { id: "cat-1", name: "Pizzas", slug: "pizzas", description: null, default_product_kind: "simple", position: 0, active: true, product_count: 1, active_product_count: 1 },
               { id: "cat-2", name: "Bebidas", position: 1, active: true, productCount: 1 },
             ],
           });
@@ -297,6 +308,7 @@ async function run() {
       );
     };
 
+    page.on("pageerror", (error) => console.error("PAGE_ERROR", error.message));
     // 1. Login
     await page.goto(BASE_URL, { waitUntil: "networkidle" });
     await page.screenshot({ path: `${ARTIFACTS}/mvp21b-login-mobile.png` });
@@ -309,6 +321,7 @@ async function run() {
     await page.waitForSelector(".store-option");
     await page.click(".store-option >> nth=0");
     await page.waitForSelector(".hero");
+    await page.getByRole("link", { name: "Central de alertas (2 não lidos)" }).waitFor();
     await checkNoOverflow("dashboard-mobile");
     await page.screenshot({ path: `${ARTIFACTS}/mvp21b-dashboard-mobile.png` });
 
@@ -328,6 +341,12 @@ async function run() {
     await page.waitForSelector("text=Pizza Margherita");
     await page.screenshot({ path: `${ARTIFACTS}/mvp21b-catalog-mobile.png` });
     await checkNoOverflow("catalog-mobile");
+    await page.getByRole("button", { name: "Categorias", exact: true }).click();
+    await page.locator(".section-card", { hasText: "Pizzas" }).getByRole("button", { name: "Editar", exact: true }).click();
+    await page.getByRole("dialog").getByLabel("Nome", { exact: true }).fill("Pizzas atualizadas");
+    await page.getByRole("dialog").getByRole("button", { name: "Salvar", exact: true }).click();
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    assert.ok(categoryUpdateChecked, "A requisição de edição deve ser enviada e validada");
 
     // 5. Vendas
     await page.click('.bottom-nav a[href="#/sales"]');
@@ -343,7 +362,13 @@ async function run() {
     await page.screenshot({ path: `${ARTIFACTS}/mvp21b-settings-mobile.png` });
     await checkNoOverflow("settings-mobile");
     await page.click("text=Link e QR Code do cardápio");
-    await page.waitForSelector("svg");
+    const qr = page.locator(".qr-frame svg");
+    await qr.waitFor();
+    await qr.evaluate((node) => node.scrollIntoView({ block: "center" }));
+    const bitmap = PNG.sync.read(await qr.screenshot({ path: `${ARTIFACTS}/mvp21b-qr.png` }));
+    const decoded = jsQR(new Uint8ClampedArray(bitmap.data), bitmap.width, bitmap.height);
+    assert.equal(decoded?.data, "https://pedehub.vercel.app/menu/pizzaria-bella/unidade-centro", "QR da unidade selecionada deve decodificar para a URL exibida");
+    assert.equal(await page.locator('input[readonly]').inputValue(), decoded.data);
     await checkNoOverflow("settings-menu-link-mobile");
 
     // 7. Tablet & Dark Mode

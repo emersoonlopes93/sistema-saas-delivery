@@ -156,6 +156,8 @@ export interface StoreDraft {
   phone: string;
   document: string;
   address: AddressDraft;
+  minOrderAmount?: number;
+  defaultPrepTimeMinutes?: number;
 }
 
 export function buildStorePatch(
@@ -168,7 +170,7 @@ export function buildStorePatch(
     return { ok: false, error: "O nome da unidade deve ter entre 2 e 120 caracteres." };
   }
   const phone = normalizeBrPhone(draft.phone);
-  if (!phone) {
+  if (!phone && draft.phone.trim() !== initial.phone.trim()) {
     return { ok: false, error: "Informe um telefone com DDD (10 ou 11 dígitos)." };
   }
   const doc = draft.document.trim();
@@ -187,13 +189,23 @@ export function buildStorePatch(
 
   const payload: Record<string, unknown> = { expectedUpdatedAt };
   let changed = false;
+  const settings: Record<string, number> = {};
+  if (draft.minOrderAmount !== initial.minOrderAmount && draft.minOrderAmount !== undefined) {
+    if (!Number.isFinite(draft.minOrderAmount) || draft.minOrderAmount < 0 || draft.minOrderAmount > 1000000 || Math.abs(draft.minOrderAmount * 100 - Math.round(draft.minOrderAmount * 100)) > 1e-7) return { ok: false, error: "Pedido mínimo inválido." };
+    settings.minOrderAmount = draft.minOrderAmount;
+  }
+  if (draft.defaultPrepTimeMinutes !== initial.defaultPrepTimeMinutes && draft.defaultPrepTimeMinutes !== undefined) {
+    if (!Number.isInteger(draft.defaultPrepTimeMinutes) || draft.defaultPrepTimeMinutes < 1 || draft.defaultPrepTimeMinutes > 1440) return { ok: false, error: "Tempo de preparo deve ser entre 1 e 1440 minutos." };
+    settings.defaultPrepTimeMinutes = draft.defaultPrepTimeMinutes;
+  }
+  if (Object.keys(settings).length) { payload.settings = settings; changed = true; }
 
   if (name !== initial.name.trim()) {
     payload.name = name;
     changed = true;
   }
   const initPhone = normalizeBrPhone(initial.phone);
-  if (phone !== initPhone) {
+  if (phone && phone !== initPhone) {
     payload.phone = phone;
     changed = true;
   }

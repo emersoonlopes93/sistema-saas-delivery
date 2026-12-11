@@ -542,6 +542,7 @@ export function PizzaEditorScreen() {
 
   // Initialize form once per (tenant, store, id)
   useEffect(() => {
+    if (busy) return;
     const key = `${scope?.tenantId ?? ""}:${scope?.storeId ?? ""}:${persistedId ?? "new"}`;
     if (hydratedKeyRef.current === key) return;
 
@@ -566,6 +567,7 @@ export function PizzaEditorScreen() {
     detailQ.data,
     categoryId,
     applyDetailToForm,
+    busy,
   ]);
 
   const allFlavors = flavorsQ.data?.items ?? [];
@@ -655,6 +657,8 @@ export function PizzaEditorScreen() {
       );
       setStatus(res.status);
       setNotice(publishNow ? "Pizza publicada com sucesso." : "Rascunho salvo.");
+      // Refresh the editor's revision before navigating to the saved item.
+      await queries.invalidateQueries({ queryKey: [scope?.tenantId, scope?.storeId, "pizza-detail", `/catalog/pizzas/${id}`] });
       void queries.invalidateQueries();
       if (!routeId && id) {
         navigate(`../${id}`, { replace: true });

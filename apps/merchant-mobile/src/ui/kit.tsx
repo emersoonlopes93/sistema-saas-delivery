@@ -147,7 +147,7 @@ export function EmptyState({
 export function useApiMutation<TBody = unknown, TResult = unknown>(
   path: string | ((b: TBody) => string),
   method = "PATCH",
-  opts: { headers?: (b: TBody) => Record<string, string>; timeoutMs?: number } = {},
+  opts: { headers?: (b: TBody) => Record<string, string>; payload?: (b: TBody) => unknown; timeoutMs?: number } = {},
 ) {
   const { scope } = useSession();
   return useMutation<TResult, Error, TBody>({
@@ -159,7 +159,7 @@ export function useApiMutation<TBody = unknown, TResult = unknown>(
         typeof path === "function" ? path(body) : path,
         {
           method,
-          body,
+          body: opts.payload ? opts.payload(body) : body,
           headers: opts.headers?.(body),
           timeoutMs: opts.timeoutMs,
         },

@@ -349,6 +349,7 @@ export function ComboEditorScreen() {
 
   // Hydrate once per (tenantId, storeId, persistedId) so silent revalidation never clobbers edits
   useEffect(() => {
+    if (busy) return;
     const key = `${scope?.tenantId ?? ""}:${scope?.storeId ?? ""}:${persistedId ?? "new"}`;
     if (hydratedKeyRef.current === key) return;
 
@@ -375,6 +376,7 @@ export function ComboEditorScreen() {
     productLabelsQ.data,
     categoryId,
     applyDetailToForm,
+    busy,
   ]);
 
   const simpleProducts = useMemo(
@@ -532,6 +534,8 @@ export function ComboEditorScreen() {
         setTab("publish");
       }
 
+      // Do not open the editor from an older cached draft after publication.
+      await queries.invalidateQueries({ queryKey: [scope?.tenantId, scope?.storeId, "combo-detail", `/catalog/combos/${id}`] });
       void queries.invalidateQueries();
       if (!routeId && id) {
         navigate(`../${id}`, { replace: true });
