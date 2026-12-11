@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **11/12/2026 — MVP-18A (Estoque Inicial e Gestão de Insumos):** implementado na branch isolada `feat/mvp18a-inventory-opening-foundation` (migration `#64` validada em PostgreSQL 17.11 descartável; código/build/testes locais verdes; sem merge, migration remota ou deploy). [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
+
 > **10/12/2026 — MVP-21A DEV:** migrations 61–63 aplicadas; registro e worker FCM ativos e testes físicos disponíveis aprovados; App Links publicados e recuperação de senha 7/7 relatada aprovada. Isolamento físico entre unidades permanece pré-piloto, por indisponibilidade de segundo contexto. [Evidências](MVP21A_ENCERRAMENTO_DEV.md).
 
 > **Direção Mobile First:** MVP-21A fundação/homologação; MVP-21B redesign e catálogo; MVP-14B Bluetooth ESC/POS Android; MVP-21C PDV, caixa e configurações. Autonomia por celular é requisito para lançamento dos seis primeiros lojistas; etapas futuras ainda não implementadas.

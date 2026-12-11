@@ -1356,6 +1356,15 @@ export class FinanceService {
         const inventoryPurchasesExcludedCents = Number(exp.inventoryPurchasesCents ?? 0);
         const eligibleOrdersCount = Number(ord.eligibleOrdersCount ?? 0);
         const knownFinancialCount = Number(ord.knownFinancialOrdersCount ?? 0);
+        const costedOrdersCount =
+          rpcDre.cmvCostedOrdersCount !== undefined
+            ? Number(rpcDre.cmvCostedOrdersCount)
+            : eligibleOrdersCount;
+        const uncostedOrdersCount = Math.max(0, eligibleOrdersCount - costedOrdersCount);
+        const cmvCoveragePercent =
+          eligibleOrdersCount > 0
+            ? Math.round((costedOrdersCount / eligibleOrdersCount) * 10000) / 100
+            : 100;
         const grossProfitCents = netRevenueCents - cmvCents;
         const contributionMarginCents =
           grossProfitCents +
@@ -1406,11 +1415,11 @@ export class FinanceService {
           },
           cmvCoverage: {
             eligibleOrdersCount,
-            costedOrdersCount: eligibleOrdersCount,
-            uncostedOrdersCount: 0,
+            costedOrdersCount,
+            uncostedOrdersCount,
             uncostedRevenueCents: 0,
-            coveragePercent: 100,
-            isPartial: false,
+            coveragePercent: cmvCoveragePercent,
+            isPartial: uncostedOrdersCount > 0,
           },
           operatingExpensesByCategory: (Array.isArray(exp.categories) ? exp.categories : [])
             .filter((c: any) => c.dreGroup !== 'inventory_purchase')
@@ -1586,13 +1595,15 @@ export class FinanceService {
       const canceledIdSet = new Set(canceledOrderIds);
       const { data: canceledCons } = await this.db
         .from('order_inventory_consumptions')
-        .select('order_id, total_cost_cents')
+        .select('order_id, total_cost_cents, cost_coverage')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('status', 'consumed')
         .in('order_id', canceledOrderIds);
       for (const c of canceledCons ?? []) {
-        if (c.order_id && canceledIdSet.has(c.order_id)) {
+        const cov = (c as any).cost_coverage as string | undefined;
+        const complete = !cov || cov === 'legacy' || cov === 'complete';
+        if (complete && c.order_id && canceledIdSet.has(c.order_id)) {
           unrecoverableCancelledCmvCents += Number(c.total_cost_cents ?? 0);
         }
       }
@@ -1608,7 +1619,7 @@ export class FinanceService {
       const eligibleIds = eligibleOrders.map((o) => o.id);
       const { data: consumptions, error: consError } = await this.db
         .from('order_inventory_consumptions')
-        .select('order_id, status, total_cost_cents')
+        .select('order_id, status, total_cost_cents, cost_coverage')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('status', 'consumed')
@@ -1620,7 +1631,10 @@ export class FinanceService {
 
       const costByOrder = new Map<string, number>();
       for (const c of consumptions ?? []) {
-        costByOrder.set(c.order_id, Number(c.total_cost_cents ?? 0));
+        const cov = (c as any).cost_coverage as string | undefined;
+        if (!cov || cov === 'legacy' || cov === 'complete') {
+          costByOrder.set(c.order_id, Number(c.total_cost_cents ?? 0));
+        }
       }
 
       for (const order of eligibleOrders) {

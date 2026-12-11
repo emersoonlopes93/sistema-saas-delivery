@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **11/12/2026 — MVP-18A (Estoque Inicial e Gestão de Insumos) implementado em branch isolada (`feat/mvp18a-inventory-opening-foundation`):** cadastro atômico, apresentações de compra, abertura única por loja, valorização por loja, inventário físico com concorrência e compatibilidade com CMV/DRE. Migration `#64` validada em PostgreSQL 17.11 descartável; sem merge, migration remota ou deploy. [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
+
 > **10/12/2026 — MVP-21A no DEV concluído:** registro, worker FCM, App Links e recuperação PKCE foram homologados no escopo relatado pelo proprietário. Isolamento físico em outra unidade permanece pré-piloto; exceções de DAC e logs são exclusivamente DEV. MVP-21B pode ser iniciado sem considerar o produto liberado comercialmente. [Evidências](MVP21A_ENCERRAMENTO_DEV.md).
 
 > **Direcionamento Mobile First aprovado:** os seis primeiros lojistas operarão apenas pelo celular. A autonomia mobile será requisito para lançamento comercial. Sequência planejada: MVP-21A, fundação Android e homologação; MVP-21B, redesign profissional, navegação e catálogo completo mobile; MVP-14B, impressão Bluetooth ESC/POS Android; MVP-21C, PDV, caixa, configurações e autonomia operacional. Esses incrementos futuros não estão implementados por esta correção de segurança; os demais módulos e o roadmap permanecem vigentes.

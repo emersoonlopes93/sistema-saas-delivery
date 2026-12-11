@@ -254,3 +254,110 @@ test('EntitlementsGuard enforces catalog dependency for inventory module', async
   assert.equal(await makeGuard(['inventory', 'catalog']).canActivate(ctx), true);
 });
 
+test('InventoryService.recordMovement includes minQty in requestHash for idempotency', async () => {
+  const hashes: string[] = [];
+  const supabase = createSupabaseMock({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { id: 'ing-1', unit: 'kg', active: true },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    }),
+    rpc: async (_fn, args) => {
+      hashes.push(args.p_request_hash);
+      return { data: { movementId: 'mov-1', balanceAfterMilli: 1_000_000 }, error: null };
+    },
+  });
+
+  const service = new InventoryService(supabase);
+  await service.recordMovement('t-1', 's-1', 'u-1', {
+    ingredientId: '11111111-1111-4111-8111-111111111111',
+    movementType: 'entry',
+    quantity: 1,
+    minQty: 2,
+    idempotencyKey: '33333333-3333-4333-8333-333333333333',
+  });
+  await service.recordMovement('t-1', 's-1', 'u-1', {
+    ingredientId: '11111111-1111-4111-8111-111111111111',
+    movementType: 'entry',
+    quantity: 1,
+    minQty: 5,
+    idempotencyKey: '33333333-3333-4333-8333-333333333333',
+  });
+
+  assert.notEqual(hashes[0], hashes[1]);
+});
+
+test('InventoryService.openStock sends canonical milli and maps opening_already_exists to ConflictException', async () => {
+  let calledArgs: any = null;
+  let shouldConflict = false;
+  const supabase = createSupabaseMock({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { id: 'ing-1', unit: 'kg', active: true },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    }),
+    rpc: async (fn, args) => {
+      assert.equal(fn, 'open_inventory_stock');
+      calledArgs = args;
+      if (shouldConflict) {
+        return { data: null, error: { message: 'opening_already_exists' } };
+      }
+      return { data: { movementId: 'mov-open', balanceAfterMilli: 6_500_000 }, error: null };
+    },
+  });
+
+  const service = new InventoryService(supabase);
+  await service.openStock('t-1', 's-1', 'ing-1', 'u-1', {
+    quantity: 6.5,
+    costKnown: true,
+    totalCostCents: 7800,
+    idempotencyKey: '44444444-4444-4444-8444-444444444444',
+  });
+  assert.equal(calledArgs.p_qty_milli, 6_500_000);
+  assert.equal(calledArgs.p_total_cost_cents, 7800);
+  assert.equal(calledArgs.p_cost_known, true);
+
+  shouldConflict = true;
+  await assert.rejects(
+    () =>
+      service.openStock('t-1', 's-1', 'ing-1', 'u-1', {
+        quantity: 6.5,
+        costKnown: true,
+        totalCostCents: 7800,
+        idempotencyKey: '55555555-5555-4555-8555-555555555555',
+      }),
+    ConflictException,
+  );
+});
+
+test('InventoryService.closeCountSession maps count_conflict to ConflictException', async () => {
+  const supabase = createSupabaseMock({
+    rpc: async () => ({
+      data: null,
+      error: { message: 'count_conflict:ing-1' },
+    }),
+  });
+  const service = new InventoryService(supabase);
+  await assert.rejects(
+    () =>
+      service.closeCountSession('t-1', 's-1', 'sess-1', 'u-1', {
+        idempotencyKey: '66666666-6666-4666-8666-666666666666',
+      }),
+    ConflictException,
+  );
+});
+

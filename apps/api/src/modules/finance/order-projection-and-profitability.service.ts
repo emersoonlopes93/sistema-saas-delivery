@@ -228,7 +228,7 @@ export class OrderProjectionAndProfitabilityService {
         const [cRes, chRes, epRes] = await Promise.all([
           this.db
             .from('order_inventory_consumptions')
-            .select('order_id,status,total_cost_cents,unrecoverable_on_cancel,cancel_stage')
+            .select('order_id,status,total_cost_cents,cost_coverage,unrecoverable_on_cancel,cancel_stage')
             .eq('tenant_id', tenantId)
             .eq('store_id', storeId)
             .in('order_id', batchIds),
@@ -454,7 +454,10 @@ export class OrderProjectionAndProfitabilityService {
               ? effectiveGrossSaleCents
               : null;
 
-        const cmvKnown = Boolean(cmvRow && cmvRow.status === 'consumed');
+        const cov = cmvRow?.cost_coverage as string | undefined;
+        const cmvHasCompleteCost = !cov || cov === 'legacy' || cov === 'complete';
+        const cmvIsPartial = cov === 'partial';
+        const cmvKnown = Boolean(cmvRow && cmvRow.status === 'consumed' && cmvHasCompleteCost);
         const historicalCmvCents = cmvKnown ? Number(cmvRow.total_cost_cents ?? 0) : null;
         const unrecoverableCancelledCmvCents =
           order.operational_status === 'canceled' && cmvKnown
@@ -470,7 +473,11 @@ export class OrderProjectionAndProfitabilityService {
                 ? 'partial'
                 : 'known';
 
-        const cmvState: MoneyKnowledgeState = cmvKnown ? 'known' : 'unavailable';
+        const cmvState: MoneyKnowledgeState = cmvKnown
+          ? 'known'
+          : cmvRow && cmvRow.status === 'consumed' && cmvIsPartial
+            ? 'partial'
+            : 'unavailable';
 
         const netForCalc = calculatedReceivableCents ?? estimatedReceivableCents;
         const prof = computeOrderProfitabilitySnapshot({
