@@ -358,7 +358,6 @@ export default function InventoryPage() {
       return;
     }
     const seq = ++requestSeqRef.current;
-    setLoading(true);
     setError('');
     try {
       const [ov, ingRes, movRes, recRes, cntRes] = await Promise.all([
@@ -784,6 +783,7 @@ export default function InventoryPage() {
         }),
       });
       await openCountSessionDetail(activeCountSession.id);
+      setFeedback('Contagem do item salva.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao salvar contagem do item.');
     }
@@ -1812,53 +1812,58 @@ export default function InventoryPage() {
                       </Button>
                     </div>
                     {ingPresDrafts.map((p, idx) => (
-                      <div key={idx} className="grid grid-cols-12 gap-2">
-                        <Input
-                          className="col-span-5"
-                          placeholder="Ex.: Balde 10 kg"
-                          value={p.name}
-                          onChange={(e) =>
-                            setIngPresDrafts((prev) =>
-                              prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
-                            )
-                          }
-                        />
-                        <Input
-                          className="col-span-3"
-                          placeholder="Qtd"
-                          value={p.contentAmount}
-                          onChange={(e) =>
-                            setIngPresDrafts((prev) =>
-                              prev.map((row, i) =>
-                                i === idx ? { ...row, contentAmount: e.target.value } : row,
-                              ),
-                            )
-                          }
-                        />
-                        <select
-                          className="col-span-3 rounded-lg border border-border bg-card px-2 py-2 text-sm"
-                          value={p.contentUnit}
-                          onChange={(e) =>
-                            setIngPresDrafts((prev) =>
-                              prev.map((row, i) =>
-                                i === idx ? { ...row, contentUnit: e.target.value as InventoryUnit } : row,
-                              ),
-                            )
-                          }
-                        >
-                          {COMPATIBLE_UNITS[getInventoryUnitFamily(ingUnit)].map((u) => (
-                            <option key={u} value={u}>
-                              {u === 'unit' ? 'un' : u}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => setIngPresDrafts((prev) => prev.filter((_, i) => i !== idx))}
-                          className="col-span-1 flex items-center justify-center text-muted-foreground hover:text-destructive"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                      <div key={idx} className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <div className="min-w-0 flex-1">
+                          <Input
+                            placeholder="Ex.: Balde 10 kg"
+                            value={p.name}
+                            onChange={(e) =>
+                              setIngPresDrafts((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                              )
+                            }
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="w-24">
+                            <Input
+                              placeholder="Qtd"
+                              value={p.contentAmount}
+                              onChange={(e) =>
+                                setIngPresDrafts((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, contentAmount: e.target.value } : row,
+                                  ),
+                                )
+                              }
+                            />
+                          </div>
+                          <select
+                            className="rounded-lg border border-border bg-card px-2 py-2 text-sm"
+                            value={p.contentUnit}
+                            onChange={(e) =>
+                              setIngPresDrafts((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx ? { ...row, contentUnit: e.target.value as InventoryUnit } : row,
+                                ),
+                              )
+                            }
+                          >
+                            {COMPATIBLE_UNITS[getInventoryUnitFamily(ingUnit)].map((u) => (
+                              <option key={u} value={u}>
+                                {u === 'unit' ? 'un' : u}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => setIngPresDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive"
+                            aria-label="Remover apresentação"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

@@ -41,8 +41,8 @@ function fixtureTenant(db, { tenant, stores, actor, slug }) {
     ${stores.map((s, i) => `INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES(${q(s)},${q(tenant)},${q('Loja ' + i)},${q(slug + '-' + i)},'active');`).join('\n')}`);
 }
 
-function fixtureCatalog(db, { tenant, stores, category, product, variant }) {
-  sql(db, `INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES(${q(category)},${q(tenant)},'Cat','cat',true);
+function fixtureCatalog(db, { tenant, stores, category, product, variant, slug = 'cat' }) {
+  sql(db, `INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES(${q(category)},${q(tenant)},'Cat',${q(slug)},true);
     INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES(${q(product)},${q(tenant)},${q(category)},'Produto','active');
     INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(variant)},${q(tenant)},${q(product)},'Única',2500,true);
     ${stores.map((s) => `INSERT INTO public.catalog_store_variants(tenant_id,store_id,product_id,variant_id,available) VALUES(${q(tenant)},${q(s)},${q(product)},${q(variant)},true) ON CONFLICT(tenant_id,store_id,variant_id) DO UPDATE SET available=true;
@@ -414,6 +414,36 @@ async function main() {
     consume(S2, o4.id);
     ok(bal(S2, FL).split('|')[0], '-99000', 'consumo operacional pode negativar quando o bloqueio está desligado');
     ok(bal(S2, FL).split('|').slice(1, 3).join('|'), '0|0.000000');
+    // 5.1 regularização de saldo negativo existente (inventário/entrada)
+    json(db, move(S2, FL, 'entry', 199000, 200));
+    ok(bal(S2, FL).split('|').slice(0, 3).join('|'), '100000|100000|100.502513', 'entrada sobre negativo valoriza apenas a sobra positiva');
+    // 5.2 cenário obrigatório: 10 kg R$120 -> consumo 2 kg -> entrada 5 kg R$100 -> cancelamento -> 15 kg e R$220
+    const REV = mk('Reversão exata', 'kg');
+    const revCat = { category: randomUUID(), product: randomUUID(), variant: randomUUID(), recipe: randomUUID(), slug: 'cat-rev' };
+    fixtureCatalog(db, { tenant: T, stores: [S1], ...revCat });
+    sql(db, `INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(revCat.recipe)},${q(T)},'variant',${q(revCat.variant)});
+      INSERT INTO public.inventory_recipe_items(tenant_id,recipe_id,ingredient_id,quantity_milli,unit) VALUES(${q(T)},${q(revCat.recipe)},${q(REV)},2000000,'g');`);
+    json(db, open(S1, REV, { qty: 10000000, known: true, total: 12000 }));
+    const revOrder = publicOrder(db, { tenant: T, store: S1, ...revCat });
+    consume(S1, revOrder.id);
+    ok(bal(S1, REV).split('|').slice(0, 3).join('|'), '8000000|8000000|9600.000000', 'consumo de 2 kg (R$ 24)');
+    json(db, move(S1, REV, 'entry', 5000000, 10000));
+    ok(bal(S1, REV).split('|').slice(0, 3).join('|'), '13000000|13000000|19600.000000', 'entrada de 5 kg (R$ 100) -> 13 kg / R$ 196');
+    reverse(S1, revOrder.id);
+    ok(bal(S1, REV).split('|').slice(0, 3).join('|'), '15000000|15000000|22000.000000', 'reversão usa snapshot original (R$ 24) -> 15 kg / R$ 220');
+    // cancelamento pós-preparo: não reverte consumo
+    const postPrepOrder = publicOrder(db, { tenant: T, store: S1, ...revCat });
+    sql(db, `SELECT public.transition_order_status(${q(T)},${q(S1)},${q(postPrepOrder.id)},'pending','accepted',${q(A)},NULL)`);
+    sql(db, `SELECT public.transition_order_status(${q(T)},${q(S1)},${q(postPrepOrder.id)},'accepted','preparing',${q(A)},NULL)`);
+    fails(db, `SELECT public.transition_order_status(${q(T)},${q(S1)},${q(postPrepOrder.id)},'preparing','canceled',${q(A)},'pós preparo')`, 'invalid_order_transition');
+    ok(bal(S1, REV).split('|')[0], '13000000', 'consumo pós-preparo preservado');
+    // 5.4 idempotência de movimento anterior à migration (sem minQtyMilli no hash)
+    const legacyMovKey = randomUUID();
+    const legacyMovHash = hash('legacy-mov-hash');
+    sql(db, `INSERT INTO public.inventory_movements(tenant_id,store_id,ingredient_id,movement_type,qty_delta_milli,balance_after_milli,qty_before_milli,idempotency_key,request_hash,source)
+      VALUES(${q(T)},${q(S1)},${q(REV)},'entry',1000000,14000000,13000000,${q(legacyMovKey)},${q(legacyMovHash)},'manual')`);
+    ok(json(db, move(S1, REV, 'entry', 1000000, null, legacyMovKey, legacyMovHash)).replayed, true, 'pre-migration movement replays on exact hash');
+    fails(db, move(S1, REV, 'entry', 1000000, null, legacyMovKey, hash('new-hash-with-minqty')), 'idempotency_key_reused');
     ok(financeCount(), financeBefore, 'orders/inventory produced no manual financial rows');
 
     // ---- RLS / ACL / segurança

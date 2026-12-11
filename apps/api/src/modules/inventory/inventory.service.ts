@@ -859,7 +859,7 @@ export class InventoryService {
     let dbQuery = this.db
       .from('inventory_movements')
       .select(
-        'id, ingredient_id, movement_type, qty_delta_milli, qty_before_milli, balance_after_milli, unit_cost_cents, total_cost_cents, cost_status, value_delta_cents, value_after_cents, known_qty_after_milli, covered_qty_milli, presentation_id, presentation_qty, count_session_id, source, reason, order_id, actor_user_id, created_at, inventory_ingredients!inner(name, unit)',
+        'id, ingredient_id, movement_type, qty_delta_milli, qty_before_milli, balance_after_milli, unit_cost_cents, total_cost_cents, cost_status, value_delta_cents, value_after_cents, known_qty_after_milli, covered_qty_milli, presentation_id, presentation_qty, count_session_id, source, reason, order_id, actor_user_id, created_at, inventory_ingredients!inventory_movements_ingredient_id_fkey!inner(name, unit)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
