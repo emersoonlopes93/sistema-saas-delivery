@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { buildStoreBasePath, resolveBrandingVersionParam } from '@/lib/pwa-branding';
 import { fetchInitialMenuSSR, fetchStoreIdentitySSR } from '@/lib/storefront-ssr';
 import Menu from './storefront';
 
@@ -21,16 +22,17 @@ export async function generateMetadata({
       ? `Confira o cardápio digital de ${displayName} e faça seu pedido online.`
       : 'Escolha seus produtos e monte seu carrinho.');
 
-  const canonicalPath = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
-  const versionParam = branding.updatedAt ? `?v=${encodeURIComponent(branding.updatedAt)}` : '';
+  const canonicalPath = buildStoreBasePath(tenantSlug, storeSlug);
+  const versionParam = resolvedFromApi ? resolveBrandingVersionParam(branding) : '';
   const icon192 = `${canonicalPath}/pwa-icon/192${versionParam}`;
+  const icon512 = `${canonicalPath}/pwa-icon/512${versionParam}`;
   const iconApple = `${canonicalPath}/pwa-icon/apple${versionParam}`;
   const ogImage = branding.shareImageUrl || branding.coverUrl || branding.logoUrl || undefined;
 
   return {
     title,
     description,
-    manifest: `${canonicalPath}/manifest.webmanifest`,
+    manifest: `${canonicalPath}/manifest.webmanifest${versionParam}`,
     alternates: {
       canonical: canonicalPath,
     },
@@ -40,8 +42,11 @@ export async function generateMetadata({
       title: displayName.slice(0, 12),
     },
     icons: {
-      icon: [{ url: icon192, sizes: '192x192', type: branding.appIconMime || 'image/png' }],
-      apple: [{ url: iconApple, sizes: '180x180', type: branding.appIconMime || 'image/png' }],
+      icon: [
+        { url: icon192, sizes: '192x192', type: 'image/png' },
+        { url: icon512, sizes: '512x512', type: 'image/png' },
+      ],
+      apple: [{ url: iconApple, sizes: '180x180', type: 'image/png' }],
     },
     openGraph: {
       title,
