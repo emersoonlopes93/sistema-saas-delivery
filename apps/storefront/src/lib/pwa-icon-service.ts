@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import {
   isAuthorizedBrandingAssetUrl,
   resolveBrandingIconCandidates,
+  UUID_RE,
   type PwaIconKind,
 } from './pwa-branding';
 import { fetchStoreIdentitySSR, isValidStorefrontSlug } from './storefront-ssr';
@@ -154,13 +155,18 @@ export async function resolvePwaIconPayload(params: {
   const hasVersionParam = new URL(requestUrl).searchParams.has('v');
   const iconKind = kind as PwaIconKind;
   const { identity, resolvedFromApi } = await fetchStoreIdentitySSR(tenantSlug, storeSlug);
-  const candidates = resolvedFromApi ? resolveBrandingIconCandidates(identity.branding, iconKind) : [];
+  const hasVerifiedIdentity =
+    resolvedFromApi &&
+    UUID_RE.test(identity.store.id || '') &&
+    (!identity.store.tenantSlug || identity.store.tenantSlug === tenantSlug) &&
+    (!identity.store.slug || identity.store.slug === storeSlug);
+
+  const candidates = hasVerifiedIdentity ? resolveBrandingIconCandidates(identity.branding, iconKind) : [];
 
   for (const candidate of candidates) {
     if (
       !isAuthorizedBrandingAssetUrl(candidate.url, {
-        expectedStoreId: identity.store.id || undefined,
-        trustedFromApi: resolvedFromApi,
+        expectedStoreId: identity.store.id,
       })
     ) {
       continue;
@@ -209,7 +215,7 @@ export async function resolvePwaIconPayload(params: {
 
   const iconsDir = publicIconsDir ?? join(process.cwd(), 'public', 'icons');
   const bytes = await readFile(join(iconsDir, fallbackFile));
-  const isGenuineNoCustomIcon = resolvedFromApi && candidates.length === 0;
+  const isGenuineNoCustomIcon = hasVerifiedIdentity && candidates.length === 0;
   return {
     ok: true,
     status: 200,

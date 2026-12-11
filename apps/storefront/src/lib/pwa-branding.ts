@@ -3,8 +3,10 @@ import type { StoreBrandingPublic } from '@saas/contracts';
 
 export type PwaIconKind = '192' | '512' | 'maskable' | 'apple';
 
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const BRANDING_STORAGE_PATH_RE =
-  /^\/storage\/v1\/object\/public\/store-branding\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/(logo|app_icon|pwa)\/[a-zA-Z0-9._-]+$/i;
+  /^\/storage\/v1\/object\/public\/store-branding\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/(logo|app_icon|pwa)\/([a-zA-Z0-9._-]+)$/i;
 
 export function isPrivateOrLoopbackHost(hostname: string): boolean {
   const clean = hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -23,26 +25,28 @@ export function isPrivateOrLoopbackHost(hostname: string): boolean {
 
 export function resolveAllowedStorageOrigins(env: NodeJS.ProcessEnv = process.env): Set<string> {
   const origins = new Set<string>();
-  for (const raw of [
-    env.NEXT_PUBLIC_SUPABASE_URL,
-    env.SUPABASE_URL,
-    env.STOREFRONT_BRANDING_STORAGE_ORIGIN,
-  ]) {
+  const addOrigin = (raw: string | undefined) => {
     const trimmed = raw?.trim();
-    if (!trimmed) continue;
+    if (!trimmed) return;
     try {
       origins.add(new URL(trimmed).origin);
     } catch {
       // Ignore invalid URL
     }
+  };
+
+  addOrigin(env.NEXT_PUBLIC_SUPABASE_URL);
+
+  const extraOrigins = env.STOREFRONT_BRANDING_STORAGE_ORIGIN?.trim();
+  if (extraOrigins) {
+    for (const entry of extraOrigins.split(',')) {
+      addOrigin(entry);
+    }
   }
+
   const apiBase = env.STOREFRONT_INTERNAL_API_URL?.trim() || env.NEXT_PUBLIC_API_URL?.trim();
   if (env.NODE_ENV !== 'production' && apiBase) {
-    try {
-      origins.add(new URL(apiBase).origin);
-    } catch {
-      // Ignore invalid dev origin
-    }
+    addOrigin(apiBase);
   }
   return origins;
 }
@@ -50,36 +54,37 @@ export function resolveAllowedStorageOrigins(env: NodeJS.ProcessEnv = process.en
 export function isAuthorizedBrandingAssetUrl(
   urlStr: string,
   options: {
-    expectedStoreId?: string;
-    trustedFromApi?: boolean;
+    expectedStoreId: string;
     nodeEnv?: string;
     allowedOrigins?: Set<string>;
-  } = {},
+  },
 ): boolean {
   try {
+    if (!UUID_RE.test(options.expectedStoreId)) return false;
+
     const u = new URL(urlStr);
     if (u.username || u.password) return false;
+
     const isProd = (options.nodeEnv ?? process.env.NODE_ENV) === 'production';
     if (isProd && u.protocol !== 'https:') return false;
     if (!['http:', 'https:'].includes(u.protocol)) return false;
     if (isProd && isPrivateOrLoopbackHost(u.hostname)) return false;
 
-    if (!BRANDING_STORAGE_PATH_RE.test(u.pathname)) {
-      return false;
-    }
-
-    if (options.expectedStoreId && !u.pathname.includes(`/${options.expectedStoreId}/`)) {
-      return false;
-    }
-
     const allowedOrigins = options.allowedOrigins ?? resolveAllowedStorageOrigins();
-    if (allowedOrigins.has(u.origin)) {
-      return true;
+    if (allowedOrigins.size === 0 || !allowedOrigins.has(u.origin)) {
+      return false;
     }
 
-    // URLs returned directly by the trusted Storefront SSR API may originate from
-    // self-hosted Supabase Storage when NEXT_PUBLIC_SUPABASE_URL is unset or differs.
-    return Boolean(options.trustedFromApi);
+    const match = BRANDING_STORAGE_PATH_RE.exec(u.pathname);
+    if (!match) return false;
+
+    // Exact match on the store segment (group 2), never substring or tenant segment
+    const storeSegment = match[2];
+    if (!storeSegment || storeSegment.toLowerCase() !== options.expectedStoreId.toLowerCase()) {
+      return false;
+    }
+
+    return true;
   } catch {
     return false;
   }

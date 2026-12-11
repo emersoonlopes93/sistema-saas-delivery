@@ -1,6 +1,17 @@
 import { DEFAULT_STORE_BRANDING_COLORS, type StorePublicIdentityResponse } from '@saas/contracts';
+import { UUID_RE } from './pwa-branding';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+function slugsMatch(
+  store: { tenantSlug?: string | null; slug?: string | null } | undefined,
+  expectedTenantSlug: string,
+  expectedStoreSlug: string,
+): boolean {
+  if (store?.tenantSlug && store.tenantSlug !== expectedTenantSlug) return false;
+  if (store?.slug && store.slug !== expectedStoreSlug) return false;
+  return true;
+}
 
 export function isValidStorefrontSlug(slug: string): boolean {
   return slug.length > 0 && slug.length <= 120 && SLUG.test(slug);
@@ -64,7 +75,12 @@ export async function fetchStoreIdentitySSR(
     );
     if (res.ok) {
       const json = (await res.json()) as StorePublicIdentityResponse;
-      if (json?.store?.name && json?.branding?.displayName) {
+      if (
+        json?.store?.name &&
+        UUID_RE.test(String(json.store.id || '')) &&
+        json?.branding?.displayName &&
+        slugsMatch(json.store, tenantSlug, storeSlug)
+      ) {
         return { identity: json, resolvedFromApi: true };
       }
     }
@@ -79,9 +95,13 @@ export async function fetchStoreIdentitySSR(
       { signal: AbortSignal.timeout(2500), cache: 'no-store' },
     );
     if (res.ok) {
-      const json = (await res.json()) as { store?: { name?: string; businessName?: string }; branding?: StorePublicIdentityResponse['branding'] };
-      if (json?.store?.name) {
+      const json = (await res.json()) as {
+        store?: { id?: string; name?: string; slug?: string; businessName?: string; tenantSlug?: string };
+        branding?: StorePublicIdentityResponse['branding'];
+      };
+      if (json?.store?.name && slugsMatch(json.store, tenantSlug, storeSlug)) {
         const fallback = buildFallbackIdentity(tenantSlug, storeSlug);
+        fallback.store.id = UUID_RE.test(String(json.store.id || '')) ? String(json.store.id) : '';
         fallback.store.name = json.store.name;
         fallback.store.businessName = json.store.businessName || json.store.name;
         fallback.branding.displayName = json.branding?.displayName || json.store.name;

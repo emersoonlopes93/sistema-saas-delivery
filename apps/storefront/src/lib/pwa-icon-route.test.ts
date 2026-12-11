@@ -297,7 +297,13 @@ test('PWA manifest and pwa-icon routes serve distinct store-specific PNGs, fallb
     });
     assert.equal(resA2.ok, true);
     if (!resA2.ok) throw new Error('expected ok');
-    assert.notEqual(sha256(Buffer.from(resA2.bytes)), hashesA['192'], 'Updated branding must return new icon bytes');
+    const bufA2 = Buffer.from(resA2.bytes);
+    assert.equal(bufA2.readUInt32BE(16), 192);
+    assert.equal(bufA2.readUInt32BE(20), 192);
+    assert.notEqual(sha256(bufA2), hashesA['192'], 'Updated branding must return new icon bytes');
+
+    // Legitimate absence of branding -> must-revalidate (not no-store)
+    assert.equal(resC.headers['Cache-Control'], 'public, max-age=0, must-revalidate');
   } finally {
     process.chdir(prevCwd);
     if (prevApiUrl === undefined) delete process.env.NEXT_PUBLIC_API_URL;
@@ -306,6 +312,209 @@ test('PWA manifest and pwa-icon routes serve distinct store-specific PNGs, fallb
     else process.env.STOREFRONT_INTERNAL_API_URL = prevInternalUrl;
     if (prevSupabaseUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     else process.env.NEXT_PUBLIC_SUPABASE_URL = prevSupabaseUrl;
+    server.close();
+  }
+});
+
+test('PWA icon route enforces identity, fallback chain, and no-store on transient/unverified failures', async () => {
+  const TENANT_A = '11111111-1111-4111-8111-111111111111';
+  const STORE_A = 'aaaa1111-0000-4000-8000-000000000001';
+  const STORE_OTHER = 'dddd4444-0000-4000-8000-000000000004';
+  const iconFallbackPurple = makeSolidPng(256, 256, 147, 51, 234);
+
+  let mode: 'legacy-no-id' | 'wrong-slug' | 'pregen-500-app-ok' | 'all-storage-500' | 'api-500' = 'legacy-no-id';
+  let storageRequests = 0;
+  let port = 0;
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', `http://127.0.0.1:${port}`);
+    const storageBase = `http://127.0.0.1:${port}/storage/v1/object/public/store-branding`;
+
+    if (url.pathname === '/api/public/menu/loja-alfa/matriz/branding') {
+      if (mode === 'legacy-no-id' || mode === 'api-500') {
+        res.writeHead(500);
+        res.end();
+        return;
+      }
+      if (mode === 'wrong-slug') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            store: { id: STORE_OTHER, name: 'Outra Loja', slug: 'outra', businessName: 'Outro', tenantSlug: 'outro-tenant' },
+            branding: {
+              displayName: 'Outra Loja',
+              primaryColor: '#000000',
+              accentColor: '#000000',
+              backgroundColor: '#ffffff',
+              surfaceColor: '#ffffff',
+              textColor: '#000000',
+              logoUrl: `${storageBase}/${TENANT_A}/${STORE_OTHER}/logo/other.png`,
+              appIconUrl: null,
+              pwaIconUrls: { '192': null, '512': null, maskable: null, apple: null },
+              hasCustomBranding: true,
+              updatedAt: '2026-12-11T04:00:00.000Z',
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          store: { id: STORE_A, name: 'Alfa', slug: 'matriz', businessName: 'Alfa', tenantSlug: 'loja-alfa' },
+          branding: {
+            displayName: 'Alfa',
+            primaryColor: '#dc2626',
+            accentColor: '#991b1b',
+            backgroundColor: '#ffffff',
+            surfaceColor: '#ffffff',
+            textColor: '#111827',
+            logoUrl: `${storageBase}/${TENANT_A}/${STORE_A}/logo/logo.png`,
+            appIconUrl: `${storageBase}/${TENANT_A}/${STORE_A}/app_icon/app.png`,
+            pwaIconUrls: {
+              '192': `${storageBase}/${TENANT_A}/${STORE_A}/pwa/pregen-192.png`,
+              '512': null,
+              maskable: null,
+              apple: null,
+            },
+            hasCustomBranding: true,
+            updatedAt: '2026-12-11T04:00:00.000Z',
+          },
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === '/api/public/menu/loja-alfa/matriz') {
+      if (mode === 'legacy-no-id') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            store: { name: 'Alfa Legacy', slug: 'matriz', tenantSlug: 'loja-alfa' },
+            branding: {
+              displayName: 'Alfa Legacy',
+              logoUrl: `${storageBase}/${TENANT_A}/${STORE_A}/logo/logo.png`,
+              pwaIconUrls: { '192': `${storageBase}/${TENANT_A}/${STORE_A}/pwa/pregen-192.png` },
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(500);
+      res.end();
+      return;
+    }
+
+    if (url.pathname.startsWith('/storage/v1/object/public/store-branding/')) {
+      storageRequests += 1;
+      if (mode === 'all-storage-500' || url.pathname.includes('pregen-192.png')) {
+        res.writeHead(500);
+        res.end();
+        return;
+      }
+      if (url.pathname.includes('app.png')) {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(iconFallbackPurple);
+        return;
+      }
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  port = (server.address() as { port: number }).port;
+
+  const prevApiUrl = process.env.NEXT_PUBLIC_API_URL;
+  const prevInternalUrl = process.env.STOREFRONT_INTERNAL_API_URL;
+  const prevCwd = process.cwd();
+  process.env.NEXT_PUBLIC_API_URL = `http://127.0.0.1:${port}/api`;
+  process.env.STOREFRONT_INTERNAL_API_URL = `http://127.0.0.1:${port}/api`;
+  process.chdir(path.resolve(import.meta.dirname, '../..'));
+
+  try {
+    const publicIconsDir = path.join(process.cwd(), 'public/icons');
+    const default192 = await fs.readFile(path.join(publicIconsDir, 'icon-192.png'));
+
+    // 1. Legacy endpoint without store.id -> must NOT fetch storage, returns default with no-store
+    mode = 'legacy-no-id';
+    storageRequests = 0;
+    const legacyRes = await resolvePwaIconPayload({
+      tenantSlug: 'loja-alfa',
+      storeSlug: 'matriz',
+      kind: '192',
+      requestUrl: 'http://127.0.0.1/menu/loja-alfa/matriz/pwa-icon/192',
+      publicIconsDir,
+    });
+    assert.equal(legacyRes.ok, true);
+    if (!legacyRes.ok) throw new Error('expected ok');
+    assert.equal(storageRequests, 0, 'Must not fetch storage when store.id is missing');
+    assert.equal(legacyRes.headers['Cache-Control'], 'no-store');
+    assert.equal(sha256(Buffer.from(legacyRes.bytes)), sha256(default192));
+
+    // 2. Response belonging to another store/slug -> must NOT fetch storage, returns default with no-store
+    mode = 'wrong-slug';
+    storageRequests = 0;
+    const wrongSlugRes = await resolvePwaIconPayload({
+      tenantSlug: 'loja-alfa',
+      storeSlug: 'matriz',
+      kind: '192',
+      requestUrl: 'http://127.0.0.1/menu/loja-alfa/matriz/pwa-icon/192',
+      publicIconsDir,
+    });
+    assert.equal(wrongSlugRes.ok, true);
+    if (!wrongSlugRes.ok) throw new Error('expected ok');
+    assert.equal(storageRequests, 0, 'Must not fetch storage when slugs mismatch');
+    assert.equal(wrongSlugRes.headers['Cache-Control'], 'no-store');
+
+    // 3. Pre-generated 500 -> falls back to appIconUrl and renders 192x192 custom PNG
+    mode = 'pregen-500-app-ok';
+    const chainedRes = await resolvePwaIconPayload({
+      tenantSlug: 'loja-alfa',
+      storeSlug: 'matriz',
+      kind: '192',
+      requestUrl: 'http://127.0.0.1/menu/loja-alfa/matriz/pwa-icon/192?v=1',
+      publicIconsDir,
+    });
+    assert.equal(chainedRes.ok, true);
+    if (!chainedRes.ok) throw new Error('expected ok');
+    const chainedBuf = Buffer.from(chainedRes.bytes);
+    assert.equal(chainedBuf.readUInt32BE(16), 192);
+    assert.equal(chainedBuf.readUInt32BE(20), 192);
+    assert.notEqual(sha256(chainedBuf), sha256(default192), 'Chained fallback to appIconUrl must render custom icon');
+
+    // 4. All storage assets fail -> fallback with no-store
+    mode = 'all-storage-500';
+    const storageFailRes = await resolvePwaIconPayload({
+      tenantSlug: 'loja-alfa',
+      storeSlug: 'matriz',
+      kind: '192',
+      requestUrl: 'http://127.0.0.1/menu/loja-alfa/matriz/pwa-icon/192',
+      publicIconsDir,
+    });
+    assert.equal(storageFailRes.ok, true);
+    if (!storageFailRes.ok) throw new Error('expected ok');
+    assert.equal(storageFailRes.headers['Cache-Control'], 'no-store');
+
+    // 5. API completely unavailable -> fallback with no-store
+    mode = 'api-500';
+    const apiFailRes = await resolvePwaIconPayload({
+      tenantSlug: 'loja-alfa',
+      storeSlug: 'matriz',
+      kind: '192',
+      requestUrl: 'http://127.0.0.1/menu/loja-alfa/matriz/pwa-icon/192',
+      publicIconsDir,
+    });
+    assert.equal(apiFailRes.ok, true);
+    if (!apiFailRes.ok) throw new Error('expected ok');
+    assert.equal(apiFailRes.headers['Cache-Control'], 'no-store');
+  } finally {
+    process.chdir(prevCwd);
+    if (prevApiUrl === undefined) delete process.env.NEXT_PUBLIC_API_URL;
+    else process.env.NEXT_PUBLIC_API_URL = prevApiUrl;
+    if (prevInternalUrl === undefined) delete process.env.STOREFRONT_INTERNAL_API_URL;
+    else process.env.STOREFRONT_INTERNAL_API_URL = prevInternalUrl;
     server.close();
   }
 });
