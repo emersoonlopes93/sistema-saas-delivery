@@ -95,7 +95,7 @@ async function main() {
     psql('CREATE SCHEMA IF NOT EXISTS storage; CREATE TABLE IF NOT EXISTS storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); CREATE TABLE IF NOT EXISTS storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),bucket_id text,name text,owner uuid,created_at timestamptz DEFAULT now(),metadata jsonb); ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;');
     const migDir = path.join(root, 'supabase', 'migrations');
     const migFiles = fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort();
-    assert.equal(migFiles.length, 64);
+    assert.ok(migFiles.length >= 64, `Expected >= 64 migrations, found ${migFiles.length}`);
     for (const f of migFiles) psql(fs.readFileSync(path.join(migDir, f), 'utf8'));
 
     psql(`ALTER ROLE authenticator WITH LOGIN PASSWORD 'postgres';

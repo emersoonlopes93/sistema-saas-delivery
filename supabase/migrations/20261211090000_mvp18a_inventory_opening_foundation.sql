@@ -87,8 +87,11 @@ BEGIN
     ELSE
       IF v_out >= p_qty THEN
         v_cons := p_known;
+      ELSIF p_known = p_qty THEN
+        v_cons := v_out;
       ELSE
-        v_cons := LEAST(p_known, ROUND(p_known::numeric * v_out::numeric / p_qty::numeric)::bigint);
+        -- Pool parcial: usar FLOOR evita arredondar covered_qty para v_out e classificar custo parcial como completo
+        v_cons := LEAST(p_known, FLOOR(p_known::numeric * v_out::numeric / p_qty::numeric)::bigint);
       END IF;
       covered_qty := v_cons;
       IF v_cons = 0 THEN
@@ -792,7 +795,7 @@ BEGIN
   ELSIF p_delta < 0 THEN
     IF v_step.covered_qty = 0 THEN
       v_status := 'unknown';
-    ELSIF v_step.covered_qty < -p_delta THEN
+    ELSIF v_step.covered_qty < -p_delta OR v_bal.known_cost_qty_milli < v_bal.current_qty_milli THEN
       v_status := 'partial';
     ELSE
       v_status := 'known';
@@ -1646,7 +1649,7 @@ BEGIN
       v_item_cost_cents := NULL;
       v_unit_cost_cents := NULL;
     ELSE
-      IF v_cov_qty < v_row.total_qty_milli THEN
+      IF v_cov_qty < v_row.total_qty_milli OR v_bal.known_cost_qty_milli < v_bal.current_qty_milli THEN
         v_cost_status := 'partial';
         v_partial_items := v_partial_items + 1;
       ELSE
@@ -1815,21 +1818,26 @@ BEGIN
   SELECT pg_get_functiondef('public.get_dre_analytics(uuid,uuid,timestamptz,timestamptz,date,date)'::regprocedure) INTO body;
   body := replace(body, chr(13), '');
   original := body;
-  body := replace(body, E'  v_cmv_cents bigint := 0;\n', E'  v_cmv_cents bigint := 0;\n  v_cmv_costed_orders bigint := 0;\n');
+  body := replace(body, E'  v_cmv_cents bigint := 0;\n',
+    E'  v_cmv_cents bigint := 0;\n  v_cmv_costed_orders bigint := 0;\n  v_cmv_partial_orders bigint := 0;\n  v_cmv_uncosted_revenue_cents bigint := 0;\n  v_unrec_cmv_partial_count bigint := 0;\n  v_unrec_cmv_unknown_count bigint := 0;\n');
   body := replace(body,
     E'    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status = ''canceled''), 0)::bigint\n  INTO v_cmv_cents, v_unrec_cmv_cents\n',
-    E'    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status = ''canceled''), 0)::bigint,\n    count(*) FILTER (WHERE o.operational_status <> ''canceled'' AND o.payment_status <> ''refunded'')::bigint\n  INTO v_cmv_cents, v_unrec_cmv_cents, v_cmv_costed_orders\n');
+    E'    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status = ''canceled'' AND c.cost_coverage IN (''legacy'', ''complete'', ''partial'')), 0)::bigint,\n    count(*) FILTER (WHERE o.operational_status <> ''canceled'' AND o.payment_status <> ''refunded'' AND c.cost_coverage IN (''legacy'', ''complete''))::bigint,\n    count(*) FILTER (WHERE o.operational_status <> ''canceled'' AND o.payment_status <> ''refunded'' AND c.cost_coverage = ''partial'')::bigint,\n    count(*) FILTER (WHERE o.operational_status = ''canceled'' AND c.cost_coverage = ''partial'')::bigint,\n    count(*) FILTER (WHERE o.operational_status = ''canceled'' AND c.cost_coverage = ''unavailable'')::bigint\n  INTO v_cmv_cents, v_unrec_cmv_cents, v_cmv_costed_orders, v_cmv_partial_orders, v_unrec_cmv_partial_count, v_unrec_cmv_unknown_count\n');
   body := replace(body,
-    E'    AND c.status = ''consumed''\n    AND o.created_at >= p_start_utc',
-    E'    AND c.status = ''consumed''\n    AND c.cost_coverage IN (''legacy'', ''complete'')\n    AND o.created_at >= p_start_utc');
+    E'  SELECT\n    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status <> ''canceled'' AND o.payment_status <> ''refunded''), 0)::bigint,',
+    E'  SELECT\n    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status <> ''canceled'' AND o.payment_status <> ''refunded'' AND c.cost_coverage IN (''legacy'', ''complete'')), 0)::bigint,');
+  body := replace(body,
+    E'  SELECT COALESCE(SUM(r.amount_cents), 0)::bigint',
+    E'  SELECT COALESCE(SUM(GREATEST(0,\n    CASE\n      WHEN p.order_id IS NOT NULL AND p.financial_state = ''known'' AND p.effective_gross_sale_cents IS NOT NULL\n        THEN p.effective_gross_sale_cents\n      ELSE COALESCE(o.subtotal_cents, 0) + COALESCE(o.delivery_fee_cents, 0)\n    END\n    - CASE\n        WHEN p.order_id IS NOT NULL AND p.merchant_discounts_cents IS NOT NULL THEN p.merchant_discounts_cents\n        WHEN o.merchant_funded_discount_cents IS NOT NULL THEN o.merchant_funded_discount_cents\n        ELSE COALESCE(o.discount_cents, 0)\n      END\n  )), 0)::bigint\n  INTO v_cmv_uncosted_revenue_cents\n  FROM public.orders o\n  LEFT JOIN public.order_financial_projections p\n    ON p.tenant_id = o.tenant_id AND p.store_id = o.store_id AND p.order_id = o.id\n  LEFT JOIN public.order_inventory_consumptions c\n    ON c.tenant_id = o.tenant_id AND c.store_id = o.store_id AND c.order_id = o.id AND c.status = ''consumed''\n  WHERE o.tenant_id = p_tenant_id\n    AND o.store_id = p_store_id\n    AND o.created_at >= p_start_utc\n    AND o.created_at < p_end_utc\n    AND o.operational_status <> ''canceled''\n    AND o.payment_status <> ''refunded''\n    AND (c.id IS NULL OR c.cost_coverage NOT IN (''legacy'', ''complete''));\n\n  SELECT COALESCE(SUM(r.amount_cents), 0)::bigint');
   body := replace(body,
     E'''cmvCents'', COALESCE(v_cmv_cents, 0),',
-    E'''cmvCents'', COALESCE(v_cmv_cents, 0),\n    ''cmvCostedOrdersCount'', COALESCE(v_cmv_costed_orders, 0),');
+    E'''cmvCents'', COALESCE(v_cmv_cents, 0),\n    ''cmvCostedOrdersCount'', COALESCE(v_cmv_costed_orders, 0),\n    ''cmvPartialOrdersCount'', COALESCE(v_cmv_partial_orders, 0),\n    ''cmvUncostedRevenueCents'', COALESCE(v_cmv_uncosted_revenue_cents, 0),\n    ''unrecoverableCancelledCmvPartialCount'', COALESCE(v_unrec_cmv_partial_count, 0),\n    ''unrecoverableCancelledCmvUnknownCount'', COALESCE(v_unrec_cmv_unknown_count, 0),');
   IF body = original
      OR position('v_cmv_costed_orders bigint' IN body) = 0
-     OR position('INTO v_cmv_cents, v_unrec_cmv_cents, v_cmv_costed_orders' IN body) = 0
-     OR position('c.cost_coverage IN' IN body) = 0
-     OR position('cmvCostedOrdersCount' IN body) = 0 THEN
+     OR position('v_cmv_uncosted_revenue_cents bigint' IN body) = 0
+     OR position('v_unrec_cmv_partial_count bigint' IN body) = 0
+     OR position('c.cost_coverage IN (''legacy'', ''complete'', ''partial'')' IN body) = 0
+     OR position('cmvUncostedRevenueCents' IN body) = 0 THEN
     RAISE EXCEPTION 'mvp18a_dre_patch_failed';
   END IF;
   EXECUTE body;

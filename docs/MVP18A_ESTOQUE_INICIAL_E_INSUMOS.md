@@ -14,8 +14,7 @@ O MVP-18A evolui o `InventoryModule` existente (MVP-07) para suportar:
 
 - **Arquivo:** `supabase/migrations/20261211090000_mvp18a_inventory_opening_foundation.sql`
 - **Versão:** `20261211090000` (64ª migration do repositório)
-- **Tamanho:** `84.144` bytes
-- **SHA-256:** `510347d604e3995e6221d40fc5c54fd3ada4574fdf3a36a271dfb492b085e4de`
+- **SHA-256:** `4f4d87acad2951d6153d63ed8021a7b462e2db2baa99604bebc40fc742711c17`
 
 ### Tabelas criadas
 - `public.inventory_ingredient_presentations`
@@ -49,7 +48,7 @@ O MVP-18A evolui o `InventoryModule` existente (MVP-07) para suportar:
 ## 3. Regras de Valorização, Escala e Migração Conservadora
 
 1. **Escala e precisão:** Quantidades permanecem inteiras em milésimos (`bigint`, limite `±10^15`). O valor conhecido da loja é armazenado em `numeric(24,6)` centavos (`known_value_cents`) junto com a parcela de quantidade com custo conhecido (`known_cost_qty_milli`).
-2. **Arredondamento:** Baixas proporcionais usam `ROUND(..., 6)` em `numeric` para evitar perda cumulativa de centavos; movimentações e snapshots registram `ROUND(...)` inteiro em centavos. Na baixa total (`v_out >= p_qty`), o valor residual exato (`known_value_cents`) é consumido integralmente, zerando o residual sem deriva.
+2. **Arredondamento e cobertura parcial:** Baixas proporcionais usam `ROUND(..., 6)` em `numeric` para evitar perda cumulativa de centavos; em pools parciais (`known_cost_qty_milli < current_qty_milli`), `inventory_valuation_step` usa `FLOOR` para `covered_qty` e os consumidores checam explicitamente `known_cost_qty_milli < current_qty_milli`, impedindo que quantidades pequenas sejam promovidas a `known`/`complete`. Na baixa total (`v_out >= p_qty`), o valor residual exato (`known_value_cents`) é consumido integralmente. Em cancelamentos pós-preparo com `cost_coverage = 'partial'`, a parcela conhecida (`total_cost_cents`) é preservada em `unrecoverableCancelledCmvCents` com sinalização explícita (`unrecoverableCancelledCmvPartialCount`, `unrecoverableCancelledCmvIsPartial`) de que o valor integral da perda é desconhecido; no DRE, `cmvUncostedRevenueCents` contabiliza a receita dos pedidos sem cobertura integral e os resultados dependentes do CMV exibem o selo `Provisório`.
 3. **Custo desconhecido vs zero:** Custo desconhecido mantém `known_cost_qty_milli = 0` e `cost_status = 'unknown'`. Zero conhecido explícito (ex.: saldo 0 ou custo 0 informado) é distinguido por `cost_status = 'not_applicable'` / `'known'`.
 4. **Saldo negativo:** Em consumos operacionais com bloqueio desativado, saldos negativos zeram `known_cost_qty_milli` e `known_value_cents`. Operações administrativas novas bloqueiam saldo negativo; inventário físico permite regularização segura.
 5. **Backfill legado:** A migration reproduz (`replay`) as movimentações históricas de cada loja em ordem cronológica. Somente entradas da própria loja com `total_cost_cents` registrado viram custo conhecido; `inventory_ingredients.unit_cost_cents` é preservado em `legacy_global_unit_cost_cents` apenas como referência, nunca copiado como custo confirmado.
@@ -57,25 +56,31 @@ O MVP-18A evolui o `InventoryModule` existente (MVP-07) para suportar:
 ## 4. Plano de Promoção e Compatibilidade Banco ↔ API
 
 ### Compatibilidade efetivamente comprovada (`scripts/mvp18a-compat-test.cjs`)
-Testado em **PostgreSQL 17.11 + PostgREST v12.2.3** com as 64 migrations aplicadas e as chamadas exatas da API anterior (`85aae52`):
-- **Compatível:** cadastro legado de insumos (o campo global `unit_cost_cents` é ignorado na valorização por loja), edição de nome/código/status sem alterar custo global, atualização de estoque mínimo (`inventory_store_balances.min_qty_milli`), movimentações via `record_inventory_movement`, listagens e consumo/reversão de pedidos.
-- **Bloqueado com segurança pelo banco:** edição silenciosa de `inventory_ingredients.unit_cost_cents` na API antiga falha com `global_unit_cost_edit_disabled` (trigger de integridade), e saídas/perdas administrativas negativas falham com `insufficient_inventory`.
-- **Conclusão de promoção:** a migration `#64` não permite que a API anterior corrompa a nova valorização por loja; porém, para evitar erro `400` ao tentar editar `unit_cost_cents` pela UI antiga durante o rollout, a promoção deve ser **coordenada em sequência curta**:
+Testado com o **`InventoryService` real compilado da baseline `85aae52`** contra **PostgreSQL 17.11 + PostgREST v12.2.3** (64 migrations aplicadas):
+- **Compatível:** `createIngredient` (o campo global `unit_cost_cents` é ignorado na valorização por loja), `updateIngredient` sem alterar custo global, `listIngredients`, `listRecipes`, `updateStoreIngredientMinQty` (preserva `version`), `recordMovement` (exceto bloqueio de saldo negativo) e consumo/reversão de pedidos.
+- **Incompatível / bloqueado após migration `#64`:**
+  - `listMovements` da API `85aae52` falha com **`PGRST201`** (embed ambíguo `inventory_ingredients!inner(name, unit)` devido à nova FK composta `inventory_movements_tenant_ingredient_fk`), exigindo a versão nova da API que desambigua a FK.
+  - `updateIngredient` com `unitCostCents` falha com `global_unit_cost_edit_disabled` (trigger de imutabilidade do custo global).
+  - Reenvio cross-version (`85aae52` pré-`#64` → `#64` → API nova com mesma `idempotencyKey`) é rejeitado com `ConflictException` (`idempotency_key_reused`) porque o hash canônico novo inclui campos omitidos pelo legado (`minQtyMilli`, `presentationId`, `presentationQty`, `totalCostCents`), garantindo zero duplicação física ou financeira.
+- **Estratégia de promoção coordenada (rollback para API `85aae52` NÃO é seguro após `#64`):**
 
-1. **Ordem de promoção:**
+1. **Janela e ordem de promoção:**
    - **Passo 1:** Backup lógico do Self-Hosted DEV + teste de restauração + `node scripts/migration-gate.cjs`.
-   - **Passo 2:** Aplicar `20261211090000_mvp18a_inventory_opening_foundation.sql` (com autorização explícita).
-   - **Passo 3:** Publicar imediatamente `@saas/contracts`, `apps/api` e `apps/merchant-web` no mesmo ciclo coordenado.
+   - **Passo 2:** Bloquear temporariamente mutações/listagem administrativa de estoque (ou drenar requisições em andamento na janela curta de manutenção).
+   - **Passo 3:** Aplicar `20261211090000_mvp18a_inventory_opening_foundation.sql` (com autorização explícita).
+   - **Passo 4:** Publicar imediatamente `@saas/contracts`, `apps/api` e `apps/merchant-web` no mesmo ciclo coordenado e validar `/api/health/ready` + leitura/movimentação em `/inventory`.
 2. **Contenção / Rollback:**
-   - Em caso de regressão na API/Web, reverter o deploy da aplicação mantendo o banco (operações de leitura, pedidos, consumo/reversão e movimentações continuam funcionais; apenas edição de custo global permanece bloqueada por segurança).
-   - Em caso de necessidade de rollback completo antes de novas operações em produção, restaurar o backup lógico validado no Passo 1.
+   - **Não reverter apenas a API para `85aae52` após `#64`**, pois `listMovements` (`PGRST201`), edição de custo global e interpretação de custos por loja ficariam quebrados.
+   - Em caso de falha na atualização da aplicação, manter o bloqueio administrativo temporário e restaurar o backup lógico validado no Passo 1 (ou aplicar hotfix forward na API/Web mantendo `#64`).
 
 ## 5. Validações Executadas
 
-- `node scripts/mvp18a-inventory-pg-test.cjs`: **PASS** (`264` verificações em PostgreSQL 17.11 descartável, cobrindo instalação limpa, upgrade `63 -> 64`, abertura concorrente, idempotência com hash anterior/novo, conversões, custo conhecido/desconhecido/zero, custo parcial e regularização de saldo negativo, cenário `10 kg R$120 -> -2 kg -> +5 kg R$100 -> reversão = 15 kg R$220`, cancelamento pós-preparo, duas lojas independentes, valorização posterior, inventário concorrente com `refresh_inventory_count_items`, consumo/reversão/DRE, imutabilidade, RLS e ACL).
-- `node scripts/mvp18a-compat-test.cjs`: **PASS** (PostgreSQL 17.11 + PostgREST v12.2.3 validando compatibilidade e bloqueios de integridade com a API `85aae52`).
+- `node scripts/mvp21a-systemic-acl-pg-test.cjs`: **PASS** (`clean: 64`, `upgrade: 60->61->62->63->64`, `signatures: 198`, `relations: 159`, `failClosed: true`, ACL/RLS pós-`#64` íntegras).
+- `node scripts/mvp18a-inventory-pg-test.cjs`: **PASS** (`270` verificações em PostgreSQL 17.11 descartável, cobrindo instalação limpa, upgrade `63 -> 64`, abertura concorrente, idempotência, conversões, custo conhecido/desconhecido/zero, custo parcial e guarda de arredondamento `FLOOR`, regularização de saldo negativo, cenário `10 kg R$120 -> -2 kg -> +5 kg R$100 -> reversão = 15 kg R$220`, cancelamento pós-preparo parcial `R$8 + R$2 + desconhecido = R$10 conhecido` com `unrecoverableCancelledCmvPartialCount`, `cmvUncostedRevenueCents`, duas lojas independentes, valorização posterior, inventário concorrente com `refresh_inventory_count_items`, RLS e ACL).
+- `node scripts/mvp18a-compat-test.cjs`: **PASS** (PostgreSQL 17.11 + PostgREST v12.2.3 executando o `InventoryService` real compilado da baseline `85aae52` + serviço atual para compatibilidade e idempotência cross-version).
 - `node scripts/mvp18a-inventory-e2e.cjs`: **PASS** (Playwright Chromium + Next.js Merchant Web + NestJS API + PostgREST + PG 17.11: fluxo administrativo completo em 13 etapas, persistência após reload, troca de loja `Loja Centro` → `Loja Jardins`, `0` registros financeiros artificiais, validação visual Desktop `1440×900`, Tablet `768×1024`, Celular `390×844` e temas claro/escuro sem overflow horizontal).
 - `node scripts/db-security-audit.cjs`: **PASS** (`DB_SECURITY_AUDIT_PASS PostgreSQL 17.11, 64 migrations`, `0` novos achados).
 - `node scripts/mvp17-2-pizza-pg-test.cjs`: **PASS** (`213` verificações em PostgreSQL 17.11).
 - `node scripts/mvp17-phase3-pg-test.cjs`: **PASS** em PostgreSQL 17.11.
-- `pnpm.cmd install --frozen-lockfile`, `pnpm.cmd -r run build`, `pnpm.cmd test`, `node scripts/check-env-docs.cjs`, `git diff --check`: **PASS**.
+- `pnpm.cmd -r run build`, `pnpm.cmd test` (`apps/api`: `488/488`), `node scripts/check-env-docs.cjs`, `git diff --check`: **PASS**.
+- **CI (`.github/workflows/ci.yml`):** integradas as suítes `mvp18a-inventory-pg-test.cjs`, `mvp18a-compat-test.cjs` (com fetch explícito da baseline `85aae52`) e `mvp18a-inventory-e2e.cjs` (com upload de screenshots sanitizados).

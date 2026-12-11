@@ -1312,3 +1312,50 @@ test('getDre never silently ignores order_financial_projections error and uses S
   assert.equal(rpcRes.dre.unrecoverableCancelledCmvCents, 1500);
 });
 
+test('FinanceService.getDre preserves cmvUncostedRevenueCents and partial cancellation metadata from RPC', async () => {
+  const rpcSupabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') return makeQueryBuilder({ data: { settings: {} }, error: null });
+        return makeQueryBuilder({ data: [], error: null });
+      },
+      rpc: async (fn: string) => {
+        if (fn === 'get_dre_analytics') {
+          return {
+            data: {
+              orders: {
+                eligibleOrdersCount: 3,
+                knownFinancialOrdersCount: 3,
+                grossRevenueCents: 15000,
+                discountsCents: 0,
+                canceledOrdersCents: 4000,
+                refundedOrdersCents: 0,
+              },
+              gatewayFallbackFeesCents: 0,
+              cmvCents: 3000,
+              cmvCostedOrdersCount: 1,
+              cmvPartialOrdersCount: 1,
+              cmvUncostedRevenueCents: 10000,
+              unrecoverableCancelledCmvCents: 1000,
+              unrecoverableCancelledCmvPartialCount: 1,
+              unrecoverableCancelledCmvUnknownCount: 0,
+              otherRevenueCents: 0,
+              expenses: { operatingExpensesCents: 0, inventoryPurchasesCents: 0, categories: [] },
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    }),
+  } as any;
+
+  const res = await new FinanceService(rpcSupabase).getDre('t1', 's1', { period: '30d' });
+  assert.equal(res.cmvCoverage.uncostedRevenueCents, 10000);
+  assert.equal(res.cmvCoverage.partialOrdersCount, 1);
+  assert.equal(res.cmvCoverage.isPartial, true);
+  assert.equal(res.dre.unrecoverableCancelledCmvCents, 1000);
+  assert.equal(res.cmvCoverage.unrecoverableCancelledCmvPartialCount, 1);
+  assert.equal(res.cmvCoverage.unrecoverableCancelledCmvIsPartial, true);
+});
+

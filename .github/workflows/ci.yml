@@ -158,6 +158,14 @@ jobs:
       - name: Validate MVP-14 Print Agent API base URL migration on disposable PostgreSQL 17.11
         run: node scripts/mvp14-print-agent-pg-test.cjs
 
+      - name: Verify MVP-18A inventory opening, valuation, physical count and DRE on disposable PostgreSQL 17.11
+        run: node scripts/mvp18a-inventory-pg-test.cjs
+
+      - name: Verify MVP-18A backward compatibility (85aae52 InventoryService vs #64) and cross-version idempotency
+        run: |
+          git fetch --no-tags --depth=1 origin 85aae5246978f1ba04cbabf4271ad79caf763ec9
+          MVP18A_BASE_SHA=85aae5246978f1ba04cbabf4271ad79caf763ec9 node scripts/mvp18a-compat-test.cjs
+
       - name: Upload fractional pizza browser evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -178,6 +186,17 @@ jobs:
       # Keep it after all suites that consume the production build.
       - name: Verify 99Food financial UI permissions and store isolation
         run: pnpm exec playwright test --config=playwright.mvp10-5-financial.config.cjs
+
+      - name: Verify MVP-18A inventory admin E2E and responsive/theme visual checks in browser
+        run: node scripts/mvp18a-inventory-e2e.cjs --screenshot-dir /tmp/mvp18a-inventory-screenshots
+
+      - name: Upload sanitized MVP-18A inventory browser evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp18a-inventory-screenshots
+          path: /tmp/mvp18a-inventory-screenshots
+          if-no-files-found: ignore
 
   print-agent-windows:
     runs-on: windows-latest

@@ -458,9 +458,11 @@ export class OrderProjectionAndProfitabilityService {
         const cmvHasCompleteCost = !cov || cov === 'legacy' || cov === 'complete';
         const cmvIsPartial = cov === 'partial';
         const cmvKnown = Boolean(cmvRow && cmvRow.status === 'consumed' && cmvHasCompleteCost);
+        const cmvConsumedPartial = Boolean(cmvRow && cmvRow.status === 'consumed' && cmvIsPartial);
         const historicalCmvCents = cmvKnown ? Number(cmvRow.total_cost_cents ?? 0) : null;
+        const partialCmvKnownCents = cmvConsumedPartial ? Number(cmvRow.total_cost_cents ?? 0) : null;
         const unrecoverableCancelledCmvCents =
-          order.operational_status === 'canceled' && cmvKnown
+          order.operational_status === 'canceled' && (cmvKnown || cmvConsumedPartial)
             ? Number(cmvRow.total_cost_cents ?? 0)
             : null;
 
@@ -502,7 +504,11 @@ export class OrderProjectionAndProfitabilityService {
           calculatedReceivable: fact(calculatedReceivableCents, financialState, primarySource),
           processedPayout: fact(processedPayoutCents, processedPayoutCents !== null ? 'known' : 'unavailable', primarySource),
           confirmedBankReceipt: fact(confirmedBankReceiptCents, confirmedBankReceiptCents !== null ? 'known' : 'unavailable', isBillSettledConfirmed ? 'bank_confirmation' : primarySource),
-          historicalCmv: fact(historicalCmvCents, cmvState, cmvKnown ? 'order_inventory_consumptions' : null),
+          historicalCmv: fact(
+            cmvKnown ? historicalCmvCents : partialCmvKnownCents,
+            cmvState,
+            cmvKnown || cmvConsumedPartial ? 'order_inventory_consumptions' : null,
+          ),
           contributionMargin: fact(prof.contributionAfterCmvCents, cmvKnown && financialState !== 'unavailable' ? financialState : 'unavailable', 'computed_net_minus_historical_cmv'),
         };
 

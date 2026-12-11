@@ -87,8 +87,8 @@ function DreContent() {
           <div>
             <strong>Cobertura parcial de CMV ({cov.coveragePercent.toFixed(1)}%):</strong>{' '}
             {cov.uncostedOrdersCount} de {cov.eligibleOrdersCount} pedido(s) elegíveis (
-            {formatCentsBRL(cov.uncostedRevenueCents)}) não possuem ficha técnica/snapshot de custo em{' '}
-            <code>order_inventory_consumptions</code>. O custo desses itens é tratado como não apurado.
+            {formatCentsBRL(cov.uncostedRevenueCents)}) não possuem ficha técnica ou cobertura integral de custo.
+            Lucro bruto, margem de contribuição e resultado operacional abaixo são <strong>provisórios / parciais</strong>.
           </div>
         </div>
       )}
@@ -140,7 +140,10 @@ function DreContent() {
                 <span>-{formatCentsBRL(dre.cmvCents)}</span>
               </div>
               <div className="flex justify-between py-2 border-b border-border font-semibold">
-                <span>4. Lucro Bruto</span>
+                <span>
+                  4. Lucro Bruto{' '}
+                  {cov?.isPartial && <Badge variant="secondary">Provisório</Badge>}
+                </span>
                 <span>
                   {formatCentsBRL(dre.grossProfitCents)} ({dre.grossMarginPercent.toFixed(2)}%)
                 </span>
@@ -171,12 +174,20 @@ function DreContent() {
               )}
               {(dre.unrecoverableCancelledCmvCents ?? 0) > 0 && (
                 <div className="flex justify-between py-1.5 pl-4 text-destructive">
-                  <span>(-) Insumos consumidos em cancelamentos pós-preparo</span>
+                  <span>
+                    (-) Insumos consumidos em cancelamentos pós-preparo{' '}
+                    {cov?.unrecoverableCancelledCmvIsPartial && (
+                      <Badge variant="secondary">Parcela conhecida (total desconhecido)</Badge>
+                    )}
+                  </span>
                   <span>-{formatCentsBRL(dre.unrecoverableCancelledCmvCents ?? 0)}</span>
                 </div>
               )}
               <div className="flex justify-between py-2 border-b border-border font-semibold">
-                <span>5. Margem de Contribuição (antes de despesas fixas)</span>
+                <span>
+                  5. Margem de Contribuição (antes de despesas fixas){' '}
+                  {cov?.isPartial && <Badge variant="secondary">Provisória</Badge>}
+                </span>
                 <span>
                   {formatCentsBRL(dre.contributionMarginCents ?? dre.grossProfitCents)} (
                   {(dre.contributionMarginPercent ?? dre.grossMarginPercent).toFixed(2)}%)
@@ -196,7 +207,10 @@ function DreContent() {
                 </div>
               ))}
               <div className="flex justify-between pt-3 text-base font-bold border-t border-border">
-                <span>7. Resultado Operacional Estimado</span>
+                <span>
+                  7. Resultado Operacional Estimado{' '}
+                  {cov?.isPartial && <Badge variant="secondary">Provisório</Badge>}
+                </span>
                 <span
                   className={
                     dre.operatingResultCents >= 0

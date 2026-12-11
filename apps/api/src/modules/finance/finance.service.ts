@@ -1360,7 +1360,17 @@ export class FinanceService {
           rpcDre.cmvCostedOrdersCount !== undefined
             ? Number(rpcDre.cmvCostedOrdersCount)
             : eligibleOrdersCount;
+        const partialOrdersCount = Number(rpcDre.cmvPartialOrdersCount ?? 0);
         const uncostedOrdersCount = Math.max(0, eligibleOrdersCount - costedOrdersCount);
+        const uncostedRevenueCents = Number(rpcDre.cmvUncostedRevenueCents ?? 0);
+        const unrecoverableCancelledCmvPartialCount = Number(
+          rpcDre.unrecoverableCancelledCmvPartialCount ?? 0,
+        );
+        const unrecoverableCancelledCmvUnknownCount = Number(
+          rpcDre.unrecoverableCancelledCmvUnknownCount ?? 0,
+        );
+        const unrecoverableCancelledCmvIsPartial =
+          unrecoverableCancelledCmvPartialCount > 0 || unrecoverableCancelledCmvUnknownCount > 0;
         const cmvCoveragePercent =
           eligibleOrdersCount > 0
             ? Math.round((costedOrdersCount / eligibleOrdersCount) * 10000) / 100
@@ -1416,10 +1426,14 @@ export class FinanceService {
           cmvCoverage: {
             eligibleOrdersCount,
             costedOrdersCount,
+            partialOrdersCount,
             uncostedOrdersCount,
-            uncostedRevenueCents: 0,
+            uncostedRevenueCents,
             coveragePercent: cmvCoveragePercent,
-            isPartial: uncostedOrdersCount > 0,
+            isPartial: uncostedOrdersCount > 0 || partialOrdersCount > 0,
+            unrecoverableCancelledCmvPartialCount,
+            unrecoverableCancelledCmvUnknownCount,
+            unrecoverableCancelledCmvIsPartial,
           },
           operatingExpensesByCategory: (Array.isArray(exp.categories) ? exp.categories : [])
             .filter((c: any) => c.dreGroup !== 'inventory_purchase')
@@ -1591,6 +1605,8 @@ export class FinanceService {
         }
       }
     }
+    let unrecoverableCancelledCmvPartialCount = 0;
+    let unrecoverableCancelledCmvUnknownCount = 0;
     if (canceledOrderIds.length > 0) {
       const canceledIdSet = new Set(canceledOrderIds);
       const { data: canceledCons } = await this.db
@@ -1602,16 +1618,19 @@ export class FinanceService {
         .in('order_id', canceledOrderIds);
       for (const c of canceledCons ?? []) {
         const cov = (c as any).cost_coverage as string | undefined;
-        const complete = !cov || cov === 'legacy' || cov === 'complete';
-        if (complete && c.order_id && canceledIdSet.has(c.order_id)) {
+        const knownPortion = !cov || cov === 'legacy' || cov === 'complete' || cov === 'partial';
+        if (knownPortion && c.order_id && canceledIdSet.has(c.order_id)) {
           unrecoverableCancelledCmvCents += Number(c.total_cost_cents ?? 0);
         }
+        if (cov === 'partial') unrecoverableCancelledCmvPartialCount += 1;
+        if (cov === 'unavailable') unrecoverableCancelledCmvUnknownCount += 1;
       }
     }
 
     // CMV via snapshots históricos persistidos em order_inventory_consumptions
     let cmvCents = 0;
     let costedOrdersCount = 0;
+    let partialOrdersCount = 0;
     let uncostedOrdersCount = 0;
     let uncostedRevenueCents = 0;
 
@@ -1630,10 +1649,13 @@ export class FinanceService {
       }
 
       const costByOrder = new Map<string, number>();
+      const partialOrderIds = new Set<string>();
       for (const c of consumptions ?? []) {
         const cov = (c as any).cost_coverage as string | undefined;
         if (!cov || cov === 'legacy' || cov === 'complete') {
           costByOrder.set(c.order_id, Number(c.total_cost_cents ?? 0));
+        } else if (cov === 'partial') {
+          partialOrderIds.add(c.order_id);
         }
       }
 
@@ -1643,7 +1665,8 @@ export class FinanceService {
           cmvCents += snapshotCost;
           costedOrdersCount += 1;
         } else {
-          // Pedido sem ficha técnica / snapshot: não inventa valor zero
+          // Pedido sem ficha técnica / snapshot completo: não inventa valor zero e registra receita não coberta
+          if (partialOrderIds.has(order.id)) partialOrdersCount += 1;
           uncostedOrdersCount += 1;
           uncostedRevenueCents += order.totalCents;
         }
@@ -1780,10 +1803,15 @@ export class FinanceService {
       cmvCoverage: {
         eligibleOrdersCount,
         costedOrdersCount,
+        partialOrdersCount,
         uncostedOrdersCount,
         uncostedRevenueCents,
         coveragePercent,
-        isPartial: uncostedOrdersCount > 0,
+        isPartial: uncostedOrdersCount > 0 || partialOrdersCount > 0,
+        unrecoverableCancelledCmvPartialCount,
+        unrecoverableCancelledCmvUnknownCount,
+        unrecoverableCancelledCmvIsPartial:
+          unrecoverableCancelledCmvPartialCount > 0 || unrecoverableCancelledCmvUnknownCount > 0,
       },
       operatingExpensesByCategory: Array.from(categoryTotals.values()).sort(
         (a, b) => b.amountCents - a.amountCents,

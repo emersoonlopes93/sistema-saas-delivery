@@ -59,11 +59,12 @@ async function main() {
   try {
     await startDisposable(container);
     const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-    assert.equal(files.length, 64);
-    assert.match(files[63], /mvp18a_inventory_opening_foundation/);
+    assert.ok(files.length >= 64, `Expected >= 64 migrations, found ${files.length}`);
+    const idx64 = files.indexOf('20261211090000_mvp18a_inventory_opening_foundation.sql');
+    assert.equal(idx64, 63);
 
     // ------------------------------------------------------------------ clean install
-    assert.equal(applyRepositoryMigrations(container, 'clean', { bootstrapSql }), 64); checks++;
+    assert.equal(applyRepositoryMigrations(container, 'clean', { bootstrapSql }), files.length); checks++;
 
     // ------------------------------------------------------------------ upgrade 63 -> 64 (legacy fixtures)
     assert.equal(applyRepositoryMigrations(container, 'upgrade', { limit: 63, bootstrapSql }), 63); checks++;
@@ -446,6 +447,39 @@ async function main() {
     fails(db, move(S1, REV, 'entry', 1000000, null, legacyMovKey, hash('new-hash-with-minqty')), 'idempotency_key_reused');
     ok(financeCount(), financeBefore, 'orders/inventory produced no manual financial rows');
 
+    // ---- REV-03 & REV-04: arredondamento de cobertura parcial + DRE com cobertura incompleta + cancelamento pós-preparo parcial (R$8 + R$2 + desconhecido = R$10 conhecido)
+    const stepEdge = json(db, `SELECT row_to_json(s) FROM public.inventory_valuation_step(1000, 999, 999, -1, 0, 0) s`);
+    ok(Number(stepEdge.covered_qty), 0, 'pool parcial com qty pequena nunca arredonda covered_qty para v_out');
+    const ingA = mk('Insumo A R$8', 'unit');
+    const ingB = mk('Insumo B R$2', 'unit');
+    const ingC = mk('Insumo C Desc', 'unit');
+    json(db, open(S1, ingA, { qty: 1000, known: true, total: 800 }));
+    json(db, open(S1, ingB, { qty: 1000, known: true, total: 200 }));
+    json(db, open(S1, ingC, { qty: 1000, known: false, total: null }));
+    const partCat = { category: randomUUID(), product: randomUUID(), variant: randomUUID(), recipe: randomUUID(), slug: 'cat-part' };
+    fixtureCatalog(db, { tenant: T, stores: [S1], ...partCat });
+    sql(db, `INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(partCat.recipe)},${q(T)},'variant',${q(partCat.variant)});
+      INSERT INTO public.inventory_recipe_items(tenant_id,recipe_id,ingredient_id,quantity_milli,unit) VALUES
+        (${q(T)},${q(partCat.recipe)},${q(ingA)},1000,'unit'),
+        (${q(T)},${q(partCat.recipe)},${q(ingB)},1000,'unit'),
+        (${q(T)},${q(partCat.recipe)},${q(ingC)},1000,'unit');`);
+    const partCancelOrder = publicOrder(db, { tenant: T, store: S1, ...partCat });
+    consume(S1, partCancelOrder.id);
+    const partCons = json(db, `SELECT row_to_json(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(partCancelOrder.id)}`);
+    ok([Number(partCons.total_cost_cents), partCons.cost_coverage], [1000, 'partial'], 'R$8 + R$2 + desconhecido = R$10 parcela conhecida com cost_coverage=partial');
+    sql(db, `UPDATE public.orders SET operational_status='canceled' WHERE id=${q(partCancelOrder.id)}`);
+    // pedido ativo parcial adicional para validar cmvUncostedRevenueCents e cmvPartialOrdersCount no DRE
+    json(db, move(S1, ingA, 'entry', 1000, 800));
+    json(db, move(S1, ingB, 'entry', 1000, 200));
+    json(db, move(S1, ingC, 'entry', 1000, null));
+    const partActiveOrder = publicOrder(db, { tenant: T, store: S1, ...partCat });
+    consume(S1, partActiveOrder.id);
+    const dreRes = json(db, `SELECT public.get_dre_analytics(${q(T)},${q(S1)},now()-interval '1 day',now()+interval '1 day',(now() AT TIME ZONE 'UTC')::date - 1,(now() AT TIME ZONE 'UTC')::date + 1)`);
+    ok(Number(dreRes.unrecoverableCancelledCmvCents), 1000, 'DRE preserva parcela conhecida (R$10) de cancelamento pós-preparo parcial');
+    ok(Number(dreRes.unrecoverableCancelledCmvPartialCount), 1, 'DRE sinaliza contagem parcial de cancelamento pós-preparo');
+    ok(Number(dreRes.cmvPartialOrdersCount) >= 1, true, 'DRE contabiliza pedidos ativos com CMV parcial');
+    ok(Number(dreRes.cmvUncostedRevenueCents) > 0, true, 'DRE apura cmvUncostedRevenueCents para receita sem cobertura integral');
+
     // ---- RLS / ACL / segurança
     const newTables = ['inventory_ingredient_presentations', 'inventory_operation_requests', 'inventory_openings', 'inventory_count_sessions', 'inventory_count_items'];
     for (const t of newTables) {
@@ -474,7 +508,7 @@ async function main() {
     // instalação limpa e upgrade convergem nas funções/tabelas de estoque
     const shape = (d) => sql(d, `SELECT string_agg(x,',' ORDER BY x) FROM (SELECT p.oid::regprocedure::text x FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE '%inventory%' UNION ALL SELECT 'T:'||c.relname||':'||c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname LIKE '%inventory%') s`);
     ok(shape('clean'), shape('upgrade'), 'clean install == upgrade (inventory schema)');
-    console.log(JSON.stringify({ result: 'PASS', postgres: '17.11', migrations: 64, checks }));
+    console.log(JSON.stringify({ result: 'PASS', postgres: '17.11', migrations: files.length, checks }));
   } catch (e) {
     console.error(String(e.stderr || e.stack || e.message));
     process.exitCode = 1;
