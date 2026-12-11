@@ -7,7 +7,9 @@ export function isValidStorefrontSlug(slug: string): boolean {
 }
 
 export function resolveStorefrontApiBase(): string {
-  const raw = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/$/, '');
+  const raw = (process.env.STOREFRONT_INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || '')
+    .trim()
+    .replace(/\/$/, '');
   if (!raw) return '';
   return raw.endsWith('/api') ? raw : `${raw}/api`;
 }

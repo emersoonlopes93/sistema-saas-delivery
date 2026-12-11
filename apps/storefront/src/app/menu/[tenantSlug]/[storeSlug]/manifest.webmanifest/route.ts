@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { buildStoreBasePath, resolveBrandingVersionParam } from '@/lib/pwa-branding';
 import { fetchStoreIdentitySSR, isValidStorefrontSlug } from '@/lib/storefront-ssr';
 
 export const dynamic = 'force-dynamic';
@@ -21,8 +22,8 @@ export async function GET(
   const shortName = resolvedFromApi ? storeName.slice(0, 12) : 'Cardápio';
   const description = branding.description || `Cardápio digital de ${storeName}`;
 
-  const startUrl = `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
-  const versionParam = branding.updatedAt ? `?v=${encodeURIComponent(branding.updatedAt)}` : '';
+  const startUrl = buildStoreBasePath(tenantSlug, storeSlug);
+  const versionParam = resolvedFromApi ? resolveBrandingVersionParam(branding) : '';
   const iconType = 'image/png';
 
   const manifest = {
@@ -62,7 +63,7 @@ export async function GET(
     status: 200,
     headers: {
       'Content-Type': 'application/manifest+json; charset=utf-8',
-      'Cache-Control': 'public, max-age=300',
+      'Cache-Control': resolvedFromApi ? 'public, max-age=0, must-revalidate' : 'no-store',
     },
   });
 }
