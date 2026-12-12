@@ -75,6 +75,17 @@ Testado com o **`InventoryService` real compilado da baseline `85aae52`** contra
 
 ## 5. Validações Executadas
 
+- **Publicação operacional no Self-Hosted DEV (12/12/2026):**
+  - Gate pré-aplicação: `63/63`, sem versões não rastreadas.
+  - Backup cifrado atualizado: `infra-dev01_20261212T094717Z.tar.gz.gpg`, 4.844.510 bytes, SHA-256 `50c4dc5146bfc9e731399495893ffaa45633625f3c24121be56e3b0d67ec2542`, status `verified` e upload R2 confirmado.
+  - Migration `#64` aplicada em transação única e versão registrada no histórico; gate pós-aplicação: `64/64`.
+  - PostgREST recebeu `NOTIFY pgrst, 'reload schema'`; cinco tabelas novas e oito RPCs públicas foram confirmadas.
+  - API `https://api2.kigula.dpdns.org/api/health/ready`: `200` com `config`, `database` e `shuttingDown=false`; a rota `/api/inventory/ingredients` sem autenticação respondeu `401`.
+  - Código compilado da API publicado contém `open_inventory_stock`, `create_inventory_ingredient`, `inventory_ingredient_presentations` e `inventory_openings`.
+  - Smoke rollback-only no banco oficial: criação de insumo, apresentação, abertura conhecida, entrada, sessão de inventário, contagem e fechamento passaram; `ROLLBACK` removeu integralmente os fixtures (`0|0|0` em tenant, ingrediente e requests).
+  - Contagens pós-smoke: 5 ingredientes, 5 saldos, 6 movimentos, 0 apresentações/aberturas/sessões/itens e 0 FKs não validadas.
+  - A homologação física autenticada de cadastro, abertura, movimentação, inventário e pedidos permanece pendente porque não há credencial de usuário autorizada para criar membership artificial; não foi concedida.
+
 - `node scripts/mvp21a-systemic-acl-pg-test.cjs`: **PASS** (`clean: 64`, `upgrade: 60->61->62->63->64`, `signatures: 198`, `relations: 159`, `failClosed: true`, ACL/RLS pós-`#64` íntegras).
 - `node scripts/mvp18a-inventory-pg-test.cjs`: **PASS** (`270` verificações em PostgreSQL 17.11 descartável, cobrindo instalação limpa, upgrade `63 -> 64`, abertura concorrente, idempotência, conversões, custo conhecido/desconhecido/zero, custo parcial e guarda de arredondamento `FLOOR`, regularização de saldo negativo, cenário `10 kg R$120 -> -2 kg -> +5 kg R$100 -> reversão = 15 kg R$220`, cancelamento pós-preparo parcial `R$8 + R$2 + desconhecido = R$10 conhecido` com `unrecoverableCancelledCmvPartialCount`, `cmvUncostedRevenueCents`, duas lojas independentes, valorização posterior, inventário concorrente com `refresh_inventory_count_items`, RLS e ACL).
 - `node scripts/mvp18a-compat-test.cjs`: **PASS** (PostgreSQL 17.11 + PostgREST v12.2.3 executando o `InventoryService` real compilado da baseline `85aae52` + serviço atual para compatibilidade e idempotência cross-version).

@@ -1,6 +1,8 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
-> **11/12/2026 — MVP-18A (Estoque Inicial e Gestão de Insumos):** implementado na branch isolada `feat/mvp18a-inventory-opening-foundation` (migration `#64` validada em PostgreSQL 17.11 descartável; código/build/testes locais verdes; sem merge, migration remota ou deploy). [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
+> **12/12/2026 — MVP-18A.1 implementado:** Merchant Web com cálculo compartilhado de custo e conversões de embalagens no cadastro simultâneo, abertura e valorização; modalidades em linguagem simples, guia e orientações contextuais. Sem mudanças no banco, API ou regras financeiras. Testes de cálculo/conversão e E2E com API/PostgreSQL descartáveis aprovados, incluindo 16 capturas em dois temas e três larguras. Integração/publicação têm evidências na PR e no relatório de entrega. [Detalhes](MVP18A1_USABILIDADE_ESTOQUE.md).
+
+> **12/12/2026 — MVP-18A no DEV (`64/64`):** migration `#64` aplicada no Self-Hosted DEV após backup cifrado e gate 63/63; PostgREST recarregado, API saudável e smoke rollback-only das RPCs aprovado. A homologação física autenticada permanece pendente. Sem merge, migrations #65/#66, deploy adicional ou ativação financeira/comercial. [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
 
 > **10/12/2026 — MVP-21A DEV:** migrations 61–63 aplicadas; registro e worker FCM ativos e testes físicos disponíveis aprovados; App Links publicados e recuperação de senha 7/7 relatada aprovada. Isolamento físico entre unidades permanece pré-piloto, por indisponibilidade de segundo contexto. [Evidências](MVP21A_ENCERRAMENTO_DEV.md).
 
