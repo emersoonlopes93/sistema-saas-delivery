@@ -10,6 +10,7 @@ import {
   type InventoryUnit,
 } from "@saas/contracts";
 import { apiClient } from "@/lib/api-client";
+import { ContextHelp } from "@/components/context-help";
 import { decimal } from "./cost-calculation";
 
 type Ingredient = {
@@ -564,11 +565,11 @@ export function AdvancedRecipes({
                   : "Nova receita"
                 : "Ficha técnica — " + (target?.label ?? "")}
             </h2>
-            <p className="mt-2 text-xs text-muted-foreground">
+            <div className="mt-2 text-xs text-muted-foreground">Sobre custos e histórico <ContextHelp label="Receitas e fichas técnicas">
               Custos exclusivos da loja selecionada. Custos desconhecidos não
               são zero. Salvar altera somente os próximos consumos, sem
               recalcular pedidos anteriores.
-            </p>
+            </ContextHelp></div>
             <form onSubmit={(e) => void save(e)} className="mt-4 space-y-4">
               {mode === "preparation" ? (
                 <>

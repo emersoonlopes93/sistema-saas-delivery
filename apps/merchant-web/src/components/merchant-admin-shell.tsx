@@ -707,7 +707,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           className={
             pathname === '/catalog' || pathname.startsWith('/catalog/')
               ? 'mx-auto w-full max-w-[1840px] px-3 py-5 sm:px-5 lg:px-6 lg:py-7'
-              : 'mx-auto w-full max-w-[1440px] px-4 py-7 sm:px-7 lg:px-10 lg:py-9'
+              : 'mx-auto w-full px-4 py-7 sm:px-6 lg:px-6 lg:py-9'
           }
         >
           {revalidationError && !error && !loading && <p role="status" className="mb-3 text-sm text-muted-foreground">{revalidationError}</p>}
