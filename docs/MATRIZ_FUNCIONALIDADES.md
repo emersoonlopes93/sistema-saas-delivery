@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **12/12/2026 — MVP-18B publicado no Self-Hosted DEV:** PR #79 integrada em `631ed95d581b71236ddd6f194355c93512691b93`, CI pós-merge 49024904258 aprovada; migration `20261212142239` aplicada atomicamente após checkpoint e ensaio fiel com `supabase_admin`, gate 65/65. API Dokploy e Merchant Web Vercel publicados no mesmo commit. Smoke sintético transacional com rollback aprovado; homologação humana autenticada específica do 18B permanece pendente. Este registro substitui a interrupção histórica abaixo. [Detalhes](MVP18B_RECEITAS_FICHAS_AVANCADAS.md).
+
 > **12/12/2026 — MVP-18B integrado, publicação interrompida:** PR #79 integrada em `631ed95d581b71236ddd6f194355c93512691b93`; CI pós-merge 49024904258 aprovada. Checkpoint cifrado restaurado em PostgreSQL descartável e migration ensaiada. No DEV oficial, tentativa transacional com `postgres` falhou por não ser proprietário de `inventory_ingredients_guard`; rollback confirmado, histórico 64/65 e API anterior novamente saudável. A publicação do MVP-18B não foi concluída. A função é de propriedade de `supabase_admin`; revisar o executor e repetir os gates em nova janela. [Detalhes](MVP18B_RECEITAS_FICHAS_AVANCADAS.md).
 
 > **12/12/2026 — revisão MVP-18B:** proteção transacional de gravação legada e ensaio das duas ordens das migrations paralelas; publicação oficial depende dos gates previstos.
