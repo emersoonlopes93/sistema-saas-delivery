@@ -1,7 +1,8 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
-> **11/12/2026 - MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em correcao apos revisao independente. Alteracoes locais e migration #64 aguardam validacao completa; DEV remoto permanece inalterado. Jornada completa do novo Owner segue como requisito antes do piloto.
-> **11/12/2026 — MVP-18A (Estoque Inicial e Gestão de Insumos):** implementado na branch isolada `feat/mvp18a-inventory-opening-foundation` (migration `#64` validada em PostgreSQL 17.11 descartável; código/build/testes locais verdes; sem merge, migration remota ou deploy). [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
+> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em revisão residual; DEV em 63 migrations, com #64 e #65 pendentes. Jornada do novo Owner permanece pré-piloto.
+> **MVP-18A:** integrado à main na PR #77, com migration validada em PostgreSQL descartável e pendente no DEV. [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
+> **MVP-16D.2:** PR #76 integrada; Storefront homologado em DEV no escopo relatado, sem confirmação física iOS. [Evidências](MVP16D2_PWA_WHITE_LABEL.md).
 
 > **10/12/2026 — MVP-21A DEV:** migrations 61–63 aplicadas; registro e worker FCM ativos e testes físicos disponíveis aprovados; App Links publicados e recuperação de senha 7/7 relatada aprovada. Isolamento físico entre unidades permanece pré-piloto, por indisponibilidade de segundo contexto. [Evidências](MVP21A_ENCERRAMENTO_DEV.md).
 

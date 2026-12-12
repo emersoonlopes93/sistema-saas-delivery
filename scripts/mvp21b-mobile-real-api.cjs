@@ -4,7 +4,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 
 /** Runs the Mobile UI against the already isolated real Nest/PostgREST fixture. */
-module.exports = async function mobileRealApi({ browser, root, port, apiPort, token, userId, tenantId, storeId, categoryId, productId, variantId, groupId, psql }) {
+module.exports = async function mobileRealApi({ browser, root, port, apiPort, proxyPort, token, attendantToken, secondStoreId, userId, tenantId, storeId, categoryId, productId, variantId, groupId, psql }) {
   const vite = spawn(process.execPath, [path.join(root, 'apps/merchant-mobile/node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'], {
     cwd: path.join(root, 'apps/merchant-mobile'),
     env: { ...process.env, VITE_MOBILE_BROWSER_TEST: 'true', VITE_SUPABASE_PUBLISHABLE_KEY: 'synthetic-public-key', VITE_API_URL: 'https://api2.kigula.dpdns.org/api', VITE_SUPABASE_URL: 'https://supabase-dev.kigula.dpdns.org' },
@@ -27,6 +27,10 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, to
       const req = route.request(), url = new URL(req.url());
       if (url.origin === origin) return route.continue();
       if (url.hostname === 'supabase-dev.kigula.dpdns.org') {
+        if (url.pathname.startsWith('/storage/v1/object/')) {
+          const response = await fetch(`http://127.0.0.1:${proxyPort}${url.pathname}${url.search}`);
+          return route.fulfill({status:response.status,contentType:response.headers.get('content-type') || 'application/octet-stream',body:Buffer.from(await response.arrayBuffer())});
+        }
         const user = { id: userId, email: 'owner@e2e.local', aud: 'authenticated', role: 'authenticated' };
         const headers = { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': req.headers()['access-control-request-headers'] || '*' };
         if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
@@ -38,8 +42,10 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, to
         let response;
         try { response = await fetch(`http://127.0.0.1:${apiPort}${url.pathname}${url.search}`, { method, headers, body: ['GET','HEAD'].includes(method) ? undefined : req.postDataBuffer() }); }
         catch (error) { console.error('Mobile fixture API forwarding failed:', error.message); throw error; }
-        const body = Buffer.from(await response.arrayBuffer());
-        const out = {}; response.headers.forEach((v,k) => { if (!['content-encoding','transfer-encoding'].includes(k)) out[k]=v; });
+        let body = Buffer.from(await response.arrayBuffer());
+        if ((response.headers.get('content-type') || '').includes('application/json'))
+          body = Buffer.from(body.toString('utf8').replaceAll(`http://127.0.0.1:${proxyPort}/storage/v1/object/`, 'https://supabase-dev.kigula.dpdns.org/storage/v1/object/'));
+        const out = {}; response.headers.forEach((v,k) => { if (!['content-encoding','content-length','transfer-encoding'].includes(k)) out[k]=v; });
         return route.fulfill({ status: response.status, headers: out, body });
       }
       return route.abort();
@@ -60,6 +66,29 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, to
     assert.equal(response.status(), 200, `real API category update HTTP ${response.status()}`);
     assert.equal(psql(`SELECT name FROM public.catalog_categories WHERE tenant_id='${tenantId}' AND id='${categoryId}'`), 'Burgers Mobile');
     psql(`UPDATE public.catalog_categories SET name='Burgers' WHERE tenant_id='${tenantId}' AND id='${categoryId}'`);
+    const categoryPayload = JSON.parse(response.request().postData());
+    const categoryHeaders = { 'content-type':'application/json', authorization:`Bearer ${token}`, 'x-tenant-id':tenantId, 'x-store-id':storeId };
+    for (const [field,value] of [['x-tenant-id','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'], ['x-store-id','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']]) {
+      const denied = await fetch(`http://127.0.0.1:${apiPort}/api/catalog/categories/${categoryId}`, {method:'PUT', headers:{...categoryHeaders,[field]:value}, body:JSON.stringify(categoryPayload)});
+      assert.ok([403,404].includes(denied.status), `invalid ${field} must be denied, got ${denied.status}`);
+    }
+    const invalid = await fetch(`http://127.0.0.1:${apiPort}/api/catalog/categories/${categoryId}`, {method:'PUT',headers:categoryHeaders,body:JSON.stringify({...categoryPayload,unexpectedField:true})});
+    assert.equal(invalid.status,400,'strict category contract rejects extra fields');
+    const attendantHeaders = {...categoryHeaders,authorization:`Bearer ${attendantToken}`};
+    const attendantRead = await fetch(`http://127.0.0.1:${apiPort}/api/catalog/categories/overview`, {headers:attendantHeaders});
+    assert.equal(attendantRead.status,200,'assigned attendant can view catalog');
+    const attendantWrite = await fetch(`http://127.0.0.1:${apiPort}/api/catalog/categories/${categoryId}`, {method:'PUT',headers:attendantHeaders,body:JSON.stringify(categoryPayload)});
+    assert.equal(attendantWrite.status,403,'attendant cannot edit catalog categories');
+    const otherStoreRead = await fetch(`http://127.0.0.1:${apiPort}/api/catalog/categories/overview`, {headers:{...attendantHeaders,'x-store-id':secondStoreId}});
+    assert.equal(otherStoreRead.status,403,'attendant cannot view a store without membership');
+    psql(`UPDATE public.subscriptions SET status='suspended' WHERE tenant_id='${tenantId}' AND status='active'`);
+    try {
+      const noEntitlement = await fetch(`http://127.0.0.1:${apiPort}/api/catalog/categories/overview`, {headers:categoryHeaders});
+      assert.equal(noEntitlement.status,403,'suspended subscription cannot use catalog');
+    } finally {
+      psql(`UPDATE public.subscriptions SET status='active' WHERE tenant_id='${tenantId}' AND status='suspended'`);
+    }
+    assert.equal(psql(`SELECT name FROM public.catalog_categories WHERE tenant_id='${tenantId}' AND id='${categoryId}'`), 'Burgers');
     await page.evaluate(() => { window.location.hash = '/catalog/products/new'; });
     await page.getByLabel('Nome do produto').fill('Produto Mobile Sintetico');
     await page.getByLabel('Categoria').selectOption(categoryId);
@@ -79,6 +108,7 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, to
     await imageSection.getByRole('button', {name:'Salvar imagem'}).click();
     assert.ok((await imageUpload).ok(), 'synthetic product image upload');
     await imageSection.getByRole('button', {name:'Remover'}).waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll('.image-upload-preview')].some(img => img instanceof HTMLImageElement && img.naturalWidth > 0 && img.src.startsWith('https://supabase-dev.kigula.dpdns.org/')));
     const imageDelete = page.waitForResponse(r => r.url().endsWith(`/catalog/products/${newId}/image`) && r.request().method() === 'DELETE');
     await imageSection.getByRole('button', {name:'Remover'}).click();
     assert.ok((await imageDelete).ok(), 'synthetic product image removal');
@@ -234,6 +264,70 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, to
     });
     assert.equal(rejected.status, 400, `minimum should reject checkout: HTTP ${rejected.status}`);
     assert.match(JSON.stringify(await rejected.json()), /mínimo/i);
+    // Exercise the real order RPC and its idempotency lock with every trigger enabled.
+    psql(`UPDATE public.stores SET settings=jsonb_set(settings,'{minOrderAmount}','20'::jsonb) WHERE tenant_id='${tenantId}' AND id='${storeId}'`);
+    const idempotencyKey = require('node:crypto').randomUUID();
+    const order = {
+      idempotencyKey, expectedSubtotalCents:2500,
+      customer:{name:'Cliente concorrente sintetico',phone:'11999999999'}, fulfillmentType:'pickup', paymentMethod:'cash',
+      items:[{productId,variantId,quantity:1,selections:[]}],
+    };
+    const submit = () => fetch(`http://127.0.0.1:${apiPort}/api/public/menu/e2e-grill/centro/orders`, {
+      method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(order),
+    });
+    const concurrent = await Promise.all([submit(), submit()]);
+    assert.ok(concurrent.every(r => r.ok), `idempotent orders: ${concurrent.map(r => r.status).join(', ')}`);
+    const results = await Promise.all(concurrent.map(r => r.json()));
+    assert.equal(typeof results[0].id, 'string', 'the order response includes its identifier');
+    assert.equal(results[0].id, results[1].id, 'concurrent replay returns the same order');
+    assert.equal(psql(`SELECT count(*) FROM public.orders WHERE tenant_id='${tenantId}' AND store_id='${storeId}' AND idempotency_key='${idempotencyKey}'`), '1');
+    const couponId = require('node:crypto').randomUUID();
+    psql(`INSERT INTO public.coupons(id,tenant_id,store_id,code,name,discount_type,discount_value) VALUES('${couponId}','${tenantId}','${storeId}','MINUS6','Cupom sintetico','fixed',600)`);
+    const couponKey = require('node:crypto').randomUUID();
+    const couponOrder = await fetch(`http://127.0.0.1:${apiPort}/api/public/menu/e2e-grill/centro/orders`, {
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...order,idempotencyKey:couponKey,couponCode:'MINUS6'}),
+    });
+    assert.equal(couponOrder.status,400,'commercial discount below minimum must be rejected');
+    assert.match(JSON.stringify(await couponOrder.json()),/mínimo/i);
+    assert.equal(psql(`SELECT count(*) FROM public.orders WHERE tenant_id='${tenantId}' AND idempotency_key='${couponKey}'`),'0');
+    assert.equal(psql(`SELECT count(*) FROM public.coupon_redemptions WHERE tenant_id='${tenantId}' AND coupon_id='${couponId}'`),'0');
+    const makeId = () => require('node:crypto').randomUUID();
+    const consumerUser = makeId(), consumer = makeId(), customer = makeId(), reward = makeId(), zone = makeId();
+    psql(`
+      INSERT INTO auth.users(id,email) VALUES('${consumerUser}','consumer-synthetic@example.invalid');
+      INSERT INTO public.consumer_accounts(id,auth_user_id,full_name,email,phone,email_verified,status) VALUES('${consumer}','${consumerUser}','Consumer synthetic','consumer-synthetic@example.invalid','11988887777',true,'active');
+      INSERT INTO public.customers(id,tenant_id,consumer_account_id,name,phone) VALUES('${customer}','${tenantId}','${consumer}','Consumer synthetic','11988887777');
+      INSERT INTO public.cashback_settings(tenant_id,store_id,enabled,percent_bps) VALUES('${tenantId}','${storeId}',true,0) ON CONFLICT(tenant_id,store_id) DO UPDATE SET enabled=true;
+      INSERT INTO public.cashback_transactions(tenant_id,store_id,customer_id,type,amount_cents,remaining_cents,idempotency_key) VALUES('${tenantId}','${storeId}','${customer}','earn',1500,1500,'synthetic-credit');
+      INSERT INTO public.loyalty_points_settings(tenant_id,store_id,enabled,min_points_to_redeem) VALUES('${tenantId}','${storeId}',true,50) ON CONFLICT(tenant_id,store_id) DO UPDATE SET enabled=true,min_points_to_redeem=50;
+      INSERT INTO public.loyalty_rewards(id,tenant_id,store_id,name,points_cost,discount_cents) VALUES('${reward}','${tenantId}','${storeId}','Recompensa sintetica',50,1000);
+      INSERT INTO public.loyalty_points_transactions(tenant_id,store_id,customer_id,type,points,remaining_points,idempotency_key) VALUES('${tenantId}','${storeId}','${customer}','earn',100,100,'synthetic-points');
+      UPDATE public.store_order_settings SET delivery_enabled=true WHERE tenant_id='${tenantId}' AND store_id='${storeId}';
+      INSERT INTO public.delivery_zones(id,tenant_id,store_id,name,fee_cents) VALUES('${zone}','${tenantId}','${storeId}','Regiao sintetica',1000);
+    `);
+    const rpcPayload = {customerName:'Consumer synthetic',customerPhone:'11988887777',consumerAccountId:consumer,fulfillmentType:'pickup',paymentMethod:'cash',items:[{productId,productName:'Burger Classico',variantId,variantName:'Padrao',quantity:1,unitPriceCents:2500,extrasCents:0,totalCents:2500,modifiers:[]}]};
+    const callRpc = payload => JSON.parse(psql(`SELECT public.create_public_order('${tenantId}','${storeId}','${makeId()}','${require('node:crypto').randomBytes(32).toString('hex')}','${JSON.stringify(payload)}'::jsonb)`));
+    const cashback = callRpc({...rpcPayload,cashbackRedeemedCents:1000});
+    assert.equal(cashback.cashbackRedeemedCents,1000,'cashback is payment credit and must not reduce the minimum base');
+    assert.equal(cashback.totalCents,1500);
+    const points = callRpc({...rpcPayload,pointsRewardId:reward});
+    assert.equal(points.pointsRedeemed,50,'points credit must not reduce the minimum base');
+    assert.equal(points.totalCents,1500);
+    const deliveryPayload = {...rpcPayload,fulfillmentType:'delivery',deliveryAddress:{street:'Rua sintetica',number:'1'},deliveryZoneId:zone,expectedDeliveryFeeCents:1000};
+    psql(`UPDATE public.stores SET settings=jsonb_set(settings,'{minOrderAmount}','30'::jsonb) WHERE tenant_id='${tenantId}' AND id='${storeId}'`);
+    psql(`DO $body$ BEGIN BEGIN PERFORM public.create_public_order('${tenantId}','${storeId}','${makeId()}','${require('node:crypto').randomBytes(32).toString('hex')}','${JSON.stringify(deliveryPayload)}'::jsonb); RAISE EXCEPTION 'test_delivery_fee_incorrectly_counted'; EXCEPTION WHEN raise_exception THEN IF SQLERRM <> 'store_minimum_order_not_met' THEN RAISE; END IF; END; END $body$`);
+    const posPayload = {...rpcPayload, consumerAccountId:undefined, confirmPayment:false};
+    const pos = JSON.parse(psql(`SELECT public.create_pos_order('${tenantId}','${storeId}','${userId}','${makeId()}','${require('node:crypto').randomBytes(32).toString('hex')}','${JSON.stringify(posPayload)}'::jsonb)`));
+    assert.equal(pos.totalCents,2500,'storefront minimum must not block POS');
+    for (const [index, source] of ['ifood','99food'].entries()) {
+      const externalId = makeId();
+      psql(`INSERT INTO public.orders(tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,discount_cents,total_cents,payment_method) VALUES('${tenantId}','${storeId}','${customer}',${900001+index},'${externalId}',repeat('a',64),'${source}','pickup','Cliente sintetico','11988887777',100,0,100,'cash')`);
+      assert.equal(psql(`SELECT source FROM public.orders WHERE tenant_id='${tenantId}' AND idempotency_key='${externalId}'`),source);
+    }
+    psql(`UPDATE public.stores SET settings=jsonb_set(settings,'{minOrderAmount}','20'::jsonb) WHERE tenant_id='${tenantId}' AND id='${storeId}'`);
+    const delivery = callRpc(deliveryPayload);
+    assert.equal(delivery.deliveryFeeCents,1000);
+    assert.equal(delivery.totalCents,3500);
     psql(`UPDATE public.stores SET settings=settings-'minOrderAmount'-'defaultPrepTimeMinutes' WHERE tenant_id='${tenantId}' AND id='${storeId}'`);
     await page.evaluate(() => { window.location.hash = '/settings/branding'; });
     const logoSection = page.locator('section', {hasText:'Logo da loja'});
@@ -242,10 +336,11 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, to
     await logoSection.getByRole('button', {name:'Salvar imagem'}).click();
     assert.ok((await logoUpload).ok(), 'synthetic branding upload');
     await logoSection.getByRole('button', {name:'Remover'}).waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll('.image-upload-preview')].some(img => img instanceof HTMLImageElement && img.naturalWidth > 0 && img.src.startsWith('https://supabase-dev.kigula.dpdns.org/')));
     const logoDelete = page.waitForResponse(r => r.url().endsWith(`/stores/${storeId}/branding/assets/logo`) && r.request().method() === 'DELETE');
     await logoSection.getByRole('button', {name:'Remover'}).click();
     assert.ok((await logoDelete).ok(), 'synthetic branding removal');
-    console.log('MVP21B_MOBILE_REAL_API_PASS category_product_images_combo_pizza_areas_variant_availability_modifier_settings_checkout_branding');
+    console.log('MVP21B_MOBILE_REAL_API_PASS category_product_images_combo_pizza_areas_variant_availability_modifier_settings_checkout_branding_rbac_entitlements_coupon_credit_delivery_replay_pos_marketplace');
   } finally {
     await ctx.close();
     vite.kill();

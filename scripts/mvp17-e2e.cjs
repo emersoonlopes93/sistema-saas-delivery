@@ -152,6 +152,7 @@ async function main() {
     const S1 = '22222222-2222-4222-8222-222222222221';
     const S2 = '22222222-2222-4222-8222-222222222222';
     const OWNER = '33333333-3333-4333-8333-333333333333';
+    const ATTENDANT = '33333333-3333-4333-8333-333333333334';
     const MOBILE_SESSION = '33333333-3333-4333-8333-333333333334';
     const CAT = '44444444-4444-4444-8444-444444444444';
     const P_CLASSIC = '55555555-5555-4555-8555-555555555551';
@@ -166,8 +167,10 @@ async function main() {
     psql(`
       CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY,user_id uuid NOT NULL,not_after timestamptz);
       INSERT INTO auth.users(id, email) VALUES ('${OWNER}', 'owner@e2e.local');
+      INSERT INTO auth.users(id, email) VALUES ('${ATTENDANT}', 'attendant@e2e.local');
       INSERT INTO auth.sessions(id,user_id,not_after) VALUES ('${MOBILE_SESSION}','${OWNER}',now()+interval '2 hours');
       INSERT INTO public.profiles(id, full_name, email) VALUES ('${OWNER}', 'Owner E2E', 'owner@e2e.local');
+      INSERT INTO public.profiles(id, full_name, email) VALUES ('${ATTENDANT}', 'Attendant E2E', 'attendant@e2e.local');
       INSERT INTO public.tenants(id, name, slug, status) VALUES ('${T}', 'E2E Grill', 'e2e-grill', 'active');
       INSERT INTO public.subscriptions(tenant_id, plan_id, status)
       VALUES ('${T}', 'c0000000-0000-0000-0000-000000000003', 'active');
@@ -176,6 +179,10 @@ async function main() {
         ('${S2}', '${T}', 'Loja Jardins', 'jardins', 'active');
       INSERT INTO public.tenant_memberships(tenant_id, user_id, role_id, status)
       SELECT '${T}', '${OWNER}', id, 'active' FROM public.roles WHERE code = 'owner';
+      INSERT INTO public.tenant_memberships(tenant_id, user_id, role_id, status)
+      SELECT '${T}', '${ATTENDANT}', id, 'active' FROM public.roles WHERE code = 'attendant';
+      INSERT INTO public.store_memberships(store_id, user_id, role_id, status)
+      SELECT '${S1}', '${ATTENDANT}', id, 'active' FROM public.roles WHERE code = 'attendant';
       INSERT INTO public.store_order_settings(tenant_id, store_id, delivery_enabled, pickup_enabled, cash_enabled, card_enabled, pix_enabled) VALUES
         ('${T}', '${S1}', false, true, true, true, true),
         ('${T}', '${S2}', false, true, true, true, true)
@@ -212,6 +219,7 @@ async function main() {
     const serviceJwt = signJwt({ role: 'service_role', iss: 'supabase', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
     const ownerJwt = signJwt({ sub: OWNER, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
     const mobileJwt = signJwt({ sub: OWNER, session_id: MOBILE_SESSION, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
+    const attendantJwt = signJwt({ sub: ATTENDANT, aud: 'authenticated', role: 'authenticated', email: 'attendant@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
 
     const syntheticStorage = new Map();
     proxyServer = http.createServer(async (req, res) => {
@@ -267,6 +275,7 @@ async function main() {
 
       if (url.pathname === '/auth/v1/user' && req.method === 'GET') {
         res.setHeader('content-type', 'application/json');
+        if (req.headers.authorization === `Bearer ${attendantJwt}`) return res.end(JSON.stringify({ id: ATTENDANT, email: 'attendant@e2e.local', email_confirmed_at: new Date().toISOString(), role: 'authenticated', aud: 'authenticated' }));
         return res.end(JSON.stringify({ id: OWNER, email: 'owner@e2e.local', email_confirmed_at: new Date().toISOString(), role: 'authenticated', aud: 'authenticated' }));
       }
 
@@ -316,7 +325,7 @@ async function main() {
 
     if (process.env.MVP21B_MOBILE_ONLY === '1') {
       browser = await chromium.launch({ headless: true });
-      await require('./mvp21b-mobile-real-api.cjs')({ browser, root, port: PORT_MOBILE, apiPort: PORT_API, token: mobileJwt, userId: OWNER, tenantId: T, storeId: S1, categoryId: CAT, productId: P_CLASSIC, variantId: V_CLASSIC, groupId: MG_ADD, psql });
+      await require('./mvp21b-mobile-real-api.cjs')({ browser, root, port: PORT_MOBILE, apiPort: PORT_API, proxyPort: PORT_PROXY, token: mobileJwt, attendantToken: attendantJwt, secondStoreId: S2, userId: OWNER, tenantId: T, storeId: S1, categoryId: CAT, productId: P_CLASSIC, variantId: V_CLASSIC, groupId: MG_ADD, psql });
       return;
     }
 
@@ -351,7 +360,7 @@ async function main() {
     browser = await chromium.launch({ headless: true });
 
     await require('./mvp21b-mobile-real-api.cjs')({
-      browser, root, port: PORT_MOBILE, apiPort: PORT_API, token: mobileJwt,
+      browser, root, port: PORT_MOBILE, apiPort: PORT_API, proxyPort: PORT_PROXY, token: mobileJwt, attendantToken: attendantJwt, secondStoreId: S2,
       userId: OWNER, tenantId: T, storeId: S1, categoryId: CAT, productId: P_CLASSIC, variantId: V_CLASSIC, groupId: MG_ADD, psql,
     });
 

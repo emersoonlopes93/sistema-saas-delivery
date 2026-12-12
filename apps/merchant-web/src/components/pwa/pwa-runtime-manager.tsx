@@ -8,7 +8,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase';
 
 const INSTALL_DISMISSED_KEY = 'pedehub_pwa_install_dismissed_v1';
 const PWA_BROADCAST_CHANNEL = 'pedehub-pwa';
-const SENSITIVE_UPDATE_ROUTES = ['/pos', '/cash', '/orders', '/checkout', '/payments'];
+const SENSITIVE_UPDATE_ROUTES = ['/login', '/pos', '/cash', '/orders', '/checkout', '/payments'];
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;

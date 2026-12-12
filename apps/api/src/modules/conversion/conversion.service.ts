@@ -271,32 +271,19 @@ export class ConversionService {
 
   async setRuleStores(actor: CommercialActor, ruleId: string, storeIds: string[]) {
     await this.scope.assertTenantWide(actor);
-    const existing = await this.db
-      .from('conversion_rules')
-      .select('id,status')
-      .eq('tenant_id', actor.tenantId)
-      .eq('id', ruleId)
-      .maybeSingle();
-    if (existing.error) throw new InternalServerErrorException('Não foi possível atualizar as lojas da regra.');
-    if (!existing.data) throw new NotFoundException('Regra de conversão não encontrada.');
-    if (existing.data.status === 'archived') throw new ConflictException('Esta regra de conversão está arquivada.');
-
-    if (storeIds.length) {
-      const storesRes = await this.db.from('stores').select('id').eq('tenant_id', actor.tenantId).in('id', storeIds);
-      if (storesRes.error) throw new InternalServerErrorException('Não foi possível validar as unidades.');
-      const validSet = new Set((storesRes.data ?? []).map((s: any) => s.id));
-      if (storeIds.some((id) => !validSet.has(id))) {
+    const res = await this.db.rpc('set_conversion_rule_stores', {
+      p_tenant_id: actor.tenantId,
+      p_rule_id: ruleId,
+      p_store_ids: storeIds,
+    });
+    if (res.error) {
+      const message = typeof res.error.message === 'string' ? res.error.message : '';
+      if (message.includes('rule_not_found')) throw new NotFoundException('Regra de conversão não encontrada.');
+      if (message.includes('rule_archived')) throw new ConflictException('Esta regra de conversão está arquivada.');
+      if (message.includes('invalid_store_for_conversion_rule')) {
         throw new BadRequestException('Uma ou mais unidades informadas são inválidas.');
       }
-    }
-
-    const del = await this.db.from('conversion_rule_stores').delete().eq('tenant_id', actor.tenantId).eq('rule_id', ruleId);
-    if (del.error) throw new InternalServerErrorException('Não foi possível atualizar as lojas da regra.');
-    if (storeIds.length) {
-      const ins = await this.db
-        .from('conversion_rule_stores')
-        .insert(storeIds.map((sid) => ({ tenant_id: actor.tenantId, rule_id: ruleId, store_id: sid })));
-      if (ins.error) throw new InternalServerErrorException('Não foi possível vincular as lojas à regra.');
+      throw new InternalServerErrorException('Não foi possível atualizar as lojas da regra.');
     }
     return { ruleId, storeIds };
   }

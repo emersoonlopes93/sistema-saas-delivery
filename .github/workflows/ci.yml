@@ -65,6 +65,9 @@ jobs:
       - name: Validate systemic application RPC ACL on disposable PostgreSQL 17.11
         run: node scripts/mvp21a-systemic-acl-pg-test.cjs
 
+      - name: Validate MVP-18A and MVP-21B migration compatibility on disposable PostgreSQL 17.11
+        run: node scripts/mvp21b-minimum-order-pg-test.cjs
+
       - name: Validate H6 on disposable PostgreSQL 17.11
         run: node scripts/h6-db-audit.cjs
 
@@ -104,6 +107,9 @@ jobs:
 
       - name: Install browser for reconciliation and storefront regressions
         run: pnpm exec playwright install --with-deps chromium
+
+      - name: Verify geographic editor with isolated real Auth and PostGIS
+        run: GEO_ONLY=1 node scripts/postgis/run-http-integrated.cjs
 
       - name: Measure merchant navigation on a production build with synthetic HTTP fixtures
         run: node scripts/performance-navigation.cjs ci

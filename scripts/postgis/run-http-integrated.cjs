@@ -8,7 +8,7 @@ const secret=crypto.randomBytes(32).toString('hex'),password=crypto.randomBytes(
 const base64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
 const jwt=role=>{const h=base64({alg:'HS256',typ:'JWT'}),p=base64({role,iss:'supabase',iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+7200});return `${h}.${p}.${crypto.createHmac('sha256',secret).update(`${h}.${p}`).digest('base64url')}`};
 const anon=jwt('anon'),service=jwt('service_role');let server;const created=[];let networkCreated=false;
-const run=(cmd,args,opt={})=>{try{return execFileSync(cmd,args,{cwd:root,encoding:'utf8',stdio:['pipe','pipe','pipe'],...opt})}catch{throw Error(`${cmd} command failed; inspect the isolated services`)}};
+const run=(cmd,args,opt={})=>{try{return execFileSync(cmd,args,{cwd:root,encoding:'utf8',stdio:['pipe','pipe','pipe'],...opt})}catch(error){const detail=String(error.stderr||'').split(password).join('[redacted]').split(secret).join('[redacted]').slice(-600);throw Error(`${cmd} ${args[0]||''} failed in isolated harness${detail?`: ${detail}`:''}`)}};
 const docker=(...args)=>run('docker',args).trim();
 // Never inherit a Cloud/DEV connection from a developer shell or .env process.
 // Explicit harness values are layered back below and point only to loopback services.
@@ -81,7 +81,13 @@ function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdi
     CREATE TABLE public.subscription_addons(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),subscription_id uuid REFERENCES public.subscriptions(id),module_key text,status text);
     GRANT SELECT ON public.plan_versions,public.subscription_addons TO service_role;
   `);
-  sql('saas_delivery_geo_real',`ALTER TABLE public.roles ADD COLUMN name text; UPDATE public.roles SET name=code; GRANT USAGE ON SCHEMA public TO authenticated; GRANT SELECT ON public.roles,public.tenants,public.stores,public.tenant_memberships TO authenticated; ALTER TABLE public.tenant_memberships ENABLE ROW LEVEL SECURITY; ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY; ALTER TABLE public.stores ENABLE ROW LEVEL SECURITY; CREATE POLICY test_membership ON public.tenant_memberships FOR SELECT TO authenticated USING(user_id=auth.uid()); CREATE POLICY test_tenants ON public.tenants FOR SELECT TO authenticated USING(EXISTS(SELECT 1 FROM public.tenant_memberships m WHERE m.tenant_id=tenants.id AND m.user_id=auth.uid())); CREATE POLICY test_stores ON public.stores FOR SELECT TO authenticated USING(EXISTS(SELECT 1 FROM public.tenant_memberships m WHERE m.tenant_id=stores.tenant_id AND m.user_id=auth.uid()));`);
+  sql('saas_delivery_geo_real',`ALTER TABLE public.roles ADD COLUMN name text; UPDATE public.roles SET name=code; ALTER TABLE public.stores ADD COLUMN created_at timestamptz NOT NULL DEFAULT now(); GRANT USAGE ON SCHEMA public TO authenticated; GRANT SELECT ON public.roles,public.tenants,public.stores,public.tenant_memberships TO authenticated; ALTER TABLE public.tenant_memberships ENABLE ROW LEVEL SECURITY; ALTER TABLE public.tenants ENABLE ROW LEVEL SECURITY; ALTER TABLE public.stores ENABLE ROW LEVEL SECURITY; CREATE POLICY test_membership ON public.tenant_memberships FOR SELECT TO authenticated USING(user_id=auth.uid()); CREATE POLICY test_tenants ON public.tenants FOR SELECT TO authenticated USING(EXISTS(SELECT 1 FROM public.tenant_memberships m WHERE m.tenant_id=tenants.id AND m.user_id=auth.uid())); CREATE POLICY test_stores ON public.stores FOR SELECT TO authenticated USING(EXISTS(SELECT 1 FROM public.tenant_memberships m WHERE m.tenant_id=stores.tenant_id AND m.user_id=auth.uid()));`);
+  // Match the current entitlement read contract while keeping this fixture local.
+  sql('saas_delivery_geo_real', `
+    ALTER TABLE public.plans ADD COLUMN name text;
+    ALTER TABLE public.plan_versions ADD COLUMN version integer, ADD COLUMN limits jsonb;
+    ALTER TABLE public.subscriptions ADD COLUMN current_period_end timestamptz, ADD COLUMN custom_limits jsonb;
+  `);
   sql('saas_delivery_geo_real',fs.readFileSync(path.join(root,'supabase/migrations/20261109055653_geographic_delivery_areas.sql'),'utf8'));
   const activeIdempotencyMigration=path.join(root,'supabase/migrations/20261109234459_delivery_area_creation_idempotency.sql');
   const idempotencyMigration=fs.existsSync(activeIdempotencyMigration)?activeIdempotencyMigration:path.join(root,'supabase/migrations/proposals/20261109234459_delivery_area_creation_idempotency.sql');
