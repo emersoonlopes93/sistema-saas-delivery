@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -50,6 +51,7 @@ jobs:
           pnpm --filter @saas/print-agent test
           pnpm --filter @saas/api test
           pnpm --filter @saas/merchant-mobile test
+          node --experimental-strip-types --test apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
 
       - name: Validate native FCM isolation and fencing on disposable PostgreSQL 17.11
         run: node scripts/mvp21a-native-push-pg-test.cjs
@@ -128,6 +130,9 @@ jobs:
       - name: Verify MVP-16D Storefront redesign, white-label PWA icons and portal in browser
         run: node scripts/mvp16d-storefront-e2e.cjs
 
+      - name: Verify MVP-16D.2 PWA White-label multi-store manifest, icons and cache invalidation
+        run: node scripts/mvp16d2-pwa-whitelabel-e2e.cjs
+
       - name: Verify MVP-16D full GoTrue + Mailpit + PostgREST + API + Storefront BFF E2E
         run: node scripts/mvp16d-gotrue-e2e.cjs --diagnostic-dir /tmp/mvp16d-gotrue-diagnostics
 
@@ -154,6 +159,16 @@ jobs:
       - name: Validate MVP-14 Print Agent API base URL migration on disposable PostgreSQL 17.11
         run: node scripts/mvp14-print-agent-pg-test.cjs
 
+      - name: Verify MVP-18A inventory opening, valuation, physical count and DRE on disposable PostgreSQL 17.11
+        run: node scripts/mvp18a-inventory-pg-test.cjs
+
+      - name: Verify MVP-18A backward compatibility and cross-version idempotency
+        env:
+          MVP18A_BASE_SHA: 85aae5246978f1ba04cbabf4271ad79caf763ec9
+        run: |
+          git cat-file -e "${MVP18A_BASE_SHA}^{commit}"
+          node scripts/mvp18a-compat-test.cjs
+
       - name: Upload fractional pizza browser evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -175,12 +190,24 @@ jobs:
       - name: Verify 99Food financial UI permissions and store isolation
         run: pnpm exec playwright test --config=playwright.mvp10-5-financial.config.cjs
 
+      - name: Verify MVP-18A inventory admin E2E and responsive/theme visual checks in browser
+        run: node scripts/mvp18a-inventory-e2e.cjs --screenshot-dir /tmp/mvp18a-inventory-screenshots
+
+      - name: Upload sanitized MVP-18A inventory browser evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp18a-inventory-screenshots
+          path: /tmp/mvp18a-inventory-screenshots
+          if-no-files-found: ignore
+
   print-agent-windows:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

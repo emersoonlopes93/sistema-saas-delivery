@@ -448,10 +448,14 @@ export interface DreResponse {
   cmvCoverage: {
     eligibleOrdersCount: number;
     costedOrdersCount: number;
+    partialOrdersCount?: number;
     uncostedOrdersCount: number;
     uncostedRevenueCents: number;
     coveragePercent: number;
     isPartial: boolean;
+    unrecoverableCancelledCmvPartialCount?: number;
+    unrecoverableCancelledCmvUnknownCount?: number;
+    unrecoverableCancelledCmvIsPartial?: boolean;
   };
   operatingExpensesByCategory: DreCategoryLine[];
 }
@@ -483,6 +487,8 @@ export interface FinanceOverviewResponse {
     overduePayablesCents: number;
     cmvCoveragePercent: number;
     cmvIsPartial: boolean;
+    unrecoverableCancelledCmvCents?: number;
+    unrecoverableCancelledCmvIsPartial?: boolean;
   };
   trend: FinanceTrendPoint[];
 }
