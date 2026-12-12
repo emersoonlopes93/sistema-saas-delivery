@@ -13,8 +13,33 @@ export const INVENTORY_MOVEMENT_TYPES = [
   'manual_out',
   'order_consumption',
   'order_reversal',
+  'opening',
+  'physical_count',
+  'valuation_correction',
 ] as const;
 export type InventoryMovementType = (typeof INVENTORY_MOVEMENT_TYPES)[number];
+
+export const INVENTORY_COST_STATUSES = ['known', 'partial', 'unknown', 'not_applicable'] as const;
+export type InventoryCostStatus = (typeof INVENTORY_COST_STATUSES)[number];
+
+export const INVENTORY_PRESENTATION_KINDS = [
+  'box',
+  'package',
+  'sack',
+  'bucket',
+  'bale',
+  'bottle',
+  'can',
+  'jar',
+  'other',
+] as const;
+export type InventoryPresentationKind = (typeof INVENTORY_PRESENTATION_KINDS)[number];
+
+export const INVENTORY_COUNT_STATUSES = ['open', 'closed', 'canceled'] as const;
+export type InventoryCountStatus = (typeof INVENTORY_COUNT_STATUSES)[number];
+
+export const MAX_INVENTORY_QTY_MILLI = 1_000_000_000_000_000;
+export const MAX_INVENTORY_COST_CENTS = 10_000_000_000_000;
 
 export const MANUAL_INVENTORY_MOVEMENT_TYPES = [
   'entry',
@@ -73,7 +98,23 @@ export function convertInventoryUnitToMilli(quantity: number, unit: InventoryUni
     throw new Error('Quantidade inválida para conversão de estoque.');
   }
   const factor = UNIT_FACTOR_MILLI[unit];
-  return Math.round(quantity * factor);
+  const raw = quantity * factor;
+  const rounded = Math.round(raw);
+  if (Math.abs(raw - rounded) > 1e-6) {
+    throw new Error('A quantidade informada excede a precisão máxima de milésimos da unidade.');
+  }
+  if (Math.abs(rounded) > MAX_INVENTORY_QTY_MILLI) {
+    throw new Error('A quantidade informada excede o limite representável.');
+  }
+  return rounded;
+}
+
+export function convertInventoryAmountExactMilli(amount: number, unit: InventoryUnit): number {
+  const milli = convertInventoryUnitToMilli(amount, unit);
+  if (milli <= 0) {
+    throw new Error('A quantidade deve ser maior que zero após conversão.');
+  }
+  return milli;
 }
 
 export function convertMilliToInventoryUnit(qtyMilli: number, unit: InventoryUnit): number {
@@ -106,13 +147,100 @@ export function calculateRecipeItemCostCents(
   return Math.round((quantityMilli * ingredientUnitCostCents) / factor);
 }
 
+export const PresentationInputSchema = z.object({
+  name: z.string().trim().min(1, 'Informe o nome da apresentação').max(80),
+  kind: z.enum(INVENTORY_PRESENTATION_KINDS).default('other'),
+  contentAmount: z.number().finite().positive('A quantidade contida deve ser maior que zero.'),
+  contentUnit: InventoryUnitSchema,
+});
+export type PresentationInput = z.infer<typeof PresentationInputSchema>;
+
+export const UpsertPresentationSchema = PresentationInputSchema;
+export type UpsertPresentationInput = z.infer<typeof UpsertPresentationSchema>;
+
+export const OpeningStockPayloadSchema = z
+  .object({
+    quantity: z.number().finite().min(0, 'A quantidade inicial não pode ser negativa.').max(1_000_000_000),
+    unit: InventoryUnitSchema.optional(),
+    presentationId: z.string().uuid().optional().nullable(),
+    presentationIndex: z.number().int().min(0).max(19).optional().nullable(),
+    presentationQty: z.number().finite().positive().optional().nullable(),
+    costKnown: z.boolean(),
+    totalCostCents: z.number().int().min(0).max(MAX_INVENTORY_COST_CENTS).optional().nullable(),
+    notes: z.string().trim().max(300).optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.costKnown && data.quantity > 0 && (data.totalCostCents === null || data.totalCostCents === undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['totalCostCents'],
+        message: 'Informe o valor total inicial quando o custo for conhecido.',
+      });
+    }
+    if (!data.costKnown && data.totalCostCents !== null && data.totalCostCents !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['totalCostCents'],
+        message: 'Não informe valor quando o custo inicial for desconhecido.',
+      });
+    }
+    if (data.quantity === 0 && data.totalCostCents != null && data.totalCostCents !== 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['totalCostCents'],
+        message: 'Saldo inicial zero não pode ter custo diferente de zero.',
+      });
+    }
+  });
+export type OpeningStockPayload = z.infer<typeof OpeningStockPayloadSchema>;
+
+export const OpenInventoryStockSchema = z
+  .object({
+    quantity: z.number().finite().min(0, 'A quantidade inicial não pode ser negativa.').max(1_000_000_000),
+    unit: InventoryUnitSchema.optional(),
+    presentationId: z.string().uuid().optional().nullable(),
+    presentationQty: z.number().finite().positive().optional().nullable(),
+    costKnown: z.boolean(),
+    totalCostCents: z.number().int().min(0).max(MAX_INVENTORY_COST_CENTS).optional().nullable(),
+    minQty: z.number().finite().min(0).max(1_000_000_000).optional().nullable(),
+    notes: z.string().trim().max(300).optional().nullable(),
+    idempotencyKey: z.string().uuid(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.costKnown && data.quantity > 0 && (data.totalCostCents === null || data.totalCostCents === undefined)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['totalCostCents'],
+        message: 'Informe o valor total inicial quando o custo for conhecido.',
+      });
+    }
+    if (!data.costKnown && data.totalCostCents !== null && data.totalCostCents !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['totalCostCents'],
+        message: 'Não informe valor quando o custo inicial for desconhecido.',
+      });
+    }
+    if ((data.presentationId && !data.presentationQty) || (!data.presentationId && data.presentationQty)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['presentationQty'],
+        message: 'Informe a apresentação e a quantidade de embalagens em conjunto.',
+      });
+    }
+  });
+export type OpenInventoryStockInput = z.infer<typeof OpenInventoryStockSchema>;
+
 export const CreateIngredientSchema = z.object({
   name: z.string().trim().min(1, 'Informe o nome do ingrediente').max(120),
   internalCode: z.string().trim().max(40).optional().nullable(),
   unit: InventoryUnitSchema,
-  unitCostCents: z.number().int().min(0).max(100_000_000).default(0),
-  minQty: z.number().min(0).max(1_000_000).default(0),
+  unitCostCents: z.number().int().min(0).max(100_000_000).optional(),
+  minQty: z.number().finite().min(0).max(1_000_000_000).default(0),
   active: z.boolean().default(true),
+  presentations: z.array(PresentationInputSchema).max(20).optional().default([]),
+  opening: OpeningStockPayloadSchema.optional().nullable(),
+  idempotencyKey: z.string().uuid().optional(),
 });
 export type CreateIngredientInput = z.infer<typeof CreateIngredientSchema>;
 
@@ -120,11 +248,44 @@ export const UpdateIngredientSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   internalCode: z.string().trim().max(40).optional().nullable(),
   unit: InventoryUnitSchema.optional(),
-  unitCostCents: z.number().int().min(0).max(100_000_000).optional(),
-  minQty: z.number().min(0).max(1_000_000).optional(),
+  minQty: z.number().finite().min(0).max(1_000_000_000).optional(),
   active: z.boolean().optional(),
 });
 export type UpdateIngredientInput = z.infer<typeof UpdateIngredientSchema>;
+
+export const CorrectInventoryValuationSchema = z.object({
+  totalValueCents: z.number().int().min(0).max(MAX_INVENTORY_COST_CENTS),
+  expectedVersion: z.number().int().min(1),
+  reason: z.string().trim().min(3, 'Informe o motivo da valorização.').max(240),
+  idempotencyKey: z.string().uuid(),
+});
+export type CorrectInventoryValuationInput = z.infer<typeof CorrectInventoryValuationSchema>;
+
+export const CreateInventoryCountSessionSchema = z.object({
+  ingredientIds: z.array(z.string().uuid()).min(1, 'Selecione pelo menos um insumo.').max(500),
+  name: z.string().trim().max(120).optional().nullable(),
+  notes: z.string().trim().max(300).optional().nullable(),
+  idempotencyKey: z.string().uuid(),
+});
+export type CreateInventoryCountSessionInput = z.infer<typeof CreateInventoryCountSessionSchema>;
+
+export const RecordInventoryCountItemSchema = z.object({
+  countedQuantity: z.number().finite().min(0, 'A contagem física não pode ser negativa.').max(1_000_000_000).nullable(),
+  unit: InventoryUnitSchema.optional(),
+  reason: z.string().trim().max(240).optional().nullable(),
+  notes: z.string().trim().max(500).optional().nullable(),
+});
+export type RecordInventoryCountItemInput = z.infer<typeof RecordInventoryCountItemSchema>;
+
+export const CloseInventoryCountSessionSchema = z.object({
+  idempotencyKey: z.string().uuid(),
+});
+export type CloseInventoryCountSessionInput = z.infer<typeof CloseInventoryCountSessionSchema>;
+
+export const CancelInventoryCountSessionSchema = z.object({
+  reason: z.string().trim().max(240).optional().nullable(),
+});
+export type CancelInventoryCountSessionInput = z.infer<typeof CancelInventoryCountSessionSchema>;
 
 export const RecordInventoryMovementSchema = z
   .object({

@@ -196,20 +196,29 @@ function FinanceOverviewContent() {
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center justify-between">
-                  <span>Lucro bruto &amp; Margem bruta</span>
+                  <span className="flex items-center gap-2">
+                    <span>Lucro bruto &amp; Margem bruta</span>
+                    {kpis.cmvIsPartial && <Badge variant="secondary">Provisório</Badge>}
+                  </span>
                   <Percent className="h-4 w-4 text-muted-foreground" />
                 </CardDescription>
                 <CardTitle className="text-2xl">{formatCentsBRL(kpis.grossProfitCents)}</CardTitle>
               </CardHeader>
               <CardContent className="text-xs text-muted-foreground">
                 Margem bruta: <strong>{kpis.grossMarginPercent.toFixed(2)}%</strong>
+                {kpis.cmvIsPartial && ' (CMV parcial)'}
               </CardContent>
             </Card>
 
             <Card className="sm:col-span-2">
               <CardHeader className="pb-2">
                 <CardDescription className="flex items-center justify-between">
-                  <span>Resultado operacional estimado (DRE)</span>
+                  <span className="flex items-center gap-2">
+                    <span>Resultado operacional estimado (DRE)</span>
+                    {(kpis.cmvIsPartial || kpis.unrecoverableCancelledCmvIsPartial) && (
+                      <Badge variant="secondary">Provisório</Badge>
+                    )}
+                  </span>
                   <TrendingUp className="h-4 w-4 text-primary" />
                 </CardDescription>
                 <CardTitle
@@ -223,8 +232,19 @@ function FinanceOverviewContent() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="text-xs text-muted-foreground">
-                Margem operacional: <strong>{kpis.operatingMarginPercent.toFixed(2)}%</strong> —
+                Margem operacional: <strong>{kpis.operatingMarginPercent.toFixed(2)}%</strong>
+                {(kpis.cmvIsPartial || kpis.unrecoverableCancelledCmvIsPartial) && ' (provisória)'} —
                 Receita líquida menos CMV e despesas operacionais por competência.
+                {kpis.unrecoverableCancelledCmvIsPartial && (
+                  <>
+                    {' '}
+                    Inclui perda pós-preparo com custo{' '}
+                    {(kpis.unrecoverableCancelledCmvCents ?? 0) > 0
+                      ? `parcial (${formatCentsBRL(kpis.unrecoverableCancelledCmvCents ?? 0)} conhecidos)`
+                      : 'desconhecido'}
+                    .
+                  </>
+                )}
               </CardContent>
             </Card>
           </div>
