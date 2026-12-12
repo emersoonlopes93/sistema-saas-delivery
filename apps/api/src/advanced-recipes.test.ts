@@ -33,6 +33,13 @@ test('Recipe costs include leaves beyond the PostgREST default page and require 
 });
 
 const ingredientId = "11111111-1111-4111-8111-111111111111";
+test('Legacy write reports a clear conflict when the sheet contains preparations', async () => {
+  const service = new InventoryService({ getAdminClient: () => ({ rpc: async (name: string) => {
+    assert.equal(name, 'save_inventory_legacy_sheet');
+    return { data: null, error: { message: 'legacy_sheet_requires_advanced_editor' } };
+  } }) } as any);
+  await assert.rejects(service.upsertRecipe('tenant', { targetType: 'variant', variantId: ingredientId, items: [{ ingredientId, quantity: 1, unit: 'g' }] }), (error: unknown) => error instanceof ConflictException && error.message.includes('editor avançado'));
+});
 const input = {
   active: true,
   name: "Creme",

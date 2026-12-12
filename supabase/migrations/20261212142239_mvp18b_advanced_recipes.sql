@@ -178,6 +178,24 @@ BEGIN
  RETURN sheet_id;
 END $$;
 
+-- Legacy clients cannot represent preparation links. Serialize the check and
+-- replacement with the same tenant lock used by the advanced editor.
+CREATE FUNCTION public.save_inventory_legacy_sheet(p_tenant uuid,p_payload jsonb) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE sheet_id uuid;
+BEGIN
+ PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_tenant::text,1802));
+ SELECT r.id INTO sheet_id FROM public.inventory_recipes r WHERE r.tenant_id=p_tenant AND
+  ((p_payload->>'targetType'='variant' AND r.variant_id=NULLIF(p_payload->>'variantId','')::uuid) OR
+   (p_payload->>'targetType'='modifier_option' AND r.modifier_option_id=NULLIF(p_payload->>'modifierOptionId','')::uuid));
+ IF EXISTS(SELECT 1 FROM public.inventory_sheet_preparations WHERE tenant_id=p_tenant AND recipe_id=sheet_id) THEN
+  RAISE EXCEPTION 'legacy_sheet_requires_advanced_editor';
+ END IF;
+ RETURN public.save_inventory_advanced_sheet(p_tenant,p_payload);
+END $$;
+REVOKE ALL ON FUNCTION public.save_inventory_legacy_sheet(uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.save_inventory_legacy_sheet(uuid,jsonb) TO service_role;
+
 DO $$ DECLARE t text; f record; BEGIN
  FOREACH t IN ARRAY ARRAY['inventory_preparations','inventory_preparation_components','inventory_sheet_preparations'] LOOP
   EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY',t);

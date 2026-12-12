@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **12/12/2026 — revisão MVP-18B:** proteção transacional de gravação legada e ensaio das duas ordens das migrations paralelas; publicação oficial depende dos gates previstos.
+
 > **12/12/2026 — MVP-18B implementado em branch própria:** biblioteca de receitas virtuais, sub-receitas, rendimento e fichas avançadas integradas ao estoque. Migration aditiva `20261212142239_mvp18b_advanced_recipes.sql`, validada somente em PostgreSQL 17.11 descartável. Merge, migration oficial e deploy permanecem gates separados. A homologação humana do MVP-18A e do MVP-18A.1 foi confirmada pelo proprietário; isso substitui as pendências históricas desses incrementos abaixo. [Arquitetura, evidências e preparação para DEV](docs/MVP18B_RECEITAS_FICHAS_AVANCADAS.md).
 
 > **12/12/2026 — MVP-18A.1 implementado:** Merchant Web com cálculo compartilhado de custo e conversões de embalagens no cadastro simultâneo, abertura e valorização; modalidades em linguagem simples, guia e orientações contextuais. Sem mudanças no banco, API ou regras financeiras. Testes de cálculo/conversão e E2E com API/PostgreSQL descartáveis aprovados, incluindo 16 capturas em dois temas e três larguras. Integração/publicação têm evidências na PR e no relatório de entrega. [Detalhes](docs/MVP18A1_USABILIDADE_ESTOQUE.md).

@@ -131,6 +131,16 @@ const fails = (s, message) =>
     const sheet = sql(
       `SELECT public.save_inventory_advanced_sheet(${q(T)},${json(sheetPayload)})`,
     );
+    const legacyPayload = { targetType: 'variant', variantId: variant, items: [{ ingredientId: I[0], quantity: 10, unit: 'g' }] };
+    const beforeLegacy = sql(`SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id)::text FROM public.inventory_sheet_preparations s WHERE recipe_id=${q(sheet)}`);
+    fails(`SELECT public.save_inventory_legacy_sheet(${q(T)},${json(legacyPayload)})`, 'legacy_sheet_requires_advanced_editor');
+    assert.equal(sql(`SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id)::text FROM public.inventory_sheet_preparations s WHERE recipe_id=${q(sheet)}`), beforeLegacy);
+    assert.equal(sql(`SELECT count(*) FROM public.inventory_recipe_items WHERE recipe_id=${q(sheet)}`), '1');
+    const traditionalVariant = randomUUID();
+    sql(`INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(traditionalVariant)},${q(T)},${q(product)},'Tradicional',1000,true)`);
+    const traditional = { ...legacyPayload, variantId: traditionalVariant };
+    const traditionalId = sql(`SELECT public.save_inventory_legacy_sheet(${q(T)},${json(traditional)})`);
+    assert.equal(sql(`SELECT public.save_inventory_legacy_sheet(${q(T)},${json(traditional)})`), traditionalId);
     assert.equal(
       quote(S, [{ preparationId: id, quantity: 0.09, unit: "kg" }])
         .totalCostCents,
@@ -320,6 +330,18 @@ const fails = (s, message) =>
     const outcomes = await Promise.all([first, second]);
     assert.deepEqual(outcomes.map((o) => o.code).sort(), [0, 3]);
     assert.ok(outcomes.some((o) => o.err.includes("cycle_or_depth")));
+    // An advanced write holding the tenant lock commits before the legacy check.
+    const concurrentVariant = randomUUID();
+    sql(`INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(concurrentVariant)},${q(T)},${q(product)},'Concorrente',1000,true)`);
+    const concurrentAdvanced = { ...sheetPayload, variantId: concurrentVariant };
+    const concurrentLegacy = { ...legacyPayload, variantId: concurrentVariant };
+    const advancing = asyncSql(`BEGIN; SELECT public.save_inventory_advanced_sheet(${q(T)},${json(concurrentAdvanced)}); SELECT pg_sleep(0.4); COMMIT;`);
+    await new Promise(r => setTimeout(r, 100));
+    const legacyAttempt = asyncSql(`SELECT public.save_inventory_legacy_sheet(${q(T)},${json(concurrentLegacy)})`);
+    const [advancedResult, legacyResult] = await Promise.all([advancing, legacyAttempt]);
+    assert.equal(advancedResult.code, 0); assert.notEqual(legacyResult.code, 0);
+    assert.ok(legacyResult.err.includes('legacy_sheet_requires_advanced_editor'));
+    assert.equal(sql(`SELECT count(*) FROM public.inventory_sheet_preparations l JOIN public.inventory_recipes r ON r.id=l.recipe_id WHERE r.variant_id=${q(concurrentVariant)}`), '1');
     assert.equal(
       sql("SELECT count(*) FROM public.finance_ledger_transactions"),
       "0",
@@ -351,6 +373,17 @@ const fails = (s, message) =>
         "utf8",
       ),
     );
+    applyRepositoryMigrations(container, 'reverse_order', { limit: 64, bootstrapSql });
+    psql(container, 'reverse_order', fs.readFileSync('supabase/migrations/20261212142239_mvp18b_advanced_recipes.sql', 'utf8'));
+    for (const f of ['20261211090100_mvp21b_storefront_minimum_order.sql', '20261211090200_mvp21b_atomic_conversion_rule_stores.sql'])
+      psql(container, 'reverse_order', fs.readFileSync('scripts/fixtures/mvp18b/' + f, 'utf8'));
+    const shape = `SELECT string_agg(x, E'\n' ORDER BY x) FROM (
+      SELECT 'F:'||p.oid::regprocedure::text||':'||md5(pg_get_functiondef(p.oid))||':'||coalesce(p.proacl::text,'') x FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f'
+      UNION ALL SELECT 'C:'||table_name||':'||column_name||':'||data_type||':'||is_nullable||':'||coalesce(column_default,'') FROM information_schema.columns WHERE table_schema='public'
+      UNION ALL SELECT 'R:'||c.relname||':'||c.relrowsecurity||':'||coalesce(c.relacl::text,'') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p')
+      UNION ALL SELECT 'T:'||c.relname||':'||t.tgname||':'||pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal
+    ) objects`;
+    assert.equal(psql(container, 'parallel', shape).trim(), psql(container, 'reverse_order', shape).trim(), 'both migration orders converge: functions, ACL, columns, tables and triggers');
     console.log(
       "MVP18B_RECIPES_PG_PASS: upgrade64, reversal unchanged, yield/proportion, two stores, partial/unknown costs, nested recipes, cycles, version, unit family and ACL",
     );

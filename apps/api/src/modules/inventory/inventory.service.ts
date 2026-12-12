@@ -1367,7 +1367,8 @@ export class InventoryService {
   }
 
   async upsertRecipe(tenantId: string, input: UpsertRecipeInput) {
-    const { data, error } = await this.db.rpc('save_inventory_advanced_sheet', { p_tenant: tenantId, p_payload: input });
+    const { data, error } = await this.db.rpc('save_inventory_legacy_sheet', { p_tenant: tenantId, p_payload: input });
+    if (error?.message?.includes('legacy_sheet_requires_advanced_editor')) throw new ConflictException('Esta ficha contém receitas reutilizáveis. Atualize a interface e utilize o editor avançado para alterá-la.');
     if (error) mapInventoryRpcError(error, 'Não foi possível salvar a ficha técnica. Confira as referências, unidades e quantidades.');
     return { id: data };
   }
