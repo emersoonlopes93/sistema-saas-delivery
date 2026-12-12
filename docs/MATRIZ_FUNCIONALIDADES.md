@@ -1,6 +1,6 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
-> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em revisão residual; DEV em 63 migrations, com #64 e #65 pendentes. Jornada do novo Owner permanece pré-piloto.
+> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em correção local; DEV em 63 migrations, com #64, #65 e #66 pendentes. RPC individual atomica, cursor PostgREST, isolamento Mobile/API e sequência de CI foram corrigidos localmente; jornada do novo Owner permanece pré-piloto.
 > **MVP-18A:** integrado à main na PR #77, com migration validada em PostgreSQL descartável e pendente no DEV. [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
 > **MVP-16D.2:** PR #76 integrada; Storefront homologado em DEV no escopo relatado, sem confirmação física iOS. [Evidências](MVP16D2_PWA_WHITE_LABEL.md).
 

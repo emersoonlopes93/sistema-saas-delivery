@@ -1,6 +1,6 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
-> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em revisão residual; DEV com 63 migrations e promoção pendente de MVP-18A #64 seguida de pedido mínimo #65. Jornada completa do novo Owner permanece pré-piloto.
+> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em correção local; DEV com 63 migrations e promoção pendente de MVP-18A #64 seguida de pedido mínimo #65 e RPC atomica #66. Correções de concorrência, CI, isolamento Mobile/API e evidências estão validadas localmente; novo push permanece autorizado somente após revisão independente.
 > **MVP-18A:** PR #77 integrada à main; migration de estoque pendente no DEV. [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
 > **MVP-16D.2:** PR #76 integrada e Storefront homologado em DEV no escopo relatado; teste físico iOS não confirmado. [Evidências](MVP16D2_PWA_WHITE_LABEL.md). A administração canônica permanece no Merchant Web responsivo, complementada pelo Gestor Android operacional.
 

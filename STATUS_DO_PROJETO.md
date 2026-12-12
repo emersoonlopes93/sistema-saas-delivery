@@ -1,6 +1,6 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em revisão residual. A main `999d0f8` foi incorporada localmente; o histórico DEV consultado somente em leitura tem 63 migrations, com MVP-18A #64, pedido mínimo #65 e RPC atomica #66 pendentes. A jornada completa do novo Owner permanece requisito pré-piloto.
+> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em correção local após revisão independente. A main `999d0f8` foi incorporada; o histórico DEV consultado somente em leitura tem 63 migrations, com MVP-18A #64, pedido mínimo #65 e RPC atomica #66 pendentes. A RPC individual foi tornada transacional, o benchmark foi separado do `next dev`, o teste Mobile/API foi isolado e os screenshots históricos restaurados. Nenhum push foi executado nesta correção.
 > **MVP-18A:** código integrado à main pela PR #77. A migration `20261211090000_mvp18a_inventory_opening_foundation.sql` foi validada em PostgreSQL descartável e permanece pendente no DEV. [Relatório técnico](docs/MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
 
 > **MVP-16D.2:** PR #76 integrada; Storefront homologado em DEV no escopo relatado, com 8/8 itens informados pelo proprietário. A execução física em iOS não foi confirmada. [Evidências](docs/MVP16D2_PWA_WHITE_LABEL.md).

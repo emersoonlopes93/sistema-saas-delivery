@@ -5,38 +5,47 @@ const path = require('node:path');
 
 /** Runs the Mobile UI against the already isolated real Nest/PostgREST fixture. */
 module.exports = async function mobileRealApi({ browser, root, port, apiPort, proxyPort, token, attendantToken, secondStoreId, userId, tenantId, storeId, categoryId, productId, variantId, groupId, psql }) {
+  const fixtureOrigin = `http://127.0.0.1:${port}`;
+  const apiHost = 'api.mobile-fixture.invalid';
+  const authHost = 'auth.mobile-fixture.invalid';
+  const blockedExternalRequests = [];
   const vite = spawn(process.execPath, [path.join(root, 'apps/merchant-mobile/node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', String(port), '--strictPort', '--bypass-lock'], {
     cwd: path.join(root, 'apps/merchant-mobile'),
-    env: { ...process.env, VITE_MOBILE_BROWSER_TEST: 'true', VITE_SUPABASE_PUBLISHABLE_KEY: 'synthetic-public-key', VITE_API_URL: 'https://api2.kigula.dpdns.org/api', VITE_SUPABASE_URL: 'https://supabase-dev.kigula.dpdns.org' },
+    env: { ...process.env, VITE_MOBILE_BROWSER_TEST: 'true', VITE_SUPABASE_PUBLISHABLE_KEY: 'synthetic-public-key', VITE_API_URL: `https://${apiHost}/api`, VITE_SUPABASE_URL: `https://${authHost}` },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const origin = `http://127.0.0.1:${port}`;
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   try {
     for (let i=0; i<100; i++) {
-      try { if ((await fetch(origin)).ok) break; } catch {}
+      try { if ((await fetch(fixtureOrigin)).ok) break; } catch {}
       if (i === 99) throw new Error('Mobile Vite unavailable');
       await new Promise(r => setTimeout(r, 300));
     }
     const page = await ctx.newPage();
     page.on('pageerror', error => console.error('Mobile fixture page error:', error.message));
-    page.on('request', request => { const u = new URL(request.url()); if (['api2.kigula.dpdns.org','supabase-dev.kigula.dpdns.org'].includes(u.hostname)) console.log('Mobile fixture request:', request.method(), u.pathname); });
+    page.on('request', request => { const u = new URL(request.url()); if ([apiHost, authHost].includes(u.hostname)) console.log('Mobile fixture request:', request.method(), u.pathname); });
     page.on('requestfailed', request => console.error('Mobile fixture request failed:', new URL(request.url()).pathname, request.failure()?.errorText));
     page.on('console', message => { if (message.type() === 'error') console.error('Mobile fixture browser:', message.text().slice(0, 400)); });
     await page.route('**/*', async route => {
       const req = route.request(), url = new URL(req.url());
-      if (url.origin === origin) return route.continue();
-      if (url.hostname === 'supabase-dev.kigula.dpdns.org') {
+      if (url.origin === fixtureOrigin && url.pathname === '/') {
+        const response = await route.fetch();
+        const body = (await response.text())
+          .replaceAll('https://api2.kigula.dpdns.org', `https://${apiHost}`)
+          .replaceAll('https://supabase-dev.kigula.dpdns.org', `https://${authHost}`);
+        return route.fulfill({ response, body });
+      }
+      if (url.hostname === authHost) {
         if (url.pathname.startsWith('/storage/v1/object/')) {
           const response = await fetch(`http://127.0.0.1:${proxyPort}${url.pathname}${url.search}`);
           return route.fulfill({status:response.status,contentType:response.headers.get('content-type') || 'application/octet-stream',body:Buffer.from(await response.arrayBuffer())});
         }
         const user = { id: userId, email: 'owner@e2e.local', aud: 'authenticated', role: 'authenticated' };
-        const headers = { 'access-control-allow-origin': origin, 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': req.headers()['access-control-request-headers'] || '*' };
+        const headers = { 'access-control-allow-origin': fixtureOrigin, 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': req.headers()['access-control-request-headers'] || '*' };
         if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
         return route.fulfill({ headers, json: url.pathname.endsWith('/user') ? user : { access_token: token, refresh_token: 'synthetic-refresh', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now()/1000)+3600, user } });
       }
-      if (url.hostname === 'api2.kigula.dpdns.org') {
+      if (url.hostname === apiHost) {
         const headers = { ...req.headers() }; delete headers.host;
         const method = req.method();
         let response;
@@ -44,13 +53,18 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
         catch (error) { console.error('Mobile fixture API forwarding failed:', error.message); throw error; }
         let body = Buffer.from(await response.arrayBuffer());
         if ((response.headers.get('content-type') || '').includes('application/json'))
-          body = Buffer.from(body.toString('utf8').replaceAll(`http://127.0.0.1:${proxyPort}/storage/v1/object/`, 'https://supabase-dev.kigula.dpdns.org/storage/v1/object/'));
+          body = Buffer.from(body.toString('utf8').replaceAll(`http://127.0.0.1:${proxyPort}/storage/v1/object/`, `https://${authHost}/storage/v1/object/`));
         const out = {}; response.headers.forEach((v,k) => { if (!['content-encoding','content-length','transfer-encoding'].includes(k)) out[k]=v; });
         return route.fulfill({ status: response.status, headers: out, body });
       }
+      if (url.origin === fixtureOrigin) return route.continue();
+      if (['api2.kigula.dpdns.org', 'supabase-dev.kigula.dpdns.org'].includes(url.hostname)) {
+        blockedExternalRequests.push(`${url.hostname}${url.pathname}`);
+        return route.abort();
+      }
       return route.abort();
     });
-    await page.goto(origin, {waitUntil:'domcontentloaded'});
+    await page.goto(fixtureOrigin, {waitUntil:'domcontentloaded'});
     await page.locator('input[type="email"]').fill('owner@e2e.local');
     await page.locator('input[type="password"]').fill('synthetic-password');
     await page.getByRole('button', {name:'Entrar na minha conta'}).click();
@@ -108,7 +122,7 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
     await imageSection.getByRole('button', {name:'Salvar imagem'}).click();
     assert.ok((await imageUpload).ok(), 'synthetic product image upload');
     await imageSection.getByRole('button', {name:'Remover'}).waitFor();
-    await page.waitForFunction(() => [...document.querySelectorAll('.image-upload-preview')].some(img => img instanceof HTMLImageElement && img.naturalWidth > 0 && img.src.startsWith('https://supabase-dev.kigula.dpdns.org/')));
+    await page.waitForFunction((host) => [...document.querySelectorAll('.image-upload-preview')].some(img => img instanceof HTMLImageElement && img.naturalWidth > 0 && img.src.startsWith(`https://${host}/`)), authHost);
     const imageDelete = page.waitForResponse(r => r.url().endsWith(`/catalog/products/${newId}/image`) && r.request().method() === 'DELETE');
     await imageSection.getByRole('button', {name:'Remover'}).click();
     assert.ok((await imageDelete).ok(), 'synthetic product image removal');
@@ -336,11 +350,12 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
     await logoSection.getByRole('button', {name:'Salvar imagem'}).click();
     assert.ok((await logoUpload).ok(), 'synthetic branding upload');
     await logoSection.getByRole('button', {name:'Remover'}).waitFor();
-    await page.waitForFunction(() => [...document.querySelectorAll('.image-upload-preview')].some(img => img instanceof HTMLImageElement && img.naturalWidth > 0 && img.src.startsWith('https://supabase-dev.kigula.dpdns.org/')));
+    await page.waitForFunction((host) => [...document.querySelectorAll('.image-upload-preview')].some(img => img instanceof HTMLImageElement && img.naturalWidth > 0 && img.src.startsWith(`https://${host}/`)), authHost);
     const logoDelete = page.waitForResponse(r => r.url().endsWith(`/stores/${storeId}/branding/assets/logo`) && r.request().method() === 'DELETE');
     await logoSection.getByRole('button', {name:'Remover'}).click();
     assert.ok((await logoDelete).ok(), 'synthetic branding removal');
     console.log('MVP21B_MOBILE_REAL_API_PASS category_product_images_combo_pizza_areas_variant_availability_modifier_settings_checkout_branding_rbac_entitlements_coupon_credit_delivery_replay_pos_marketplace');
+    assert.deepEqual(blockedExternalRequests, [], 'Mobile fixture must not access official API or Supabase hosts');
   } finally {
     await ctx.close();
     vite.kill();

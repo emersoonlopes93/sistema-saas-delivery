@@ -290,39 +290,18 @@ export class ConversionService {
 
   async setStoreApplicability(actor: CommercialActor, ruleId: string, targetStoreId: string, applies: boolean) {
     await this.scope.assertStoreScope(actor, targetStoreId);
-    const existing = await this.db
-      .from('conversion_rules')
-      .select('id,status')
-      .eq('tenant_id', actor.tenantId)
-      .eq('id', ruleId)
-      .maybeSingle();
-    if (existing.error) throw new InternalServerErrorException('Não foi possível atualizar a unidade.');
-    if (!existing.data) throw new NotFoundException('Regra de conversão não encontrada.');
-    if (existing.data.status === 'archived') throw new ConflictException('Esta regra de conversão está arquivada.');
-
-    if (applies) {
-      const storeRow = await this.db
-        .from('stores')
-        .select('id')
-        .eq('tenant_id', actor.tenantId)
-        .eq('id', targetStoreId)
-        .maybeSingle();
-      if (storeRow.error || !storeRow.data) throw new BadRequestException('Unidade inválida.');
-      const up = await this.db
-        .from('conversion_rule_stores')
-        .upsert(
-          { tenant_id: actor.tenantId, rule_id: ruleId, store_id: targetStoreId },
-          { onConflict: 'tenant_id,rule_id,store_id' },
-        );
-      if (up.error) throw new InternalServerErrorException('Não foi possível vincular a regra à unidade.');
-    } else {
-      const del = await this.db
-        .from('conversion_rule_stores')
-        .delete()
-        .eq('tenant_id', actor.tenantId)
-        .eq('rule_id', ruleId)
-        .eq('store_id', targetStoreId);
-      if (del.error) throw new InternalServerErrorException('Não foi possível desvincular a regra da unidade.');
+    const res = await this.db.rpc('set_conversion_rule_store_applicability', {
+      p_tenant_id: actor.tenantId,
+      p_rule_id: ruleId,
+      p_store_id: targetStoreId,
+      p_applies: applies,
+    });
+    if (res.error) {
+      const message = typeof res.error.message === 'string' ? res.error.message : '';
+      if (message.includes('rule_not_found')) throw new NotFoundException('Regra de conversão não encontrada.');
+      if (message.includes('rule_archived')) throw new ConflictException('Esta regra de conversão está arquivada.');
+      if (message.includes('invalid_store_for_conversion_rule')) throw new BadRequestException('Unidade inválida.');
+      throw new InternalServerErrorException('Não foi possível atualizar a unidade.');
     }
     return { ruleId, storeId: targetStoreId, applies };
   }

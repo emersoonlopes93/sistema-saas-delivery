@@ -11,10 +11,12 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('@playwright/test');
 
 const root = path.resolve(__dirname, '..');
+const evidenceDir = process.env.MVP17_E2E_EVIDENCE_DIR || path.join(os.tmpdir(), `mvp17-e2e-${process.pid}`);
 const JWT_SECRET = 'mvp17-e2e-jwt-secret-minimum-32-characters';
 const { publicKey: rsaPub, privateKey: rsaPriv } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwkPub = { ...rsaPub.export({ format: 'jwk' }), kid: 'e2e-key', alg: 'RS256', use: 'sig' };
@@ -442,7 +444,7 @@ async function main() {
       const pizzaSfPage=await browser.newPage({viewport:{width:390,height:844}});
       pizzaSfPage.on('pageerror',(err)=>console.error('[PIZZA pageerror]',err.message));
       await attachProxyRouting(pizzaSfPage,pizzaSfOrigin);
-      await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage:pizzaSfPage,mwOrigin,sfOrigin:pizzaSfOrigin,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting});
+      await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage:pizzaSfPage,mwOrigin,sfOrigin:pizzaSfOrigin,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting,evidenceDir});
       return;
     }
     mwPage.on('response', (res) => {
@@ -512,13 +514,13 @@ async function main() {
     await mwPage.unroute('**/api/catalog/products');
 
     // Capturar evidências desktop light e mobile dark do novo fluxo sem rascunho obrigatório
-    fs.mkdirSync(path.join(root,'docs/evidence/mvp17d1_1'), { recursive: true });
+    fs.mkdirSync(path.join(evidenceDir,'mvp17d1_1'), { recursive: true });
     await mwPage.setViewportSize({ width: 1440, height: 900 });
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/product-create-desktop-light.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/product-create-desktop-light.png') });
     await mwPage.setViewportSize({ width: 390, height: 844 });
     await mwPage.evaluate(() => document.documentElement.classList.add('dark'));
     assert.equal(await mwPage.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false);
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/product-create-mobile-390-dark.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/product-create-mobile-390-dark.png') });
     await mwPage.evaluate(() => document.documentElement.classList.remove('dark'));
     await mwPage.setViewportSize({ width: 1280, height: 860 });
 
@@ -552,11 +554,11 @@ async function main() {
     await mwPage.locator('#variant-name').waitFor({ state: 'hidden' });
     assert.equal(psql("SELECT count(*) FROM public.catalog_variants WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Burger Classico (cópia)')").trim(), '2');
     assert.equal(psql(`SELECT count(*) FROM public.catalog_variants WHERE product_id='${P_CLASSIC}'`), '1');
-    fs.mkdirSync(path.join(root,'docs/evidence/mvp17d1'), { recursive: true });
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/product-desktop.png') });
+    fs.mkdirSync(path.join(evidenceDir,'mvp17d1'), { recursive: true });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1/product-desktop.png') });
     await mwPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await mwPage.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false);
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/product-mobile.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1/product-mobile.png') });
     await mwPage.getByRole('dialog').getByRole('button', { name: /Fechar/i }).first().click();
     await mwPage.setViewportSize({ width: 1280, height: 860 });
 
@@ -700,15 +702,15 @@ async function main() {
       assert.equal(overflow, false, `Combo items modal must not overflow at ${w}px`);
     }
     await mwPage.setViewportSize({ width: 1440, height: 900 });
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-desktop-light.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-desktop-light.png') });
     await mwPage.evaluate(() => document.documentElement.classList.add('dark'));
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-desktop-dark.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-desktop-dark.png') });
     await mwPage.setViewportSize({ width: 390, height: 844 });
     await mwPage.evaluate(() => document.documentElement.classList.remove('dark'));
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-mobile-390-light.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-mobile-390-light.png') });
     await mwPage.setViewportSize({ width: 360, height: 800 });
     await mwPage.evaluate(() => document.documentElement.classList.add('dark'));
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-mobile-360-dark.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-mobile-360-dark.png') });
     await mwPage.evaluate(() => document.documentElement.classList.remove('dark'));
     await mwPage.setViewportSize({ width: 1280, height: 860 });
 
@@ -867,7 +869,7 @@ async function main() {
     await casalDlg.getByRole('button',{name:/Adicionar combo.*35,00/}).waitFor({state:'visible'});
     await casalDlg.getByTestId('combo-real-savings').filter({hasText:/45,00/}).waitFor({state:'visible'});
     assert.match(await casalDlg.getByTestId('combo-real-savings').innerText(),/10,00/);
-    await sfPage.screenshot({path:path.join(root,'docs/evidence/mvp17d1/combo-casal.png')});
+    await sfPage.screenshot({path:path.join(evidenceDir,'mvp17d1/combo-casal.png')});
     await casalDlg.getByRole('button',{name:/Adicionar combo/}).click();
     await casalDlg.waitFor({state:'hidden'});
     // Same combo, different composition: must become another cart line.
@@ -895,7 +897,7 @@ async function main() {
     assert.equal(await componentCards.nth(1).getByText('0 escolha(s)', { exact: false }).count() > 0, true);
     await componentCards.nth(1).getByRole('button', { name: /Aumentar Bacon Extra/i }).click();
     await componentCards.nth(1).getByRole('button', { name: /Diminuir Bacon Extra/i }).click();
-    await sfPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/combo-mobile.png') });
+    await sfPage.screenshot({ path: path.join(evidenceDir,'mvp17d1/combo-mobile.png') });
     await sfPage.waitForTimeout(350);
     await comboDlg.getByRole('button', { name: /Adicionar/i }).click();
     await comboDlg.waitFor({ state: 'hidden' });
@@ -994,7 +996,7 @@ async function main() {
     const orderEventsCount = Number(psql(`SELECT count(*) FROM public.conversion_events WHERE tenant_id = '${T}' AND store_id = '${S1}' AND event_type = 'order_confirmed';`).trim());
     assert.equal(orderEventsCount, 2, `Expected 2 order_confirmed events, got ${orderEventsCount}`);
 
-    await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin:`http://127.0.0.1:${PORT_SF}`,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting});
+    await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin:`http://127.0.0.1:${PORT_SF}`,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting,evidenceDir});
     console.log(`MVP17_PLAYWRIGHT_E2E_PASS orders=2 attributed_items=${attrCount}`);
   } finally {
     if (browser) await browser.close().catch(() => {});
