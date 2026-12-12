@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { CostAssistant } from './cost-assistant';
+import { AdvancedRecipes } from './advanced-recipes';
 import { QuantityInput } from './quantity-input';
 import { decimal } from './cost-calculation';
 import {
@@ -19,8 +20,6 @@ import {
 } from 'lucide-react';
 import { Permissions } from '@saas/permissions';
 import {
-  calculateRecipeItemCostCents,
-  convertInventoryUnitToMilli,
   getInventoryUnitFamily,
   type InventoryCostStatus,
   type InventoryMovementType,
@@ -331,14 +330,6 @@ export default function InventoryPage() {
     Record<string, { qty: string; reason: string }>
   >({});
   const [countActionBusy, setCountActionBusy] = React.useState(false);
-
-  // Recipe editor modal state
-  const [editingTarget, setEditingTarget] = React.useState<RecipeTarget | null>(null);
-  const [recipeNotes, setRecipeNotes] = React.useState('');
-  const [recipeItems, setRecipeItems] = React.useState<
-    Array<{ ingredientId: string; quantity: string; unit: InventoryUnit }>
-  >([]);
-  const [recipeSaving, setRecipeSaving] = React.useState(false);
 
   const canView = can(Permissions.INVENTORY_VIEW);
   const canManage = can(Permissions.INVENTORY_MANAGE);
@@ -865,83 +856,6 @@ export default function InventoryPage() {
     }
   }
 
-  function openRecipeEditor(target: RecipeTarget) {
-    setEditingTarget(target);
-    setRecipeNotes(target.recipe?.notes ?? '');
-    if (target.recipe && target.recipe.items.length > 0) {
-      setRecipeItems(
-        target.recipe.items.map((item) => ({
-          ingredientId: item.ingredientId,
-          quantity: String(item.quantity),
-          unit: item.unit,
-        })),
-      );
-    } else if (ingredients[0]) {
-      const firstIng = ingredients[0];
-      setRecipeItems([{ ingredientId: firstIng.id, quantity: '1', unit: firstIng.unit }]);
-    } else {
-      setRecipeItems([]);
-    }
-  }
-
-  function addRecipeLine() {
-    const usedIds = new Set(recipeItems.map((i) => i.ingredientId));
-    const candidate = ingredients.find((i) => !usedIds.has(i.id)) ?? ingredients[0];
-    if (!candidate) return;
-    setRecipeItems((prev) => [...prev, { ingredientId: candidate.id, quantity: '1', unit: candidate.unit }]);
-  }
-
-  async function saveRecipe(e: React.FormEvent) {
-    e.preventDefault();
-    if (!editingTarget || recipeSaving) return;
-    setRecipeSaving(true);
-    setError('');
-    setFeedback('');
-    try {
-      await apiClient('/inventory/recipes', {
-        method: 'PUT',
-        tenantId,
-        storeId,
-        body: JSON.stringify({
-          targetType: editingTarget.targetType,
-          variantId: editingTarget.targetType === 'variant' ? editingTarget.targetId : null,
-          modifierOptionId:
-            editingTarget.targetType === 'modifier_option' ? editingTarget.targetId : null,
-          notes: recipeNotes.trim() || null,
-          items: recipeItems.map((item) => ({
-            ingredientId: item.ingredientId,
-            quantity: Number(item.quantity.replace(',', '.')),
-            unit: item.unit,
-          })),
-        }),
-      });
-      setEditingTarget(null);
-      setFeedback('Ficha técnica salva com sucesso.');
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar ficha técnica.');
-    } finally {
-      setRecipeSaving(false);
-    }
-  }
-
-  async function deleteRecipe(recipeId: string) {
-    setError('');
-    setFeedback('');
-    try {
-      await apiClient(`/inventory/recipes/${recipeId}`, {
-        method: 'DELETE',
-        tenantId,
-        storeId,
-      });
-      setEditingTarget(null);
-      setFeedback('Ficha técnica removida.');
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao remover ficha técnica.');
-    }
-  }
-
   if (shellLoading || loading) {
     return <LoadingState message="Carregando controle de estoque e fichas técnicas..." />;
   }
@@ -986,14 +900,6 @@ export default function InventoryPage() {
   const ingMap = new Map(ingredients.map((i) => [i.id, i]));
   const selectedMovIng = ingMap.get(movIngId);
 
-  const liveRecipeCostCents = recipeItems.reduce((sum, item) => {
-    const ing = ingMap.get(item.ingredientId);
-    const qty = Number(item.quantity.replace(',', '.'));
-    if (!ing || !Number.isFinite(qty) || qty <= 0) return sum;
-    if (getInventoryUnitFamily(item.unit) !== ing.unitFamily) return sum;
-    const milli = convertInventoryUnitToMilli(qty, item.unit);
-    return sum + calculateRecipeItemCostCents(milli, ing.unit, ing.unitCostCents);
-  }, 0);
 
   return (
     <div className="space-y-6">
@@ -1614,130 +1520,7 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* ABA 5: FICHAS TÉCNICAS */}
-      {tab === 'recipes' && (
-        <div className="space-y-6">
-          <Card className="p-5 space-y-4">
-            <h2 className="text-base font-semibold">Produtos e Variações</h2>
-            {recipesData.variants.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Nenhuma variação de produto cadastrada no catálogo.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs uppercase text-muted-foreground">
-                      <th className="py-3 pr-4">Produto / Variação</th>
-                      <th className="py-3 pr-4">Preço de venda</th>
-                      <th className="py-3 pr-4">Custo ficha</th>
-                      <th className="py-3 pr-4">Margem</th>
-                      <th className="py-3 pr-4">Composição</th>
-                      <th className="py-3 text-right">Ação</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recipesData.variants.map((target) => (
-                      <tr key={target.targetId} className="border-b border-border/60">
-                        <td className="py-3 pr-4 font-medium">{target.label}</td>
-                        <td className="py-3 pr-4">
-                          {target.priceFromComposition
-                            ? 'Conforme composição'
-                            : formatCurrencyBRL(target.salePriceCents / 100)}
-                        </td>
-                        <td className="py-3 pr-4">
-                          {target.recipe ? (
-                            target.recipe.hasUnknownCost ? (
-                              <Badge variant="outline">Custo incompleto</Badge>
-                            ) : (
-                              formatCurrencyBRL(target.recipe.totalCostCents / 100)
-                            )
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="py-3 pr-4">
-                          {target.recipe && target.marginCents != null ? (
-                            <span>
-                              {formatCurrencyBRL(target.marginCents / 100)} ({target.marginPercent}%)
-                            </span>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="py-3 pr-4 text-xs text-muted-foreground">
-                          {target.recipe
-                            ? target.recipe.items
-                                .map((i) => `${i.ingredientName} (${formatQty(i.quantity, i.unit)})`)
-                                .join(', ')
-                            : 'Sem ficha técnica'}
-                        </td>
-                        <td className="py-3 text-right">
-                          {canManage && (
-                            <Button variant="secondary" onClick={() => openRecipeEditor(target)}>
-                              {target.recipe ? 'Editar ficha' : 'Criar ficha'}
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          {recipesData.modifierOptions.length > 0 && (
-            <Card className="p-5 space-y-4">
-              <h2 className="text-base font-semibold">Opções de Adicionais</h2>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs uppercase text-muted-foreground">
-                      <th className="py-3 pr-4">Adicional</th>
-                      <th className="py-3 pr-4">Preço adicional</th>
-                      <th className="py-3 pr-4">Custo ficha</th>
-                      <th className="py-3 pr-4">Composição</th>
-                      <th className="py-3 text-right">Ação</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recipesData.modifierOptions.map((target) => (
-                      <tr key={target.targetId} className="border-b border-border/60">
-                        <td className="py-3 pr-4 font-medium">{target.label}</td>
-                        <td className="py-3 pr-4">{formatCurrencyBRL(target.salePriceCents / 100)}</td>
-                        <td className="py-3 pr-4">
-                          {target.recipe ? (
-                            target.recipe.hasUnknownCost ? (
-                              <Badge variant="outline">Custo incompleto</Badge>
-                            ) : (
-                              formatCurrencyBRL(target.recipe.totalCostCents / 100)
-                            )
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="py-3 pr-4 text-xs text-muted-foreground">
-                          {target.recipe
-                            ? target.recipe.items
-                                .map((i) => `${i.ingredientName} (${formatQty(i.quantity, i.unit)})`)
-                                .join(', ')
-                            : 'Sem ficha técnica'}
-                        </td>
-                        <td className="py-3 text-right">
-                          {canManage && (
-                            <Button variant="secondary" onClick={() => openRecipeEditor(target)}>
-                              {target.recipe ? 'Editar ficha' : 'Criar ficha'}
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
-          )}
-        </div>
-      )}
+      {tab === 'recipes' && <AdvancedRecipes key={tenantId + ':' + storeId} tenantId={tenantId!} storeId={storeId!} ingredients={ingredients} targets={[...recipesData.variants,...recipesData.modifierOptions]} canManage={canManage} onSaved={loadAll} />}
 
       {/* MODAL: CRIAR / EDITAR INSUMO */}
       {ingFormOpen && (
@@ -2225,125 +2008,6 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* MODAL: FICHA TÉCNICA */}
-      {editingTarget && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
-          <Card className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
-            <h2 className="text-lg font-semibold">Ficha técnica — {editingTarget.label}</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Preço de venda:{' '}
-              {editingTarget.priceFromComposition
-                ? 'Conforme composição'
-                : formatCurrencyBRL(editingTarget.salePriceCents / 100)}{' '}
-              · Custo estimado na loja: {formatCurrencyBRL(liveRecipeCostCents / 100)}
-            </p>
-            <form onSubmit={(e) => void saveRecipe(e)} className="mt-4 space-y-4">
-              <div className="space-y-3">
-                {recipeItems.map((item, idx) => {
-                  const ing = ingMap.get(item.ingredientId);
-                  const units = ing ? COMPATIBLE_UNITS[ing.unitFamily] : ['unit'];
-                  return (
-                    <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                      <select
-                        value={item.ingredientId}
-                        onChange={(e) => {
-                          const nextIng = ingMap.get(e.target.value);
-                          setRecipeItems((prev) =>
-                            prev.map((row, i) =>
-                              i === idx
-                                ? { ...row, ingredientId: e.target.value, unit: nextIng?.unit ?? row.unit }
-                                : row,
-                            ),
-                          );
-                        }}
-                        className="col-span-6 rounded-lg border border-border bg-card px-2 py-2 text-sm"
-                      >
-                        {ingredients.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.name}
-                          </option>
-                        ))}
-                      </select>
-                      <Input
-                        className="col-span-3"
-                        required
-                        value={item.quantity}
-                        onChange={(e) =>
-                          setRecipeItems((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, quantity: e.target.value } : row)),
-                          )
-                        }
-                        placeholder="Qtd"
-                      />
-                      <select
-                        value={item.unit}
-                        onChange={(e) =>
-                          setRecipeItems((prev) =>
-                            prev.map((row, i) =>
-                              i === idx ? { ...row, unit: e.target.value as InventoryUnit } : row,
-                            ),
-                          )
-                        }
-                        className="col-span-2 rounded-lg border border-border bg-card px-2 py-2 text-sm"
-                      >
-                        {units.map((u) => (
-                          <option key={u} value={u}>
-                            {u === 'unit' ? 'un' : u}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => setRecipeItems((prev) => prev.filter((_, i) => i !== idx))}
-                        className="col-span-1 flex justify-center text-muted-foreground hover:text-destructive"
-                        aria-label="Remover ingrediente"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  );
-                })}
-                <Button type="button" variant="secondary" onClick={addRecipeLine}>
-                  <Plus className="mr-2 h-4 w-4" /> Adicionar ingrediente
-                </Button>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium">Observações</label>
-                <Input
-                  value={recipeNotes}
-                  onChange={(e) => setRecipeNotes(e.target.value)}
-                  placeholder="Opcional"
-                />
-              </div>
-              <div className="flex items-center justify-between pt-2">
-                {editingTarget.recipe ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => void deleteRecipe(editingTarget.recipe!.id)}
-                  >
-                    Excluir ficha
-                  </Button>
-                ) : (
-                  <span />
-                )}
-                <div className="flex gap-2">
-                  <Button type="button" variant="secondary" onClick={() => setEditingTarget(null)}>
-                    Cancelar
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={recipeSaving || recipeItems.length === 0}
-                  >
-                    {recipeSaving ? 'Salvando...' : 'Salvar ficha técnica'}
-                  </Button>
-                </div>
-              </div>
-            </form>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }

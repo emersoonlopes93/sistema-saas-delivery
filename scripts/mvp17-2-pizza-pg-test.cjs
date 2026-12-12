@@ -173,6 +173,13 @@ async function main() {
     const fractionalOrder=JSON.parse(sql(`SELECT public.create_pos_order('${tenant}','${store}','${actor}','${randomUUID()}','${hash}',${lit({...posPayload,items:fractionalItems})})`));
     equal(balance(),'759998'); // 4*60000 + round(1/3+1/3+1/3+1/2) = 240002 milli-units.
     sql(`SELECT public.reverse_order_inventory_consumption('${tenant}','${store}','${fractionalOrder.id}','${actor}','Teste de precisão')`);equal(balance(),'1000000');
+    // MVP-18B: a reusable preparation follows the same rational flavor resolver.
+    const reusable = sql(`SELECT public.save_inventory_preparation('${tenant}',${lit({name:'Queijo preparado',yieldQuantity:1000,yieldUnit:'g',components:[{ingredientId:ingredient,quantity:120,unit:'g'}]})})`);
+    sql(`SELECT public.save_inventory_advanced_sheet('${tenant}',${lit({targetType:'variant',variantId:recipeVariant,items:[{preparationId:reusable,quantity:1000,unit:'g'}]})})`);
+    const reusableOrder=JSON.parse(sql(`SELECT public.create_pos_order('${tenant}','${store}','${actor}','${randomUUID()}','${hash}',${lit(stockPayload)})`));
+    equal(balance(),'580000');
+    sql(`SELECT public.reverse_order_inventory_consumption('${tenant}','${store}','${reusableOrder.id}','${actor}','Preparo na pizza')`);equal(balance(),'1000000');
+    sql(`SELECT public.save_inventory_advanced_sheet('${tenant}',${lit({targetType:'variant',variantId:recipeVariant,items:[{ingredientId:ingredient,quantity:0.001,unit:'g'}]})})`);
     fails(`DELETE FROM public.catalog_pizza_flavors WHERE id='${b}'`,'foreign key constraint');
     fails(`DELETE FROM public.catalog_variants WHERE id='${recipeVariant}'`,'foreign key constraint');
     // A real second session cannot change availability while a sale resolves under lock.

@@ -139,6 +139,11 @@ async function main() {
       ON CONFLICT (store_id) DO UPDATE SET schedule_enforced = false, manual_override = 'open', is_paused = false;
     `);
 
+    const recipeCategory=crypto.randomUUID(), recipeProduct=crypto.randomUUID(), recipeSmall=crypto.randomUUID(), recipeLarge=crypto.randomUUID();
+    psql(`INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES('${recipeCategory}','${T}','Sobremesas','receitas-e2e',true);
+      INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES('${recipeProduct}','${T}','${recipeCategory}','Taça de teste','active');
+      INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES('${recipeSmall}','${T}','${recipeProduct}','Pequena',1000,true),('${recipeLarge}','${T}','${recipeProduct}','Grande',1500,true);`);
+
     const serviceJwt = signJwt({ role: 'service_role', iss: 'supabase', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
     const ownerJwt = signJwt({ sub: OWNER, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
 
@@ -440,6 +445,62 @@ async function main() {
     await page.getByText('Ingrediente cadastrado com sucesso.').waitFor();
     await page.setViewportSize({ width: 1440, height: 900 });
 
+    // MVP-18B: biblioteca, sub-receitas, fichas, duplicação e arquivamento reais.
+    await page.getByRole('button',{name:'Fichas técnicas',exact:true}).click();
+    await page.getByRole('button',{name:'Nova receita',exact:true}).click();
+    await page.getByLabel('Nome da receita').fill('Creme de teste');
+    await page.getByRole('button',{name:'Adicionar componente'}).click();
+    await page.getByLabel('Componente 1',{exact:true}).selectOption({label:'Farinha de trigo'});
+    await page.getByLabel('Quantidade',{exact:true}).fill('600');
+    await page.getByLabel('Unidade',{exact:true}).selectOption('g');
+    await page.getByText('R$ 7,20',{exact:true}).first().waitFor();
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    await page.getByRole('region',{name:'Receita Creme de teste',exact:true}).waitFor();
+    const preparationRegion=()=>page.getByRole('region',{name:'Receita Creme de teste',exact:true});
+    await preparationRegion().getByRole('button',{name:'Duplicar receita',exact:true}).click();
+    await page.getByLabel('Nome da receita').fill('Cópia preservada');
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    const copy=page.getByRole('region',{name:'Receita Cópia preservada',exact:true});await copy.waitFor();
+    await copy.getByRole('button',{name:'Arquivar receita'}).click();
+    await page.getByLabel('Mostrar receitas arquivadas').check();
+    await copy.getByText('Arquivada',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Nova receita',exact:true}).click();
+    await page.getByLabel('Nome da receita').fill('Receita composta');
+    await page.getByRole('button',{name:'Adicionar componente'}).click();
+    await page.getByLabel('Componente 1',{exact:true}).selectOption({label:'Receita: Creme de teste'});
+    await page.getByLabel('Quantidade',{exact:true}).fill('90');
+    await page.getByText('R$ 0,65',{exact:true}).first().waitFor();
+    for(const theme of ['light','dark']){
+      await page.evaluate(t=>document.documentElement.classList.toggle('dark',t==='dark'),theme);
+      for(const width of [390,768,1440]){
+        await page.setViewportSize({width,height:900});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+        await page.screenshot({path:path.join(screenshotDir,'recipes-'+theme+'-'+width+'.png')});
+      }
+    }
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    await page.getByRole('region',{name:'Receita Receita composta',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Fichas dos produtos',exact:true}).click();
+    const small=page.getByRole('region',{name:'Ficha Taça de teste — Pequena',exact:true});
+    await small.getByRole('button',{name:'Configurar ficha'}).click();
+    await page.getByRole('button',{name:'Adicionar componente'}).click();
+    await page.getByLabel('Componente 1',{exact:true}).selectOption({label:'Receita: Creme de teste'});
+    await page.getByLabel('Quantidade',{exact:true}).fill('90');
+    await page.getByText('R$ 0,65',{exact:true}).first().waitFor();
+    await page.getByRole('button',{name:'Salvar ficha técnica',exact:true}).click();
+    await small.getByRole('button',{name:'Duplicar ficha'}).click();
+    await page.getByLabel('Destino da cópia').selectOption(recipeLarge);
+    await page.getByRole('button',{name:'Salvar ficha técnica',exact:true}).click();
+    await page.getByRole('region',{name:'Ficha Taça de teste — Grande',exact:true}).getByRole('button',{name:'Duplicar ficha'}).waitFor();
+    await page.getByRole('button',{name:'Biblioteca de receitas',exact:true}).click();
+    await preparationRegion().getByRole('button',{name:'Consultar / editar'}).click();
+    await page.getByLabel('Rendimento final',{exact:true}).fill('500');
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    await preparationRegion().getByText('Rendimento: 500',{exact:false}).waitFor();
+    assert.equal(psql('SELECT count(*) FROM public.inventory_sheet_preparations'),'2');
+    await page.setViewportSize({width:1440,height:900});
+    await page.getByRole('button',{name:'Insumos',exact:true}).click();
+
     // 12. Troca de loja pela UI e confirmação de isolamento de saldos e custos
     await page.locator('header select').first().selectOption(S2);
     await page.getByText('Loja: Loja Jardins').waitFor();
@@ -468,7 +529,7 @@ async function main() {
     console.log(JSON.stringify({
       result: 'PASS',
       postgres: '17.11',
-      migrations: 64,
+      migrations: fs.readdirSync(path.join(root, 'supabase/migrations')).filter(f=>f.endsWith('.sql')).length,
       screenshotDir,
       screenshots: fs.readdirSync(screenshotDir).sort(),
       financeRows: finCounts,
