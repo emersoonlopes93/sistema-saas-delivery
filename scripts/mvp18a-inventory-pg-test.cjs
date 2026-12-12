@@ -507,6 +507,9 @@ async function main() {
     fails(db, `SET ROLE service_role; SELECT public.inventory_post_movement(${q(T)},${q(S1)},${q(FL)},'adjustment',1,'x',NULL,NULL,NULL,NULL,NULL,'manual',NULL,NULL,NULL,NULL,false,NULL)`, 'permission denied');
     // instalação limpa e upgrade convergem nas funções/tabelas de estoque
     const shape = (d) => sql(d, `SELECT string_agg(x,',' ORDER BY x) FROM (SELECT p.oid::regprocedure::text x FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname LIKE '%inventory%' UNION ALL SELECT 'T:'||c.relname||':'||c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname LIKE '%inventory%') s`);
+    // The historical upgrade is deliberately stopped at #64; advance it only
+    // after the #64 assertions before comparing with the current clean schema.
+    for (const file of files.slice(64)) sql('upgrade', fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
     ok(shape('clean'), shape('upgrade'), 'clean install == upgrade (inventory schema)');
     console.log(JSON.stringify({ result: 'PASS', postgres: '17.11', migrations: files.length, checks }));
   } catch (e) {
