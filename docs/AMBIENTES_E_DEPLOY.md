@@ -36,7 +36,7 @@
 
 ## 3. Política de Promoção de Releases e Deploy Seguro
 
-1. **Regra da Vercel (Auto-Deploy na `main`):** Os projetos Vercel conectados ao GitHub fazem deploy automático ao integrar na `main`. Portanto, **nenhum código com quebra de compatibilidade ou flag comercial ativa por padrão deve entrar na `main`**.
+1. **Vercel — publicação controlada:** a promoção automática dos projetos Vercel para os domínios oficiais não está habilitada. Um push ou merge pode gerar um deployment READY e atualizar um alias de branch sem publicar no domínio oficial. Confirmar os aliases efetivos e promover explicitamente o deployment validado após os gates de banco e API; não confundir build, alias de branch e publicação oficial. Manter flags comerciais desligadas até autorização própria.
 2. **Fluxo de Promoção:**
    - Desenvolvimento em `feat/*` -> PR com CI verde (`build`, `test`, `check-env-docs`, `db-security-audit`, `h6-db-audit`, Playwright) -> Revisão -> Merge na `main` (**Gate 1**).
    - Se houver migration SQL: backup lógico + restore testado + `scripts/migration-gate.cjs` + autorização explícita (**Gate 2**).
