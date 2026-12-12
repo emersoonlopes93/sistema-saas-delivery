@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **12/12/2026 — MVP-18B integrado, publicação interrompida:** PR #79 integrada em `631ed95d581b71236ddd6f194355c93512691b93`; CI pós-merge 49024904258 aprovada. Checkpoint cifrado restaurado em PostgreSQL descartável e migration ensaiada. No DEV oficial, tentativa transacional com `postgres` falhou por não ser proprietário de `inventory_ingredients_guard`; rollback confirmado, histórico 64/65 e API anterior novamente saudável. A publicação do MVP-18B não foi concluída. A função é de propriedade de `supabase_admin`; revisar o executor e repetir os gates em nova janela. [Detalhes](MVP18B_RECEITAS_FICHAS_AVANCADAS.md).
+
 > **12/12/2026 — revisão MVP-18B:** proteção transacional de gravação legada e ensaio das duas ordens das migrations paralelas; publicação oficial depende dos gates previstos.
 
 > **12/12/2026 — MVP-18B implementado em branch própria:** biblioteca de receitas virtuais, sub-receitas, rendimento e fichas avançadas integradas ao estoque. Migration aditiva `20261212142239_mvp18b_advanced_recipes.sql`, validada somente em PostgreSQL 17.11 descartável. Merge, migration oficial e deploy permanecem gates separados. A homologação humana do MVP-18A e do MVP-18A.1 foi confirmada pelo proprietário; isso substitui as pendências históricas desses incrementos abaixo. [Arquitetura, evidências e preparação para DEV](MVP18B_RECEITAS_FICHAS_AVANCADAS.md).
