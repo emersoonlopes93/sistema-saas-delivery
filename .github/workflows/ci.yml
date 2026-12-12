@@ -51,6 +51,7 @@ jobs:
           pnpm --filter @saas/print-agent test
           pnpm --filter @saas/api test
           pnpm --filter @saas/merchant-mobile test
+          node --experimental-strip-types --test apps/merchant-web/src/app/inventory/cost-calculation.test.cjs
           node --experimental-strip-types --test apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
 
       - name: Validate native FCM isolation and fencing on disposable PostgreSQL 17.11

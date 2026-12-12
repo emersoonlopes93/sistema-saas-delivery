@@ -284,6 +284,10 @@ async function main() {
     await page.getByText('Loja: Loja Centro').waitFor();
     await page.screenshot({ path: path.join(screenshotDir, '01-overview-light-desktop.png'), fullPage: true });
 
+    await page.getByRole('button', { name: 'Como funciona o estoque?' }).click();
+    await page.getByRole('heading', { name: 'Do insumo à venda' }).waitFor();
+    await page.getByRole('button', { name: 'Como funciona o estoque?' }).click();
+
     // 2. Cadastro de insumo com apresentação de compra
     await page.getByRole('button', { name: 'Novo insumo' }).click();
     await page.getByPlaceholder('Ex.: Farinha de trigo').fill('Farinha de trigo');
@@ -308,11 +312,14 @@ async function main() {
     // 3 & 4 & 5. Abertura de 6,5 kg provenientes de 10 kg adquiridos por R$ 120 -> R$ 78 e custo R$ 12/kg
     await page.getByRole('button', { name: 'Abrir estoque' }).first().click();
     await page.getByText('Abertura de estoque — Farinha de trigo').waitFor();
-    await page.getByPlaceholder('Ex.: 6.5').fill('6.5');
-    await page.getByPlaceholder('Qtd adquirida (kg)').fill('10');
-    await page.getByPlaceholder('Valor pago (R$)').fill('120');
-    const calcVal = await page.getByPlaceholder('Ex.: 78.00').inputValue();
-    assert.equal(calcVal, '78.00');
+    await page.getByLabel('Unidade ou embalagem').selectOption('presentation-0');
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('0,65');
+    await page.getByLabel('Método de cálculo').selectOption('purchase');
+    const purchased = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Quantidade originalmente comprada' }) }).last();
+    await purchased.getByLabel('Unidade ou embalagem').selectOption('presentation-0');
+    await page.getByLabel('Quantidade originalmente comprada', { exact: true }).fill('1');
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('120');
+    await page.getByText('Valor a registrar: R$ 78,00').waitFor();
     await page.screenshot({ path: path.join(screenshotDir, '04-opening-stock-modal.png') });
     await page.getByRole('button', { name: 'Confirmar abertura' }).click();
     await page.getByText('Estoque inicial registrado com sucesso.').waitFor();
@@ -332,7 +339,7 @@ async function main() {
     await oilRow.getByRole('button', { name: 'Abrir estoque' }).click();
     await page.getByText('Abertura de estoque — Óleo de soja').waitFor();
     await page.locator('form select').first().selectOption('unknown');
-    await page.getByPlaceholder('Ex.: 6.5').fill('2');
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('2');
     await page.getByRole('button', { name: 'Confirmar abertura' }).click();
     await page.getByText('Estoque inicial registrado com sucesso.').waitFor();
     await oilRow.getByText('Desconhecido').waitFor();
@@ -340,7 +347,7 @@ async function main() {
     // 7. Valorização posterior auditável do Óleo de soja
     await oilRow.getByRole('button', { name: 'Valorizar' }).click();
     await page.getByText('Valorizar saldo — Óleo de soja').waitFor();
-    await page.getByPlaceholder('Ex.: 78.00').fill('18.00');
+    await page.getByLabel('Valor total do estoque restante (R$)').fill('18,00');
     await page.getByPlaceholder('Ex.: Nota fiscal anterior localizada').fill('Nota fiscal localizada');
     await page.screenshot({ path: path.join(screenshotDir, '05-valuation-modal.png') });
     await page.getByRole('button', { name: 'Confirmar valorização' }).click();
@@ -393,6 +400,45 @@ async function main() {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'Insumos', exact: true }).click();
     await page.getByText('6,2 kg').waitFor();
+
+    await page.getByRole('button', { name: 'Cadastrar insumo' }).click();
+    await page.getByPlaceholder('Ex.: Farinha de trigo').fill('Tampas E2E');
+    await page.locator('form select').first().selectOption('unit');
+    await page.getByRole('button', { name: '+ Embalagem' }).click();
+    await page.getByPlaceholder('Ex.: Balde 10 kg').fill('Caixa 1000 tampas');
+    await page.getByPlaceholder('Qtd', { exact: true }).fill('1000');
+    await page.getByLabel('Informar estoque inicial nesta loja agora').check();
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('450');
+    await page.getByLabel('Método de cálculo').selectOption('purchase');
+    const original = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Quantidade originalmente comprada' }) }).last();
+    await original.getByLabel('Unidade ou embalagem').selectOption('presentation-0');
+    await page.getByLabel('Quantidade originalmente comprada', { exact: true }).fill('1');
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('120');
+    await page.getByText('Valor a registrar: R$ 54,00').waitFor();
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('-1');
+    assert.equal(await page.getByText('Valor a registrar: R$ 54,00').count(), 0);
+    assert.equal(await page.locator('form').evaluate(form => form.checkValidity()), false);
+    await page.getByLabel('Método de cálculo').selectOption('unit');
+    await page.getByLabel('Custo por unidade (R$)').fill('0,12');
+    await page.getByText('Valor a registrar: R$ 54,00').waitFor();
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+      for (const width of [390, 768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+        await page.screenshot({ path: path.join(screenshotDir, 'assistant-' + theme + '-' + width + '.png') });
+      }
+    }
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await page.getByText('Ingrediente cadastrado com sucesso.').waitFor();
+    await page.locator('tr', { hasText: 'Tampas E2E' }).getByText('R$ 54,00').waitFor();
+    await page.getByRole('button', { name: 'Cadastrar insumo' }).click();
+    await page.getByPlaceholder('Ex.: Farinha de trigo').fill('Embalagem vazia E2E');
+    await page.getByLabel('Informar estoque inicial nesta loja agora').check();
+    await page.locator('form select').nth(1).selectOption('zero');
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await page.getByText('Ingrediente cadastrado com sucesso.').waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // 12. Troca de loja pela UI e confirmação de isolamento de saldos e custos
     await page.locator('header select').first().selectOption(S2);

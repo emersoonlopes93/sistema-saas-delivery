@@ -1,6 +1,8 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
-> **11/12/2026 — MVP-18A (Estoque Inicial e Gestão de Insumos) implementado em branch isolada (`feat/mvp18a-inventory-opening-foundation`):** cadastro atômico, apresentações de compra, abertura única por loja, valorização por loja, inventário físico com concorrência e compatibilidade com CMV/DRE. Migration `#64` validada em PostgreSQL 17.11 descartável; sem merge, migration remota ou deploy. [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
+> **12/12/2026 — MVP-18A.1 implementado:** Merchant Web com cálculo compartilhado de custo e conversões de embalagens no cadastro simultâneo, abertura e valorização; modalidades em linguagem simples, guia e orientações contextuais. Sem mudanças no banco, API ou regras financeiras. Testes de cálculo/conversão e E2E com API/PostgreSQL descartáveis aprovados, incluindo 16 capturas em dois temas e três larguras. Integração/publicação têm evidências na PR e no relatório de entrega. [Detalhes](MVP18A1_USABILIDADE_ESTOQUE.md).
+
+> **12/12/2026 — MVP-18A aplicado no DEV (`64/64`):** cadastro atômico, apresentações, abertura por loja, valorização, inventário físico e compatibilidade CMV/DRE foram validados em PostgreSQL descartável e publicados no Self-Hosted DEV. Checkpoint cifrado atualizado, schema cache recarregado, API/health e RPCs validados; homologação física autenticada permanece pendente. Sem merge, migration #65/#66, deploy adicional ou ativação financeira/comercial. [Relatório técnico](MVP18A_ESTOQUE_INICIAL_E_INSUMOS.md).
 
 > **10/12/2026 — MVP-21A no DEV concluído:** registro, worker FCM, App Links e recuperação PKCE foram homologados no escopo relatado pelo proprietário. Isolamento físico em outra unidade permanece pré-piloto; exceções de DAC e logs são exclusivamente DEV. MVP-21B pode ser iniciado sem considerar o produto liberado comercialmente. [Evidências](MVP21A_ENCERRAMENTO_DEV.md).
 

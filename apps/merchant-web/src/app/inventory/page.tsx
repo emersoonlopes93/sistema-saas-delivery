@@ -1,6 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import { CostAssistant } from './cost-assistant';
+import { QuantityInput } from './quantity-input';
+import { decimal } from './cost-calculation';
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -263,6 +266,7 @@ export default function InventoryPage() {
   const [ingFilter, setIngFilter] = React.useState<'all' | 'active' | 'archived' | 'low' | 'unknown_cost'>('active');
   const [movementFilterIng, setMovementFilterIng] = React.useState('');
 
+  const [guideOpen, setGuideOpen] = React.useState(false);
   // Ingredient create/edit modal state
   const [ingFormOpen, setIngFormOpen] = React.useState(false);
   const [editingIng, setEditingIng] = React.useState<IngredientRow | null>(null);
@@ -291,13 +295,10 @@ export default function InventoryPage() {
 
   // Opening stock modal state
   const [openingIng, setOpeningIng] = React.useState<IngredientRow | null>(null);
-  const [openPresId, setOpenPresId] = React.useState('');
-  const [openPresQty, setOpenPresQty] = React.useState('');
+  const [openPresentation, setOpenPresentation] = React.useState<{ id: string; quantity: number } | null>(null);
   const [openQty, setOpenQty] = React.useState('');
   const [openCostMode, setOpenCostMode] = React.useState<'known' | 'unknown' | 'zero'>('known');
   const [openTotalReais, setOpenTotalReais] = React.useState('');
-  const [openAcqQty, setOpenAcqQty] = React.useState('');
-  const [openAcqPaidReais, setOpenAcqPaidReais] = React.useState('');
   const [openNotes, setOpenNotes] = React.useState('');
   const [openIdemKey, setOpenIdemKey] = React.useState('');
   const [openSaving, setOpenSaving] = React.useState(false);
@@ -350,6 +351,7 @@ export default function InventoryPage() {
     setValIng(null);
     setMovFormOpen(false);
     setCountModalOpen(false);
+    setIngFormOpen(false);
   }, [storeId]);
 
   const loadAll = React.useCallback(async () => {
@@ -430,7 +432,9 @@ export default function InventoryPage() {
     setError('');
     setFeedback('');
     try {
-      const minQty = Math.max(0, Number(ingMinQty.replace(',', '.') || 0));
+      const parsedMin = decimal(ingMinQty);
+      if (parsedMin === null) throw new Error('Informe um estoque mínimo válido, maior ou igual a zero.');
+      const minQty = Number(parsedMin) / 1000000;
       if (editingIng) {
         await apiClient(`/inventory/ingredients/${editingIng.id}`, {
           method: 'PATCH',
@@ -444,16 +448,18 @@ export default function InventoryPage() {
         });
         setFeedback('Ingrediente atualizado com sucesso.');
       } else {
+        if (ingPresDrafts.some(p => !p.name.trim() || decimal(p.contentAmount) === null || (decimal(p.contentAmount) ?? 0n) <= 0n || getInventoryUnitFamily(p.contentUnit) !== getInventoryUnitFamily(ingUnit))) throw new Error('Revise o nome, conteúdo e unidade de cada embalagem.');
         const presentations = ingPresDrafts
-          .filter((p) => p.name.trim() && Number(p.contentAmount.replace(',', '.')) > 0)
+          .filter((p) => p.name.trim() && (decimal(p.contentAmount) ?? 0n) > 0n)
           .map((p) => ({
             name: p.name.trim(),
             kind: p.kind,
-            contentAmount: Number(p.contentAmount.replace(',', '.')),
+            contentAmount: Number(decimal(p.contentAmount)) / 1000000,
             contentUnit: p.contentUnit,
           }));
         let opening: Record<string, unknown> | null = null;
         if (ingWithOpening) {
+          if (ingOpenCostMode === 'known' && !ingOpenTotalReais) throw new Error('Preencha o cálculo de custo.');
           const qty = ingOpenCostMode === 'zero' ? 0 : Number(ingOpenQty.replace(',', '.'));
           const costKnown = ingOpenCostMode !== 'unknown';
           const totalCostCents =
@@ -568,26 +574,12 @@ export default function InventoryPage() {
 
   function openOpeningModal(ing: IngredientRow) {
     setOpeningIng(ing);
-    setOpenPresId('');
-    setOpenPresQty('');
+    setOpenPresentation(null);
     setOpenQty('');
     setOpenCostMode('known');
     setOpenTotalReais('');
-    setOpenAcqQty('');
-    setOpenAcqPaidReais('');
     setOpenNotes('');
     setOpenIdemKey(crypto.randomUUID());
-  }
-
-  // Proportional helper for opening stock (e.g., bought 10 kg for R$ 120, has 6.5 kg -> R$ 78)
-  function applyProportionalOpeningHelper(nextRemainingQty: string, nextAcqQty: string, nextPaid: string) {
-    const rem = Number(nextRemainingQty.replace(',', '.'));
-    const acq = Number(nextAcqQty.replace(',', '.'));
-    const paid = Number(nextPaid.replace(',', '.'));
-    if (Number.isFinite(rem) && rem > 0 && Number.isFinite(acq) && acq > 0 && Number.isFinite(paid) && paid >= 0) {
-      const proportional = (rem / acq) * paid;
-      setOpenTotalReais(proportional.toFixed(2));
-    }
   }
 
   async function saveOpeningStock(e: React.FormEvent) {
@@ -597,6 +589,7 @@ export default function InventoryPage() {
     setError('');
     setFeedback('');
     try {
+      if (openCostMode === 'known' && !openTotalReais) throw new Error('Preencha o cálculo de custo.');
       const qty = openCostMode === 'zero' ? 0 : Number(openQty.replace(',', '.'));
       const costKnown = openCostMode !== 'unknown';
       const totalCostCents =
@@ -612,8 +605,8 @@ export default function InventoryPage() {
         body: JSON.stringify({
           quantity: qty,
           unit: openingIng.unit,
-          presentationId: openPresId || null,
-          presentationQty: openPresId && openPresQty ? Number(openPresQty.replace(',', '.')) : null,
+          presentationId: openCostMode === 'zero' ? null : openPresentation?.id ?? null,
+          presentationQty: openCostMode === 'zero' ? null : openPresentation?.quantity ?? null,
           costKnown,
           totalCostCents,
           notes: openNotes.trim() || null,
@@ -644,7 +637,8 @@ export default function InventoryPage() {
     setError('');
     setFeedback('');
     try {
-      const totalValueCents = Math.round(Number(valTotalReais.replace(',', '.') || 0) * 100);
+      if (!valTotalReais) throw new Error('Preencha o cálculo de custo.');
+      const totalValueCents = Math.round(Number(valTotalReais.replace(',', '.')) * 100);
       await apiClient(`/inventory/ingredients/${valIng.id}/valuation`, {
         method: 'POST',
         tenantId,
@@ -1014,6 +1008,7 @@ export default function InventoryPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={() => setGuideOpen(!guideOpen)} aria-expanded={guideOpen}>Como funciona o estoque?</Button>
           <Button variant="secondary" onClick={() => void loadAll()}>
             <RefreshCw className="mr-2 h-4 w-4" /> Atualizar
           </Button>
@@ -1030,6 +1025,8 @@ export default function InventoryPage() {
         </div>
       </div>
 
+      {guideOpen && <Card className="space-y-2 p-4"><h2 className="font-semibold">Do insumo à venda</h2><ol className="list-decimal space-y-2 pl-5 text-sm"><li>Cadastre o insumo: farinha, queijo, açaí ou embalagens.</li><li>Escolha uma unidade de medida e cadastre embalagens de compra, como um balde de 10 kg.</li><li>Informe o estoque inicial uma única vez por insumo e loja. Isso não gera compra, despesa ou conta a pagar. Custo desconhecido não significa zero. Deixar para depois mantém a abertura pendente; declarar vazio registra uma abertura com quantidade zero.</li><li>Registre novas entradas com a quantidade recebida e o valor pago.</li><li>Vincule os insumos às fichas técnicas com a quantidade usada em cada produto.</li><li>As vendas geram baixas conforme as fichas técnicas e o fluxo operacional dos pedidos.</li><li>Conte o estoque em um inventário físico e revise diferenças antes de confirmar. A valorização corrige o custo sem alterar a quantidade.</li></ol></Card>}
+      <Card className="p-4 text-sm text-muted-foreground"><p>{({ overview: 'Os indicadores mostram somente a loja selecionada. O valor do estoque considera a parcela de custo conhecida; custos desconhecidos ou parciais podem tornar a rentabilidade provisória.', ingredients: 'Insumos são itens usados no preparo ou na entrega, como queijo, açaí e tampas. Defina a unidade de referência; embalagens apenas convertem quantidades. O estoque mínimo é um alerta para reposição, não uma compra automática.', stock: 'Entrada aumenta o saldo; perda e saída manual reduzem a quantidade. Ajuste registra uma diferença com justificativa. Confira unidade, quantidade e custo antes de confirmar. O histórico preserva as operações já realizadas.', counts: 'Conte o que existe fisicamente na loja, inclusive itens com quantidade zero. Revise diferenças e motivos antes de encerrar: a confirmação ajusta os saldos. Se houver movimentação durante a contagem, atualize a referência e confira novamente.', recipes: 'Informe quanto de cada insumo é usado em uma unidade vendida do produto ou adicional. Ex.: 150 g de queijo por pizza. As fichas permitem baixas automáticas conforme o fluxo dos pedidos; custos desconhecidos deixam o custo da receita incompleto.' })[tab]}</p></Card>
       {error && <ErrorState message={error} onRetry={() => void loadAll()} />}
       {feedback && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
@@ -1087,7 +1084,7 @@ export default function InventoryPage() {
               </p>
             </Card>
             <Card className="p-5">
-              <p className="text-xs font-medium uppercase text-muted-foreground">Valor conhecido (loja)</p>
+              <p className="text-xs font-medium uppercase text-muted-foreground">Tenho estoque e conheço o custo (loja)</p>
               <p className="mt-2 text-2xl font-bold">
                 {formatCurrencyBRL(overview.summary.totalStockValueCents / 100)}
               </p>
@@ -1233,7 +1230,7 @@ export default function InventoryPage() {
                     <th className="py-3 pr-4">Insumo</th>
                     <th className="py-3 pr-4">Saldo físico</th>
                     <th className="py-3 pr-4">Custo médio</th>
-                    <th className="py-3 pr-4">Valor conhecido</th>
+                    <th className="py-3 pr-4">Tenho estoque e conheço o custo</th>
                     <th className="py-3 pr-4">Apresentações</th>
                     <th className="py-3 pr-4">Status</th>
                     <th className="py-3 text-right">Ações</th>
@@ -1752,12 +1749,7 @@ export default function InventoryPage() {
             <form onSubmit={(e) => void saveIngredient(e)} className="mt-4 space-y-4">
               <div>
                 <label className="mb-1 block text-xs font-medium">Nome do insumo</label>
-                <Input
-                  required
-                  value={ingName}
-                  onChange={(e) => setIngName(e.target.value)}
-                  placeholder="Ex.: Farinha de trigo"
-                />
+                <Input required value={ingName} onChange={(e) => setIngName(e.target.value)} placeholder="Ex.: Farinha de trigo" />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1769,7 +1761,7 @@ export default function InventoryPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium">Unidade de referência</label>
+                  <label className="mb-1 block text-xs font-medium">Unidade de referência</label><p className="mb-2 text-xs text-muted-foreground">Escolha como deseja acompanhar o saldo: kg para farinha, l para óleo ou unidades para tampas. As embalagens de compra serão convertidas para esta unidade.</p>
                   <select
                     disabled={Boolean(editingIng)}
                     value={ingUnit}
@@ -1788,7 +1780,7 @@ export default function InventoryPage() {
                 <label className="mb-1 block text-xs font-medium">
                   Estoque mínimo na loja ({ingUnit === 'unit' ? 'un' : ingUnit})
                 </label>
-                <Input value={ingMinQty} onChange={(e) => setIngMinQty(e.target.value)} placeholder="0" />
+                <p className="mb-2 text-xs text-muted-foreground">Avisa quando o saldo estiver baixo. Ex.: mínimo de 2 kg de queijo para planejar a reposição.</p><Input value={ingMinQty} onChange={(e) => setIngMinQty(e.target.value)} placeholder="0" />
               </div>
 
               {!editingIng && (
@@ -1811,6 +1803,7 @@ export default function InventoryPage() {
                         + Embalagem
                       </Button>
                     </div>
+<p className="text-xs text-muted-foreground">Cadastre o conteúdo de cada embalagem: uma caixa com 1000 tampas ou um balde com 10 kg. Isso facilita os cálculos e não movimenta o estoque.</p>
                     {ingPresDrafts.map((p, idx) => (
                       <div key={idx} className="flex flex-col gap-2 sm:flex-row sm:items-center">
                         <div className="min-w-0 flex-1">
@@ -1878,9 +1871,11 @@ export default function InventoryPage() {
                         />
                         Informar estoque inicial nesta loja agora
                       </label>
+                      <p className="text-xs text-muted-foreground">A abertura é única por insumo e loja e não gera compra, despesa ou conta a pagar. Desmarcado: você poderá abrir depois. Declarar vazio agora registra uma abertura com quantidade zero.</p>
                       {ingWithOpening && (
                         <div className="space-y-3">
-                          <div className="grid grid-cols-2 gap-3">
+                          <p className="text-xs text-muted-foreground">{ingOpenCostMode === 'unknown' ? 'O saldo será registrado sem custo apurado. Isso não significa custo zero; você poderá informar o valor depois.' : ingOpenCostMode === 'zero' ? 'Registra uma abertura inicial vazia. Novas compras devem ser lançadas como entradas.' : 'Confira o valor correspondente apenas à quantidade que ainda está na loja.'}</p>
+                          <div className="grid gap-3">
                             <div>
                               <label className="mb-1 block text-xs font-medium">Custo inicial</label>
                               <select
@@ -1888,38 +1883,14 @@ export default function InventoryPage() {
                                 onChange={(e) => setIngOpenCostMode(e.target.value as any)}
                                 className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                               >
-                                <option value="known">Valor conhecido</option>
-                                <option value="unknown">Custo desconhecido</option>
-                                <option value="zero">Saldo zero conhecido</option>
+                                <option value="known">Tenho estoque e conheço o custo</option>
+                                <option value="unknown">Tenho estoque, mas não sei quanto custou</option>
+                                <option value="zero">Ainda não tenho estoque deste insumo</option>
                               </select>
                             </div>
-                            {ingOpenCostMode !== 'zero' && (
-                              <div>
-                                <label className="mb-1 block text-xs font-medium">
-                                  Qtd inicial ({ingUnit === 'unit' ? 'un' : ingUnit})
-                                </label>
-                                <Input
-                                  required
-                                  value={ingOpenQty}
-                                  onChange={(e) => setIngOpenQty(e.target.value)}
-                                  placeholder="Ex.: 6.5"
-                                />
-                              </div>
-                            )}
+                            {ingOpenCostMode !== 'zero' && <QuantityInput key={ingUnit} label="Quantidade disponível atualmente" unit={ingUnit} presentations={ingPresDrafts} onChange={setIngOpenQty} />}
                           </div>
-                          {ingOpenCostMode === 'known' && (
-                            <div>
-                              <label className="mb-1 block text-xs font-medium">
-                                Valor total da quantidade inicial (R$)
-                              </label>
-                              <Input
-                                required
-                                value={ingOpenTotalReais}
-                                onChange={(e) => setIngOpenTotalReais(e.target.value)}
-                                placeholder="Ex.: 78.00"
-                              />
-                            </div>
-                          )}
+                          {ingOpenCostMode === 'known' && <CostAssistant key={ingUnit} quantity={ingOpenQty} unit={ingUnit} presentations={ingPresDrafts} onChange={setIngOpenTotalReais} />}
                           <Input
                             value={ingOpenNotes}
                             onChange={(e) => setIngOpenNotes(e.target.value)}
@@ -1951,7 +1922,7 @@ export default function InventoryPage() {
           <Card className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold">Embalagens — {presIng.name}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Unidade base: {UNIT_LABELS[presIng.unit]}.
+              Unidade base: {UNIT_LABELS[presIng.unit]}. Uma embalagem descreve seu conteúdo: por exemplo, um balde com 10 kg ou uma caixa com 1.000 tampas. Cadastrar a embalagem não altera o saldo.
             </p>
             <div className="mt-4 space-y-2">
               {presIng.presentations.length === 0 ? (
@@ -2046,109 +2017,16 @@ export default function InventoryPage() {
                   onChange={(e) => setOpenCostMode(e.target.value as any)}
                   className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                 >
-                  <option value="known">Saldo inicial com valor conhecido</option>
-                  <option value="unknown">Saldo inicial com custo desconhecido</option>
-                  <option value="zero">Saldo inicial zero conhecido</option>
+                  <option value="known">Tenho estoque e conheço o custo</option>
+                  <option value="unknown">Tenho estoque, mas não sei quanto custou</option>
+                  <option value="zero">Ainda não tenho estoque deste insumo</option>
                 </select>
               </div>
 
-              {openCostMode !== 'zero' && (
-                <>
-                  {openingIng.presentations.filter((p) => p.active).length > 0 && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="mb-1 block text-xs font-medium">Apresentação (opcional)</label>
-                        <select
-                          value={openPresId}
-                          onChange={(e) => setOpenPresId(e.target.value)}
-                          className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
-                        >
-                          <option value="">Informar na unidade base</option>
-                          {openingIng.presentations
-                            .filter((p) => p.active)
-                            .map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                      {openPresId && (
-                        <div>
-                          <label className="mb-1 block text-xs font-medium">Qtd embalagens</label>
-                          <Input
-                            value={openPresQty}
-                            onChange={(e) => {
-                              setOpenPresQty(e.target.value);
-                              const pres = openingIng.presentations.find((p) => p.id === openPresId);
-                              const n = Number(e.target.value.replace(',', '.'));
-                              if (pres && Number.isFinite(n) && n > 0) {
-                                const baseVal = (n * pres.baseQtyMilli) / (openingIng.unit === 'kg' || openingIng.unit === 'l' ? 1_000_000 : 1_000);
-                                const str = String(baseVal);
-                                setOpenQty(str);
-                                applyProportionalOpeningHelper(str, openAcqQty, openAcqPaidReais);
-                              }
-                            }}
-                            placeholder="Ex.: 0.65"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
+              <p className="text-xs text-muted-foreground">{openCostMode === 'unknown' ? 'Custo desconhecido não significa zero. O saldo ficará sem custo apurado até uma valorização posterior.' : openCostMode === 'zero' ? 'Esta confirmação registra uma abertura vazia. Para compras futuras, utilize uma entrada.' : 'Informe o custo apenas do estoque disponível atualmente.'}</p>
+              {openCostMode !== 'zero' && <QuantityInput key={openingIng.id} label="Quantidade disponível atualmente" unit={openingIng.unit} presentations={openingIng.presentations} onChange={setOpenQty} onPresentationChange={setOpenPresentation} />}
 
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">
-                      Quantidade inicial ({openingIng.unit === 'unit' ? 'un' : openingIng.unit})
-                    </label>
-                    <Input
-                      required
-                      value={openQty}
-                      onChange={(e) => {
-                        setOpenQty(e.target.value);
-                        applyProportionalOpeningHelper(e.target.value, openAcqQty, openAcqPaidReais);
-                      }}
-                      placeholder="Ex.: 6.5"
-                    />
-                  </div>
-                </>
-              )}
-
-              {openCostMode === 'known' && (
-                <div className="space-y-3 rounded-lg border border-border p-3">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    Cálculo proporcional assistido (opcional)
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Input
-                      placeholder={`Qtd adquirida (${openingIng.unit})`}
-                      value={openAcqQty}
-                      onChange={(e) => {
-                        setOpenAcqQty(e.target.value);
-                        applyProportionalOpeningHelper(openQty, e.target.value, openAcqPaidReais);
-                      }}
-                    />
-                    <Input
-                      placeholder="Valor pago (R$)"
-                      value={openAcqPaidReais}
-                      onChange={(e) => {
-                        setOpenAcqPaidReais(e.target.value);
-                        applyProportionalOpeningHelper(openQty, openAcqQty, e.target.value);
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">
-                      Valor total do saldo restante (R$)
-                    </label>
-                    <Input
-                      required
-                      value={openTotalReais}
-                      onChange={(e) => setOpenTotalReais(e.target.value)}
-                      placeholder="Ex.: 78.00"
-                    />
-                  </div>
-                </div>
-              )}
+              {openCostMode === 'known' && <CostAssistant quantity={openQty} unit={openingIng.unit} presentations={openingIng.presentations} onChange={setOpenTotalReais} />}
 
               <Input
                 value={openNotes}
@@ -2174,20 +2052,10 @@ export default function InventoryPage() {
           <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold">Valorizar saldo — {valIng.name}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Saldo físico atual: {formatQty(valIng.currentQty, valIng.unit)} · Não altera a quantidade física nem gera lançamento financeiro.
+              Saldo físico atual: {formatQty(valIng.currentQty, valIng.unit)} · Informe o valor de todo este saldo, não apenas da parcela sem custo. A confirmação substitui a valorização atual, sem alterar a quantidade física nem gerar lançamento financeiro.
             </p>
             <form onSubmit={(e) => void saveValuation(e)} className="mt-4 space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-medium">
-                  Valor total atual do saldo físico (R$)
-                </label>
-                <Input
-                  required
-                  value={valTotalReais}
-                  onChange={(e) => setValTotalReais(e.target.value)}
-                  placeholder="Ex.: 78.00"
-                />
-              </div>
+              <CostAssistant quantity={String(valIng.currentQty)} unit={valIng.unit} presentations={valIng.presentations} onChange={setValTotalReais} />
               <div>
                 <label className="mb-1 block text-xs font-medium">Motivo (obrigatório)</label>
                 <Input
@@ -2214,7 +2082,7 @@ export default function InventoryPage() {
       {movFormOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
-            <h2 className="text-lg font-semibold">Movimentar estoque</h2>
+            <h2 className="text-lg font-semibold">Movimentar estoque</h2><p className="mt-2 text-xs text-muted-foreground">Registre somente a quantidade recebida ou retirada agora. Uma entrada de 2 baldes de 10 kg corresponde a 20 kg. Custo em branco significa desconhecido, não gratuito.</p>
             <form onSubmit={(e) => void saveMovement(e)} className="mt-4 space-y-4">
               <div>
                 <label className="mb-1 block text-xs font-medium">Insumo</label>
@@ -2310,7 +2178,7 @@ export default function InventoryPage() {
       {countModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
-            <h2 className="text-lg font-semibold">Novo inventário físico</h2>
+            <h2 className="text-lg font-semibold">Novo inventário físico</h2><p className="mt-2 text-xs text-muted-foreground">Selecione os insumos que serão contados. Iniciar não altera o saldo; encerrar aplica as diferenças justificadas de uma só vez.</p>
             <form onSubmit={(e) => void createCountSession(e)} className="mt-4 space-y-4">
               <Input
                 value={countName}
