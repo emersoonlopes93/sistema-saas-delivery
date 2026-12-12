@@ -7,7 +7,6 @@ import {
 } from '@nestjs/common';
 import {
   assertCompatibleInventoryUnits,
-  calculateRecipeItemCostCents,
   convertInventoryAmountExactMilli,
   convertInventoryUnitToMilli,
   convertMilliToInventoryUnit,
@@ -1190,7 +1189,19 @@ export class InventoryService {
     return data;
   }
 
+  private async recipeRows(factory: () => any) {
+    const data: any[] = [];
+    for (let offset = 0; offset < 50000; offset += 500) {
+      const page = await factory().range(offset, offset + 499);
+      if (page.error) return { data: [], error: page.error };
+      data.push(...(page.data ?? []));
+      if ((page.data ?? []).length < 500) return { data, error: null };
+    }
+    throw new BadRequestException('Refine o catálogo: a consulta ultrapassa o limite seguro.');
+  }
+
   async listRecipes(tenantId: string, storeId?: string) {
+    if (!storeId) throw new BadRequestException('Selecione a loja para consultar custos.');
     const [
       { data: products, error: prodErr },
       { data: variants, error: varErr },
@@ -1201,36 +1212,33 @@ export class InventoryService {
       { data: ingredients, error: ingErr },
       balancesRes,
     ] = await Promise.all([
-      this.db.from('catalog_products').select('id, name, status, product_kind').eq('tenant_id', tenantId).order('name'),
-      this.db
+      this.recipeRows(() => this.db.from('catalog_products').select('id, name, status, product_kind').eq('tenant_id', tenantId).order('name').order('id')),
+      this.recipeRows(() => this.db
         .from('catalog_variants')
         .select('id, product_id, name, price_cents, active')
         .eq('tenant_id', tenantId)
-        .order('name'),
-      this.db.from('catalog_modifier_groups').select('id, name').eq('tenant_id', tenantId),
-      this.db
+        .order('name').order('id')),
+      this.recipeRows(() => this.db.from('catalog_modifier_groups').select('id, name').eq('tenant_id', tenantId).order('id')),
+      this.recipeRows(() => this.db
         .from('catalog_modifier_options')
         .select('id, group_id, name, price_cents, active')
         .eq('tenant_id', tenantId)
-        .order('name'),
-      this.db
+        .order('name').order('id')),
+      this.recipeRows(() => this.db
         .from('inventory_recipes')
         .select('id, target_type, variant_id, modifier_option_id, notes, updated_at')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_recipe_items')
-        .select('id, recipe_id, ingredient_id, quantity_milli, unit')
-        .eq('tenant_id', tenantId),
-      this.db
+        .eq('tenant_id', tenantId).order('id')),
+      this.recipeRows(() => this.db.rpc('inventory_expanded_recipe_items', { p_tenant: tenantId }).order('recipe_id').order('ingredient_id').order('unit').order('quantity_milli')),
+      this.recipeRows(() => this.db
         .from('inventory_ingredients')
         .select('id, name, unit, unit_family, unit_cost_cents, active')
-        .eq('tenant_id', tenantId),
+        .eq('tenant_id', tenantId).order('id')),
       storeId
-        ? this.db
+        ? this.recipeRows(() => this.db
             .from('inventory_store_balances')
             .select('ingredient_id, current_qty_milli, known_cost_qty_milli, known_value_cents')
             .eq('tenant_id', tenantId)
-            .eq('store_id', storeId)
+            .eq('store_id', storeId).order('ingredient_id'))
         : Promise.resolve({ data: [], error: null }),
     ]);
 
@@ -1262,21 +1270,16 @@ export class InventoryService {
         const storeKnownQty = Number(bal?.known_cost_qty_milli ?? 0);
         const storeKnownVal = Number(bal?.known_value_cents ?? 0);
         let unitCostCents: number | null = null;
-        if (storeId) {
-          if (storeKnownQty > 0) {
-            unitCostCents = Math.round((storeKnownVal * getInventoryUnitFactorMilli(ingUnit)) / storeKnownQty);
-          } else {
-            hasUnknownCost = true;
-          }
-        } else {
-          unitCostCents = Number(ing?.unit_cost_cents ?? 0);
+        const storeQty = Number(bal?.current_qty_milli ?? 0);
+        if (storeQty > 0 && storeKnownQty > 0) {
+          unitCostCents = storeKnownVal * getInventoryUnitFactorMilli(ingUnit) / storeQty;
         }
+        if (storeQty <= 0 || storeKnownQty < storeQty) hasUnknownCost = true;
         const qtyMilli = Number(ri.quantity_milli);
-        const itemCostCents =
-          unitCostCents != null ? calculateRecipeItemCostCents(qtyMilli, ingUnit, unitCostCents) : 0;
+        const itemCostCents = storeQty > 0 ? qtyMilli * storeKnownVal / storeQty : 0;
         totalCostCents += itemCostCents;
         return {
-          id: ri.id,
+          id: ri.id ?? `${rec.id}-${ri.ingredient_id}`,
           ingredientId: ri.ingredient_id,
           ingredientName: ing?.name ?? 'Ingrediente',
           ingredientUnit: ingUnit,
@@ -1284,7 +1287,7 @@ export class InventoryService {
           quantityMilli: qtyMilli,
           quantity: convertMilliToInventoryUnit(qtyMilli, ri.unit as InventoryUnit),
           unitCostCents: unitCostCents ?? 0,
-          costKnown: unitCostCents != null,
+          costKnown: unitCostCents != null && storeKnownQty >= Number(bal?.current_qty_milli ?? 0),
           itemCostCents,
         };
       });
@@ -1295,7 +1298,7 @@ export class InventoryService {
         variantId: rec.variant_id ?? null,
         modifierOptionId: rec.modifier_option_id ?? null,
         notes: rec.notes ?? null,
-        totalCostCents,
+        totalCostCents: Math.round(totalCostCents),
         hasUnknownCost,
         updatedAt: rec.updated_at,
         items,
@@ -1323,6 +1326,7 @@ export class InventoryService {
         targetId: v.id,
         label: `${prod?.name ?? 'Produto'} — ${v.name}`,
         productName: prod?.name ?? 'Produto',
+        productKind: prod?.product_kind ?? 'simple',
         variantName: v.name,
         priceFromComposition: prod?.product_kind === 'pizza',
         salePriceCents,
@@ -1363,132 +1367,9 @@ export class InventoryService {
   }
 
   async upsertRecipe(tenantId: string, input: UpsertRecipeInput) {
-    if (input.targetType === 'variant') {
-      const { data: variant } = await this.db
-        .from('catalog_variants')
-        .select('id')
-        .eq('id', input.variantId!)
-        .eq('tenant_id', tenantId)
-        .maybeSingle();
-      if (!variant) throw new NotFoundException('Variação de produto não encontrada.');
-    } else {
-      const { data: opt } = await this.db
-        .from('catalog_modifier_options')
-        .select('id')
-        .eq('id', input.modifierOptionId!)
-        .eq('tenant_id', tenantId)
-        .maybeSingle();
-      if (!opt) throw new NotFoundException('Opção de adicional não encontrada.');
-    }
-
-    const ingIds = input.items.map((i) => i.ingredientId);
-    const { data: ings, error: ingErr } = await this.db
-      .from('inventory_ingredients')
-      .select('id, name, unit')
-      .eq('tenant_id', tenantId)
-      .in('id', ingIds);
-
-    if (ingErr) {
-      throw new BadRequestException('Não foi possível validar os ingredientes da ficha técnica.');
-    }
-
-    const ingMap = new Map((ings ?? []).map((i) => [i.id, i]));
-    const normalizedItems = input.items.map((item) => {
-      const ing = ingMap.get(item.ingredientId);
-      if (!ing) {
-        throw new BadRequestException('Um dos ingredientes informados não pertence à empresa.');
-      }
-      try {
-        assertCompatibleInventoryUnits(item.unit, ing.unit as InventoryUnit);
-      } catch (err) {
-        throw new BadRequestException(
-          err instanceof Error
-            ? err.message
-            : `Unidade incompatível para o ingrediente "${ing.name}".`,
-        );
-      }
-      return {
-        ingredient_id: item.ingredientId,
-        quantity_milli: convertInventoryUnitToMilli(item.quantity, item.unit),
-        unit: item.unit,
-      };
-    });
-
-    let existingRecipeId: string | null = null;
-    if (input.targetType === 'variant') {
-      const { data: existing } = await this.db
-        .from('inventory_recipes')
-        .select('id')
-        .eq('tenant_id', tenantId)
-        .eq('variant_id', input.variantId!)
-        .maybeSingle();
-      existingRecipeId = existing?.id ?? null;
-    } else {
-      const { data: existing } = await this.db
-        .from('inventory_recipes')
-        .select('id')
-        .eq('tenant_id', tenantId)
-        .eq('modifier_option_id', input.modifierOptionId!)
-        .maybeSingle();
-      existingRecipeId = existing?.id ?? null;
-    }
-
-    let recipeId = existingRecipeId;
-    if (recipeId) {
-      const { error: updErr } = await this.db
-        .from('inventory_recipes')
-        .update({
-          notes: input.notes?.trim() || null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', recipeId)
-        .eq('tenant_id', tenantId);
-      if (updErr) {
-        throw new BadRequestException('Não foi possível atualizar a ficha técnica.');
-      }
-
-      const { error: delErr } = await this.db
-        .from('inventory_recipe_items')
-        .delete()
-        .eq('tenant_id', tenantId)
-        .eq('recipe_id', recipeId);
-      if (delErr) {
-        throw new BadRequestException('Não foi possível atualizar os itens da ficha técnica.');
-      }
-    } else {
-      const { data: inserted, error: insErr } = await this.db
-        .from('inventory_recipes')
-        .insert({
-          tenant_id: tenantId,
-          target_type: input.targetType,
-          variant_id: input.targetType === 'variant' ? input.variantId! : null,
-          modifier_option_id:
-            input.targetType === 'modifier_option' ? input.modifierOptionId! : null,
-          notes: input.notes?.trim() || null,
-        })
-        .select('id')
-        .single();
-      if (insErr || !inserted) {
-        throw new BadRequestException('Não foi possível criar a ficha técnica.');
-      }
-      recipeId = inserted.id;
-    }
-
-    const { error: itemsErr } = await this.db.from('inventory_recipe_items').insert(
-      normalizedItems.map((ni) => ({
-        tenant_id: tenantId,
-        recipe_id: recipeId!,
-        ingredient_id: ni.ingredient_id,
-        quantity_milli: ni.quantity_milli,
-        unit: ni.unit,
-      })),
-    );
-
-    if (itemsErr) {
-      throw new BadRequestException('Não foi possível salvar os ingredientes da ficha técnica.');
-    }
-
-    return { id: recipeId };
+    const { data, error } = await this.db.rpc('save_inventory_advanced_sheet', { p_tenant: tenantId, p_payload: input });
+    if (error) mapInventoryRpcError(error, 'Não foi possível salvar a ficha técnica. Confira as referências, unidades e quantidades.');
+    return { id: data };
   }
 
   async deleteRecipe(tenantId: string, recipeId: string) {

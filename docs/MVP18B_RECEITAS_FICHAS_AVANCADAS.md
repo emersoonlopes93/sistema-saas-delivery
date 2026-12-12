@@ -1,0 +1,57 @@
+# MVP-18B — Receitas e fichas técnicas avançadas
+
+Data: 12/12/2026. Base: main e30acd5e2c49e518ba491d638e25df55fb30ab25 (PR #78 integrada e CI pós-merge aprovada).
+Branch: feat/mvp18b-advanced-recipes-and-cost-sheets. Worktree exclusiva Sistema-SaaS-MVP18B.
+
+A homologação humana do MVP-18A e do MVP-18A.1 foi confirmada pelo proprietário no pedido deste incremento. O MVP-18B ainda depende de revisão e dos gates de publicação; implementação e testes descartáveis não equivalem a publicação ou homologação humana.
+
+## Comportamento entregue
+
+- Biblioteca por tenant com nome, descrição, categoria, rendimento, modo de preparo, composição de insumos e sub-receitas, consulta, edição com revisão otimista, duplicação, arquivamento e reativação.
+- Busca, indicação dos produtos/adicionais e receitas que usam cada preparo, custos exclusivos da loja selecionada e cobertura conhecida, parcial ou indisponível. Arquivar mantém as referências e o consumo existente.
+- Fichas de variações e complementos combinam insumos, embalagens/descartáveis e receitas. A cópia seleciona destinos compatíveis e explica a substituição da ficha. Fichas legadas são carregadas sem recadastro.
+- Prévia por componente, total, custo por unidade de rendimento e simulação de quantidade usada. O rendimento é a quantidade pronta, não a soma das entradas. Massa e volume nunca são convertidos entre si.
+- Combos continuam consumindo as fichas dos componentes reais; o pai do combo não aceita uma segunda ficha. Pizzas mantêm bases, sabores, tamanho e frações no resolvedor existente.
+- Layout móvel/tablet/desktop, temas claro/escuro, labels, foco inicial, contenção de Tab e Escape nos diálogos, retorno de foco e mensagens de erro/status.
+
+## Arquitetura e integridade
+
+Três tabelas aditivas: inventory_preparations, inventory_preparation_components e inventory_sheet_preparations. A última liga os preparos às inventory_recipes existentes; inventory_recipe_items continua representando os insumos diretos. Não há migração de dados legados nem novo saldo físico de preparo.
+
+As FKs compostas incluem tenant_id. As tabelas têm RLS e acesso exclusivamente pelo service_role na API; funções novas revogam PUBLIC/anon/authenticated. Auth, tenant, store, permissões INVENTORY_VIEW/INVENTORY_MANAGE e entitlement inventory são os guards existentes. Schemas Zod estritos impedem injetar tenant/store no corpo. Erros SQL não são retornados ao cliente.
+
+As RPCs save_inventory_preparation e save_inventory_advanced_sheet substituem composições em transação. Advisory lock por tenant serializa alterações do grafo; revisão otimista evita sobrescrever uma receita editada por outro operador. O guard rejeita ciclos inclusive concorrentes. Limites: 500 receitas por tenant, 60 componentes por composição, oito níveis de sub-receitas e 1.024 posições expandidas por raiz. Leituras são paginadas e cotações da biblioteca têm concorrência limitada a dez RPCs. Não é implementada exclusão destrutiva de receitas.
+
+inventory_expand_preparation mantém numeric ao multiplicar quantidade utilizada / rendimento e expande folhas reais. inventory_expanded_recipe_items junta folhas com itens diretos antes da agregação do pedido. A nova migration adapta a função de consumo existente com verificações explícitas da definição esperada; as quantidades só passam a bigint após a agregação final por ingrediente. Os bloqueios de saldo, snapshots, valoração e idempotência existentes permanecem no mesmo fluxo. A definição da RPC de reversão permanece idêntica e o cancelamento usa seu snapshot histórico.
+
+Custo autoritativo: quantidade demandada × valor conhecido do saldo / quantidade física do saldo da loja. Cobertura parcial conserva apenas a parcela conhecida e deixa o total indisponível; custo desconhecido não vira zero nem usa o custo global do insumo. O cálculo usa numeric no PostgreSQL e só arredonda o total monetário na saída. Não há lançamentos financeiros, contas a pagar, compras fictícias ou flags novas.
+
+Exemplo validado: 600 g de leite (R$ 9,00) + 400 g de creme (R$ 6,00) + 100 g de leite em pó (R$ 4,00), rendimento 1.000 g: R$ 19,00; consumo de 90 g: R$ 1,71. Na segunda loja, com valores dobrados, os mesmos 90 g custam R$ 3,42. Sem saldo valorizado, o total é indisponível. Com metade da cobertura conhecida, a parcela de 90 g é R$ 0,855, sem apresentá-la como custo integral.
+
+## Migration e coexistência
+
+Arquivo: supabase/migrations/20261212142239_mvp18b_advanced_recipes.sql, criado com Supabase CLI. Nenhuma migration integrada foi editada, inclusive a #64. Em main isolada são 65 arquivos; os números ordinais mudam se o MVP-21B for promovido antes. Identificar sempre a versão completa.
+
+As duas versões reservadas da PR #75 são 20261211090100 e 20261211090200, anteriores à nova versão. O teste instala a base de 64 migrations, aplica essas duas versões capturadas do commit fixo 94b24ded294f2027be18c511b8bdfc86c5961a02 em scripts/fixtures/mvp18b (somente teste, reproduzível após exclusão da branch paralela) e depois a nova migration. Isso verifica compatibilidade sem integrar a branch nem editar a worktree paralela. Antes da promoção, revalidar o HEAD efetivo da PR #75 e a lista oficial de versões: o ensaio não autoriza aplicá-las.
+
+## Verificação
+
+- Instalação frozen-lockfile, build do monorepo, testes offline, check-env-docs e git diff --check.
+- scripts/mvp18b-recipes-pg-test.cjs: PostgreSQL 17.11 descartável; upgrade da base 64, instalação limpa, ordem posterior ao MVP-21B; rendimento, sub-receitas, conversões g/kg, custos em duas lojas, ausência/cobertura parcial, unidades incompatíveis, ciclos diretos/indiretos/concorrentes, limite de profundidade, conflitos de revisão, ACL e impossibilidade de exclusão direta.
+- Consumo real de pedido com receita + mesmo ingrediente direto, agregação de três folhas, custo de R$ 1,86, alteração da receita sem mudar snapshot, reaplicação e dupla reversão sem duplicidade; recuperação integral de quantidade/valor; ausência de linhas financeiras artificiais.
+- Contratos: referências exclusivas, quantidades/rendimento positivos, componentes duplicados, revisão e destino; API: escopo derivado dos guards e sanitização/conflitos.
+- scripts/mvp18a-inventory-e2e.cjs: PostgreSQL + PostgREST + API + Merchant Web + Chromium; preserva abertura, valoração, inventário e assistente 18A.1 e adiciona criação/duplicação/arquivo, sub-receita, edição de rendimento, ficha, cópia e troca de loja. Capturas de receitas em 390/768/1440 px nos dois temas, sem overflow, em docs/evidence/mvp18b.
+- A CI inclui o novo ensaio PostgreSQL e o E2E ampliado, além das regressões existentes de combos e pizzas fracionadas.
+
+Resultados finais de execução, commit, PR e CI ficam vinculados à PR desta branch e ao relatório consolidado de entrega. Nenhum ensaio utiliza banco oficial, dados comerciais ou Supabase Cloud.
+
+## Preparação para publicação no DEV
+
+1. Revisar a PR e exigir CI verde; autorizar merge separadamente.
+2. Confirmar o histórico real do Self-Hosted DEV e versões pendentes do MVP-21B. Não fazer deploy da nova API antes da nova migration.
+3. Obter backup lógico recente, conferir manifesto/integridade e testar restauração isolada. Ensaiar esta migration sobre essa restauração e executar scripts/migration-gate.cjs com a configuração do destino; evidências descartáveis sintéticas não substituem esse gate.
+4. Após autorização específica, aplicar somente as versões aprovadas em transação. A migration notifica o PostgREST para recarregar o schema; conferir objetos, grants, RLS, histórico e saúde.
+5. Validar variáveis existentes e publicar API e Merchant Web do mesmo commit aprovado; nenhum segredo ou variável nova é necessário. Fazer smoke autenticado de receita/ficha, custos em duas lojas, pedido e cancelamento; homologação humana específica do 18B vem depois.
+6. Em falha, suspender a promoção e usar o plano de restauração ensaiado. Reverter somente a interface/API após gravar fichas novas deixaria dados sem interpretação no consumo antigo; coordenar rollback com a compatibilidade do banco e pedidos novos.
+
+Não houve merge, migration oficial, deploy, alteração financeira/comercial ou ativação de produção neste incremento. Ordens de produção, estoque físico de preparos, lotes/validade, compras avançadas, transferências e precificação por canal permanecem fora do escopo.
