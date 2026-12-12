@@ -487,6 +487,8 @@ export interface FinanceOverviewResponse {
     overduePayablesCents: number;
     cmvCoveragePercent: number;
     cmvIsPartial: boolean;
+    unrecoverableCancelledCmvCents?: number;
+    unrecoverableCancelledCmvIsPartial?: boolean;
   };
   trend: FinanceTrendPoint[];
 }

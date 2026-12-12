@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -161,10 +162,12 @@ jobs:
       - name: Verify MVP-18A inventory opening, valuation, physical count and DRE on disposable PostgreSQL 17.11
         run: node scripts/mvp18a-inventory-pg-test.cjs
 
-      - name: Verify MVP-18A backward compatibility (85aae52 InventoryService vs #64) and cross-version idempotency
+      - name: Verify MVP-18A backward compatibility and cross-version idempotency
+        env:
+          MVP18A_BASE_SHA: 85aae5246978f1ba04cbabf4271ad79caf763ec9
         run: |
-          git fetch --no-tags --depth=1 origin 85aae5246978f1ba04cbabf4271ad79caf763ec9
-          MVP18A_BASE_SHA=85aae5246978f1ba04cbabf4271ad79caf763ec9 node scripts/mvp18a-compat-test.cjs
+          git cat-file -e "${MVP18A_BASE_SHA}^{commit}"
+          node scripts/mvp18a-compat-test.cjs
 
       - name: Upload fractional pizza browser evidence
         if: always()
@@ -204,6 +207,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

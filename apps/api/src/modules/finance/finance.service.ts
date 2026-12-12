@@ -2151,6 +2151,10 @@ export class FinanceService {
         overduePayablesCents: payablesResult.overview.overdueTotalCents,
         cmvCoveragePercent: dreResult.cmvCoverage.coveragePercent,
         cmvIsPartial: dreResult.cmvCoverage.isPartial,
+        unrecoverableCancelledCmvCents: dreResult.dre.unrecoverableCancelledCmvCents ?? 0,
+        unrecoverableCancelledCmvIsPartial: Boolean(
+          dreResult.cmvCoverage.unrecoverableCancelledCmvIsPartial,
+        ),
       },
       trend: Array.from(trendMap.values()),
     };

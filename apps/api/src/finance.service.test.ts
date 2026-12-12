@@ -1359,3 +1359,55 @@ test('FinanceService.getDre preserves cmvUncostedRevenueCents and partial cancel
   assert.equal(res.cmvCoverage.unrecoverableCancelledCmvIsPartial, true);
 });
 
+test('FinanceService.getOverview and getDre keep sold CMV complete while flagging completely unknown post-prep cancellation loss', async () => {
+  const rpcSupabase = {
+    getAdminClient: () => ({
+      from: (table: string) => {
+        if (table === 'stores') return makeQueryBuilder({ data: { settings: {} }, error: null });
+        return makeQueryBuilder({ data: [], error: null });
+      },
+      rpc: async (fn: string) => {
+        if (fn === 'get_dre_analytics') {
+          return {
+            data: {
+              orders: {
+                eligibleOrdersCount: 2,
+                knownFinancialOrdersCount: 2,
+                grossRevenueCents: 10000,
+                discountsCents: 0,
+                canceledOrdersCents: 3000,
+                refundedOrdersCents: 0,
+              },
+              gatewayFallbackFeesCents: 0,
+              cmvCents: 3500,
+              cmvCostedOrdersCount: 2,
+              cmvPartialOrdersCount: 0,
+              cmvUncostedRevenueCents: 0,
+              unrecoverableCancelledCmvCents: 0,
+              unrecoverableCancelledCmvPartialCount: 0,
+              unrecoverableCancelledCmvUnknownCount: 1,
+              otherRevenueCents: 0,
+              expenses: { operatingExpensesCents: 1000, inventoryPurchasesCents: 0, categories: [] },
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    }),
+  } as any;
+
+  const svc = new FinanceService(rpcSupabase);
+  const dre = await svc.getDre('t1', 's1', { period: '30d' });
+  assert.equal(dre.cmvCoverage.isPartial, false);
+  assert.equal(dre.cmvCoverage.coveragePercent, 100);
+  assert.equal(dre.dre.unrecoverableCancelledCmvCents, 0);
+  assert.equal(dre.cmvCoverage.unrecoverableCancelledCmvUnknownCount, 1);
+  assert.equal(dre.cmvCoverage.unrecoverableCancelledCmvIsPartial, true);
+
+  const overview = await svc.getOverview('t1', 's1', { period: '30d' });
+  assert.equal(overview.kpis.cmvIsPartial, false);
+  assert.equal(overview.kpis.unrecoverableCancelledCmvCents, 0);
+  assert.equal(overview.kpis.unrecoverableCancelledCmvIsPartial, true);
+});
+
