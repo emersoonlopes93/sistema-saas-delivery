@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **13/12/2026 — atualização MVP-18C:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, CI pós-merge `49143059771` aprovada. Migration e deploy não realizados; janela pendente de contenção segura das integrações 99Food. [Evidências e próximo passo](MVP18C_PUBLICACAO_DEV_ENSAIO.md). Este registro prevalece sobre o estado de revisão abaixo.
+
 > Revisão MVP-18C na PR #83: preparo físico visível e movimentável apenas nas lojas habilitadas; troca para virtual protegida contra saldos, inventários e pedidos reversíveis. Validar CI do novo HEAD antes da promoção.
 
 > **13/12/2026 — MVP-18C em revisão de entrega:** produção física, estoque de preparos por loja, custo real e média ponderada, consumo central sem dupla baixa, correção compensatória e indicadores semânticos implementados. PostgreSQL 17.11, testes obrigatórios, E2E e compatibilidade de migrations aprovados localmente; resultado de CI vinculado à PR. Homologação humana dos MVP-18B e 18B.1 confirmada pelo responsável, substituindo as pendências históricas abaixo. Merge, migration oficial e deploy permanecem gates separados. [Relatório](MVP18C_PRODUCAO_E_PREPAROS.md).

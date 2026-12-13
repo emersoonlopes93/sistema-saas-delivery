@@ -13,7 +13,7 @@ load('./dist/core/security/environment-guard.js').assertEnvironmentSafety(proces
 load('./dist/core/security/maintenance.js').assertMaintenanceConfiguration(process.env);
 if(process.env.MAINTENANCE_MODE!=='true'||process.env.SUPABASE_HOSTING!=='self-hosted')throw Error('Replay requires DEV maintenance target');
 if(process.env.SUPABASE_URL!=='https://supabase-dev.kigula.dpdns.org'||process.env.EXPECTED_SUPABASE_URL!==process.env.SUPABASE_URL||process.env.ENV_GUARD_STRICT!=='true'||process.env.EXPECTED_SUPABASE_PROJECT_REF)throw Error('Replay target pin mismatch');
-const {Inbox}=require('./infra-dev01-inbox.cjs');
+const {Inbox,foodReplayInput}=require('./infra-dev01-inbox.cjs');
 const {NestFactory}=load('@nestjs/core'),{AppModule}=load('./dist/app.module.js');
 (async()=>{
  const inbox=new Inbox(config.directory,fs.readFileSync(config.keyFile),config);
@@ -25,7 +25,7 @@ const {NestFactory}=load('@nestjs/core'),{AppModule}=load('./dist/app.module.js'
     return result;
   }
   const service=app.get(load('./dist/modules/integrations/integrations.service.js').IntegrationsService);
-  const input={rawBody:event.rawBody,body:JSON.parse(event.rawBody),signatureHeader:event.headers['x-99food-signature']||event.headers['x-signature'],didiSignatureHeader:event.headers['didi-header-sign'],timestampHeader:event.headers['x-99food-timestamp']||event.headers['x-timestamp']};
+  const input=foodReplayInput(event);
   const connectionId=event.route.split('/')[6];
   return connectionId?service.ingest99FoodWebhook({...input,connectionId}):service.ingest99FoodGlobalWebhook(input);
  },true);}finally{await app.close();inbox.close();}

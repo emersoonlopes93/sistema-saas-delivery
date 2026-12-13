@@ -1,5 +1,7 @@
 # MVP-18C — Produção e estoque de preparos
 
+> **13/12/2026 — publicação coordenada:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, árvore igual à revisada e CI pós-merge `49143059771` aprovada. Migration e deploy não realizados; janela pendente de contenção segura das integrações 99Food. [Evidências e próximo passo](MVP18C_PUBLICACAO_DEV_ENSAIO.md). Este registro prevalece sobre o estado de revisão abaixo.
+
 > Revisão independente posterior ao HEAD `af83f13`: isolamento por loja reforçado. Preparos virtuais ou sem configuração não aparecem na listagem operacional nem nos alertas; o histórico permanece acessível. Abrir, movimentar ou inventariar exige modo físico. A troca para virtual bloqueia saldo, inventário aberto, referências diretas e consumos de pedidos passíveis de reversão; marketplace é considerado inclusive em estados avançados. Um lock do saldo coordena a verificação com movimentações e inventários; reversões históricas continuam permitidas. Salvar virtual sem vínculo não cria item. A CI do novo HEAD deve ser verificada na PR.
 
 **Situação: código implementado e validado localmente, preparado para revisão.** Nenhuma migration oficial, API publicada ou homologação humana deste incremento.
