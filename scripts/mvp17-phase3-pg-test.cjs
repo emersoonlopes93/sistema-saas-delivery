@@ -288,6 +288,25 @@ async function main() {
     assert.equal(1000000 - bal(ING_SAUCE), 60000, '2 combos * 1 cheddar * 30g = 60g');
     assert.equal(1000000 - bal(ING_PARENT_TRAP), 0, 'combo parent recipe must NEVER be consumed');
 
+    // MVP-18C: both combo product and its modifier share one physical preparation.
+    psqlExec(`BEGIN;
+      DO $physical$ DECLARE prep uuid; output uuid; sale jsonb; BEGIN
+        PERFORM public.reverse_order_inventory_consumption('${T}','${S_SP}','${guestOrder.id}','${ACTOR}','Ensaio físico isolado');
+        UPDATE public.inventory_store_balances SET known_cost_qty_milli=current_qty_milli,known_value_cents=10000 WHERE store_id='${S_SP}' AND ingredient_id='${ING_MEAT}';
+        prep:=public.save_inventory_preparation('${T}',jsonb_build_object('name','Preparo de combo','yieldQuantity',1000,'yieldUnit','g','components',jsonb_build_array(jsonb_build_object('ingredientId','${ING_MEAT}','quantity',100,'unit','g'))));
+        output:=public.configure_inventory_preparation_stock('${T}','${S_SP}',prep,'physical');
+        PERFORM public.confirm_inventory_production('${T}','${S_SP}','${ACTOR}',gen_random_uuid(),jsonb_build_object('preparationId',prep,'expectedVersion',1,'batches',1,'actualYield',1000));
+        PERFORM public.save_inventory_advanced_sheet('${T}',jsonb_build_object('targetType','variant','variantId','${V_BURGER}','items',jsonb_build_array(jsonb_build_object('preparationId',prep,'quantity',180,'unit','g'))));
+        PERFORM public.save_inventory_advanced_sheet('${T}',jsonb_build_object('targetType','modifier_option','modifierOptionId','${MO_CHEDDAR}','items',jsonb_build_array(jsonb_build_object('preparationId',prep,'quantity',30,'unit','g'))));
+        sale:=public.create_public_order('${T}','${S_SP}',gen_random_uuid(),'${guestHash}',jsonb_build_object('customerName','Combo físico','customerPhone','11911112222','fulfillmentType','pickup','paymentMethod','pix','items',jsonb_build_array(jsonb_build_object('itemKind','combo','productId','${C_ID}','variantId','${C_VAR}','quantity',2,'unitPriceCents',4500,'extrasCents',400,'totalCents',9800,'combo',jsonb_build_object('comboVersion',1,'picks','${JSON.stringify(picks)}'::jsonb)))));
+        PERFORM public.apply_order_inventory_consumption('${T}','${S_SP}',(sale->>'id')::uuid,'${ACTOR}');
+        IF (SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id='${S_SP}' AND ingredient_id='${ING_MEAT}')<>900000 THEN RAISE EXCEPTION 'physical_combo_double_raw_deduction'; END IF;
+        IF (SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id='${S_SP}' AND ingredient_id=output)<>220000 THEN RAISE EXCEPTION 'physical_combo_modifier_aggregation'; END IF;
+        PERFORM public.reverse_order_inventory_consumption('${T}','${S_SP}',(sale->>'id')::uuid,'${ACTOR}','Cancelamento combo físico');
+        IF (SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id='${S_SP}' AND ingredient_id=output)<>1000000 THEN RAISE EXCEPTION 'physical_combo_snapshot_reversal'; END IF;
+      END $physical$;
+      ROLLBACK;`);
+
     // 4. Prova real de concorrência em 2 sessões contra inserções/exclusões fantasma + paralelismo de checkouts
     const lockScript = `
       BEGIN;

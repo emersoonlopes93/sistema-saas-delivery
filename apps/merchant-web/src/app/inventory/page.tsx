@@ -1,4 +1,5 @@
 'use client';
+import { Production } from './production';
 
 import * as React from 'react';
 import { CostAssistant } from './cost-assistant';
@@ -42,7 +43,7 @@ import {
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 
-type TabKey = 'overview' | 'ingredients' | 'stock' | 'counts' | 'recipes';
+type TabKey = 'overview' | 'ingredients' | 'stock' | 'counts' | 'recipes' | 'production';
 
 type PresentationRow = {
   id: string;
@@ -57,6 +58,7 @@ type PresentationRow = {
 };
 
 type IngredientRow = {
+  itemKind?: 'raw' | 'packaging' | 'prepared';
   id: string;
   name: string;
   internalCode: string | null;
@@ -238,6 +240,9 @@ const MOVEMENT_LABELS: Record<
   order_reversal: { label: 'Estorno pedido', variant: 'success' },
   opening: { label: 'Abertura', variant: 'success' },
   physical_count: { label: 'Inventário físico', variant: 'outline' },
+  production_consumption: { label: 'Consumo de produção', variant: 'outline' },
+  production_output: { label: 'Entrada de preparo', variant: 'success' },
+  production_correction: { label: 'Correção de produção', variant: 'outline' },
   valuation_correction: { label: 'Valorização', variant: 'outline' },
 };
 
@@ -271,6 +276,7 @@ export default function InventoryPage() {
   // Ingredient create/edit modal state
   const [ingFormOpen, setIngFormOpen] = React.useState(false);
   const [editingIng, setEditingIng] = React.useState<IngredientRow | null>(null);
+  const [ingKind, setIngKind] = React.useState<'raw' | 'packaging'>('raw');
   const [ingName, setIngName] = React.useState('');
   const [ingCode, setIngCode] = React.useState('');
   const [ingUnit, setIngUnit] = React.useState<InventoryUnit>('kg');
@@ -410,6 +416,7 @@ export default function InventoryPage() {
   function openEditIngredient(ing: IngredientRow) {
     setEditingIng(ing);
     setIngName(ing.name);
+    setIngKind(ing.itemKind === 'packaging' ? 'packaging' : 'raw');
     setIngCode(ing.internalCode ?? '');
     setIngUnit(ing.unit);
     setIngMinQty(String(ing.minQty));
@@ -434,6 +441,7 @@ export default function InventoryPage() {
           tenantId,
           storeId,
           body: JSON.stringify({
+            ...(editingIng && editingIng.itemKind !== 'prepared' ? { itemKind: ingKind } : {}),
             name: ingName.trim(),
             internalCode: ingCode.trim() || null,
             minQty,
@@ -657,7 +665,7 @@ export default function InventoryPage() {
     const first = ingredients.find((i) => i.id === preselectedIngId) ?? ingredients[0];
     if (!first) return;
     setMovIngId(first.id);
-    setMovType(defaultType);
+    setMovType(first.itemKind === 'prepared' && defaultType === 'entry' ? 'loss' : defaultType);
     setMovUnit(first.unit);
     setMovQty('');
     setMovTotalCostReais('');
@@ -934,7 +942,7 @@ export default function InventoryPage() {
       </div>
 
       {guideOpen && <Card className="space-y-2 p-4"><h2 className="font-semibold">Do insumo à venda</h2><ol className="list-decimal space-y-2 pl-5 text-sm"><li>Cadastre o insumo: farinha, queijo, açaí ou embalagens.</li><li>Escolha uma unidade de medida e cadastre embalagens de compra, como um balde de 10 kg.</li><li>Informe o estoque inicial uma única vez por insumo e loja. Isso não gera compra, despesa ou conta a pagar. Custo desconhecido não significa zero. Deixar para depois mantém a abertura pendente; declarar vazio registra uma abertura com quantidade zero.</li><li>Registre novas entradas com a quantidade recebida e o valor pago.</li><li>Vincule os insumos às fichas técnicas com a quantidade usada em cada produto.</li><li>As vendas geram baixas conforme as fichas técnicas e o fluxo operacional dos pedidos.</li><li>Conte o estoque em um inventário físico e revise diferenças antes de confirmar. A valorização corrige o custo sem alterar a quantidade.</li></ol></Card>}
-      <div className="text-sm text-muted-foreground">Orientações desta seção <ContextHelp label="Orientações da seção">{({ overview: 'Os indicadores mostram somente a loja selecionada. O valor do estoque considera a parcela de custo conhecida; custos desconhecidos ou parciais podem tornar a rentabilidade provisória.', ingredients: 'Insumos são itens usados no preparo ou na entrega, como queijo, açaí e tampas. Defina a unidade de referência; embalagens apenas convertem quantidades. O estoque mínimo é um alerta para reposição, não uma compra automática.', stock: 'Entrada aumenta o saldo; perda e saída manual reduzem a quantidade. Ajuste registra uma diferença com justificativa. Confira unidade, quantidade e custo antes de confirmar. O histórico preserva as operações já realizadas.', counts: 'Conte o que existe fisicamente na loja, inclusive itens com quantidade zero. Revise diferenças e motivos antes de encerrar: a confirmação ajusta os saldos. Se houver movimentação durante a contagem, atualize a referência e confira novamente.', recipes: 'Informe quanto de cada insumo é usado em uma unidade vendida do produto ou adicional. Ex.: 150 g de queijo por pizza. As fichas permitem baixas automáticas conforme o fluxo dos pedidos; custos desconhecidos deixam o custo da receita incompleto.' })[tab]}</ContextHelp></div>
+      <div className="text-sm text-muted-foreground">Orientações desta seção <ContextHelp label="Orientações da seção">{({ overview: 'Os indicadores mostram somente a loja selecionada. O valor do estoque considera a parcela de custo conhecida; custos desconhecidos ou parciais podem tornar a rentabilidade provisória.', ingredients: 'Insumos são itens usados no preparo ou na entrega, como queijo, açaí e tampas. Defina a unidade de referência; embalagens apenas convertem quantidades. O estoque mínimo é um alerta para reposição, não uma compra automática.', stock: 'Entrada aumenta o saldo; perda e saída manual reduzem a quantidade. Ajuste registra uma diferença com justificativa. Confira unidade, quantidade e custo antes de confirmar. O histórico preserva as operações já realizadas.', counts: 'Conte o que existe fisicamente na loja, inclusive itens com quantidade zero. Revise diferenças e motivos antes de encerrar: a confirmação ajusta os saldos. Se houver movimentação durante a contagem, atualize a referência e confira novamente.', production: 'Produzir baixa os componentes e registra o rendimento real no estoque do preparo.', recipes: 'Informe quanto de cada insumo é usado em uma unidade vendida do produto ou adicional. Ex.: 150 g de queijo por pizza. As fichas permitem baixas automáticas conforme o fluxo dos pedidos; custos desconhecidos deixam o custo da receita incompleto.' })[tab]}</ContextHelp></div>
       {error && <ErrorState message={error} onRetry={() => void loadAll()} />}
       {feedback && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
@@ -948,6 +956,7 @@ export default function InventoryPage() {
           [
             { key: 'overview', label: 'Visão geral', icon: Boxes },
             { key: 'ingredients', label: 'Insumos', icon: ClipboardList },
+            { key: 'production', label: 'Produção', icon: Boxes },
             { key: 'stock', label: 'Movimentações', icon: ArrowDownUp },
             { key: 'counts', label: 'Inventários físicos', icon: ClipboardCheck },
             { key: 'recipes', label: 'Fichas técnicas', icon: Edit3 },
@@ -1025,7 +1034,7 @@ export default function InventoryPage() {
           <div className="flex flex-wrap gap-2" aria-label="Consultar estoque por situa??o">
             {(['normal', 'low', 'zero', 'negative', 'archived'] as const).map((status) => (
               <button key={status} type="button" className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" onClick={() => { setSearch(''); setIngFilter(status); setTab('ingredients'); }}>
-                <StockStatusBadge status={status} />
+                <StockStatusBadge status={status} /> <span className="px-1 text-sm font-semibold">{ingredients.filter(i => stockStatus(i.active, i.currentQtyMilli, i.minQtyMilli) === status).length}</span>
               </button>
             ))}
           </div>
@@ -1053,7 +1062,7 @@ export default function InventoryPage() {
                       <div className="flex items-center gap-3">
                         <span>{formatQty(item.currentQty, item.unit)}</span><StockStatusBadge status={stockStatus(true, item.currentQty, item.minQty)} />
                         {canAdjust && (
-                          <Button variant="secondary" onClick={() => openMovementModal(item.id, 'entry')}>
+                          <Button variant="secondary" onClick={() => item.itemKind === 'prepared' ? setTab('production') : openMovementModal(item.id, 'entry')}>
                             Repor
                           </Button>
                         )}
@@ -1156,7 +1165,7 @@ export default function InventoryPage() {
                   {filteredIngredients.map((ing) => (
                     <tr key={ing.id} className="border-b border-border/60">
                       <td className="py-3 pr-4">
-                        <p className="font-medium">{ing.name}</p>
+                        <p className="font-medium">{ing.name}</p><span className="text-xs text-muted-foreground">{ing.itemKind === 'prepared' ? 'Preparo produzido' : ing.itemKind === 'packaging' ? 'Embalagem' : 'Matéria-prima'}</span>
                         <p className="text-xs text-muted-foreground">
                           {UNIT_LABELS[ing.unit]}
                           {ing.internalCode ? ` · Cód: ${ing.internalCode}` : ''}
@@ -1227,7 +1236,7 @@ export default function InventoryPage() {
                               <Button variant="secondary" onClick={() => openEditIngredient(ing)}>
                                 Editar
                               </Button>
-                              <Button variant="secondary" onClick={() => void toggleIngredientActive(ing)}>
+                              <Button variant="secondary" disabled={ing.itemKind === 'prepared'} onClick={() => void toggleIngredientActive(ing)}>
                                 {ing.active ? 'Arquivar' : 'Reativar'}
                               </Button>
                             </>
@@ -1522,6 +1531,7 @@ export default function InventoryPage() {
         </div>
       )}
 
+      {tab === 'production' && <Production key={tenantId + ':' + storeId} tenantId={tenantId!} storeId={storeId!} ingredients={ingredients} canManage={canManage} canAdjust={canAdjust} onSaved={loadAll} onStock={name => { setSearch(name); setIngFilter('all'); setTab('ingredients'); }} onOpening={id => { const item = ingredients.find(i => i.id === id); if (item) openOpeningModal(item); }} />}
       {tab === 'recipes' && <AdvancedRecipes key={tenantId + ':' + storeId} tenantId={tenantId!} storeId={storeId!} ingredients={ingredients} targets={[...recipesData.variants,...recipesData.modifierOptions]} canManage={canManage} onSaved={loadAll} />}
 
       {/* MODAL: CRIAR / EDITAR INSUMO */}
@@ -1536,6 +1546,7 @@ export default function InventoryPage() {
                 <label className="mb-1 block text-xs font-medium">Nome do insumo</label>
                 <Input required value={ingName} onChange={(e) => setIngName(e.target.value)} placeholder="Ex.: Farinha de trigo" />
               </div>
+              {editingIng && editingIng.itemKind !== 'prepared' && <label className="block text-sm">Tipo de item<select className="w-full rounded-lg border border-border bg-card p-2" value={ingKind} onChange={e => setIngKind(e.target.value as 'raw' | 'packaging')}><option value="raw">Matéria-prima</option><option value="packaging">Embalagem</option></select></label>}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium">Código interno</label>
@@ -1877,7 +1888,7 @@ export default function InventoryPage() {
                   onChange={(e) => {
                     const next = ingMap.get(e.target.value);
                     setMovIngId(e.target.value);
-                    if (next) setMovUnit(next.unit);
+                    if (next) { setMovUnit(next.unit); if (next.itemKind === 'prepared' && movType === 'entry') setMovType('loss'); }
                   }}
                   className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                 >
@@ -1895,7 +1906,7 @@ export default function InventoryPage() {
                   onChange={(e) => setMovType(e.target.value as ManualInventoryMovementType)}
                   className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                 >
-                  <option value="entry">Entrada (+)</option>
+                  {ingredients.find(i => i.id === movIngId)?.itemKind !== 'prepared' && <option value="entry">Entrada (+)</option>}
                   <option value="adjustment">Ajuste manual (+/-)</option>
                   <option value="loss">Perda / vencimento (-)</option>
                   <option value="manual_out">Saída manual (-)</option>

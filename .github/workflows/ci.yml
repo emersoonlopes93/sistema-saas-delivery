@@ -166,6 +166,12 @@ jobs:
       - name: Validate MVP-18B yields, graphs, costs, consumption and isolation on PostgreSQL 17.11
         run: node scripts/mvp18b-recipes-pg-test.cjs
 
+      - name: Validate MVP-18C production, valuation, correction and store isolation on PostgreSQL 17.11
+        run: node scripts/mvp18c-production-pg-test.cjs
+
+      - name: Validate MVP-18C migration coexistence and mixed ownership
+        run: node scripts/mvp18c-compat-pg-test.cjs
+
       - name: Verify MVP-18A backward compatibility and cross-version idempotency
         env:
           MVP18A_BASE_SHA: 85aae5246978f1ba04cbabf4271ad79caf763ec9
@@ -196,6 +202,17 @@ jobs:
 
       - name: Verify MVP-18A/18B inventory and recipes E2E with responsive/theme visual checks
         run: node scripts/mvp18a-inventory-e2e.cjs --screenshot-dir /tmp/mvp18a-inventory-screenshots
+
+      - name: Verify MVP-18C production E2E and responsive themes
+        run: node scripts/mvp18c-production-e2e.cjs --screenshot-dir /tmp/mvp18c-production-screenshots
+
+      - name: Upload sanitized MVP-18C browser evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp18c-production-screenshots
+          path: /tmp/mvp18c-production-screenshots
+          if-no-files-found: ignore
 
       - name: Upload sanitized MVP-18A inventory browser evidence
         if: always()

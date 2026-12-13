@@ -6,7 +6,7 @@ export function stockStatus(active: boolean, quantity: number, minimum: number):
   if (!active) return 'archived';
   if (quantity < 0) return 'negative';
   if (quantity === 0) return 'zero';
-  return quantity < minimum ? 'low' : 'normal';
+  return quantity <= minimum ? 'low' : 'normal';
 }
 
 const statuses = {
