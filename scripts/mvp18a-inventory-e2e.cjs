@@ -621,7 +621,10 @@ async function main() {
     await page.screenshot({ path: path.join(screenshotDir, 'mvp18b1-orders-1920.png') });
     await page.getByRole('button', { name: 'Mostrar finalizados' }).click();
     await page.getByRole('button', { name: 'Ocultar finalizados' }).waitFor();
-    assert.ok(await board.evaluate(el => el.scrollWidth > el.parentElement.clientWidth), 'seven columns retain local scrolling');
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="orders-kanban-board"]');
+      return el && el.parentElement && el.scrollWidth > el.parentElement.clientWidth;
+    }, null, { timeout: 10000 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), 'no page-wide overflow');
     await page.setViewportSize({ width: 1024, height: 800 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), 'no page-wide overflow on smaller screens');
