@@ -616,9 +616,11 @@ async function main() {
     await board.waitFor({ timeout: 60000 });
     const hideClosed = page.getByRole('button', { name: 'Ocultar finalizados' });
     if (await hideClosed.isVisible()) await hideClosed.click();
+    await page.getByRole('button', { name: 'Mostrar finalizados' }).waitFor();
     assert.ok(await board.evaluate(el => el.scrollWidth <= el.parentElement.clientWidth + 2), 'five order columns fit on Full HD');
     await page.screenshot({ path: path.join(screenshotDir, 'mvp18b1-orders-1920.png') });
     await page.getByRole('button', { name: 'Mostrar finalizados' }).click();
+    await page.getByRole('button', { name: 'Ocultar finalizados' }).waitFor();
     assert.ok(await board.evaluate(el => el.scrollWidth > el.parentElement.clientWidth), 'seven columns retain local scrolling');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), 'no page-wide overflow');
     await page.setViewportSize({ width: 1024, height: 800 });
