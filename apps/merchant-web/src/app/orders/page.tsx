@@ -1051,7 +1051,7 @@ export default function OrdersPage() {
               data-testid="orders-kanban-board"
               className={cn(
                 'grid gap-4',
-                showClosed ? 'md:min-w-[2170px] md:grid-cols-7' : 'md:min-w-[1550px] md:grid-cols-5',
+                showClosed ? 'md:min-w-[1960px] md:grid-cols-7' : 'md:min-w-[1250px] md:grid-cols-5',
               )}
             >
               {visibleColumns.map((col) => {
