@@ -7,3 +7,5 @@ Ao trocar a família da unidade de referência, unidades incompatíveis das apre
 Textos explicativos passaram a ajuda contextual acessível a mouse, teclado e toque, com portal fora de modais; avisos e resultados permanecem visíveis. Formulários compactos, rótulos de valorização corrigidos, contraste centralizado do tema claro e layout fluido após a barra lateral. O Kanban de cinco colunas usa largura mínima menor, mantendo rolagem local para telas estreitas e sete colunas. Tokens escuros preservados.
 
 Validação: instalação frozen, build, testes offline, check-env-docs, diff-check, testes de cálculo e E2E de estoque/receitas em PostgreSQL descartável com captura responsiva. Evidências e resultados finais vinculados à PR e ao relatório de publicação. Não houve mudança em banco, migrations, backend, consumo ou regras financeiras.
+
+O estoque mínimo aparece após as embalagens no cadastro; em cadastro e edição aceita zero, unidade de referência, unidade compatível ou apresentação ativa. Quatro embalagens de 395 g convertem para 1.580 g. O valor salvo é físico na unidade de referência e permanece estável se a apresentação for arquivada ou alterada posteriormente.

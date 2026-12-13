@@ -5,7 +5,7 @@ import { CostAssistant } from './cost-assistant';
 import { AdvancedRecipes } from './advanced-recipes';
 import { QuantityInput } from './quantity-input';
 import { ContextHelp } from '@/components/context-help';
-import { decimal } from './cost-calculation';
+import { convertQuantity, decimal } from './cost-calculation';
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -1550,7 +1550,7 @@ export default function InventoryPage() {
                     id="ingredient-reference-unit"
                     disabled={Boolean(editingIng)}
                     value={ingUnit}
-                    onChange={(e) => { const next = e.target.value as InventoryUnit; setIngUnit(next); setIngPresDrafts(prev => prev.map(p => p.contentUnit && getInventoryUnitFamily(p.contentUnit) !== getInventoryUnitFamily(next) ? { ...p, contentUnit: '' } : p)); setIngOpenQty(''); setIngOpenTotalReais(''); }}
+                    onChange={(e) => { const next = e.target.value as InventoryUnit; setIngMinQty(convertQuantity(ingMinQty, ingUnit, next, '1', true) || '0'); setIngUnit(next); setIngPresDrafts(prev => prev.map(p => p.contentUnit && getInventoryUnitFamily(p.contentUnit) !== getInventoryUnitFamily(next) ? { ...p, contentUnit: '' } : p)); setIngOpenQty(''); setIngOpenTotalReais(''); }}
                     className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm disabled:opacity-60"
                   >
                     {Object.entries(UNIT_LABELS).map(([k, label]) => (
@@ -1561,13 +1561,6 @@ export default function InventoryPage() {
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium">
-                  Estoque mínimo na loja ({ingUnit === 'unit' ? 'un' : ingUnit}) <ContextHelp label="Estoque mínimo">Avisa quando o saldo estiver baixo. Ex.: mínimo de 2 kg de queijo para planejar a reposição.</ContextHelp>
-                </label>
-                <Input value={ingMinQty} onChange={(e) => setIngMinQty(e.target.value)} placeholder="0" />
-              </div>
-
               {!editingIng && (
                 <>
                   <div className="space-y-2 rounded-lg border border-border p-3">
@@ -1648,6 +1641,8 @@ export default function InventoryPage() {
                     ))}
                   </div>
 
+                  <QuantityInput key={`minimum-new-${ingUnit}`} label="Estoque mínimo na loja" unit={ingUnit} presentations={ingPresDrafts} allowZero initialAmount={ingMinQty} onChange={setIngMinQty} help={<ContextHelp label="Estoque mínimo">Define o alerta de reposição nesta loja. Informe zero para desativar o mínimo; a quantidade convertida é salva na unidade de referência, mesmo que a embalagem seja alterada depois.</ContextHelp>} />
+
                   {canAdjust && (
                     <div className="space-y-3 rounded-lg border border-border p-3">
                       <label className="flex items-center gap-2 text-sm font-medium">
@@ -1664,8 +1659,9 @@ export default function InventoryPage() {
                           <p className="text-xs text-muted-foreground">{ingOpenCostMode === 'unknown' ? 'O saldo será registrado sem custo apurado. Isso não significa custo zero; você poderá informar o valor depois.' : ingOpenCostMode === 'zero' ? 'Registra uma abertura inicial vazia. Novas compras devem ser lançadas como entradas.' : 'Confira o valor correspondente apenas à quantidade que ainda está na loja.'}</p>
                           <div className="grid gap-3">
                             <div>
-                              <label className="mb-1 block text-xs font-medium">Custo inicial</label>
+                              <label htmlFor="ingredient-opening-cost-mode" className="mb-1 block text-xs font-medium">Custo inicial</label>
                               <select
+                                id="ingredient-opening-cost-mode"
                                 value={ingOpenCostMode}
                                 onChange={(e) => setIngOpenCostMode(e.target.value as any)}
                                 className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
@@ -1689,6 +1685,8 @@ export default function InventoryPage() {
                   )}
                 </>
               )}
+
+              {editingIng && <QuantityInput key={`minimum-${editingIng.id}`} label="Estoque mínimo na loja" unit={ingUnit} presentations={editingIng.presentations} allowZero initialAmount={ingMinQty} onChange={setIngMinQty} help={<ContextHelp label="Estoque mínimo">Define o alerta de reposição nesta loja. Informe zero para desativar o mínimo; a quantidade convertida é salva na unidade de referência, mesmo que a embalagem seja alterada depois.</ContextHelp>} />}
 
               <div className="flex justify-end gap-2 pt-2">
                 <Button type="button" variant="secondary" onClick={() => setIngFormOpen(false)}>

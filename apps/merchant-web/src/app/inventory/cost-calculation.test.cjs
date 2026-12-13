@@ -38,4 +38,8 @@ test('cinco embalagens de 395 g e duas restantes usam o valor total pago', () =>
   assert.equal(original, '1975');
   assert.equal(calculateCost(remaining, '24,95', original), 998);
   assert.equal(calculateCost(remaining, '4,99', original), 200);
+  assert.equal(convertQuantity('4', 'g', 'g', '395', true), '1580');
+  assert.equal(convertQuantity('0', 'g', 'g', '395', true), '0');
+  assert.equal(convertQuantity('0', 'g', 'g', '395'), '');
+  assert.equal(convertQuantity('4', 'ml', 'g', '395', true), '');
 });
