@@ -84,6 +84,7 @@ function mapInventoryRpcError(error: { message?: string; code?: string } | null 
     throw new NotFoundException('Registro de estoque não encontrado.');
   }
   if (msg.includes('prepared_stock_requires_production_or_opening')) { throw new BadRequestException('Para preparos, registre uma produção ou a abertura inicial.'); }
+  if (msg.includes('preparation_physical_mode_required')) { throw new BadRequestException('Ative o controle físico do preparo nesta loja antes de movimentar ou inventariar.'); }
   if (msg.includes('insufficient_inventory')) {
     throw new BadRequestException('Saldo insuficiente na loja para realizar a operação.');
   }
@@ -211,6 +212,8 @@ export class InventoryService {
       { data: balances, error: balError },
       { data: presentations, error: presError },
       { data: openings, error: openError },
+      { data: preparationLinks, error: linkError },
+      { data: physicalModes, error: modeError },
       blockOnInsufficientStock,
     ] = await Promise.all([
       ingQuery,
@@ -232,10 +235,12 @@ export class InventoryService {
         .select('ingredient_id, qty_milli, cost_status, total_value_cents, presentation_id, presentation_qty, created_at')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId),
+      this.db.from('inventory_preparation_stock_items').select('preparation_id, ingredient_id').eq('tenant_id', tenantId),
+      this.db.from('inventory_preparation_store_modes').select('preparation_id').eq('tenant_id', tenantId).eq('store_id', storeId).eq('mode', 'physical'),
       this.getStoreBlockingSetting(tenantId, storeId),
     ]);
 
-    if (ingError || balError || presError || openError) {
+    if (ingError || balError || presError || openError || linkError || modeError) {
       throw new BadRequestException('Não foi possível carregar os ingredientes e saldos de estoque.');
     }
 
@@ -274,8 +279,11 @@ export class InventoryService {
     }
 
     const searchTerm = query.search?.trim().toLowerCase() ?? '';
+    const physicalIds = new Set((physicalModes ?? []).map((mode: any) => mode.preparation_id));
+    const visiblePrepared = new Set((preparationLinks ?? []).filter((link: any) => physicalIds.has(link.preparation_id)).map((link: any) => link.ingredient_id));
     const items = (ingredients ?? [])
       .filter((ing) => {
+        if (ing.item_kind === 'prepared' && !visiblePrepared.has(ing.id)) return false;
         if (!searchTerm) return true;
         return (
           ing.name.toLowerCase().includes(searchTerm) ||

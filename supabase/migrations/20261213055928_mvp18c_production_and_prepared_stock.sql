@@ -33,22 +33,34 @@ CREATE TRIGGER inventory_preparation_stock_identity_guard BEFORE INSERT OR UPDAT
  FOR EACH ROW EXECUTE FUNCTION public.inventory_preparation_stock_identity_guard();
 CREATE FUNCTION public.inventory_preparation_store_scope_guard() RETURNS trigger
 LANGUAGE plpgsql SET search_path='' AS $$
+DECLARE v_item uuid;
 BEGIN
  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(COALESCE(NEW.tenant_id,OLD.tenant_id)::text,1802));
  IF TG_OP='DELETE' OR (TG_OP='UPDATE' AND (NEW.tenant_id,NEW.store_id,NEW.preparation_id) IS DISTINCT FROM (OLD.tenant_id,OLD.store_id,OLD.preparation_id)) THEN
   RAISE EXCEPTION 'preparation_mode_scope_immutable';
  END IF;
  IF NOT EXISTS(SELECT 1 FROM public.stores WHERE tenant_id=NEW.tenant_id AND id=NEW.store_id) THEN RAISE EXCEPTION 'preparation_store_not_found'; END IF;
- IF TG_OP='UPDATE' AND NEW.mode IS DISTINCT FROM OLD.mode AND (
+ SELECT ingredient_id INTO STRICT v_item FROM public.inventory_preparation_stock_items WHERE tenant_id=NEW.tenant_id AND preparation_id=NEW.preparation_id;
+ INSERT INTO public.inventory_store_balances(tenant_id,store_id,ingredient_id,current_qty_milli,min_qty_milli)
+ VALUES(NEW.tenant_id,NEW.store_id,v_item,0,0) ON CONFLICT(store_id,ingredient_id) DO NOTHING;
+ PERFORM 1 FROM public.inventory_store_balances WHERE tenant_id=NEW.tenant_id AND store_id=NEW.store_id AND ingredient_id=v_item FOR UPDATE;
+ IF NEW.mode='virtual' AND (TG_OP='INSERT' OR NEW.mode IS DISTINCT FROM OLD.mode) AND (
   EXISTS(SELECT 1 FROM public.inventory_preparation_stock_items i JOIN public.inventory_count_items c ON c.tenant_id=i.tenant_id AND c.ingredient_id=i.ingredient_id JOIN public.inventory_count_sessions s ON s.id=c.session_id WHERE i.tenant_id=NEW.tenant_id AND i.preparation_id=NEW.preparation_id AND s.store_id=NEW.store_id AND s.status='open') OR
   EXISTS(SELECT 1 FROM public.inventory_preparation_stock_items i JOIN public.inventory_preparation_components c ON c.tenant_id=i.tenant_id AND c.ingredient_id=i.ingredient_id WHERE i.tenant_id=NEW.tenant_id AND i.preparation_id=NEW.preparation_id) OR
   EXISTS(SELECT 1 FROM public.inventory_preparation_stock_items i JOIN public.inventory_recipe_items c ON c.tenant_id=i.tenant_id AND c.ingredient_id=i.ingredient_id WHERE i.tenant_id=NEW.tenant_id AND i.preparation_id=NEW.preparation_id)
  ) THEN RAISE EXCEPTION 'preparation_mode_pending_references'; END IF;
- IF TG_OP='UPDATE' AND NEW.mode IS DISTINCT FROM OLD.mode AND EXISTS(
+ IF NEW.mode='virtual' AND (TG_OP='INSERT' OR NEW.mode IS DISTINCT FROM OLD.mode) AND EXISTS(
   SELECT 1 FROM public.inventory_preparation_stock_items i
   JOIN public.inventory_store_balances b ON b.tenant_id=i.tenant_id AND b.ingredient_id=i.ingredient_id
   WHERE i.tenant_id=NEW.tenant_id AND i.preparation_id=NEW.preparation_id AND b.store_id=NEW.store_id AND b.current_qty_milli<>0
  ) THEN RAISE EXCEPTION 'preparation_mode_requires_empty_balance'; END IF;
+ IF NEW.mode='virtual' AND (TG_OP='INSERT' OR NEW.mode IS DISTINCT FROM OLD.mode) AND EXISTS(
+  SELECT 1 FROM public.order_inventory_consumptions c JOIN public.orders o ON o.id=c.order_id AND o.tenant_id=c.tenant_id AND o.store_id=c.store_id
+  CROSS JOIN LATERAL jsonb_array_elements(c.snapshot_json) entry
+  WHERE c.tenant_id=NEW.tenant_id AND c.store_id=NEW.store_id AND c.status='consumed'
+    AND (o.operational_status IN ('pending','accepted') OR ((o.source IN ('99food','ifood') OR o.external_provider IN ('99food','ifood')) AND o.operational_status<>'canceled'))
+    AND entry->>'ingredientId'=v_item::text
+ ) THEN RAISE EXCEPTION 'preparation_mode_reversible_orders'; END IF;
  RETURN NEW;
 END $$;
 CREATE TRIGGER inventory_preparation_store_scope_guard BEFORE INSERT OR UPDATE OR DELETE ON public.inventory_preparation_store_modes
@@ -129,6 +141,7 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM public.stores WHERE tenant_id=p_tenant AND id=p_store) THEN RAISE EXCEPTION 'preparation_store_not_found'; END IF;
  SELECT * INTO STRICT recipe FROM public.inventory_preparations WHERE tenant_id=p_tenant AND id=p_id AND active;
  SELECT ingredient_id INTO item FROM public.inventory_preparation_stock_items WHERE tenant_id=p_tenant AND preparation_id=p_id;
+ IF item IS NULL AND p_mode='virtual' THEN RETURN NULL; END IF;
  IF item IS NULL THEN
   INSERT INTO public.inventory_ingredients(tenant_id,name,unit,unit_family,item_kind) VALUES(p_tenant,recipe.name,recipe.yield_unit,public.inventory_unit_family(recipe.yield_unit),'prepared') RETURNING id INTO item;
   INSERT INTO public.inventory_preparation_stock_items VALUES(p_tenant,p_id,item);
@@ -300,10 +313,28 @@ END $$;
 CREATE FUNCTION public.inventory_prepared_manual_entry_guard() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
 BEGIN
  IF NEW.movement_type='entry' AND EXISTS(SELECT 1 FROM public.inventory_preparation_stock_items WHERE tenant_id=NEW.tenant_id AND ingredient_id=NEW.ingredient_id) THEN RAISE EXCEPTION 'prepared_stock_requires_production_or_opening'; END IF;
+ IF NEW.movement_type<>'order_reversal' AND EXISTS(
+  SELECT 1 FROM public.inventory_preparation_stock_items i LEFT JOIN public.inventory_preparation_store_modes m
+  ON m.tenant_id=i.tenant_id AND m.preparation_id=i.preparation_id AND m.store_id=NEW.store_id
+  WHERE i.tenant_id=NEW.tenant_id AND i.ingredient_id=NEW.ingredient_id AND coalesce(m.mode,'virtual')<>'physical'
+ ) THEN RAISE EXCEPTION 'preparation_physical_mode_required'; END IF;
  RETURN NEW;
 END $$;
 CREATE TRIGGER inventory_prepared_manual_entry_guard BEFORE INSERT ON public.inventory_movements FOR EACH ROW EXECUTE FUNCTION public.inventory_prepared_manual_entry_guard();
 REVOKE ALL ON FUNCTION public.inventory_prepared_manual_entry_guard() FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.inventory_prepared_manual_entry_guard() TO service_role;
+CREATE FUNCTION public.inventory_prepared_count_guard() RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+ PERFORM 1 FROM public.inventory_store_balances WHERE tenant_id=NEW.tenant_id AND store_id=NEW.store_id AND ingredient_id=NEW.ingredient_id FOR UPDATE;
+ IF EXISTS(SELECT 1 FROM public.inventory_preparation_stock_items i LEFT JOIN public.inventory_preparation_store_modes m
+  ON m.tenant_id=i.tenant_id AND m.preparation_id=i.preparation_id AND m.store_id=NEW.store_id
+  WHERE i.tenant_id=NEW.tenant_id AND i.ingredient_id=NEW.ingredient_id AND coalesce(m.mode,'virtual')<>'physical') THEN
+  RAISE EXCEPTION 'preparation_physical_mode_required';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER inventory_prepared_count_guard BEFORE INSERT OR UPDATE ON public.inventory_count_items FOR EACH ROW EXECUTE FUNCTION public.inventory_prepared_count_guard();
+REVOKE ALL ON FUNCTION public.inventory_prepared_count_guard() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.inventory_prepared_count_guard() TO service_role;
 NOTIFY pgrst,'reload schema';
 COMMIT;

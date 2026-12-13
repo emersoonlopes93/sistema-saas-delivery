@@ -1,5 +1,7 @@
 # MVP-18C — Produção e estoque de preparos
 
+> Revisão independente posterior ao HEAD `af83f13`: isolamento por loja reforçado. Preparos virtuais ou sem configuração não aparecem na listagem operacional nem nos alertas; o histórico permanece acessível. Abrir, movimentar ou inventariar exige modo físico. A troca para virtual bloqueia saldo, inventário aberto, referências diretas e consumos de pedidos passíveis de reversão; marketplace é considerado inclusive em estados avançados. Um lock do saldo coordena a verificação com movimentações e inventários; reversões históricas continuam permitidas. Salvar virtual sem vínculo não cria item. A CI do novo HEAD deve ser verificada na PR.
+
 **Situação: código implementado e validado localmente, preparado para revisão.** Nenhuma migration oficial, API publicada ou homologação humana deste incremento.
 
 ## Diagnóstico da baseline (preservado)
@@ -25,7 +27,7 @@ Tags com ícones diferenciam normal (verde), baixo (âmbar), zerado (vermelho), 
 
 ## Schema e operações
 
-Migration: 20261213055928_mvp18c_production_and_prepared_stock.sql, criada pela Supabase CLI. SHA-256: bbd1f0bcad595f3dbef5bcea668984f903ebbf43b83d69b9dc592cb56c0d34ed.
+Migration: 20261213055928_mvp18c_production_and_prepared_stock.sql, criada pela Supabase CLI. SHA-256: ede3eff8642264d994e773e57181403eae5a2606fe81d9876b5237b62dc470ab.
 
 - inventory_preparation_stock_items: identidade tenant/receita/item, FKs compostas, vínculo imutável e unidade protegida.
 - inventory_preparation_store_modes: modo virtual/físico por tenant, loja e receita, com verificação de escopo e dependências.
@@ -54,6 +56,7 @@ A troca de modo exige saldo zerado, ausência de inventário aberto e de referê
 - Instalação com lockfile congelado, build completo do monorepo, pnpm test (496 testes de API), check-env-docs e diff-check executados. Rodada final sequencial aprovada antes do push, sem build e E2E compartilhando dist/.next.
 - scripts/mvp18c-production-pg-test.cjs: PostgreSQL 17.11 descartável, rendimento 4,5 kg, transferência de valor, média ponderada, estoque insuficiente, custo parcial, replay e conflito, correção e bloqueio de histórico, venda física sem dupla baixa, edição e reversão pelo snapshot, concorrência e sub-receitas. PASS também para disputa pelo último saldo, custo zero, escopo, abertura inicial sem baixa retroativa e sem duplicação, saldo negativo e produção parcial de meia receita com consumo real alterado (R$ 20,50 no custo da segunda loja).
 - scripts/mvp18c-compat-pg-test.cjs: instalação limpa, upgrade65, restauração lógica preservando ownership/ACL, owners mistos postgres/supabase_admin, duas ordens das fixtures paralelas fixadas do MVP-21B e comparação estrutural de funções, ACL, tabelas, colunas e triggers. PASS.
+- Revisão de modo por loja: lista e alerta sem falso zerado; configuração virtual sem novo item; bloqueio de abertura, ajuste e inventário em loja virtual; saldo legado na primeira configuração; pedido que consome o saldo integral e ainda pode ser cancelado, inclusive marketplace em estado avançado; reversão por snapshot; transição após resolver saldo; duas ordens de concorrência entre transição e movimentação, sincronizadas por observação da sessão bloqueada. PostgreSQL 17.11 e teste de serviço aprovados localmente.
 - Contratos e testes da API cobrem payload sem escopo confiado ao cliente e separação de permissões/guards.
 - scripts/mvp18c-production-e2e.cjs: fluxo local PostgreSQL + PostgREST + API + Merchant Web + Chromium; configuração, produção, consulta, correção e capturas em claro/escuro e desktop/tablet/celular. PASS: confirmação e correção pela interface, sem linhas financeiras; 13 capturas locais em docs/evidence/mvp18c, com formulários e histórico nos dois temas e nas três larguras.
 - scripts/mvp17-2-pizza-pg-test.cjs: 215 checks aprovados com as 66 migrations, incluindo preparo físico em sabor fracionado e reversão. scripts/mvp17-phase3-pg-test.cjs: combo e adicional compartilhando preparo físico, agregação e reversão aprovados; os ensaios preservam as regressões anteriores.

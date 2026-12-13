@@ -17,6 +17,7 @@ export class ProductionService {
         production_correction_incompatible_history: 'Há saldo anterior ou movimentos posteriores incompatíveis. Para desperdício real, registre uma perda do preparo.',
         preparation_mode_requires_empty_balance: 'O preparo possui saldo físico. Trate esse saldo antes de mudar o modo.',
         preparation_mode_pending_references: 'Há inventário aberto ou referências diretas ao item produzido. Trate essas dependências antes de mudar o modo.',
+        preparation_mode_reversible_orders: 'Há pedidos com consumo deste preparo que ainda podem ser cancelados. Resolva esses pedidos antes de mudar o modo.',
         preparation_physical_mode_required: 'Ative o controle físico desta receita na loja selecionada.',
         preparation_cycle_or_depth_limit: 'A composição cria um ciclo ou excede o limite de expansão.',
       };

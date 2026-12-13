@@ -75,16 +75,22 @@ const fails = (s, message) =>
  INSERT INTO public.inventory_store_balances(tenant_id,store_id,ingredient_id,current_qty_milli,known_cost_qty_milli,known_value_cents) VALUES(${q(T)},${q(S)},${q(id)},${[600000, 400000, 100000][i]},${[600000, 400000, 100000][i]},${[900, 600, 400][i]}),(${q(T)},${q(S2)},${q(id)},${[600000, 400000, 100000][i]},${[600000, 400000, 100000][i]},${[1800, 1200, 800][i]});`,
  ).join("")}`);
     const id = save(payload);
+    assert.equal(sql(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S2)},${q(id)},'virtual') IS NULL`),'t');
+    assert.equal(sql(`SELECT count(*) FROM public.inventory_preparation_stock_items WHERE tenant_id=${q(T)} AND preparation_id=${q(id)}`),'0','virtual configuration does not create stock item');
     assert.equal(sql(`SELECT count(*) FROM public.inventory_expand_preparation(${q(T)},${q(S)},${q(id)},1000000)`),'3');
 
     const output = randomUUID();
     sql(`INSERT INTO public.inventory_ingredients(id,tenant_id,name,unit,unit_family) VALUES(${q(output)},${q(T)},'Preparo pronto','g','mass');
       INSERT INTO public.inventory_preparation_stock_items VALUES(${q(T)},${q(id)},${q(output)});
       INSERT INTO public.inventory_preparation_store_modes VALUES(${q(T)},${q(S)},${q(id)},'physical');`);
+    sql(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S2)},${q(id)},'virtual')`);
     const leaves = (store, force=false) => JSON.parse(sql(`SELECT json_agg(e) FROM public.inventory_expand_preparation(${q(T)},${q(store)},${q(id)},90000,${force}) e`));
     assert.deepEqual(leaves(S), [{ingredient_id:output,quantity_milli:90000}]);
     assert.equal(leaves(S2).length,3,'other store remains virtual');
     assert.equal(leaves(S,true).length,3,'production expands the root');
+    fails(`SELECT public.open_inventory_stock(${q(T)},${q(S2)},${q(output)},1000,true,10,NULL,NULL,'test',0,NULL,${q(randomUUID())},${q('0'.repeat(64))})`,'physical_mode_required');
+    fails(`SELECT public.inventory_post_movement(${q(T)},${q(S2)},${q(output)},'adjustment',1000,'ajuste',NULL,NULL,NULL,NULL,NULL,'manual',NULL,NULL,NULL,NULL,false,NULL)`,'physical_mode_required');
+    fails(`SELECT public.create_inventory_count_session(${q(T)},${q(S2)},ARRAY[${q(output)}]::uuid[],'test',NULL,NULL,${q(randomUUID())},${q('0'.repeat(64))})`,'physical_mode_required');
     fails(`UPDATE public.inventory_preparation_stock_items SET ingredient_id=${q(I[0])} WHERE tenant_id=${q(T)}`,'identity_immutable');
     assert.equal(sql(`SELECT has_function_privilege('authenticated','public.inventory_expand_preparation(uuid,uuid,uuid,numeric,boolean)','EXECUTE')`),'f');
 
@@ -130,6 +136,16 @@ const fails = (s, message) =>
     save({...payload,id,expectedVersion:1,yieldQuantity:500});
     sql(`SELECT public.reverse_order_inventory_consumption(${q(T)},${q(S)},${q(order.id)},NULL,'Cancelamento'); SELECT public.reverse_order_inventory_consumption(${q(T)},${q(S)},${q(order.id)},NULL,'Cancelamento')`);
     assert.equal(sql(`SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S)} AND ingredient_id=${q(output)}`),'5500000','reversal uses original snapshot after recipe change');
+    sql(`SELECT public.save_inventory_advanced_sheet(${q(T)},${json({targetType:'variant',variantId:variant,items:[{preparationId:id,quantity:5500,unit:'g'}]})})`);
+    const zeroOrder=JSON.parse(sql(`SELECT public.create_public_order(${q(T)},${q(S)},${q(randomUUID())},${q('0'.repeat(64))},${json(orderPayload)})`));
+    sql(`SELECT public.apply_order_inventory_consumption(${q(T)},${q(S)},${q(zeroOrder.id)},NULL)`);
+    assert.equal(sql(`SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S)} AND ingredient_id=${q(output)}`),'0');
+    fails(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S)},${q(id)},'virtual')`,'reversible_orders');
+    sql(`UPDATE public.orders SET operational_status='ready',external_provider='99food' WHERE id=${q(zeroOrder.id)}`);
+    fails(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S)},${q(id)},'virtual')`,'reversible_orders');
+    sql(`SELECT public.reverse_order_inventory_consumption(${q(T)},${q(S)},${q(zeroOrder.id)},NULL,'Cancelamento')`);
+    assert.equal(sql(`SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S)} AND ingredient_id=${q(output)}`),'5500000');
+    sql(`SELECT public.save_inventory_advanced_sheet(${q(T)},${json({targetType:'variant',variantId:variant,items:[{preparationId:id,quantity:90,unit:'g'}]})})`);
     const asyncSql = statement => new Promise(resolve => {
       const child=spawn('docker',['exec','-i',container,'psql','-X','-At','-q','-v','ON_ERROR_STOP=1','-U','supabase_admin','-d','test']); let output=''; let error='';
       child.stdout.on('data',x=>output+=x);child.stderr.on('data',x=>error+=x);child.on('close',code=>resolve({code,output,error}));child.stdin.end(statement);
@@ -157,6 +173,9 @@ const fails = (s, message) =>
     const T2=randomUUID(), foreignStore=randomUUID();
     sql(`INSERT INTO public.tenants(id,name,slug,status) VALUES(${q(T2)},'Outro tenant','other-tenant','active'); INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES(${q(foreignStore)},${q(T2)},'Outra loja','other-store','active')`);
     fails(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(foreignStore)},${q(id)},'physical')`,'store_not_found');
+    const legacyStore=randomUUID();
+    sql(`INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES(${q(legacyStore)},${q(T)},'Loja legada','loja-legada','active'); INSERT INTO public.inventory_store_balances(tenant_id,store_id,ingredient_id,current_qty_milli,min_qty_milli) VALUES(${q(T)},${q(legacyStore)},${q(output)},1000,0)`);
+    fails(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(legacyStore)},${q(id)},'virtual')`,'requires_empty_balance');
     assert.equal(sql(`SELECT has_table_privilege('authenticated','public.inventory_productions','SELECT')`),'f');
     fails(`UPDATE public.inventory_productions SET snapshot='{}' WHERE id=${q(first.id)}`,'snapshot_immutable');
     sql(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S3)},${q(id)},'physical')`);
@@ -177,6 +196,34 @@ const fails = (s, message) =>
     const partial=JSON.parse(sql(`SELECT public.confirm_inventory_production(${q(T)},${q(S2)},NULL,${q(randomUUID())},${json(adjustedPayload)})`));
     assert.equal(partial.snapshot.totalCostCents,2050,'actual consumption determines transferred cost');
     assert.equal(partial.snapshot.actualYieldMilli,250000);
+    const concurrentRecipe=save({...payload,name:'Concorrência de modo'});
+    const concurrentItem=sql(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S3)},${q(concurrentRecipe)},'physical')`);
+    const waitForLockedSession=async (name) => {
+      for(let i=0;i<100;i++) {
+        if(sql(`SELECT count(*) FROM pg_stat_activity WHERE application_name=${q(name)} AND wait_event='PgSleep'`)==='1') return;
+        await new Promise(resolve=>setTimeout(resolve,50));
+      }
+      throw new Error(`Timed out waiting for locked session ${name}`);
+    };
+    const movement=asyncSql(`SET application_name='mvp18c-movement-first'; BEGIN; SELECT public.inventory_post_movement(${q(T)},${q(S3)},${q(concurrentItem)},'adjustment',1000,'ajuste',NULL,NULL,NULL,NULL,NULL,'manual',NULL,NULL,NULL,NULL,false,NULL); SELECT pg_sleep(3); COMMIT;`);
+    await waitForLockedSession('mvp18c-movement-first');
+    const change=asyncSql(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S3)},${q(concurrentRecipe)},'virtual')`);
+    const [moved, changed]=await Promise.all([movement,change]);
+    assert.equal(moved.code,0,moved.error);
+    assert.notEqual(changed.code,0,'mode change must wait for concurrent movement');
+    assert.ok(changed.error.includes('requires_empty_balance'),changed.error);
+    sql(`SELECT public.inventory_post_movement(${q(T)},${q(S3)},${q(concurrentItem)},'adjustment',-1000,'ajuste',NULL,NULL,NULL,NULL,NULL,'manual',NULL,NULL,NULL,NULL,false,NULL)`);
+    sql(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S3)},${q(concurrentRecipe)},'virtual')`);
+    fails(`SELECT public.inventory_post_movement(${q(T)},${q(S3)},${q(concurrentItem)},'adjustment',1000,'ajuste',NULL,NULL,NULL,NULL,NULL,'manual',NULL,NULL,NULL,NULL,false,NULL)`,'physical_mode_required');
+    sql(`SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S3)},${q(concurrentRecipe)},'physical')`);
+    const modeFirst=asyncSql(`SET application_name='mvp18c-mode-first'; BEGIN; SELECT public.configure_inventory_preparation_stock(${q(T)},${q(S3)},${q(concurrentRecipe)},'virtual'); SELECT pg_sleep(3); COMMIT;`);
+    await waitForLockedSession('mvp18c-mode-first');
+    const laterMovement=asyncSql(`SELECT public.inventory_post_movement(${q(T)},${q(S3)},${q(concurrentItem)},'adjustment',1000,'ajuste',NULL,NULL,NULL,NULL,NULL,'manual',NULL,NULL,NULL,NULL,false,NULL)`);
+    const [modeResult, movementResult]=await Promise.all([modeFirst,laterMovement]);
+    assert.equal(modeResult.code,0,modeResult.error);
+    assert.notEqual(movementResult.code,0,'movement must recheck mode after waiting for transition');
+    assert.ok(movementResult.error.includes('physical_mode_required'),movementResult.error);
+    assert.equal(sql(`SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S3)} AND ingredient_id=${q(concurrentItem)}`),'0');
     assert.equal(sql('SELECT count(*) FROM public.finance_ledger_transactions'),'0');
     console.log('MVP18C_PRODUCTION_PG_PASS: physical resolver, store isolation, valuation, 95/4.5kg/90g, weighted average, idempotency, insufficient and partial-cost blocks, safe correction and history protection');
   } finally {
