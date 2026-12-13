@@ -10,6 +10,14 @@ const { withCapturedWebhookTime } = load('./dist/core/security/webhook-replay-co
 const MP = '/api/public/payments/webhooks/mercado-pago';
 const FOOD = /^\/api\/public\/integrations\/99food\/webhook(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/i;
 function provider(route) { if (route === MP) return 'mercado_pago'; if (FOOD.test(route)) return '99food'; throw Error('Unknown route'); }
+function foodReplayInput(event) {
+  const body=JSON.parse(event.rawBody);
+  const parsed=new Nine9FoodAdapter().parseWebhookOrPollingPayload(body,event.rawBody);
+  // A failed external detail lookup can otherwise fall back to a partial order
+  // for some event types. Keep the receipt for explicit reconciliation instead.
+  if(parsed?.needsOrderDetailFetch)throw Error('External order detail requires reconciliation');
+  return {rawBody:event.rawBody,body,signatureHeader:event.headers['x-99food-signature']||event.headers['x-signature'],didiSignatureHeader:event.headers['didi-header-sign'],timestampHeader:event.headers['x-99food-timestamp']||event.headers['x-timestamp']};
+}
 function validate(event, config) {
   try {
     const body=JSON.parse(event.rawBody);if(!body||typeof body!=='object'||Array.isArray(body))return false;
@@ -99,12 +107,18 @@ function serve(inbox,port=3482,host='127.0.0.1') {
       const headers={};for(const name of ['x-signature','x-request-id','x-99food-signature','didi-header-sign','x-99food-timestamp','x-timestamp'])if(typeof req.headers[name]==='string')headers[name]=req.headers[name];
       const query=Object.fromEntries(u.searchParams);if([...u.searchParams.keys()].some(k=>u.searchParams.getAll(k).length>1))throw Error('Ambiguous query');
       const result=inbox.capture(u.pathname,Buffer.concat(chunks).toString('utf8'),headers,query,req.url);
-      res.writeHead(result.accepted?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({received:result.accepted,receipt:result.id}));
+      let response={received:result.accepted,receipt:result.id};
+      if(result.accepted&&provider(u.pathname)==='99food'){
+        let heartbeat=false;
+        try{heartbeat=new Nine9FoodAdapter().parseWebhookOrPollingPayload(JSON.parse(Buffer.concat(chunks).toString('utf8')),Buffer.concat(chunks).toString('utf8'))?.kind==='heartbeat'}catch{}
+        response={errno:0,errmsg:'ok',...response,...(heartbeat?{heartbeat:true}:{})};
+      }
+      res.writeHead(result.accepted?200:503,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(response));
     }catch{res.writeHead(503);res.end();}});
     req.on('error',()=>{});
   }).listen(port,host);
 }
-module.exports={Inbox,serve,MP};
+module.exports={Inbox,serve,MP,foodReplayInput};
 if(require.main===module){
   try{
     process.umask(0o077);

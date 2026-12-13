@@ -1,5 +1,9 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **13/12/2026 — MVP-18C publicado no Self-Hosted DEV:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, CI pós-merge `49143059771` aprovada; migration exclusiva aplicada após checkpoint e ensaio fiel, gate 66/66. API Dokploy e Merchant Web no commit funcional; smoke sintético com rollback aprovado. Homologação humana autenticada permanece pendente. [Evidências](docs/MVP18C_PRODUCAO_E_PREPAROS.md). Esta atualização prevalece sobre os estados anteriores abaixo.
+
+> **13/12/2026 — atualização MVP-18C:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, CI pós-merge `49143059771` aprovada. Migration e deploy não realizados; janela pendente de contenção segura das integrações 99Food. [Evidências e próximo passo](docs/MVP18C_PUBLICACAO_DEV_ENSAIO.md). Este registro prevalece sobre o estado de revisão abaixo.
+
 > Revisão MVP-18C: isolamento do preparo físico por loja e proteção de reversões históricas reforçados na PR #83; validações e CI do novo HEAD devem ser verificadas antes dos gates independentes de promoção.
 
 > **13/12/2026 — MVP-18C em revisão de entrega:** produção física, estoque de preparos por loja, custo real e média ponderada, consumo central sem dupla baixa, correção compensatória e indicadores semânticos implementados. PostgreSQL 17.11, testes obrigatórios, E2E e compatibilidade de migrations aprovados localmente; resultado de CI vinculado à PR. Homologação humana dos MVP-18B e 18B.1 confirmada pelo responsável, substituindo as pendências históricas abaixo. Merge, migration oficial e deploy permanecem gates separados. [Relatório](docs/MVP18C_PRODUCAO_E_PREPAROS.md).

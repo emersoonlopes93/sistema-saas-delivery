@@ -2699,14 +2699,21 @@ test('MVP-10.1 (8-18): global webhook signature, 64-bit JSON preservation, nativ
       }
     }`;
     const validDidiSig = adapter.computeDidiWebhookSignature(rawOrderNew, 'sec-webhook-global-123');
-    const webhookRes: any = await webhookController.receiveGlobalWebhook(
-      undefined,
-      validDidiSig,
-      undefined,
-      undefined,
-      undefined,
-      { rawBody: Buffer.from(rawOrderNew, 'utf8'), body: JSON.parse(rawOrderNew) } as any,
-    );
+    const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+    const { Inbox, foodReplayInput } = require(path.resolve(__dirname, '../../../scripts/infra-dev01-inbox.cjs'));
+    const inboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mvp18c-food-replay-'));
+    const inbox = new Inbox(inboxDir, require('node:crypto').randomBytes(32), {foodPlatformSecret:'sec-webhook-global-123'});
+    let webhookRes: any;
+    try {
+      const receipt = inbox.capture('/api/public/integrations/99food/webhook', rawOrderNew, {'didi-header-sign':validDidiSig}, {});
+      assert.equal(receipt.accepted, true);
+      await inbox.replay(async (event: any) => {
+        const input = foodReplayInput(event);
+        webhookRes = await webhookController.receiveGlobalWebhook(undefined, input.didiSignatureHeader, undefined, undefined, undefined, {rawBody:Buffer.from(input.rawBody), body:input.body} as any);
+        return webhookRes;
+      }, true);
+      assert.equal(inbox.db.prepare('SELECT status FROM events WHERE id=?').get(receipt.id).status, 'processed');
+    } finally { inbox.close(); fs.rmSync(inboxDir, {recursive:true,force:true}); }
 
     assert.equal(webhookRes.errno, 0);
     assert.equal(webhookRes.errmsg, 'ok');
