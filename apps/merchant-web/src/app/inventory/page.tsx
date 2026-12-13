@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { CostAssistant } from './cost-assistant';
 import { AdvancedRecipes } from './advanced-recipes';
+import { StockStatusBadge, stockStatus, type StockStatus } from './stock-status';
 import { QuantityInput } from './quantity-input';
 import { ContextHelp } from '@/components/context-help';
 import { convertQuantity, decimal } from './cost-calculation';
@@ -263,7 +264,7 @@ export default function InventoryPage() {
   const [activeCountSession, setActiveCountSession] = React.useState<CountSessionDetail | null>(null);
 
   const [search, setSearch] = React.useState('');
-  const [ingFilter, setIngFilter] = React.useState<'all' | 'active' | 'archived' | 'low' | 'unknown_cost'>('active');
+  const [ingFilter, setIngFilter] = React.useState<'all' | 'active' | 'unknown_cost' | StockStatus>('active');
   const [movementFilterIng, setMovementFilterIng] = React.useState('');
 
   const [guideOpen, setGuideOpen] = React.useState(false);
@@ -886,7 +887,7 @@ export default function InventoryPage() {
   const filteredIngredients = ingredients.filter((ing) => {
     if (ingFilter === 'active' && !ing.active) return false;
     if (ingFilter === 'archived' && ing.active) return false;
-    if (ingFilter === 'low' && (!ing.active || !ing.isLowStock)) return false;
+    if (['normal', 'low', 'zero', 'negative'].includes(ingFilter) && stockStatus(ing.active, ing.currentQtyMilli, ing.minQtyMilli) !== ingFilter) return false;
     if (ingFilter === 'unknown_cost' && (!ing.active || (ing.costStatus !== 'unknown' && ing.costStatus !== 'partial'))) {
       return false;
     }
@@ -1021,6 +1022,13 @@ export default function InventoryPage() {
             </Card>
           </div>
 
+          <div className="flex flex-wrap gap-2" aria-label="Consultar estoque por situa??o">
+            {(['normal', 'low', 'zero', 'negative', 'archived'] as const).map((status) => (
+              <button key={status} type="button" className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" onClick={() => { setSearch(''); setIngFilter(status); setTab('ingredients'); }}>
+                <StockStatusBadge status={status} />
+              </button>
+            ))}
+          </div>
           <div className="grid gap-6 lg:grid-cols-2">
             <Card className="p-5">
               <div className="mb-4 flex items-center justify-between">
@@ -1043,9 +1051,7 @@ export default function InventoryPage() {
                         </p>
                       </div>
                       <div className="flex items-center gap-3">
-                        <Badge variant={item.isOutOfStock ? 'destructive' : 'secondary'}>
-                          {formatQty(item.currentQty, item.unit)}
-                        </Badge>
+                        <span>{formatQty(item.currentQty, item.unit)}</span><StockStatusBadge status={stockStatus(true, item.currentQty, item.minQty)} />
                         {canAdjust && (
                           <Button variant="secondary" onClick={() => openMovementModal(item.id, 'entry')}>
                             Repor
@@ -1111,7 +1117,10 @@ export default function InventoryPage() {
                 className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
               >
                 <option value="active">Ativos</option>
+                <option value="normal">Normal</option>
                 <option value="low">Estoque baixo</option>
+                <option value="zero">Estoque zerado</option>
+                <option value="negative">Saldo negativo</option>
                 <option value="unknown_cost">Custo desconhecido / parcial</option>
                 <option value="archived">Arquivados</option>
                 <option value="all">Todos</option>
@@ -1191,15 +1200,7 @@ export default function InventoryPage() {
                           : 'Padrão'}
                       </td>
                       <td className="py-3 pr-4">
-                        {!ing.active ? (
-                          <Badge variant="outline">Arquivado</Badge>
-                        ) : ing.isOutOfStock ? (
-                          <Badge variant="destructive">Sem estoque</Badge>
-                        ) : ing.isLowStock ? (
-                          <Badge variant="secondary">Baixo</Badge>
-                        ) : (
-                          <Badge variant="success">OK</Badge>
-                        )}
+                        <StockStatusBadge status={stockStatus(ing.active, ing.currentQtyMilli, ing.minQtyMilli)} />
                       </td>
                       <td className="py-3 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">

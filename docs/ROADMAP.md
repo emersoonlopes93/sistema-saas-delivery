@@ -249,3 +249,6 @@ Build Firebase DEV local preparado; configuração de servidor e ativação FCM 
 Regressão física do APK Firebase informada pelo proprietário: 6/6 aprovada. Montagem read-only persistente no Dokploy v0.30.6 ainda requer solução suportada e revisão; envio FCM continua desligado.
 
 Remediação cliente ACL, inventário classificado e compatibilidade HTTP concluídos localmente; ver [evidências](MVP21A_REMEDIACAO_ACL.md). CI final e revisão antecedem qualquer gate independente de promoção. Roadmap Mobile First preservado.
+
+
+> MVP-18C ? checkpoint local de 13/12/2026: incremento em implementa??o; indicadores sem?nticos e filtros de estoque, schema aditivo e resolvedor por loja em desenvolvimento. Produ??o transacional, API, integra??o de pedidos e E2E pendentes. N?o publicado nem homologado. Homologa??o humana dos MVP-18B e 18B.1 confirmada pelo respons?vel no escopo deste incremento. Detalhes em docs/MVP18C_PRODUCAO_E_PREPAROS.md.

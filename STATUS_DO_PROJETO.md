@@ -1436,3 +1436,6 @@ Registro histórico da preparação: APK Firebase DEV construído e inspecionado
 Registro histórico da preparação: o proprietário informou regressão física 6/6 do APK Firebase, sem falhas. Credencial DEV foi validada e armazenada protegida no host; à época, montagem e configuração aguardavam mecanismo suportado e revisão, e flags nativas estavam desligadas. [Estado detalhado](docs/MVP21A_FIREBASE_BUILD_DEV.md).
 
 A remediação dos privilégios cliente e os ensaios HTTP foram concluídos localmente na Draft PR #72. As migrations 62 e 63 possuem listas explícitas e pós-condições; o comparador não aponta diferenças cliente de aplicação após o ensaio. Grants adicionais de serviço e infraestrutura permanecem classificados e preservados por escopo. Evidências e pareceres: [remediação ACL](docs/MVP21A_REMEDIACAO_ACL.md). CI final, revisão e gates remotos permanecem independentes; nenhuma publicação ou homologação externa é declarada.
+
+
+> MVP-18C ? checkpoint local de 13/12/2026: incremento em implementa??o; indicadores sem?nticos e filtros de estoque, schema aditivo e resolvedor por loja em desenvolvimento. Produ??o transacional, API, integra??o de pedidos e E2E pendentes. N?o publicado nem homologado. Homologa??o humana dos MVP-18B e 18B.1 confirmada pelo respons?vel no escopo deste incremento. Detalhes em docs/MVP18C_PRODUCAO_E_PREPAROS.md.

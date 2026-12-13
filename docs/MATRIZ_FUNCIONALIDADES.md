@@ -151,3 +151,6 @@ APK Firebase DEV compilado e inspecionado localmente; envio FCM ainda não confi
 O proprietário informou regressão física 6/6 aprovada no APK Firebase; credencial preparada no host, sem mount ou ativação. O gate de envio FCM segue pendente de montagem segura persistente e homologação real.
 
 Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retry e reimpressão por HTTP real. Comparação de aplicação sem privilégios cliente adicionais; residuais de serviço e infraestrutura classificados. [Evidências e pareceres](MVP21A_REMEDIACAO_ACL.md). Promoção remota e homologação externa permanecem gates independentes.
+
+
+> MVP-18C ? checkpoint local de 13/12/2026: incremento em implementa??o; indicadores sem?nticos e filtros de estoque, schema aditivo e resolvedor por loja em desenvolvimento. Produ??o transacional, API, integra??o de pedidos e E2E pendentes. N?o publicado nem homologado. Homologa??o humana dos MVP-18B e 18B.1 confirmada pelo respons?vel no escopo deste incremento. Detalhes em docs/MVP18C_PRODUCAO_E_PREPAROS.md.
