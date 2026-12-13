@@ -1,5 +1,9 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> Revisão MVP-18C na PR #83: preparo físico visível e movimentável apenas nas lojas habilitadas; troca para virtual protegida contra saldos, inventários e pedidos reversíveis. Validar CI do novo HEAD antes da promoção.
+
+> **13/12/2026 — MVP-18C em revisão de entrega:** produção física, estoque de preparos por loja, custo real e média ponderada, consumo central sem dupla baixa, correção compensatória e indicadores semânticos implementados. PostgreSQL 17.11, testes obrigatórios, E2E e compatibilidade de migrations aprovados localmente; resultado de CI vinculado à PR. Homologação humana dos MVP-18B e 18B.1 confirmada pelo responsável, substituindo as pendências históricas abaixo. Merge, migration oficial e deploy permanecem gates separados. [Relatório](MVP18C_PRODUCAO_E_PREPAROS.md).
+
 > **12/12/2026 — MVP-18B.1 publicado no DEV:** PR #81 integrada em `8013e340e99ef84939dfd2633439f76a5ee4375f` após CI 49043327383 aprovada. Merchant Web deployment `dpl_CcTYxiffjYcsmXNyoDW7j6sFGHKj` promovido para `pedehub.vercel.app`; cadastro e estoque mínimo por embalagens, ajuda contextual, contraste claro e layout fluido. Sem alterações de banco, API ou regras financeiras. [Detalhes](MVP18B1_USABILIDADE_E_LAYOUT.md).
 
 > **12/12/2026 — MVP-18B publicado no Self-Hosted DEV:** PR #79 integrada em `631ed95d581b71236ddd6f194355c93512691b93`, CI pós-merge 49024904258 aprovada; migration `20261212142239` aplicada atomicamente após checkpoint e ensaio fiel com `supabase_admin`, gate 65/65. API Dokploy e Merchant Web Vercel publicados no mesmo commit. Smoke sintético transacional com rollback aprovado; homologação humana autenticada específica do 18B permanece pendente. Este registro substitui a interrupção histórica abaixo. [Detalhes](MVP18B_RECEITAS_FICHAS_AVANCADAS.md).

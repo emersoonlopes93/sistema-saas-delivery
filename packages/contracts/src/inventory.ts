@@ -16,6 +16,9 @@ export const INVENTORY_MOVEMENT_TYPES = [
   'opening',
   'physical_count',
   'valuation_correction',
+  'production_consumption',
+  'production_output',
+  'production_correction',
 ] as const;
 export type InventoryMovementType = (typeof INVENTORY_MOVEMENT_TYPES)[number];
 
@@ -245,6 +248,7 @@ export const CreateIngredientSchema = z.object({
 export type CreateIngredientInput = z.infer<typeof CreateIngredientSchema>;
 
 export const UpdateIngredientSchema = z.object({
+  itemKind: z.enum(['raw', 'packaging']).optional(),
   name: z.string().trim().min(1).max(120).optional(),
   internalCode: z.string().trim().max(40).optional().nullable(),
   unit: InventoryUnitSchema.optional(),

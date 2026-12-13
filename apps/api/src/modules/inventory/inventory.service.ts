@@ -83,6 +83,8 @@ function mapInventoryRpcError(error: { message?: string; code?: string } | null 
   ) {
     throw new NotFoundException('Registro de estoque não encontrado.');
   }
+  if (msg.includes('prepared_stock_requires_production_or_opening')) { throw new BadRequestException('Para preparos, registre uma produção ou a abertura inicial.'); }
+  if (msg.includes('preparation_physical_mode_required')) { throw new BadRequestException('Ative o controle físico do preparo nesta loja antes de movimentar ou inventariar.'); }
   if (msg.includes('insufficient_inventory')) {
     throw new BadRequestException('Saldo insuficiente na loja para realizar a operação.');
   }
@@ -197,7 +199,7 @@ export class InventoryService {
   async listIngredients(tenantId: string, storeId: string, query: ListIngredientsQuery = {}) {
     let ingQuery = this.db
       .from('inventory_ingredients')
-      .select('id, name, internal_code, unit, unit_family, unit_cost_cents, active, archived_at, created_at, updated_at')
+      .select('id, name, internal_code, item_kind, unit, unit_family, unit_cost_cents, active, archived_at, created_at, updated_at')
       .eq('tenant_id', tenantId)
       .order('name', { ascending: true });
 
@@ -210,6 +212,8 @@ export class InventoryService {
       { data: balances, error: balError },
       { data: presentations, error: presError },
       { data: openings, error: openError },
+      { data: preparationLinks, error: linkError },
+      { data: physicalModes, error: modeError },
       blockOnInsufficientStock,
     ] = await Promise.all([
       ingQuery,
@@ -231,10 +235,12 @@ export class InventoryService {
         .select('ingredient_id, qty_milli, cost_status, total_value_cents, presentation_id, presentation_qty, created_at')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId),
+      this.db.from('inventory_preparation_stock_items').select('preparation_id, ingredient_id').eq('tenant_id', tenantId),
+      this.db.from('inventory_preparation_store_modes').select('preparation_id').eq('tenant_id', tenantId).eq('store_id', storeId).eq('mode', 'physical'),
       this.getStoreBlockingSetting(tenantId, storeId),
     ]);
 
-    if (ingError || balError || presError || openError) {
+    if (ingError || balError || presError || openError || linkError || modeError) {
       throw new BadRequestException('Não foi possível carregar os ingredientes e saldos de estoque.');
     }
 
@@ -273,8 +279,11 @@ export class InventoryService {
     }
 
     const searchTerm = query.search?.trim().toLowerCase() ?? '';
+    const physicalIds = new Set((physicalModes ?? []).map((mode: any) => mode.preparation_id));
+    const visiblePrepared = new Set((preparationLinks ?? []).filter((link: any) => physicalIds.has(link.preparation_id)).map((link: any) => link.ingredient_id));
     const items = (ingredients ?? [])
       .filter((ing) => {
+        if (ing.item_kind === 'prepared' && !visiblePrepared.has(ing.id)) return false;
         if (!searchTerm) return true;
         return (
           ing.name.toLowerCase().includes(searchTerm) ||
@@ -304,6 +313,7 @@ export class InventoryService {
           id: ing.id,
           name: ing.name,
           internalCode: ing.internal_code ?? null,
+          itemKind: ing.item_kind ?? 'raw',
           unit,
           unitFamily: ing.unit_family,
           unitCostCents: val.avgUnitCostCents ?? 0,
@@ -515,6 +525,7 @@ export class InventoryService {
     const updatePayload: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
     };
+    if (input.itemKind !== undefined) updatePayload.item_kind = input.itemKind;
     if (input.name !== undefined) updatePayload.name = input.name.trim();
     if (input.internalCode !== undefined) {
       updatePayload.internal_code = input.internalCode?.trim() || null;
@@ -1228,7 +1239,7 @@ export class InventoryService {
         .from('inventory_recipes')
         .select('id, target_type, variant_id, modifier_option_id, notes, updated_at')
         .eq('tenant_id', tenantId).order('id')),
-      this.recipeRows(() => this.db.rpc('inventory_expanded_recipe_items', { p_tenant: tenantId }).order('recipe_id').order('ingredient_id').order('unit').order('quantity_milli')),
+      this.recipeRows(() => this.db.rpc('inventory_expanded_recipe_items', { p_tenant: tenantId, p_store: storeId }).order('recipe_id').order('ingredient_id').order('unit').order('quantity_milli')),
       this.recipeRows(() => this.db
         .from('inventory_ingredients')
         .select('id, name, unit, unit_family, unit_cost_cents, active')

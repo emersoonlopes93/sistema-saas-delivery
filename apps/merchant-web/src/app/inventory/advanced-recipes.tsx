@@ -1,4 +1,5 @@
 ﻿"use client";
+import { PreparationStockMode } from './preparation-stock-mode';
 import * as React from "react";
 import { Badge, Button, Card, Input } from "@saas/ui";
 import {
@@ -419,6 +420,7 @@ export function AdvancedRecipes({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-semibold">{p.name}</h3>
+                {canManage && <PreparationStockMode tenantId={tenantId} storeId={storeId} preparationId={p.id} onSaved={async () => { await load(); await onSaved(); }} />}
                 <Badge variant="outline">
                   {p.active ? "Ativa" : "Arquivada"}
                 </Badge>
