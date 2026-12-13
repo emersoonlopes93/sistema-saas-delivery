@@ -24,7 +24,8 @@ services:
       retries: 3
     networks: [dokploy-network]
     labels:
-      traefik.enable: "true"
+      # Start without a router first; enabling it is a separate operational gate.
+      traefik.enable: "${INBOX_ROUTE_ENABLED:-false}"
       traefik.http.routers.pedehub-dev-inbox.rule: "Host(`api2.kigula.dpdns.org`) && Path(`/api/public/integrations/99food/webhook`)"
       traefik.http.routers.pedehub-dev-inbox.priority: "10000"
       traefik.http.routers.pedehub-dev-inbox.entrypoints: websecure
