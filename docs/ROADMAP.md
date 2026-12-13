@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **13/12/2026 — MVP-18C publicado no Self-Hosted DEV:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, CI pós-merge `49143059771` aprovada; migration exclusiva aplicada após checkpoint e ensaio fiel, gate 66/66. API e Merchant Web publicados; smoke sintético com rollback aprovado. Homologação humana autenticada permanece pendente. [Evidências](MVP18C_PRODUCAO_E_PREPAROS.md). Esta atualização prevalece sobre os estados anteriores abaixo.
+
 > **13/12/2026 — atualização MVP-18C:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, CI pós-merge `49143059771` aprovada. Migration e deploy não realizados; janela pendente de contenção segura das integrações 99Food. [Evidências e próximo passo](MVP18C_PUBLICACAO_DEV_ENSAIO.md). Este registro prevalece sobre o estado de revisão abaixo.
 
 > Revisão MVP-18C: consistência do modo por loja, abertura e movimentos físicos e reversões de pedidos reforçada na PR #83; promoção depende da CI, revisão e gates independentes.
