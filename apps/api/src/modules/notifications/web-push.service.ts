@@ -78,6 +78,8 @@ const GENERIC_LOCK_SCREEN_MESSAGES: Record<OperationalNotificationEventType, { t
   'inventory.out_of_stock': { title: 'PedeHub', body: 'Há um alerta de atenção no estoque da loja.' },
   'inventory.negative_stock': { title: 'PedeHub', body: 'Há um alerta crítico de estoque para conferir.' },
   'inventory.production_needed': { title: 'PedeHub', body: 'Há uma recomendação de produção na loja.' },
+  'pricing.margin_below_target': { title: 'PedeHub', body: 'Há um alerta de margem na precificação da loja.' },
+  'pricing.negative_contribution': { title: 'PedeHub', body: 'Há um produto com margem negativa para revisar.' },
   'printing.job_failed': { title: 'PedeHub', body: 'Há uma falha de impressão para verificar.' },
 };
 

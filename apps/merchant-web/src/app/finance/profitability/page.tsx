@@ -104,6 +104,14 @@ function ProfitabilityContent() {
       <PageHeader
         title="Rentabilidade Multicanal & CMV Histórico"
         description="Análise econômica em competência separando preço anunciado, recebível líquido efetivo, taxas de canal e CMV histórico imutável."
+        action={
+          <a
+            href="/inventory/pricing"
+            className="inline-flex h-9 items-center rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted"
+          >
+            Abrir Central de Precificação
+          </a>
+        }
       />
 
       <FinanceNavTabs active="/finance/profitability" />
@@ -204,7 +212,15 @@ function ProfitabilityContent() {
             </CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            Cobertura: {data?.coverage.cmvCoveragePercent ?? 100}% · Cancelados não recuperáveis:{' '}
+            Cobertura: {data?.coverage.cmvCoveragePercent ?? 100}%
+            {data?.summary.coveredEffectiveGrossSaleCents !== undefined && (
+              <> · Receita coberta: {formatCentsBRL(data.summary.coveredEffectiveGrossSaleCents)}</>
+            )}
+            {data?.summary.uncoveredEffectiveGrossSaleCents !== undefined &&
+              data.summary.uncoveredEffectiveGrossSaleCents > 0 && (
+                <> · Sem CMV completo: {formatCentsBRL(data.summary.uncoveredEffectiveGrossSaleCents)}</>
+              )}
+            {' · '}Cancelados não recuperáveis:{' '}
             {formatCentsBRL(data?.summary.unrecoverableCancelledCmvCents ?? 0)}
           </CardContent>
         </Card>

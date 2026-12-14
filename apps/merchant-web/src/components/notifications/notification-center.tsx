@@ -80,6 +80,8 @@ const DEFAULT_STORE_ALERT_SETTINGS: StoreOperationalAlertSettings = {
   inventoryAlertsEnabled: true,
   delayAlertsEnabled: true,
   printingAlertsEnabled: true,
+  marginAlertsEnabled: false,
+  marginAlertToleranceBps: 200,
   delaysMonitoringStartedAt: '',
   updatedAt: null,
 };
@@ -96,6 +98,8 @@ function formatOriginLabel(origin: OperationalNotificationOrigin): string {
       return 'PDV';
     case 'inventory':
       return 'Estoque';
+    case 'pricing':
+      return 'Precificação';
     case 'printing':
       return 'Impressão';
     case 'system':
@@ -139,6 +143,9 @@ function getOriginBadgeClasses(origin: OperationalNotificationOrigin): string {
   }
   if (origin === 'inventory') {
     return 'bg-emerald-500/15 text-emerald-800 border-emerald-500/30 dark:text-emerald-300';
+  }
+  if (origin === 'pricing') {
+    return 'bg-violet-500/15 text-violet-800 border-violet-500/30 dark:text-violet-300';
   }
   if (origin === 'printing') {
     return 'bg-indigo-500/15 text-indigo-800 border-indigo-500/30 dark:text-indigo-300';
@@ -776,6 +783,8 @@ export function NotificationCenter({
               inventoryAlertsEnabled: storeAlertDraft.inventoryAlertsEnabled,
               delayAlertsEnabled: storeAlertDraft.delayAlertsEnabled,
               printingAlertsEnabled: storeAlertDraft.printingAlertsEnabled,
+              marginAlertsEnabled: Boolean(storeAlertDraft.marginAlertsEnabled),
+              marginAlertToleranceBps: storeAlertDraft.marginAlertToleranceBps ?? 200,
             }),
           },
         );
@@ -1052,7 +1061,12 @@ export function NotificationCenter({
                     [
                       { id: 'all', label: 'Todos módulos' },
                       { id: 'orders', label: 'Pedidos' },
-                      ...(canInventoryView ? [{ id: 'inventory', label: 'Estoque' }] : []),
+                      ...(canInventoryView
+                        ? [
+                            { id: 'inventory', label: 'Estoque' },
+                            { id: 'pricing', label: 'Precificação' },
+                          ]
+                        : []),
                       ...(canIntegrationsView ? [{ id: 'integrations', label: 'Integrações' }] : []),
                       ...(canPrintingView ? [{ id: 'printing', label: 'Impressão' }] : []),
                     ] as const
@@ -1507,7 +1521,10 @@ export function NotificationCenter({
                   { key: 'orderCanceledSoundEnabled', label: 'Pedido cancelado' },
                   { key: 'integrationDegradedSoundEnabled', label: 'Falha / recuperação de integração' },
                   ...(canInventoryView
-                    ? ([{ key: 'inventorySoundEnabled', label: 'Alertas de estoque (opcional)' }] as const)
+                    ? ([
+                        { key: 'inventorySoundEnabled', label: 'Alertas de estoque (opcional)' },
+                        { key: 'pricingSoundEnabled', label: 'Alertas de margem / precificação (opcional)' },
+                      ] as const)
                     : []),
                 ] as const
               ).map((item) => (
@@ -1884,7 +1901,40 @@ export function NotificationCenter({
                   />
                   <span>Alertas de falha de impressão</span>
                 </label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(storeAlertDraft.marginAlertsEnabled)}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({ ...p, marginAlertsEnabled: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-border accent-primary"
+                  />
+                  <span>Alertas de margem / precificação (opt-in)</span>
+                </label>
               </div>
+              {storeAlertDraft.marginAlertsEnabled && (
+                <div className="pt-2">
+                  <label className="block text-xs font-medium text-muted-foreground">
+                    Tolerância abaixo da meta para disparar alerta (pontos percentuais, ex.: 2%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.5}
+                    value={((storeAlertDraft.marginAlertToleranceBps ?? 200) / 100).toFixed(1)}
+                    onChange={(e) => {
+                      const pct = Number(e.target.value);
+                      updateStoreAlertDraft((p) => ({
+                        ...p,
+                        marginAlertToleranceBps: Number.isFinite(pct) ? Math.max(0, Math.min(5000, Math.round(pct * 100))) : 200,
+                      }));
+                    }}
+                    className="mt-1 h-8 w-28 rounded-md border border-border bg-background px-2 text-xs"
+                  />
+                </div>
+              )}
             </section>
           )}
         </div>

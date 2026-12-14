@@ -1,0 +1,349 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+} from '@nestjs/common';
+import { PricingCostEngineService, type StoreCostContext } from './modules/inventory/pricing-cost-engine.service.js';
+import { PricingService } from './modules/inventory/pricing.service.js';
+import { OrderProjectionAndProfitabilityService } from './modules/finance/order-projection-and-profitability.service.js';
+import {
+  getAllowedEventTypesForRole,
+  getRequiredModulesForNotificationEvent,
+  resolveSafeOperationalTargetPath,
+} from './modules/notifications/notification-policy.js';
+import { DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES } from '@saas/contracts';
+
+function makeContext(overrides?: Partial<StoreCostContext>): StoreCostContext {
+  return {
+    tenantId: 't1',
+    storeId: 's1',
+    ingredientsById: new Map([
+      ['ing-beef', { id: 'ing-beef', name: 'Carne Bovina', unit: 'kg', itemKind: 'raw', active: true }],
+      ['ing-bun', { id: 'ing-bun', name: 'Pao Brioche', unit: 'unit', itemKind: 'raw', active: true }],
+      ['ing-box', { id: 'ing-box', name: 'Embalagem Kraft', unit: 'unit', itemKind: 'packaging', active: true }],
+      ['ing-sauce-prep', { id: 'ing-sauce-prep', name: 'Molho Especial (Preparo)', unit: 'kg', itemKind: 'prepared', active: true }],
+      ['ing-unknown', { id: 'ing-unknown', name: 'Queijo Novo', unit: 'kg', itemKind: 'raw', active: true }],
+      ['ing-free-zero', { id: 'ing-free-zero', name: 'Agua Filtrada', unit: 'l', itemKind: 'raw', active: true }],
+    ]),
+    balancesByIngredient: new Map([
+      // Carne (kg -> factor 1_000_000 milli): 10 kg = 10_000_000 milli por R$ 400,00 => R$ 40,00/kg
+      ['ing-beef', { currentQtyMilli: 10_000_000, knownCostQtyMilli: 10_000_000, knownValueCents: 40_000, valuationUpdatedAt: '2026-12-14T10:00:00Z' }],
+      // Pao (unit -> factor 1_000 milli): 100 unit = 100_000 milli por R$ 200,00 => R$ 2,00/unit
+      ['ing-bun', { currentQtyMilli: 100_000, knownCostQtyMilli: 100_000, knownValueCents: 20_000, valuationUpdatedAt: '2026-12-14T10:00:00Z' }],
+      // Embalagem (unit): 100 unit por R$ 150,00 => R$ 1,50/unit
+      ['ing-box', { currentQtyMilli: 100_000, knownCostQtyMilli: 100_000, knownValueCents: 15_000, valuationUpdatedAt: '2026-12-14T10:00:00Z' }],
+      // Preparo fisico (kg): 2 kg = 2_000_000 milli por R$ 60,00 => R$ 30,00/kg
+      ['ing-sauce-prep', { currentQtyMilli: 2_000_000, knownCostQtyMilli: 2_000_000, knownValueCents: 6_000, valuationUpdatedAt: '2026-12-14T11:00:00Z' }],
+      // Queijo sem custo conhecido
+      ['ing-unknown', { currentQtyMilli: 5_000_000, knownCostQtyMilli: 0, knownValueCents: 0, valuationUpdatedAt: null }],
+      // Agua (l -> factor 1_000_000 milli) com custo zero explicitamente conhecido
+      ['ing-free-zero', { currentQtyMilli: 50_000_000, knownCostQtyMilli: 50_000_000, knownValueCents: 0, valuationUpdatedAt: '2026-12-14T09:00:00Z' }],
+    ]),
+    latestPurchaseByIngredient: new Map([
+      // Ultima compra da carne subiu para R$ 50,00/kg
+      ['ing-beef', { unitCostCents: 5_000, purchaseDate: '2026-12-13' }],
+    ]),
+    variantRecipes: new Map([
+      [
+        'var-burger',
+        [
+          { ingredientId: 'ing-beef', quantityMilli: 200_000 }, // 0.2 kg => R$ 8,00 (avg) ou R$ 10,00 (reposicao)
+          { ingredientId: 'ing-bun', quantityMilli: 1_000 }, // 1 unit => R$ 2,00
+          { ingredientId: 'ing-sauce-prep', quantityMilli: 50_000 }, // 0.05 kg => R$ 1,50
+          { ingredientId: 'ing-box', quantityMilli: 1_000 }, // 1 unit => R$ 1,50 (embalagem na ficha)
+        ],
+      ],
+      [
+        'var-partial',
+        [
+          { ingredientId: 'ing-beef', quantityMilli: 200_000 }, // R$ 8,00
+          { ingredientId: 'ing-unknown', quantityMilli: 100_000 }, // custo desconhecido
+        ],
+      ],
+      [
+        'var-zero-known',
+        [
+          { ingredientId: 'ing-free-zero', quantityMilli: 500_000 }, // 0.5 l * R$ 0,00 = R$ 0,00 conhecido
+        ],
+      ],
+    ]),
+    modifierRecipes: new Map([
+      ['mod-bacon', [{ ingredientId: 'ing-beef', quantityMilli: 50_000 }]], // 0.05 kg => R$ 2,00
+    ]),
+    ...overrides,
+  };
+}
+
+test('PricingCostEngineService distinguishes store_average_cost vs latest_purchase_replacement and detects packaging in recipe', () => {
+  const engine = new PricingCostEngineService({ getAdminClient: () => ({}) } as any);
+  const ctx = makeContext();
+
+  const avg = engine.resolveSimpleVariantCost(ctx, 'var-burger', [], 'store_average_cost');
+  // 800 + 200 + 150 + 150 = 1300 cents (R$ 13,00)
+  assert.equal(avg.costCoverage, 'complete');
+  assert.equal(avg.directCostCents, 1300);
+  assert.equal(avg.hasPackagingInRecipe, true);
+  assert.equal(avg.missingRecipe, false);
+
+  const avgWithFreeModifier = engine.resolveSimpleVariantCost(ctx, 'var-burger', ['mod-bacon'], 'store_average_cost');
+  // Complemento gratuito ainda entra no custo: 1300 + 200 = 1500
+  assert.equal(avgWithFreeModifier.costCoverage, 'complete');
+  assert.equal(avgWithFreeModifier.directCostCents, 1500);
+
+  const replacement = engine.resolveSimpleVariantCost(ctx, 'var-burger', [], 'latest_purchase_replacement');
+  // 1000 (carne 50/kg) + 200 + 150 + 150 = 1500 cents (R$ 15,00)
+  assert.equal(replacement.costCoverage, 'complete');
+  assert.equal(replacement.directCostCents, 1500);
+  const beefComp = replacement.components.find((c) => c.ingredientId === 'ing-beef');
+  assert.equal(beefComp?.referenceSource, 'latest_purchase_replacement');
+  assert.equal(beefComp?.referenceDate, '2026-12-13');
+});
+
+test('PricingCostEngineService never treats unknown cost as zero, while preserving explicit zero known cost', () => {
+  const engine = new PricingCostEngineService({ getAdminClient: () => ({}) } as any);
+  const ctx = makeContext();
+
+  const partial = engine.resolveSimpleVariantCost(ctx, 'var-partial', [], 'store_average_cost');
+  assert.equal(partial.costCoverage, 'partial');
+  assert.equal(partial.directCostCents, null); // parcial nunca vira custo completo
+
+  const zeroKnown = engine.resolveSimpleVariantCost(ctx, 'var-zero-known', [], 'store_average_cost');
+  assert.equal(zeroKnown.costCoverage, 'complete');
+  assert.equal(zeroKnown.directCostCents, 0);
+
+  const missing = engine.resolveSimpleVariantCost(ctx, 'var-missing', [], 'store_average_cost');
+  assert.equal(missing.costCoverage, 'unavailable');
+  assert.equal(missing.missingRecipe, true);
+  assert.equal(missing.directCostCents, null);
+});
+
+test('PricingService.applyCatalogPrice blocks marketplace channels (iFood/99Food) and protects tenant-global scope', async () => {
+  const insertedAudit: any[] = [];
+  let updatedStoreVariant: any = null;
+
+  const from = (table: string) => {
+    const filters: Record<string, any> = {};
+    const q: any = {
+      select: () => q,
+      eq: (k: string, v: any) => {
+        filters[k] = v;
+        return q;
+      },
+      maybeSingle: async () => {
+        if (table === 'catalog_products') {
+          return { data: { id: 'p1', name: 'X-Burger', product_type: 'simple', active: true }, error: null };
+        }
+        if (table === 'catalog_variants') {
+          return {
+            data: { id: 'v1', name: 'Padrao', price_cents: 2500, updated_at: '2026-12-14T10:00:00Z' },
+            error: null,
+          };
+        }
+        if (table === 'catalog_store_variants') {
+          return { data: { price_override_cents: 2700 }, error: null };
+        }
+        return { data: null, error: null };
+      },
+      upsert: (payload: any) => {
+        if (table === 'catalog_store_variants') updatedStoreVariant = payload;
+        return Promise.resolve({ data: payload, error: null });
+      },
+      insert: (payload: any) => {
+        insertedAudit.push({ table, payload });
+        return {
+          select: () => ({
+            single: async () => ({ data: { id: 'audit-1', ...payload }, error: null }),
+          }),
+        };
+      },
+    };
+    return q;
+  };
+
+  const supabaseMock = { getAdminClient: () => ({ from, rpc: async () => ({ data: null, error: null }) }) } as any;
+  const costEngineMock = {} as any;
+  const service = new PricingService(supabaseMock, costEngineMock);
+
+  // 1. Bloqueia aplicacao automatica para iFood / 99Food
+  await assert.rejects(
+    () =>
+      service.applyCatalogPrice('t1', 's1', 'u1', 'owner', {
+        productId: 'p1',
+        variantId: 'v1',
+        channel: 'ifood',
+        scope: 'store_override',
+        newPriceCents: 3490,
+        expectedCurrentPriceCents: 2700,
+        confirmTenantWideScope: false,
+      }),
+    BadRequestException,
+  );
+
+  // 2. Exige confirmTenantWideScope para alteracao global
+  await assert.rejects(
+    () =>
+      service.applyCatalogPrice('t1', 's1', 'u1', 'owner', {
+        productId: 'p1',
+        variantId: 'v1',
+        channel: 'storefront',
+        scope: 'tenant_global',
+        newPriceCents: 2990,
+        expectedCurrentPriceCents: 2500,
+        confirmTenantWideScope: false,
+      }),
+    BadRequestException,
+  );
+
+  // 3. Bloqueia papel manager (sem CATALOG_COMMERCIAL_MANAGE) em escopo global
+  await assert.rejects(
+    () =>
+      service.applyCatalogPrice('t1', 's1', 'u1', 'manager', {
+        productId: 'p1',
+        variantId: 'v1',
+        channel: 'storefront',
+        scope: 'tenant_global',
+        newPriceCents: 2990,
+        expectedCurrentPriceCents: 2500,
+        confirmTenantWideScope: true,
+      }),
+    ForbiddenException,
+  );
+
+  // 4. Conflito CAS quando preco atual diverge do esperado
+  await assert.rejects(
+    () =>
+      service.applyCatalogPrice('t1', 's1', 'u1', 'manager', {
+        productId: 'p1',
+        variantId: 'v1',
+        channel: 'storefront',
+        scope: 'store_override',
+        newPriceCents: 2990,
+        expectedCurrentPriceCents: 2500, // atual na loja e 2700
+        confirmTenantWideScope: false,
+      }),
+    ConflictException,
+  );
+
+  // 5. Aplicacao voluntaria valida em escopo store_override persiste override + auditoria imutavel
+  const applied = await service.applyCatalogPrice('t1', 's1', 'u1', 'manager', {
+    productId: 'p1',
+    variantId: 'v1',
+    channel: 'storefront',
+    scope: 'store_override',
+    newPriceCents: 2990,
+    expectedCurrentPriceCents: 2700,
+    confirmTenantWideScope: false,
+    reason: 'Ajuste de margem',
+  });
+  assert.equal(applied.previousPriceCents, 2700);
+  assert.equal(applied.appliedPriceCents, 2990);
+  assert.equal(applied.scope, 'store_override');
+  assert.equal(updatedStoreVariant?.price_override_cents, 2990);
+  assert.equal(insertedAudit.length, 1);
+  assert.equal(insertedAudit[0].table, 'pricing_price_applications');
+  assert.equal(insertedAudit[0].payload.applied_price_cents, 2990);
+});
+
+test('OrderProjectionAndProfitabilityService preserves coherent covered revenue denominator in RPC output', async () => {
+  const from = (table: string) => {
+    const q: any = {
+      select: () => q,
+      eq: () => q,
+      neq: () => q,
+      in: () => q,
+      maybeSingle: async () =>
+        table === 'stores' ? { data: { timezone: 'America/Sao_Paulo' }, error: null } : { data: null, error: null },
+      gte: () => q,
+      lt: () => q,
+      lte: () => q,
+      order: () => q,
+      range: () => q,
+      limit: () => q,
+      then: (resolve: (v: any) => void) => resolve({ data: [], count: 0, error: null }),
+    };
+    return q;
+  };
+  const supabaseMock = {
+    getAdminClient: () => ({
+      from,
+      rpc: async (fn: string) => {
+        if (fn === 'get_profitability_analytics') {
+          return {
+            data: {
+              summary: {
+                ordersCount: 4,
+                announcedPriceTotalCents: 20_000,
+                effectiveGrossSaleCents: 20_000,
+                netReceivableTotalCents: 18_000,
+                coveredEffectiveGrossSaleCents: 15_000,
+                uncoveredEffectiveGrossSaleCents: 5_000,
+                coveredNetReceivableTotalCents: 13_500,
+                historicalCmvTotalCents: 6_000,
+                partialCmvKnownSubtotalCents: 1_200,
+                unrecoverableCancelledCmvCents: 0,
+                grossMarginBeforeChannelFeesCents: 9_000,
+                contributionMarginAfterCmvCents: 7_500,
+                fixedOperatingExpensesCents: 1_000,
+                estimatedOperatingResultCents: 6_500,
+              },
+              coverage: {
+                totalOrdersCount: 4,
+                knownCmvOrdersCount: 2,
+                partialCmvOrdersCount: 1,
+                unavailableCmvOrdersCount: 1,
+                cmvCoveragePercent: 50,
+                knownFinancialOrdersCount: 4,
+                unavailableFinancialOrdersCount: 0,
+                financialCoveragePercent: 100,
+                isPartial: true,
+              },
+              byChannel: [],
+              byDeliveryMode: [],
+              byProduct: [],
+              byCategory: [],
+              orders: { items: [], total: 0, limit: 20, offset: 0 },
+              limitations: [],
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    }),
+  } as any;
+
+  const service = new OrderProjectionAndProfitabilityService(supabaseMock);
+  const report = await service.getMultichannelProfitability('t1', 's1', {
+    period: '30d',
+    deliveryMode: 'all',
+    limit: 20,
+    offset: 0,
+  });
+
+  assert.equal(report.summary.coveredEffectiveGrossSaleCents, 15_000);
+  assert.equal(report.summary.uncoveredEffectiveGrossSaleCents, 5_000);
+  assert.equal(report.summary.coveredNetReceivableTotalCents, 13_500);
+  assert.equal(report.summary.partialCmvKnownSubtotalCents, 1_200);
+  assert.equal(report.summary.grossMarginBeforeChannelFeesCents, 9_000);
+  assert.equal(report.coverage.isPartial, true);
+});
+
+test('notification-policy gates pricing alerts by INVENTORY_VIEW + inventory module and keeps pricing sound silent by default', () => {
+  assert.deepEqual(getRequiredModulesForNotificationEvent('pricing.margin_below_target'), ['catalog', 'inventory']);
+  assert.deepEqual(getRequiredModulesForNotificationEvent('pricing.negative_contribution'), ['catalog', 'inventory']);
+
+  assert.equal(resolveSafeOperationalTargetPath('/inventory/pricing', 'pricing.margin_below_target'), '/inventory/pricing');
+  assert.equal(resolveSafeOperationalTargetPath('https://evil.example', 'pricing.negative_contribution'), '/inventory/pricing');
+
+  const ownerEvents = getAllowedEventTypesForRole('owner');
+  assert.equal(ownerEvents.includes('pricing.margin_below_target'), true);
+  assert.equal(ownerEvents.includes('pricing.negative_contribution'), true);
+
+  const cashierEvents = getAllowedEventTypesForRole('cashier');
+  assert.equal(cashierEvents.includes('pricing.margin_below_target'), false);
+  assert.equal(cashierEvents.includes('pricing.negative_contribution'), false);
+
+  assert.equal(DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.pricingSoundEnabled, false);
+});

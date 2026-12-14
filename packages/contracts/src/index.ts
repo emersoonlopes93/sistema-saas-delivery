@@ -42,3 +42,4 @@ export * from './advanced-recipes.js';
 
 export * from './production.js';
 export * from './purchases.js';
+export * from './pricing.js';

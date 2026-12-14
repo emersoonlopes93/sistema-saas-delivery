@@ -16,6 +16,8 @@ export const ALL_NOTIFICATION_EVENTS: readonly OperationalNotificationEventType[
   'inventory.negative_stock',
   'inventory.production_needed',
   'printing.job_failed',
+  'pricing.margin_below_target',
+  'pricing.negative_contribution',
 ];
 
 export const OPERATOR_ORDER_EVENTS: readonly OperationalNotificationEventType[] = [
@@ -51,6 +53,11 @@ export const PRINTING_EVENTS: readonly OperationalNotificationEventType[] = [
   'printing.job_failed',
 ];
 
+export const PRICING_EVENTS: readonly OperationalNotificationEventType[] = [
+  'pricing.margin_below_target',
+  'pricing.negative_contribution',
+];
+
 export const DRIVER_EVENTS: readonly OperationalNotificationEventType[] = ['order.ready'];
 
 export const ALLOWED_PUSH_EVENTS = new Set<OperationalNotificationEventType>(ALL_NOTIFICATION_EVENTS);
@@ -62,6 +69,7 @@ export const ALLOWED_OPERATIONAL_TARGET_PATHS: ReadonlySet<string> = new Set([
   '/integrations',
   '/integrations/99food',
   '/inventory',
+  '/inventory/pricing',
   '/settings/printing',
 ]);
 
@@ -84,6 +92,9 @@ export function resolveSafeOperationalTargetPath(
   if (eventType?.startsWith('inventory.')) {
     return '/inventory';
   }
+  if (eventType?.startsWith('pricing.')) {
+    return '/inventory/pricing';
+  }
   if (eventType === 'printing.job_failed') {
     return '/settings/printing';
   }
@@ -96,7 +107,7 @@ export function getRequiredModulesForNotificationEvent(
   if (eventType === 'integration.degraded' || eventType === 'integration.recovered') {
     return ['catalog', 'integrations'];
   }
-  if (eventType.startsWith('inventory.')) {
+  if (eventType.startsWith('inventory.') || eventType.startsWith('pricing.')) {
     return ['catalog', 'inventory'];
   }
   return ['catalog', 'orders'];
@@ -127,6 +138,7 @@ export function getAllowedEventTypesForRole(
     (!activeModules || activeModules.has('inventory'))
   ) {
     for (const ev of INVENTORY_EVENTS) allowed.add(ev);
+    for (const ev of PRICING_EVENTS) allowed.add(ev);
   }
   if (hasPermission(role, Permissions.PRINTING_VIEW)) {
     for (const ev of PRINTING_EVENTS) allowed.add(ev);

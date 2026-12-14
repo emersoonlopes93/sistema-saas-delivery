@@ -70,6 +70,7 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/finance/payables', label: 'Contas a pagar' },
   { href: '/finance/accounts', label: 'Contas e caixas' },
   { href: '/finance', label: 'Visão geral financeira' },
+  { href: '/inventory/pricing', label: 'Precificação inteligente & CMV' },
   { href: '/inventory', label: 'Estoque e fichas técnicas' },
   { href: '/pos', label: 'PDV de balcão' },
   { href: '/kds', label: 'KDS cozinha' },
@@ -487,7 +488,10 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     {
       id: 'inventory',
       title: 'Estoque',
-      items: [{ href: '/inventory', label: 'Estoque', icon: Boxes, show: inventoryEnabled && can(Permissions.INVENTORY_VIEW) }],
+      items: [
+        { href: '/inventory', label: 'Estoque', icon: Boxes, show: inventoryEnabled && can(Permissions.INVENTORY_VIEW) },
+        { href: '/inventory/pricing', label: 'Precificação & CMV', icon: Calculator, show: inventoryEnabled && can(Permissions.INVENTORY_VIEW) },
+      ],
     },
     {
       id: 'finance',

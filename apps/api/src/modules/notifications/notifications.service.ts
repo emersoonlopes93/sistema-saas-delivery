@@ -116,6 +116,7 @@ export class NotificationsService {
 
   private deriveModuleKey(eventType: OperationalNotificationEventType): OperationalNotificationModule {
     if (eventType.startsWith('inventory.')) return 'inventory';
+    if (eventType.startsWith('pricing.')) return 'pricing';
     if (eventType.startsWith('integration.')) return 'integrations';
     if (eventType.startsWith('printing.')) return 'printing';
     return 'orders';
@@ -1511,7 +1512,7 @@ export class NotificationsService {
     const { data, error } = await this.db
       .from('store_operational_alert_settings')
       .select(
-        'acceptance_delay_minutes, courier_pickup_delay_minutes, preparation_delay_tolerance_minutes, default_preparation_minutes, inventory_alerts_enabled, delay_alerts_enabled, printing_alerts_enabled, delays_monitoring_started_at, updated_at',
+        'acceptance_delay_minutes, courier_pickup_delay_minutes, preparation_delay_tolerance_minutes, default_preparation_minutes, inventory_alerts_enabled, delay_alerts_enabled, printing_alerts_enabled, margin_alerts_enabled, margin_alert_tolerance_bps, delays_monitoring_started_at, updated_at',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -1529,6 +1530,8 @@ export class NotificationsService {
       inventoryAlertsEnabled: data?.inventory_alerts_enabled !== false,
       delayAlertsEnabled: data?.delay_alerts_enabled !== false,
       printingAlertsEnabled: data?.printing_alerts_enabled !== false,
+      marginAlertsEnabled: data?.margin_alerts_enabled === true,
+      marginAlertToleranceBps: Number(data?.margin_alert_tolerance_bps ?? 200),
       delaysMonitoringStartedAt: String(data?.delays_monitoring_started_at ?? new Date().toISOString()),
       updatedAt: data?.updated_at ? String(data.updated_at) : null,
     };
@@ -1564,6 +1567,10 @@ export class NotificationsService {
       delay_alerts_enabled: parsed.data.delayAlertsEnabled ?? current.delayAlertsEnabled,
       printing_alerts_enabled:
         parsed.data.printingAlertsEnabled ?? current.printingAlertsEnabled,
+      margin_alerts_enabled:
+        parsed.data.marginAlertsEnabled ?? (current.marginAlertsEnabled ?? false),
+      margin_alert_tolerance_bps:
+        parsed.data.marginAlertToleranceBps ?? (current.marginAlertToleranceBps ?? 200),
       updated_by: userId,
     };
 
