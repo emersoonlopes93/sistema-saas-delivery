@@ -46,7 +46,15 @@ const fails = (s, message) =>
 (async () => {
   try {
     await startDisposable(container);
-    applyRepositoryMigrations(container, "test", { limit: 64, bootstrapSql });
+    const migrationsDir = 'supabase/migrations';
+    const migrationFiles = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
+    const mvp21bFiles = [
+      '20261211090100_mvp21b_storefront_minimum_order.sql',
+      '20261211090200_mvp21b_atomic_conversion_rule_stores.sql',
+    ];
+    const baselineBefore18B = migrationFiles.filter((f) => f < '20261212142239_mvp18b_advanced_recipes.sql' && !mvp21bFiles.includes(f));
+    assert.equal(baselineBefore18B.length, 64, 'MVP-18C production harness baseline must explicitly exclude MVP-21B');
+    applyRepositoryMigrations(container, "test", { files: baselineBefore18B, bootstrapSql });
     const reverse = sql(
       "SELECT md5(pg_get_functiondef('public.reverse_order_inventory_consumption(uuid,uuid,uuid,uuid,text)'::regprocedure))",
     );

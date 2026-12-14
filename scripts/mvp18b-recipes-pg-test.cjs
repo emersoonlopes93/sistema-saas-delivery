@@ -46,7 +46,11 @@ const fails = (s, message) =>
 (async () => {
   try {
     await startDisposable(container);
-    applyRepositoryMigrations(container, "test", { limit: 64, bootstrapSql });
+    const migrationFiles = fs.readdirSync('supabase/migrations').filter((f) => f.endsWith('.sql')).sort();
+    const mvp21bFiles = ['20261211090100_mvp21b_storefront_minimum_order.sql', '20261211090200_mvp21b_atomic_conversion_rule_stores.sql'];
+    const baselineBefore18B = migrationFiles.filter((f) => f < '20261212142239_mvp18b_advanced_recipes.sql' && !mvp21bFiles.includes(f));
+    assert.equal(baselineBefore18B.length, 64, 'MVP-18B recipe baseline must explicitly exclude MVP-21B');
+    applyRepositoryMigrations(container, "test", { files: baselineBefore18B, bootstrapSql });
     const reverse = sql(
       "SELECT md5(pg_get_functiondef('public.reverse_order_inventory_consumption(uuid,uuid,uuid,uuid,text)'::regprocedure))",
     );
@@ -346,37 +350,19 @@ const fails = (s, message) =>
       sql("SELECT count(*) FROM public.finance_ledger_transactions"),
       "0",
     );
-    // Clean installation and promotion after the two reserved MVP-21B versions.
-    assert.equal(
-      applyRepositoryMigrations(container, "clean", { bootstrapSql }),
-      fs.readdirSync("supabase/migrations").filter((f) => f.endsWith(".sql"))
-        .length,
-    );
-    applyRepositoryMigrations(container, "parallel", {
-      limit: 64,
-      bootstrapSql,
-    });
-    for (const f of [
-      "20261211090100_mvp21b_storefront_minimum_order.sql",
-      "20261211090200_mvp21b_atomic_conversion_rule_stores.sql",
-    ])
-      psql(
-        container,
-        "parallel",
-        fs.readFileSync("scripts/fixtures/mvp18b/" + f, "utf8"),
-      );
-    psql(
-      container,
-      "parallel",
-      fs.readFileSync(
-        "supabase/migrations/20261212142239_mvp18b_advanced_recipes.sql",
-        "utf8",
-      ),
-    );
-    applyRepositoryMigrations(container, 'reverse_order', { limit: 64, bootstrapSql });
-    psql(container, 'reverse_order', fs.readFileSync('supabase/migrations/20261212142239_mvp18b_advanced_recipes.sql', 'utf8'));
-    for (const f of ['20261211090100_mvp21b_storefront_minimum_order.sql', '20261211090200_mvp21b_atomic_conversion_rule_stores.sql'])
-      psql(container, 'reverse_order', fs.readFileSync('scripts/fixtures/mvp18b/' + f, 'utf8'));
+    // Explicit pre-18B baseline excludes the 21B files; use canonical branch files once per order.
+    const migrationsDir = 'supabase/migrations';
+    const mvp18bFile = '20261212142239_mvp18b_advanced_recipes.sql';
+    assert.equal(baselineBefore18B.length, 64, 'MVP-18B baseline must explicitly contain 64 migrations without MVP-21B');
+    const source = (f) => fs.readFileSync(migrationsDir + '/' + f, 'utf8');
+    assert.equal(applyRepositoryMigrations(container, 'clean', { bootstrapSql }), migrationFiles.length);
+    assert.equal(applyRepositoryMigrations(container, 'parallel', { files: baselineBefore18B, bootstrapSql }), 64);
+    for (const f of mvp21bFiles) psql(container, 'parallel', source(f));
+    psql(container, 'parallel', source(mvp18bFile));
+
+    applyRepositoryMigrations(container, 'reverse_order', { files: baselineBefore18B, bootstrapSql });
+    psql(container, 'reverse_order', source(mvp18bFile));
+    for (const f of mvp21bFiles) psql(container, 'reverse_order', source(f));
     const shape = `SELECT string_agg(x, E'\n' ORDER BY x) FROM (
       SELECT 'F:'||p.oid::regprocedure::text||':'||md5(pg_get_functiondef(p.oid))||':'||coalesce(p.proacl::text,'') x FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f'
       UNION ALL SELECT 'C:'||table_name||':'||column_name||':'||data_type||':'||is_nullable||':'||coalesce(column_default,'') FROM information_schema.columns WHERE table_schema='public'

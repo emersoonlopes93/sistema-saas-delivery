@@ -322,6 +322,32 @@ export function DeliveryAreasSettings() {
   const [locationConfirmed, setLocationConfirmed] = useState(false);
   const createIntent = useRef<{ fingerprint: string; key: string } | null>(null);
 
+  const draftPreviewShape: AreaShape | undefined = useMemo(() => {
+    if (!sheetOpen) return undefined;
+    if (draft.preservedShape) return draft.preservedShape;
+    if (draft.kind === "radius") {
+      return { kind: "radius", center: draft.center, radiusMeters: draft.radiusMeters };
+    }
+    if (draft.kind === "distance_band") {
+      return {
+        kind: "distance_band",
+        center: draft.center,
+        minDistanceMeters: draft.minDistanceMeters,
+        maxDistanceMeters: draft.maxDistanceMeters,
+      };
+    }
+    if (draft.vertices.length >= 2) {
+      return {
+        kind: "polygon",
+        geometry: {
+          type: "Polygon",
+          coordinates: [[...draft.vertices, draft.vertices[0]!]],
+        },
+      };
+    }
+    return undefined;
+  }, [sheetOpen, draft]);
+
   if (!canManage) return <NoPermission title="Áreas de entrega geográficas" />;
 
   const allItems = areasQuery.data?.items ?? [];
@@ -391,32 +417,6 @@ export function DeliveryAreasSettings() {
       setFormError(err instanceof Error ? err.message : "Erro ao salvar área.");
     }
   }
-
-  const draftPreviewShape: AreaShape | undefined = useMemo(() => {
-    if (!sheetOpen) return undefined;
-    if (draft.preservedShape) return draft.preservedShape;
-    if (draft.kind === "radius") {
-      return { kind: "radius", center: draft.center, radiusMeters: draft.radiusMeters };
-    }
-    if (draft.kind === "distance_band") {
-      return {
-        kind: "distance_band",
-        center: draft.center,
-        minDistanceMeters: draft.minDistanceMeters,
-        maxDistanceMeters: draft.maxDistanceMeters,
-      };
-    }
-    if (draft.vertices.length >= 2) {
-      return {
-        kind: "polygon",
-        geometry: {
-          type: "Polygon",
-          coordinates: [[...draft.vertices, draft.vertices[0]!]],
-        },
-      };
-    }
-    return undefined;
-  }, [sheetOpen, draft]);
 
   return (
     <div className="settings-page">

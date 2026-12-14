@@ -1,10 +1,6 @@
 # Matriz de Paridade Web × Mobile (Merchant)
-
-> **12/12/2026 — MVP-21B:** [Draft PR #75](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/75) em revisão residual; DEV em 63 migrations, com #64 e #65 pendentes. O Merchant Web responsivo permanece a administração canônica, com Gestor Android operacional. Jornada do novo Owner permanece pré-piloto.
-
-> Documento permanente. Criado no MVP-21B (inventário inicial). Última revisão: 2026-12-10.
-> Baseline: `main` `e504e6b` (árvore `2f1997e`). Branch: `feat/mvp21b-mobile-first-catalog-and-store-management`.
-
+> 14/12/2026 - MVP-21B residual: PR #75 segue Draft. Main f4ee2f93644e7f638e9be2e607247dfae4dc6386; Self-Hosted DEV em 67/67; duas migrations 21B pendentes. A branch contem 69 migrations locais e a regressao confirma upgrade 67->69 contra instalacao limpa. A jornada completa do novo Owner permanece pre-piloto.
+> Baseline da paridade: main f4ee2f93644e7f638e9be2e607247dfae4dc6386 (MVP-18D). Os recursos MVP-21B indicados como implementados localmente continuam sujeitos a revisao/integracao, publicacao coordenada e homologacao; isso nao equivale a disponibilidade no DEV.
 **Legenda de status:** `implementada` · `parcial` · `ausente` · `planejada` · `n/a` · `dependente`.
 Presença de tipo, rota ou coluna **não** equivale a funcionalidade operacional; a coluna "Evidência" só cita testes ou código efetivamente exercido.
 
@@ -68,7 +64,7 @@ Estado Mobile: **implementada localmente no MVP-21B** em `src/catalog/` e `src/c
 | Branding do cardápio | sim | `GET/PATCH /stores/:id/branding`, `POST/DELETE …/assets/:slot` | **implementada localmente** | Cores, textos, upload logo/capa + QR Code SVG |
 | Horários | sim | `GET/PUT /operating-hours`, `PUT /operating-hours/schedule`, `GET/PUT …/status` | **implementada localmente** | Grade semanal, overnight e abertura/fechamento manual |
 | Entrega/retirada/pagamentos | sim | `GET/PUT /orders/settings` | **implementada localmente** | Pix manual ≠ Pix online |
-| Pedido mínimo / preparo | Formulário da unidade | `PATCH /stores/:id` e checkout | **implementação local em validação** | Migration #65 após MVP-18A #64; validar publicação coordenada e checkout físico antes do piloto |
+| Pedido mínimo / preparo | Formulário da unidade | `PATCH /stores/:id` e checkout | **implementação local em validação** | As duas migrations MVP-21B são as únicas pendentes no DEV 67/67; upgrade 67→69 validado isoladamente. Publicação coordenada e checkout físico continuam pendentes |
 | Áreas de entrega | MapLibre/Terra Draw | `GET/POST/PATCH /delivery-areas`, `GET/PUT …/mode`, `POST …/test-point` | **implementada localmente** | Editor SVG touch-first sem WebGL; `expectedVersion` + `Idempotency-Key`; modos `LEGACY`/`SHADOW` apenas |
 
 ## 5. Demais módulos (paridade completa planejada)

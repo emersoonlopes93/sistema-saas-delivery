@@ -11,15 +11,19 @@ async function main() {
   const sessions = new Set();
   try {
     await startDisposable(container);
-    assert.equal(applyRepositoryMigrations(container, 'upgrade', {limit: 63, bootstrapSql}), 63);
-    // Exercise the proposed promotion order without renaming the pending file:
-    // the official remote history must be checked before any version change.
-    const inventoryMigration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261211090000_mvp18a_inventory_opening_foundation.sql'), 'utf8');
-    psql(container, 'upgrade', inventoryMigration);
-    const migration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261211090100_mvp21b_storefront_minimum_order.sql'), 'utf8');
-    psql(container, 'upgrade', migration);
-    const atomicMigration = fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261211090200_mvp21b_atomic_conversion_rule_stores.sql'), 'utf8');
-    psql(container, 'upgrade', atomicMigration);
+    const migrationDir = path.join(__dirname, '../supabase/migrations');
+    const allMigrations = fs.readdirSync(migrationDir).filter((file) => file.endsWith('.sql')).sort();
+    const mvp21bMigrations = [
+      '20261211090100_mvp21b_storefront_minimum_order.sql',
+      '20261211090200_mvp21b_atomic_conversion_rule_stores.sql',
+    ];
+    const baseline67 = allMigrations.filter((file) => !mvp21bMigrations.includes(file));
+    assert.equal(allMigrations.length, 69);
+    assert.equal(baseline67.length, 67);
+    assert.equal(applyRepositoryMigrations(container, 'upgrade', { files: baseline67, bootstrapSql }), 67);
+    for (const file of mvp21bMigrations) {
+      psql(container, 'upgrade', fs.readFileSync(path.join(migrationDir, file), 'utf8'));
+    }
     assert.equal(psql(container, 'upgrade', "SELECT count(*) FROM pg_trigger WHERE tgname='enforce_storefront_minimum_order' AND NOT tgisinternal; ").trim(), '1');
     const startSession = (label, sql) => {
       const child = spawn('docker', ['exec', '-e', `PGAPPNAME=${label}`, '-i', container, 'psql', '-X', '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'upgrade'], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -246,7 +250,7 @@ async function main() {
     assert.equal(psql(container, 'upgrade', "SELECT status FROM public.conversion_rules WHERE tenant_id='10000000-0000-4000-8000-000000000001' AND id='60000000-0000-4000-8000-000000000001';").trim(), 'archived');
     const migrationCount = fs.readdirSync(path.join(__dirname, '../supabase/migrations')).filter((file) => file.endsWith('.sql')).length;
     assert.equal(applyRepositoryMigrations(container, 'clean', {bootstrapSql}), migrationCount);
-    console.log(`PASS PostgreSQL 17.11: instalação limpa ${migrationCount} e ensaio de upgrade 63->MVP-18A->MVP-21B->RPC atomica`);
+    console.log(`PASS PostgreSQL 17.11: instalação limpa ${migrationCount} e ensaio real de upgrade 67->69 com pedido minimum order and atomic RPC`);
   } finally {
     const cleanupErrors = [];
     for (const session of sessions) {
