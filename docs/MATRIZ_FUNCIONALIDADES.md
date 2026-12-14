@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **14/12/2026 — MVP-21B:** código e validações da Draft PR #75 revistos sobre `main@f4ee2f93644e7f638e9be2e607247dfae4dc6386`; DEV permanece 67/67 com duas migrations locais pendentes. Pedidos multicanal, catálogo, regras de conversão e configurações receberam regressões isoladas, mas o incremento não está integrado, publicado ou homologado fisicamente.
+
 > **14/12/2026 — MVP-18D publicado e homologado no DEV (14/14 · `67/67`):** PR `#85` integrada na `main` (`1ccb4924c37e41ea7ec0837be8f47c499a707cee`), migration `#67` aplicada após backup/ensaio (lacuna: receptor temporário de webhooks não roteado na janela curta), API Dokploy e Merchant Web Vercel (`dpl_J3ptZMx4ompqZeJb1AKvA2te76DD`, `pedehub.vercel.app`) publicados com `OPERATIONAL_ALERTS_WORKER_ENABLED=true`, smoke com rollback aprovado, **homologação humana 14/14 confirmada** e Trello concluído (`https://trello.com/c/7SqXkJ22`). [Detalhes](MVP18D_COMPRAS_FORNECEDORES_NOTIFICACOES.md).
 
 > **13/12/2026 — MVP-18C publicado no Self-Hosted DEV:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, CI pós-merge `49143059771` aprovada; migration exclusiva aplicada após checkpoint e ensaio fiel, gate 66/66. API e Merchant Web publicados; smoke sintético com rollback aprovado. Homologação humana autenticada permanece pendente. [Evidências](MVP18C_PRODUCAO_E_PREPAROS.md). Esta atualização prevalece sobre os estados anteriores abaixo.

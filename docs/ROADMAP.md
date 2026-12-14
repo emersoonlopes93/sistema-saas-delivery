@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **14/12/2026 — MVP-21B:** revisão residual da Draft PR #75 validada localmente sobre `main@f4ee2f93644e7f638e9be2e607247dfae4dc6386`. DEV está em 67/67, com somente as duas migrations do MVP-21B pendentes; testes isolados PostgreSQL 17.11/API aprovados. A integração, promoção coordenada, publicação e homologação física continuam gates separados.
+
 > **14/12/2026 — MVP-18D publicado e homologado no Self-Hosted DEV (14/14 · `67/67`):** PR `#85` integrada em `1ccb4924c37e41ea7ec0837be8f47c499a707cee` (CI pós-merge `49238342341` SUCCESS), migration `#67` aplicada após backup/ensaio fiel (lacuna registrada: receptor de contingência de webhooks não roteado na janela curta), API Dokploy e Merchant Web Vercel (`dpl_J3ptZMx4ompqZeJb1AKvA2te76DD`, `pedehub.vercel.app`) publicados com `OPERATIONAL_ALERTS_WORKER_ENABLED=true` (`30000 ms`), smoke com rollback aprovado, **homologação humana 14/14 concluída** e Trello marcado como concluído (`https://trello.com/c/7SqXkJ22`). [Relatório](MVP18D_COMPRAS_FORNECEDORES_NOTIFICACOES.md).
 
 > **13/12/2026 — MVP-18C publicado no Self-Hosted DEV:** PR #83 integrada em `e20a76791642441a15f2c9040d98e1485309ac57`, CI pós-merge `49143059771` aprovada; migration exclusiva aplicada após checkpoint e ensaio fiel, gate 66/66. API e Merchant Web publicados; smoke sintético com rollback aprovado. Homologação humana autenticada permanece pendente. [Evidências](MVP18C_PRODUCAO_E_PREPAROS.md). Esta atualização prevalece sobre os estados anteriores abaixo.
