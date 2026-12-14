@@ -17,11 +17,13 @@ O MVP-18E entrega a **Central de Precificação Inteligente & CMV por Canal** re
 - **Perfis de taxas por canal (`pricing_channel_profiles`):** configuração por `tenant_id + store_id + channel + delivery_mode + payment_mode` (`storefront`, `pos`, `ifood`, `99food`, `local_other`), distinguindo `0` (isento conhecido) de `NULL` (não informado), bases de incidência distintas (`gross_price`, `net_after_merchant_discount`, `gross_plus_delivery`), custos fixos por pedido, margem de contribuição meta e controle de revisões automático via trigger.
 - **Fórmulas exatas em inteiros (`@saas/contracts` — `calculateSmartPricing` e `allocateSharedOrderCosts`):** cálculo em `BigInt` (centavos inteiros e basis points) com distinção explícita entre **Margem de Contribuição (%)** e **Markup (%)**, preço de equilíbrio, preço sugerido com arredondamento comercial opcional (`none`, `ending_90`, `ending_99`) e recálculo exato da margem resultante, além de rateio determinístico para simulações de cesta/pedido.
 - **Custos variáveis adicionais com proteção anti-dupla contagem (`pricing_product_settings`):** flags `packaging_already_in_recipe` e `loss_already_in_yield` impedem somar embalagem ou perda duas vezes.
-- **Aplicação voluntária e segura de preços locais (`POST /api/inventory/pricing/apply-price`):**
+- **Aplicação voluntária e segura de preços locais (`apply_catalog_price`):**
+  - Execução em transação única no PostgreSQL (`apply_catalog_price`), bloqueando `catalog_variants`, `catalog_products` e `catalog_store_variants` (`FOR UPDATE`) e impedindo restauração obsoleta de disponibilidade (`available`);
   - Bloqueia canais de marketplace (`ifood`, `99food`) — nunca altera preços em portais externos;
   - Exige `expectedCurrentPriceCents` (e `expectedVariantUpdatedAt` quando aplicável) contra corrida (409 Conflict);
+  - Valida `simulationId` no mesmo `tenant_id`, `store_id`, produto, variante e canal (inclusive por FK composta no banco);
   - Separa `store_override` (sobrescrita apenas da loja ativa) de `tenant_global` (exige `Permissions.CATALOG_COMMERCIAL_MANAGE` + `confirmTenantWideScope: true`);
-  - Registra auditoria imutável em `pricing_price_applications` (triggers impedem `UPDATE`/`DELETE`).
+  - Registra auditoria imutável em `pricing_price_applications` na mesma transação (falha de auditoria reverte a alteração comercial).
 - **Evolução de CMV histórico (`get_profitability_analytics`):** adição não destrutiva de denominadores coerentes (`coveredEffectiveGrossSaleCents`, `uncoveredEffectiveGrossSaleCents`, `coveredNetReceivableTotalCents`, `partialCmvKnownSubtotalCents`, `grossMarginBeforeChannelFeesCents`) sem alterar snapshots históricos nem regravar pedidos antigos.
 - **Alertas de margem opt-in na Central de Notificações (`sync_pricing_margin_alert`):**
   - Desligados por padrão (`margin_alerts_enabled = false`, `margin_alert_tolerance_bps = 200`);
@@ -34,7 +36,7 @@ O MVP-18E entrega a **Central de Precificação Inteligente & CMV por Canal** re
 ## 2. Banco de Dados — Migration `#68`
 
 - **Arquivo:** `supabase/migrations/20261214100000_mvp18e_cmv_and_smart_pricing.sql`
-- **SHA-256:** `aff68d43aadeb01399d03f5f27d70b5658bc0f527456e9f3c82689431750fbb5`
+- **SHA-256:** `de856ccf3359519e910b69cfc866f78b5d90fe66bf7b6424eb911e45836c9200`
 - **Compatibilidade:** Aditiva em relação ao DEV `67/67` e coexistente nas duas ordens com as migrations reservadas da PR `#75` (MVP-21B).
 - **Segurança:** RLS fail-closed e `REVOKE ALL` para `PUBLIC`/`anon`/`authenticated` em todas as tabelas novas (`pricing_channel_profiles`, `pricing_product_settings`, `pricing_simulations`, `pricing_price_applications`) e RPC `sync_pricing_margin_alert`; funções de trigger sem `EXECUTE` para `service_role`.
 

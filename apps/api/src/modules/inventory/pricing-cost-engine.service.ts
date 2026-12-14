@@ -1,6 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
 import type { PricingCostReferenceMode } from '@saas/contracts';
-import { getInventoryUnitFactorMilli } from '@saas/contracts';
+import { getInventoryUnitFactorMilli, getInventoryUnitFamily } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 
 export interface ResolvedCostComponent {
@@ -42,7 +42,10 @@ export interface StoreCostContext {
       valuationUpdatedAt: string | null;
     }
   >;
-  latestPurchaseByIngredient: Map<string, { unitCostCents: number; purchaseDate: string }>;
+  latestPurchaseByIngredient: Map<
+    string,
+    { unitCostCents: number; referenceUnit?: string; purchaseDate: string; createdAt?: string }
+  >;
   variantRecipes: Map<string, Array<{ ingredientId: string; quantityMilli: number }>>;
   modifierRecipes: Map<string, Array<{ ingredientId: string; quantityMilli: number }>>;
 }
@@ -55,73 +58,85 @@ export class PricingCostEngineService {
     return this.supabase.getAdminClient();
   }
 
-  /** Carrega todo o contexto de custo da loja em lote (evita N+1 por produto/ingrediente). */
+  private async fetchAllPages<T>(
+    label: string,
+    fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+    pageSize = 1000,
+    maxPages = 50,
+  ): Promise<T[]> {
+    const out: T[] = [];
+    for (let page = 0; page < maxPages; page += 1) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      const { data, error } = await fetchPage(from, to);
+      if (error) {
+        throw new InternalServerErrorException(
+          `Falha ao carregar ${label} do motor de custos (${error.message ?? 'erro_consulta'}).`,
+        );
+      }
+      const rows = data ?? [];
+      out.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return out;
+  }
+
+  /** Carrega todo o contexto de custo da loja em lote (paginado, sem N+1 e usando o motor SQL autoritativo). */
   async loadStoreCostContext(tenantId: string, storeId: string): Promise<StoreCostContext> {
-    const [
-      ingRes,
-      balRes,
-      recipesRes,
-      recipeItemsRes,
-      sheetPrepsRes,
-      prepsRes,
-      prepCompsRes,
-      prepModesRes,
-      prepStockRes,
-      purchaseItemsRes,
-    ] = await Promise.all([
-      this.db
-        .from('inventory_ingredients')
-        .select('id, name, unit, item_kind, active')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_store_balances')
-        .select('ingredient_id, current_qty_milli, known_cost_qty_milli, known_value_cents, valuation_updated_at')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId),
-      this.db
-        .from('inventory_recipes')
-        .select('id, target_type, variant_id, modifier_option_id')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_recipe_items')
-        .select('recipe_id, ingredient_id, quantity_milli, unit')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_sheet_preparations')
-        .select('recipe_id, preparation_id, quantity_milli, unit')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_preparations')
-        .select('id, yield_milli, yield_unit')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_preparation_components')
-        .select('preparation_id, ingredient_id, child_preparation_id, quantity_milli, unit')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_preparation_store_modes')
-        .select('preparation_id, mode')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId),
-      this.db
-        .from('inventory_preparation_stock_items')
-        .select('preparation_id, ingredient_id')
-        .eq('tenant_id', tenantId),
-      this.db
-        .from('inventory_purchase_items')
-        .select('ingredient_id, effective_unit_cost_cents, inventory_purchases!inner(purchase_date, status)')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('inventory_purchases.status', 'confirmed')
-        .order('created_at', { ascending: false })
-        .limit(1000),
+    const [ingRows, balRows, recipeRows, expandedRows, purchaseItemRows] = await Promise.all([
+      this.fetchAllPages<any>('insumos', (from, to) =>
+        this.db
+          .from('inventory_ingredients')
+          .select('id, name, unit, item_kind, active')
+          .eq('tenant_id', tenantId)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('saldos da loja', (from, to) =>
+        this.db
+          .from('inventory_store_balances')
+          .select('ingredient_id, current_qty_milli, known_cost_qty_milli, known_value_cents, valuation_updated_at')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .order('ingredient_id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('fichas técnicas', (from, to) =>
+        this.db
+          .from('inventory_recipes')
+          .select('id, target_type, variant_id, modifier_option_id')
+          .eq('tenant_id', tenantId)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('itens expandidos de receitas', (from, to) =>
+        this.db
+          .rpc('inventory_expanded_recipe_items', {
+            p_tenant: tenantId,
+            p_store: storeId,
+          })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('histórico de compras confirmadas', (from, to) =>
+        this.db
+          .from('inventory_purchase_items')
+          .select(
+            'id, ingredient_id, reference_unit, base_qty_milli, effective_unit_cost_cents, created_at, inventory_purchases!inner(purchase_date, status, confirmed_at)',
+          )
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .eq('inventory_purchases.status', 'confirmed')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to),
+      ),
     ]);
 
     const ingredientsById = new Map<
       string,
       { id: string; name: string; unit: string; itemKind: string; active: boolean }
     >();
-    for (const row of ingRes.data ?? []) {
+    for (const row of ingRows) {
       ingredientsById.set(String(row.id), {
         id: String(row.id),
         name: String(row.name),
@@ -140,7 +155,7 @@ export class PricingCostEngineService {
         valuationUpdatedAt: string | null;
       }
     >();
-    for (const row of balRes.data ?? []) {
+    for (const row of balRows) {
       balancesByIngredient.set(String(row.ingredient_id), {
         currentQtyMilli: Number(row.current_qty_milli ?? 0),
         knownCostQtyMilli: Number(row.known_cost_qty_milli ?? 0),
@@ -149,108 +164,55 @@ export class PricingCostEngineService {
       });
     }
 
-    const latestPurchaseByIngredient = new Map<string, { unitCostCents: number; purchaseDate: string }>();
-    for (const row of purchaseItemsRes.data ?? []) {
+    const latestPurchaseByIngredient = new Map<
+      string,
+      { unitCostCents: number; referenceUnit?: string; purchaseDate: string; createdAt?: string }
+    >();
+    for (const row of purchaseItemRows) {
       const ingId = String(row.ingredient_id);
+      const ing = ingredientsById.get(ingId);
       const pur = Array.isArray(row.inventory_purchases)
         ? row.inventory_purchases[0]
         : row.inventory_purchases;
       const pDate = String(pur?.purchase_date ?? '');
+      const createdAt = String(row.created_at ?? '');
+      const refUnit = row.reference_unit ? String(row.reference_unit) : ing?.unit;
+      // Não reinterpreta compra histórica cuja unidade de referência pertence a outra família
+      if (ing && refUnit && getInventoryUnitFamily(refUnit as any) !== getInventoryUnitFamily(ing.unit as any)) {
+        continue;
+      }
+      if (Number(row.base_qty_milli ?? 0) <= 0) continue;
+
       const prev = latestPurchaseByIngredient.get(ingId);
-      if (!prev || pDate > prev.purchaseDate) {
+      const isNewer =
+        !prev ||
+        pDate > prev.purchaseDate ||
+        (pDate === prev.purchaseDate && createdAt > (prev.createdAt ?? ''));
+      if (isNewer) {
         latestPurchaseByIngredient.set(ingId, {
           unitCostCents: Number(row.effective_unit_cost_cents ?? 0),
+          referenceUnit: refUnit,
           purchaseDate: pDate,
+          createdAt,
         });
       }
     }
 
-    const toBaseMilli = (qtyMilli: number, unit: string): number => {
-      // inventory_recipe_items.quantity_milli em g/ml/unit já está em milli-base (factor 1000),
-      // enquanto kg/l precisam multiplicar por 1000 se salvos em milli-kg/milli-l.
-      const factor = getInventoryUnitFactorMilli(unit as any) || 1000;
-      return Math.round((qtyMilli * factor) / 1000);
-    };
-
-    const prepsById = new Map<string, { yieldBaseMilli: number }>();
-    for (const p of prepsRes.data ?? []) {
-      prepsById.set(String(p.id), {
-        yieldBaseMilli: Math.max(1, toBaseMilli(Number(p.yield_milli ?? 0), String(p.yield_unit ?? 'unit'))),
-      });
-    }
-    const prepCompsByParent = new Map<string, Array<{ ingredientId: string | null; childPrepId: string | null; qtyBaseMilli: number }>>();
-    for (const c of prepCompsRes.data ?? []) {
-      const pid = String(c.preparation_id);
-      const list = prepCompsByParent.get(pid) ?? [];
-      list.push({
-        ingredientId: c.ingredient_id ? String(c.ingredient_id) : null,
-        childPrepId: c.child_preparation_id ? String(c.child_preparation_id) : null,
-        qtyBaseMilli: toBaseMilli(Number(c.quantity_milli ?? 0), String(c.unit ?? 'unit')),
-      });
-      prepCompsByParent.set(pid, list);
-    }
-    const physicalPrepStockByPrep = new Map<string, string>();
-    const modeByPrep = new Map<string, string>();
-    for (const m of prepModesRes.data ?? []) {
-      modeByPrep.set(String(m.preparation_id), String(m.mode));
-    }
-    for (const s of prepStockRes.data ?? []) {
-      if (modeByPrep.get(String(s.preparation_id)) === 'physical' && s.ingredient_id) {
-        physicalPrepStockByPrep.set(String(s.preparation_id), String(s.ingredient_id));
-      }
-    }
-
-    const expandPreparation = (
-      prepId: string,
-      requestedBaseMilli: number,
-      depth = 0,
-    ): Array<{ ingredientId: string; quantityMilli: number }> => {
-      if (requestedBaseMilli <= 0 || depth > 8) return [];
-      const physicalIngId = physicalPrepStockByPrep.get(prepId);
-      if (physicalIngId) {
-        // Preparo físico nesta loja: usa estoque/custo médio do preparo sem re-explodir matérias-primas
-        return [{ ingredientId: physicalIngId, quantityMilli: requestedBaseMilli }];
-      }
-      const prep = prepsById.get(prepId);
-      const comps = prepCompsByParent.get(prepId) ?? [];
-      if (!prep || comps.length === 0) return [];
-      const out: Array<{ ingredientId: string; quantityMilli: number }> = [];
-      for (const comp of comps) {
-        const scaled = Math.round((comp.qtyBaseMilli * requestedBaseMilli) / prep.yieldBaseMilli);
-        if (scaled <= 0) continue;
-        if (comp.ingredientId) {
-          out.push({ ingredientId: comp.ingredientId, quantityMilli: scaled });
-        } else if (comp.childPrepId) {
-          out.push(...expandPreparation(comp.childPrepId, scaled, depth + 1));
-        }
-      }
-      return out;
-    };
-
+    // Reutiliza exclusivamente inventory_expanded_recipe_items(p_tenant, p_store),
+    // que já normaliza unidades e expande preparos virtuais mantendo preparos físicos no saldo da loja.
     const itemsByRecipe = new Map<string, Array<{ ingredientId: string; quantityMilli: number }>>();
-    for (const row of recipeItemsRes.data ?? []) {
+    for (const row of expandedRows) {
       const rid = String(row.recipe_id);
-      const qtyBase = toBaseMilli(Number(row.quantity_milli ?? 0), String(row.unit ?? 'unit'));
-      if (qtyBase <= 0) continue;
+      const qtyMilli = Number(row.quantity_milli ?? 0);
+      if (qtyMilli <= 0) continue;
       const list = itemsByRecipe.get(rid) ?? [];
-      list.push({ ingredientId: String(row.ingredient_id), quantityMilli: qtyBase });
+      list.push({ ingredientId: String(row.ingredient_id), quantityMilli: qtyMilli });
       itemsByRecipe.set(rid, list);
-    }
-    for (const row of sheetPrepsRes.data ?? []) {
-      const rid = String(row.recipe_id);
-      const qtyBase = toBaseMilli(Number(row.quantity_milli ?? 0), String(row.unit ?? 'unit'));
-      if (qtyBase <= 0) continue;
-      const expanded = expandPreparation(String(row.preparation_id), qtyBase);
-      if (expanded.length > 0) {
-        const list = itemsByRecipe.get(rid) ?? [];
-        list.push(...expanded);
-        itemsByRecipe.set(rid, list);
-      }
     }
 
     const variantRecipes = new Map<string, Array<{ ingredientId: string; quantityMilli: number }>>();
     const modifierRecipes = new Map<string, Array<{ ingredientId: string; quantityMilli: number }>>();
-    for (const rec of recipesRes.data ?? []) {
+    for (const rec of recipeRows) {
       const lines = itemsByRecipe.get(String(rec.id)) ?? [];
       if (lines.length === 0) continue;
       if (rec.target_type === 'variant' && rec.variant_id) {
@@ -309,12 +271,17 @@ export class PricingCostEngineService {
 
       if (mode === 'latest_purchase_replacement') {
         const latestPur = ctx.latestPurchaseByIngredient.get(ingredientId);
-        if (latestPur) {
+        const purUnit = latestPur?.referenceUnit ?? unit;
+        if (latestPur && getInventoryUnitFamily(purUnit as any) === getInventoryUnitFamily(unit as any)) {
+          const purFactor = getInventoryUnitFactorMilli(purUnit as any) || 1000;
           unitCostCents = latestPur.unitCostCents;
-          totalCostCents = Math.round((quantityMilli * unitCostCents) / factor);
+          const exactCost = (quantityMilli * unitCostCents) / purFactor;
+          totalCostCents = Math.round(exactCost);
           coverage = 'complete';
           refSource = 'latest_purchase_replacement';
           refDate = latestPur.purchaseDate || null;
+          totalExactCents += exactCost;
+          hasKnown = true;
         }
       }
 
@@ -324,23 +291,22 @@ export class PricingCostEngineService {
           const avgPerUnit = (bal.knownValueCents * factor) / bal.knownCostQtyMilli;
           unitCostCents = Number(avgPerUnit.toFixed(6));
           if (bal.knownCostQtyMilli >= bal.currentQtyMilli) {
-            totalCostCents = Math.round((quantityMilli * bal.knownValueCents) / bal.currentQtyMilli);
+            const exactCost = (quantityMilli * bal.knownValueCents) / bal.currentQtyMilli;
+            totalCostCents = Math.round(exactCost);
             coverage = 'complete';
+            totalExactCents += exactCost;
+            hasKnown = true;
           } else {
             // Valorização parcial na loja: não declarar completo
             coverage = 'partial';
             totalCostCents = null;
+            hasUnknownOrPartial = true;
           }
           refSource = 'store_average_cost';
           refDate = bal.valuationUpdatedAt;
+        } else {
+          hasUnknownOrPartial = true;
         }
-      }
-
-      if (coverage === 'complete' && totalCostCents !== null) {
-        totalExactCents += totalCostCents;
-        hasKnown = true;
-      } else {
-        hasUnknownOrPartial = true;
       }
 
       if (refDate && (!latestDate || refDate > latestDate)) {
@@ -371,7 +337,7 @@ export class PricingCostEngineService {
             : 'unavailable';
 
     return {
-      directCostCents: costCoverage === 'complete' ? totalExactCents : null,
+      directCostCents: costCoverage === 'complete' ? Math.round(totalExactCents) : null,
       costCoverage,
       hasPackagingInRecipe,
       referenceMode: mode,

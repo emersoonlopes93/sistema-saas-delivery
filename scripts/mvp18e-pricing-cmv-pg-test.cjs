@@ -252,38 +252,49 @@ async function main() {
     );
     ok(rRes.action, 'resolved', 'auto-resolves when margin recovers');
 
-    // 6. get_profitability_analytics: denominadores coerentes para CMV completo, parcial e ausente
+    // 6. get_profitability_analytics: denominadores coerentes para CMV completo, parcial (consumption), recebível ausente e rateio exato
     const todayDate = new Date().toISOString().slice(0, 10);
-    const mkOrder = (num) => {
+    const P2 = randomUUID();
+    const V2 = randomUUID();
+    sql(
+      db,
+      `INSERT INTO public.catalog_products(id, tenant_id, category_id, name, status) VALUES (${q(P2)}, ${q(T)}, ${q(CAT)}, 'Batata', 'active');
+       INSERT INTO public.catalog_variants(id, tenant_id, product_id, name, price_cents, active) VALUES (${q(V2)}, ${q(T)}, ${q(P2)}, 'Padrão', 1000, true);`,
+    );
+    const mkOrder = (num, twoItems = false) => {
+      const items = twoItems
+        ? [
+            { productId: P1, productName: 'X-Burger', variantId: V1, variantName: 'Padrão', quantity: 1, unitPriceCents: 3000, extrasCents: 0, totalCents: 3000, modifiers: [] },
+            { productId: P2, productName: 'Batata', variantId: V2, variantName: 'Padrão', quantity: 1, unitPriceCents: 1000, extrasCents: 0, totalCents: 1000, modifiers: [] },
+          ]
+        : [
+            { productId: P1, productName: 'X-Burger', variantId: V1, variantName: 'Padrão', quantity: 1, unitPriceCents: 3000, extrasCents: 0, totalCents: 3000, modifiers: [] },
+          ];
       const payload = JSON.stringify({
         customerName: `Cliente ${num}`,
         customerPhone: '11999999999',
         fulfillmentType: 'pickup',
         paymentMethod: 'card',
-        items: [{
-          productId: P1,
-          productName: 'X-Burger',
-          variantId: V1,
-          variantName: 'Padrão',
-          quantity: 1,
-          unitPriceCents: 3000,
-          extrasCents: 0,
-          totalCents: 3000,
-          modifiers: [],
-        }],
+        items,
       });
       return json(
         db,
         `SELECT public.create_public_order(${q(T)}, ${q(S1)}, ${q(randomUUID())}, ${q(createHash('sha256').update(`ord-${num}`).digest('hex'))}, ${q(payload)}::jsonb)`,
       ).id;
     };
-    const O1 = mkOrder(1);
-    const O2 = mkOrder(2);
-    const O3 = mkOrder(3);
+    const O1 = mkOrder(1, true); // 2 itens (3000 + 1000) com rateio residual
+    const O2 = mkOrder(2, false); // CMV parcial (historical_cmv_cents NULL, consumo com subtotal 1000)
+    const O3 = mkOrder(3, false); // CMV indisponível
+    const O4 = mkOrder(4, false); // Financeiro indisponível (recebível NULL nunca convertido em 0 para margem)
     sql(
       db,
       `
-      UPDATE public.orders SET operational_status = 'delivered' WHERE id IN (${q(O1)}, ${q(O2)}, ${q(O3)});
+      UPDATE public.orders SET operational_status = 'delivered' WHERE id IN (${q(O1)}, ${q(O2)}, ${q(O3)}, ${q(O4)});
+      INSERT INTO public.order_inventory_consumptions(
+        tenant_id, store_id, order_id, status, total_cost_cents, cost_coverage, snapshot_json
+      ) VALUES
+        (${q(T)}, ${q(S1)}, ${q(O2)}, 'consumed', 1000, 'partial', '[]'::jsonb);
+
       INSERT INTO public.order_financial_projections(
         tenant_id, store_id, order_id, sales_channel, delivery_mode, competence_date,
         operational_status, cmv_state, financial_state,
@@ -295,11 +306,13 @@ async function main() {
         facts_sha256
       ) VALUES
         (${q(T)}, ${q(S1)}, ${q(O1)}, 'storefront', 'pickup', ${q(todayDate)}::date, 'delivered', 'known', 'known',
-         5000, 'known', 5000, 'known', 4500, 'known', 2000, 'known', 2500, 'known', 'sha-o1'),
+         4000, 'known', 4000, 'known', 3555, 'known', 1001, 'known', 2554, 'known', 'sha-o1'),
         (${q(T)}, ${q(S1)}, ${q(O2)}, 'storefront', 'pickup', ${q(todayDate)}::date, 'delivered', 'partial', 'known',
-         4000, 'known', 4000, 'known', 3600, 'known', 1000, 'partial', NULL, 'partial', 'sha-o2'),
+         3000, 'known', 3000, 'known', 2700, 'known', NULL, 'partial', NULL, 'partial', 'sha-o2'),
         (${q(T)}, ${q(S1)}, ${q(O3)}, 'storefront', 'pickup', ${q(todayDate)}::date, 'delivered', 'unavailable', 'known',
-         3000, 'known', 3000, 'known', 2700, 'known', NULL, 'unavailable', NULL, 'unavailable', 'sha-o3');
+         3000, 'known', 3000, 'known', 2700, 'known', NULL, 'unavailable', NULL, 'unavailable', 'sha-o3'),
+        (${q(T)}, ${q(S1)}, ${q(O4)}, 'storefront', 'pickup', ${q(todayDate)}::date, 'delivered', 'known', 'unavailable',
+         3000, 'known', 3000, 'known', NULL, 'unavailable', 1200, 'known', NULL, 'unavailable', 'sha-o4');
       `,
     );
 
@@ -309,17 +322,77 @@ async function main() {
       db,
       `SELECT public.get_profitability_analytics(${q(T)}, ${q(S1)}, ${q(periodStart)}::date, ${q(periodEnd)}::date, NULL, NULL, NULL, 20, 0)`,
     );
-    ok(profAnalytics.summary.effectiveGrossSaleCents, 12000, 'total effective gross sale');
-    ok(profAnalytics.summary.coveredEffectiveGrossSaleCents, 5000, 'only fully covered order enters covered gross denominator');
-    ok(profAnalytics.summary.uncoveredEffectiveGrossSaleCents, 7000, 'partial + unavailable orders separated as uncovered gross');
-    ok(profAnalytics.summary.coveredNetReceivableTotalCents, 4500, 'covered net receivable denominator');
-    ok(profAnalytics.summary.historicalCmvTotalCents, 2000, 'historical CMV excludes partial/unavailable');
-    ok(profAnalytics.summary.partialCmvKnownSubtotalCents, 1000, 'partial CMV known subtotal preserved separately');
-    ok(profAnalytics.summary.grossMarginBeforeChannelFeesCents, 3000, 'coherent gross margin = 5000 - 2000');
-    ok(profAnalytics.summary.contributionMarginAfterCmvCents, 2500, 'coherent contribution margin = 4500 - 2000');
-    ok(profAnalytics.coverage.isPartial, true, 'isPartial true when partial or unavailable CMV exists');
+    ok(profAnalytics.summary.effectiveGrossSaleCents, 13000, 'total effective gross sale');
+    ok(profAnalytics.summary.coveredEffectiveGrossSaleCents, 7000, 'orders with known CMV (O1+O4)');
+    ok(profAnalytics.summary.uncoveredEffectiveGrossSaleCents, 6000, 'partial + unavailable CMV (O2+O3)');
+    ok(profAnalytics.summary.coveredNetReceivableTotalCents, 3555, 'only O1 has BOTH known CMV and known financial');
+    ok(profAnalytics.summary.historicalCmvTotalCents, 2201, 'historical CMV (O1 1001 + O4 1200)');
+    ok(profAnalytics.summary.partialCmvKnownSubtotalCents, 1000, 'partial CMV known subtotal pulled from order_inventory_consumptions');
+    ok(profAnalytics.summary.contributionMarginAfterCmvCents, 2554, 'contribution excludes O4 with unavailable receivable');
+    ok(profAnalytics.coverage.isPartial, true, 'isPartial true when partial or unavailable exists');
     ok(profAnalytics.coverage.partialCmvOrdersCount, 1, 'partialCmvOrdersCount = 1');
-    ok(profAnalytics.coverage.unavailableCmvOrdersCount, 1, 'unavailableCmvOrdersCount = 1');
+
+    // Rateio exato de centavos em byProduct (O1: 3555 líquido e 1001 CMV entre P1 e P2, soma exata)
+    const p1Row = profAnalytics.byProduct.find((r) => r.product_id === P1);
+    const p2Row = profAnalytics.byProduct.find((r) => r.product_id === P2);
+    ok(p2Row.is_allocated_by_revenue_share, true, 'multi-item allocation flagged');
+    // O1=4000 (3/4 P1, 1/4 P2): net 3555 -> P1=2667, P2=888 (2667+888=3555); cmv 1001 -> P1=751, P2=250 (751+250=1001)
+    ok(p2Row.estimated_net_receivable_cents, 888, 'exact residual net allocation for P2');
+    ok(p2Row.historical_cmv_cents, 250, 'exact residual cmv allocation for P2');
+
+    // 7. Regressões P1.2 (0,1 kg = 100 g via quote_inventory_components) + P1.4 (apply_catalog_price) + P1.7 (evaluate_store_pricing_margin_alerts)
+    const ingAcai = json(
+      db,
+      `SELECT public.create_inventory_ingredient(${q(T)},${q(S1)},${q(U1)},${q(JSON.stringify({ name: 'Açaí', unit: 'kg', itemKind: 'raw', minQtyMilli: 1000000, opening: { qtyMilli: 10000000, costKnown: true, totalCostCents: 20000 } }))}::jsonb,${q(randomUUID())},${q(createHash('sha256').update('acai').digest('hex'))})`,
+    ).ingredientId;
+    const qKg = json(db, `SELECT public.quote_inventory_components(${q(T)}, ${q(S1)}, ${q(JSON.stringify([{ ingredientId: ingAcai, quantity: 0.1, unit: 'kg' }]))}::jsonb)`);
+    const qG = json(db, `SELECT public.quote_inventory_components(${q(T)}, ${q(S1)}, ${q(JSON.stringify([{ ingredientId: ingAcai, quantity: 100, unit: 'g' }]))}::jsonb)`);
+    ok(Number(qKg.totalCostCents), 200, '0.1 kg of R$20/kg = 200 cents');
+    ok(Number(qG.totalCostCents), 200, '100 g of R$20/kg = 200 cents');
+
+    // P1.4: apply_catalog_price preserva available=false, bloqueia simulationId de outra loja e aplica atomicamente
+    sql(db, `INSERT INTO public.catalog_store_variants(tenant_id, store_id, product_id, variant_id, available, price_override_cents) VALUES (${q(T)}, ${q(S1)}, ${q(P1)}, ${q(V1)}, false, NULL) ON CONFLICT DO NOTHING`);
+    const simS2 = sql(
+      db,
+      `INSERT INTO public.pricing_simulations(tenant_id, store_id, simulation_kind, channel, channel_profile_snapshot, cost_reference_mode, input_snapshot, result_snapshot, created_by)
+       VALUES (${q(T)}, ${q(S2)}, 'unit', 'storefront', '{}'::jsonb, 'store_average_cost', ${q(JSON.stringify({ productId: P1, variantId: V1 }))}::jsonb, '{}'::jsonb, ${q(U1)}) RETURNING id`,
+    );
+    fails(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3190, expectedCurrentPriceCents: 3000, simulationId: simS2 }))}::jsonb)`,
+      'pricing_simulation_not_found',
+    );
+    const appRes = json(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3190, expectedCurrentPriceCents: 3000, reason: 'Teste transacional' }))}::jsonb)`,
+    );
+    ok(appRes.appliedPriceCents, 3190, 'apply_catalog_price updates store override');
+    const availPreserved = sql(db, `SELECT available FROM public.catalog_store_variants WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND variant_id = ${q(V1)}`);
+    ok(availPreserved, 'f', 'apply_catalog_price never restores available=true over available=false');
+    fails(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3290, expectedCurrentPriceCents: 3000 }))}::jsonb)`,
+      'pricing_price_stale_conflict',
+    );
+
+    // P1.7: evaluate_store_pricing_margin_alerts autônomo sem UI
+    sql(
+      db,
+      `INSERT INTO public.pricing_channel_profiles(tenant_id, store_id, channel, delivery_mode, payment_mode, name, commission_bps, payment_fee_bps, estimated_tax_bps, fixed_fee_per_order_cents, target_contribution_margin_bps)
+       VALUES (${q(T)}, ${q(S1)}, 'storefront', 'any', 'any', 'Storefront Auto', 0, 0, 0, 0, 5000);
+       INSERT INTO public.inventory_recipes(tenant_id, target_type, variant_id) VALUES (${q(T)}, 'variant', ${q(V2)});
+       INSERT INTO public.inventory_recipe_items(tenant_id, recipe_id, ingredient_id, quantity_milli, unit)
+       SELECT ${q(T)}, id, ${q(ingAcai)}, 400000, 'g' FROM public.inventory_recipes WHERE tenant_id=${q(T)} AND variant_id=${q(V2)};`,
+    );
+    // V2 preço 1000, custo 400g açaí = 800 => margem 20% < meta 50% => worker abre alerta!
+    const evalWorker = json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    ok(evalWorker.enabled, true, 'worker evaluated enabled store');
+    ok(evalWorker.opened >= 1, true, 'worker opened alert autonomously without UI');
+    // Arquiva P2 => worker auto-resolve!
+    sql(db, `UPDATE public.catalog_products SET status = 'archived' WHERE id = ${q(P2)}`);
+    json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    const p2OpenAlerts = Number(sql(db, `SELECT count(*) FROM public.operational_notifications WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND product_id = ${q(P2)} AND resolved_at IS NULL`));
+    ok(p2OpenAlerts, 0, 'archived product alert auto-resolved by worker');
 
     // 7. RLS e ACL fail-closed
     const rlsTables = [

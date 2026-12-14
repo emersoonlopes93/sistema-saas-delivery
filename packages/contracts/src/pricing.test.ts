@@ -33,7 +33,8 @@ test('calculateSmartPricing: fórmula de equilíbrio, preço sugerido, margem vs
     roundingMode: 'none',
   });
   assert.equal(res.valid, true);
-  assert.equal(res.breakEvenPriceCents, 1250);
+  // Em 1250, 3% (37.5->38) + 5% (62.5->63) + 12% (150) = 251 -> contribuição -1; equilíbrio real é 1251
+  assert.equal(res.breakEvenPriceCents, 1251);
   assert.equal(res.suggestedPriceRawCents, 2000);
   assert.equal(res.suggestedPriceCents, 2000);
   assert.equal(res.suggestedEvaluation?.contributionCents, 600);
@@ -159,5 +160,33 @@ test('allocateSharedOrderCosts: soma exata sem perda de centavos e fallback em s
     targetContributionMarginBps: 2500,
   });
   assert.equal(parsed.success, true);
+});
+
+test('calculateSmartPricing: cenário P1.5 de arredondamento independente (1004 cents + 2x 1000 bps -> equilíbrio 1256, nunca 1255 com -1)', () => {
+  const res = calculateSmartPricing({
+    directCostCents: 1004,
+    costCoverage: 'complete',
+    currentPriceCents: 1255,
+    rates: {
+      commissionBps: 1000,
+      commissionBase: 'gross_price',
+      paymentFeeBps: 1000,
+      paymentFeeBase: 'gross_price',
+      estimatedTaxBps: 0,
+      taxBase: 'gross_price',
+      otherVariableBps: 0,
+      merchantDiscountBps: 0,
+      fixedFeePerOrderCents: 0,
+      merchantDeliverySubsidyCents: 0,
+      otherFixedPerOrderCents: 0,
+      targetContributionMarginBps: 0,
+    },
+  });
+  assert.equal(res.valid, true);
+  // 1255 teria taxas 126+126 = 252 => contribuição -1 (rejeitado como equilíbrio)
+  assert.equal(res.currentEvaluation?.contributionCents, -1);
+  // 1256 tem taxas 126+126 = 252 => contribuição 1256 - 252 - 1004 = 0 >= 0
+  assert.equal(res.breakEvenPriceCents, 1256);
+  assert.ok((res.suggestedEvaluation?.contributionCents ?? -1) >= 0);
 });
 

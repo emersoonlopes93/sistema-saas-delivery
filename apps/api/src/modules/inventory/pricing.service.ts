@@ -313,6 +313,41 @@ export class PricingService {
     return res.data;
   }
 
+  private async fetchAllPages<T>(
+    label: string,
+    fetchPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+    pageSize = 1000,
+    maxPages = 50,
+  ): Promise<T[]> {
+    const out: T[] = [];
+    for (let page = 0; page < maxPages; page += 1) {
+      const from = page * pageSize;
+      const to = from + pageSize - 1;
+      const { data, error } = await fetchPage(from, to);
+      if (error) {
+        throw new BadRequestException(`Falha ao carregar ${label} (${error.message ?? 'erro_consulta'}).`);
+      }
+      const rows = data ?? [];
+      out.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return out;
+  }
+
+  private pickProductSettings(
+    rows: Array<Record<string, any>>,
+    productId: string,
+    variantId: string | null,
+  ): Record<string, any> | null {
+    const matching = rows.filter((r) => String(r.product_id) === productId);
+    if (matching.length === 0) return null;
+    if (variantId) {
+      const exact = matching.find((r) => r.variant_id && String(r.variant_id) === variantId);
+      if (exact) return exact;
+    }
+    return matching.find((r) => r.variant_id === null || r.variant_id === undefined) ?? null;
+  }
+
   private async resolveChannelProfile(
     tenantId: string,
     storeId: string,
@@ -320,30 +355,56 @@ export class PricingService {
     channelProfileId?: string | null,
   ): Promise<ChannelProfileDto | null> {
     if (channelProfileId) {
-      const { data } = await this.db
+      const { data, error } = await this.db
         .from('pricing_channel_profiles')
         .select('*')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
+        .eq('channel', channel)
+        .eq('active', true)
         .eq('id', channelProfileId)
         .maybeSingle();
-      return data ? mapProfileRow(data) : null;
+      if (error || !data) {
+        throw new NotFoundException(
+          'Perfil de canal não encontrado, inativo ou incompatível com o canal/loja selecionados.',
+        );
+      }
+      return mapProfileRow(data);
     }
 
-    const { data } = await this.db
+    const { data, error } = await this.db
       .from('pricing_channel_profiles')
       .select('*')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('channel', channel)
-      .eq('active', true)
-      .order('delivery_mode', { ascending: true })
-      .limit(1);
+      .eq('active', true);
 
-    return data?.[0] ? mapProfileRow(data[0]) : null;
+    if (error || !data || data.length === 0) return null;
+
+    // Precedência determinística: any/any > delivery_mode='any' > payment_mode='any' > ordenado por chaves
+    const sorted = [...data].sort((a: any, b: any) => {
+      const score = (r: any) =>
+        r.delivery_mode === 'any' && r.payment_mode === 'any'
+          ? 0
+          : r.delivery_mode === 'any'
+            ? 1
+            : r.payment_mode === 'any'
+              ? 2
+              : 3;
+      const diff = score(a) - score(b);
+      if (diff !== 0) return diff;
+      const dCmp = String(a.delivery_mode ?? '').localeCompare(String(b.delivery_mode ?? ''));
+      if (dCmp !== 0) return dCmp;
+      const pCmp = String(a.payment_mode ?? '').localeCompare(String(b.payment_mode ?? ''));
+      if (pCmp !== 0) return pCmp;
+      return String(a.id).localeCompare(String(b.id));
+    });
+
+    return sorted[0] ? mapProfileRow(sorted[0]) : null;
   }
 
-  /** Resolve custo de combos e pizzas sem explosão combinatória ilimitada. */
+  /** Resolve custo de simples, combos e pizzas sem explosão combinatória ilimitada. */
   private async resolveProductCostForEntity(
     ctx: StoreCostContext,
     product: { id: string; product_kind: string; name: string },
@@ -354,29 +415,46 @@ export class PricingService {
       selectedModifierOptionIds?: string[];
       pizzaSizeId?: string | null;
       pizzaFlavorIds?: string[];
+      preloadedComboGroups?: Array<any>;
+      preloadedPizzaSizeFlavors?: Array<any>;
+      preloadedStoreVariants?: Map<string, { available: boolean; priceOverrideCents: number | null }>;
+      enforceModifierValidation?: boolean;
     },
-  ): Promise<ResolvedProductCost> {
+  ): Promise<ResolvedProductCost & { modifierExtraPriceCents?: number }> {
     if (mode === 'manual_simulation' && options?.manualDirectCostCents !== undefined && options?.manualDirectCostCents !== null) {
       return this.costEngine.resolveSimpleVariantCost(ctx, variantId ?? '', [], 'manual_simulation', options.manualDirectCostCents);
     }
 
     if (product.product_kind === 'combo') {
-      const { data: groups } = await this.db
-        .from('catalog_combo_groups')
-        .select('id, kind, min_quantity, max_quantity, catalog_combo_group_items(component_variant_id, quantity, is_default)')
-        .eq('tenant_id', ctx.tenantId)
-        .eq('combo_product_id', product.id);
+      let groups = options?.preloadedComboGroups;
+      if (!groups) {
+        const { data, error } = await this.db
+          .from('catalog_combo_groups')
+          .select('id, kind, min_quantity, max_quantity, catalog_combo_group_items(component_variant_id, quantity, is_default)')
+          .eq('tenant_id', ctx.tenantId)
+          .eq('combo_product_id', product.id);
+        if (error) {
+          throw new BadRequestException('Falha ao carregar grupos do combo.');
+        }
+        groups = data ?? [];
+      }
 
       const fixedLines: Array<{ ingredientId: string; quantityMilli: number }> = [];
       let minChoiceCents = 0;
       let maxChoiceCents = 0;
       let hasChoiceGroups = false;
       let missingAny = false;
+      let exactBounds = true;
 
-      for (const g of groups ?? []) {
+      for (const g of groups) {
         const items = (g.catalog_combo_group_items ?? []) as Array<any>;
         if (g.kind === 'fixed') {
           for (const it of items) {
+            const sv = options?.preloadedStoreVariants?.get(String(it.component_variant_id));
+            if (sv && sv.available === false) {
+              missingAny = true;
+              exactBounds = false;
+            }
             const compLines = ctx.variantRecipes.get(String(it.component_variant_id)) ?? [];
             if (compLines.length === 0) missingAny = true;
             const qty = Math.max(1, Number(it.quantity ?? 1));
@@ -388,24 +466,36 @@ export class PricingService {
           hasChoiceGroups = true;
           const optionCosts: number[] = [];
           for (const it of items) {
+            const sv = options?.preloadedStoreVariants?.get(String(it.component_variant_id));
+            if (sv && sv.available === false) continue;
             const compRes = this.costEngine.resolveSimpleVariantCost(ctx, String(it.component_variant_id), [], mode);
             if (compRes.costCoverage === 'complete' && compRes.directCostCents !== null) {
               optionCosts.push(compRes.directCostCents * Math.max(1, Number(it.quantity ?? 1)));
             } else {
               missingAny = true;
+              exactBounds = false;
             }
           }
           if (optionCosts.length > 0) {
-            const minPick = Math.max(1, Number(g.min_quantity ?? 1));
-            minChoiceCents += Math.min(...optionCosts) * minPick;
-            maxChoiceCents += Math.max(...optionCosts) * minPick;
+            optionCosts.sort((a, b) => a - b);
+            const minPick = Math.max(0, Number(g.min_quantity ?? 1));
+            const maxPick = Math.max(minPick, Number(g.max_quantity ?? minPick));
+            // Respeita min_quantity para mínimo e max_quantity para máximo (sem usar min_quantity no máximo)
+            const cheapest = optionCosts[0]!;
+            const priciest = optionCosts[optionCosts.length - 1]!;
+            minChoiceCents += cheapest * minPick;
+            maxChoiceCents += priciest * maxPick;
+            if (maxPick > optionCosts.length || minPick > optionCosts.length) {
+              exactBounds = false;
+            }
           } else {
             missingAny = true;
+            exactBounds = false;
           }
         }
       }
 
-      if ((groups ?? []).length === 0) {
+      if (groups.length === 0) {
         return {
           directCostCents: null,
           costCoverage: 'unavailable',
@@ -441,23 +531,29 @@ export class PricingService {
         costCoverage: canCalcComplete ? 'complete' : fixedResolved.components.length > 0 ? 'partial' : 'unavailable',
         missingRecipe: false,
         configurableWarning: hasChoiceGroups
-          ? 'Combo com grupos de escolha: o custo varia conforme as seleções do cliente (faixa conservadora exibida).'
+          ? 'Combo com grupos de escolha: o custo varia conforme as seleções do cliente (cenário conservador exibido).'
           : null,
         costRangeCents: canCalcComplete
-          ? { minCents: baseFixed + minChoiceCents, maxCents: baseFixed + maxChoiceCents, exactBounds: true }
+          ? { minCents: baseFixed + minChoiceCents, maxCents: baseFixed + maxChoiceCents, exactBounds }
           : null,
       };
     }
 
     if (product.product_kind === 'pizza') {
-      const { data: sfRows } = await this.db
-        .from('catalog_pizza_size_flavors')
-        .select('size_id, flavor_id, recipe_variant_id')
-        .eq('tenant_id', ctx.tenantId)
-        .eq('product_id', product.id)
-        .eq('state', 'published');
+      let rows = options?.preloadedPizzaSizeFlavors;
+      if (!rows) {
+        const { data, error } = await this.db
+          .from('catalog_pizza_size_flavors')
+          .select('size_id, flavor_id, recipe_variant_id')
+          .eq('tenant_id', ctx.tenantId)
+          .eq('product_id', product.id)
+          .eq('state', 'published');
+        if (error) {
+          throw new BadRequestException('Falha ao carregar sabores da pizza.');
+        }
+        rows = data ?? [];
+      }
 
-      const rows = sfRows ?? [];
       if (rows.length === 0) {
         return {
           directCostCents: null,
@@ -473,19 +569,37 @@ export class PricingService {
         };
       }
 
-      // Se uma combinação específica de tamanho + sabores (1..4 partes) foi informada, calcula fração exata 1/k
+      // Se uma combinação específica de tamanho + sabores (1..4 partes) foi informada, valida tamanho e agrega frações antes de arredondar
       if (options?.pizzaSizeId && options.pizzaFlavorIds && options.pizzaFlavorIds.length > 0) {
         const k = options.pizzaFlavorIds.length;
+        const { data: sizeRow } = await this.db
+          .from('catalog_pizza_sizes')
+          .select('id, max_parts')
+          .eq('tenant_id', ctx.tenantId)
+          .eq('product_id', product.id)
+          .eq('id', options.pizzaSizeId)
+          .maybeSingle();
+        if (!sizeRow) {
+          throw new BadRequestException('Tamanho de pizza não pertence a este produto.');
+        }
+        if (k > Number(sizeRow.max_parts ?? 4)) {
+          throw new BadRequestException(`Quantidade de sabores (${k}) excede o limite do tamanho (${sizeRow.max_parts}).`);
+        }
+
         const fracLines: Array<{ ingredientId: string; quantityMilli: number }> = [];
         let missingFlavor = false;
         for (const fId of options.pizzaFlavorIds) {
           const match = rows.find((r: any) => String(r.size_id) === options.pizzaSizeId && String(r.flavor_id) === fId);
-          const recLines = match?.recipe_variant_id ? ctx.variantRecipes.get(String(match.recipe_variant_id)) : undefined;
+          if (!match) {
+            throw new BadRequestException('Sabor selecionado não está publicado para este tamanho da pizza.');
+          }
+          const recLines = match.recipe_variant_id ? ctx.variantRecipes.get(String(match.recipe_variant_id)) : undefined;
           if (!recLines || recLines.length === 0) {
             missingFlavor = true;
           } else {
             for (const rl of recLines) {
-              fracLines.push({ ingredientId: rl.ingredientId, quantityMilli: Math.round(rl.quantityMilli / k) });
+              // Preserva fração exata antes da agregação física em resolveIngredientLinesCost
+              fracLines.push({ ingredientId: rl.ingredientId, quantityMilli: rl.quantityMilli / k });
             }
           }
         }
@@ -495,12 +609,13 @@ export class PricingService {
           directCostCents: missingFlavor ? null : resolved.directCostCents,
           costCoverage: missingFlavor ? (resolved.components.length > 0 ? 'partial' : 'unavailable') : resolved.costCoverage,
           missingRecipe: missingFlavor && resolved.components.length === 0,
-          configurableWarning: `Simulação específica para pizza ${k > 1 ? `fracionada (${k} sabores)` : 'inteira'}; outras combinações de sabores possuem custos diferentes.`,
+          configurableWarning: `Simulação específica para pizza ${k > 1 ? `fracionada (${k} sabores)` : 'inteira'}; outras combinações possuem custos diferentes.`,
           costRangeCents: null,
         };
       }
 
-      // Sem combinação específica: calcula faixa representativa entre os sabores da variante/tamanho sem explosão combinatória
+      // Sem combinação específica: calcula faixa representativa; se houver múltiplos tamanhos, não declara limite exato da variante
+      const distinctSizes = new Set(rows.map((r: any) => String(r.size_id)));
       const flavorCosts: number[] = [];
       let anyMissing = false;
       for (const r of rows) {
@@ -529,6 +644,7 @@ export class PricingService {
 
       const minCents = Math.min(...flavorCosts);
       const maxCents = Math.max(...flavorCosts);
+      const exactBounds = !anyMissing && distinctSizes.size <= 1;
       return {
         directCostCents: anyMissing ? null : maxCents,
         costCoverage: anyMissing ? 'partial' : 'complete',
@@ -536,52 +652,169 @@ export class PricingService {
         hasPackagingInRecipe: false,
         referenceMode: mode,
         referenceDate: null,
-        referenceSourceLabel: 'Faixa entre sabores publicados (pior caso conservador)',
+        referenceSourceLabel: 'Faixa representativa entre sabores publicados (cenário conservador)',
         components: [],
         configurableWarning:
-          'Pizza configurável: uma única margem não representa todas as frações/sabores; use o simulador para a combinação exata.',
-        costRangeCents: { minCents, maxCents, exactBounds: !anyMissing },
+          'Pizza configurável: uma única margem não representa todas as frações, tamanhos e sabores; use o simulador para a combinação exata.',
+        costRangeCents: { minCents, maxCents, exactBounds },
       };
     }
 
-    return this.costEngine.resolveSimpleVariantCost(
+    // Produto simples: valida pertencimento de complementos, regra de gratuidade e grupos obrigatórios quando solicitado
+    let modifierExtraPriceCents = 0;
+    let missingRequiredModifier = false;
+    const selectedOptIds = options?.selectedModifierOptionIds ?? [];
+    if (options?.enforceModifierValidation) {
+      const { data: prodModLinks, error: linkErr } = await this.db
+        .from('catalog_product_groups')
+        .select('group_id')
+        .eq('tenant_id', ctx.tenantId)
+        .eq('product_id', product.id);
+      if (linkErr) {
+        throw new BadRequestException('Falha ao validar grupos de complementos do produto.');
+      }
+
+      const groupIds = Array.from(new Set((prodModLinks ?? []).map((l: any) => String(l.group_id))));
+      const allowedOptionInfo = new Map<string, { groupId: string; priceCents: number }>();
+      const groupList: Array<{ id: string; minSelect: number; maxSelect: number | null; freeLimit: number }> = [];
+
+      if (groupIds.length > 0) {
+        const [groupsRes, optionsRes] = await Promise.all([
+          this.db
+            .from('catalog_modifier_groups')
+            .select('id, min_quantity, max_quantity, free_quantity, active')
+            .eq('tenant_id', ctx.tenantId)
+            .in('id', groupIds),
+          this.db
+            .from('catalog_modifier_options')
+            .select('id, group_id, price_cents, active')
+            .eq('tenant_id', ctx.tenantId)
+            .in('group_id', groupIds),
+        ]);
+        if (groupsRes.error || optionsRes.error) {
+          throw new BadRequestException('Falha ao validar opções de complementos do produto.');
+        }
+
+        const activeGroupIds = new Set<string>();
+        for (const grp of groupsRes.data ?? []) {
+          if (grp.active === false) continue;
+          const gid = String(grp.id);
+          activeGroupIds.add(gid);
+          groupList.push({
+            id: gid,
+            minSelect: Number(grp.min_quantity ?? 0),
+            maxSelect: grp.max_quantity !== null && grp.max_quantity !== undefined ? Number(grp.max_quantity) : null,
+            freeLimit: Math.max(0, Number(grp.free_quantity ?? 0)),
+          });
+        }
+        for (const opt of optionsRes.data ?? []) {
+          if (opt.active === false) continue;
+          const gid = String(opt.group_id);
+          if (!activeGroupIds.has(gid)) continue;
+          allowedOptionInfo.set(String(opt.id), {
+            groupId: gid,
+            priceCents: Math.max(0, Number(opt.price_cents ?? 0)),
+          });
+        }
+      }
+
+      const selectedByGroup = new Map<string, number[]>();
+      for (const optId of selectedOptIds) {
+        const info = allowedOptionInfo.get(optId);
+        if (!info) {
+          throw new BadRequestException('Complemento selecionado não pertence a este produto ou está inativo.');
+        }
+        const prices = selectedByGroup.get(info.groupId) ?? [];
+        prices.push(info.priceCents);
+        selectedByGroup.set(info.groupId, prices);
+      }
+
+      for (const grp of groupList) {
+        const picked = selectedByGroup.get(grp.id) ?? [];
+        if (picked.length < grp.minSelect) {
+          missingRequiredModifier = true;
+        }
+        if (grp.maxSelect !== null && picked.length > grp.maxSelect) {
+          throw new BadRequestException('Quantidade de complementos selecionados excede o máximo permitido no grupo.');
+        }
+        // Regra determinística de gratuidade (primeiras freeLimit unidades gratuitas, ordenadas por menor preço ou ordem de seleção)
+        const paid = picked.slice(grp.freeLimit);
+        modifierExtraPriceCents += paid.reduce((s, c) => s + c, 0);
+      }
+    }
+
+    const baseRes = this.costEngine.resolveSimpleVariantCost(
       ctx,
       variantId ?? '',
-      options?.selectedModifierOptionIds ?? [],
+      selectedOptIds,
       mode,
       options?.manualDirectCostCents,
     );
+    if (missingRequiredModifier && mode !== 'manual_simulation') {
+      return {
+        ...baseRes,
+        directCostCents: null,
+        costCoverage: baseRes.components.length > 0 ? 'partial' : 'unavailable',
+        configurableWarning:
+          'Produto possui grupo de complementos obrigatório sem seleção: escolha os complementos obrigatórios no simulador.',
+        modifierExtraPriceCents,
+      };
+    }
+    return { ...baseRes, modifierExtraPriceCents };
   }
 
   async getCatalogProfitability(tenantId: string, storeId: string, query: ListPricingCatalogQuery) {
-    const [ctx, profile, prodRes, storeVarRes, settingsRes, alertSettingsRes] = await Promise.all([
+    const [ctx, profile, prodRows, storeVarRows, settingsRows, comboGroupRows, pizzaSfRows] = await Promise.all([
       this.costEngine.loadStoreCostContext(tenantId, storeId),
       this.resolveChannelProfile(tenantId, storeId, query.channel, query.channelProfileId),
-      this.db
-        .from('catalog_products')
-        .select('id, name, status, product_kind, category_id, catalog_categories(name), catalog_variants(id, name, price_cents, active, updated_at)')
-        .eq('tenant_id', tenantId)
-        .order('name', { ascending: true }),
-      this.db
-        .from('catalog_store_variants')
-        .select('variant_id, available, price_override_cents')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId),
-      this.db
-        .from('pricing_product_settings')
-        .select('*')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId),
-      this.db
-        .from('store_operational_alert_settings')
-        .select('margin_alerts_enabled, margin_alert_tolerance_bps')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .maybeSingle(),
+      this.fetchAllPages<any>('produtos do catálogo', (from, to) =>
+        this.db
+          .from('catalog_products')
+          .select('id, name, status, product_kind, category_id, catalog_categories(name), catalog_variants(id, name, price_cents, active, updated_at)')
+          .eq('tenant_id', tenantId)
+          .order('name', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('variantes da loja', (from, to) =>
+        this.db
+          .from('catalog_store_variants')
+          .select('variant_id, available, price_override_cents')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .order('variant_id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('configurações de precificação por produto', (from, to) =>
+        this.db
+          .from('pricing_product_settings')
+          .select('*')
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('grupos de combos', (from, to) =>
+        this.db
+          .from('catalog_combo_groups')
+          .select('id, combo_product_id, kind, min_quantity, max_quantity, catalog_combo_group_items(component_variant_id, quantity, is_default)')
+          .eq('tenant_id', tenantId)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('sabores de pizzas publicados', (from, to) =>
+        this.db
+          .from('catalog_pizza_size_flavors')
+          .select('product_id, size_id, flavor_id, recipe_variant_id')
+          .eq('tenant_id', tenantId)
+          .eq('state', 'published')
+          .order('product_id', { ascending: true })
+          .range(from, to),
+      ),
     ]);
 
     const storeVarMap = new Map<string, { available: boolean; priceOverrideCents: number | null }>();
-    for (const sv of storeVarRes.data ?? []) {
+    for (const sv of storeVarRows) {
       storeVarMap.set(String(sv.variant_id), {
         available: sv.available !== false,
         priceOverrideCents:
@@ -591,15 +824,33 @@ export class PricingService {
       });
     }
 
-    const settingsMap = new Map<string, Record<string, any>>();
-    for (const st of settingsRes.data ?? []) {
-      settingsMap.set(`${st.product_id}:${st.variant_id ?? 'all'}`, st);
+    const comboGroupsByProduct = new Map<string, Array<any>>();
+    for (const g of comboGroupRows) {
+      const pid = String(g.combo_product_id);
+      const list = comboGroupsByProduct.get(pid) ?? [];
+      list.push(g);
+      comboGroupsByProduct.set(pid, list);
+    }
+
+    const pizzaSfByProduct = new Map<string, Array<any>>();
+    for (const sf of pizzaSfRows) {
+      const pid = String(sf.product_id);
+      const list = pizzaSfByProduct.get(pid) ?? [];
+      list.push(sf);
+      pizzaSfByProduct.set(pid, list);
+    }
+
+    const settingsByProduct = new Map<string, Array<Record<string, any>>>();
+    for (const st of settingsRows) {
+      const pid = String(st.product_id);
+      const list = settingsByProduct.get(pid) ?? [];
+      list.push(st);
+      settingsByProduct.set(pid, list);
     }
 
     const rates = profileToRateSpec(profile);
     const search = query.search?.trim().toLowerCase() ?? '';
     const isExternalChannel = query.channel === 'ifood' || query.channel === '99food';
-    const marginAlertsEnabled = alertSettingsRes.data?.margin_alerts_enabled === true;
 
     const allRows: Array<Record<string, any>> = [];
     const statusCounts: Record<PricingCatalogStatus, number> = {
@@ -613,7 +864,7 @@ export class PricingService {
       archived: 0,
     };
 
-    for (const prod of prodRes.data ?? []) {
+    for (const prod of prodRows) {
       if (!query.includeArchived && prod.status === 'archived') continue;
       if (query.categoryId && String(prod.category_id ?? '') !== query.categoryId) continue;
 
@@ -633,7 +884,7 @@ export class PricingService {
               ? Number(v.price_cents)
               : null;
 
-        // Para canais externos sem sincronização de preço externo, sinaliza explicitamente quando não há preço externo informado
+        // Para canais externos sem sincronização de preço externo, não presume que o preço local é o preço praticado
         const currentPriceCents = isExternalChannel ? null : baseLocalPriceCents;
         const priceScope = sv?.priceOverrideCents !== null && sv?.priceOverrideCents !== undefined ? 'store_override' : 'tenant_global';
 
@@ -642,10 +893,18 @@ export class PricingService {
           { id: String(prod.id), product_kind: String(prod.product_kind ?? 'simple'), name: String(prod.name) },
           v.id ? String(v.id) : null,
           query.costReferenceMode,
+          {
+            preloadedComboGroups: comboGroupsByProduct.get(String(prod.id)),
+            preloadedPizzaSizeFlavors: pizzaSfByProduct.get(String(prod.id)),
+            preloadedStoreVariants: storeVarMap,
+          },
         );
 
-        const pSettings =
-          settingsMap.get(`${prod.id}:${v.id ?? 'all'}`) ?? settingsMap.get(`${prod.id}:all`) ?? null;
+        const pSettings = this.pickProductSettings(
+          settingsByProduct.get(String(prod.id)) ?? [],
+          String(prod.id),
+          v.id ? String(v.id) : null,
+        );
         const extraPackaging = pSettings?.packaging_already_in_recipe ? 0 : Number(pSettings?.extra_packaging_cents ?? 0);
         const estimatedLossBps = pSettings?.loss_already_in_yield ? 0 : Number(pSettings?.estimated_loss_bps ?? 0);
         const otherVarUnit = Number(pSettings?.other_variable_unit_cents ?? 0);
@@ -659,7 +918,7 @@ export class PricingService {
           costCoverage: cost.costCoverage,
           extraVariableUnitCents: extraPackaging + otherVarUnit,
           estimatedLossBps,
-          currentPriceCents: isExternalChannel ? baseLocalPriceCents : currentPriceCents,
+          currentPriceCents: isExternalChannel ? null : currentPriceCents,
           rates,
           targetMarginBpsOverride: targetOverrideBps,
           isSingleItemOrderScenario: true,
@@ -672,15 +931,15 @@ export class PricingService {
           status = 'missing_recipe';
         } else if (cost.costCoverage !== 'complete') {
           status = 'incomplete_cost';
-        } else if (!profile || calc.errorCode === 'incomplete_profile') {
+        } else if (!profile || calc.errorCode === 'incomplete_profile' || !calc.valid) {
           status = 'incomplete_profile';
         } else if (isExternalChannel) {
           status = 'external_price_unavailable';
-        } else if (calc.currentEvaluation && calc.currentEvaluation.contributionCents < 0) {
+        } else if (!calc.currentEvaluation || calc.currentEvaluation.effectiveRevenueCents <= 0 || calc.targetMarginBps === null) {
+          status = 'incomplete_profile';
+        } else if (calc.currentEvaluation.contributionCents < 0) {
           status = 'negative_contribution';
         } else if (
-          calc.currentEvaluation &&
-          calc.targetMarginBps !== null &&
           calc.currentEvaluation.contributionMarginBps !== null &&
           calc.currentEvaluation.contributionMarginBps < calc.targetMarginBps
         ) {
@@ -690,32 +949,6 @@ export class PricingService {
         }
 
         statusCounts[status] += 1;
-
-        // Sincroniza alerta deduplicado de margem quando habilitado na loja (não-bloqueante)
-        if (marginAlertsEnabled && prod.status === 'active' && !isExternalChannel && v.id) {
-          const alertState =
-            status === 'negative_contribution'
-              ? 'negative_contribution'
-              : status === 'below_target'
-                ? 'below_target'
-                : 'ok';
-          if (alertState !== 'ok' || status === 'margin_ok') {
-            void this.db
-              .rpc('sync_pricing_margin_alert', {
-                p_tenant_id: tenantId,
-                p_store_id: storeId,
-                p_product_id: prod.id,
-                p_variant_id: v.id,
-                p_channel_key: query.channel,
-                p_product_name: fullName,
-                p_status: alertState,
-                p_margin_bps: calc.currentEvaluation?.contributionMarginBps ?? null,
-                p_target_bps: calc.targetMarginBps,
-                p_contribution_cents: calc.currentEvaluation?.contributionCents ?? null,
-              })
-              .then(() => undefined, () => undefined);
-          }
-        }
 
         if (query.status && status !== query.status) continue;
 
@@ -831,8 +1064,7 @@ export class PricingService {
         .select('*')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
-        .eq('product_id', input.productId)
-        .maybeSingle(),
+        .eq('product_id', input.productId),
     ]);
 
     if (!prodRes.data) {
@@ -843,15 +1075,9 @@ export class PricingService {
     const targetVariant = input.variantId
       ? variants.find((v: any) => String(v.id) === input.variantId)
       : variants[0];
-
-    const currentPriceCents =
-      input.simulatedPriceCents !== undefined && input.simulatedPriceCents !== null
-        ? input.simulatedPriceCents
-        : storeVarRes.data?.price_override_cents !== null && storeVarRes.data?.price_override_cents !== undefined
-          ? Number(storeVarRes.data.price_override_cents)
-          : targetVariant?.price_cents !== null && targetVariant?.price_cents !== undefined
-            ? Number(targetVariant.price_cents)
-            : null;
+    if (input.variantId && !targetVariant) {
+      throw new NotFoundException('Variante não pertence a este produto.');
+    }
 
     const cost = await this.resolveProductCostForEntity(
       ctx,
@@ -863,10 +1089,32 @@ export class PricingService {
         selectedModifierOptionIds: input.selectedModifierOptionIds,
         pizzaSizeId: input.pizzaSizeId,
         pizzaFlavorIds: input.pizzaFlavorIds,
+        enforceModifierValidation: true,
       },
     );
 
-    const pSettings = settingsRes.data;
+    const baseVariantPriceCents =
+      input.simulatedPriceCents !== undefined && input.simulatedPriceCents !== null
+        ? input.simulatedPriceCents
+        : storeVarRes.data?.price_override_cents !== null && storeVarRes.data?.price_override_cents !== undefined
+          ? Number(storeVarRes.data.price_override_cents)
+          : targetVariant?.price_cents !== null && targetVariant?.price_cents !== undefined
+            ? Number(targetVariant.price_cents)
+            : null;
+    const isUsingLocalPriceAsExternalHypothesis =
+      (input.channel === 'ifood' || input.channel === '99food') &&
+      (input.simulatedPriceCents === undefined || input.simulatedPriceCents === null) &&
+      baseVariantPriceCents !== null;
+    const currentPriceCents =
+      baseVariantPriceCents !== null
+        ? baseVariantPriceCents + (input.simulatedPriceCents == null ? (cost.modifierExtraPriceCents ?? 0) : 0)
+        : null;
+
+    const pSettings = this.pickProductSettings(
+      settingsRes.data ?? [],
+      input.productId,
+      targetVariant?.id ? String(targetVariant.id) : null,
+    );
     const extraPackaging = pSettings?.packaging_already_in_recipe ? 0 : Number(pSettings?.extra_packaging_cents ?? 0);
     const estimatedLossBps = pSettings?.loss_already_in_yield ? 0 : Number(pSettings?.estimated_loss_bps ?? 0);
     const otherVarUnit = Number(pSettings?.other_variable_unit_cents ?? 0);
@@ -886,7 +1134,11 @@ export class PricingService {
     });
 
     const isIncompleteOrHypothetical =
-      input.costReferenceMode === 'manual_simulation' || !calc.valid || cost.costCoverage !== 'complete';
+      input.costReferenceMode === 'manual_simulation' ||
+      isUsingLocalPriceAsExternalHypothesis ||
+      currentPriceCents === null ||
+      !calc.valid ||
+      cost.costCoverage !== 'complete';
 
     let simulationId: string | null = null;
     if (input.persistSimulation) {
@@ -931,29 +1183,49 @@ export class PricingService {
     actorId: string,
     input: PricingSimulateBasketInput,
   ) {
-    const [ctx, profile] = await Promise.all([
+    const productIds = Array.from(new Set(input.items.map((i) => i.productId)));
+    const [ctx, profile, prodsRes, storeVarsRes, settingsRes] = await Promise.all([
       this.costEngine.loadStoreCostContext(tenantId, storeId),
       this.resolveChannelProfile(tenantId, storeId, input.channel, input.channelProfileId),
+      this.db
+        .from('catalog_products')
+        .select('id, name, product_kind, catalog_variants(id, name, price_cents)')
+        .eq('tenant_id', tenantId)
+        .in('id', productIds),
+      this.db
+        .from('catalog_store_variants')
+        .select('variant_id, price_override_cents')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('product_id', productIds),
+      this.db
+        .from('pricing_product_settings')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('product_id', productIds),
     ]);
-
     const rates = profileToRateSpec(profile);
-    const productIds = Array.from(new Set(input.items.map((i) => i.productId)));
-    const { data: prods } = await this.db
-      .from('catalog_products')
-      .select('id, name, product_kind, catalog_variants(id, name, price_cents)')
-      .eq('tenant_id', tenantId)
-      .in('id', productIds);
-    const prodMap = new Map<string, any>((prods ?? []).map((p: any) => [String(p.id), p]));
+    const prodMap = new Map<string, any>((prodsRes.data ?? []).map((p: any) => [String(p.id), p]));
+    const storeOverrideMap = new Map<string, number>();
+    for (const sv of storeVarsRes.data ?? []) {
+      if (sv.price_override_cents !== null && sv.price_override_cents !== undefined) {
+        storeOverrideMap.set(String(sv.variant_id), Number(sv.price_override_cents));
+      }
+    }
+    const allSettings = (settingsRes.data ?? []) as Array<Record<string, any>>;
 
     const lineDrafts: Array<{
       productId: string;
       productName: string;
       variantId: string | null;
       quantity: number;
-      unitPriceCents: number;
+      unitPriceCents: number | null;
       grossLineCents: number;
       directCostUnitCents: number | null;
+      extraVarUnitCents: number;
       costCoverage: 'complete' | 'partial' | 'unavailable';
+      isManual: boolean;
     }> = [];
 
     for (const item of input.items) {
@@ -963,10 +1235,9 @@ export class PricingService {
       }
       const variants = Array.isArray(prod.catalog_variants) ? prod.catalog_variants : [];
       const v = item.variantId ? variants.find((x: any) => String(x.id) === item.variantId) : variants[0];
-      const unitPriceCents =
-        item.unitPriceCents !== undefined && item.unitPriceCents !== null
-          ? item.unitPriceCents
-          : Number(v?.price_cents ?? 0);
+      if (item.variantId && !v) {
+        throw new NotFoundException(`Variante ${item.variantId} não pertence ao produto ${prod.name}.`);
+      }
 
       const cost = await this.resolveProductCostForEntity(
         ctx,
@@ -976,8 +1247,30 @@ export class PricingService {
         {
           manualDirectCostCents: item.manualDirectCostCents,
           selectedModifierOptionIds: item.selectedModifierOptionIds,
+          enforceModifierValidation: true,
         },
       );
+
+      const overridePrice = v?.id ? storeOverrideMap.get(String(v.id)) : undefined;
+      const basePrice =
+        item.unitPriceCents !== undefined && item.unitPriceCents !== null
+          ? item.unitPriceCents
+          : overridePrice !== undefined
+            ? overridePrice
+            : v?.price_cents !== null && v?.price_cents !== undefined
+              ? Number(v.price_cents)
+              : null;
+      const unitPriceCents =
+        basePrice !== null
+          ? basePrice + (item.unitPriceCents == null ? (cost.modifierExtraPriceCents ?? 0) : 0)
+          : null;
+
+      const pSet = this.pickProductSettings(allSettings, String(prod.id), v?.id ? String(v.id) : null);
+      const extraPack = pSet?.packaging_already_in_recipe ? 0 : Number(pSet?.extra_packaging_cents ?? 0);
+      const estLossBps = pSet?.loss_already_in_yield ? 0 : Number(pSet?.estimated_loss_bps ?? 0);
+      const otherUnit = Number(pSet?.other_variable_unit_cents ?? 0);
+      const lossUnitCents =
+        cost.directCostCents !== null ? Math.round((cost.directCostCents * estLossBps) / 10000) : 0;
 
       lineDrafts.push({
         productId: String(prod.id),
@@ -985,9 +1278,11 @@ export class PricingService {
         variantId: v?.id ? String(v.id) : null,
         quantity: item.quantity,
         unitPriceCents,
-        grossLineCents: unitPriceCents * item.quantity,
+        grossLineCents: (unitPriceCents ?? 0) * item.quantity,
         directCostUnitCents: cost.directCostCents,
+        extraVarUnitCents: extraPack + otherUnit + lossUnitCents,
         costCoverage: cost.costCoverage,
+        isManual: input.costReferenceMode === 'manual_simulation' || item.manualDirectCostCents != null,
       });
     }
 
@@ -1002,17 +1297,26 @@ export class PricingService {
       totalSharedFixedCents,
     );
 
+    const anyPriceMissing = lineDrafts.some((l) => l.unitPriceCents === null);
     const totalBasketPriceCents = lineDrafts.reduce((s, l) => s + l.grossLineCents, 0);
-    const allComplete = lineDrafts.every((l) => l.costCoverage === 'complete' && l.directCostUnitCents !== null);
+    const allComplete =
+      !anyPriceMissing && lineDrafts.every((l) => l.costCoverage === 'complete' && l.directCostUnitCents !== null);
     const totalDirectCostCents = allComplete
       ? lineDrafts.reduce((s, l) => s + (l.directCostUnitCents ?? 0) * l.quantity, 0)
       : null;
+    const totalExtraVariableBasketCents = lineDrafts.reduce((s, l) => s + l.extraVarUnitCents * l.quantity, 0);
+    const isHypotheticalBasket =
+      lineDrafts.some((l) => l.isManual) ||
+      anyPriceMissing ||
+      input.channel === 'ifood' ||
+      input.channel === '99food';
 
     const basketPricing = calculateSmartPricing({
       directCostCents: totalDirectCostCents,
       costCoverage: allComplete ? 'complete' : 'partial',
+      extraVariableUnitCents: totalExtraVariableBasketCents,
       customerDeliveryFeeCents: input.customerDeliveryFeeCents,
-      currentPriceCents: totalBasketPriceCents,
+      currentPriceCents: anyPriceMissing ? null : totalBasketPriceCents,
       rates,
       isSingleItemOrderScenario: false,
     });
@@ -1036,7 +1340,7 @@ export class PricingService {
           channel_profile_revision: profile?.revision ?? null,
           channel_profile_snapshot: profile ?? { missing: true, channel: input.channel },
           cost_reference_mode: input.costReferenceMode,
-          is_incomplete_or_hypothetical: !allComplete || !basketPricing.valid,
+          is_incomplete_or_hypothetical: isHypotheticalBasket || !allComplete || !basketPricing.valid,
           input_snapshot: input,
           result_snapshot: { totalSharedFixedCents, lines, basketPricing },
           created_by: actorId,
@@ -1054,6 +1358,7 @@ export class PricingService {
       totalSharedFixedCents,
       totalDirectCostCents,
       allComplete,
+      isIncompleteOrHypothetical: isHypotheticalBasket,
       lines,
       basketPricing,
     };
@@ -1089,8 +1394,7 @@ export class PricingService {
         .select('*')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
-        .eq('product_id', productId)
-        .maybeSingle(),
+        .eq('product_id', productId),
     ]);
 
     if (!prodRes.data) {
@@ -1099,6 +1403,9 @@ export class PricingService {
 
     const variants = Array.isArray(prodRes.data.catalog_variants) ? prodRes.data.catalog_variants : [];
     const targetVar = variantId ? variants.find((v: any) => String(v.id) === variantId) : variants[0];
+    if (variantId && !targetVar) {
+      throw new NotFoundException('Variante não pertence a este produto.');
+    }
     const localPriceCents =
       storeVarRes.data?.price_override_cents !== null && storeVarRes.data?.price_override_cents !== undefined
         ? Number(storeVarRes.data.price_override_cents)
@@ -1113,7 +1420,11 @@ export class PricingService {
       costReferenceMode,
     );
 
-    const pSettings = settingsRes.data;
+    const pSettings = this.pickProductSettings(
+      settingsRes.data ?? [],
+      productId,
+      targetVar?.id ? String(targetVar.id) : null,
+    );
     const extraVar =
       (pSettings?.packaging_already_in_recipe ? 0 : Number(pSettings?.extra_packaging_cents ?? 0)) +
       Number(pSettings?.other_variable_unit_cents ?? 0);
@@ -1176,118 +1487,55 @@ export class PricingService {
       }
     }
 
-    const { data: variant, error: varErr } = await this.db
-      .from('catalog_variants')
-      .select('id, product_id, price_cents, updated_at, catalog_products!inner(id, product_kind, status)')
-      .eq('tenant_id', tenantId)
-      .eq('product_id', input.productId)
-      .eq('id', input.variantId)
-      .maybeSingle();
+    const { data, error } = await this.db.rpc('apply_catalog_price', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_actor_id: actorId,
+      p_payload: input,
+    });
 
-    if (varErr || !variant) {
-      throw new NotFoundException('Variante não encontrada no catálogo.');
-    }
-
-    const prod = Array.isArray(variant.catalog_products) ? variant.catalog_products[0] : variant.catalog_products;
-    if (prod?.product_kind === 'pizza') {
-      throw new BadRequestException(
-        'Pizzas fracionadas possuem matriz de preços por tamanho × sabor. Aplique os preços diretamente no editor de pizzas.',
-      );
-    }
-
-    if (input.expectedVariantUpdatedAt && String(variant.updated_at) !== input.expectedVariantUpdatedAt) {
-      throw new ConflictException(
-        'Esta variante foi alterada por outra sessão após a simulação. Recarregue antes de aplicar o preço.',
-      );
-    }
-
-    const { data: existingStoreVar } = await this.db
-      .from('catalog_store_variants')
-      .select('available, price_override_cents')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('variant_id', input.variantId)
-      .maybeSingle();
-
-    const currentEffectivePrice =
-      input.scope === 'store_override'
-        ? (existingStoreVar?.price_override_cents ?? variant.price_cents)
-        : variant.price_cents;
-
-    if (Number(currentEffectivePrice) !== input.expectedCurrentPriceCents) {
-      throw new ConflictException(
-        'O preço atual divergente indica alteração concorrente. Atualize a tela e simule novamente antes de aplicar.',
-      );
-    }
-
-    let affectedStoreCount = 1;
-
-    if (input.scope === 'store_override') {
-      const { error: upErr } = await this.db
-        .from('catalog_store_variants')
-        .upsert(
-          {
-            tenant_id: tenantId,
-            store_id: storeId,
-            product_id: input.productId,
-            variant_id: input.variantId,
-            available: existingStoreVar?.available ?? true,
-            price_override_cents: input.newPriceCents,
-          },
-          { onConflict: 'tenant_id,store_id,variant_id' },
+    if (error) {
+      const msg = String(error.message ?? '');
+      if (msg.includes('pricing_external_channel_blocked')) {
+        throw new BadRequestException(
+          'Atualização automática de preços em marketplaces (iFood/99Food) não é suportada.',
         );
-      if (upErr) {
-        throw new BadRequestException('Não foi possível aplicar o preço específico desta loja.');
       }
-    } else {
-      const { count } = await this.db
-        .from('stores')
-        .select('id', { count: 'exact', head: true })
-        .eq('tenant_id', tenantId)
-        .neq('status', 'archived');
-      affectedStoreCount = Math.max(1, Number(count ?? 1));
-
-      const { data: updated, error: upErr } = await this.db
-        .from('catalog_variants')
-        .update({ price_cents: input.newPriceCents, updated_at: new Date().toISOString() })
-        .eq('tenant_id', tenantId)
-        .eq('id', input.variantId)
-        .eq('price_cents', input.expectedCurrentPriceCents)
-        .select('id')
-        .maybeSingle();
-
-      if (upErr || !updated) {
-        throw new ConflictException('Conflito de concorrência ao atualizar o preço global da variante.');
+      if (msg.includes('pricing_global_confirmation_required')) {
+        throw new BadRequestException(
+          'Confirme explicitamente que deseja alterar o preço global compartilhado entre todas as lojas.',
+        );
       }
+      if (msg.includes('pricing_pizza_requires_matrix')) {
+        throw new BadRequestException(
+          'Pizzas fracionadas possuem matriz de preços por tamanho × sabor. Aplique os preços no editor de pizzas.',
+        );
+      }
+      if (msg.includes('pricing_variant_archived_or_inactive')) {
+        throw new BadRequestException('Não é possível aplicar preço em produto ou variante arquivada/inativa.');
+      }
+      if (msg.includes('pricing_variant_not_found') || msg.includes('pricing_store_not_found')) {
+        throw new NotFoundException('Variante ou loja não encontrada.');
+      }
+      if (msg.includes('pricing_simulation_not_found') || msg.includes('pricing_simulation_context_mismatch')) {
+        throw new BadRequestException('Simulação referenciada é incompatível com este produto, variante, canal ou loja.');
+      }
+      if (msg.includes('pricing_variant_stale_version') || msg.includes('pricing_price_stale_conflict')) {
+        throw new ConflictException(
+          'O preço ou versão da variante foi alterado concorrentemente. Recarregue e simule novamente antes de aplicar.',
+        );
+      }
+      throw new BadRequestException('Não foi possível aplicar o preço no catálogo.');
     }
 
-    const { data: audit } = await this.db
-      .from('pricing_price_applications')
-      .insert({
-        tenant_id: tenantId,
-        store_id: storeId,
-        product_id: input.productId,
-        variant_id: input.variantId,
-        price_scope: input.scope,
-        channel: input.channel,
-        previous_price_cents: Number(currentEffectivePrice),
-        applied_price_cents: input.newPriceCents,
-        affected_store_count: affectedStoreCount,
-        simulation_id: input.simulationId ?? null,
-        reason: input.reason?.trim() || null,
-        actor_user_id: actorId,
-      })
-      .select('id, created_at')
-      .single();
-
-    return {
-      applicationId: audit?.id ?? null,
-      productId: input.productId,
-      variantId: input.variantId,
-      scope: input.scope,
-      previousPriceCents: Number(currentEffectivePrice),
-      appliedPriceCents: input.newPriceCents,
-      affectedStoreCount,
+    return data as {
+      applicationId: string;
+      productId: string;
+      variantId: string;
+      scope: 'store_override' | 'tenant_global';
+      previousPriceCents: number;
+      appliedPriceCents: number;
+      affectedStoreCount: number;
     };
   }
 

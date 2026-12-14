@@ -119,50 +119,78 @@ test('PricingCostEngineService never treats unknown cost as zero, while preservi
   assert.equal(missing.directCostCents, null);
 });
 
-test('PricingService.applyCatalogPrice blocks marketplace channels (iFood/99Food) and protects tenant-global scope', async () => {
-  const insertedAudit: any[] = [];
-  let updatedStoreVariant: any = null;
+test('PricingCostEngineService gives identical cost for 0.1 kg vs 100 g and 0.1 l vs 100 ml, and respects referenceUnit on replacement', () => {
+  const engine = new PricingCostEngineService({ getAdminClient: () => ({}) } as any);
+  const ctx = makeContext({
+    ingredientsById: new Map([
+      ['ing-acai', { id: 'ing-acai', name: 'Açaí', unit: 'kg', itemKind: 'raw', active: true }],
+      ['ing-milk', { id: 'ing-milk', name: 'Leite', unit: 'l', itemKind: 'raw', active: true }],
+    ]),
+    balancesByIngredient: new Map([
+      // Açaí: 10 kg = 10_000_000 milli-base por R$ 200,00 = R$ 20,00/kg
+      ['ing-acai', { currentQtyMilli: 10_000_000, knownCostQtyMilli: 10_000_000, knownValueCents: 20_000, valuationUpdatedAt: '2026-12-14T10:00:00Z' }],
+      // Leite: 10 l = 10_000_000 milli-base por R$ 50,00 = R$ 5,00/l
+      ['ing-milk', { currentQtyMilli: 10_000_000, knownCostQtyMilli: 10_000_000, knownValueCents: 5_000, valuationUpdatedAt: '2026-12-14T10:00:00Z' }],
+    ]),
+    latestPurchaseByIngredient: new Map([
+      // Compra antiga registrada em 'g' (R$ 0,03/g = R$ 30/kg) quando unit atual é kg
+      ['ing-acai', { unitCostCents: 3, referenceUnit: 'g', purchaseDate: '2026-12-13' }],
+      // Compra incompatível ('unit' para insumo 'l') deve ser ignorada e cair no fallback do saldo
+      ['ing-milk', { unitCostCents: 9999, referenceUnit: 'unit', purchaseDate: '2026-12-13' }],
+    ]),
+    variantRecipes: new Map([
+      // 0,1 kg = 100_000 milli-base; 100 g = 100_000 milli-base => exatamente R$ 2,00
+      ['var-kg', [{ ingredientId: 'ing-acai', quantityMilli: 100_000 }]],
+      ['var-g', [{ ingredientId: 'ing-acai', quantityMilli: 100_000 }]],
+      // 0,1 l = 100 ml = 100_000 milli-base => R$ 0,50 (50 cents)
+      ['var-ml', [{ ingredientId: 'ing-milk', quantityMilli: 100_000 }]],
+    ]),
+  });
 
-  const from = (table: string) => {
-    const filters: Record<string, any> = {};
-    const q: any = {
-      select: () => q,
-      eq: (k: string, v: any) => {
-        filters[k] = v;
-        return q;
-      },
-      maybeSingle: async () => {
-        if (table === 'catalog_products') {
-          return { data: { id: 'p1', name: 'X-Burger', product_type: 'simple', active: true }, error: null };
-        }
-        if (table === 'catalog_variants') {
+  const kgRes = engine.resolveSimpleVariantCost(ctx, 'var-kg', [], 'store_average_cost');
+  const gRes = engine.resolveSimpleVariantCost(ctx, 'var-g', [], 'store_average_cost');
+  assert.equal(kgRes.directCostCents, 200);
+  assert.equal(gRes.directCostCents, 200);
+
+  const mlRes = engine.resolveSimpleVariantCost(ctx, 'var-ml', [], 'store_average_cost');
+  assert.equal(mlRes.directCostCents, 50);
+
+  // Reposição usando referenceUnit='g' (3 cents/g * 100g = 300 cents)
+  const repAcai = engine.resolveSimpleVariantCost(ctx, 'var-kg', [], 'latest_purchase_replacement');
+  assert.equal(repAcai.directCostCents, 300);
+
+  // Reposição com referenceUnit incompatível ('unit' vs 'l') cai no fallback de custo médio (50 cents)
+  const repMilk = engine.resolveSimpleVariantCost(ctx, 'var-ml', [], 'latest_purchase_replacement');
+  assert.equal(repMilk.directCostCents, 50);
+});
+
+test('PricingService.applyCatalogPrice blocks marketplace channels (iFood/99Food) and protects tenant-global scope', async () => {
+  const rpcCalls: any[] = [];
+  const supabaseMock = {
+    getAdminClient: () => ({
+      rpc: async (fn: string, args: any) => {
+        rpcCalls.push({ fn, args });
+        if (fn === 'apply_catalog_price') {
+          if (args.p_payload.expectedCurrentPriceCents !== 2700) {
+            return { data: null, error: { message: 'pricing_price_stale_conflict' } };
+          }
           return {
-            data: { id: 'v1', name: 'Padrao', price_cents: 2500, updated_at: '2026-12-14T10:00:00Z' },
+            data: {
+              applicationId: 'audit-1',
+              productId: args.p_payload.productId,
+              variantId: args.p_payload.variantId,
+              scope: args.p_payload.scope,
+              previousPriceCents: 2700,
+              appliedPriceCents: args.p_payload.newPriceCents,
+              affectedStoreCount: 1,
+            },
             error: null,
           };
         }
-        if (table === 'catalog_store_variants') {
-          return { data: { price_override_cents: 2700 }, error: null };
-        }
         return { data: null, error: null };
       },
-      upsert: (payload: any) => {
-        if (table === 'catalog_store_variants') updatedStoreVariant = payload;
-        return Promise.resolve({ data: payload, error: null });
-      },
-      insert: (payload: any) => {
-        insertedAudit.push({ table, payload });
-        return {
-          select: () => ({
-            single: async () => ({ data: { id: 'audit-1', ...payload }, error: null }),
-          }),
-        };
-      },
-    };
-    return q;
-  };
-
-  const supabaseMock = { getAdminClient: () => ({ from, rpc: async () => ({ data: null, error: null }) }) } as any;
+    }),
+  } as any;
   const costEngineMock = {} as any;
   const service = new PricingService(supabaseMock, costEngineMock);
 
@@ -226,7 +254,7 @@ test('PricingService.applyCatalogPrice blocks marketplace channels (iFood/99Food
     ConflictException,
   );
 
-  // 5. Aplicacao voluntaria valida em escopo store_override persiste override + auditoria imutavel
+  // 5. Aplicacao voluntaria valida em escopo store_override delega para RPC transacional
   const applied = await service.applyCatalogPrice('t1', 's1', 'u1', 'manager', {
     productId: 'p1',
     variantId: 'v1',
@@ -240,10 +268,7 @@ test('PricingService.applyCatalogPrice blocks marketplace channels (iFood/99Food
   assert.equal(applied.previousPriceCents, 2700);
   assert.equal(applied.appliedPriceCents, 2990);
   assert.equal(applied.scope, 'store_override');
-  assert.equal(updatedStoreVariant?.price_override_cents, 2990);
-  assert.equal(insertedAudit.length, 1);
-  assert.equal(insertedAudit[0].table, 'pricing_price_applications');
-  assert.equal(insertedAudit[0].payload.applied_price_cents, 2990);
+  assert.equal(rpcCalls.some((c) => c.fn === 'apply_catalog_price'), true);
 });
 
 test('OrderProjectionAndProfitabilityService preserves coherent covered revenue denominator in RPC output', async () => {

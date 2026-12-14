@@ -434,6 +434,7 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
 
   const directCostCents = Math.max(0, Math.round(input.directCostCents));
   const lossBps = Math.max(0, Math.min(9000, Math.round(input.estimatedLossBps ?? 0)));
+  // Nota: estimatedLossBps representa acréscimo estimado sobre o custo direto (não equivale à perda percentual de rendimento).
   const lossCostCents = Number(roundDivBigInt(BigInt(directCostCents) * BigInt(lossBps), BPS_SCALE));
   const extraVariableUnitCents = Math.max(0, Math.round(input.extraVariableUnitCents ?? 0));
   const customerDeliveryFeeCents = Math.max(0, Math.round(input.customerDeliveryFeeCents ?? 0));
@@ -503,7 +504,69 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
     };
   }
 
-  const breakEvenPriceCents = Number(ceilDivBigInt(fixedAndDirectNumerator * RATE_PRECISION, breakEvenDenScaled));
+  const MAX_SAFE_PRICE_CENTS = 100_000_000;
+  const rawBreakEvenBig = ceilDivBigInt(fixedAndDirectNumerator * RATE_PRECISION, breakEvenDenScaled);
+  if (rawBreakEvenBig > BigInt(MAX_SAFE_PRICE_CENTS)) {
+    return {
+      valid: false,
+      errorCode: 'invalid_denominator',
+      missingProfileFields: [],
+      isSingleItemOrderScenario,
+      effectiveRateBpsOnGross,
+      breakEvenPriceCents: null,
+      suggestedPriceRawCents: null,
+      suggestedPriceCents: null,
+      targetMarginBps,
+      currentEvaluation:
+        input.currentPriceCents !== null
+          ? evaluatePriceExact({
+              priceCents: input.currentPriceCents,
+              directCostCents,
+              lossCostCents,
+              extraVariableUnitCents,
+              customerDeliveryFeeCents,
+              fixedOrderCostsCents,
+              rates: input.rates,
+              optionalFixedAllocationCents,
+            })
+          : null,
+      suggestedEvaluation: null,
+      priceDifferenceCents: null,
+    };
+  }
+
+  let breakEvenPriceCents = Number(rawBreakEvenBig);
+  // Avaliação monetária exata após arredondamento independente das taxas: garante contribuição >= 0
+  for (let step = 0; step < 1000; step += 1) {
+    const evalBe = evaluatePriceExact({
+      priceCents: breakEvenPriceCents,
+      directCostCents,
+      lossCostCents,
+      extraVariableUnitCents,
+      customerDeliveryFeeCents,
+      fixedOrderCostsCents,
+      rates: input.rates,
+      optionalFixedAllocationCents,
+    });
+    if (evalBe.contributionCents >= 0) break;
+    breakEvenPriceCents += 1;
+    if (breakEvenPriceCents > MAX_SAFE_PRICE_CENTS) {
+      return {
+        valid: false,
+        errorCode: 'invalid_denominator',
+        missingProfileFields: [],
+        isSingleItemOrderScenario,
+        effectiveRateBpsOnGross,
+        breakEvenPriceCents: null,
+        suggestedPriceRawCents: null,
+        suggestedPriceCents: null,
+        targetMarginBps,
+        currentEvaluation: null,
+        suggestedEvaluation: null,
+        priceDifferenceCents: null,
+      };
+    }
+  }
 
   const currentEvaluation =
     input.currentPriceCents !== null
@@ -555,9 +618,46 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
     };
   }
 
-  const suggestedPriceRawCents = Number(ceilDivBigInt(fixedAndDirectNumerator * RATE_PRECISION, suggestedDenScaled));
-  const suggestedPriceCents = applyCommercialRounding(suggestedPriceRawCents, input.roundingMode ?? 'none');
-  const suggestedEvaluation = evaluatePriceExact({
+  const rawSuggestedBig = ceilDivBigInt(fixedAndDirectNumerator * RATE_PRECISION, suggestedDenScaled);
+  if (rawSuggestedBig > BigInt(MAX_SAFE_PRICE_CENTS)) {
+    return {
+      valid: false,
+      errorCode: 'invalid_target_margin',
+      missingProfileFields: [],
+      isSingleItemOrderScenario,
+      effectiveRateBpsOnGross,
+      breakEvenPriceCents,
+      suggestedPriceRawCents: null,
+      suggestedPriceCents: null,
+      targetMarginBps,
+      currentEvaluation,
+      suggestedEvaluation: null,
+      priceDifferenceCents: null,
+    };
+  }
+
+  let suggestedPriceRawCents = Number(rawSuggestedBig);
+  for (let step = 0; step < 1000; step += 1) {
+    const evalRaw = evaluatePriceExact({
+      priceCents: suggestedPriceRawCents,
+      directCostCents,
+      lossCostCents,
+      extraVariableUnitCents,
+      customerDeliveryFeeCents,
+      fixedOrderCostsCents,
+      rates: input.rates,
+      optionalFixedAllocationCents,
+    });
+    const marginOk =
+      evalRaw.contributionCents >= 0 &&
+      (evalRaw.effectiveRevenueCents === 0 || (evalRaw.contributionMarginBps ?? -1) >= targetMarginBps);
+    if (marginOk) break;
+    suggestedPriceRawCents += 1;
+  }
+
+  const roundingMode = input.roundingMode ?? 'none';
+  let suggestedPriceCents = applyCommercialRounding(suggestedPriceRawCents, roundingMode);
+  let suggestedEvaluation = evaluatePriceExact({
     priceCents: suggestedPriceCents,
     directCostCents,
     lossCostCents,
@@ -567,6 +667,27 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
     rates: input.rates,
     optionalFixedAllocationCents,
   });
+
+  // Garante que o arredondamento comercial não derrube a margem abaixo da meta
+  for (let step = 0; step < 100; step += 1) {
+    const ok =
+      suggestedEvaluation.contributionCents >= 0 &&
+      (suggestedEvaluation.effectiveRevenueCents === 0 ||
+        (suggestedEvaluation.contributionMarginBps ?? -1) >= targetMarginBps);
+    if (ok) break;
+    suggestedPriceCents += roundingMode === 'none' ? 1 : 100;
+    if (suggestedPriceCents > MAX_SAFE_PRICE_CENTS) break;
+    suggestedEvaluation = evaluatePriceExact({
+      priceCents: suggestedPriceCents,
+      directCostCents,
+      lossCostCents,
+      extraVariableUnitCents,
+      customerDeliveryFeeCents,
+      fixedOrderCostsCents,
+      rates: input.rates,
+      optionalFixedAllocationCents,
+    });
+  }
 
   const priceDifferenceCents =
     input.currentPriceCents !== null ? suggestedPriceCents - input.currentPriceCents : null;

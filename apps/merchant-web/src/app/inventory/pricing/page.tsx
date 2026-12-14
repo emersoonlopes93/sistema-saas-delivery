@@ -826,6 +826,7 @@ export default function InventoryPricingPage() {
                         <th className="px-3 py-2">Item externo</th>
                         <th className="px-3 py-2">Produto local vinculado</th>
                         <th className="px-3 py-2">Ficha técnica</th>
+                        <th className="px-3 py-2 text-right">Ação</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -838,6 +839,15 @@ export default function InventoryPricingPage() {
                             <Badge variant={m.hasLocalRecipe ? 'secondary' : 'outline'}>
                               {m.hasLocalRecipe ? 'Coberto' : 'Sem ficha'}
                             </Badge>
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <a
+                              href={m.hasLocalRecipe ? '/integrations/mappings' : '/inventory?tab=recipes'}
+                              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] font-medium hover:bg-muted"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                              {m.hasLocalRecipe ? 'Ver vínculo' : 'Vincular ficha'}
+                            </a>
                           </td>
                         </tr>
                       ))}
@@ -901,7 +911,7 @@ export default function InventoryPricingPage() {
           </label>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium">Perda estimada (%)</label>
+              <label className="mb-1 block text-xs font-medium">Acréscimo estimado de perda sobre custo (%)</label>
               <Input
                 type="number"
                 step="0.5"
@@ -911,6 +921,9 @@ export default function InventoryPricingPage() {
                 value={estLossPct}
                 onChange={(e) => setEstLossPct(e.target.value)}
               />
+              <span className="mt-1 block text-[10px] text-muted-foreground">
+                Percentual adicional aplicado sobre o custo direto (não equivale à perda de rendimento físico).
+              </span>
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium">Meta de margem específica (%)</label>

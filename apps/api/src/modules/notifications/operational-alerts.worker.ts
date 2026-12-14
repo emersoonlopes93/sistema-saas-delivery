@@ -122,6 +122,18 @@ export class OperationalAlertsWorker implements OnModuleInit, OnModuleDestroy {
         } else {
           evaluatedStores += 1;
         }
+
+        // Avaliação autônoma opt-in de margem/precificação (não-bloqueante)
+        const { error: pricingAlertErr } = await db.rpc('evaluate_store_pricing_margin_alerts', {
+          p_tenant_id: store.tenant_id,
+          p_store_id: store.id,
+          p_limit: 100,
+        });
+        if (pricingAlertErr) {
+          this.logger.warn(
+            `Falha ao avaliar alertas de margem da loja ${String(store.id)}: ${pricingAlertErr.message}`,
+          );
+        }
       }
 
       if (stores.length < pageLimit) {
