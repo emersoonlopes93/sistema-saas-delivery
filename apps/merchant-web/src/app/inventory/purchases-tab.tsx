@@ -492,11 +492,15 @@ export function PurchasesTab({
     setFeedback('');
     try {
       const payload = buildPayload();
-      const confirmed = await apiClient<PurchaseDto>('/inventory/purchases/confirm', {
+      const endpoint = editingPurchase
+        ? `/inventory/purchases/${editingPurchase.id}/confirm`
+        : '/inventory/purchases/confirm';
+      const confirmed = await apiClient<PurchaseDto>(endpoint, {
         method: 'POST',
         ...scope,
         body: JSON.stringify({
           idempotencyKey: idemKey || crypto.randomUUID(),
+          expectedRevision: editingPurchase ? editingPurchase.revision : undefined,
           payload,
         }),
       });
@@ -521,7 +525,10 @@ export function PurchasesTab({
       const confirmed = await apiClient<PurchaseDto>(`/inventory/purchases/${p.id}/confirm`, {
         method: 'POST',
         ...scope,
-        body: JSON.stringify({ idempotencyKey: crypto.randomUUID() }),
+        body: JSON.stringify({
+          idempotencyKey: crypto.randomUUID(),
+          expectedRevision: p.revision,
+        }),
       });
       setDetailPurchase(confirmed);
       setFeedback('Rascunho confirmado e estoque atualizado.');

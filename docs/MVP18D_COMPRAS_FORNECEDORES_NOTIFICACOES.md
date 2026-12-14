@@ -11,7 +11,7 @@
 - **Branch:** `feat/mvp18d-purchases-suppliers-and-operational-alerts`
 - **Base oficial (`origin/main`):** `f2de478d3a7d53346859019b817aa599c0126b61` (árvore `89fe90747c606bff392743703e68cd91a762445d`)
 - **Migration candidata (`#67`):** `supabase/migrations/20261214020000_mvp18d_purchases_suppliers_and_alerts.sql`
-- **SHA-256 da migration:** `695010d72e79ae4b297eb39b87ff62be4758468a055b253d96aa963a47798dce`
+- **SHA-256 da migration:** `a296492d3f9941e89bd1cf99a8c362fb3e8007a2cc7bbf586be493ae4a7c7992`
 - **Self-Hosted DEV:** preservado em `66/66` migrations até autorização formal de promoção coordenada.
 - **Preservação paralela:** `C:\Projetos\Sistema-SaaS-MVP21B` e Draft PR `#75` preservados integralmente; testes comprovaram coexistência em ambas as ordens de aplicação das migrations paralelas (`20261211090100`, `20261211090200`).
 
@@ -25,15 +25,16 @@
 - **Fornecedores (`inventory_suppliers`):** biblioteca compartilhada por tenant com histórico operacional isolado por loja (`address_text`, `typical_lead_time_days`, `payment_terms`, `notes`, `active`, `archived_at`); bloqueio destrutivo quando há histórico de compras.
 - **Compras (`inventory_purchases` e `inventory_purchase_items`):**
   - Rascunhos mutáveis (`draft`) sem efeito em saldo físico ou financeiro.
-  - Confirmação integral transacional (`confirm_inventory_purchase`) com locks determinísticos por insumo/loja, chave de idempotência + hash do payload, movimento `purchase_entry`, valorização via `inventory_valuation_step` (preservando absorção explícita de saldos negativos preexistentes), e snapshots imutáveis de fornecedor/embalagem/custos.
+  - Confirmação integral transacional (`confirm_inventory_purchase`) com locks determinísticos por insumo/loja, verificação transacional de `expectedRevision`, vinculação sob lock entre modo financeiro autorizado (`p_allow_finance_posting`) e modo efetivo do rascunho, revalidação de fornecedor/insumos/apresentações ativos, chave de idempotência + hash do payload (preservando replay após incremento de revisão), captura de snapshots pré-compra (`pre_balance_version`, `pre_qty_milli`, `pre_known_cost_qty_milli`, `pre_known_value_cents`, `post_balance_version`), movimento `purchase_entry`, valorização via `inventory_valuation_step` (preservando absorção explícita de saldos negativos preexistentes) e snapshots imutáveis.
   - Rateio determinístico proporcional de descontos gerais, frete e despesas (`allocate_purchase_costs`) preservando exatamente a soma final da compra e tratando itens/compras com valor zero conhecido.
   - Proibição de compras para preparos de produção interna (`prepared`).
-  - Correção compensatória segura (`correct_inventory_purchase` -> `purchase_correction`), bloqueando reversão automática após consumo posterior ou liquidação financeira.
+  - Correção compensatória exata (`correct_inventory_purchase` -> `purchase_correction`) com reconstrução fiel do saldo e valorização anteriores em ordem inversa de confirmação (suportando inclusive múltiplas linhas do mesmo insumo em cadeia contígua de versões, mantendo movimentos imutáveis e versões monotônicas), bloqueando reversão automática após saldo negativo pré-existente, consumo/movimento posterior incompatível ou liquidação financeira.
 - **Integração financeira opcional:** coordenação transacional dentro de `confirm_inventory_purchase` para modos `inventory_only`, `payable_open` e `payable_settled` reutilizando `finance_payables` (`category = 'inventory_purchase'`, `dre_group = 'inventory_purchase'`, excluída de despesas operacionais da DRE para não duplicar CMV) e `finance_payable_settlements`, com vínculo `purchase_id` protegido contra alterações incompatíveis (`finance_payables_purchase_guard_trg`).
 - **Central de Notificações e Alertas Operacionais:**
   - Separação entre pendências do sino (`is_bell_pending`) e eventos em tempo real/som/voz/Web Push (`realtimeEvents`, preservando `order.created`).
   - Configurações por loja em `store_operational_alert_settings` (limites iniciais: aceite `2 min`, retirada `5 min`, preparo com tolerância `5 min` e prazo padrão `25 min`, e flags modulares sem gerar alertas retroativos anteriores à ativação).
-  - Triggers para sincronização automática de alertas de estoque (`inventory.low_stock`, `inventory.zero_stock`, `inventory.negative_stock`, `inventory.production_needed`), timestamps de estágio de pedidos e falhas de impressão (`printing.job_failed`), além de avaliador idempotente `evaluate_store_operational_alerts`.
+  - Triggers para sincronização automática de alertas de estoque (`inventory.low_stock`, `inventory.out_of_stock`, `inventory.negative_stock`, `inventory.production_needed`), timestamps de estágio de pedidos e falhas de impressão (`printing.job_failed`), além de avaliador idempotente `evaluate_store_operational_alerts` com lock autoritativo por pedido (`FOR UPDATE SKIP LOCKED`), exclusão de pedidos já alertados no estágio (evitando inanição acima de 200 pedidos) e reconciliação de fila segura por timestamp (`updated_at`).
+  - `OperationalAlertsWorker` ativado exclusivamente com `OPERATIONAL_ALERTS_WORKER_ENABLED=true` (padrão seguro `false`) e paginação determinística por cursor entre todas as lojas ativas (>100/>500 lojas).
   - RLS fail-closed e ACL validados pelo teste sistêmico do MVP-21A e `db-security-audit.cjs`.
 
 ### 2.2. Contratos (`@saas/contracts`) e Backend (`apps/api`)
@@ -60,7 +61,7 @@
 | `pnpm.cmd test` | PASS | `@saas/contracts`: 119/119; `@saas/api`: 501/501; raiz (env, headers, migration gate, segurança): 39/39 |
 | `node scripts/check-env-docs.cjs` | PASS | `ENV_DOCS_CHECK_PASS files=6 dynamic_accesses=0` |
 | `git diff --check` | PASS | Exit 0 |
-| `node scripts/mvp18d-purchases-alerts-pg-test.cjs` | PASS | PG 17.11, 67 migrations, 70 checks, clean + upgrade `66→67` + PR `#75` 2 ordens |
+| `node scripts/mvp18d-purchases-alerts-pg-test.cjs` | PASS | PG 17.11, 67 migrations, 84 checks (inclui P1: correção exata, multi-linha, lock financeiro, >200 pedidos e corridas), clean + upgrade `66→67` + PR `#75` 2 ordens |
 | `node scripts/mvp21a-systemic-acl-pg-test.cjs` | PASS | `clean: 67`, `upgrade: 60->61->62->63->67`, 198 assinaturas, 159 relações, fail-closed |
 | `node scripts/db-security-audit.cjs` | PASS | `DB_SECURITY_AUDIT_PASS PostgreSQL 17.11, 67 migrations`, `newFindings: []` |
 | `node scripts/mvp18a-inventory-pg-test.cjs` | PASS | 270 checks, 67 migrations |

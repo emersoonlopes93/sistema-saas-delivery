@@ -130,7 +130,7 @@ async function main() {
     // Confirmação idempotente e concorrente (simulada por reenvio com mesma chave + conflito de hash)
     const confKey1 = randomUUID();
     const confHash1 = hash('confirm-1');
-    const conf1 = json(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draft1.id)},${q(A)},${q(confKey1)},${q(confHash1)},NULL)`);
+    const conf1 = json(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draft1.id)},${q(A)},${q(confKey1)},${q(confHash1)},NULL,1,true)`);
     ok(conf1.status, 'confirmed');
     ok(conf1.replayed, false);
     ok(Boolean(conf1.payableId), true, 'payable_open cria conta a pagar vinculada');
@@ -140,11 +140,11 @@ async function main() {
     ok(sql(db, `SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S2)} AND ingredient_id=${q(ingCond)}`), '0', 'isolamento entre lojas do mesmo tenant');
 
     // Reenvio idempotente -> mesmo resultado, sem dupla entrada ou segunda conta a pagar
-    const replay1 = json(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draft1.id)},${q(A)},${q(confKey1)},${q(confHash1)},NULL)`);
+    const replay1 = json(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draft1.id)},${q(A)},${q(confKey1)},${q(confHash1)},NULL,1,true)`);
     ok(replay1.replayed, true);
     ok(sql(db, `SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingCond)}`), '10665000');
     ok(sql(db, `SELECT count(*) FROM public.finance_payables WHERE purchase_id=${q(draft1.id)}`), '1');
-    fails(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draft1.id)},${q(A)},${q(confKey1)},${q(hash('other'))},NULL)`, 'idempotency_key_reused');
+    fails(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draft1.id)},${q(A)},${q(confKey1)},${q(hash('other'))},NULL,1,true)`, 'idempotency_key_reused');
 
     // Bloqueios: alteração manual da conta vinculada, exclusão do fornecedor, edição de apresentação usada
     fails(db, `UPDATE public.finance_payables SET amount_cents=999 WHERE id=${q(conf1.payableId)}`, 'payable_linked_to_purchase_immutable');
@@ -171,7 +171,7 @@ async function main() {
       paymentMethod: 'pix',
       paymentProofRef: 'E2E123',
       items: [{ ingredientId: ingCaixa, quantity: 50, unit: 'unit', pricingMode: 'unit_price', unitPriceCents: 100 }],
-    })})`);
+    })},NULL,true)`);
     ok(confPaid.status, 'confirmed');
     ok(sql(db, `SELECT status||'|'||paid_amount_cents FROM public.finance_payables WHERE id=${q(confPaid.payableId)}`), 'paid|5000', 'payable_paid liquida na mesma transação');
     ok(sql(db, `SELECT count(*) FROM public.finance_payable_settlements WHERE payable_id=${q(confPaid.payableId)}`), '1');
@@ -183,7 +183,7 @@ async function main() {
       purchaseDate: '2026-12-13',
       financialMode: 'payable_open',
       items: [{ ingredientId: ingCaixa, quantity: 10, unit: 'unit', pricingMode: 'line_total', totalCents: 0 }],
-    })})`, 'invalid_payable_amount_for_purchase');
+    })},NULL,true)`, 'invalid_payable_amount_for_purchase');
     ok(sql(db, `SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingCaixa)}`), '50000', 'falha financeira faz rollback total sem entrada parcial');
 
     // Compra com valor zero conhecido + frete em subtotal zero + correção compensatória elegível
@@ -195,7 +195,7 @@ async function main() {
         { ingredientId: ingAcu, quantity: 2, unit: 'kg', pricingMode: 'line_total', totalCents: 0 },
         { ingredientId: ingCaixa, quantity: 5, unit: 'unit', pricingMode: 'line_total', totalCents: 0 },
       ],
-    })})`);
+    })},NULL,true)`);
     ok(Number(zeroSub.totalCostCents), 1500);
     ok(zeroSub.items.reduce((s, x) => s + Number(x.allocatedTotalCostCents), 0), 1500, 'frete rateado sobre subtotal zero');
     // Corrige compensatoriamente a compra recém-confirmada (sem consumo nem liquidação posterior)
@@ -279,6 +279,89 @@ async function main() {
     sql(db, `UPDATE public.print_jobs SET status='pending' WHERE id=${q(pjId)}`);
     ok(sql(db, `SELECT operational_state FROM public.operational_notifications WHERE print_job_id=${q(pjId)} AND event_type='printing.job_failed'`), 'resolved');
 
+    // 8B. Regressões P1 da revisão independente:
+    // P1 #1: Correção compensatória com reconstrução exata de valorização + múltiplas linhas do mesmo insumo
+    const ingExact = json(db, `SELECT public.create_inventory_ingredient(${q(T)},${q(S1)},${q(A)},${lit({ name: 'Insumo Exato P1', unit: 'kg', itemKind: 'raw', minQtyMilli: 0 })},${q(randomUUID())},${q(hash('ing-ex'))})`).ingredientId;
+    // Estoque anterior: 1 kg, valor R$ 10,00 (1000 cents)
+    sql(db, `SELECT public.open_inventory_stock(${q(T)},${q(S1)},${q(ingExact)},1000000,true,1000,NULL,NULL,'Abertura P1',NULL,${q(A)},${q(randomUUID())},${q(hash('open-ex'))})`);
+    const verBeforeBuy = Number(sql(db, `SELECT version FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`));
+    // Compra: 1 kg por R$ 20,00 -> saldo 2 kg, valor R$ 30,00
+    const purExact = json(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},NULL,${q(A)},${q(randomUUID())},${q(hash('buy-ex1'))},${lit({
+      purchaseDate: '2026-12-14',
+      financialMode: 'inventory_only',
+      items: [{ ingredientId: ingExact, quantity: 1, unit: 'kg', pricingMode: 'line_total', totalCents: 2000 }],
+    })},NULL,false)`);
+    ok(sql(db, `SELECT current_qty_milli||'|'||known_cost_qty_milli||'|'||round(known_value_cents,2) FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '2000000|2000000|3000.00');
+    // Correção sem movimentos posteriores -> deve restaurar EXATAMENTE 1 kg e R$ 10,00 (não R$ 15,00!)
+    const corrExact = json(db, `SELECT public.correct_inventory_purchase(${q(T)},${q(S1)},${q(purExact.id)},${q(A)},'Erro de lancamento P1',${q(randomUUID())},${q(hash('corr-ex1'))})`);
+    ok(corrExact.status, 'corrected');
+    ok(sql(db, `SELECT current_qty_milli||'|'||known_cost_qty_milli||'|'||round(known_value_cents,6) FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '1000000|1000000|1000.000000', 'correção restaura exatamente 1 kg e R$ 10,00');
+    ok(Number(sql(db, `SELECT version FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`)) > verBeforeBuy + 1, true, 'versão do saldo permanece monotônica');
+    ok(sql(db, `SELECT movement_type||'|'||qty_delta_milli||'|'||round(value_delta_cents,2) FROM public.inventory_movements WHERE purchase_id=${q(purExact.id)} AND movement_type='purchase_correction'`), 'purchase_correction|-1000000|-2000.00');
+
+    // Múltiplas linhas do mesmo insumo na mesma compra (1 kg R$ 20 + 1 kg R$ 40 -> 3 kg R$ 70 -> correção restaura 1 kg R$ 10)
+    const purMulti = json(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},NULL,${q(A)},${q(randomUUID())},${q(hash('buy-multi'))},${lit({
+      purchaseDate: '2026-12-14',
+      financialMode: 'inventory_only',
+      items: [
+        { ingredientId: ingExact, quantity: 1, unit: 'kg', pricingMode: 'line_total', totalCents: 2000 },
+        { ingredientId: ingExact, quantity: 1, unit: 'kg', pricingMode: 'line_total', totalCents: 4000 },
+      ],
+    })},NULL,false)`);
+    ok(sql(db, `SELECT current_qty_milli||'|'||round(known_value_cents,2) FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '3000000|7000.00');
+    const corrMulti = json(db, `SELECT public.correct_inventory_purchase(${q(T)},${q(S1)},${q(purMulti.id)},${q(A)},'Correção multi-linha',${q(randomUUID())},${q(hash('corr-multi'))})`);
+    ok(corrMulti.status, 'corrected');
+    ok(sql(db, `SELECT current_qty_milli||'|'||known_cost_qty_milli||'|'||round(known_value_cents,6) FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '1000000|1000000|1000.000000', 'múltiplas linhas do mesmo insumo recompõem valor exato em ordem inversa');
+
+    // P1 #2: Autorização financeira vinculada ao lock + revisão obrigatória + revalidação de arquivamento
+    const draftRev = json(db, `SELECT public.save_inventory_purchase_draft(${q(T)},${q(S1)},${q(A)},${lit({
+      purchaseDate: '2026-12-14',
+      financialMode: 'payable_open',
+      dueDate: '2026-12-20',
+      items: [{ ingredientId: ingExact, quantity: 2, unit: 'kg', pricingMode: 'line_total', totalCents: 4000 }],
+    })})`);
+    fails(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draftRev.id)},${q(A)},${q(randomUUID())},${q(hash('no-rev'))},NULL,NULL,true)`, 'purchase_revision_required');
+    fails(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draftRev.id)},${q(A)},${q(randomUUID())},${q(hash('stale-rev'))},NULL,99,true)`, 'purchase_revision_conflict');
+    fails(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draftRev.id)},${q(A)},${q(randomUUID())},${q(hash('no-fin'))},NULL,1,false)`, 'finance_posting_unauthorized');
+    // Arquivar insumo bloqueia confirmação sob lock
+    sql(db, `UPDATE public.inventory_ingredients SET active=false WHERE id=${q(ingExact)}`);
+    fails(db, `SELECT public.confirm_inventory_purchase(${q(T)},${q(S1)},${q(draftRev.id)},${q(A)},${q(randomUUID())},${q(hash('arch-ing'))},NULL,1,true)`, 'ingredient_not_found');
+    sql(db, `UPDATE public.inventory_ingredients SET active=true WHERE id=${q(ingExact)}`);
+
+    // P1 #3 e #4: > 200 pedidos elegíveis não ficam presos pelos 200 primeiros + corridas de concorrência ordem 1 e 2
+    const bulkOrders = json(db, `
+      WITH ins AS (
+        INSERT INTO public.orders (
+          tenant_id, store_id, idempotency_key, request_hash, order_number, source, fulfillment_type,
+          customer_name, customer_phone, payment_method,
+          payment_status, operational_status, subtotal_cents, total_cents, created_at
+        )
+        SELECT ${q(T)}, ${q(S1)}, gen_random_uuid(), encode(sha256(convert_to('bulk-' || gs::text, 'UTF8')), 'hex'), 5000 + gs, 'storefront', 'pickup',
+               'Cliente Lote ' || gs::text, '11999999999', 'card',
+               'paid', 'pending', 1000, 1000, now()
+        FROM generate_series(1, 220) AS gs
+        RETURNING id
+      )
+      SELECT json_agg(id) FROM ins
+    `);
+    ok(bulkOrders.length, 220);
+    const batch1 = json(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    ok(Number(batch1.openedDelayAlerts), 200, '1º lote abre até 200 atrasos');
+    const batch2 = json(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    ok(Number(batch2.openedDelayAlerts), 20, '2º lote alcança os 20 pedidos restantes sem inanição pelos 200 antigos');
+
+    // Concorrência ordem 1 (avaliador abre antes -> aceite resolve) e ordem 2 (pedido aceito antes do avaliador -> zero alerta obsoleto)
+    const ordRace2 = json(db, `SELECT public.create_public_order(${q(T)},${q(S1)},${q(randomUUID())},${q(hash('ord-race2'))},${lit({ customerName: 'Race 2', customerPhone: '11999999999', fulfillmentType: 'pickup', paymentMethod: 'card', items: [{ productId: PROD, productName: 'Lanche', variantId: VAR, variantName: 'Padrão', quantity: 1, unitPriceCents: 2500, extrasCents: 0, totalCents: 2500, modifiers: [] }] })})`);
+    sql(db, `SELECT public.transition_order_status(${q(T)},${q(S1)},${q(ordRace2.id)},'pending','accepted',${q(A)},NULL)`);
+    sql(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    ok(sql(db, `SELECT count(*) FROM public.operational_notifications WHERE order_id=${q(ordRace2.id)} AND event_type='order.acceptance_delayed'`), '0', 'pedido aceito não recebe alerta obsoleto');
+    // Fila de reconciliação preserva entrada com updated_at mais recente
+    sql(db, `INSERT INTO public.inventory_alert_reconcile_queue (tenant_id, store_id, ingredient_id, attempts, updated_at) VALUES (${q(T)},${q(S1)},${q(ingExact)},1, now() + interval '5 minutes') ON CONFLICT (tenant_id, store_id, ingredient_id) DO UPDATE SET updated_at = now() + interval '5 minutes'`);
+    sql(db, `DELETE FROM public.inventory_alert_reconcile_queue WHERE tenant_id=${q(T)} AND store_id=${q(S1)} AND ingredient_id=${q(ingExact)} AND updated_at = now() - interval '1 minute'`);
+    ok(sql(db, `SELECT count(*) FROM public.inventory_alert_reconcile_queue WHERE tenant_id=${q(T)} AND store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '1', 'reconciliação com timestamp antigo não remove alteração mais recente');
+    sql(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    ok(sql(db, `SELECT count(*) FROM public.inventory_alert_reconcile_queue WHERE tenant_id=${q(T)} AND store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '0', 'avaliador processa e limpa fila no timestamp exato');
+
     // 9. RLS, ACL fail-closed e search_path seguro
     for (const t of ['inventory_suppliers', 'inventory_purchases', 'inventory_purchase_items', 'store_operational_alert_settings', 'inventory_alert_reconcile_queue']) {
       ok(sql(db, `SELECT relrowsecurity FROM pg_class WHERE oid='public.${t}'::regclass`), 't', `RLS ${t}`);
@@ -289,7 +372,7 @@ async function main() {
       'set_inventory_store_thresholds(uuid,uuid,uuid,bigint,bigint)',
       'save_inventory_purchase_draft(uuid,uuid,uuid,jsonb)',
       'cancel_inventory_purchase_draft(uuid,uuid,uuid,uuid,text)',
-      'confirm_inventory_purchase(uuid,uuid,uuid,uuid,uuid,text,jsonb)',
+      'confirm_inventory_purchase(uuid,uuid,uuid,uuid,uuid,text,jsonb,bigint,boolean)',
       'correct_inventory_purchase(uuid,uuid,uuid,uuid,text,uuid,text)',
       'evaluate_store_operational_alerts(uuid,uuid,timestamptz,integer)',
     ];

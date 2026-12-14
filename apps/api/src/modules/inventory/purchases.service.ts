@@ -34,16 +34,23 @@ function mapPurchaseRpcError(
     error?.code === '23505' ||
     msg.includes('idempotency_key_reused') ||
     msg.includes('purchase_revision_conflict') ||
+    msg.includes('purchase_revision_required') ||
     msg.includes('purchase_immutable_after_confirmation') ||
     msg.includes('purchase_not_confirmable') ||
     msg.includes('purchase_not_correctable') ||
     msg.includes('purchase_correction_blocked_financial_settlement') ||
     msg.includes('purchase_correction_blocked_insufficient_balance') ||
+    msg.includes('purchase_correction_blocked_after_movement') ||
     msg.includes('purchase_correction_blocked_movement_conflict')
   ) {
     if (msg.includes('purchase_revision_conflict')) {
       throw new ConflictException(
         'Este rascunho foi atualizado por outra sessão. Recarregue a compra antes de salvar ou confirmar.',
+      );
+    }
+    if (msg.includes('purchase_revision_required')) {
+      throw new BadRequestException(
+        'Informe a revisão esperada (expectedRevision) para confirmar um rascunho existente.',
       );
     }
     if (msg.includes('purchase_correction_blocked_financial_settlement')) {
@@ -56,7 +63,7 @@ function mapPurchaseRpcError(
         'Parte dos insumos desta compra já foi consumida ou movimentada e não há saldo suficiente para reversão automática. Utilize um ajuste de estoque ou inventário físico.',
       );
     }
-    if (msg.includes('purchase_correction_blocked_movement_conflict')) {
+    if (msg.includes('purchase_correction_blocked_after_movement') || msg.includes('purchase_correction_blocked_movement_conflict')) {
       throw new ConflictException(
         'Não foi possível recompor exatamente o saldo e custo anteriores devido a movimentações incompatíveis posteriores.',
       );
@@ -68,6 +75,11 @@ function mapPurchaseRpcError(
       throw new ConflictException('Compras confirmadas, corrigidas ou canceladas não podem ser editadas diretamente.');
     }
     throw new ConflictException(msg || 'Conflito de estado na compra.');
+  }
+  if (msg.includes('finance_posting_unauthorized')) {
+    throw new ForbiddenException(
+      'Permissão financeira necessária (`finance:manage`) para gerar obrigação financeira nesta compra.',
+    );
   }
   if (
     msg.includes('purchase_not_found') ||
@@ -109,21 +121,34 @@ export class PurchasesService {
     return this.supabase.getAdminClient();
   }
 
-  private async assertFinancialIntegrationAuthorized(
+  private async checkFinancialIntegrationAuthorization(
     tenantId: string,
     role: RoleCode | string | undefined,
-  ): Promise<void> {
+  ): Promise<{ authorized: boolean; message?: string }> {
     if (!role || !hasPermission(role as RoleCode, Permissions.FINANCE_MANAGE)) {
-      throw new ForbiddenException(
-        'Permissão financeira necessária (`finance:manage`) para gerar ou corrigir obrigação financeira nesta compra.',
-      );
+      return {
+        authorized: false,
+        message:
+          'Permissão financeira necessária (`finance:manage`) para gerar ou corrigir obrigação financeira nesta compra.',
+      };
     }
     const ent = await this.entitlementsService.checkTenantModules(tenantId, ['finance']);
     if (!ent.ok) {
       if (ent.reason === 'transient_error') {
         throw new ServiceUnavailableException(ent.message);
       }
-      throw new ForbiddenException(ent.message);
+      return { authorized: false, message: ent.message };
+    }
+    return { authorized: true };
+  }
+
+  private async assertFinancialIntegrationAuthorized(
+    tenantId: string,
+    role: RoleCode | string | undefined,
+  ): Promise<void> {
+    const check = await this.checkFinancialIntegrationAuthorization(tenantId, role);
+    if (!check.authorized) {
+      throw new ForbiddenException(check.message);
     }
   }
 
@@ -367,26 +392,40 @@ export class PurchasesService {
     role: RoleCode | string | undefined,
     input: ConfirmPurchaseInput,
   ) {
+    const expectedRevision = input.expectedRevision ?? input.payload?.expectedRevision ?? null;
+    if (purchaseId && expectedRevision == null) {
+      throw new BadRequestException(
+        'Informe a revisão esperada (expectedRevision) para confirmar um rascunho existente.',
+      );
+    }
+
+    const finAuth = await this.checkFinancialIntegrationAuthorization(tenantId, role);
     let effectiveFinancialMode = input.payload?.financialMode ?? null;
     if (!effectiveFinancialMode && purchaseId) {
-      const { data: existingDraft } = await this.db
+      const { data: existingDraft, error: draftErr } = await this.db
         .from('inventory_purchases')
-        .select('financial_mode')
+        .select('financial_mode, revision, status')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('id', purchaseId)
         .maybeSingle();
+      if (draftErr) {
+        throw new ServiceUnavailableException(
+          'Não foi possível consultar o rascunho da compra para validar a confirmação.',
+        );
+      }
       effectiveFinancialMode = existingDraft?.financial_mode ?? 'inventory_only';
     }
 
-    if (effectiveFinancialMode && effectiveFinancialMode !== 'inventory_only') {
-      await this.assertFinancialIntegrationAuthorized(tenantId, role);
+    if (effectiveFinancialMode && effectiveFinancialMode !== 'inventory_only' && !finAuth.authorized) {
+      throw new ForbiddenException(finAuth.message);
     }
 
     const requestHash = hashCanonicalRequest({
       tenantId,
       storeId,
       purchaseId,
+      expectedRevision,
       payload: input.payload ?? null,
     });
 
@@ -398,6 +437,8 @@ export class PurchasesService {
       p_idempotency_key: input.idempotencyKey,
       p_request_hash: requestHash,
       p_payload: input.payload ?? null,
+      p_expected_revision: expectedRevision,
+      p_allow_finance_posting: finAuth.authorized,
     });
 
     if (error) {
@@ -415,13 +456,17 @@ export class PurchasesService {
     role: RoleCode | string | undefined,
     input: CorrectPurchaseInput,
   ) {
-    const { data: existing } = await this.db
+    const { data: existing, error: existingErr } = await this.db
       .from('inventory_purchases')
       .select('id, payable_id, financial_mode')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', purchaseId)
       .maybeSingle();
+
+    if (existingErr) {
+      throw new ServiceUnavailableException('Não foi possível consultar a compra para correção.');
+    }
 
     if (!existing) {
       throw new NotFoundException('Compra não encontrada nesta loja.');

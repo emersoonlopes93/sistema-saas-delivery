@@ -179,6 +179,11 @@ CREATE TABLE IF NOT EXISTS public.inventory_purchase_items (
   effective_unit_cost_cents numeric(24,6) NOT NULL CHECK (effective_unit_cost_cents >= 0),
   effective_presentation_cost_cents numeric(24,6) NULL CHECK (effective_presentation_cost_cents IS NULL OR effective_presentation_cost_cents >= 0),
   movement_id uuid NULL,
+  pre_balance_version bigint NULL,
+  pre_qty_milli bigint NULL,
+  pre_known_cost_qty_milli bigint NULL,
+  pre_known_value_cents numeric(24,6) NULL,
+  post_balance_version bigint NULL,
   negative_absorbed_qty_milli bigint NOT NULL DEFAULT 0 CHECK (negative_absorbed_qty_milli >= 0),
   negative_absorbed_value_cents numeric(24,6) NOT NULL DEFAULT 0 CHECK (negative_absorbed_value_cents >= 0),
   landed_known_qty_milli bigint NOT NULL DEFAULT 0 CHECK (landed_known_qty_milli >= 0),
@@ -1122,7 +1127,9 @@ CREATE OR REPLACE FUNCTION public.confirm_inventory_purchase(
   p_actor uuid,
   p_idempotency_key uuid,
   p_request_hash text,
-  p_payload jsonb DEFAULT NULL
+  p_payload jsonb DEFAULT NULL,
+  p_expected_revision bigint DEFAULT NULL,
+  p_allow_finance_posting boolean DEFAULT false
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1136,11 +1143,16 @@ DECLARE
   v_bal_before public.inventory_store_balances%ROWTYPE;
   v_mov jsonb;
   v_mov_id uuid;
+  v_post_ver bigint;
   v_cov_qty bigint;
   v_val_moved numeric;
   v_abs_qty bigint;
   v_abs_val numeric;
   v_ing_id uuid;
+  v_ing_active boolean;
+  v_ing_kind text;
+  v_sup_active boolean;
+  v_pres_active boolean;
   v_payable_id uuid := NULL;
   v_cat_id uuid;
   v_desc text;
@@ -1174,13 +1186,38 @@ BEGIN
     IF p_payload IS NULL THEN
       RAISE EXCEPTION 'purchase_not_found' USING ERRCODE = 'P0001';
     END IF;
+    IF COALESCE(p_payload->>'financialMode', 'inventory_only') IN ('payable_open', 'payable_paid')
+       AND NOT COALESCE(p_allow_finance_posting, false) THEN
+      RAISE EXCEPTION 'finance_posting_unauthorized' USING ERRCODE = 'P0001';
+    END IF;
     v_draft := public.save_inventory_purchase_draft(p_tenant_id, p_store_id, p_actor, p_payload);
     p_purchase_id := (v_draft->>'id')::uuid;
-  ELSIF p_payload IS NOT NULL THEN
-    SELECT * INTO v_purchase FROM public.inventory_purchases WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_purchase_id FOR UPDATE;
-    IF NOT FOUND THEN RAISE EXCEPTION 'purchase_not_found' USING ERRCODE = 'P0001'; END IF;
-    IF v_purchase.status = 'draft' THEN
-      v_draft := public.save_inventory_purchase_draft(p_tenant_id, p_store_id, p_actor, p_payload || pg_catalog.jsonb_build_object('purchaseId', p_purchase_id));
+  ELSE
+    SELECT * INTO v_purchase
+    FROM public.inventory_purchases
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_purchase_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'purchase_not_found' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_purchase.status <> 'draft' THEN
+      RAISE EXCEPTION 'purchase_immutable_after_confirmation' USING ERRCODE = 'P0001';
+    END IF;
+    IF p_expected_revision IS NULL THEN
+      RAISE EXCEPTION 'purchase_revision_required' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_purchase.revision <> p_expected_revision THEN
+      RAISE EXCEPTION 'purchase_revision_conflict' USING ERRCODE = 'P0001';
+    END IF;
+    IF p_payload IS NOT NULL THEN
+      IF COALESCE(p_payload->>'financialMode', 'inventory_only') IN ('payable_open', 'payable_paid')
+         AND NOT COALESCE(p_allow_finance_posting, false) THEN
+        RAISE EXCEPTION 'finance_posting_unauthorized' USING ERRCODE = 'P0001';
+      END IF;
+      v_draft := public.save_inventory_purchase_draft(
+        p_tenant_id, p_store_id, p_actor,
+        p_payload || pg_catalog.jsonb_build_object('purchaseId', p_purchase_id, 'expectedRevision', p_expected_revision)
+      );
     END IF;
   END IF;
 
@@ -1199,7 +1236,11 @@ BEGIN
     RAISE EXCEPTION 'purchase_items_required' USING ERRCODE = 'P0001';
   END IF;
 
+  -- Vincula autorização financeira ao modo efetivo sob lock do rascunho
   IF v_purchase.financial_mode IN ('payable_open', 'payable_paid') THEN
+    IF NOT COALESCE(p_allow_finance_posting, false) THEN
+      RAISE EXCEPTION 'finance_posting_unauthorized' USING ERRCODE = 'P0001';
+    END IF;
     IF v_purchase.total_cost_cents <= 0 OR v_purchase.total_cost_cents > 1000000000 THEN
       RAISE EXCEPTION 'invalid_payable_amount_for_purchase' USING ERRCODE = 'P0001';
     END IF;
@@ -1210,6 +1251,40 @@ BEGIN
       RAISE EXCEPTION 'actor_required' USING ERRCODE = 'P0001';
     END IF;
   END IF;
+
+  -- Revalidação sob lock de fornecedor, insumos e apresentações (política de arquivamento)
+  IF v_purchase.supplier_id IS NOT NULL THEN
+    SELECT active INTO v_sup_active
+    FROM public.inventory_suppliers
+    WHERE tenant_id = p_tenant_id AND id = v_purchase.supplier_id;
+    IF NOT FOUND OR NOT COALESCE(v_sup_active, false) THEN
+      RAISE EXCEPTION 'supplier_not_found' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  FOR v_item IN
+    SELECT * FROM public.inventory_purchase_items
+    WHERE purchase_id = p_purchase_id
+    ORDER BY sort_order ASC, id ASC
+  LOOP
+    SELECT active, item_kind INTO v_ing_active, v_ing_kind
+    FROM public.inventory_ingredients
+    WHERE tenant_id = p_tenant_id AND id = v_item.ingredient_id;
+    IF NOT FOUND OR NOT COALESCE(v_ing_active, false) THEN
+      RAISE EXCEPTION 'ingredient_not_found' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_ing_kind = 'prepared' THEN
+      RAISE EXCEPTION 'prepared_item_cannot_be_purchased' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_item.presentation_id IS NOT NULL THEN
+      SELECT active INTO v_pres_active
+      FROM public.inventory_ingredient_presentations
+      WHERE tenant_id = p_tenant_id AND ingredient_id = v_item.ingredient_id AND id = v_item.presentation_id;
+      IF NOT FOUND OR NOT COALESCE(v_pres_active, false) THEN
+        RAISE EXCEPTION 'presentation_not_found' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+  END LOOP;
 
   PERFORM pg_catalog.set_config('app.inventory_purchase_internal', 'on', true);
 
@@ -1256,8 +1331,8 @@ BEGIN
     PERFORM pg_catalog.set_config('app.mvp18d_purchase_item_id', '', true);
 
     v_mov_id := (v_mov->>'movementId')::uuid;
-    SELECT covered_qty_milli, COALESCE(value_delta_cents, 0)
-    INTO v_cov_qty, v_val_moved
+    SELECT covered_qty_milli, COALESCE(value_delta_cents, 0), balance_version
+    INTO v_cov_qty, v_val_moved, v_post_ver
     FROM public.inventory_movements
     WHERE id = v_mov_id;
     v_cov_qty := COALESCE(v_cov_qty, 0);
@@ -1266,6 +1341,11 @@ BEGIN
 
     UPDATE public.inventory_purchase_items
     SET movement_id = v_mov_id,
+        pre_balance_version = v_bal_before.version,
+        pre_qty_milli = v_bal_before.current_qty_milli,
+        pre_known_cost_qty_milli = v_bal_before.known_cost_qty_milli,
+        pre_known_value_cents = v_bal_before.known_value_cents,
+        post_balance_version = v_post_ver,
         negative_absorbed_qty_milli = v_abs_qty,
         negative_absorbed_value_cents = v_abs_val,
         landed_known_qty_milli = v_cov_qty,
@@ -1366,9 +1446,22 @@ DECLARE
   v_purchase public.inventory_purchases%ROWTYPE;
   v_payable public.finance_payables%ROWTYPE;
   v_item record;
+  v_ing_id uuid;
+  v_expected_ver bigint;
+  v_total_qty_for_ing bigint;
   v_mov public.inventory_movements%ROWTYPE;
+  v_comp_mov public.inventory_movements%ROWTYPE;
   v_bal public.inventory_store_balances%ROWTYPE;
-  v_comp jsonb;
+  v_target_qty bigint;
+  v_target_known bigint;
+  v_target_val numeric(24,6);
+  v_removed_val numeric(24,6);
+  v_removed_known bigint;
+  v_cost_status text;
+  v_unit_cents bigint;
+  v_total_cents bigint;
+  v_factor bigint;
+  v_new_ver bigint;
   v_comps jsonb := '[]'::jsonb;
   v_res jsonb;
 BEGIN
@@ -1410,60 +1503,139 @@ BEGIN
     END IF;
   END IF;
 
-  -- Lock e validação estrita dos saldos em ordem determinística de ingredient_id
-  FOR v_item IN
-    SELECT DISTINCT ON (ingredient_id) ingredient_id
+  -- Lock e validação estrita por insumo (suporta múltiplas linhas do mesmo insumo em cadeia contígua)
+  FOR v_ing_id IN
+    SELECT DISTINCT ingredient_id
     FROM public.inventory_purchase_items
     WHERE purchase_id = p_purchase_id
     ORDER BY ingredient_id ASC
   LOOP
-    PERFORM 1 FROM public.inventory_store_balances
-    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND ingredient_id = v_item.ingredient_id
+    SELECT * INTO v_bal
+    FROM public.inventory_store_balances
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND ingredient_id = v_ing_id
     FOR UPDATE;
+
+    IF v_bal.id IS NULL THEN
+      RAISE EXCEPTION 'purchase_correction_blocked_movement_conflict' USING ERRCODE = 'P0001';
+    END IF;
+
+    v_expected_ver := v_bal.version;
+    v_total_qty_for_ing := 0;
+
+    FOR v_item IN
+      SELECT * FROM public.inventory_purchase_items
+      WHERE purchase_id = p_purchase_id AND ingredient_id = v_ing_id
+      ORDER BY sort_order DESC, id DESC
+    LOOP
+      SELECT * INTO v_mov FROM public.inventory_movements WHERE id = v_item.movement_id;
+      IF v_mov.id IS NULL
+         OR v_item.pre_balance_version IS NULL
+         OR v_item.post_balance_version IS NULL
+         OR v_item.pre_qty_milli IS NULL
+         OR v_item.pre_known_cost_qty_milli IS NULL
+         OR v_item.pre_known_value_cents IS NULL THEN
+        RAISE EXCEPTION 'purchase_correction_blocked_movement_conflict' USING ERRCODE = 'P0001';
+      END IF;
+
+      IF v_item.pre_qty_milli < 0 OR v_mov.qty_before_milli < 0 THEN
+        RAISE EXCEPTION 'purchase_correction_blocked_movement_conflict' USING ERRCODE = 'P0001';
+      END IF;
+
+      IF v_item.post_balance_version <> v_expected_ver THEN
+        RAISE EXCEPTION 'purchase_correction_blocked_after_movement' USING ERRCODE = 'P0001';
+      END IF;
+
+      v_expected_ver := v_item.pre_balance_version;
+      v_total_qty_for_ing := v_total_qty_for_ing + v_item.base_qty_milli;
+    END LOOP;
+
+    IF v_bal.current_qty_milli < v_total_qty_for_ing THEN
+      RAISE EXCEPTION 'purchase_correction_blocked_insufficient_balance' USING ERRCODE = 'P0001';
+    END IF;
   END LOOP;
 
+  PERFORM pg_catalog.set_config('app.inventory_purchase_internal', 'on', true);
+
+  -- Recomposição exata da quantidade física e valorização em ordem inversa de confirmação
   FOR v_item IN
     SELECT * FROM public.inventory_purchase_items
     WHERE purchase_id = p_purchase_id
-    ORDER BY sort_order ASC, id ASC
+    ORDER BY sort_order DESC, id DESC
   LOOP
     SELECT * INTO v_mov FROM public.inventory_movements WHERE id = v_item.movement_id;
     SELECT * INTO v_bal
     FROM public.inventory_store_balances
     WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND ingredient_id = v_item.ingredient_id;
 
-    IF v_mov.id IS NULL OR v_bal.id IS NULL
-       OR v_bal.version <> v_mov.balance_version
-       OR v_mov.qty_before_milli < 0
-       OR v_bal.current_qty_milli < v_item.base_qty_milli THEN
-      RAISE EXCEPTION 'purchase_correction_blocked_after_movement' USING ERRCODE = 'P0001';
+    v_target_qty := v_item.pre_qty_milli;
+    v_target_known := v_item.pre_known_cost_qty_milli;
+    v_target_val := v_item.pre_known_value_cents;
+
+    IF v_bal.current_qty_milli - v_item.base_qty_milli <> v_target_qty
+       OR v_target_qty < 0
+       OR v_target_known < 0
+       OR v_target_val < 0
+       OR v_target_known > v_target_qty
+       OR (v_target_known = 0 AND v_target_val <> 0) THEN
+      RAISE EXCEPTION 'purchase_correction_blocked_movement_conflict' USING ERRCODE = 'P0001';
     END IF;
-  END LOOP;
 
-  PERFORM pg_catalog.set_config('app.inventory_purchase_internal', 'on', true);
+    v_removed_val := v_bal.known_value_cents - v_target_val;
+    v_removed_known := v_bal.known_cost_qty_milli - v_target_known;
+    IF v_removed_val < 0 OR v_removed_known < 0 THEN
+      RAISE EXCEPTION 'purchase_correction_blocked_movement_conflict' USING ERRCODE = 'P0001';
+    END IF;
 
-  FOR v_item IN
-    SELECT * FROM public.inventory_purchase_items
-    WHERE purchase_id = p_purchase_id
-    ORDER BY sort_order ASC, id ASC
-  LOOP
-    SELECT * INTO v_mov FROM public.inventory_movements WHERE id = v_item.movement_id;
-    PERFORM pg_catalog.set_config('app.mvp18d_purchase_id', p_purchase_id::text, true);
-    PERFORM pg_catalog.set_config('app.mvp18d_purchase_item_id', v_item.id::text, true);
+    v_factor := public.inventory_unit_factor_milli(v_item.reference_unit);
+    IF v_removed_known = v_item.base_qty_milli THEN
+      v_cost_status := 'known';
+      v_total_cents := ROUND(v_removed_val)::bigint;
+      v_unit_cents := ROUND(v_removed_val * v_factor::numeric / v_removed_known::numeric)::bigint;
+    ELSIF v_removed_known > 0 THEN
+      v_cost_status := 'partial';
+      v_total_cents := ROUND(v_removed_val)::bigint;
+      v_unit_cents := ROUND(v_removed_val * v_factor::numeric / v_removed_known::numeric)::bigint;
+    ELSE
+      v_cost_status := 'unknown';
+      v_total_cents := NULL;
+      v_unit_cents := NULL;
+    END IF;
 
-    v_comp := public.inventory_post_movement(
-      p_tenant_id, p_store_id, v_item.ingredient_id,
-      'purchase_correction', -v_item.base_qty_milli,
-      'Correção compensatória de compra: ' || pg_catalog.btrim(p_reason),
-      NULL, p_actor,
-      NULL, NULL, NULL,
-      'purchase', v_item.presentation_id, v_item.input_quantity,
-      NULL, v_mov.id, false, v_mov.balance_version
+    UPDATE public.inventory_store_balances
+    SET current_qty_milli = v_target_qty,
+        known_cost_qty_milli = v_target_known,
+        known_value_cents = v_target_val,
+        valuation_updated_at = now(),
+        updated_at = now()
+    WHERE id = v_bal.id
+    RETURNING version INTO v_new_ver;
+
+    INSERT INTO public.inventory_movements (
+      tenant_id, store_id, ingredient_id, movement_type, qty_delta_milli, balance_after_milli,
+      unit_cost_cents, total_cost_cents, reason, actor_user_id, idempotency_key, request_hash,
+      qty_before_milli, cost_status, value_delta_cents, value_after_cents, known_qty_after_milli,
+      covered_qty_milli, presentation_id, presentation_qty, count_session_id, reference_movement_id,
+      source, balance_version, purchase_id, purchase_item_id
+    ) VALUES (
+      p_tenant_id, p_store_id, v_item.ingredient_id, 'purchase_correction', -v_item.base_qty_milli, v_target_qty,
+      v_unit_cents, v_total_cents, 'Correção compensatória de compra: ' || pg_catalog.btrim(p_reason), p_actor, NULL, NULL,
+      v_bal.current_qty_milli, v_cost_status, -v_removed_val, v_target_val, v_target_known,
+      v_removed_known, v_item.presentation_id, v_item.input_quantity, NULL, v_mov.id,
+      'purchase', v_new_ver, p_purchase_id, v_item.id
+    )
+    RETURNING * INTO v_comp_mov;
+
+    v_comps := v_comps || pg_catalog.jsonb_build_array(
+      pg_catalog.jsonb_build_object(
+        'movementId', v_comp_mov.id,
+        'ingredientId', v_comp_mov.ingredient_id,
+        'qtyDeltaMilli', v_comp_mov.qty_delta_milli,
+        'balanceAfterMilli', v_comp_mov.balance_after_milli,
+        'knownQtyAfterMilli', v_comp_mov.known_qty_after_milli,
+        'valueAfterCents', v_comp_mov.value_after_cents,
+        'balanceVersion', v_comp_mov.balance_version
+      )
     );
-
-    PERFORM pg_catalog.set_config('app.mvp18d_purchase_id', '', true);
-    PERFORM pg_catalog.set_config('app.mvp18d_purchase_item_id', '', true);
-    v_comps := v_comps || pg_catalog.jsonb_build_array(v_comp);
   END LOOP;
 
   IF v_purchase.payable_id IS NOT NULL AND v_payable.status <> 'canceled' THEN
@@ -2074,32 +2246,44 @@ DECLARE
   v_delays_opened integer := 0;
   v_q record;
   v_ord record;
+  v_live_ord public.orders%ROWTYPE;
   v_origin text;
   v_scope text;
   v_prep_minutes integer;
   v_prep_rule_mode text;
   v_ref_at timestamptz;
+  v_batch_limit integer := GREATEST(1, LEAST(500, COALESCE(p_limit, 200)));
 BEGIN
   IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(COALESCE(p_store_id::text, 'global'), 1804)) THEN
     RETURN pg_catalog.jsonb_build_object('skipped', true, 'reason', 'lock_busy');
   END IF;
 
-  -- 1. Reconciliação de alertas de estoque pendentes
+  -- 1. Reconciliação de alertas de estoque pendentes sem perder atualizações concorrentes
   FOR v_q IN
-    SELECT tenant_id, store_id, ingredient_id
+    SELECT tenant_id, store_id, ingredient_id, updated_at
     FROM public.inventory_alert_reconcile_queue
     WHERE (p_tenant_id IS NULL OR tenant_id = p_tenant_id)
       AND (p_store_id IS NULL OR store_id = p_store_id)
     ORDER BY updated_at ASC
-    LIMIT GREATEST(1, LEAST(500, p_limit))
+    LIMIT v_batch_limit
+    FOR UPDATE SKIP LOCKED
   LOOP
+    PERFORM 1
+    FROM public.inventory_store_balances
+    WHERE tenant_id = v_q.tenant_id AND store_id = v_q.store_id AND ingredient_id = v_q.ingredient_id
+    FOR UPDATE;
+
     PERFORM public.sync_inventory_stock_alert_item(v_q.tenant_id, v_q.store_id, v_q.ingredient_id);
+
     DELETE FROM public.inventory_alert_reconcile_queue
-    WHERE tenant_id = v_q.tenant_id AND store_id = v_q.store_id AND ingredient_id = v_q.ingredient_id;
+    WHERE tenant_id = v_q.tenant_id
+      AND store_id = v_q.store_id
+      AND ingredient_id = v_q.ingredient_id
+      AND updated_at = v_q.updated_at;
     v_reconciled := v_reconciled + 1;
   END LOOP;
 
-  -- 2. Avaliação temporal de pedidos ativos criados após delays_monitoring_started_at
+  -- 2. Avaliação temporal apenas de pedidos elegíveis ainda sem alerta aberto/registrado para o estágio
   FOR v_ord IN
     SELECT
       o.id, o.tenant_id, o.store_id, o.order_number, o.source, o.external_provider,
@@ -2114,36 +2298,80 @@ BEGIN
     WHERE s.delay_alerts_enabled = true
       AND (p_tenant_id IS NULL OR o.tenant_id = p_tenant_id)
       AND (p_store_id IS NULL OR o.store_id = p_store_id)
-      AND o.operational_status IN ('pending', 'accepted', 'preparing', 'ready')
       AND o.created_at >= s.delays_monitoring_started_at
-    ORDER BY o.created_at ASC
-    LIMIT GREATEST(1, LEAST(500, p_limit))
+      AND (
+        (
+          o.operational_status = 'pending'
+          AND o.created_at <= p_now - pg_catalog.make_interval(mins => s.acceptance_delay_minutes)
+          AND NOT EXISTS (
+            SELECT 1 FROM public.operational_notifications n
+            WHERE n.tenant_id = o.tenant_id AND n.store_id = o.store_id
+              AND n.idempotency_key = 'order.acceptance_delayed:' || o.id::text
+          )
+        )
+        OR (
+          o.operational_status IN ('accepted', 'preparing')
+          AND COALESCE(o.preparing_at, o.accepted_at, o.created_at) >= s.delays_monitoring_started_at
+          AND COALESCE(o.preparing_at, o.accepted_at, o.created_at) <= p_now - pg_catalog.make_interval(
+            mins => (COALESCE(o.estimated_prep_minutes, s.default_preparation_minutes) + s.preparation_delay_tolerance_minutes)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM public.operational_notifications n
+            WHERE n.tenant_id = o.tenant_id AND n.store_id = o.store_id
+              AND n.idempotency_key = 'order.preparation_delayed:' || o.id::text
+          )
+        )
+        OR (
+          o.operational_status = 'ready'
+          AND o.ready_at IS NOT NULL
+          AND o.ready_at >= s.delays_monitoring_started_at
+          AND o.ready_at <= p_now - pg_catalog.make_interval(mins => s.courier_pickup_delay_minutes)
+          AND NOT EXISTS (
+            SELECT 1 FROM public.operational_notifications n
+            WHERE n.tenant_id = o.tenant_id AND n.store_id = o.store_id
+              AND n.idempotency_key = 'courier.waiting_pickup_delayed:' || o.id::text
+          )
+        )
+      )
+    ORDER BY o.created_at ASC, o.id ASC
+    LIMIT v_batch_limit
   LOOP
+    -- Lock autoritativo do pedido para impedir criação de pendência após transição concorrente
+    SELECT * INTO v_live_ord
+    FROM public.orders
+    WHERE id = v_ord.id AND tenant_id = v_ord.tenant_id AND store_id = v_ord.store_id
+    FOR UPDATE SKIP LOCKED;
+
+    IF NOT FOUND THEN
+      CONTINUE;
+    END IF;
+
     v_origin := CASE
-      WHEN COALESCE(v_ord.source, '') IN ('storefront', 'pos', '99food', 'ifood') THEN v_ord.source
+      WHEN COALESCE(v_live_ord.source, '') IN ('storefront', 'pos', '99food', 'ifood') THEN v_live_ord.source
       ELSE 'system'
     END;
 
-    -- A. Atraso de aceitação
-    IF v_ord.operational_status = 'pending'
-       AND v_ord.created_at <= p_now - pg_catalog.make_interval(mins => v_ord.acceptance_delay_minutes) THEN
-      v_scope := 'order:' || v_ord.id::text || ':order.acceptance_delayed';
+    -- A. Atraso de aceitação (revalidado sob lock)
+    IF v_live_ord.operational_status = 'pending'
+       AND v_live_ord.created_at >= v_ord.delays_monitoring_started_at
+       AND v_live_ord.created_at <= p_now - pg_catalog.make_interval(mins => v_ord.acceptance_delay_minutes) THEN
+      v_scope := 'order:' || v_live_ord.id::text || ':order.acceptance_delayed';
       INSERT INTO public.operational_notifications (
         tenant_id, store_id, event_type, origin, priority, order_id, order_number, provider,
         title, message, target_path, idempotency_key, dedupe_scope_key,
         operational_state, requires_acknowledgment, metadata_sanitized,
         occurred_at, expires_at, is_bell_pending, module_key
       ) VALUES (
-        v_ord.tenant_id, v_ord.store_id, 'order.acceptance_delayed', v_origin, 'critical',
-        v_ord.id, v_ord.order_number, v_ord.external_provider,
-        'Aceite atrasado · Pedido #' || v_ord.order_number::text,
+        v_live_ord.tenant_id, v_live_ord.store_id, 'order.acceptance_delayed', v_origin, 'critical',
+        v_live_ord.id, v_live_ord.order_number, v_live_ord.external_provider,
+        'Aceite atrasado · Pedido #' || v_live_ord.order_number::text,
         'Aguardando aceite há mais de ' || v_ord.acceptance_delay_minutes::text || ' min.',
-        '/orders?orderId=' || v_ord.id::text,
-        'order.acceptance_delayed:' || v_ord.id::text, v_scope,
+        '/orders?orderId=' || v_live_ord.id::text,
+        'order.acceptance_delayed:' || v_live_ord.id::text, v_scope,
         'active', true,
         pg_catalog.jsonb_build_object(
           'thresholdMinutes', v_ord.acceptance_delay_minutes,
-          'orderStatus', v_ord.operational_status
+          'orderStatus', v_live_ord.operational_status
         ),
         p_now, p_now + interval '7 days', true, 'orders'
       )
@@ -2151,38 +2379,38 @@ BEGIN
       IF FOUND THEN v_delays_opened := v_delays_opened + 1; END IF;
     END IF;
 
-    -- B. Atraso de preparo (prazo previsto explícito ou regra padrão configurável)
-    IF v_ord.operational_status IN ('accepted', 'preparing') THEN
-      IF v_ord.estimated_prep_minutes IS NOT NULL THEN
-        v_prep_minutes := v_ord.estimated_prep_minutes;
+    -- B. Atraso de preparo (revalidado sob lock)
+    IF v_live_ord.operational_status IN ('accepted', 'preparing') THEN
+      IF v_live_ord.estimated_prep_minutes IS NOT NULL THEN
+        v_prep_minutes := v_live_ord.estimated_prep_minutes;
         v_prep_rule_mode := 'order_estimated';
       ELSE
         v_prep_minutes := v_ord.default_preparation_minutes;
         v_prep_rule_mode := 'store_default_rule';
       END IF;
-      v_ref_at := COALESCE(v_ord.preparing_at, v_ord.accepted_at, v_ord.created_at);
+      v_ref_at := COALESCE(v_live_ord.preparing_at, v_live_ord.accepted_at, v_live_ord.created_at);
       IF v_ref_at >= v_ord.delays_monitoring_started_at
          AND v_ref_at <= p_now - pg_catalog.make_interval(mins => (v_prep_minutes + v_ord.preparation_delay_tolerance_minutes)) THEN
-        v_scope := 'order:' || v_ord.id::text || ':order.preparation_delayed';
+        v_scope := 'order:' || v_live_ord.id::text || ':order.preparation_delayed';
         INSERT INTO public.operational_notifications (
           tenant_id, store_id, event_type, origin, priority, order_id, order_number, provider,
           title, message, target_path, idempotency_key, dedupe_scope_key,
           operational_state, requires_acknowledgment, metadata_sanitized,
           occurred_at, expires_at, is_bell_pending, module_key
         ) VALUES (
-          v_ord.tenant_id, v_ord.store_id, 'order.preparation_delayed', v_origin, 'high',
-          v_ord.id, v_ord.order_number, v_ord.external_provider,
-          'Preparo atrasado · Pedido #' || v_ord.order_number::text,
+          v_live_ord.tenant_id, v_live_ord.store_id, 'order.preparation_delayed', v_origin, 'high',
+          v_live_ord.id, v_live_ord.order_number, v_live_ord.external_provider,
+          'Preparo atrasado · Pedido #' || v_live_ord.order_number::text,
           'Em preparo além de ' || (v_prep_minutes + v_ord.preparation_delay_tolerance_minutes)::text || ' min (' ||
             CASE WHEN v_prep_rule_mode = 'order_estimated' THEN 'prazo do pedido' ELSE 'regra da loja' END || ').',
           '/kds',
-          'order.preparation_delayed:' || v_ord.id::text, v_scope,
+          'order.preparation_delayed:' || v_live_ord.id::text, v_scope,
           'active', true,
           pg_catalog.jsonb_build_object(
             'prepMinutes', v_prep_minutes,
             'toleranceMinutes', v_ord.preparation_delay_tolerance_minutes,
             'prepRuleMode', v_prep_rule_mode,
-            'orderStatus', v_ord.operational_status
+            'orderStatus', v_live_ord.operational_status
           ),
           p_now, p_now + interval '7 days', true, 'orders'
         )
@@ -2191,27 +2419,27 @@ BEGIN
       END IF;
     END IF;
 
-    -- C. Entregador / retirada aguardando além do limite
-    IF v_ord.operational_status = 'ready' AND v_ord.ready_at IS NOT NULL THEN
-      IF v_ord.ready_at >= v_ord.delays_monitoring_started_at
-         AND v_ord.ready_at <= p_now - pg_catalog.make_interval(mins => v_ord.courier_pickup_delay_minutes) THEN
-        v_scope := 'order:' || v_ord.id::text || ':courier.waiting_pickup_delayed';
+    -- C. Entregador / retirada aguardando além do limite (revalidado sob lock)
+    IF v_live_ord.operational_status = 'ready' AND v_live_ord.ready_at IS NOT NULL THEN
+      IF v_live_ord.ready_at >= v_ord.delays_monitoring_started_at
+         AND v_live_ord.ready_at <= p_now - pg_catalog.make_interval(mins => v_ord.courier_pickup_delay_minutes) THEN
+        v_scope := 'order:' || v_live_ord.id::text || ':courier.waiting_pickup_delayed';
         INSERT INTO public.operational_notifications (
           tenant_id, store_id, event_type, origin, priority, order_id, order_number, provider,
           title, message, target_path, idempotency_key, dedupe_scope_key,
           operational_state, requires_acknowledgment, metadata_sanitized,
           occurred_at, expires_at, is_bell_pending, module_key
         ) VALUES (
-          v_ord.tenant_id, v_ord.store_id, 'courier.waiting_pickup_delayed', v_origin, 'high',
-          v_ord.id, v_ord.order_number, v_ord.external_provider,
-          'Aguardando retirada · Pedido #' || v_ord.order_number::text,
+          v_live_ord.tenant_id, v_live_ord.store_id, 'courier.waiting_pickup_delayed', v_origin, 'high',
+          v_live_ord.id, v_live_ord.order_number, v_live_ord.external_provider,
+          'Aguardando retirada · Pedido #' || v_live_ord.order_number::text,
           'Pronto há mais de ' || v_ord.courier_pickup_delay_minutes::text || ' min aguardando despacho/retirada.',
-          '/orders?orderId=' || v_ord.id::text,
-          'courier.waiting_pickup_delayed:' || v_ord.id::text, v_scope,
+          '/orders?orderId=' || v_live_ord.id::text,
+          'courier.waiting_pickup_delayed:' || v_live_ord.id::text, v_scope,
           'active', true,
           pg_catalog.jsonb_build_object(
             'thresholdMinutes', v_ord.courier_pickup_delay_minutes,
-            'fulfillmentType', v_ord.fulfillment_type
+            'fulfillmentType', v_live_ord.fulfillment_type
           ),
           p_now, p_now + interval '7 days', true, 'orders'
         )
@@ -2284,8 +2512,8 @@ GRANT EXECUTE ON FUNCTION public.save_inventory_purchase_draft(uuid, uuid, uuid,
 REVOKE ALL ON FUNCTION public.cancel_inventory_purchase_draft(uuid, uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cancel_inventory_purchase_draft(uuid, uuid, uuid, uuid, text) TO service_role;
 
-REVOKE ALL ON FUNCTION public.confirm_inventory_purchase(uuid, uuid, uuid, uuid, uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.confirm_inventory_purchase(uuid, uuid, uuid, uuid, uuid, text, jsonb) TO service_role;
+REVOKE ALL ON FUNCTION public.confirm_inventory_purchase(uuid, uuid, uuid, uuid, uuid, text, jsonb, bigint, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.confirm_inventory_purchase(uuid, uuid, uuid, uuid, uuid, text, jsonb, bigint, boolean) TO service_role;
 
 REVOKE ALL ON FUNCTION public.correct_inventory_purchase(uuid, uuid, uuid, uuid, text, uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.correct_inventory_purchase(uuid, uuid, uuid, uuid, text, uuid, text) TO service_role;

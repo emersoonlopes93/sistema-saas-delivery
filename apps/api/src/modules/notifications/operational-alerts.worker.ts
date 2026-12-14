@@ -8,6 +8,7 @@ import { SupabaseService } from '../../core/supabase/supabase.service.js';
 
 const DEFAULT_ALERT_SCAN_INTERVAL_MS = 30_000;
 const STORE_BATCH_SIZE = 100;
+const MAX_STORES_PER_CYCLE = 500;
 
 @Injectable()
 export class OperationalAlertsWorker implements OnModuleInit, OnModuleDestroy {
@@ -15,6 +16,7 @@ export class OperationalAlertsWorker implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private shuttingDown = false;
+  private storeCursorId: string | null = null;
   private activeRun: Promise<{ evaluatedStores: number }> | null = null;
 
   constructor(private readonly supabase: SupabaseService) {}
@@ -23,7 +25,7 @@ export class OperationalAlertsWorker implements OnModuleInit, OnModuleDestroy {
     if (
       process.env.NODE_ENV === 'test' ||
       process.env.MAINTENANCE_MODE === 'true' ||
-      process.env.OPERATIONAL_ALERTS_WORKER_ENABLED === 'false'
+      process.env.OPERATIONAL_ALERTS_WORKER_ENABLED !== 'true'
     ) {
       return;
     }
@@ -78,34 +80,53 @@ export class OperationalAlertsWorker implements OnModuleInit, OnModuleDestroy {
 
   private async evaluateActiveStores(): Promise<{ evaluatedStores: number }> {
     const db = this.supabase.getAdminClient();
-    const { data: stores, error } = await db
-      .from('stores')
-      .select('id, tenant_id')
-      .neq('status', 'archived')
-      .limit(STORE_BATCH_SIZE);
-
-    if (error || !Array.isArray(stores) || stores.length === 0) {
-      return { evaluatedStores: 0 };
-    }
-
     let evaluatedStores = 0;
-    for (const store of stores) {
-      if (this.shuttingDown) break;
-      if (!store?.id || !store?.tenant_id) continue;
+    let scannedTotal = 0;
 
-      const { error: rpcError } = await db.rpc('evaluate_store_operational_alerts', {
-        p_tenant_id: store.tenant_id,
-        p_store_id: store.id,
-        p_now: new Date().toISOString(),
-        p_limit: 200,
-      });
+    while (!this.shuttingDown && scannedTotal < MAX_STORES_PER_CYCLE) {
+      const pageLimit = Math.min(STORE_BATCH_SIZE, MAX_STORES_PER_CYCLE - scannedTotal);
+      let query = db
+        .from('stores')
+        .select('id, tenant_id')
+        .neq('status', 'archived')
+        .order('id', { ascending: true })
+        .limit(pageLimit);
 
-      if (rpcError) {
-        this.logger.warn(
-          `Falha ao avaliar alertas da loja ${String(store.id)}: ${rpcError.message}`,
-        );
-      } else {
-        evaluatedStores += 1;
+      if (this.storeCursorId) {
+        query = query.gt('id', this.storeCursorId);
+      }
+
+      const { data: stores, error } = await query;
+      if (error || !Array.isArray(stores) || stores.length === 0) {
+        this.storeCursorId = null;
+        break;
+      }
+
+      for (const store of stores) {
+        if (this.shuttingDown) break;
+        scannedTotal += 1;
+        this.storeCursorId = store?.id ? String(store.id) : this.storeCursorId;
+        if (!store?.id || !store?.tenant_id) continue;
+
+        const { error: rpcError } = await db.rpc('evaluate_store_operational_alerts', {
+          p_tenant_id: store.tenant_id,
+          p_store_id: store.id,
+          p_now: new Date().toISOString(),
+          p_limit: 200,
+        });
+
+        if (rpcError) {
+          this.logger.warn(
+            `Falha ao avaliar alertas da loja ${String(store.id)}: ${rpcError.message}`,
+          );
+        } else {
+          evaluatedStores += 1;
+        }
+      }
+
+      if (stores.length < pageLimit) {
+        this.storeCursorId = null;
+        break;
       }
     }
 

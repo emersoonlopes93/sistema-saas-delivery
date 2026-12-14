@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import 'reflect-metadata';
-import { ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import {
   allocatePurchaseAmounts,
   calculatePurchaseCostBreakdown,
@@ -322,9 +326,12 @@ function createFakePurchaseAndAlertDb(options?: {
         tables[table] = [payload];
         return { data: [payload], error: null };
       }
-      let out = list.filter((r) => filters.every((f) => f(r)));
-      if (table === 'inventory_purchase_items' && filters.some((f) => String(f).includes('confirmed'))) {
-        // Not used directly; filter below via inner check
+      let out = [...list].filter((r) => filters.every((f) => f(r)));
+      if (table === 'stores') {
+        out.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      }
+      if (typeof (b as any)._limit === 'number') {
+        out = out.slice(0, (b as any)._limit);
       }
       if (head) return { data: [], count: out.length, error: null };
       return { data: out, count: out.length, error: null };
@@ -356,16 +363,24 @@ function createFakePurchaseAndAlertDb(options?: {
         filters.push((r) => s.has(r[c]));
         return b;
       },
+      gt(c: string, v: any) {
+        filters.push((r) => String(r[c] ?? '') > String(v));
+        return b;
+      },
       not() {
         return b;
       },
-      order() {
+      order(c: string, opts?: { ascending?: boolean }) {
+        filters.push(() => true);
+        void c;
+        void opts;
         return b;
       },
       range() {
         return b;
       },
-      limit() {
+      limit(n: number) {
+        (b as any)._limit = n;
         return b;
       },
       maybeSingle: async () => {
@@ -451,8 +466,47 @@ test('PurchasesService allows stock-only operator for inventory_only and blocks 
     () =>
       purchasesNoFin.confirm(TENANT_A, STORE_A1, 'pur-draft-1', ACTOR_A, 'owner', {
         idempotencyKey: '33333333-3333-4333-8333-333333333333',
+        expectedRevision: 1,
       }),
     ForbiddenException,
+  );
+
+  // Confirmar rascunho existente exige expectedRevision e passa p_allow_finance_posting derivado do backend
+  await assert.rejects(
+    () =>
+      purchases.confirm(TENANT_A, STORE_A1, 'pur-draft-1', ACTOR_A, 'owner', {
+        idempotencyKey: '44444444-4444-4444-8444-444444444444',
+      }),
+    BadRequestException,
+  );
+  const lastRpc = dbWithFinance.rpcCalls[dbWithFinance.rpcCalls.length - 1];
+  assert.equal(lastRpc.fn, 'confirm_inventory_purchase');
+  assert.equal(lastRpc.args.p_allow_finance_posting, false);
+
+  // Falha ao consultar rascunho fecha com ServiceUnavailableException (fail-closed)
+  const failingDb = {
+    getAdminClient: () => ({
+      from: (t: string) => {
+        if (t === 'inventory_purchases') {
+          const q: any = {
+            select: () => q,
+            eq: () => q,
+            maybeSingle: async () => ({ data: null, error: { message: 'db_down' } }),
+          };
+          return q;
+        }
+        return createFakePurchaseAndAlertDb().getAdminClient().from(t);
+      },
+    }),
+  } as any;
+  const purchasesFail = new PurchasesService(failingDb);
+  await assert.rejects(
+    () =>
+      purchasesFail.confirm(TENANT_A, STORE_A1, 'pur-draft-1', ACTOR_A, 'owner', {
+        idempotencyKey: '55555555-5555-4555-8555-555555555555',
+        expectedRevision: 1,
+      }),
+    ServiceUnavailableException,
   );
 });
 
@@ -521,7 +575,7 @@ test('Notifications policy, lock-screen Web Push safety, inbox separation, and O
     true,
   );
 
-  // Worker periódico avalia lojas ativas
+  // Worker periódico avalia lojas ativas com paginação > 100 lojas e exige OPERATIONAL_ALERTS_WORKER_ENABLED=true
   const workerDb = createFakePurchaseAndAlertDb();
   const worker = new OperationalAlertsWorker(workerDb);
   const cycle = await worker.runCycle();
@@ -530,4 +584,80 @@ test('Notifications policy, lock-screen Web Push safety, inbox separation, and O
     workerDb.rpcCalls.some((c: any) => c.fn === 'evaluate_store_operational_alerts'),
     true,
   );
+
+  // Paginação justa > 100 lojas e cursor entre ciclos > 500 lojas
+  const manyStores = Array.from({ length: 620 }, (_, i) => ({
+    id: `30000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+    tenant_id: TENANT_A,
+    status: 'active',
+  }));
+  const pagedDb = createFakePurchaseAndAlertDb();
+  const pagedAdmin = pagedDb.getAdminClient();
+  const origFrom = pagedAdmin.from.bind(pagedAdmin);
+  const pagedWrapper = {
+    rpcCalls: pagedDb.rpcCalls,
+    getAdminClient: () => ({
+      ...pagedAdmin,
+      from: (t: string) => {
+        if (t !== 'stores') return origFrom(t);
+        const filters: Array<(r: any) => boolean> = [];
+        let lim = 1000;
+        const b: any = {
+          select: () => b,
+          neq: (c: string, v: any) => { filters.push((r) => r[c] !== v); return b; },
+          order: () => b,
+          gt: (c: string, v: any) => { filters.push((r) => String(r[c]) > String(v)); return b; },
+          limit: (n: number) => { lim = n; return b; },
+          then: (res: any, rej: any) => Promise.resolve({
+            data: manyStores.filter((r) => filters.every((f) => f(r))).slice(0, lim),
+            error: null,
+          }).then(res, rej),
+        };
+        return b;
+      },
+    }),
+  } as any;
+  const pagedWorker = new OperationalAlertsWorker(pagedWrapper);
+  const c1 = await pagedWorker.runCycle();
+  const c2 = await pagedWorker.runCycle();
+  assert.equal(c1.evaluatedStores, 500);
+  assert.equal(c2.evaluatedStores, 120);
+  const distinctEvaluated = new Set(pagedWrapper.rpcCalls.map((c: any) => c.args.p_store_id));
+  assert.equal(distinctEvaluated.size, 620, 'Todas as 620 lojas são avaliadas sem inanição');
+
+  // Ativação exige explicitamente OPERATIONAL_ALERTS_WORKER_ENABLED=true
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    OPERATIONAL_ALERTS_WORKER_ENABLED: process.env.OPERATIONAL_ALERTS_WORKER_ENABLED,
+  };
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.OPERATIONAL_ALERTS_WORKER_ENABLED;
+    const wUnset = new OperationalAlertsWorker(workerDb);
+    wUnset.onModuleInit();
+    assert.equal((wUnset as any).timer, null);
+
+    process.env.OPERATIONAL_ALERTS_WORKER_ENABLED = 'false';
+    const wFalse = new OperationalAlertsWorker(workerDb);
+    wFalse.onModuleInit();
+    assert.equal((wFalse as any).timer, null);
+
+    process.env.OPERATIONAL_ALERTS_WORKER_ENABLED = '1';
+    const wOne = new OperationalAlertsWorker(workerDb);
+    wOne.onModuleInit();
+    assert.equal((wOne as any).timer, null);
+
+    process.env.OPERATIONAL_ALERTS_WORKER_ENABLED = 'true';
+    const wTrue = new OperationalAlertsWorker(workerDb);
+    wTrue.onModuleInit();
+    assert.notEqual((wTrue as any).timer, null);
+    await wTrue.onModuleDestroy();
+  } finally {
+    process.env.NODE_ENV = prevEnv.NODE_ENV;
+    if (prevEnv.OPERATIONAL_ALERTS_WORKER_ENABLED === undefined) {
+      delete process.env.OPERATIONAL_ALERTS_WORKER_ENABLED;
+    } else {
+      process.env.OPERATIONAL_ALERTS_WORKER_ENABLED = prevEnv.OPERATIONAL_ALERTS_WORKER_ENABLED;
+    }
+  }
 });

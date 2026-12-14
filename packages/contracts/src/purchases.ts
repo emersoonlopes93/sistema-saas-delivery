@@ -179,6 +179,7 @@ export type SavePurchaseDraftInput = z.infer<typeof SavePurchaseDraftSchema>;
 
 export const ConfirmPurchaseSchema = z.object({
   idempotencyKey: z.string().uuid(),
+  expectedRevision: z.number().int().min(1).optional().nullable(),
   payload: SavePurchaseDraftSchema.optional().nullable(),
 });
 export type ConfirmPurchaseInput = z.infer<typeof ConfirmPurchaseSchema>;
